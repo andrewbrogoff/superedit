@@ -9,7 +9,8 @@ superedit is one program that will run as two processes:
 - **The interface** draws the window and owns the text you type.
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
-They talk through a pipe. The interface exists today, as an empty window. The messages and the pipe format are ready for the backend.
+They talk through a pipe. The interface exists today, as an empty window. The document it will show, and the messages and pipe format for the
+backend, are ready.
 
 ## Starting the program
 
@@ -18,6 +19,25 @@ They talk through a pipe. The interface exists today, as an empty window. The me
    graphics driver, it prints the reason and ends.
 3. GPUI asks the `Shell` view what to draw. For now that is a dark background.
 4. Closing the window ends the program.
+
+## Typing a character
+
+The window does not show text yet. This is what happens inside a document, a [`Buffer`](../crates/text/src/buffer.rs), once it does.
+
+1. The interface calls `Buffer::insert` with what was typed. It says whether this belongs to the same undo step as the last edit, because only
+   the interface knows how much time passed.
+2. `insert` makes one `Edit` for each caret. Enter becomes the line ending that the document already uses. If the document would grow past
+   8 MiB, the edit is refused before the typed text is copied for each caret.
+3. `commit` notes the text that will be replaced, and [`follow`](../crates/text/src/selection.rs) works out where each caret goes.
+4. [`apply`](../crates/text/src/history.rs) changes the text, starting with the last edit so that the offsets of the others stay right.
+5. The edit goes on the undo list as a `Step`. If it belongs to the last step, `join` first makes one change out of the two.
+6. `insert` returns the `Change`, which is all that the recovery journal and the syntax colours need to know.
+
+Undo takes the last `Step`, and [`invert`](../crates/text/src/history.rs) turns its change around: what was inserted is removed, and what was
+removed is inserted. That is then applied like any other change, and returned like any other change.
+
+An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crates/text/src/motion.rs) where each caret goes.
+Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
 
 ## Sending a message to the backend
 

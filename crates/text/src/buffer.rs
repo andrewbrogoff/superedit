@@ -1,0 +1,345 @@
+//! An open document: its text, its selections, and its undo history.
+//!
+//! The interface keeps one [`Buffer`] per open document and changes the text only through it. Every change is returned as
+//! a [`Change`], which the interface writes to its recovery journal and passes on to syntax highlighting.
+//!
+//! The text is kept in a rope, a tree of small pieces, so an edit in a large document does not move the rest of it.
+
+use crate::history::{Step, apply, invert, join};
+use crate::motion::{column, destination, line_end, outside_crlf};
+use crate::selection::{follow, normalize};
+use crate::{Change, Edit, EditError, Group, MAX_BYTES, Motion, Point, Selection};
+use ropey::Rope;
+use std::{collections::BTreeMap, ops::Range};
+
+/// An open document. It always has at least one selection, and it is never larger than [`MAX_BYTES`].
+pub struct Buffer {
+    text: Rope,
+    version: u64,
+    /// Sorted, never touching each other, and never between CR and LF.
+    selections: Vec<Selection>,
+    /// The column each caret aims for while it moves up and down, by the caret's offset. Anything else empties it.
+    columns: BTreeMap<usize, usize>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    /// Makes the next `insert` or `delete` start a new undo step, even if it asks to join.
+    burst_over: bool,
+    /// The text on disk, named as in [`Buffer::state`].
+    saved: u64,
+}
+
+/// Reading the text.
+impl Buffer {
+    /// Opens a document with this text and a caret at its start. The only possible error is [`EditError::TooLarge`].
+    pub fn new(text: &str) -> Result<Self, EditError> {
+        check_size(text.len())?;
+        Ok(Self {
+            text: Rope::from_str(text),
+            version: 0,
+            selections: vec![Selection { anchor: 0, head: 0 }],
+            columns: BTreeMap::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            burst_over: false,
+            saved: 0,
+        })
+    }
+
+    /// A number that rises with every edit, undo and redo.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The size of the text in bytes.
+    #[expect(clippy::len_without_is_empty, reason = "nothing needs to know whether a document is empty")]
+    pub fn len(&self) -> usize {
+        self.text.len_bytes()
+    }
+
+    /// The number of lines. An empty document has one, and a final line ending is followed by one more, empty line.
+    ///
+    /// Lines end with LF, CR LF or CR, exactly as language servers count them.
+    pub fn line_count(&self) -> usize {
+        self.text.len_lines()
+    }
+
+    /// One line without its ending, or `None` past the last line.
+    pub fn line(&self, index: usize) -> Option<String> {
+        if index >= self.line_count() {
+            return None;
+        }
+        self.slice(self.text.line_to_byte(index)..line_end(&self.text, index))
+    }
+
+    /// The whole text.
+    pub fn text(&self) -> String {
+        self.text.to_string()
+    }
+
+    /// Part of the text, or `None` if the range is not inside the text or cuts a character in half.
+    pub fn slice(&self, range: Range<usize>) -> Option<String> {
+        self.text.get_byte_slice(range).map(String::from)
+    }
+
+    /// Turns an offset into a line and column, or `None` if it is past the end or inside a character.
+    pub fn point(&self, offset: usize) -> Option<Point> {
+        let units = self.offset_to_utf16(offset)?;
+        let line = self.text.byte_to_line(offset);
+        let line_start = self.text.char_to_utf16_cu(self.text.line_to_char(line));
+        Some(Point { line: line as u32, utf16: (units - line_start) as u32 })
+    }
+
+    /// Turns a line and column into an offset. A column past the end of the line means the end of the line.
+    ///
+    /// Returns `None` if there is no such line, or if the column is inside a character that takes two units.
+    pub fn offset(&self, point: Point) -> Option<usize> {
+        let line = point.line as usize;
+        if line >= self.line_count() {
+            return None;
+        }
+        let end = line_end(&self.text, line);
+        let line_start = self.text.char_to_utf16_cu(self.text.line_to_char(line));
+        let units = line_start + point.utf16 as usize;
+        if units >= self.offset_to_utf16(end)? { Some(end) } else { self.utf16_to_offset(units) }
+    }
+
+    /// Turns an offset into a count of UTF-16 units from the start of the document, which is how input methods count.
+    pub fn offset_to_utf16(&self, offset: usize) -> Option<usize> {
+        let index = self.text.try_byte_to_char(offset).ok()?;
+        (self.text.char_to_byte(index) == offset).then(|| self.text.char_to_utf16_cu(index))
+    }
+
+    /// The reverse of [`Buffer::offset_to_utf16`]. Returns `None` past the end or inside a character.
+    pub fn utf16_to_offset(&self, utf16: usize) -> Option<usize> {
+        let index = self.text.try_utf16_cu_to_char(utf16).ok()?;
+        (self.text.char_to_utf16_cu(index) == utf16).then(|| self.text.char_to_byte(index))
+    }
+}
+
+/// Selecting and moving.
+impl Buffer {
+    /// The selections, sorted and never touching each other. There is always at least one.
+    pub fn selections(&self) -> &[Selection] {
+        &self.selections
+    }
+
+    /// Replaces the selections, for example after a mouse click. An empty list changes nothing.
+    ///
+    /// Selections that overlap or touch become one. An end between CR and LF moves to before the CR.
+    pub fn set_selections(&mut self, selections: Vec<Selection>) -> Result<(), EditError> {
+        for selection in &selections {
+            self.check_offset(selection.anchor)?;
+            self.check_offset(selection.head)?;
+        }
+        if !selections.is_empty() {
+            self.place_selections(selections);
+        }
+        Ok(())
+    }
+
+    /// Moves every caret. With `extend`, as when Shift is held, each anchor stays and the selection grows or shrinks.
+    ///
+    /// Without `extend`, a selection collapses: `Left` and `Right` stop at its edge, and vertical motions start from its edge.
+    ///
+    /// Carets that move up and down several times remember the column they started from, so they return to it after a
+    /// shorter line. The column counts characters (`char`s), and a tab counts as one. Any other motion or edit forgets it.
+    /// Going up from the first line leads to its start, and going down from the last line leads to its end.
+    pub fn move_selections(&mut self, motion: Motion, extend: bool) {
+        let mut moved = Vec::with_capacity(self.selections.len());
+        let mut columns = BTreeMap::new();
+        for selection in &self.selections {
+            let range = selection.range();
+            let collapse = !extend && !range.is_empty();
+            let from = match motion {
+                Motion::Up | Motion::PageUp(_) if collapse => range.start,
+                Motion::Down | Motion::PageDown(_) if collapse => range.end,
+                _ => selection.head,
+            };
+            let column = self.aimed_column(from);
+            let head = match motion {
+                Motion::Left if collapse => range.start,
+                Motion::Right if collapse => range.end,
+                _ => destination(&self.text, from, motion, column),
+            };
+            if matches!(motion, Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_)) {
+                columns.insert(head, column);
+            }
+            moved.push(Selection { anchor: if extend { selection.anchor } else { head }, head });
+        }
+        self.place_selections(moved);
+        self.columns = columns;
+    }
+
+    /// The column that a caret at `from` aims for when it moves up or down.
+    fn aimed_column(&self, from: usize) -> usize {
+        self.columns.get(&from).copied().unwrap_or_else(|| column(&self.text, from))
+    }
+
+    fn place_selections(&mut self, mut selections: Vec<Selection>) {
+        for selection in &mut selections {
+            selection.anchor = outside_crlf(&self.text, selection.anchor);
+            selection.head = outside_crlf(&self.text, selection.head);
+        }
+        self.selections = normalize(selections);
+        self.columns.clear();
+        self.burst_over = true;
+    }
+}
+
+/// Editing.
+///
+/// Each of these returns the [`Change`] it made. If there was nothing to change, the `Change` has no edits, the version
+/// stays the same, and the undo history is not touched.
+impl Buffer {
+    /// Makes edits at given places, all at once. They may be in any order, and every offset is into the text as it is now.
+    ///
+    /// Insertions at the same place keep their order. Selections move along with the text around them.
+    pub fn edit(&mut self, mut edits: Vec<Edit>, group: Group) -> Result<Change, EditError> {
+        for Edit { range, .. } in &edits {
+            if range.start > range.end {
+                return Err(EditError::OutOfBounds);
+            }
+            self.check_offset(range.start)?;
+            self.check_offset(range.end)?;
+        }
+        edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
+        if edits.windows(2).any(|pair| pair[0].range.end > pair[1].range.start) {
+            return Err(EditError::Overlap);
+        }
+        let removed: usize = edits.iter().map(|edit| edit.range.len()).sum();
+        let inserted: usize = edits.iter().map(|edit| edit.insert.len()).sum();
+        check_size(self.len() - removed + inserted)?;
+        Ok(self.commit(edits, self.selections.clone(), group))
+    }
+
+    /// Replaces every selection with `text`, as typing and pasting do. The only possible error is [`EditError::TooLarge`].
+    ///
+    /// Line endings in `text` become those of the document, taken from its first line. So Enter is always `"\n"`.
+    pub fn insert(&mut self, text: &str, group: Group) -> Result<Change, EditError> {
+        // A paste can be far larger than any document. At least half of it is left once its line endings are converted.
+        check_size(text.len().div_ceil(2))?;
+        let text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', &self.line_ending());
+        let removed: usize = self.selections.iter().map(|selection| selection.range().len()).sum();
+        // Checked before `text` is copied for each caret: a large paste at many carets could need more memory than there is.
+        check_size(self.len() - removed + text.len() * self.selections.len())?;
+        let ranges = self.selections.iter().map(Selection::range);
+        let edits = ranges.map(|range| Edit { range, insert: text.clone() }).collect();
+        Ok(self.type_over(edits, group))
+    }
+
+    /// Deletes every selection. A plain caret deletes what `motion` would move over: `Left` is the Backspace key.
+    pub fn delete(&mut self, motion: Motion, group: Group) -> Change {
+        let mut doomed = self.selections.clone();
+        for selection in &mut doomed {
+            if selection.range().is_empty() {
+                let from = selection.head;
+                selection.head = destination(&self.text, from, motion, self.aimed_column(from));
+            }
+        }
+        // Two carets in one word may both reach its start, so the ranges can overlap.
+        let doomed = normalize(doomed);
+        let edits = doomed.iter().map(|selection| Edit { range: selection.range(), insert: String::new() }).collect();
+        self.type_over(edits, group)
+    }
+
+    /// Takes back the last undo step and restores the selections from before it. `None` if there is nothing to undo.
+    pub fn undo(&mut self) -> Option<Change> {
+        let step = self.undo.pop()?;
+        let change = self.make(invert(&step.change), step.selections_before.clone());
+        self.redo.push(step);
+        Some(change)
+    }
+
+    /// Does the last undone step again. `None` if nothing was undone, or if the text was edited since.
+    pub fn redo(&mut self) -> Option<Change> {
+        let step = self.redo.pop()?;
+        let change = self.make(step.change.clone(), step.selections_after.clone());
+        self.undo.push(step);
+        Some(change)
+    }
+
+    /// Makes edits that put a caret after each of them.
+    fn type_over(&mut self, edits: Vec<Edit>, group: Group) -> Change {
+        let carets = edits.iter().map(|edit| Selection::over(edit.range.end..edit.range.end)).collect();
+        self.commit(edits, carets, if self.burst_over { Group::New } else { group })
+    }
+
+    /// Makes checked, sorted edits and records them for undo. `selections` are places in the old text.
+    fn commit(&mut self, mut edits: Vec<Edit>, selections: Vec<Selection>, group: Group) -> Change {
+        edits.retain(|edit| !edit.range.is_empty() || !edit.insert.is_empty());
+        let removed = edits.iter().map(|edit| self.text.byte_slice(edit.range.clone()).to_string()).collect();
+        let change = Change { before: self.version, after: self.version, edits, removed };
+        if change.edits.is_empty() {
+            return change;
+        }
+
+        let old_text = self.text.clone(); // Cheap: the two share their pieces.
+        let selections_before = self.selections.clone();
+        let selections = follow(&selections, &change.edits);
+        let change = self.make(change, selections);
+        let mut step = Step { change: change.clone(), selections_before, selections_after: self.selections.clone() };
+        if group == Group::Join
+            && let Some(last) = self.undo.pop()
+        {
+            step.change = join(&last.change, &step.change, &old_text);
+            step.selections_before = last.selections_before;
+        }
+        self.undo.push(step);
+        self.redo.clear();
+        self.burst_over = false;
+        change
+    }
+
+    /// Changes the text, and returns the change with its new version numbers.
+    fn make(&mut self, change: Change, selections: Vec<Selection>) -> Change {
+        apply(&mut self.text, &change.edits);
+        self.place_selections(selections);
+        let before = self.version;
+        self.version += 1;
+        Change { before, after: self.version, ..change }
+    }
+
+    /// The ending of the first line, or LF if there is only one line.
+    fn line_ending(&self) -> String {
+        if self.line_count() == 1 {
+            return "\n".into();
+        }
+        self.text.byte_slice(line_end(&self.text, 0)..self.text.line_to_byte(1)).to_string()
+    }
+
+    fn check_offset(&self, offset: usize) -> Result<(), EditError> {
+        if offset > self.len() {
+            return Err(EditError::OutOfBounds);
+        }
+        self.offset_to_utf16(offset).map(|_| ()).ok_or(EditError::NotCharBoundary)
+    }
+}
+
+/// Knowing whether the text is on disk.
+impl Buffer {
+    /// Records that this version is now on disk. If the text was edited since, the document stays dirty.
+    ///
+    /// Typing after this starts a new undo step, so that undo can return to exactly what was saved.
+    /// If undo or redo made this version and the text changed again since, coming back to it does not make the document clean.
+    pub fn mark_saved(&mut self, version: u64) {
+        self.saved = if version == self.version { self.state() } else { version };
+        self.burst_over = true;
+    }
+
+    /// Whether the text differs from the one on disk. Undoing or redoing back to the saved text makes it clean again.
+    /// The exception is a late save of a version that undo or redo made, see [`Buffer::mark_saved`]: it stays dirty, which is safe.
+    pub fn is_dirty(&self) -> bool {
+        self.state() != self.saved
+    }
+
+    /// Names the current text by the version at which an edit first produced it.
+    ///
+    /// Unlike the version, it goes back to its earlier value on undo.
+    fn state(&self) -> u64 {
+        self.undo.last().map_or(0, |step| step.change.after)
+    }
+}
+
+fn check_size(bytes: usize) -> Result<(), EditError> {
+    if bytes > MAX_BYTES { Err(EditError::TooLarge) } else { Ok(()) }
+}

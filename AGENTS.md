@@ -7,7 +7,7 @@ and [docs/design.md](docs/design.md) says how each part is built and in which or
 
 | Crate | Job | May use |
 | --- | --- | --- |
-| `text` | The text being edited: positions, selections, edits. No files, windows or clocks | |
+| `text` | The text being edited: positions, selections, cursor movement, edits and undo. No files, windows or clocks | |
 | `protocol` | Messages between the interface and the backend, and how they are put on a pipe | `text` |
 | `git` | Changed files, staging and commits, through the user's own `git` program | `protocol` |
 | `ui` | The window and everything in it. It owns the user's text | `text`, `protocol` |

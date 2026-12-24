@@ -11,6 +11,8 @@ cargo-fuzz = true
 git = { path = "../crates/git" }
 libfuzzer-sys = "0.4"
 protocol = { path = "../crates/protocol" }
+text = { path = "../crates/text" }
+unicode-segmentation = "1"
 
 [[bin]]
 name = "frame"
@@ -21,6 +23,12 @@ doc = false
 [[bin]]
 name = "content_length"
 path = "fuzz_targets/content_length.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "edits"
+path = "fuzz_targets/edits.rs"
 test = false
 doc = false
 
