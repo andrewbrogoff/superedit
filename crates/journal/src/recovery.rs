@@ -75,7 +75,7 @@ impl Journals {
             if replayed.damaged {
                 fs::copy(&path, &kept)?;
                 // The copy must be on the disk before the original is cut below.
-                sync(&self.folder, &File::options().write(true).open(&kept)?)?;
+                sync(journal, &File::options().write(true).open(&kept)?)?;
                 damaged.push(kept);
             }
             // The next change must follow the last good line.

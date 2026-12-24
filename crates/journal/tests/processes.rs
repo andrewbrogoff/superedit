@@ -186,12 +186,13 @@ fn recover_a_long_journal(state: &Path) {
         edits: vec![text::Edit { range, insert: insert.into() }],
         removed: vec![removed.into()],
     };
+    journal.append(&change(0..0, "kept ", "")).unwrap();
     for _ in 0..25 {
         journal.append(&change(0..0, &huge, "")).unwrap();
         journal.append(&change(0..huge.len(), "", &huge)).unwrap();
     }
     drop(journal);
-    assert_eq!(journals.recover::<u64>("/project").unwrap().documents[0].0.text, "text");
+    assert_eq!(journals.recover::<u64>("/project").unwrap().documents[0].0.text, "kept text");
     println!("{}", fs::read_to_string("/proc/self/status").unwrap());
 }
 
