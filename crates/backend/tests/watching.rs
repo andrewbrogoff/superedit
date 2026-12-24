@@ -313,8 +313,8 @@ fn a_folder_that_only_got_other_permissions_is_not_reported() {
     let (mut interface, _end) = Interface::with_backend();
     interface.open(&folder, false);
     fs::set_permissions(folder.join("sub"), fs::Permissions::from_mode(0o700)).unwrap();
-    // It comes after everything that the first change could cause.
-    let last = text_of(&folder.join("last"));
+    // It comes after everything that the first change could cause, because news of one moment is in the order of the names.
+    let last = text_of(&folder.join("z last"));
     fs::write(&last, "").unwrap();
     let mut heard = Vec::new();
     interface.wait_for(|event| {

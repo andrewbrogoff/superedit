@@ -148,6 +148,45 @@ fn a_folder_has_its_real_path_however_it_was_opened() {
     screen.kill();
 }
 
+/// The dialog can show the project under another name than the tree. The document is still the same file for both.
+#[cfg(unix)]
+#[test]
+fn a_file_saved_through_a_link_is_the_one_in_the_tree() {
+    let mut story = Story::begin();
+    let link = empty_folder("links").join("link");
+    std::os::unix::fs::symlink(&story.folder, &link).unwrap();
+    story.screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    story.screen.cx.simulate_new_path_selection(|_| Some(link.join("new.txt")));
+    story.sees("tree:new.txt").until("saved", |screen| !screen.sees("●:new.txt"));
+    fs::write(story.folder.join("new.txt"), "theirs").unwrap();
+    story.shows("theirs").screen.click("tree:new.txt");
+    story.screen.wait(100);
+    assert_eq!(story.screen.texts(), ["theirs"]);
+    story.end();
+}
+
+/// Linux only: Windows does not let anyone rename the open folder, and macOS would not say that it was swapped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_swapped_for_an_empty_one_is_empty_in_the_tree() {
+    let mut story = Story::begin();
+    fs::create_dir(story.folder.join("sub")).unwrap();
+    fs::write(story.folder.join("sub/inner.txt"), "").unwrap();
+    story.sees("tree:sub").screen.click("tree:sub");
+    story.sees("tree:inner.txt");
+    let project = story.folder.clone();
+    let swap = |folder: &std::path::Path| {
+        let old = empty_folder("old");
+        fs::rename(folder, &old).unwrap();
+        fs::create_dir(folder).unwrap();
+    };
+    swap(&project.join("sub"));
+    story.until("the inner folder is empty", |screen| !screen.sees("tree:inner.txt") && screen.sees("tree:sub"));
+    swap(&project);
+    story.until("the project is empty", |screen| !screen.sees("tree:main.rs") && !screen.sees("tree:sub"));
+    story.end();
+}
+
 /// The other systems do not let anyone create such a folder.
 #[cfg(target_os = "linux")]
 #[test]

@@ -118,12 +118,8 @@ impl Workspace {
 
     /// Opens a folder without asking whether the user trusts it.
     pub(crate) fn show_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        // Tools follow links and then name files by their real place, so we would not know our own files again. Journals and trust are
-        // found by this name too. Windows writes real places in a form that tools do not understand. Links are rare there.
-        let real = if cfg!(windows) { None } else { folder.canonicalize().ok() };
-        // Taking the path apart removes a slash at its end.
-        let folder = real.unwrap_or_else(|| folder.components().collect());
-        let Some(folder) = self.in_unicode(folder, cx) else { return };
+        // Journals and trust are found by this name too.
+        let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
         window.set_window_title(&format!("{} - superedit", name_of(Some(&folder))));
         self.tree.root = folder.clone();
         let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
@@ -425,7 +421,11 @@ impl Workspace {
             let chosen = chosen.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 let path = match chosen {
-                    Ok(Ok(Some(path))) => workspace.in_unicode(path, cx),
+                    Ok(Ok(Some(path))) => {
+                        let place =
+                            path.parent().zip(path.file_name()).map(|(folder, name)| real_folder(folder).join(name));
+                        workspace.in_unicode(place.unwrap_or(path), cx)
+                    }
                     Ok(Err(error)) => {
                         workspace.tell(format!("No place for the file can be chosen here: {error}"), cx);
                         None
@@ -495,10 +495,19 @@ impl Workspace {
     }
 }
 
+/// The name by which tools know a folder. They follow links, and we must mean the same files.
+fn real_folder(folder: &Path) -> PathBuf {
+    // Windows writes real places in a form that tools do not understand. Links are rare there.
+    let real = if cfg!(windows) { None } else { folder.canonicalize().ok() };
+    // Taking the path apart removes a slash at its end.
+    real.unwrap_or_else(|| folder.components().collect())
+}
+
 /// Following changes by other programs.
 impl Workspace {
     /// Something happened to a file, or to the folder that holds it.
     pub(crate) fn file_changed(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
+        self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
             let Some(own) = document.path() else { continue };

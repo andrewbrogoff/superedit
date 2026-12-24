@@ -180,18 +180,18 @@ fn killed_while_typing() {
     let file = folder.join(typist::FILE);
     fs::write(&file, "").unwrap();
     let saved = || typist::count(&fs::read_to_string(&file).unwrap());
-    let start = || {
+    let start = |on_screen| {
         let mut superedit = Superedit::prepare();
         superedit.run("typist", &folder, "");
-        let typist = superedit.meet("interface");
-        (superedit, typist)
+        let mut typist = superedit.meet("interface");
+        let found = typist.next_number();
+        assert!(found >= on_screen, "{on_screen} digits were on the screen, and only {found} came back");
+        (superedit, typist, found)
     };
 
     let mut on_screen = 0;
     for round in 0..8 {
-        let (mut superedit, mut typist) = start();
-        let found = typist.next_number();
-        assert!(found >= on_screen, "{on_screen} digits were on the screen, and only {found} came back");
+        let (mut superedit, mut typist, found) = start(on_screen);
 
         // Each round kills at another moment between two saves.
         let enough = found + 10 + round;
@@ -199,16 +199,17 @@ fn killed_while_typing() {
         let backend = superedit.meet("backend");
         backend.kill();
         backend.wait_until_gone();
+        let backend = superedit.meet("backend");
         typist.wait_for_number(enough + 10);
 
         superedit.kill_interface();
         on_screen = typist.last_number().unwrap_or(enough + 10);
-        superedit.meet("backend").wait_until_gone();
+        backend.wait_until_gone();
         saved(); // Whichever save was the last, all of it is there.
     }
 
-    let (mut superedit, mut typist) = start();
-    typist.wait_for_number(on_screen + 10);
+    let (mut superedit, mut typist, found) = start(on_screen);
+    typist.wait_for_number(found + 10);
     superedit.close_input();
     let last = typist.last_number();
     superedit.meet("backend").wait_until_gone();

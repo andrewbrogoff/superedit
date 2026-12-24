@@ -65,22 +65,39 @@ pub fn typist() {
         pass_time(&mut screen);
     }
     save(&mut screen);
-    if screen.cx.simulate_close() {
-        screen.kill();
-    } else {
-        until(&mut screen, |screen| !screen.is_open());
-    }
+    close(&mut screen);
+    until(&mut screen, |screen| {
+        // The answer to an earlier save can still bring up the question, and that stops the closing.
+        if screen.is_open() && answer_question(screen) {
+            close(screen);
+        }
+        !screen.is_open()
+    });
     writeln!(test, "{typed}").unwrap();
     superedit::finish_cleanup();
 }
 
-/// If the last window died before it heard that its save had worked, superedit asks which text is right.
 fn save(screen: &mut Screen) {
     screen.press("ctrl-s");
-    for button in ["button:Choose", "button:Save mine"] {
-        if screen.sees(button) {
-            screen.click(button);
-        }
+    answer_question(screen);
+}
+
+/// If the last window died before it heard that its save had worked, superedit asks which text is right.
+fn answer_question(screen: &mut Screen) -> bool {
+    if screen.sees("button:Choose") {
+        screen.click("button:Choose");
+    }
+    let is_asked = screen.sees("button:Save mine");
+    if is_asked {
+        screen.click("button:Save mine");
+    }
+    is_asked
+}
+
+/// The window closes at once, or by itself after the save.
+fn close(screen: &mut Screen) {
+    if screen.cx.simulate_close() {
+        screen.cx.update(|window, _| window.remove_window());
     }
 }
 
