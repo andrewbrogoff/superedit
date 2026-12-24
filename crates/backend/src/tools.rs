@@ -11,7 +11,7 @@
 
 use protocol::ToolCommand;
 use std::collections::HashMap;
-use std::env::{self, consts::EXE_SUFFIX};
+use std::env;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
@@ -45,11 +45,12 @@ fn users_command(name: &str) -> Result<Option<Vec<String>>, String> {
 
 fn find_on_path(program: &str) -> Option<String> {
     let path = env::var_os("PATH")?;
+    // On Windows, tools can also be `.cmd` files, as npm makes them, or `.bat` files. The user's setting may name the ending.
+    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
     env::split_paths(&path)
         // An entry like "." would mean a different folder each time, perhaps the opened one.
         .filter(|folder| folder.is_absolute())
-        // On Windows, tools can also be `.cmd` files, as npm makes them, or `.bat` files. The user's setting may name the ending.
-        .flat_map(|folder| [EXE_SUFFIX, ".cmd", ".bat", ""].map(|suffix| folder.join(format!("{program}{suffix}"))))
+        .flat_map(|folder| endings.iter().map(move |ending| folder.join(format!("{program}{ending}"))))
         // Windows cannot start a file without an ending. pyenv has a `python` for other shells beside its `python.bat`.
         .find(|file| file.is_file() && (cfg!(unix) || file.extension().is_some()))?
         .into_os_string()

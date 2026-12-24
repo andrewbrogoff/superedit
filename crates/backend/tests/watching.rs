@@ -355,6 +355,10 @@ fn a_folder_opened_through_a_link_is_watched_but_links_inside_it_are_not_followe
     // News is sorted by name, so news from behind the link called "inside" would come before "last".
     let last = link.join("last");
     fs::write(folder.join("elsewhere/file"), "").unwrap();
+    // Changes the link itself, but not where it leads. macOS may still call the link new, because it was just made.
+    if cfg!(target_os = "linux") {
+        assert!(std::process::Command::new("touch").arg("-h").arg(link.join("inside")).status().unwrap().success());
+    }
     fs::write(&last, "").unwrap();
     let news = interface.wait_for(|event| matches!(event, Event::FileChanged { .. }));
     assert_eq!(news, Event::FileChanged { path: text_of(&last), stamp: Some(stamp("")) });
@@ -363,6 +367,38 @@ fn a_folder_opened_through_a_link_is_watched_but_links_inside_it_are_not_followe
     let file_link = text_of(&link.join("to-a-file"));
     symlink("../elsewhere/file", &file_link).unwrap();
     interface.wait_for(|event| *event == Event::FileChanged { path: file_link.clone(), stamp: Some(stamp("text")) });
+}
+
+/// The system still has news about what was in the folder when a link is there already.
+#[cfg(unix)]
+#[test]
+fn a_link_that_takes_the_place_of_a_folder_leads_nowhere() {
+    let folder = empty_folder("replaced-by-link");
+    let outside = empty_folder("replaced-by-link-outside");
+    for (parent, file) in [(folder.join("a/b"), "old"), (outside.join("b"), "private")] {
+        fs::create_dir_all(&parent).unwrap();
+        fs::write(parent.join(file), "").unwrap();
+    }
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    fs::remove_dir_all(folder.join("a")).unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("a")).unwrap();
+
+    for name in ["last-1", "last-2"] {
+        // News is sorted by name, so news from behind the link would come before this.
+        let last = text_of(&folder.join(name));
+        fs::write(&last, "").unwrap();
+        loop {
+            match interface.next_news() {
+                Event::FileChanged { path, .. } if path == last => break,
+                Event::FileChanged { path, .. } | Event::DirChanged { path } => {
+                    assert!(!path.ends_with("private"), "{path} is outside the open folder");
+                }
+                _ => {}
+            }
+        }
+        fs::write(outside.join("b/private"), "new").unwrap();
+    }
 }
 
 /// A file that does not fit into a document still counts as changed, so an open tab can say so.

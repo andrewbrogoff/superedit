@@ -153,6 +153,10 @@ impl Watch {
         let mut folders = BTreeSet::new();
         let mut files = BTreeSet::new();
         while let Some((path, came_or_went)) = places.pop() {
+            // Late news from a deleted folder, when a link has taken its place. It would lead us out of the open folder.
+            if self.folders_above(&path).any(Path::is_symlink) {
+                continue;
+            }
             if came_or_went
                 && path != self.folder
                 && let Some(parent) = path.parent()
@@ -163,13 +167,13 @@ impl Watch {
             if self.is_ignored(&path) {
                 continue;
             }
-            // The opened folder may be a link itself. A link inside it is never entered.
-            let is_link = path != self.folder && path.is_symlink();
-            if is_link || !path.is_dir() {
-                files.insert(path);
-            } else if came_or_went {
-                // There may have been a file here before, or another folder with other files.
+            let is_folder = path.is_dir();
+            // Where a new folder is now, there may have been a file before, or another folder with other files.
+            if came_or_went || !is_folder {
                 files.insert(path.clone());
+            }
+            // The opened folder may be a link itself. A link inside it is never entered.
+            if came_or_went && is_folder && (path == self.folder || !path.is_symlink()) {
                 if WATCH_EACH_FOLDER {
                     self.watch(&path, RecursiveMode::NonRecursive);
                 }
@@ -179,6 +183,11 @@ impl Watch {
             }
         }
         (folders, files)
+    }
+
+    /// The folders between a path and the open folder.
+    fn folders_above<'a>(&self, path: &'a Path) -> impl Iterator<Item = &'a Path> {
+        path.ancestors().skip(1).take_while(|folder| *folder != self.folder)
     }
 
     /// Whether a path belongs to what tools write for themselves: `.git`, `.cache`, `.zig-cache` and Cargo's `target`.
