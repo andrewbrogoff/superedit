@@ -29,7 +29,7 @@ fn pasting_replaces_what_is_selected() {
     let mut screen = Screen::open("[a| [b|");
     screen.press("ctrl-c ctrl-v").shows("a| b|").press("ctrl-z").shows("[a| [b|");
     // With the pasted text selected, the next letter would replace it.
-    screen.press("ctrl-y").shows("a| b|");
+    screen.press("ctrl-shift-z").shows("a| b|");
 }
 
 #[test]
@@ -93,14 +93,18 @@ fn pasted_lines_leave_the_carets_in_their_columns() {
         .shows("abc\na|b|c")
         .press("ctrl-z")
         .shows("a|b|c")
-        .press("ctrl-y")
+        .press("ctrl-shift-z")
         .shows("abc\na|b|c");
 
     // Two lines at two carets: each gets its own. At three, each gets both.
     let mut screen = Screen::open("on|e\ntw|o\nthree");
     screen.press("ctrl-c ctrl-v").shows("one\non|e\ntwo\ntw|o\nthree");
     let mut screen = Screen::open("on|e\ntw|o\nthree");
-    screen.press("ctrl-c ctrl-alt-down ctrl-v").shows("one\ntwo\non|e\none\ntwo\ntw|o\none\ntwo\nth|ree");
+    screen
+        .press("ctrl-c")
+        .hold_ctrl()
+        .press("ctrl-down ctrl-v")
+        .shows("one\ntwo\non|e\none\ntwo\ntw|o\none\ntwo\nth|ree");
 }
 
 #[test]

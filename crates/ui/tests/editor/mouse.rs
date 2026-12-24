@@ -40,10 +40,11 @@ fn shift_click_extends_the_selection() {
 
 #[test]
 fn alt_click_adds_a_caret_and_escape_keeps_that_one() {
-    let mut screen = Screen::open("abc|\nabc\nabc|");
-    let place = screen.place(1, 1.0);
-    screen.click(place, Modifiers::alt()).shows("abc|\na|bc\nabc|");
-    screen.press("escape").shows("abc\na|bc\nabc");
+    for keys in [Modifiers::alt(), Modifiers::alt() | Modifiers::shift()] {
+        let mut screen = Screen::open("abc|\nabc\nabc|");
+        let place = screen.place(1, 1.0);
+        screen.click(place, keys).shows("abc|\na|bc\nabc|").press("escape").shows("abc\na|bc\nabc");
+    }
 }
 
 #[test]
@@ -293,7 +294,7 @@ enum Event {
 
 fn event() -> impl Strategy<Value = Event> {
     let keys = "left down shift-right ctrl-right pagedown home ctrl-a escape enter tab backspace ctrl-backspace delete ctrl-z \
-        ctrl-y ctrl-c ctrl-x ctrl-v ctrl-alt-down ctrl-alt-up";
+        ctrl-shift-z ctrl-c ctrl-x ctrl-v ctrl+ctrl-down ctrl+ctrl-up";
     let place = || (0.0..300.0f32, -30.0..100.0f32).prop_map(|(x, y)| point(px(x), px(y)));
     let units = || (0..20usize, 0..20usize);
     let text = || prop::sample::select(vec!["", "a", "é", "😀", "你好", "\n"]);

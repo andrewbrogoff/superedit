@@ -48,7 +48,7 @@ fn a_composition_replaces_itself_and_is_one_undo_step() {
 fn two_compositions_are_two_undo_steps() {
     let mut screen = Screen::open("|");
     screen.compose("ni", None).commit("你").compose("hao", None).commit("好").shows("你好|");
-    screen.press("ctrl-z").shows("你|").press("ctrl-z").shows("|").press("ctrl-y ctrl-y").shows("你好|");
+    screen.press("ctrl-z").shows("你|").press("ctrl-z").shows("|").press("ctrl-shift-z ctrl-shift-z").shows("你好|");
 }
 
 #[test]
@@ -93,7 +93,7 @@ fn a_cancelled_composition_leaves_no_trace() {
         });
         screen.shows("|a]");
         assert_eq!(screen.underlined(), 0);
-        screen.press("ctrl-y").shows("|a]");
+        screen.press("ctrl-shift-z").shows("|a]");
         assert_eq!(screen.text(), "a", "a cancelled text must not come back");
         screen.press("ctrl-z").shows("|");
     }
@@ -112,7 +112,7 @@ fn a_refused_composition_is_taken_back_as_a_whole() {
         assert!(screen.marked() == full, "part of the composition is still there");
         assert_eq!(screen.system(|system| system.marked_text_range()), None);
         // The system does not know, and cancels later.
-        screen.commit("").press("ctrl-y ctrl-z");
+        screen.commit("").press("ctrl-shift-z ctrl-z");
         assert!(screen.marked() == full);
     }
 }
@@ -162,7 +162,7 @@ fn a_range_that_ends_before_it_starts_counts_as_none() {
 #[test]
 fn doing_a_composition_again_puts_the_caret_behind_it() {
     let mut screen = Screen::open("[old|");
-    screen.compose("ni", None).commit("你").press("ctrl-z").shows("[old|").press("ctrl-y").shows("你|");
+    screen.compose("ni", None).commit("你").press("ctrl-z").shows("[old|").press("ctrl-shift-z").shows("你|");
 }
 
 /// Windows sends this now and then without any composition.

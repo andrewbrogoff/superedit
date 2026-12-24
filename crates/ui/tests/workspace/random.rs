@@ -45,7 +45,7 @@ const PARTS: [fn(&Fake) -> bool; 5] =
 
 fn step() -> impl Strategy<Value = Step> {
     let file = || prop::sample::select(&FILES[..]);
-    let keys = vec!["ctrl-y", "backspace", "ctrl-a ctrl-x", "ctrl-v", "ctrl-n", "ctrl-w"];
+    let keys = vec!["ctrl-shift-z", "backspace", "ctrl-a ctrl-x", "ctrl-v", "alt-insert", "ctrl-f4"];
     let answers = [&["Save", "Save mine"][..], &["Discard", "Use theirs", "Close the tab"], &["Cancel"]];
     prop_oneof![
         6 => Just(Step::Type),

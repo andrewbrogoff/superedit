@@ -63,6 +63,19 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 [`cleanup`](../crates/app/src/cleanup.rs) says what can still escape.
 
+## Pressing a shortcut
+
+1. GPUI looks the key up in the tables of [`keys`](../crates/ui/src/keys.rs), which differ between a Mac and the other systems. It finds an action,
+   such as `NextTab`, and gives it to the element that has the keyboard, or else to one around it. The outermost one is the `Workspace`.
+2. So something in the window must always have the keyboard. `focus_document` in [`tabs`](../crates/ui/src/tabs.rs) gives it to the document in front.
+   If there is none, the tree gets it, and if that is hidden too, the `Workspace` itself. A question keeps the keyboard until it is answered.
+3. Alt+1, or Cmd+1 on a Mac, calls `files_panel` in [`tree`](../crates/ui/src/tree.rs). It shows the tree and gives it the keyboard. If the tree has that already,
+   it is hidden, and `focus_document` decides who is next.
+4. To add carets, the user presses Ctrl, or Option on a Mac, presses it again and holds it, and then presses Up or Down. GPUI knows such rows of keys: `ctrl ctrl-up`
+   leads to `add_caret_above` in [`editor`](../crates/ui/src/editor.rs). From then on the editor also has the name `AddingCarets`, for which Ctrl+Up
+   (Option+Up on a Mac) does the same, as long as that key is held. `stop_adding_carets` takes the name away when the key is let go, or when
+   the editor or the window loses the keyboard.
+
 ## Typing a character
 
 1. The system gives the typed text to `replace_text_in_range` in [`input`](../crates/ui/src/input.rs). Keys that type nothing, such as arrows,
@@ -190,7 +203,8 @@ The backend will call this crate when the user starts the debugger. It already w
 
 1. `Workspace::save` sends `Save` with the whole text and the stamp of the file as it last saw it. If a save of this document is under way,
    `Document::start_save` keeps the text as it is now, to be sent after that one's answer. A new document first gets a place, which the user
-   chooses. If the text does not get there, `forget_place` takes that back, and the next save asks again.
+   chooses in the dialog that `ask_for_path` in [`workspace`](../crates/ui/src/workspace.rs) opens. While that is open, no second one opens for the
+   same document. If the text does not get there, `forget_place` in the same file takes the place back, and the next save asks again.
 2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
    when the interface repeats a save because the backend died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.

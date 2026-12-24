@@ -51,7 +51,7 @@ fn the_tree_and_the_tabs_show_where_one_is() {
     }
     assert!(screen.sees("front:b.txt") && screen.sees("behind:two.rs"));
     assert!(screen.sees("name:b.txt"), "the keyboard is in the document");
-    screen.press("ctrl-0");
+    screen.press("alt-1");
     assert!(screen.sees("keyboard:b.txt") && screen.sees("name:src"));
     let [src, parts, two] = ["name:src", "name:parts", "name:two.rs"].map(|name| screen.place(name).unwrap().x);
     assert_eq!(
@@ -86,7 +86,7 @@ fn the_tree_can_be_used_with_the_keyboard() {
     screen.shows("part");
 
     // From a file to its folder, past the folder above it.
-    screen.press("ctrl-0 up down down down left left");
+    screen.press("alt-1 up down down down left left");
     assert!(!screen.sees("tree:parts"));
     screen.press("right");
     fake.work(&mut screen);
@@ -100,7 +100,7 @@ fn the_tree_can_be_used_with_the_keyboard() {
     screen.press("up down enter");
     fake.work(&mut screen);
     screen.shows("a");
-    screen.press("ctrl-0 down enter").type_text("!").shows("a");
+    screen.press("alt-1 down enter").type_text("!").shows("a");
     screen.press("escape").type_text("!").shows("!a");
 }
 
@@ -218,10 +218,10 @@ fn closing_a_tab_shows_its_neighbour() {
         screen.click(name);
         fake.work(&mut screen);
     }
-    screen.click("tab:b").press("ctrl-w").shows("c").click("close:a").shows("c");
+    screen.click("tab:b").press("ctrl-f4").shows("c").click("close:a").shows("c");
     screen.click("close:d").shows("c").middle_click("tab:c");
     assert!(screen.texts().is_empty());
-    screen.press("ctrl-tab ctrl-shift-tab ctrl-w ctrl-s up up up enter"); // The keyboard is back in the tree.
+    screen.press("ctrl-tab ctrl-shift-tab ctrl-f4 ctrl-s up up up enter"); // The keyboard is back in the tree.
     fake.work(&mut screen);
     screen.shows("a");
     let closed = |message: &&ToBackend| matches!(message, ToBackend::Close { .. });
@@ -233,7 +233,9 @@ fn without_a_folder_the_user_is_asked_for_one() {
     let fake = Fake::with_files(FILES);
     let mut screen = Screen::empty(fake.connect(), &empty_folder("folder"));
     assert_eq!(fake.state().starts, 0, "there is nothing to do for a backend yet");
-    screen.press("ctrl-n"); // There is no folder that its journal could belong to.
+    screen.press("alt-insert"); // There is no folder that its journal could belong to.
+    screen.press("alt-1");
+    assert!(!screen.sees("tree"), "there are no files to show");
     screen.press("tab").press_button(); // The keyboard reaches the only button.
     screen.cx.simulate_path_prompt_response(|options| {
         assert!(options.directories && !options.files);
