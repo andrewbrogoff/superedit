@@ -10,13 +10,14 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Area | Included |
 | --- | --- |
 | Editor | One window, one folder, lazy file tree, new file, tabs, mouse and keyboard editing, multiple cursors, clipboard, input methods, atomic save, syntax highlighting |
+| Look and feel | A window and shortcuts that are familiar from other IDEs, three themes of our own, find in the file, go to a file by its name. See [look.md](look.md) |
 | Backend | Second process for files, watching and tools; restart without losing text |
 | Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig |
 | Git | Changed files, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
 Out: findings and index (steps 2 and 4, so those crates are not created), the FastAPI prototype (it gates step 4),
-terminal, search, colour themes beyond one built in, colours for code embedded in HTML, settings screen, soft wrap, split panes,
+terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML, settings screen, soft wrap, split panes,
 line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
@@ -448,7 +449,8 @@ One exception: GitHub's Intel Mac cannot open a window, so the ARM Mac opens the
 | 7 editor | 2 | Typing, input methods, mouse, colours. 100,000 lines: 95% of our layout and paint times under 16 ms, measured on Linux in release |
 | 8 Lean (Linux) | 2, 3 | Proofs build, oracle agrees, planted bug caught |
 | 9 app | 6, 7 | Kill either process while typing and while saving: the text is all there, nothing is left running |
-| 10 language, 11 Git and 12 debugger panels | 4, 3, 5 and 9 | Milestones 5, 6 and 7 through the real program |
+| Look and feel: several, listed in [look.md](look.md) | 9 | See there |
+| 10 language, 11 Git and 12 debugger panels | 4, 3, 5, 9 and the new look | Milestones 5, 6 and 7 through the real program |
 | 13 release | 10, 11, 12 | Packaged builds pass PR 9's test |
 
 Two to six run in parallel, as do ten to twelve. A panel PR is two tasks, one per crate: one file in `backend` and one in `ui`.
