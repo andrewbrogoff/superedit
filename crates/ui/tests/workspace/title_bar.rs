@@ -53,8 +53,38 @@ fn the_row_is_there_only_if_the_system_draws_none() {
 #[test]
 fn the_row_has_a_title_before_a_folder_is_open() {
     let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("title-bar"));
+    assert_eq!(screen.cx.window_title().as_deref(), Some("superedit"), "the system draws this one");
     decorate(&mut screen, FREE);
     assert!(screen.sees("title:superedit"));
+}
+
+/// GPUI does not count the title bar and the borders, which are 39 pixels high together on Windows.
+#[test]
+fn the_window_starts_inside_the_part_of_the_screen_that_no_taskbar_covers() {
+    // 2560x1440 at 150%, 1366x768 with the taskbar at the left, and a second screen that is much larger than the window.
+    for (x, y, width, height) in
+        [(0.0, 0.0, 1706.7, 920.0), (62.0, 0.0, 1304.0, 768.0), (-3840.0, 25.0, 3840.0, 2135.0)]
+    {
+        let visible = Bounds { origin: point(px(x), px(y)), size: size(px(width), px(height)) };
+        let place = ui::first_place(visible);
+        let with_borders = place.dilate(px(20.0));
+        assert_eq!(visible.intersect(&with_borders), with_borders, "{visible:?}");
+        assert_eq!(
+            place.size,
+            size(px(1536.0_f32.min(width - 64.0)), px(1095.0_f32.min(height - 64.0))),
+            "{visible:?}"
+        );
+    }
+}
+
+#[test]
+fn text_is_still_in_view_in_the_smallest_window() {
+    let (_, mut screen) = edit_one();
+    decorate(&mut screen, Decorations::Server);
+    screen.cx.simulate_resize(ui::LEAST_SIZE);
+    screen.cx.run_until_parked();
+    assert!(screen.sees("panel") && screen.sees("tab:a"));
+    assert_eq!(type_after_click(&mut screen, 6.0), "1ax");
 }
 
 #[test]

@@ -1,10 +1,11 @@
 //! The superedit program. It reads the command line and starts the interface, or the backend if the interface asks for that.
 
-use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+use std::{env, panic};
 use superedit::{connect, finish_cleanup, folder_to_open, run_backend, state_folder};
+use ui::tell_without_window;
 
 const USAGE: &str = "usage: superedit [folder]
        superedit --smoke
@@ -23,18 +24,20 @@ fn main() -> ExitCode {
         }
         [folder] if !folder.as_encoded_bytes().starts_with(b"-") => (Some(folder), false),
         _ => {
-            eprintln!("{USAGE}");
+            tell_without_window(USAGE);
             return ExitCode::from(2);
         }
     };
     match options(folder, smoke) {
         Ok(options) => {
+            // On Windows, GPUI panics if there is no graphics driver.
+            panic::set_hook(Box::new(|panic| tell_without_window(panic)));
             ui::run(connect, options);
             finish_cleanup();
             ExitCode::SUCCESS
         }
         Err(reason) => {
-            eprintln!("superedit: {reason}");
+            tell_without_window(format!("superedit: {reason}"));
             ExitCode::FAILURE
         }
     }

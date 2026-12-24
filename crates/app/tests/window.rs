@@ -125,3 +125,33 @@ fn without_graphics_drivers_the_program_gives_the_reason_and_ends() {
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8(output.stderr).unwrap().contains("surface"));
 }
+
+/// Explorer has no console either, so what it starts would get one of its own, and a terminal would open for that.
+#[cfg(windows)]
+#[test]
+fn no_terminal_opens_when_the_program_that_starts_superedit_has_none() {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x8;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CHILD: &str = "SUPEREDIT_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let mut detached = Command::new(std::env::current_exe().unwrap());
+        detached.args(["--exact", "no_terminal_opens_when_the_program_that_starts_superedit_has_none", "--nocapture"]);
+        let output = run(detached.env(CHILD, "").creation_flags(DETACHED_PROCESS));
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+    let mut child = superedit().arg("--smoke").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    assert!(lines.any(|line| line.unwrap() == "in colour"));
+    // Each console belongs to a program with this name, which is a child of the first one that uses the console.
+    let query = format!(
+        "@(Get-CimInstance Win32_Process -Filter \"Name='conhost.exe' and ParentProcessId={}\").Count",
+        child.id()
+    );
+    let consoles =
+        run(Command::new("powershell").args(["-NoProfile", "-Command", &query]).creation_flags(CREATE_NO_WINDOW));
+    drop(child.stdin.take()); // This closes the window.
+    assert!(finish(child).status.success());
+    assert_eq!(String::from_utf8(consoles.stdout).unwrap().trim(), "0");
+}

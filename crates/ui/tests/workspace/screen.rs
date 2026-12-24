@@ -68,8 +68,13 @@ impl Screen {
     pub fn press(&mut self, keys: &str) -> &mut Self {
         let keys: Vec<_> =
             keys.split(' ').map(|key| if cfg!(target_os = "macos") { on_mac(key) } else { key.into() }).collect();
-        self.cx.simulate_keystrokes(&keys.join(" "));
+        self.press_exactly(&keys.join(" "));
         self
+    }
+
+    /// Presses these keys on whichever system the test runs. `alt-1` is the one above the letters, which has a character on Windows.
+    pub fn press_exactly(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(&keys.replace("alt-1", "alt-1->1"));
     }
 
     /// Presses and releases Enter on a button that has the focus.
