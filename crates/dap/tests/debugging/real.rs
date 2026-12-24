@@ -168,15 +168,24 @@ fn zig() {
     story(lldb(), &source, &build(&source));
 }
 
+/// Counts the files that a js-debug with this number has in the temporary folder. It deletes them if it is asked to end.
+fn sockets_of(js_debug: u32) -> usize {
+    let start = format!("node-cdp.{js_debug}-");
+    let files = fs::read_dir(env::temp_dir()).unwrap().flatten();
+    files.filter(|file| file.file_name().to_string_lossy().starts_with(&start)).count()
+}
+
 /// Sets a breakpoint while the program runs, then stops the program while it is paused, and once more while it runs.
 /// The child of the program must end too.
 fn endless(adapter: Adapter, source: &Path, program: &str) {
     let path = source.to_str().unwrap().to_string();
     let line = line_of(source, "turn += 1");
+    let is_js_debug = matches!(adapter, Adapter::JsDebug(_));
     for pause in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port().to_string();
         let mut user = launch(adapter.clone(), program, &[&port], vec![]);
+        let pid = user.wait_for(|event| if let Event::DebugStarted { pid } = event { *pid } else { None });
         let mut program = BufReader::new(accept(&listener));
         let mut directory = String::new();
         program.read_line(&mut directory).unwrap();
@@ -190,8 +199,10 @@ fn endless(adapter: Adapter, source: &Path, program: &str) {
             assert_at(&user.stack(thread)[0], source, line);
             user.wait_for_breakpoints(&path, &[Some(line)]);
         }
+        assert_eq!(sockets_of(pid), usize::from(cfg!(unix) && is_js_debug));
         let events = user.stop().1;
         last_event_is_the_end(&events);
+        assert_eq!(sockets_of(pid), 0, "js-debug had no time to tidy up");
         assert_eq!(events.last(), Some(&Event::DebugEnded { exit: None }), "it was stopped, so its code says nothing");
         expect_end(program.into_inner());
         expect_end(child.into_inner());

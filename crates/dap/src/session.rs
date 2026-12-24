@@ -509,7 +509,7 @@ impl Debugger {
         let exit = self.exit;
         // Not left to the debugger, because lldb-dap would end only the program itself and not what that has started.
         // js-debug would end with its program here, so it is asked first.
-        if !self.in_control || !self.adapter.is_js_debug() {
+        if !self.adapter.is_js_debug() {
             self.end_program();
         }
         let program = self.pid;
@@ -520,10 +520,10 @@ impl Debugger {
             let request = self.tell_adapter(command, arguments);
             let deadline = Instant::now() + GRACE;
             while self.in_control && self.answers[&request].is_none() && self.receive(deadline) {}
-            // If the launch failed, we may have heard of the program only now. And js-debug forgets what its program has started.
-            self.pid = self.pid.or(program);
-            self.end_program();
         }
+        // If the launch failed, we may have heard of the program only now. And js-debug forgets what its program has started.
+        self.pid = self.pid.or(program);
+        self.end_program();
         self.process = None;
         if self.started {
             self.tell(Event::DebugEnded { exit });

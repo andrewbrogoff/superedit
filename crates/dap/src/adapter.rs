@@ -122,7 +122,7 @@ impl Process {
         let mut child =
             command.spawn().map_err(|error| failed(format!("could not start {}: {error}", tool.program)))?;
         let (sender, complaint) = channel();
-        printed(child.stderr().take(), move |line| sender.send(line).is_ok());
+        printed(child.stderr().take(), move |line| !line.is_empty() && sender.send(line).is_ok());
         if adapter.is_js_debug() {
             let inputs = inputs.clone();
             printed(child.stdout().take(), move |line| {
@@ -220,19 +220,18 @@ fn write_messages(mut input: impl Write + Send + 'static) -> Sender<Value> {
     sender
 }
 
-/// Tells each line that an adapter prints, until `tell` wants no more or there were too many. The end is told as an empty line.
+/// Tells each line that an adapter prints, until `tell` wants no more. The end, or too much text, is told as an empty line.
 fn printed(stream: Option<impl Read + Send + 'static>, mut tell: impl FnMut(String) -> bool + Send + 'static) {
     let mut stream = BufReader::new(stream.expect("all three streams are pipes"));
     thread::spawn(move || {
         let mut start = stream.by_ref().take(MAX_PRINTED);
-        loop {
+        let mut next_line = || {
             let mut line = Vec::new();
             // After an error, what was read before it is still worth showing.
             let _ = start.read_until(b'\n', &mut line);
-            if !tell(String::from_utf8_lossy(&line).into_owned()) || line.is_empty() {
-                break;
-            }
-        }
+            String::from_utf8_lossy(&line).into_owned()
+        };
+        while tell(next_line()) {}
         // Whoever waits for more need not wait until the rest is read.
         drop(tell);
         // Nobody needs the rest, but an adapter whose pipe is full would freeze.
