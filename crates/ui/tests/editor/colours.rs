@@ -1,22 +1,15 @@
 //! Syntax colours, and that they stay right while the text is edited.
 
-use crate::painted::paint;
+use crate::painted::{Painted, paint_after};
+use crate::picture::contrast;
 use crate::screen::{LINE, Screen, press_key};
-use gpui::{Hsla, OperatingSystem, Rgba, px, rgb, size};
+use gpui::{OperatingSystem, WindowAppearance, px, size};
 use proptest::prelude::*;
 use text::Buffer;
-use ui::Language;
+use ui::{Language, Syntax};
 
-const KEYWORD: u32 = 0xd29bd0;
-const STRING: u32 = 0xe0a080;
-const COMMENT: u32 = 0x8fb879;
-const NUMBER: u32 = 0xb5cea8;
-const CONSTANT: u32 = 0x79b8ff;
-const FUNCTION: u32 = 0xdcdcaa;
-const TYPE: u32 = 0x4ec9b0;
-const PROPERTY: u32 = 0x9cdcfe;
-const ESCAPE: u32 = 0xe3c078;
-const PLAIN: u32 = 0xd4d4d4;
+/// `paint_after` has the keys of the system that runs the tests.
+const SELECT_ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
 
 const PYTHON: &str = "# note\ndef area(r):\n    return 3.14 * r ** 2 if r else f\"{r}\\n\"\nLIMIT = 'é'\n";
 const JAVASCRIPT: &str = "// note\nconst area = (r) => `${r} é`;\nclass Shape { size() { return 42; } }\n";
@@ -44,95 +37,128 @@ fn open(text: &str, language: Language) -> Screen {
 }
 
 impl Screen {
-    fn colours(&self) -> Vec<Hsla> {
+    fn syntax(&self) -> Vec<Syntax> {
         self.cx.read(|cx| {
             let editor = self.editor.read(cx);
-            editor.colours(0..editor.buffer().len())
+            editor.syntax(0..editor.buffer().len())
         })
     }
 
-    /// The colour of a word, which must have only one.
+    /// What a word is, which must be the same for all of it.
     #[track_caller]
-    fn colour_of(&self, word: &str) -> Hsla {
+    fn syntax_of(&self, word: &str) -> Syntax {
         let start = self.text().find(word).unwrap();
-        let colours = &self.colours()[start..start + word.len()];
-        assert!(colours.iter().all(|colour| *colour == colours[0]), "{word} has several colours");
-        colours[0]
+        let syntax = &self.syntax()[start..start + word.len()];
+        assert!(syntax.iter().all(|one| *one == syntax[0]), "{word} is several things");
+        syntax[0]
+    }
+}
+
+/// Both have a background of their own, and the selection is on top.
+#[test]
+fn a_selection_can_be_seen_on_the_line_of_the_caret() {
+    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
+        let behind = |keys| {
+            let painted = paint_after(keys, appearance, "word", None, 800.0);
+            painted.iter().find(|painted| painted.character == 'w').unwrap().behind
+        };
+        let contrast = contrast(behind(SELECT_ALL), behind(""));
+        assert!(contrast > 1.2, "{contrast} in {appearance:?}");
     }
 }
 
 #[test]
 fn every_language_has_its_colours() {
-    let expected: &[(Language, &[(&str, u32)])] = &[
+    let expected: &[(Language, &[(&str, Syntax)])] = &[
         (
             Language::Python,
             &[
-                ("# note", COMMENT),
-                ("def", KEYWORD),
-                ("area", FUNCTION),
-                ("3.14", NUMBER),
-                ("\\n", ESCAPE),
-                ("'é'", STRING),
+                ("# note", Syntax::Comment),
+                ("def", Syntax::Keyword),
+                ("area", Syntax::Function),
+                ("3.14", Syntax::Number),
+                ("\\n", Syntax::Number),
+                ("'é'", Syntax::String),
             ],
         ),
         (
             Language::JavaScript,
             &[
-                ("// note", COMMENT),
-                ("const", KEYWORD),
-                ("area", FUNCTION),
-                ("{r}", PLAIN),
-                (" é`", STRING),
-                ("42", NUMBER),
+                ("// note", Syntax::Comment),
+                ("const", Syntax::Keyword),
+                ("area", Syntax::Function),
+                ("{r}", Syntax::Plain),
+                (" é`", Syntax::String),
+                ("42", Syntax::Number),
             ],
         ),
         (
             Language::Html,
-            &[("<!-- note -->", COMMENT), ("p", CONSTANT), ("class", PROPERTY), ("é", STRING), ("text", PLAIN)],
+            &[
+                ("<!-- note -->", Syntax::Comment),
+                ("p", Syntax::Keyword),
+                ("class", Syntax::Function),
+                ("é", Syntax::String),
+                ("text", Syntax::Plain),
+            ],
         ),
-        (Language::Css, &[("/* note */", COMMENT), ("color", PROPERTY), ("\"é\"", STRING), ("@media", KEYWORD)]),
+        (
+            Language::Css,
+            &[
+                ("/* note */", Syntax::Comment),
+                ("color", Syntax::Plain),
+                ("\"é\"", Syntax::String),
+                ("@media", Syntax::Keyword),
+            ],
+        ),
         (
             Language::Rust,
             &[
-                ("// note", COMMENT),
-                ("fn", KEYWORD),
-                ("area", FUNCTION),
-                ("Shape", TYPE),
-                ("\"é", STRING),
-                ("\\n", ESCAPE),
+                ("// note", Syntax::Comment),
+                ("fn", Syntax::Keyword),
+                ("area", Syntax::Function),
+                ("Shape", Syntax::Type),
+                ("\"é", Syntax::String),
+                ("\\n", Syntax::Number),
             ],
         ),
         (
             Language::C,
             &[
-                ("// note", COMMENT),
-                ("return", KEYWORD),
-                ("area", FUNCTION),
-                ("int", TYPE),
-                ("LIMIT", CONSTANT),
-                ("42", NUMBER),
+                ("// note", Syntax::Comment),
+                ("return", Syntax::Keyword),
+                ("area", Syntax::Function),
+                ("int", Syntax::Type),
+                ("LIMIT", Syntax::Number),
+                ("42", Syntax::Number),
             ],
         ),
         (
             Language::Cpp,
             &[
-                ("// note", COMMENT),
-                ("class", KEYWORD),
-                ("int", TYPE),
-                ("return", KEYWORD),
-                ("42", NUMBER),
-                ("\"é\"", STRING),
+                ("// note", Syntax::Comment),
+                ("class", Syntax::Keyword),
+                ("int", Syntax::Type),
+                ("return", Syntax::Keyword),
+                ("42", Syntax::Number),
+                ("\"é\"", Syntax::String),
             ],
         ),
         (
             Language::Zig,
-            &[("// note", COMMENT), ("return", KEYWORD), ("Shape", TYPE), ("size", PROPERTY), ("42", NUMBER)],
+            &[
+                ("// note", Syntax::Comment),
+                ("return", Syntax::Keyword),
+                ("Shape", Syntax::Type),
+                ("size", Syntax::Plain),
+                ("42", Syntax::Number),
+            ],
         ),
     ];
     for ((language, text), (_, words)) in SAMPLES.iter().zip(expected) {
         let screen = open(text, *language);
-        for (word, colour) in *words {
-            assert_eq!(screen.colour_of(word), rgb(*colour).into(), "{word} in {language:?}");
+        for (word, syntax) in *words {
+            assert_eq!(screen.syntax_of(word), *syntax, "{word} in {language:?}");
         }
     }
 }
@@ -141,12 +167,12 @@ fn every_language_has_its_colours() {
 #[test]
 fn a_small_name_in_zig_is_not_a_type() {
     let screen = open("const a = b;", Language::Zig);
-    assert_eq!(screen.colour_of("b"), rgb(PLAIN).into());
+    assert_eq!(screen.syntax_of("b"), Syntax::Plain);
 }
 
 #[test]
 fn text_without_a_language_is_plain() {
-    assert_eq!(Screen::open("fn").colours(), [rgb(PLAIN).into(); 2]);
+    assert_eq!(Screen::open("fn").syntax(), [Syntax::Plain; 2]);
 }
 
 /// Presses a key without giving the other thread any time.
@@ -157,12 +183,12 @@ fn press_only(screen: &mut Screen, key: &'static str) {
 #[test]
 fn colours_stay_on_their_words_while_the_document_is_read_again() {
     let mut screen = open(" \"é\" 1", Language::Rust);
-    let (string, number) = (screen.colour_of("\"é\""), screen.colour_of("1"));
+    let (string, number) = (screen.syntax_of("\"é\""), screen.syntax_of("1"));
     press_only(&mut screen, "x");
     press_only(&mut screen, "enter");
-    assert_eq!((screen.colour_of("\"é\""), screen.colour_of("1")), (string, number));
+    assert_eq!((screen.syntax_of("\"é\""), screen.syntax_of("1")), (string, number));
     press_only(&mut screen, "backspace");
-    assert_eq!((screen.colour_of("\"é\""), screen.colour_of("1")), (string, number));
+    assert_eq!((screen.syntax_of("\"é\""), screen.syntax_of("1")), (string, number));
 }
 
 #[test]
@@ -170,10 +196,10 @@ fn colours_stay_on_their_words_also_with_several_carets() {
     let mut screen = Screen::with("|\"é\" |2", Some(Language::Rust), size(px(800.0), px(LINE)));
     press_only(&mut screen, "tab");
     screen.shows("    |\"é\"     |2");
-    let mut expected = vec![rgb(PLAIN); 14];
-    expected[4..8].fill(rgb(STRING));
-    expected[13] = rgb(CONSTANT);
-    assert_eq!(screen.colours(), expected.into_iter().map(Hsla::from).collect::<Vec<_>>());
+    let mut expected = vec![Syntax::Plain; 14];
+    expected[4..8].fill(Syntax::String);
+    expected[13] = Syntax::Number;
+    assert_eq!(screen.syntax(), expected);
 }
 
 /// What a user may do between two drawings: press a key, or give the other thread some time.
@@ -203,41 +229,27 @@ proptest! {
             }
         }
         screen.cx.run_until_parked();
-        prop_assert_eq!(screen.colours(), open(&screen.text(), language).colours(), "{}", screen.text());
+        prop_assert_eq!(screen.syntax(), open(&screen.text(), language).syntax(), "{}", screen.text());
     }
 }
 
-/// The contrast that the accessibility guidelines ask for (WCAG 2, level AA).
+/// The contrast that the accessibility guidelines ask for.
 #[test]
-fn every_colour_is_easy_to_read_also_when_selected() {
-    let mut screen = open("a", Language::Rust);
-    screen.press("ctrl-a");
-    let quads = screen.cx.update(|window, _| window.painted_quads());
-    let solid = |quad: &gpui::Quad| quad.background.as_solid().unwrap();
-    let background = solid(quads.first().unwrap());
-    let selection = solid(quads.iter().find(|quad| solid(quad).a < 1.0).unwrap());
-    let selected = background.blend(selection);
-    assert!(contrast(background, selected) > 1.3, "a selection must be easy to see");
-
-    for number_or_letter in paint("a\nb", None, 800.0) {
-        assert!(contrast(number_or_letter.colour.unwrap(), background) >= 4.5, "{number_or_letter:?}");
-    }
-    for (language, text) in SAMPLES {
-        for colour in open(text, *language).colours() {
-            for behind in [background, selected] {
-                let contrast = contrast(colour, behind);
-                assert!(contrast >= 4.5, "{contrast} for {:?} in {language:?}", Rgba::from(colour));
+fn everything_is_easy_to_read_in_both_themes_also_when_selected() {
+    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
+        for (language, text) in SAMPLES {
+            let plain = paint_after("", appearance, text, Some(*language), 800.0);
+            let selected = paint_after(SELECT_ALL, appearance, text, Some(*language), 800.0);
+            for painted in plain.iter().chain(&selected) {
+                let contrast = contrast(painted.colour.unwrap(), painted.behind);
+                assert!(contrast >= 4.5, "{contrast} for {painted:?} in {language:?}, {appearance:?}");
             }
+            // Not in the first line, because that has the caret and so another background.
+            let behind_text = |all: &[Painted]| all.iter().rfind(|painted| painted.column == 4).unwrap().behind;
+            assert!(
+                contrast(behind_text(&plain), behind_text(&selected)) > 1.3,
+                "a selection must be easy to see: {appearance:?}"
+            );
         }
     }
-}
-
-fn contrast(one: Hsla, other: Hsla) -> f32 {
-    let brightness = |colour: Hsla| {
-        let Rgba { r, g, b, .. } = colour.into();
-        let linear = |part: f32| if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) };
-        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-    };
-    let (one, other) = (brightness(one), brightness(other));
-    (one.max(other) + 0.05) / (one.min(other) + 0.05)
 }

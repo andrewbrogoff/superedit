@@ -2,11 +2,12 @@
 //!
 //! Some desktops leave these to the program, above all GNOME on Wayland. Everywhere else, nothing here is drawn.
 
+use crate::button::sign_button;
 use crate::document::name_of;
-use crate::theme;
+use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    Context, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Role, Stateful, Tiling, Window, div,
+    App, Context, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Stateful, Tiling, Window, div,
     prelude::*, px, rgb,
 };
 
@@ -38,6 +39,7 @@ impl Workspace {
 
     pub(crate) fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         own_tiling(window)?;
+        let theme = theme(cx);
         let title = self.window_title();
         let title = div()
             .debug_selector(|| format!("title:{title}"))
@@ -53,17 +55,17 @@ impl Workspace {
             .child(title);
 
         let supported = window.window_controls();
-        let line = div().w(px(10.0)).h(px(1.0)).bg(rgb(theme::TEXT));
-        let minimise = button("Minimise", line).on_click(|_, window, _| window.minimize_window());
-        let square = div().size(px(10.0)).border_1().border_color(rgb(theme::TEXT));
-        let zoom = button("Maximise or restore", square).on_click(|_, window, _| window.zoom_window());
-        let close = button("Close", div().text_size(px(20.0)).pb_1().child("×"));
+        let line = div().w(px(10.0)).h(px(1.0)).bg(rgb(theme.text));
+        let minimise = button("Minimise", line, cx).on_click(|_, window, _| window.minimize_window());
+        let square = div().size(px(10.0)).border_1().border_color(rgb(theme.text));
+        let zoom = button("Maximise or restore", square, cx).on_click(|_, window, _| window.zoom_window());
+        let close = button("Close", div().text_size(px(20.0)).pb_1().child("×"), cx);
         let close = close.on_click(cx.listener(|workspace, _, window, cx| {
             if workspace.may_close(window, cx) {
                 window.remove_window(); // It asks nobody.
             }
         }));
-        let row = div().flex().flex_none().h(HEIGHT).border_b_1().border_color(rgb(theme::BORDER)).child(title);
+        let row = div().flex().flex_none().h(HEIGHT).border_b_1().border_color(rgb(theme.border)).child(title);
         // A question may be open below. It keeps the keyboard.
         let row = row.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         let row = row.when(supported.minimize, |row| row.child(minimise));
@@ -71,19 +73,8 @@ impl Workspace {
     }
 }
 
-fn button(name: &'static str, sign: Div) -> Stateful<Div> {
-    div()
-        .id(name)
-        .debug_selector(|| format!("window:{name}"))
-        .role(Role::Button)
-        .aria_label(name)
-        .w(px(40.0))
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(|button| button.bg(rgb(theme::HOVER)))
-        .child(sign)
+fn button(name: &'static str, sign: Div, cx: &App) -> Stateful<Div> {
+    sign_button(name, name, None, sign, false, cx).debug_selector(|| format!("window:{name}")).w(px(40.0)).h_full()
 }
 
 /// What the mouse can take hold of to resize the window, at each side that touches nothing.

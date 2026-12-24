@@ -97,7 +97,7 @@ impl World {
         let state_dir = empty_folder("random");
         let mut screen = fake.open(&state_dir);
         for row in ["tree:src", "tree:two.txt", "tree:one.txt"] {
-            screen.click(row);
+            screen.double_click(row);
             fake.work(&mut screen);
         }
         let known = fake.state().disk.clone().into_iter().collect();
@@ -116,7 +116,8 @@ impl World {
         match step {
             Step::Type => drop(self.screen.type_text(&new)),
             Step::Press(keys) => drop(self.screen.press(keys)),
-            Step::Open(row) => drop(self.click(row)),
+            Step::Open(row) if self.screen.sees(row) => drop(self.screen.double_click(row)),
+            Step::Open(_) => {}
             Step::Answer(answers) => self.answer(answers),
             Step::CloseWindow => self.close_window(),
             Step::WindowDies => self.window_dies(),

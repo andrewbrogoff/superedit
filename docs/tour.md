@@ -21,7 +21,9 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
-   [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front, and the lines of [`notice`](../crates/ui/src/notice.rs).
+   [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
+   the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
+   All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
    except in full screen.
 5. Closing the window ends the program, but first the user is asked about unsaved text. Then `finish_cleanup` closes the outbox of each backend, which
@@ -29,8 +31,8 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
 
 ## Opening a file
 
-1. A click on a file in the tree calls `open_file`. If the file has a tab, that is shown. Otherwise `Workspace::ask` sends `ReadFile` and
-   notes in `asked` what the request was for.
+1. A double click on a file in the [`tree`](../crates/ui/src/tree.rs) calls `open_file`, and so does Enter. A single click only selects it.
+   If the file has a tab, that is shown. Otherwise `Workspace::ask` sends `ReadFile` and notes in `asked` what the request was for.
 2. The answer arrives in `receive` in [`backend`](../crates/ui/src/backend.rs), and `answered` finds the note. An answer for a tab that was closed
    meanwhile is dropped here.
 3. `show_file` makes a [`Document`](../crates/ui/src/document.rs) with the text and the stamp of the file, and an `Editor` that shows it.
@@ -108,19 +110,28 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 ## Drawing the document
 
 1. GPUI calls `lay_out` in [`drawing`](../crates/ui/src/drawing.rs) with the size of the window. If a caret was moved, it scrolls there first.
-2. For each line in view, `lay_out_row` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) gives the colours, for many lines at once.
+2. For each line in view, `lay_out_row` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
+   lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
-3. The result is a `Screen`. `paint` draws it: line numbers, selections, text, and then the carets.
+   The font is part of the program: [`font`](../crates/ui/src/font.rs) loads it at the start.
+3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
 
 ## Colouring code
 
 1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.
-2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::colours` asks only for the lines in view.
+2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. Then the changed parts are
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
+
+## Changing between dark and light
+
+1. The system says at the start and after each change whether it wants a dark or a light window. A Linux desktop may say it a moment later, or never.
+   Until then the window is light.
+2. The `Workspace` passes that on to `set_appearance` in [`theme`](../crates/ui/src/theme.rs), which chooses one of the two themes and has the window drawn again.
+3. All colours are in that file. Whatever is drawn calls `theme` for them each time and keeps none, so no old colour can stay on the screen.
 
 ## Getting unsaved text back after a crash
 

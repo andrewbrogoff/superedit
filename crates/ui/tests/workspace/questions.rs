@@ -36,7 +36,7 @@ fn a_folder_is_asked_about_once() {
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
     assert!(!is_trusted(&fake) && !screen.sees("button:Do not trust"));
     fake.work(&mut screen);
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.type_text("1").press("ctrl-s");
     fake.work(&mut screen);
@@ -91,7 +91,7 @@ fn windows_that_answer_at_the_same_moment_keep_all_answers() {
 fn a_question_is_answered_with_the_keyboard_and_nothing_behind_it_is_reached() {
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&empty_folder("questions"));
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.type_text("1").press("ctrl-f4").type_text("x").click("tab:a").press("ctrl-f4");
     screen.shows("1a");
@@ -134,7 +134,7 @@ fn problems_of_tools_stay_until_they_are_over() {
 fn a_backend_that_keeps_ending_is_started_again_only_a_few_times() {
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&empty_folder("restarts"));
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.type_text("1");
     for _ in 0..5 {
@@ -173,10 +173,10 @@ fn a_new_backend_is_told_everything_again() {
     let fake = Fake::with_files(&[("a", "a"), ("b", "b"), ("c", "c")]);
     let mut screen = fake.open(&empty_folder("restarts"));
     for name in ["tree:c", "tree:a"] {
-        screen.click(name);
+        screen.double_click(name);
         fake.work(&mut screen);
     }
-    screen.type_text("1").press("ctrl-s").type_text("2").wait(60).click("tree:b"); // The old one has the newest text.
+    screen.type_text("1").press("ctrl-s").type_text("2").wait(60).double_click("tree:b"); // The old one has the newest text.
     fake.saves();
     fake.state().received.clear();
     fake.write("a", Some("theirs")); // Nobody says so, because the backend is dead.

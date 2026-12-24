@@ -90,7 +90,7 @@ fn open_three(os: OperatingSystem) -> Screen {
     screen.click("button:Trust");
     fake.work(&mut screen);
     for name in ["tree:a", "tree:b", "tree:c"] {
-        screen.click(name);
+        screen.double_click(name);
         fake.work(&mut screen);
     }
     let undo = if os == OperatingSystem::Mac { "cmd-z" } else { "ctrl-z" };
@@ -202,7 +202,7 @@ fn the_answer_to_a_question_that_replaced_another_gives_the_keyboard_back() {
             let mut screen = Screen::open(fake.connect(), &empty_folder("focus"), FOLDER);
             screen.press("escape");
             fake.work(&mut screen);
-            screen.click("tree:a");
+            screen.double_click("tree:a");
             fake.work(&mut screen);
             screen.type_text("1");
             fake.write("a", Some("theirs"));
@@ -222,10 +222,10 @@ fn a_button_that_goes_away_gives_the_keyboard_back() {
     let fake = Fake::with_files(&[("a", "a"), ("photo", NOT_TEXT)]);
     let mut screen = fake.open(&empty_folder("focus"));
     for name in ["tree:photo", "tree:a"] {
-        screen.click(name);
+        screen.double_click(name);
         fake.work(&mut screen);
     }
-    screen.press("alt-1 tab").press_button();
+    screen.press("alt-1 tab tab").press_button(); // The first one is on the button that closes the tab.
     assert!(!screen.sees("button:Dismiss"));
     screen.type_text("!").shows("!a");
 }
@@ -236,10 +236,10 @@ fn a_key_pressed_before_the_window_is_drawn_again_reaches_the_document() {
     let fake = Fake::with_files(&[("a", "a"), ("photo", NOT_TEXT)]);
     let mut screen = fake.open(&empty_folder("focus"));
     for name in ["tree:photo", "tree:a"] {
-        screen.click(name);
+        screen.double_click(name);
         fake.work(&mut screen);
     }
-    screen.press("alt-1 tab");
+    screen.press("alt-1 tab tab");
     screen.cx.update(|window, cx| {
         let enter = Keystroke::parse("enter").unwrap();
         window.dispatch_keystroke(enter.clone(), cx);
@@ -258,7 +258,7 @@ fn a_file_that_opens_behind_a_question_has_the_keyboard_after_the_answer() {
     let mut screen = Screen::open(fake.connect(), &empty_folder("focus"), FOLDER);
     screen.press("escape");
     fake.work(&mut screen);
-    screen.click("tree:a").press("alt-1").click("button:Trust…");
+    screen.double_click("tree:a").press("alt-1").click("button:Trust…");
     fake.work(&mut screen);
     screen.type_text("x").click("button:Trust").type_text("!").shows("!a");
 }

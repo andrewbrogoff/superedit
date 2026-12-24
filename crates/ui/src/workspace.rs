@@ -13,6 +13,8 @@ use crate::editor::{Edited, Editor};
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
+use crate::tabs::TabsInView;
+use crate::theme::set_appearance;
 use crate::tree::Tree;
 use crate::{Link, trust};
 use gpui::{
@@ -44,6 +46,7 @@ pub struct Workspace {
     /// The tab in front, as an index into `editors`. It means nothing while there are none.
     pub(crate) active: usize,
     pub(crate) tabs_scroll: ScrollHandle,
+    pub(crate) tabs_in_view: TabsInView,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     /// What outside tools cannot do at the moment, by the name of the tool.
@@ -76,8 +79,9 @@ impl Workspace {
             cx.defer_in(window, |_, window, _| window.refresh());
         })
         .detach();
+        set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
-        cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let workspace = cx.weak_entity();
@@ -94,6 +98,7 @@ impl Workspace {
             editors: Vec::new(),
             active: 0,
             tabs_scroll: ScrollHandle::new(),
+            tabs_in_view: TabsInView::default(),
             messages: Vec::new(),
             tool_problems: BTreeMap::new(),
             sync: Task::ready(()),

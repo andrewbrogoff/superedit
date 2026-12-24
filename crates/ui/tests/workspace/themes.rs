@@ -1,0 +1,260 @@
+//! Dark and light: that the window follows the system, and that everything in it can be read.
+
+use crate::fake::{FOLDER, Fake, NOT_TEXT};
+use crate::picture::{ICON, Picture, Studio, contrast};
+use crate::screen::{Screen, empty_folder};
+use gpui::{
+    AnyWindowHandle, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, Size, VisualContext, WindowAppearance, point, px, size,
+};
+use std::path::Path;
+use std::time::Duration;
+use ui::Workspace;
+
+const WINDOW: Size<Pixels> = size(px(1200.0), px(600.0));
+
+struct Window {
+    studio: Studio,
+    fake: Fake,
+    handle: AnyWindowHandle,
+}
+
+impl Window {
+    /// Opens a folder in which everything there is to see is a few keys away. The question about trust is open.
+    fn open(appearance: WindowAppearance) -> Self {
+        let fake = Fake::with_files(&[
+            ("src/lib.rs", ""),
+            ("a.rs", "// note\nfn area(r: Shape) { let s = \"\\n\"; r.x + 1 }\n"),
+            ("photo.png", NOT_TEXT),
+        ]);
+        let mut studio = Studio::new();
+        studio.cx.update(ui::bind_keys);
+        let (connect, state_dir) = (fake.connect(), empty_folder("themes"));
+        let window = studio.cx.open_window(WINDOW, |window, cx| {
+            gpui::AppContext::new(cx, |cx| {
+                let mut workspace = Workspace::new(connect, state_dir, window, cx);
+                workspace.open_folder(Path::new(FOLDER), window, cx);
+                workspace
+            })
+        });
+        let mut window = Self { studio, fake, handle: window.unwrap().into() };
+        window.want(appearance);
+        window
+    }
+
+    fn want(&mut self, appearance: WindowAppearance) {
+        self.studio.cx.update(|cx| ui::set_appearance(appearance, cx));
+    }
+
+    fn press(&mut self, keys: &'static str) {
+        for key in keys.split(' ') {
+            let key = match key {
+                "alt-1" if cfg!(target_os = "macos") => "cmd-1",
+                "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
+                _ => key,
+            };
+            self.studio.take_picture(self.handle); // Keys go to what was drawn last.
+            let key = Keystroke::parse(key).unwrap();
+            self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+            self.fake.work_with(|| self.studio.cx.run_until_parked());
+        }
+    }
+
+    /// Goes from the question to a window with a coloured, unsaved document, a chosen file in the tree, and lines at the bottom.
+    fn fill(&mut self) {
+        self.press("escape down down enter x alt-1 down enter down");
+    }
+
+    fn point_at(&mut self, position: Point<Pixels>) {
+        self.send(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::none() });
+    }
+
+    fn send(&mut self, event: impl InputEvent) {
+        let event = event.to_platform_input();
+        self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+    }
+
+    fn picture(&mut self) -> Picture {
+        self.studio.take_picture(self.handle)
+    }
+
+    /// Fails if anything on the screen is hard to read, wherever the mouse is.
+    #[track_caller]
+    fn is_easy_to_read(&mut self, words: &[&str]) {
+        let picture = self.picture();
+        let text: String = picture.glyphs.iter().map(|glyph| glyph.character).collect();
+        for word in words {
+            assert!(text.contains(word), "{word} is not in: {text}");
+        }
+        for glyph in &picture.glyphs {
+            self.point_at(glyph.place);
+            for glyph in self.picture().glyphs {
+                let contrast = contrast(glyph.colour.unwrap(), glyph.behind);
+                assert!(contrast >= 4.5, "{contrast} for {glyph:?}");
+            }
+        }
+    }
+}
+
+/// The contrast that the accessibility guidelines ask for.
+#[test]
+fn everything_in_the_window_is_easy_to_read_in_both_themes() {
+    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
+        let mut window = Window::open(appearance);
+        window.is_easy_to_read(&["Do you trust", "If you do not trust it", "Do not trust"]);
+        window.press("escape");
+        window.is_easy_to_read(&[
+            "Choose a file on the left.",
+            "until you trust this folder",
+            "Trust…",
+            &ICON.to_string(),
+            "a.rs",
+        ]);
+        window.fill();
+        window.is_easy_to_read(&["●", "×", "only text can be opened", "Dismiss", "fn area"]);
+        let sign = window.picture().glyphs.iter().find(|glyph| glyph.character == '×').unwrap().place;
+        window.point_at(sign);
+        window.studio.cx.advance_clock(Duration::from_secs(1));
+        window.is_easy_to_read(&["Close ("]);
+    }
+}
+
+/// Three dots stand for the folders that have no room.
+#[test]
+fn a_long_path_keeps_the_name_of_the_file() {
+    let name = format!("{}/the_name.rs", "folder".repeat(40));
+    let mut window = Window::open(WindowAppearance::Dark);
+    window.fake.write(&name, Some(""));
+    window.fake.work_with(|| window.studio.cx.run_until_parked());
+    window.press("escape down right down enter");
+    let picture = window.picture();
+    let bar = picture.glyphs.iter().filter(|glyph| glyph.place.y > WINDOW.height - px(30.0));
+    let text: String = bar.map(|glyph| glyph.character).collect();
+    assert!(text.contains('…') && text.contains("the_name.rs"), "{text}");
+    assert!(!text.contains("project"), "{text}");
+}
+
+/// The guidelines ask for 3 for what is not text.
+#[test]
+fn the_ring_around_the_button_with_the_keyboard_is_easy_to_see_in_both_themes() {
+    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
+        let mut window = Window::open(appearance);
+        window.press("escape");
+        let before = window.picture().boxes;
+        window.press("tab");
+        let after = window.picture().boxes;
+        let ring = after.iter().find(|colour| !before.contains(colour)).expect("the ring has a colour of its own");
+        for other in before {
+            assert!(contrast(*ring, other) >= 3.0, "{ring:?} beside {other:?}");
+        }
+    }
+}
+
+/// Every single colour differs between the two themes, so this fails if anything on the screen keeps an old one.
+#[test]
+fn everything_follows_the_system_from_dark_to_light_and_back() {
+    let mut window = Window::open(WindowAppearance::Dark);
+    let follows = |window: &mut Window| {
+        let dark = window.picture();
+        window.want(WindowAppearance::Light);
+        let light = window.picture();
+        window.want(WindowAppearance::Dark);
+        assert_eq!(window.picture(), dark);
+        assert_eq!((dark.glyphs.len(), dark.boxes.len()), (light.glyphs.len(), light.boxes.len()));
+        for (dark, light) in dark.glyphs.iter().zip(&light.glyphs) {
+            assert!(dark.colour != light.colour && dark.behind != light.behind, "{dark:?} became {light:?}");
+        }
+        for (dark, light) in dark.boxes.iter().zip(&light.boxes) {
+            let is_shade = *dark == gpui::rgba(0x00000080).into(); // It covers everything behind a question.
+            assert!(is_shade || dark != light, "a box stays {dark:?}");
+        }
+    };
+    follows(&mut window);
+    window.press("escape");
+    window.fill();
+    follows(&mut window);
+    window.press("escape ctrl-a");
+    follows(&mut window);
+}
+
+/// GPUI's test window is always light, and nobody can tell it to change. But it can say that something has changed.
+#[test]
+fn the_window_asks_the_system_again_when_that_has_changed() {
+    let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("themes"));
+    let background = |screen: &mut Screen| screen.cx.update(|window, _| window.painted_quads()[0].background);
+    let light = background(&mut screen);
+    screen.cx.update(|_, cx| ui::set_appearance(WindowAppearance::Dark, cx));
+    assert_ne!(background(&mut screen), light);
+    let window = screen.cx.window_handle();
+    screen.cx.simulate_window_decorations_change(window, Decorations::Server);
+    screen.cx.run_until_parked();
+    assert_eq!(background(&mut screen), light);
+}
+
+/// An icon must not be painted beside its button.
+#[test]
+fn icons_are_painted_on_their_buttons() {
+    let mut window = Window::open(WindowAppearance::Light);
+    window.press("escape");
+    let glyphs = window.picture().glyphs;
+    let mut icons: Vec<_> = glyphs.iter().filter(|glyph| glyph.character == ICON).map(|glyph| glyph.place).collect();
+    icons.sort_by(|one, other| f32::from(one.x).total_cmp(&other.x.into()));
+    // Only GPUI's other test window tells where the buttons are.
+    let mut screen = window.fake.open(&empty_folder("themes"));
+    screen.cx.simulate_resize(WINDOW);
+    let buttons = ["button:Files", "arrow:src", "button:New file"];
+    assert_eq!(icons.len(), buttons.len());
+    for (icon, name) in icons.into_iter().zip(buttons) {
+        let button = screen.cx.debug_bounds(name).unwrap();
+        // The arrow is at the left end of its room, so that it is near the name when it is small.
+        assert!((icon - button.center()).magnitude() < 4.0, "{name}: {icon:?} on {button:?}");
+    }
+}
+
+/// Hovering says what a click would choose. On what is chosen already, it would only hide that.
+#[test]
+fn what_is_chosen_looks_chosen_under_the_mouse_too() {
+    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
+        let mut window = Window::open(appearance);
+        window.press("escape down down enter");
+        let picture = window.picture();
+        let find = |character, x: std::ops::Range<f32>, y: std::ops::Range<f32>| {
+            let is_there = |place: Point<Pixels>| x.contains(&place.x.into()) && y.contains(&place.y.into());
+            picture.glyphs.iter().position(|glyph| glyph.character == character && is_there(glyph.place)).unwrap()
+        };
+        let icon = find(ICON, 0.0..44.0, 0.0..60.0);
+        let row = find('a', 44.0..220.0, 36.0..200.0);
+        let tab = find('a', 220.0..500.0, 0.0..36.0);
+        let other_row = find('s', 44.0..220.0, 36.0..66.0);
+        let chosen = picture.glyphs[icon].behind;
+        assert_ne!(chosen, picture.glyphs[other_row].behind);
+        for mouse in [other_row, icon, row, tab] {
+            window.point_at(picture.glyphs[mouse].place);
+            let now = window.picture().glyphs;
+            assert_eq!([icon, row, tab].map(|index| now[index].behind), [chosen; 3], "{:?}", picture.glyphs[mouse]);
+        }
+    }
+}
+
+/// The first line in view can be partly scrolled out. Neither its number nor the background of the caret's line may cover the tabs.
+#[test]
+fn nothing_of_the_text_is_painted_over_the_tabs() {
+    let mut window = Window::open(WindowAppearance::Dark);
+    window.fake.write("a.rs", Some(&"line\n".repeat(100)));
+    window.press("escape down down enter");
+    let mut above_the_text = || {
+        let mut glyphs = window.picture().glyphs;
+        glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y < px(42.0));
+        let quads = window.studio.cx.update_window(window.handle, |_, window, _| window.painted_quads()).unwrap();
+        let boxes = quads.into_iter().map(|quad| (quad.bounds.intersect(&quad.content_mask.bounds), quad.background));
+        // The window has two real pixels for each of ours.
+        let boxes: Vec<_> = boxes.filter(|(visible, _)| visible.top().as_f32() < 84.0).collect();
+        let (position, delta) = (point(px(600.0), px(300.0)), ScrollDelta::Pixels(point(px(0.0), px(-5.0))));
+        window.send(ScrollEvent { position, delta, ..Default::default() });
+        (glyphs, boxes)
+    };
+    let before = above_the_text();
+    for scrolled in [5, 10, 15, 20] {
+        assert!(above_the_text() == before, "scrolled by {scrolled}");
+    }
+}

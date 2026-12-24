@@ -8,13 +8,14 @@
 
 use crate::document::Document;
 use crate::drawing::{self, Screen};
-use crate::highlight::{Highlighter, Language};
+use crate::font::code_font;
+use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
 use crate::mouse::Drag;
-use crate::theme;
+use crate::theme::theme;
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Font, Hsla, KeyContext,
-    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, Window, div, prelude::*, px, rgb,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyContext, ModifiersChangedEvent,
+    MouseButton, Pixels, PromptLevel, Render, Subscription, Window, div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,8 @@ pub struct Editor {
     /// Whether another thread is reading the document for its colours.
     parsing: bool,
     pub(crate) focus: FocusHandle,
+    /// Of the sign on its tab that closes it.
+    pub(crate) close_focus: FocusHandle,
     /// The caret that the view and the input method follow, as an index into the buffer's selections. Escape keeps it.
     pub(crate) lead: usize,
     /// `Some` while the user holds the key with which Up and Down add carets. It ends that if the editor or the window loses
@@ -57,7 +60,6 @@ pub struct Editor {
     /// What was drawn last. The mouse needs it to know what it points at.
     pub(crate) screen: Screen,
     pub(crate) drag: Option<Drag>,
-    font: Font,
 }
 
 /// Tells the workspace that the text of an editor has changed.
@@ -89,6 +91,7 @@ impl Editor {
             highlighter: language.map(|language| Highlighter { language, tree: None }),
             parsing: false,
             focus: cx.focus_handle(),
+            close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             lead: 0,
             adding_carets: None,
             burst: None,
@@ -98,7 +101,6 @@ impl Editor {
             reveal: false,
             screen: Screen::default(),
             drag: None,
-            font: drawing::code_font(cx),
         };
         editor.parse(cx);
         editor
@@ -109,11 +111,11 @@ impl Editor {
         &self.document
     }
 
-    /// Returns the colour of each byte in a part of the document.
-    pub fn colours(&self, part: Range<usize>) -> Vec<Hsla> {
+    /// Returns what each byte in a part of the document is.
+    pub fn syntax(&self, part: Range<usize>) -> Vec<Syntax> {
         match &self.highlighter {
-            Some(highlighter) => highlighter.colours(&self.document, part),
-            None => vec![theme::text(); part.len()],
+            Some(highlighter) => highlighter.syntax(&self.document, part),
+            None => vec![Syntax::Plain; part.len()],
         }
     }
 }
@@ -497,10 +499,11 @@ impl Render for Editor {
         }
         div()
             .size_full()
-            .bg(rgb(theme::BACKGROUND))
-            .font(self.font.clone())
-            .text_size(px(14.0))
-            .line_height(px(20.0))
+            .overflow_hidden() // The first line can be partly scrolled out, and would then cover the tabs.
+            .bg(rgb(theme(cx).background))
+            .font(code_font())
+            .text_size(px(13.0))
+            .line_height(px(22.0))
             .cursor(CursorStyle::IBeam)
             .key_context(context)
             .track_focus(&self.focus)

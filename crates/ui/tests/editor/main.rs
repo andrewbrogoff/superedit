@@ -7,6 +7,8 @@ mod composition;
 mod drawing;
 mod mouse;
 mod painted;
+#[path = "../shared/picture.rs"]
+mod picture;
 mod screen;
 mod speed;
 mod typing;
