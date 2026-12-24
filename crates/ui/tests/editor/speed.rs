@@ -8,6 +8,7 @@
 //!
 //! What the graphics card does afterwards is not measured. Neither is the other thread that reads the code for its colours.
 
+use crate::screen::document;
 use gpui::{AnyWindowHandle, Focusable, HeadlessAppContext, Keystroke, px, size};
 use std::{
     sync::Arc,
@@ -28,7 +29,7 @@ fn measure(name: &str, text: &str, language: Option<Language>, turns: usize) -> 
     cx.update(ui::bind_keys);
     let buffer = Buffer::new(text).unwrap();
     let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
-        let editor = gpui::AppContext::new(cx, |cx| Editor::new(buffer, language, cx));
+        let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
         window.focus(&editor.focus_handle(cx), cx);
         editor
     });

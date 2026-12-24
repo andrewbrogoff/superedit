@@ -1,0 +1,197 @@
+//! A few plain stories with the real backend, real files and real pipes.
+
+use crate::screen::{Screen, empty_folder};
+use futures::{SinkExt, channel::mpsc, executor::block_on};
+use protocol::{Outbox, frame};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use std::{fs, io, thread};
+use ui::Link;
+
+/// How long a test waits for something that must happen, however slow the machine is.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The queue to the backend that was started last. Closing it ends that backend.
+type Last = Arc<Mutex<Option<Arc<Outbox>>>>;
+
+/// Runs the real backend on threads of this process, at the end of two pipes.
+fn connect(last: Last) -> impl Fn() -> io::Result<Link> {
+    move || {
+        let (backend_input, mut to_backend) = io::pipe()?;
+        let (mut from_backend, backend_output) = io::pipe()?;
+        thread::spawn(move || backend::run(backend_input, backend_output));
+        let outbox = Arc::new(Outbox::new());
+        let queue = outbox.clone();
+        thread::spawn(move || {
+            while let Some(message) = queue.next() {
+                frame::write_frame(&mut to_backend, &message).unwrap();
+            }
+        });
+        let (mut send, receive) = mpsc::channel(16);
+        thread::spawn(move || {
+            while let Ok(Some(message)) = frame::read_frame(&mut from_backend) {
+                if block_on(send.send(message)).is_err() {
+                    return;
+                }
+            }
+        });
+        *last.lock().unwrap() = Some(outbox.clone());
+        Ok(Link { outbox, receive })
+    }
+}
+
+struct Story {
+    screen: Screen,
+    folder: PathBuf,
+    state_dir: PathBuf,
+    last: Last,
+}
+
+impl Story {
+    fn begin() -> Self {
+        let folder = empty_folder("project");
+        fs::write(folder.join("main.rs"), "fn main() {}\n").unwrap();
+        Self::open(folder, empty_folder("state"))
+    }
+
+    fn open(folder: PathBuf, state_dir: PathBuf) -> Self {
+        let last = Last::default();
+        let mut screen = Screen::open(connect(last.clone()), &state_dir, folder.to_str().unwrap());
+        // The messages come from other threads, which the test window does not expect.
+        screen.cx.executor().allow_parking();
+        if screen.sees("button:Do not trust") {
+            screen.click("button:Do not trust");
+        }
+        Self { screen, folder, state_dir, last }
+    }
+
+    /// Waits until something is so.
+    #[track_caller]
+    fn until(&mut self, what: &str, is_so: impl Fn(&mut Screen) -> bool) -> &mut Self {
+        let start = Instant::now();
+        while !is_so(&mut self.screen) {
+            assert!(start.elapsed() < PATIENCE, "this did not happen: {what}");
+            thread::sleep(Duration::from_millis(5));
+            self.screen.wait(5);
+        }
+        self
+    }
+
+    #[track_caller]
+    fn sees(&mut self, name: &str) -> &mut Self {
+        self.until(name, |screen| screen.sees(name))
+    }
+
+    #[track_caller]
+    fn shows(&mut self, text: &str) -> &mut Self {
+        self.until(text, |screen| screen.texts().contains(&text.into()))
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.folder.join(name)).unwrap()
+    }
+
+    fn end(self) {
+        self.screen.kill();
+    }
+}
+
+const CODE: &str = "fn main() {}\n";
+
+#[test]
+fn a_file_is_opened_edited_and_saved() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.click("tree:main.rs");
+    story.shows(CODE).screen.type_text("// ").press("ctrl-s");
+    story.until("saved", |screen| !screen.sees("●:main.rs"));
+    assert_eq!(story.read("main.rs"), format!("// {CODE}"));
+
+    // A second one right after it, so the news of the first must not be taken for a change by someone else.
+    story.screen.type_text("1").press("ctrl-s").type_text("2");
+    story.until("saved", |screen| !screen.sees("●:main.rs") || screen.press("ctrl-s").sees("button:Choose"));
+    assert_eq!(story.read("main.rs"), format!("// 12{CODE}"));
+    story.end();
+}
+
+#[test]
+fn a_new_file_appears_in_the_tree_and_an_edited_one_is_followed() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.click("tree:main.rs");
+    story.shows(CODE);
+    fs::create_dir(story.folder.join("src")).unwrap();
+    fs::write(story.folder.join("main.rs"), "theirs").unwrap();
+    story.sees("tree:src").shows("theirs");
+    fs::write(story.folder.join("src/lib.rs"), "").unwrap();
+    story.screen.click("tree:src");
+    story.sees("tree:lib.rs");
+    story.end();
+}
+
+#[test]
+fn a_change_by_another_program_is_not_overwritten() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.click("tree:main.rs");
+    story.shows(CODE).screen.type_text("mine ");
+    fs::write(story.folder.join("main.rs"), "theirs").unwrap();
+    story.screen.press("ctrl-s"); // Maybe before the news is here. Then the backend notices.
+    if !story.screen.sees("button:Save mine") {
+        story.sees("button:Choose").screen.click("button:Choose");
+    }
+    assert_eq!(story.read("main.rs"), "theirs");
+    story.screen.click("button:Save mine");
+    story.until("saved", |screen| !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs"));
+    assert_eq!(story.read("main.rs"), format!("mine {CODE}"));
+    story.end();
+}
+
+#[test]
+fn a_swapped_folder_leaves_an_equal_file_alone() {
+    let mut story = Story::begin();
+    let (old, new) = (story.folder.join("old"), story.folder.join("src"));
+    for (name, text) in [("same.txt", "same"), ("other.txt", "before")] {
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join(name), text).unwrap();
+    }
+    story.sees("tree:src").screen.click("tree:src");
+    story.sees("tree:same.txt").screen.click("tree:same.txt");
+    story.shows("same").screen.click("tree:other.txt");
+    story.shows("before");
+    fs::rename(&new, &old).unwrap();
+    fs::create_dir(&new).unwrap();
+    fs::write(new.join("same.txt"), "same").unwrap();
+    fs::write(new.join("other.txt"), "after").unwrap();
+    story.shows("after").shows("same");
+    story.until("nothing left to choose", |screen| !screen.sees("not on disk:same.txt") && !screen.sees("●:same.txt"));
+    story.end();
+}
+
+#[test]
+fn text_survives_the_end_of_the_backend_and_of_the_window() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.click("tree:main.rs");
+    story.shows(CODE).screen.type_text("1").press("ctrl-s").type_text("2");
+    story.last.lock().unwrap().take().unwrap().close(); // The backend sees the end of its input and ends.
+    story.until("another backend", |_| true);
+    let last = story.last.clone();
+    story.until("another backend", move |_| last.lock().unwrap().is_some());
+    story.until("the save was answered", |screen| !screen.sees("button:Restart") && screen.sees("●:main.rs"));
+    let folder = story.folder.clone();
+    story.until("saved", move |_| fs::read_to_string(folder.join("main.rs")).unwrap() == format!("1{CODE}"));
+    story.screen.type_text("3");
+    let (folder, state_dir) = (story.folder.clone(), story.state_dir.clone());
+    story.end();
+
+    let mut story = Story::open(folder, state_dir);
+    story.shows(&format!("123{CODE}")).screen.press("ctrl-s");
+    story.until("saved", |screen| {
+        if screen.sees("button:Save mine") {
+            screen.click("button:Save mine"); // The window may have ended before it knew of its own save.
+        } else if screen.sees("button:Choose") {
+            screen.click("button:Choose");
+        }
+        !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs")
+    });
+    assert_eq!(story.read("main.rs"), format!("123{CODE}"));
+    story.end();
+}

@@ -1,0 +1,177 @@
+//! Saving: what is sent, what the tab says, and typing meanwhile.
+
+use crate::fake::{Fake, path, stamp};
+use crate::screen::{Screen, empty_folder};
+use protocol::{Failure, ToBackend};
+
+/// Opens a window with the open file `a.txt`, which holds `old`.
+fn open_file() -> (Fake, Screen) {
+    let fake = Fake::with_files(&[("a.txt", "old")]);
+    let mut screen = fake.open(&empty_folder("saving"));
+    screen.click("tree:a.txt");
+    fake.work(&mut screen);
+    (fake, screen)
+}
+
+#[test]
+fn a_save_writes_the_text_and_the_mark_goes_away() {
+    let (fake, mut screen) = open_file();
+    screen.press("ctrl-s");
+    assert!(fake.saves().is_empty(), "nothing was changed");
+
+    screen.type_text("1");
+    assert!(screen.sees("●:a.txt"));
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old");
+    assert!(!screen.sees("●:a.txt"));
+
+    // Undo goes back to a text that is no longer on disk.
+    screen.press("ctrl-z").shows("old");
+    assert!(screen.sees("●:a.txt"));
+    screen.press("ctrl-y");
+    assert!(!screen.sees("●:a.txt"));
+}
+
+#[test]
+fn what_is_typed_during_a_save_stays_unsaved() {
+    let (fake, mut screen) = open_file();
+    screen.type_text("1").press("ctrl-s").type_text("2");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old");
+    assert!(screen.sees("●:a.txt"));
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "12old");
+    assert!(!screen.sees("●:a.txt"));
+}
+
+/// The text from before the save is no longer on disk, so going back to it is a change.
+#[test]
+fn undo_during_a_save_is_unsaved_text() {
+    let (fake, mut screen) = open_file();
+    screen.type_text("1").press("ctrl-s ctrl-z");
+    assert!(screen.sees("●:a.txt"));
+    fake.work(&mut screen);
+    assert!(screen.sees("●:a.txt"));
+    assert_eq!((screen.text().as_str(), fake.read("a.txt").unwrap().as_str()), ("old", "1old"));
+}
+
+#[test]
+fn only_one_save_is_under_way_and_the_last_one_wins() {
+    let (fake, mut screen) = open_file();
+    screen.type_text("1").press("ctrl-s").type_text("2").press("ctrl-s").type_text("3").press("ctrl-s");
+    assert_eq!(fake.saves().len(), 1);
+    fake.work(&mut screen);
+    let saves = fake.saves();
+    let texts: Vec<_> = saves.iter().map(|(snapshot, expected)| (snapshot.text.as_str(), *expected)).collect();
+    assert_eq!(texts, [("1old", Some(stamp("old"))), ("123old", Some(stamp("1old")))]);
+    assert!(!screen.sees("●:a.txt"));
+}
+
+#[test]
+fn a_save_that_failed_says_why_and_can_be_repeated() {
+    let (fake, mut screen) = open_file();
+    fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    screen.type_text("1").press("ctrl-s");
+    fake.work(&mut screen);
+    assert!(screen.sees("notice:a.txt was not saved: the disk is full") && screen.sees("●:a.txt"));
+    fake.state().save_failure = Some(Failure::TooLarge);
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    let reason = "the file is larger than 8 MiB, which is the most superedit can open";
+    assert!(screen.sees(&format!("notice:a.txt was not saved: {reason}")));
+    fake.state().save_failure = None;
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old");
+}
+
+#[test]
+fn a_new_document_gets_its_place_when_it_is_saved() {
+    let (fake, mut screen) = open_file();
+    screen.press("ctrl-n").type_text("fn main() {}").press("ctrl-s");
+    assert!(screen.cx.did_prompt_for_new_path());
+    screen.cx.simulate_new_path_selection(|folder| {
+        assert_eq!(folder, std::path::Path::new(crate::fake::FOLDER));
+        Some(path("new.rs").into())
+    });
+    fake.work(&mut screen);
+    assert_eq!(fake.read("new.rs").unwrap(), "fn main() {}");
+    assert!(screen.sees("tab:new.rs") && screen.sees("tree:new.rs") && !screen.sees("●:new.rs"));
+    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).colours(0..12));
+    assert_ne!(colours[0], colours[11], "the name says that this is Rust");
+
+    // It can also be empty.
+    screen.press("ctrl-n ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("empty").into()));
+    fake.work(&mut screen);
+    assert_eq!(fake.read("empty").unwrap(), "");
+}
+
+#[test]
+fn no_place_means_no_save() {
+    let (fake, mut screen) = open_file();
+    screen.press("ctrl-n").type_text("x").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| None);
+    fake.work(&mut screen);
+    assert!(screen.sees("●:Untitled") && fake.saves().is_empty());
+}
+
+#[test]
+fn only_the_first_of_two_places_counts() {
+    let (fake, mut screen) = open_file();
+    screen.press("ctrl-n").type_text("x").press("ctrl-s ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("first").into()));
+    screen.cx.simulate_new_path_selection(|_| Some(path("second").into()));
+    fake.work(&mut screen);
+    assert!(fake.read("first").is_some() && fake.read("second").is_none() && screen.sees("tab:first"));
+}
+
+/// The system's dialog has asked too, but the file may be another one by now.
+#[test]
+fn a_new_document_does_not_replace_a_file_without_asking() {
+    let (fake, mut screen) = open_file();
+    fake.write("b.txt", Some("theirs"));
+    screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
+    fake.work(&mut screen);
+    assert_eq!(fake.read("b.txt").unwrap(), "theirs");
+    screen.press("ctrl-s").click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("b.txt").unwrap(), "new");
+}
+
+/// Two tabs for one file would only overwrite each other.
+#[test]
+fn a_new_document_cannot_take_the_place_of_another_tab() {
+    let (fake, mut screen) = open_file();
+    screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("a.txt").into()));
+    fake.work(&mut screen);
+    assert!(screen.sees(&format!("notice:{} is already open in another tab", path("a.txt"))));
+    assert!(screen.sees("●:Untitled") && fake.saves().is_empty());
+}
+
+#[test]
+fn the_backend_gets_the_text_after_a_pause_and_before_a_save() {
+    let (fake, mut screen) = open_file();
+    let synced = |fake: &Fake| {
+        fake.take_messages();
+        let received = std::mem::take(&mut fake.state().received);
+        let text = |message| match message {
+            ToBackend::Sync(snapshot) => snapshot.text,
+            other => format!("{other:?}").split(['{', '(']).next().unwrap().trim().to_owned(),
+        };
+        received.into_iter().map(text).collect::<Vec<_>>()
+    };
+    assert!(synced(&fake).contains(&"old".into()), "a document is sent when it is opened");
+    screen.type_text("1").wait(49).type_text("2").wait(49);
+    assert!(synced(&fake).is_empty());
+    screen.press("right").wait(1);
+    assert_eq!(synced(&fake), ["12old"]);
+    screen.wait(1000).type_text("3").press("ctrl-s");
+    assert_eq!(synced(&fake), ["12o3ld", "Request"]);
+    screen.press("ctrl-n").type_text("x").wait(1000);
+    assert!(synced(&fake).is_empty(), "a document without a path has no name to send it by");
+}

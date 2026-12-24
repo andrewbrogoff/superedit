@@ -1,0 +1,15 @@
+//! Tests of the whole window through GPUI's own test window, with real keys and clicks.
+//!
+//! Most use a [`fake`] backend, which does nothing until the test says so. The tests in `real` use the real one with real files.
+
+mod changes;
+mod closing;
+mod fake;
+mod questions;
+mod random;
+mod real;
+mod recovery;
+mod saving;
+mod screen;
+mod speed;
+mod tree;

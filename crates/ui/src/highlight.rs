@@ -8,7 +8,7 @@
 
 use crate::{editor::clip, theme};
 use gpui::Hsla;
-use std::{cmp::Reverse, iter, ops::Range, sync::OnceLock};
+use std::{cmp::Reverse, iter, ops::Range, path::Path, sync::OnceLock};
 use text::{Buffer, Change};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
@@ -35,6 +35,21 @@ struct Grammar {
 }
 
 impl Language {
+    /// Tells the language of a file by the ending of its name.
+    pub(crate) fn of(path: &str) -> Option<Self> {
+        Some(match Path::new(path).extension()?.to_str()? {
+            "py" | "pyi" => Self::Python,
+            "js" | "mjs" | "cjs" | "jsx" => Self::JavaScript,
+            "html" | "htm" => Self::Html,
+            "css" => Self::Css,
+            "rs" => Self::Rust,
+            "c" | "h" => Self::C,
+            "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => Self::Cpp,
+            "zig" => Self::Zig,
+            _ => return None,
+        })
+    }
+
     /// Builds the tree of a document. With the moved tree of an older text, it only reads again what changed.
     ///
     /// This can take a second for a large document, so it must not run on the interface's thread.

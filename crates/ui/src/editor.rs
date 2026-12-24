@@ -1,26 +1,28 @@
 //! The editor: a view that shows one document and changes it.
 //!
-//! The document itself is a [`Buffer`], which knows all about text, carets and undo. This file connects it to the keyboard. The other
+//! The text itself is in a [`Document`], which writes every change to disk at once. This file connects it to the keyboard. The other
 //! files add to the same [`Editor`]: `mouse` for the mouse, `input` for typed characters and input methods, and `drawing` for painting.
 //!
 //! Every edit ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse and
 //! "select all" do not, because there the view should stay where it is.
 
+use crate::document::Document;
 use crate::drawing::{self, Screen};
 use crate::highlight::{Highlighter, Language};
 use crate::keys::{self, Delete, Move};
 use crate::mouse::Drag;
 use crate::theme;
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, FocusHandle, Focusable, Font, Hsla, MouseButton, Pixels, PromptLevel,
-    Render, Window, div, prelude::*, px, rgb,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Font, Hsla, MouseButton, Pixels,
+    PromptLevel, Render, Window, div, prelude::*, px, rgb,
 };
+use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
 use std::{
     ops::Range,
     time::{Duration, Instant},
 };
-use text::{Buffer, Change, Edit, EditError, Group, MAX_BYTES, Motion, Point, Selection};
+use text::{Buffer, Change, Edit, Group, MAX_BYTES, Motion, Point, Selection};
 
 /// Typing goes into one undo step until there is a pause this long.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -30,7 +32,7 @@ const TAB: &str = "    ";
 
 /// A view that shows one document and lets the user change it.
 pub struct Editor {
-    pub(crate) buffer: Buffer,
+    pub(crate) document: Document,
     highlighter: Option<Highlighter>,
     /// Whether another thread is reading the document for its colours.
     parsing: bool,
@@ -55,6 +57,11 @@ pub struct Editor {
     font: Font,
 }
 
+/// Tells the workspace that the text of an editor has changed.
+pub(crate) struct Edited;
+
+impl EventEmitter<Edited> for Editor {}
+
 /// Edits that are done many times in a row.
 #[derive(Clone, Copy, PartialEq)]
 enum Burst {
@@ -73,9 +80,9 @@ struct Copied {
 
 impl Editor {
     /// Shows a document. Without a language, its text has no colours.
-    pub fn new(buffer: Buffer, language: Option<Language>, cx: &mut Context<Self>) -> Self {
+    pub fn new(document: Document, language: Option<Language>, cx: &mut Context<Self>) -> Self {
         let mut editor = Self {
-            buffer,
+            document,
             highlighter: language.map(|language| Highlighter { language, tree: None }),
             parsing: false,
             focus: cx.focus_handle(),
@@ -93,15 +100,15 @@ impl Editor {
         editor
     }
 
-    /// The document.
+    /// The text and its carets.
     pub fn buffer(&self) -> &Buffer {
-        &self.buffer
+        &self.document
     }
 
     /// Returns the colour of each byte in a part of the document.
     pub fn colours(&self, part: Range<usize>) -> Vec<Hsla> {
         match &self.highlighter {
-            Some(highlighter) => highlighter.colours(&self.buffer, part),
+            Some(highlighter) => highlighter.colours(&self.document, part),
             None => vec![theme::text(); part.len()],
         }
     }
@@ -116,6 +123,7 @@ impl Editor {
                 highlighter.follow(change);
             }
             self.parse(cx);
+            cx.emit(Edited);
         }
         self.moved(cx);
     }
@@ -128,6 +136,46 @@ impl Editor {
         cx.notify();
     }
 
+    /// Takes in what the backend found when it read the file.
+    ///
+    /// The view stays where it is, because the user may be reading or typing elsewhere.
+    pub(crate) fn file_was_read(&mut self, result: Result<Response, Failure>, cx: &mut Context<Self>) {
+        self.document.reading = false;
+        if self.document.saving.is_some() {
+            self.document.outdated = true; // This was read before the save.
+            return;
+        }
+        match result {
+            Ok(Response::File { text, stamp }) => {
+                if let Some(change) = self.document.file_was_read(&text, stamp)
+                    && !change.edits.is_empty()
+                {
+                    let reveal = self.reveal;
+                    self.changed(&change, cx);
+                    self.reveal = reveal;
+                }
+            }
+            Err(failure) => self.document.file_is_unreadable(failure),
+            Ok(_) => {}
+        }
+        cx.notify();
+    }
+
+    /// Gives a new document its place on disk, and its colours.
+    pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.highlighter.is_none() {
+            self.highlighter = Language::of(&path).map(|language| Highlighter { language, tree: None });
+            self.parse(cx);
+        }
+        self.document.set_path(path);
+        cx.notify();
+    }
+
+    /// Whether everything that can have a colour has it.
+    pub(crate) fn is_coloured(&self) -> bool {
+        self.highlighter.as_ref().is_none_or(|highlighter| highlighter.tree.is_some())
+    }
+
     /// Reads the document for its colours on another thread, unless that is already going on.
     fn parse(&mut self, cx: &mut Context<Self>) {
         let Some(highlighter) = &self.highlighter else { return };
@@ -136,7 +184,7 @@ impl Editor {
         }
         self.parsing = true;
         let (language, old_tree) = (highlighter.language, highlighter.tree.clone());
-        let (version, text) = (self.buffer.version(), self.buffer.text());
+        let (version, text) = (self.document.version(), self.document.text());
         let parsed = cx.background_spawn(async move { language.parse(&text, old_tree.as_ref()) });
         cx.spawn(async move |editor, cx| {
             let tree = parsed.await;
@@ -144,7 +192,7 @@ impl Editor {
             let _ = editor.update(cx, |editor, cx| {
                 editor.parsing = false;
                 let mut unneeded = Some(tree);
-                if editor.buffer.version() != version {
+                if editor.document.version() != version {
                     editor.parse(cx);
                 } else if let Some(highlighter) = &mut editor.highlighter {
                     std::mem::swap(&mut highlighter.tree, &mut unneeded);
@@ -162,7 +210,7 @@ impl Editor {
 impl Editor {
     /// The selection that the view follows.
     pub(crate) fn lead(&self) -> Selection {
-        let selections = self.buffer.selections();
+        let selections = self.document.selections();
         // Carets that meet become one, so there can be fewer than before. Then it is the last one.
         selections[self.lead.min(selections.len() - 1)]
     }
@@ -170,7 +218,7 @@ impl Editor {
     /// Selects places that are known to be in the document. This ends a composition.
     pub(crate) fn select(&mut self, selections: Vec<Selection>) {
         self.composing.clear();
-        self.buffer.set_selections(selections).expect("the places come from the document itself");
+        self.document.set_selections(selections).expect("the places come from the document itself");
     }
 
     fn move_carets(&mut self, action: &Move, _: &mut Window, cx: &mut Context<Self>) {
@@ -179,12 +227,12 @@ impl Editor {
             Motion::PageDown(_) => Motion::PageDown(self.screen.page()),
             other => other,
         };
-        self.buffer.move_selections(motion, action.extend);
+        self.document.move_selections(motion, action.extend);
         self.moved(cx);
     }
 
     fn select_all(&mut self, _: &keys::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.select(vec![Selection { anchor: 0, head: self.buffer.len() }]);
+        self.select(vec![Selection { anchor: 0, head: self.document.len() }]);
         self.drag = None;
         cx.notify(); // Without scrolling to the end, so that the user still sees the same text.
     }
@@ -197,7 +245,7 @@ impl Editor {
     fn add_caret_above(&mut self, _: &keys::AddCaretAbove, _: &mut Window, cx: &mut Context<Self>) {
         let (first, last) = self.outer_lines();
         if first > 0 {
-            let lowest = self.buffer.selections()[self.buffer.selections().len() - 1];
+            let lowest = self.document.selections()[self.document.selections().len() - 1];
             self.add_caret(lowest, Motion::PageUp(last - first + 1), cx);
             self.lead = 0;
         }
@@ -205,15 +253,15 @@ impl Editor {
 
     fn add_caret_below(&mut self, _: &keys::AddCaretBelow, _: &mut Window, cx: &mut Context<Self>) {
         let (first, last) = self.outer_lines();
-        if last as usize + 1 < self.buffer.line_count() {
-            self.add_caret(self.buffer.selections()[0], Motion::PageDown(last - first + 1), cx);
+        if last as usize + 1 < self.document.line_count() {
+            self.add_caret(self.document.selections()[0], Motion::PageDown(last - first + 1), cx);
             self.lead = usize::MAX; // The last one, see `Editor::lead`.
         }
     }
 
     /// The lines of the first and the last caret.
     fn outer_lines(&self) -> (u32, u32) {
-        let selections = self.buffer.selections();
+        let selections = self.document.selections();
         (self.line_of(selections[0].head), self.line_of(selections[selections.len() - 1].head))
     }
 
@@ -221,21 +269,21 @@ impl Editor {
     ///
     /// Starting at the far end keeps its column. Going line by line would lose it at the first shorter line.
     fn add_caret(&mut self, from: Selection, motion: Motion, cx: &mut Context<Self>) {
-        let mut selections = self.buffer.selections().to_vec();
+        let mut selections = self.document.selections().to_vec();
         self.select(vec![Selection { anchor: from.head, head: from.head }]);
-        self.buffer.move_selections(motion, false);
-        selections.extend(self.buffer.selections());
+        self.document.move_selections(motion, false);
+        selections.extend(self.document.selections());
         self.select(selections);
         self.moved(cx);
     }
 
     pub(crate) fn line_of(&self, offset: usize) -> u32 {
-        self.buffer.point(offset).expect("carets are inside the document").line
+        self.document.point(offset).expect("carets are inside the document").line
     }
 
     /// Returns the bytes of a line with its ending.
     pub(crate) fn whole_line(&self, line: u32) -> Range<usize> {
-        let start_of = |line| self.buffer.offset(Point { line, utf16: 0 }).unwrap_or(self.buffer.len());
+        let start_of = |line| self.document.offset(Point { line, utf16: 0 }).unwrap_or(self.document.len());
         start_of(line)..start_of(line + 1)
     }
 }
@@ -245,8 +293,8 @@ impl Editor {
     /// Types a text at every caret.
     pub(crate) fn type_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.group(Burst::Typing, cx);
-        let result = self.buffer.insert(text, group);
-        self.finish_edit(result, window, cx);
+        let change = self.document.edit(|buffer| buffer.insert(text, group).ok());
+        self.finish_edit(change, window, cx);
     }
 
     fn enter(&mut self, _: &keys::Enter, window: &mut Window, cx: &mut Context<Self>) {
@@ -259,7 +307,7 @@ impl Editor {
 
     fn delete(&mut self, action: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         let group = self.group(Burst::Deleting, cx);
-        let change = self.buffer.delete(action.0, group);
+        let Some(change) = self.document.edit(|buffer| Some(buffer.delete(action.0, group))) else { return };
         if change.edits.is_empty() {
             self.burst = None;
         }
@@ -267,13 +315,13 @@ impl Editor {
     }
 
     fn undo(&mut self, _: &keys::Undo, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(change) = self.buffer.undo() {
+        if let Some(change) = self.document.edit(Buffer::undo) {
             self.changed(&change, cx);
         }
     }
 
     fn redo(&mut self, _: &keys::Redo, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(change) = self.buffer.redo() {
+        if let Some(change) = self.document.edit(Buffer::redo) {
             self.changed(&change, cx);
         }
     }
@@ -289,21 +337,16 @@ impl Editor {
     }
 
     /// Follows up an edit that starts an undo step of its own, and that the next one does not join.
-    pub(crate) fn finish_single_edit(
-        &mut self,
-        result: Result<Change, EditError>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn finish_single_edit(&mut self, change: Option<Change>, window: &mut Window, cx: &mut Context<Self>) {
         self.burst = None;
-        self.finish_edit(result, window, cx);
+        self.finish_edit(change, window, cx);
     }
 
-    fn finish_edit(&mut self, result: Result<Change, EditError>, window: &mut Window, cx: &mut Context<Self>) {
-        match result {
-            Ok(change) => self.changed(&change, cx),
+    fn finish_edit(&mut self, change: Option<Change>, window: &mut Window, cx: &mut Context<Self>) {
+        match change {
+            Some(change) => self.changed(&change, cx),
             // Every place comes from the document itself, so size is the only possible reason.
-            Err(_) => {
+            None => {
                 self.burst = None;
                 let reason = "A document can have at most 8 MiB. Nothing was changed.";
                 // There is only one answer, so there is no need to wait for it.
@@ -324,24 +367,24 @@ impl Editor {
 
     fn cut(&mut self, _: &keys::Cut, window: &mut Window, cx: &mut Context<Self>) {
         let edits = self.copy_places(cx).into_iter().map(|range| Edit { range, insert: String::new() }).collect();
-        let result = self.buffer.edit(edits, Group::New);
-        self.finish_single_edit(result, window, cx);
+        let change = self.document.edit(|buffer| buffer.edit(edits, Group::New).ok());
+        self.finish_single_edit(change, window, cx);
     }
 
     /// Copies what is selected, or else the lines of the carets, and returns the places it came from.
     fn copy_places(&mut self, cx: &mut Context<Self>) -> Vec<Range<usize>> {
-        let mut places: Vec<_> = self.buffer.selections().iter().map(range_of).collect();
+        let mut places: Vec<_> = self.document.selections().iter().map(range_of).collect();
         let whole_lines = places.iter().all(Range::is_empty);
         if whole_lines {
             places = places.iter().map(|caret| self.whole_line(self.line_of(caret.start))).collect();
             places.dedup();
         }
         // With a single kind of line ending, a CR of one piece and an LF after it cannot become one line ending.
-        let ending = self.buffer.with_line_endings("\n");
+        let ending = self.document.with_line_endings("\n");
         let mut pieces = Vec::new();
         for place in &places {
-            let piece = self.buffer.slice(place.clone()).expect("selections are inside the document");
-            let mut piece = self.buffer.with_line_endings(&piece);
+            let piece = self.document.slice(place.clone()).expect("selections are inside the document");
+            let mut piece = self.document.with_line_endings(&piece);
             if whole_lines && !piece.ends_with(&ending) {
                 piece += &ending; // The last line of the document has no ending of its own.
             }
@@ -358,8 +401,8 @@ impl Editor {
         // Without copying the text, which can be far larger than any document. Old programs for the Mac end lines with "\r".
         let lines = || text.split_terminator('\n').flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'));
         let copied: Option<Copied> = item.metadata().and_then(|copied| serde_json::from_str(copied).ok());
-        let selections = self.buffer.selections();
-        let result = match copied {
+        let selections = self.document.selections();
+        let change = match copied {
             Some(Copied { pieces, whole_lines: true }) if selections.iter().all(|one| range_of(one).is_empty()) => {
                 self.paste_lines(&text, pieces)
             }
@@ -368,35 +411,35 @@ impl Editor {
             None if selections.len() > 1 && lines().count() == selections.len() => {
                 self.paste_pieces(lines().map(String::from).collect())
             }
-            _ => self.buffer.insert(&text, Group::New),
+            _ => self.document.edit(|buffer| buffer.insert(&text, Group::New).ok()),
         };
-        self.finish_single_edit(result, window, cx);
+        self.finish_single_edit(change, window, cx);
     }
 
     /// Replaces each selection with its own piece.
-    fn paste_pieces(&mut self, pieces: Vec<String>) -> Result<Change, EditError> {
-        let ranges = self.buffer.selections().iter().map(range_of);
-        let inserts = pieces.iter().map(|piece| self.buffer.with_line_endings(piece));
+    fn paste_pieces(&mut self, pieces: Vec<String>) -> Option<Change> {
+        let ranges = self.document.selections().iter().map(range_of);
+        let inserts = pieces.iter().map(|piece| self.document.with_line_endings(piece));
         let edits = ranges.zip(inserts).map(|(range, insert)| Edit { range, insert }).collect();
-        self.buffer.replace(edits, Group::New)
+        self.document.edit(|buffer| buffer.replace(edits, Group::New).ok())
     }
 
     /// Inserts copied lines above the lines of the carets. The carets stay where they are in their own lines.
-    fn paste_lines(&mut self, text: &str, mut pieces: Vec<String>) -> Result<Change, EditError> {
+    fn paste_lines(&mut self, text: &str, mut pieces: Vec<String>) -> Option<Change> {
         let start_of_line = |caret: &Selection| self.whole_line(self.line_of(caret.head)).start;
-        let mut starts: Vec<_> = self.buffer.selections().iter().map(start_of_line).collect();
+        let mut starts: Vec<_> = self.document.selections().iter().map(start_of_line).collect();
         starts.dedup();
         if pieces.len() != starts.len() {
             // Checked before the text is copied for each place, which could need more memory than there is.
-            if self.buffer.with_line_endings(text).len().saturating_mul(starts.len()) > MAX_BYTES {
-                return Err(EditError::TooLarge);
+            if self.document.with_line_endings(text).len().saturating_mul(starts.len()) > MAX_BYTES {
+                return None;
             }
             pieces = vec![text.into(); starts.len()];
         }
-        let inserts = pieces.iter().map(|piece| self.buffer.with_line_endings(piece));
+        let inserts = pieces.iter().map(|piece| self.document.with_line_endings(piece));
         let edits =
             starts.into_iter().zip(inserts).map(|(start, insert)| Edit { range: start..start, insert }).collect();
-        self.buffer.edit(edits, Group::New)
+        self.document.edit(|buffer| buffer.edit(edits, Group::New).ok())
     }
 }
 
@@ -429,7 +472,7 @@ impl Render for Editor {
             .text_size(px(14.0))
             .line_height(px(20.0))
             .cursor(CursorStyle::IBeam)
-            .key_context(keys::CONTEXT)
+            .key_context(keys::EDITOR)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::move_carets))
             .on_action(cx.listener(Self::select_all))

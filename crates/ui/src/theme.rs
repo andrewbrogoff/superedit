@@ -1,11 +1,27 @@
-//! The colours of the editor: one dark theme.
+//! The colours of the whole window: one dark theme.
 //!
 //! A tree-sitter query gives each piece of code a dotted name, such as `function.method`. [`syntax`] turns that name into a colour.
 
 use gpui::{Hsla, rgb, rgba};
 
+/// Behind the document, and behind the tab that belongs to it.
 pub(crate) const BACKGROUND: u32 = 0x1e1e1e;
-const TEXT: u32 = 0xd4d4d4;
+/// Behind everything around the document.
+pub(crate) const PANEL: u32 = 0x282828;
+/// Between two parts of the window.
+pub(crate) const BORDER: u32 = 0x3c3c3c;
+/// Behind what the mouse points at.
+pub(crate) const HOVER: u32 = 0x353535;
+/// Behind the chosen line of the tree.
+pub(crate) const CHOSEN: u32 = 0x3a4a5c;
+pub(crate) const BUTTON: u32 = 0x454545;
+/// Around the button that the keyboard would press.
+pub(crate) const FOCUS: u32 = 0x79b8ff;
+/// Behind what the user has to know.
+pub(crate) const WARNING: u32 = 0x4a3c1e;
+pub(crate) const TEXT: u32 = 0xd4d4d4;
+/// For what matters less.
+pub(crate) const FAINT_TEXT: u32 = 0xa8a8a8;
 
 /// The colour for each name. A name that is not here gets the colour of its first part.
 ///

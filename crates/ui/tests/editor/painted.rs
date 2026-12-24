@@ -2,7 +2,7 @@
 //!
 //! GPUI hands its painting to a renderer, which normally turns it into pixels. This one writes down what it was asked to paint.
 
-use crate::screen::{COLUMN, LINE};
+use crate::screen::{COLUMN, LINE, document};
 use gpui::{
     AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Focusable, Font, FontFeatures, FontId,
     FontMetrics, FontRun, GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas,
@@ -34,7 +34,7 @@ pub fn paint(text: &str, language: Option<Language>, width: f32) -> Vec<Painted>
     let buffer = Buffer::new(text).unwrap();
     let size = size(px(width), px(10.0 * LINE));
     let window = cx.open_window(size, |window, cx| {
-        let editor = gpui::AppContext::new(cx, |cx| Editor::new(buffer, language, cx));
+        let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
         window.focus(&editor.focus_handle(cx), cx);
         editor
     });

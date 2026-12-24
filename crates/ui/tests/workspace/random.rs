@@ -1,0 +1,210 @@
+//! Anything in any order: typing, saving, other programs that write the same files, late answers, and either process dying.
+//!
+//! Three promises are checked. Unsaved text changes only when the user changes it, and comes back if the window dies. What
+//! another program wrote is never overwritten before the user has seen it or has chosen so. And once all is quiet, a tab
+//! without a mark shows what its file holds.
+
+use crate::fake::{FOLDER, Fake, path};
+use crate::screen::{Screen, empty_folder};
+use gpui::EntityId;
+use proptest::prelude::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+/// The last one does not exist at first, and is where new documents are saved.
+const FILES: [&str; 3] = ["one.txt", "src/two.txt", "new.txt"];
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Type,
+    Press(&'static str),
+    /// Clicks a file in the tree.
+    Open(&'static str),
+    /// Clicks one of these, if there is such a question.
+    Answer(&'static [&'static str]),
+    /// Another program writes something new, something old, or deletes the file.
+    Write(&'static str),
+    WriteOld(&'static str),
+    Delete(&'static str),
+    /// The backend does one thing. If the chosen part of it has nothing to do, the next part does something.
+    Backend(usize),
+    Wait,
+    BackendDies,
+    WindowDies,
+}
+
+const PARTS: [fn(&Fake) -> bool; 5] =
+    [Fake::take_messages, Fake::do_file_work, Fake::look_for_changes, |fake| fake.tell(true), |fake| fake.tell(false)];
+
+fn step() -> impl Strategy<Value = Step> {
+    let file = || prop::sample::select(&FILES[..]);
+    let keys = vec!["ctrl-z", "ctrl-y", "backspace", "ctrl-a ctrl-x", "ctrl-v", "ctrl-n", "ctrl-w"];
+    let answers = [&["Save", "Save mine"][..], &["Discard", "Use theirs", "Close the tab"], &["Cancel"]];
+    prop_oneof![
+        6 => Just(Step::Type),
+        6 => Just(Step::Press("ctrl-s")),
+        3 => Just(Step::Press("ctrl-tab")),
+        3 => prop::sample::select(keys).prop_map(Step::Press),
+        2 => prop::sample::select(&["tree:one.txt", "tree:two.txt"][..]).prop_map(Step::Open),
+        8 => prop::sample::select(answers.to_vec()).prop_map(Step::Answer),
+        3 => file().prop_map(Step::Write),
+        1 => file().prop_map(Step::WriteOld),
+        1 => file().prop_map(Step::Delete),
+        25 => (0..PARTS.len()).prop_map(Step::Backend),
+        1 => Just(Step::Wait),
+        1 => Just(Step::BackendDies),
+        1 => Just(Step::WindowDies),
+    ]
+}
+
+/// The text of each tab, and whether it is unsaved.
+type Tabs = BTreeMap<EntityId, (String, bool)>;
+
+/// The window and its backend, and what the user knows.
+struct World {
+    fake: Fake,
+    screen: Screen,
+    state_dir: PathBuf,
+    /// Counts the texts, so that no two are the same.
+    texts: usize,
+    /// What the user has seen of the files, written into them, or agreed to overwrite: paths and texts.
+    known: BTreeSet<(String, String)>,
+    /// The texts that the user may have given up for the one in the file.
+    given_up: BTreeSet<String>,
+}
+
+impl World {
+    fn new() -> Self {
+        let fake = Fake::with_files(&[(FILES[0], "first one"), (FILES[1], "first two")]);
+        let state_dir = empty_folder("random");
+        let mut screen = fake.open(&state_dir);
+        for row in ["tree:src", "tree:two.txt", "tree:one.txt"] {
+            screen.click(row);
+            fake.work(&mut screen);
+        }
+        let known = fake.state().disk.clone().into_iter().collect();
+        Self { fake, screen, state_dir, texts: 0, known, given_up: BTreeSet::new() }
+    }
+
+    fn take(&mut self, step: Step) {
+        self.texts += 1;
+        let new = format!("t{} ", self.texts);
+        match step {
+            Step::Type => drop(self.screen.type_text(&new)),
+            Step::Press(keys) => drop(self.screen.press(keys)),
+            Step::Open(row) => drop(self.click(row)),
+            Step::Answer(answers) => self.answer(answers),
+            Step::WindowDies => self.window_dies(),
+            _ => {
+                let before = self.tabs();
+                match step {
+                    Step::Write(file) => self.fake.write(file, Some(&new)),
+                    Step::WriteOld(file) => self.fake.write(file, Some("first one")),
+                    Step::Delete(file) => self.fake.write(file, None),
+                    Step::Backend(part) => drop((part..part + 5).any(|part| PARTS[part % 5](&self.fake))),
+                    Step::Wait => drop(self.screen.wait(60)),
+                    _ => self.fake.end(&mut self.screen),
+                }
+                self.screen.cx.run_until_parked();
+                self.check_unsaved(&before);
+            }
+        }
+        if self.screen.cx.did_prompt_for_new_path() {
+            self.screen.cx.simulate_new_path_selection(|_| Some(path(FILES[2]).into()));
+            self.screen.cx.run_until_parked();
+        }
+        self.check_overwritten();
+    }
+
+    fn click(&mut self, name: &str) -> bool {
+        let is_there = self.screen.sees(name);
+        if is_there {
+            self.screen.click(name);
+        }
+        is_there
+    }
+
+    fn answer(&mut self, answers: &[&str]) {
+        let texts = self.screen.texts();
+        let Some(answer) = answers.iter().find(|answer| self.click(&format!("button:{answer}"))) else { return };
+        if *answer == "Use theirs" {
+            self.given_up.extend(texts); // The question may be about a tab behind the one in front.
+        }
+        if *answer == "Save mine" {
+            self.known.extend(self.fake.state().told.clone());
+        }
+    }
+
+    /// All unsaved text must come back, and nothing that was not there.
+    fn window_dies(&mut self) {
+        let before = self.tabs();
+        let next = Screen::empty(self.fake.connect(), &self.state_dir);
+        std::mem::replace(&mut self.screen, next).kill();
+        self.screen.open_folder(FOLDER);
+        let found = self.screen.texts();
+        for (text, is_unsaved) in before.values() {
+            assert!(!is_unsaved || found.contains(text), "{text:?} was lost, and only {found:?} came back");
+        }
+        assert!(
+            found.iter().all(|text| before.values().any(|(known, _)| known == text)),
+            "{found:?} is not {before:?}"
+        );
+    }
+
+    /// Nothing but the user may change unsaved text. If its tab is gone, that was because it was saved.
+    fn check_unsaved(&mut self, before: &Tabs) {
+        let after = self.tabs();
+        for (id, (text, _)) in before.iter().filter(|(_, (_, is_unsaved))| *is_unsaved) {
+            match after.get(id) {
+                Some((new, _)) if new == text => {}
+                Some((new, _)) => assert!(self.given_up.contains(text), "{text:?} became {new:?}"),
+                None => assert!(self.fake.saves().iter().any(|(saved, _)| saved.text == *text), "{text:?} is gone"),
+            }
+        }
+        let seen = self.fake.state().told.clone().into_iter();
+        self.known.extend(seen.filter(|(_, told)| after.values().any(|(text, _)| text == told)));
+    }
+
+    fn check_overwritten(&mut self) {
+        self.known.extend(self.fake.saves().into_iter().map(|(saved, _)| (saved.path, saved.text)));
+        for old in std::mem::take(&mut self.fake.state().overwritten) {
+            assert!(self.known.contains(&old), "{old:?} was overwritten");
+        }
+    }
+
+    fn tabs(&self) -> Tabs {
+        self.screen.cx.read(|cx| {
+            let editors = self.screen.workspace.read(cx).editors().iter();
+            let tab = |buffer: &text::Buffer| (buffer.text(), buffer.is_dirty());
+            editors.map(|editor| (editor.entity_id(), tab(editor.read(cx).buffer()))).collect()
+        })
+    }
+
+    /// Lets everything come to rest, and compares the tabs with the disk.
+    fn rest(&mut self) {
+        self.screen.press("escape");
+        self.click("button:Restart");
+        self.fake.work(&mut self.screen);
+        self.check_overwritten();
+        for file in FILES {
+            let name = file.rsplit('/').next().unwrap();
+            let marks = ["●", "changed on disk", "not on disk"];
+            let has_mark = marks.iter().any(|mark| self.screen.sees(&format!("{mark}:{name}")));
+            if self.click(&format!("tab:{name}")) && !has_mark {
+                assert_eq!(Some(self.screen.text()), self.fake.read(file), "{name} has no mark");
+            }
+        }
+        self.window_dies();
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(150))]
+
+    #[test]
+    fn no_order_of_events_loses_text(steps in prop::collection::vec(step(), 1..200)) {
+        let mut world = World::new();
+        steps.into_iter().for_each(|step| world.take(step));
+        world.rest();
+    }
+}

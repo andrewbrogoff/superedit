@@ -15,6 +15,7 @@ workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+journal.workspace = true
 protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -31,6 +32,8 @@ tree-sitter-zig = "1"
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+backend.workspace = true
 gpui = { version = "=0.3.0", features = ["test-support"] }
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 image = { version = "0.25", default-features = false }
 proptest = "1"

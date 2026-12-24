@@ -5812,6 +5812,7 @@ dependencies = [
 name = "ui"
 version = "0.1.0"
 dependencies = [
+ "backend",
  "futures",
  "gpui",
  "gpui_platform",

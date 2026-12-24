@@ -1,0 +1,219 @@
+//! The interface's side of the conversation with the backend: what was asked, what came back, and what to do when the backend ends.
+//!
+//! The backend never holds the only copy of anything. So when it ends, a new one is started and told everything again: the
+//! folder, the texts, and the saves that were not answered. The user can type on all the time.
+
+use crate::Link;
+use crate::document::explain;
+use crate::workspace::Workspace;
+use futures::StreamExt;
+use gpui::{Context, EntityId, Task, Window};
+use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi, ToolState};
+use std::{
+    collections::HashMap,
+    io, mem,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// A backend that ends is started again, but at most `MOST_RESTARTS` times within `RESTART_PERIOD`.
+const MOST_RESTARTS: usize = 5;
+const RESTART_PERIOD: Duration = Duration::from_secs(60);
+
+/// The connection to the backend.
+pub(crate) struct Backend {
+    connect: Box<dyn Fn() -> io::Result<Link>>,
+    /// `None` while there is no backend.
+    pub outbox: Option<Arc<Outbox>>,
+    /// Takes in what the backend says.
+    listening: Task<()>,
+    /// The requests that were not answered yet, by their number.
+    asked: HashMap<u64, Asked>,
+    last_id: u64,
+    /// When it was started again lately.
+    restarts: Vec<Instant>,
+    /// Why the last start failed.
+    pub start_error: Option<String>,
+}
+
+impl Backend {
+    pub fn new(connect: impl Fn() -> io::Result<Link> + 'static) -> Self {
+        Self {
+            connect: Box::new(connect),
+            outbox: None,
+            listening: Task::ready(()),
+            asked: HashMap::new(),
+            last_id: 0,
+            restarts: Vec::new(),
+            start_error: None,
+        }
+    }
+}
+
+/// What a request was for.
+pub(crate) enum Asked {
+    OpenFolder,
+    /// The entries of a folder, for the tree.
+    List {
+        path: String,
+    },
+    /// A file for a new tab.
+    Open {
+        path: String,
+    },
+    /// The file of an open document, because it may have changed.
+    Look(EntityId),
+    Save(EntityId),
+}
+
+impl Workspace {
+    /// Sends a request. Its answer will arrive in [`Workspace::answered`].
+    pub(crate) fn ask(&mut self, body: Request, asked: Asked, cx: &mut Context<Self>) {
+        let Some(outbox) = &self.backend.outbox else { return self.has_no_answer(asked, cx) };
+        self.backend.last_id += 1;
+        let id = self.backend.last_id;
+        self.backend.asked.insert(id, asked);
+        outbox.push(ToBackend::Request { id, body });
+    }
+
+    /// Starts a backend and tells it all it needs to know.
+    pub(crate) fn start_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Link { outbox, mut receive } = match (self.backend.connect)() {
+            Ok(link) => link,
+            Err(error) => {
+                self.backend.start_error = Some(error.to_string());
+                return self.backend_ended(window, cx);
+            }
+        };
+        self.backend.start_error = None;
+        self.backend.outbox = Some(outbox);
+        self.tool_problems.clear();
+        self.backend.listening = cx.spawn_in(window, async move |workspace, cx| {
+            while let Some(message) = receive.next().await {
+                if workspace.update_in(cx, |workspace, window, cx| workspace.receive(message, window, cx)).is_err() {
+                    return; // The window was closed.
+                }
+            }
+            let _ = workspace.update_in(cx, |workspace, window, cx| workspace.backend_ended(window, cx));
+        });
+
+        self.tell_folder(cx);
+        let mut saves = Vec::new();
+        for editor in &self.editors {
+            let id = editor.entity_id();
+            editor.update(cx, |editor, _| {
+                editor.document.synced = None;
+                saves.extend(editor.document.saving.as_ref().map(|saving| (saving.request(), Asked::Save(id))));
+            });
+        }
+        self.sync_now(cx);
+        for (request, asked) in saves {
+            self.ask(request, asked, cx);
+        }
+        self.look_at_everything(cx);
+        cx.notify();
+    }
+
+    /// Says which folder is open, and whether tools may run its code.
+    pub(crate) fn tell_folder(&mut self, cx: &mut Context<Self>) {
+        let request = Request::OpenFolder { path: self.tree.root.clone(), trusted: self.trusted == Some(true) };
+        self.ask(request, Asked::OpenFolder, cx);
+        cx.notify();
+    }
+
+    /// Starts the backend again, unless that has just been done too often.
+    fn backend_ended(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(outbox) = self.backend.outbox.take() {
+            outbox.close();
+        }
+        for (_, asked) in mem::take(&mut self.backend.asked) {
+            self.has_no_answer(asked, cx);
+        }
+        let now = cx.background_executor().now();
+        self.backend.restarts.retain(|start| now.duration_since(*start) < RESTART_PERIOD);
+        if self.backend.restarts.len() < MOST_RESTARTS {
+            self.backend.restarts.push(now);
+            self.start_backend(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The user pressed the Restart button.
+    pub(crate) fn restart_backend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.backend.restarts.clear();
+        self.start_backend(window, cx);
+    }
+
+    /// There is no backend to answer. Everything but the opening of a file is asked again when there is one.
+    fn has_no_answer(&mut self, asked: Asked, cx: &mut Context<Self>) {
+        match asked {
+            Asked::Open { path } => self.tell(format!("{path} was not opened, because the backend ended"), cx),
+            Asked::Look(id) => {
+                if let Some(editor) = self.find(id) {
+                    editor.update(cx, |editor, _| editor.document.reading = false);
+                }
+            }
+            Asked::OpenFolder | Asked::List { .. } | Asked::Save(_) => {}
+        }
+    }
+
+    fn receive(&mut self, message: ToUi, window: &mut Window, cx: &mut Context<Self>) {
+        match message {
+            ToUi::Response { id, result } => {
+                if let Some(asked) = self.backend.asked.remove(&id) {
+                    self.answered(asked, result, window, cx);
+                }
+            }
+            ToUi::Event(Event::FileChanged { path, stamp }) => self.file_changed(&path, stamp, cx),
+            ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
+            ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
+            // The panels for languages and the debugger will use the others.
+            ToUi::Event(_) => {}
+        }
+    }
+
+    fn answered(
+        &mut self,
+        asked: Asked,
+        result: Result<Response, Failure>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match asked {
+            Asked::OpenFolder => {
+                if let Err(failure) = result {
+                    self.tell(format!("Changes by other programs will not be noticed: {}", explain(failure)), cx);
+                }
+                // Changes are reported from now on. What happened before may have been missed.
+                self.look_at_everything(cx);
+            }
+            Asked::List { path } => self.folder_was_listed(path, result, cx),
+            Asked::Open { path } => match result {
+                Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, window, cx),
+                Err(failure) => self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx),
+                Ok(_) => {}
+            },
+            Asked::Look(id) => {
+                let Some(editor) = self.find(id) else { return };
+                editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
+                if editor.read(cx).document.outdated {
+                    self.look(&editor, cx);
+                }
+            }
+            Asked::Save(id) => {
+                if let Some(editor) = self.find(id) {
+                    self.save_was_answered(&editor, result, window, cx);
+                }
+            }
+        }
+    }
+
+    fn tool_changed(&mut self, name: String, state: ToolState, cx: &mut Context<Self>) {
+        match state {
+            ToolState::Starting | ToolState::Ready => self.tool_problems.remove(&name),
+            ToolState::Missing { hint } => self.tool_problems.insert(name, hint),
+            ToolState::Stopped { last_error } => self.tool_problems.insert(name, last_error),
+        };
+        cx.notify();
+    }
+}

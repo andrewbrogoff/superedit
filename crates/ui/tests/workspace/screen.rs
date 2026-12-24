@@ -1,0 +1,142 @@
+//! A window with a workspace, and how to use it like a person: press keys, click what is on the screen, and read what is there.
+//!
+//! The program gives names to what it draws, such as `tab:main.rs` or `button:Save`. The tests find things by these names.
+
+use gpui::{
+    Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    size,
+};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use std::{fs, io};
+use ui::{Link, Workspace};
+
+pub struct Screen {
+    pub cx: VisualTestContext,
+    pub workspace: Entity<Workspace>,
+}
+
+impl Screen {
+    /// Opens a window without a folder.
+    pub fn empty(connect: impl Fn() -> io::Result<Link> + 'static, state_dir: &Path) -> Self {
+        let mut cx = TestAppContext::single();
+        cx.update(ui::bind_keys);
+        let state_dir = state_dir.to_path_buf();
+        let window =
+            cx.open_window(size(px(2000.0), px(600.0)), |window, cx| Workspace::new(connect, state_dir, window, cx));
+        let workspace = window.root(&mut cx).unwrap();
+        let screen = Self { cx: VisualTestContext::from_window(window.into(), &cx), workspace };
+        screen.cx.run_until_parked();
+        screen
+    }
+
+    /// Opens a window with a folder.
+    pub fn open(connect: impl Fn() -> io::Result<Link> + 'static, state_dir: &Path, folder: &str) -> Self {
+        let mut screen = Self::empty(connect, state_dir);
+        screen.open_folder(folder);
+        screen
+    }
+
+    pub fn open_folder(&mut self, folder: &str) {
+        let workspace = self.workspace.clone();
+        self.cx.update(|window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.open_folder(Path::new(folder), window, cx));
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Ends the interface as a crash does: nothing is asked, saved or cleaned up.
+    pub fn kill(mut self) {
+        self.cx.update(|window, _| window.remove_window());
+        self.cx.run_until_parked();
+    }
+
+    /// Presses keys, such as `ctrl-z`. Several are separated by spaces.
+    pub fn press(&mut self, keys: &str) -> &mut Self {
+        self.cx.simulate_keystrokes(keys);
+        self
+    }
+
+    /// Presses and releases Enter on a button that has the focus.
+    pub fn press_button(&mut self) -> &mut Self {
+        let keystroke = Keystroke::parse("enter").unwrap();
+        self.press("enter");
+        self.cx.simulate_event(KeyUpEvent { keystroke });
+        self
+    }
+
+    pub fn type_text(&mut self, text: &str) -> &mut Self {
+        self.cx.simulate_input(text);
+        self
+    }
+
+    pub fn wait(&mut self, milliseconds: u64) -> &mut Self {
+        self.cx.executor().advance_clock(Duration::from_millis(milliseconds));
+        self.cx.run_until_parked();
+        self
+    }
+
+    /// Whether something with this name is on the screen.
+    pub fn sees(&mut self, name: &str) -> bool {
+        self.place(name).is_some()
+    }
+
+    #[track_caller]
+    pub fn click(&mut self, name: &str) -> &mut Self {
+        let place = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        self.cx.simulate_click(place, Modifiers::none());
+        self
+    }
+
+    #[track_caller]
+    pub fn middle_click(&mut self, name: &str) {
+        let place = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        self.cx.simulate_mouse_down(place, MouseButton::Middle, Modifiers::none());
+        self.cx.simulate_mouse_up(place, MouseButton::Middle, Modifiers::none());
+    }
+
+    /// A place on something, near its left edge. In the middle of a tab with a short name is already its close button.
+    fn place(&mut self, name: &str) -> Option<Point<Pixels>> {
+        // GPUI wants names that live as long as the program. There are few of them.
+        let bounds = self.cx.debug_bounds(name.to_owned().leak())?;
+        Some(point(bounds.left() + px(4.0), bounds.center().y))
+    }
+
+    /// The text of the document in front.
+    #[track_caller]
+    pub fn text(&self) -> String {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().text())
+    }
+
+    /// The texts of all documents, in the order of the tabs.
+    pub fn texts(&self) -> Vec<String> {
+        self.cx.read(|cx| {
+            let editors = self.workspace.read(cx).editors();
+            editors.iter().map(|editor| editor.read(cx).buffer().text()).collect()
+        })
+    }
+
+    #[track_caller]
+    pub fn shows(&mut self, text: &str) -> &mut Self {
+        assert_eq!(self.text(), text);
+        self
+    }
+
+    /// Whether the window is still there.
+    pub fn is_open(&self) -> bool {
+        !self.cx.windows().is_empty()
+    }
+}
+
+/// Makes an empty folder that no other test uses. What an earlier run left there is deleted.
+pub fn empty_folder(name: &str) -> PathBuf {
+    static NUMBER: AtomicUsize = AtomicUsize::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-workspace").join(format!("{name}-{number}"));
+    if let Err(error) = fs::remove_dir_all(&folder) {
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{}: {error}", folder.display());
+    }
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}

@@ -1,0 +1,252 @@
+//! The files of the open folder, on the left side of the window.
+//!
+//! A folder is listed only when it is opened, and again whenever something in it was added or removed. So a project of any
+//! size opens at once.
+
+use crate::backend::Asked;
+use crate::document::{explain, name_of};
+use crate::keys::{self, CloseFolder, OpenFolder, OpenSelected, SelectAbove, SelectBelow};
+use crate::theme;
+use crate::workspace::Workspace;
+use gpui::{
+    Context, FocusHandle, Role, ScrollStrategy, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb,
+    uniform_list,
+};
+use protocol::{Entry, Failure, Request, Response};
+use std::{collections::BTreeMap, path::Path};
+
+/// How much further to the right the content of a folder is.
+const INDENT: f32 = 14.0;
+
+pub(crate) struct Tree {
+    /// The path of the open folder. Empty until there is one.
+    pub root: String,
+    /// The entries of each folder that is opened in the tree, or `None` until they have arrived.
+    open: BTreeMap<String, Option<Vec<Entry>>>,
+    /// The visible lines, from top to bottom. They follow from `open`.
+    rows: Vec<Row>,
+    /// The path of the line that the keyboard works on.
+    chosen: Option<String>,
+    pub focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+}
+
+struct Row {
+    path: String,
+    is_dir: bool,
+    /// How many folders below the open one it is.
+    depth: usize,
+}
+
+impl Tree {
+    pub fn new(cx: &mut Context<Workspace>) -> Self {
+        Self {
+            root: String::new(),
+            open: BTreeMap::new(),
+            rows: Vec::new(),
+            chosen: None,
+            focus: cx.focus_handle().tab_stop(true),
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    /// Whether the entries of the open folder have arrived.
+    pub fn is_listed(&self) -> bool {
+        matches!(self.open.get(&self.root), Some(Some(_)))
+    }
+
+    fn arrange(&mut self) {
+        self.rows.clear();
+        self.add_rows(&self.root.clone(), 0);
+    }
+
+    fn add_rows(&mut self, folder: &str, depth: usize) {
+        let Some(Some(entries)) = self.open.get(folder) else { return };
+        for Entry { name, is_dir } in entries.clone() {
+            let path = Path::new(folder).join(name).to_string_lossy().into_owned();
+            self.rows.push(Row { path: path.clone(), is_dir, depth });
+            if is_dir {
+                self.add_rows(&path, depth + 1);
+            }
+        }
+    }
+
+    fn chosen_index(&self) -> Option<usize> {
+        self.rows.iter().position(|row| Some(&row.path) == self.chosen.as_ref())
+    }
+
+    fn choose(&mut self, index: usize) {
+        if let Some(row) = self.rows.get(index) {
+            self.chosen = Some(row.path.clone());
+            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+    }
+}
+
+/// Listing folders.
+impl Workspace {
+    /// Lists the open folder and every folder that is opened in the tree.
+    pub(crate) fn list_folders(&mut self, cx: &mut Context<Self>) {
+        self.tree.open.entry(self.tree.root.clone()).or_default();
+        for path in self.tree.open.keys().cloned().collect::<Vec<_>>() {
+            self.folder_changed(path, cx);
+        }
+    }
+
+    /// Lists a folder again if it is opened in the tree.
+    pub(crate) fn folder_changed(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.tree.open.contains_key(&path) {
+            self.ask(Request::ReadDir { path: path.clone() }, Asked::List { path }, cx);
+        }
+    }
+
+    pub(crate) fn folder_was_listed(
+        &mut self,
+        path: String,
+        result: Result<Response, Failure>,
+        cx: &mut Context<Self>,
+    ) {
+        // The user may have closed it in the meantime.
+        let Some(known) = self.tree.open.get_mut(&path) else { return };
+        match result {
+            Ok(Response::Entries(mut entries)) => {
+                entries.retain(|entry| !is_temporary(&entry.name));
+                *known = Some(entries);
+            }
+            Err(failure) => {
+                // A folder that could be listed before is gone. The news about the folder around it says so too.
+                let is_new = known.is_none();
+                self.tree.open.remove(&path);
+                if is_new {
+                    self.tell(format!("{path} cannot be listed: {}", explain(failure)), cx);
+                }
+            }
+            Ok(_) => {}
+        }
+        self.tree.arrange();
+        cx.notify();
+    }
+}
+
+/// Whether this is a file that exists only while a save is under way. Showing it would make the tree flicker.
+fn is_temporary(name: &str) -> bool {
+    let number = name.starts_with('.').then(|| name.rsplit_once(".superedit-")).flatten().map(|(_, number)| number);
+    number.is_some_and(|number| number.parse::<u32>().is_ok())
+}
+
+/// The keyboard and the mouse.
+impl Workspace {
+    fn select_above(&mut self, _: &SelectAbove, _: &mut Window, cx: &mut Context<Self>) {
+        self.tree.choose(self.tree.chosen_index().map_or(0, |index| index.saturating_sub(1)));
+        cx.notify();
+    }
+
+    fn select_below(&mut self, _: &SelectBelow, _: &mut Window, cx: &mut Context<Self>) {
+        self.tree.choose(self.tree.chosen_index().map_or(0, |index| index + 1));
+        cx.notify();
+    }
+
+    fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.tree.chosen_index() {
+            self.use_row(index, window, cx);
+        }
+    }
+
+    fn open_folder_row(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tree.chosen_index() else { return };
+        let row = &self.tree.rows[index];
+        if !row.is_dir {
+            return;
+        }
+        if self.tree.open.contains_key(&row.path) {
+            self.select_below(&SelectBelow, window, cx);
+        } else {
+            self.use_row(index, window, cx);
+        }
+    }
+
+    /// Closes the folder, or goes to the folder around what is chosen.
+    fn close_folder_row(&mut self, _: &CloseFolder, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tree.chosen_index() else { return };
+        let row = &self.tree.rows[index];
+        if self.tree.open.contains_key(&row.path) {
+            return self.use_row(index, window, cx);
+        }
+        let around = self.tree.rows[..index].iter().rposition(|other| other.depth < row.depth);
+        self.tree.choose(around.unwrap_or(index));
+        cx.notify();
+    }
+
+    /// Opens a file, or opens or closes a folder.
+    fn use_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.choose(index);
+        let Some(Row { path, is_dir, .. }) = self.tree.rows.get(index) else { return };
+        let path = path.clone();
+        if !is_dir {
+            self.open_file(path, window, cx);
+        } else if self.tree.open.remove(&path).is_none() {
+            self.tree.open.insert(path.clone(), None);
+            self.folder_changed(path, cx);
+        }
+        self.tree.arrange();
+        cx.notify();
+    }
+}
+
+impl Workspace {
+    pub(crate) fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows = cx.processor(|workspace, range: std::ops::Range<usize>, window, cx| {
+            range.map(|index| workspace.render_row(index, window, cx)).collect()
+        });
+        div()
+            .id("tree")
+            .role(Role::Tree)
+            .aria_label("Files")
+            .key_context(keys::TREE)
+            .track_focus(&self.tree.focus)
+            .on_action(cx.listener(Self::select_above))
+            .on_action(cx.listener(Self::select_below))
+            .on_action(cx.listener(Self::open_selected))
+            .on_action(cx.listener(Self::open_folder_row))
+            .on_action(cx.listener(Self::close_folder_row))
+            .w(px(240.0))
+            .flex_none()
+            .py_1()
+            .border_r_1()
+            .border_color(rgb(theme::BORDER))
+            .child(uniform_list("rows", self.tree.rows.len(), rows).size_full().track_scroll(&self.tree.scroll))
+    }
+
+    fn render_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let Row { path, is_dir, depth } = &self.tree.rows[index];
+        let name = name_of(Some(path)).to_owned();
+        let is_open = self.tree.open.contains_key(path);
+        let is_chosen = self.tree.chosen.as_ref() == Some(path);
+        let sign = match (is_dir, is_open) {
+            (false, _) => "",
+            (true, false) => "▸",
+            (true, true) => "▾",
+        };
+        div()
+            .id(index)
+            .debug_selector(|| format!("tree:{name}"))
+            .role(Role::TreeItem)
+            .aria_label(name.clone())
+            .aria_selected(is_chosen)
+            .when(*is_dir, |row| row.aria_expanded(is_open))
+            .w_full()
+            .h(px(24.0))
+            .flex()
+            .items_center()
+            .pl(px(8.0 + INDENT * *depth as f32))
+            .cursor_pointer()
+            .hover(|row| row.bg(rgb(theme::HOVER)))
+            .when(is_chosen && self.tree.focus.is_focused(window), |row| row.bg(rgb(theme::CHOSEN)))
+            .child(div().w(px(16.0)).flex_none().text_color(rgb(theme::FAINT_TEXT)).child(sign))
+            .child(div().truncate().child(name))
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                window.focus(&workspace.tree.focus, cx);
+                workspace.use_row(index, window, cx);
+            }))
+    }
+}
