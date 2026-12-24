@@ -81,7 +81,7 @@ fn start_backend() -> io::Result<Box<dyn ChildWrapper>> {
     let program = if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { env::current_exe()? };
     let mut backend = CommandWrap::with_new(program, |command| {
         command.arg("--backend").stdin(Stdio::piped()).stdout(Stdio::piped());
-        // The name in lists of programs.
+        // The command line in lists of programs.
         #[cfg(target_os = "linux")]
         std::os::unix::process::CommandExt::arg0(command, "superedit");
     });
@@ -140,17 +140,18 @@ impl Guard {
             // The backend was asked to end, and ends everything else before itself. So there is nothing more to wait for then.
             let asked = Instant::now();
             while !self.ends_soon() && asked.elapsed() <= PATIENCE {}
-            self.debugged.kill();
+            self.debugged.kill(self.backend.id());
         } else {
             // The debugged program must go in any case. Soon its number could belong to a stranger.
-            self.debugged.kill();
+            self.debugged.kill(self.backend.id());
             thread::sleep(GRACE);
         }
         // This ends the whole group or job. It fails if that is empty, which is what we want.
         let _ = self.backend.start_kill();
         // Only now, because until then no other program can get the number of the dead backend, which is also that of its group.
         // On a thread of its own, because a backend that is stuck on a network disk may never end.
-        thread::spawn(move || self.backend.wait());
+        // If the system refuses the thread, only that number stays taken. `thread::spawn` would end the interface then.
+        let _ = thread::Builder::new().spawn(move || self.backend.wait());
     }
 
     /// Whether the interface has asked the backend to end.

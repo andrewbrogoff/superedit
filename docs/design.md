@@ -334,9 +334,10 @@ is dropped and a new parse starts. A result for a closed tab has nowhere to go. 
 would end the interface; the journal means no text is lost.
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
-The debugged program's group is killed at once, if it is still running (`DebugStarted` without `DebugEnded`). After two seconds we kill whatever is left
-of the backend's own group, which holds the tools. If the backend died, `app` does this, and a new one can start meanwhile. It collects the dead backend's exit
-status only afterwards, so the group's number cannot be reused by a stranger. If the interface died, the backend does it as its last act.
+The debugged program's group is killed at once, if it is still running (`DebugStarted` without `DebugEnded`) and its first program is not
+known to be in another session. After two seconds we kill whatever is left of the backend's own group, which holds the tools. If the
+backend died, `app` does this, and a new one can start meanwhile. It collects the dead backend's exit status only afterwards, so the
+group's number cannot be reused by a stranger. If the interface died, the backend does it as its last act.
 A backend that was asked to end cleans up itself, so nobody waits after its end. If it is still there after four seconds, it is killed too.
 On Windows a kill-on-close job holds every descendant, so ending the job is enough. It is ended at once, because there tools inherit the backend's
 output, and `receive` could not end before they do. What can escape on Linux and macOS is listed in `cleanup.rs`.
@@ -355,6 +356,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
 | Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |
+| Asking for the session of a program | `nix` 0.32, which `process-wrap` uses too. In a container the answer can be 0, and `rustix` cannot return that |
 | Tests only | `proptest` 1 |
 
 Development only, never shipped: Lean, `cargo-llvm-cov`, `cargo-mutants`, `cargo-fuzz`.

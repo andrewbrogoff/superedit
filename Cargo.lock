@@ -5259,6 +5259,7 @@ dependencies = [
  "dap",
  "futures",
  "lsp",
+ "nix",
  "process-wrap",
  "protocol",
  "rustix",

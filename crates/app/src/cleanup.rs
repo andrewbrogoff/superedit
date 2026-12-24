@@ -40,7 +40,7 @@ pub fn run_backend(work: impl FnOnce(Stdin, Output) -> io::Result<()>) {
         // `eprintln` would panic if the terminal is gone too, and then nobody would clean up.
         let _ = writeln!(io::stderr(), "the backend of superedit stopped: {error}");
     }
-    debugged.kill();
+    debugged.kill(process::id());
     // Not simply "my group": if someone started this by hand, that could hold their other programs.
     kill_group(process::id());
 }
@@ -61,14 +61,38 @@ impl Debugged {
         *self.0.lock().expect(NEVER_POISONED) = group;
     }
 
-    pub fn kill(&self) {
-        if let Some(group) = *self.0.lock().expect(NEVER_POISONED) {
+    /// Kills the group of the debugged program, if there is one. `backend` is the number of the backend that started it.
+    pub fn kill(&self, backend: u32) {
+        if let Some(group) = *self.0.lock().expect(NEVER_POISONED)
+            && !is_stranger(group, backend)
+        {
             kill_group(group);
         }
     }
 }
 
 pub(crate) const NEVER_POISONED: &str = "no code panics while holding this lock";
+
+/// Whether the first program of a group is known to be in another session than the backend, so that we cannot have started it.
+///
+/// A busy interface may not have heard yet that the debugged program has ended, and then a stranger can have its number. This makes
+/// it less likely that we kill one. It does not prove that a group is ours: a stranger can be in our session, or gone while the rest
+/// of its group is still there.
+fn is_stranger(group: u32, backend: u32) -> bool {
+    #[cfg(unix)]
+    {
+        use nix::unistd::{Pid, getsid};
+        // In a container the session of a stranger can be 0. The `getsid` of `rustix` must not be used, because it cannot return that.
+        let session = i32::try_from(group).ok().and_then(|first| getsid(Some(Pid::from_raw(first))).ok());
+        // The backend is the first of its session, which therefore has the same number.
+        session.is_some_and(|session| i64::from(session.as_raw()) != i64::from(backend))
+    }
+    #[cfg(windows)]
+    {
+        let _ = (group, backend);
+        false
+    }
+}
 
 /// Kills all programs of a group, which has the number of its first program. Does nothing if there is no such group.
 ///

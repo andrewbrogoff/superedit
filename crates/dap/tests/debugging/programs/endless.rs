@@ -6,8 +6,9 @@ fn main() {
     let port: u16 = env::args().nth(1).unwrap().parse().unwrap();
     let mut connection = TcpStream::connect(("127.0.0.1", port)).unwrap();
     if env::args().len() == 2 {
-        writeln!(connection, "{}", env::current_dir().unwrap().display()).unwrap();
         Command::new(env::current_exe().unwrap()).args([&port.to_string(), "child"]).spawn().unwrap();
+        // Only now: a breakpoint that is set while the child is being started makes lldb stop inside that start.
+        writeln!(connection, "{}", env::current_dir().unwrap().display()).unwrap();
     } else {
         writeln!(connection, "child-of-debugged-program").unwrap();
     }

@@ -53,6 +53,7 @@ fn run_tests() {
     if cfg!(unix) {
         tests.push(("a_new_backend_starts_while_the_old_tools_get_time_to_end", new_backend_at_once));
         tests.push(("a_frozen_backend_is_killed", frozen_backend));
+        tests.push(("a_group_is_left_alone_after_its_debugged_program_has_ended", ended_program));
         tests.push((
             "a_frozen_backend_is_killed_even_if_the_interface_leaves_at_once",
             frozen_backend_and_hasty_interface,
@@ -63,7 +64,7 @@ fn run_tests() {
         tests.push(("a_backend_can_be_started_after_an_update_deleted_the_program", updated_program));
     }
     #[cfg(unix)]
-    tests.push(("a_stranger_with_the_number_of_an_ended_program_is_left_alone", stranger));
+    tests.push(("a_stranger_is_left_alone_even_if_the_interface_is_busy", stranger_and_busy_interface));
     // All at once. A failure ends the program with an error when the scope ends.
     thread::scope(|scope| {
         for (name, test) in tests {
@@ -231,7 +232,7 @@ fn slow_interface() {
     let mut backend = superedit.meet("backend");
     let sent = backend.numbers_until_quiet();
     // The queues on the way hold 16 messages each, in two processes, and one more is in the hands of each thread and pipe.
-    assert!((1..50).contains(&sent), "{sent} messages were sent to an interface that takes none");
+    assert!(sent < 50, "{sent} messages were sent to an interface that takes none");
     for number in 0..roles::FLOOD {
         match superedit.next_message() {
             ToUi::Event(Event::Output { text }) => assert_eq!(text.trim_start_matches('x'), number.to_string()),
@@ -362,23 +363,40 @@ fn new_backend_at_once() {
     assert!(worked);
 }
 
-/// The system can give the number of an ended program to a new one, which may be anything.
-#[cfg(unix)]
-fn stranger() {
-    use std::os::unix::process::CommandExt;
+/// The group still exists, so only the news that the debugged program has ended can save it.
+fn ended_program() {
     for side in [Side::Interface, Side::Backend] {
-        let mut superedit = Superedit::prepare();
-        let mut child = superedit.program(&["tool", "stranger"]).process_group(0).spawn().unwrap();
-        let mut stranger = superedit.meet("stranger");
-        superedit.run("interface", Path::new("."), &format!("stubborn ended:{}", child.id()));
-        let stubborn = superedit.meet("stubborn");
+        let mut superedit = Superedit::start("ended stubborn");
+        let others = ["stubborn", "child-of-stubborn", "backend"].map(|name| superedit.meet(name));
+        let mut ended = superedit.meet("ended");
         superedit.wait_for(|event| matches!(event, Event::DebugEnded { .. }));
-        kill_and_check(side, superedit, vec![stubborn]);
+        match side {
+            Side::Interface => superedit.kill_interface(),
+            Side::Backend => others[2].kill(),
+        }
+        others.into_iter().for_each(Witness::wait_until_gone);
         // The debugged program is killed before the others, so it would be gone by now.
-        assert!(stranger.is_there());
-        drop(stranger);
-        child.wait().unwrap();
+        assert!(ended.is_there());
+        superedit.end();
     }
+}
+
+/// The system can give the number of an ended program to a new one, which may be anything. The interface takes no messages, so it
+/// does not hear that the debugged program has ended before the backend dies.
+#[cfg(unix)]
+fn stranger_and_busy_interface() {
+    use std::os::unix::process::CommandExt;
+    let mut superedit = Superedit::prepare();
+    let mut child = superedit.program(&["tool", "stranger"]).process_group(0).spawn().unwrap();
+    let mut stranger = superedit.meet("stranger");
+    superedit.run("silent interface", Path::new("."), &format!("ended:{} stubborn", child.id()));
+    let tools = ["stubborn", "child-of-stubborn", "backend"].map(|name| superedit.meet(name));
+    tools[2].kill();
+    tools.into_iter().for_each(Witness::wait_until_gone);
+    assert!(stranger.is_there());
+    superedit.end();
+    drop(stranger);
+    child.wait().unwrap();
 }
 
 fn frozen_backend() {

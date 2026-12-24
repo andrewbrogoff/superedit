@@ -145,10 +145,15 @@ pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
             "nonsense" => println!("This is not a message."),
             "terminal" => {}
             "slow" => is_slow = true,
-            // A program with this number was debugged, and has ended.
+            // A program was debugged, and has ended. Its number is that of a tool of ours, or the one after the colon.
             ended => {
-                let pid = ended.strip_prefix("ended:").expect(tool).parse().unwrap();
+                let stranger = ended.strip_prefix("ended:").map(|pid| pid.parse().unwrap());
+                let pid = stranger.unwrap_or_else(|| start_tool(ended, true).0);
                 output(&ToUi::Event(Event::DebugStarted { pid: Some(pid) }))?;
+                // More than a busy interface takes.
+                for _ in 0..20 {
+                    output(&ToUi::Event(Event::Output { text: "still running".into() }))?;
+                }
                 output(&ToUi::Event(Event::DebugEnded { exit: None }))?;
             }
         }
