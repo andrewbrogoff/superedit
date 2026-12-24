@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 git = { path = "../crates/git" }
+journal = { path = "../crates/journal" }
 libfuzzer-sys = "0.4"
 protocol = { path = "../crates/protocol" }
 text = { path = "../crates/text" }
@@ -35,6 +36,12 @@ doc = false
 [[bin]]
 name = "git_diff"
 path = "fuzz_targets/git_diff.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "journal"
+path = "fuzz_targets/journal.rs"
 test = false
 doc = false
 
