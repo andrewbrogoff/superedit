@@ -6,6 +6,7 @@
 use crate::message::{Progress, ServerStatus};
 use serde::Deserialize;
 use serde_json::Value;
+use std::mem;
 use std::path::{Path, PathBuf};
 
 /// A language server that superedit knows.
@@ -20,12 +21,18 @@ pub(crate) enum Server {
 
 const ALL: [Server; 5] = [Server::Ty, Server::TypeScript, Server::RustAnalyzer, Server::Clangd, Server::Zls];
 
+/// How many crashes of Zig are too many, because then it hardly crashes by accident. Each costs about a third of a second.
+const TOO_MANY_CRASHES: u32 = 20;
+
 /// What a server has told us about loading the project.
 #[derive(Default)]
 pub(crate) struct Loading {
     pub finished: bool,
     /// What went wrong, in the server's words.
     pub trouble: Option<String>,
+    /// Whether Zig crashed since ZLS began to load.
+    crashed: bool,
+    crashes: u32,
 }
 
 impl Server {
@@ -102,7 +109,6 @@ impl Server {
                  Your build tool can write one. With CMake, use -DCMAKE_EXPORT_COMPILE_COMMANDS=ON."
                     .into()
             }),
-            // Zig 0.17.1 now and then crashes while it loads a project that is fine, so a second try can help.
             Self::Zls => trouble.filter(|_| finds_project).map(|_| {
                 "Other files may have been missed, because zls could not load build.zig. \
                  Try again. If that does not help, check that `zig` is on your PATH, and run `zig build` to see why."
@@ -127,17 +133,34 @@ impl Loading {
                 // ZLS ends with "Success" or "Failed". clangd ends without a word.
                 self.trouble = progress.message.filter(|message| message == "Failed");
             }
+            // Zig 0.17.1 now and then crashes after it has loaded a project (codeberg.org/ziglang/zig/issues/37217). A build.zig
+            // with a mistake ends it with code 1 instead. A crash is a signal, or code 3 on Windows.
+            (Server::Zls, "window/logMessage") => {
+                let line = params["message"].as_str().and_then(|message| message.lines().next()).unwrap_or_default();
+                let is_crash = line.contains("terminated with signal ABRT") || line.contains("exited with code 3");
+                if line.starts_with("build system server") && is_crash {
+                    self.crashed = true;
+                    self.crashes += 1;
+                }
+            }
             // Without Zig, ZLS loads no project and reports no progress. This is all it says, before it answers anything.
             (Server::Zls, "window/showMessage") => {
                 const NO_ZIG: [&str; 2] =
                     ["zig executable could not be found", "zig standard library directory could not be resolved"];
                 if let Some(message) = params["message"].as_str().filter(|message| NO_ZIG.contains(message)) {
-                    *self = Self { finished: true, trouble: Some(message.into()) };
+                    (self.finished, self.trouble) = (true, Some(message.into()));
                 }
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether the server has to load the project once more, because Zig crashed. Says so once for each time.
+    pub fn must_start_again(&mut self) -> bool {
+        let must = self.finished && mem::take(&mut self.crashed) && self.crashes < TOO_MANY_CRASHES;
+        self.finished &= !must;
+        must
     }
 }
 

@@ -37,6 +37,7 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 | clangd and ZLS lose track of files; a fresh start fixes them | clangd ignores those notices. ZLS ignores new files and forgets a file whose tab was closed. After 200 of 400 C++ files changed, a restarted clangd was right in 1.5 s. With 10 unsaved tabs, it found 2 of 22 uses until it had reported on every tab, then all 22, 0.4 s after starting |
 | Some projects hide files from their server | Without `jsconfig.json`, TypeScript renamed 1 of 2 files. Without `compile_commands.json`, clangd renamed 1 of 62 |
 | A server asked to rename too early answers wrongly, without an error | clangd 0 of 200 files, ZLS 1 of 61, rust-analyzer 0 of 200. ZLS says when it is ready: under heavy load, all 147 runs it reported as "Success" were right and all 15 it reported as "Failed" were wrong |
+| Zig 0.17.1 crashes in 3% to 6% of all loads, and in 22% on one busy core | A [known bug](https://codeberg.org/ziglang/zig/issues/37217) in its build server, which is not fixed yet. Another load of the same project often works |
 | clangd refuses renames over 50 files unless told otherwise | `--rename-file-limit=0` lifts it |
 | Cargo marks the build folder it creates | `target/CACHEDIR.TAG` was there as soon as the folder was |
 | Closing a tool's input, waiting two seconds, then killing leaves nothing running | Frozen lldb-dap and debugpy, each with a program that ignores polite signals; rust-analyzer during a long `cargo check`, which it runs in a group of its own |
@@ -269,7 +270,7 @@ impl Repo {
   | TypeScript | It has started | Its `custom/projectInfo` names no config file: add a `jsconfig.json`, or `allowJs` to your `tsconfig.json` |
   | rust-analyzer | Its status notice says it is quiet | That notice reports a problem, such as no `Cargo.toml` |
   | clangd | It has sent diagnostics, even an empty list, for every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only one that is unreadable or in which no file exists |
-  | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. Without one: at once | It reports "Failed", or that it cannot find `zig` |
+  | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. If Zig crashed, we make it load again, up to 19 times. Without one: at once | It reports "Failed", or that it cannot find `zig` |
 
 - **Known clangd limit, accepted by the owner:** after a type alias changes in a header, files that include it keep their old meaning in clangd's index,
   so a rename can pick the wrong callers. If the new class also has the new name, nothing reports an error. Edited files open as unsaved tabs, so the user can check them first. This goes in the user documentation.

@@ -107,8 +107,8 @@ impl Editor {
     fn rename(&mut self, name: &str, word: &str, new: &str) -> (BTreeMap<String, String>, Option<String>) {
         let question = LanguageAsk::Rename { name: new.into() };
         let mut answer = self.ask(name, word, question.clone());
-        // A busy machine can be too slow for a server, and Zig's build tool now and then crashes for no reason of ours.
-        // superedit then says to try again, so do what a user would. Six times in a row is no accident.
+        // A busy machine can be too slow for a server. superedit then says to try again, so do what a user would.
+        // Six times in a row is no accident.
         for _ in 0..5 {
             if format!("{answer:?}").contains("Try again") {
                 answer = self.ask(name, word, question.clone());

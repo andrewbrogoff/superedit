@@ -351,6 +351,43 @@ fn zls_is_first_asked_something_that_makes_it_load_the_project() {
 }
 
 #[test]
+fn zls_loads_the_project_again_if_zig_crashed() {
+    // What it says after how many crashes, and whether the rename then comes with a warning.
+    let broken = ("exited with code 1", "Failed", true);
+    for (crash, crashes, (end, outcome, warns)) in [
+        ("terminated with signal ABRT", 1, ("", "Success", false)),
+        ("exited with code 3", 19, ("", "Success", false)),
+        ("terminated with signal ABRT", 0, broken),
+        ("terminated with signal ABRT", 1, broken),
+        // By now it is no accident.
+        ("terminated with signal ABRT", 19, ("terminated with signal ABRT", "Failed", true)),
+    ] {
+        let folder = Folder::with(&[("project/build.zig", ""), ("project/a.zig", "old")]);
+        let (path, address) = (folder.path("project/a.zig"), folder.address("project/a.zig"));
+        let mut fake = Fake::start("zls", &folder);
+        let load = |fake: &mut Fake, end: &str, outcome: &str| {
+            progress(fake, "begin", Value::Null);
+            let message =
+                format!("build system server in \"/project\" {end} with stderr:\nterminated with signal ABRT");
+            fake.notify("window/logMessage", json!({ "type": 1, "message": message }));
+            progress(fake, "end", outcome.into());
+        };
+        fake.open(&path, 1, "old");
+        fake.ask(1, &path, (0, 0), rename());
+        let (_, question) = fake.expect_made_up_file("textDocument/references", &address);
+        fake.reply(&question, json!([]));
+        for _ in 0..crashes {
+            load(&mut fake, crash, "Failed");
+            let saved = fake.expect("textDocument/didSave");
+            assert_eq!(saved["params"]["textDocument"]["uri"], folder.address("project/build.zig"));
+            assert!(is_silent(&mut fake));
+        }
+        load(&mut fake, end, outcome);
+        assert_eq!(finish_rename(&mut fake, 1, &address).is_some(), warns);
+    }
+}
+
+#[test]
 fn zls_without_zig_never_loads_a_project_so_the_rename_comes_with_a_warning() {
     for reason in ["zig executable could not be found", "zig standard library directory could not be resolved"] {
         let folder = Folder::with(&[("build.zig", ""), ("a.zig", "old")]);

@@ -14,11 +14,12 @@ use crate::server::{Loading, Server};
 use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Place};
 use protocol::{Response, Snapshot, Stamp, ToUi, ToolState};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long a server may take to stop by itself.
@@ -396,6 +397,9 @@ impl Session {
 
     fn notice(&mut self, method: &str, params: Value) -> Result<(), serde_json::Error> {
         self.loading.hear(self.server, method, &params)?;
+        if self.loading.must_start_again() {
+            self.load_again();
+        }
         if method == "textDocument/publishDiagnostics" {
             let published: PublishedDiagnostics = serde_json::from_value(params)?;
             // Our own spelling of the address.
@@ -409,6 +413,19 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Makes ZLS load the project once more. It does that when a `build.zig` it knows is saved.
+    fn load_again(&mut self) {
+        // ZLS says that it has finished a moment before it has, and ignores what it is told until then.
+        thread::sleep(Duration::from_millis(50));
+        let folders = self.documents.values().flat_map(|document| Path::new(&document.path).ancestors().skip(1));
+        let builds: BTreeSet<_> =
+            folders.map(|folder| folder.join("build.zig")).filter(|build| build.is_file()).collect();
+        let addresses: Vec<_> = builds.iter().filter_map(|build| address::from_path(build.to_str()?, HERE)).collect();
+        for address in addresses {
+            self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
+        }
     }
 
     /// Deals with the answer to something we asked.
