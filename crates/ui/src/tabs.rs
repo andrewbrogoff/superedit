@@ -5,6 +5,7 @@ use crate::editor::Editor;
 use crate::keys::{self, NextButton, NextTab, PreviousButton, PreviousTab, SwitchFocus};
 use crate::notice::button;
 use crate::theme;
+use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{App, ClickEvent, Context, Entity, Focusable, Render, Role, Stateful, Window, div, prelude::*, px, rgb};
 use std::path::Path;
@@ -54,7 +55,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_open = self.store.is_some();
         div()
             .size_full()
@@ -74,6 +75,7 @@ impl Render for Workspace {
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // There is no tree yet that could have the keyboard.
             .when(!is_open, |window| window.track_focus(&self.tree.focus))
+            .children(self.render_title_bar(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -83,6 +85,7 @@ impl Render for Workspace {
                     .child(self.render_documents(is_open, cx)),
             )
             .child(self.render_notices(cx))
+            .children(resize_edges(window))
     }
 }
 

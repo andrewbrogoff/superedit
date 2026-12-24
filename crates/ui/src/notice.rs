@@ -7,6 +7,7 @@
 use crate::document::{Conflict, name_of};
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::theme;
+use crate::title_bar;
 use crate::workspace::Workspace;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, MouseButton, PromptButton, PromptResponse, Render, Role,
@@ -145,7 +146,7 @@ impl Focusable for Question {
 }
 
 impl Render for Question {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let answers = self.answers.iter().enumerate().map(|(index, (answer, focus))| {
             button(answer.label().clone()).track_focus(focus).on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(PromptResponse(index));
@@ -174,7 +175,9 @@ impl Render for Question {
             .child(answers);
         div()
             .absolute()
-            .size_full()
+            .top(title_bar::height(window)) // The window can still be moved and closed.
+            .bottom_0()
+            .w_full()
             .occlude() // Nothing behind the question can be clicked.
             .key_context(keys::QUESTION)
             .on_action(cx.listener(Self::next))

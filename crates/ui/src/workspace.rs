@@ -66,6 +66,8 @@ impl Workspace {
         show_questions(cx);
         // Such as after the Enter key on a button that then goes away.
         cx.on_focus_lost(window, |workspace, window, cx| workspace.focus_document(window, cx)).detach();
+        // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
         let tree = Tree::new(cx);
         window.focus(&tree.focus, cx);
         let workspace = cx.weak_entity();
@@ -120,10 +122,10 @@ impl Workspace {
     pub(crate) fn show_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
-        window.set_window_title(&format!("{} - superedit", name_of(Some(&folder))));
         self.tree.root = folder.clone();
         let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
         self.store = Some(store.clone());
+        window.set_window_title(&self.window_title());
         window.focus(&self.tree.focus, cx);
         self.recover(store, window, cx);
 
@@ -613,7 +615,7 @@ impl Workspace {
     }
 
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
-    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = self.unsaved(cx);
         if unsaved.is_empty() {
             return true;
