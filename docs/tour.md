@@ -145,7 +145,7 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    file from the current text instead. The thread deletes the first file once the second is on the disk.
 4. After a crash the system frees the lock. A window that opens the same folder after that calls [`Journals::recover`](../crates/journal/src/recovery.rs),
    which looks for journals that nobody has locked. The lock can stay for a moment, while the disk still takes what the thread gave it.
-   A window that opens just then does not show the text, but the next one does.
+   A window that opens just then does not show the text, but one that opens later does.
 5. `replay` takes the text in the first line and makes each change again. It stops at a line that is cut off, which is an edit that never reached the screen.
 6. If a complete line makes no sense, the file is damaged. A copy is kept, and `recover` says where, so that the interface can tell the user.
    Damage that still reads as a valid change is not noticed.

@@ -232,8 +232,8 @@ fn delete_older(folder: &Path, number: u64, lock: &Lock) {
         return;
     }
     for older in numbers.range(..number) {
-        // Mostly this means that the journal was deleted meanwhile, and the others too. Otherwise they stay for now, which does no harm.
-        if fs::remove_file(folder.join(older.to_string())).is_err() {
+        // If the journal was deleted meanwhile, nothing is left to do. A file that cannot be deleted does no harm.
+        if fs::remove_file(folder.join(older.to_string())).is_err() && !folder.exists() {
             return;
         }
     }

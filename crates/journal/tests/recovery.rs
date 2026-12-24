@@ -129,6 +129,24 @@ fn a_sync_that_comes_after_the_journal_was_let_go_deletes_nothing() {
     assert_eq!(recover(&journals, "/project"), [document("old".into())]);
 }
 
+/// Otherwise the others would pile up behind it, until the disk is full. The system does not delete a folder as if it were a file.
+#[test]
+fn an_older_file_that_cannot_be_deleted_does_not_keep_the_others() {
+    let state = state("stuck");
+    let journals = Journals::new(&state).unwrap();
+    drop(journals.create(&document("old".into())).unwrap());
+    let folder = only_journal(&state);
+    fs::rename(folder.join("0"), folder.join("1")).unwrap();
+    fs::create_dir(folder.join("0")).unwrap();
+    let (_, mut journal) = journals.recover::<u64>("/project").unwrap().documents.pop().unwrap();
+    journal.replace(&document("new".into())).unwrap();
+    let start = Instant::now();
+    while folder.join("1").exists() {
+        assert!(start.elapsed() < Duration::from_secs(60), "the older file is still there");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The sync thread needs the lock while it deletes older files. It goes through the folders in their order, so most journals here are
 /// let go while that thread is busy with them.
 #[test]
