@@ -394,7 +394,7 @@ fn a_repository_inside_the_repository_is_one_line() {
     isolated(HOSTILE, &[], |sandbox| {
         sandbox.commit("file", "content\n");
         sandbox.git(&["clone", "--quiet", ".", "inner"]);
-        sandbox.git(&["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
+        sandbox.apply_file("inner", Side::Unstaged);
         sandbox.git(&["commit", "--quiet", "--message=inner"]);
         let first = sandbox.git(&["rev-parse", ":inner"]);
         sandbox.write("inner/file", "new\n");
