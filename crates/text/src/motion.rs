@@ -5,6 +5,7 @@
 
 use crate::Motion;
 use ropey::Rope;
+use std::ops::Range;
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
 /// Returns where `motion` leads from the offset `from`. `column` is the column that vertical motions aim for.
@@ -103,6 +104,22 @@ fn past_word(text: &Rope, from: usize, search: Search) -> usize {
         passing = kind;
         at = beyond;
     }
+}
+
+/// Returns the word that touches `from`, or an empty range if none does.
+pub(crate) fn word(text: &Rope, from: usize) -> Range<usize> {
+    let edge = |search: Search| {
+        let mut cursor = cursor_at(text, from);
+        let mut at = from;
+        loop {
+            let beyond = boundary(text, &mut cursor, search);
+            if beyond == at || kind(text.char(text.byte_to_char(at.min(beyond)))) != Kind::Word {
+                return at;
+            }
+            at = beyond;
+        }
+    };
+    edge(GraphemeCursor::prev_boundary)..edge(GraphemeCursor::next_boundary)
 }
 
 /// Returns the end of the visible character after `from`, or `from` itself at the end of the text.

@@ -14,7 +14,7 @@ use std::{collections::BTreeMap, ops::Range};
 
 /// An open document. It always has at least one selection, and it is never larger than [`MAX_BYTES`].
 pub struct Buffer {
-    text: Rope,
+    pub(crate) text: Rope,
     version: u64,
     /// Sorted, never touching each other, and never between CR and LF.
     selections: Vec<Selection>,
@@ -207,8 +207,23 @@ impl Buffer {
         Ok(self.commit(edits, carets, group))
     }
 
+    /// Like [`Buffer::edit`] as a step of its own, but says where the selections are in the new text. Redo brings these back.
+    pub(crate) fn edit_and_select(
+        &mut self,
+        edits: Vec<Edit>,
+        selections: Vec<Selection>,
+    ) -> Result<Change, EditError> {
+        let change = self.edit(edits, Group::New)?;
+        if !change.edits.is_empty() {
+            self.place_selections(selections);
+            let step = self.undo.last_mut().expect("the edit made one");
+            step.selections_after = self.selections.clone();
+        }
+        Ok(change)
+    }
+
     /// Sorts edits, and refuses them if they cannot all be made.
-    fn check_edits(&self, mut edits: Vec<Edit>) -> Result<Vec<Edit>, EditError> {
+    pub(crate) fn check_edits(&self, mut edits: Vec<Edit>) -> Result<Vec<Edit>, EditError> {
         for Edit { range, .. } in &edits {
             if range.start > range.end {
                 return Err(EditError::OutOfBounds);
@@ -288,7 +303,7 @@ impl Buffer {
     }
 
     /// Makes edits that put a caret after each of them.
-    fn type_over(&mut self, edits: Vec<Edit>, group: Group) -> Change {
+    pub(crate) fn type_over(&mut self, edits: Vec<Edit>, group: Group) -> Change {
         let carets = carets_behind(&edits);
         self.commit(edits, carets, if self.burst_over { Group::New } else { group })
     }
@@ -374,6 +389,6 @@ fn carets_behind(edits: &[Edit]) -> Vec<Selection> {
     edits.iter().map(|edit| Selection::over(edit.range.end..edit.range.end)).collect()
 }
 
-fn check_size(bytes: usize) -> Result<(), EditError> {
+pub(crate) fn check_size(bytes: usize) -> Result<(), EditError> {
     if bytes > MAX_BYTES { Err(EditError::TooLarge) } else { Ok(()) }
 }
