@@ -41,6 +41,16 @@ fn text_from_another_program_is_spread_if_it_has_a_line_for_each_caret() {
 }
 
 #[test]
+fn a_paste_that_is_too_large_keeps_the_selections() {
+    let full = format!("[a| [b|{}", "x".repeat(text::MAX_BYTES - 3));
+    let mut screen = Screen::open(&full);
+    screen.cx.write_to_clipboard(ClipboardItem::new_string("one\ntwo".into()));
+    screen.press("ctrl-v");
+    assert!(screen.cx.has_pending_prompt());
+    assert!(screen.marked() == full, "the text or its selections were changed");
+}
+
+#[test]
 fn an_empty_clipboard_pastes_nothing() {
     Screen::open("[a|").press("ctrl-v").shows("[a|");
 }

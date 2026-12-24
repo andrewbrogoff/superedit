@@ -364,9 +364,11 @@ impl Editor {
         }
         let edits = places.into_iter().zip(copied.pieces).map(|(range, insert)| Edit { range, insert }).collect();
         let result = self.buffer.edit(edits, Group::New);
+        if result.is_ok() {
+            // An edit keeps the replaced text selected.
+            self.select(self.buffer.selections().iter().map(|pasted| caret(range_of(pasted).end)).collect());
+        }
         self.finish_single_edit(result, window, cx);
-        // An edit keeps the replaced text selected.
-        self.select(self.buffer.selections().iter().map(|pasted| caret(range_of(pasted).end)).collect());
     }
 }
 
