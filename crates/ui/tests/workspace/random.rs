@@ -149,11 +149,11 @@ impl World {
             self.wants_to_quit = false;
         }
         self.check_closed();
-        self.screen.check_keyboard();
         if self.screen.cx.did_prompt_for_new_path() {
             self.screen.cx.simulate_new_path_selection(|_| Some(path(FILES[2]).into()));
             self.screen.cx.run_until_parked();
         }
+        self.screen.check_keyboard();
         self.check_overwritten();
     }
 

@@ -10,6 +10,7 @@ use gpui::{
     Point, ScrollDelta, ScrollEvent, Window, point, px, size,
 };
 use proptest::prelude::*;
+use std::path::PathBuf;
 
 const FILES: &[(&str, &str)] = &[("a", "a"), ("b", "b"), ("front", "front"), ("other", "other")];
 
@@ -251,7 +252,8 @@ fn only_the_last_of_two_files_comes_to_the_front() {
 #[test]
 fn a_late_file_does_not_move_the_row_of_tabs() {
     let names: Vec<_> = (0..8).map(|number| format!("a_long_name_{number}")).collect();
-    let files: Vec<_> = names.iter().map(|name| (name.as_str(), "text")).chain([("late", "late")]).collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_str(), "text")).collect();
+    let files = [&files[..], &[("late", "late"), ("same", "same"), ("folder/same", "same")]].concat();
     let fake = Fake::with_files(&files);
     let mut screen = fake.open(&empty_folder("late"));
     for name in &names {
@@ -259,14 +261,29 @@ fn a_late_file_does_not_move_the_row_of_tabs() {
         fake.work(&mut screen);
     }
     screen.cx.simulate_resize(size(px(700.0), px(600.0)));
+    let scroll_back = |screen: &mut Screen, front: &str| {
+        let position = screen.place(front).unwrap();
+        let delta = ScrollDelta::Pixels(point(px(300.0), px(0.0)));
+        screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+        assert!(screen.place(front).unwrap().x > position.x, "the row was scrolled");
+        screen.place("tab:a_long_name_4").unwrap()
+    };
     screen.double_click("tree:late").press("down");
-    let position = screen.place("front:a_long_name_7").unwrap();
-    let delta = ScrollDelta::Pixels(point(px(300.0), px(0.0)));
-    screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
-    let before = screen.place("tab:a_long_name_4").unwrap();
-    assert!(screen.place("front:a_long_name_7").unwrap().x > position.x, "the row was scrolled");
+    let before = scroll_back(&mut screen, "front:a_long_name_7");
     fake.work(&mut screen);
     assert!(screen.sees("behind:late"));
+    assert_eq!(screen.place("tab:a_long_name_4").unwrap(), before);
+
+    // Also if the tab in front now shows its folder, because the late file has the same name.
+    screen.click("tree:folder").press("right");
+    fake.work(&mut screen);
+    screen.press("down enter");
+    fake.work(&mut screen);
+    screen.double_click("tree:folder").double_click("tree:same").press("down");
+    let before = scroll_back(&mut screen, "front:same");
+    fake.work(&mut screen);
+    let longer = PathBuf::from_iter(["folder", "same"]);
+    assert!(screen.sees("behind:same") && screen.sees(&format!("front:{}", longer.display())));
     assert_eq!(screen.place("tab:a_long_name_4").unwrap(), before);
 
     // A tab that comes to the front is brought into view.

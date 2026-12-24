@@ -11,6 +11,7 @@ use gpui::{
     App, ClickEvent, Context, Entity, Focusable, FontWeight, Pixels, Render, Role, Stateful, Window, div, prelude::*,
     px, rgb,
 };
+use std::mem;
 use std::path::Path;
 
 /// Everything that decides which tabs can be seen, as long as the user does not scroll them.
@@ -112,7 +113,7 @@ impl Workspace {
     fn keep_tab_in_view(&mut self, window: &Window, cx: &App) {
         let has_keyboard = |editor: &Entity<Editor>| editor.read(cx).close_focus.is_focused(window);
         let labels = self.editors.iter().map(|editor| (self.title(editor, cx), mark(&editor.read(cx).document)));
-        let mut now = TabsInView {
+        let now = TabsInView {
             front: self.active,
             closing: self.editors.iter().position(has_keyboard),
             window_width: window.viewport_size().width,
@@ -120,13 +121,16 @@ impl Workspace {
             shape: theme(cx).tab_in_front,
             labels: labels.collect(),
         };
-        // More tabs at the end hide none of the others. If the row moved, a click could hit another tab than the one that was there.
-        let added = now.labels.split_off(self.tabs_in_view.labels.len().min(now.labels.len()));
-        if self.tabs_in_view != now {
+        let mut before = mem::replace(&mut self.tabs_in_view, now);
+        let now = &self.tabs_in_view;
+        // A tab at the end hides none of the others. If the row moved, a click could hit another tab than the one that was there.
+        // The title of another tab can get longer with it, to tell two files of the same name apart.
+        if now.labels.len() > before.labels.len() {
+            before.labels.clone_from(&now.labels);
+        }
+        if before != *now {
             self.tabs_scroll.scroll_to_item(now.closing.unwrap_or(now.front));
         }
-        now.labels.extend(added);
-        self.tabs_in_view = now;
     }
 
     fn render_documents(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
