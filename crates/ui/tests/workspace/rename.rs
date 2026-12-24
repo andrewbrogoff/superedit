@@ -93,6 +93,18 @@ fn nothing_is_saved(fake: &Fake) {
     assert!(fake.saves().is_empty());
 }
 
+#[test]
+fn the_keyboard_stays_where_the_user_went_meanwhile() {
+    let (fake, mut screen) = open();
+    ask(&fake, &mut screen, "size");
+    screen.press("alt-1");
+    fake.answer(renamed(all_files("size")), &mut screen);
+    fake.work(&mut screen);
+    screen.press("x").press("alt-1");
+    assert_eq!(screen.text(), A.replace("area", "size"));
+    assert!(!screen.sees("tree"), "the key hides the tree only if the tree has the keyboard");
+}
+
 /// Another program writes the file while the renamed text waits to be saved. The normal save notices that.
 #[test]
 fn a_file_that_changed_after_the_rename_is_not_overwritten() {

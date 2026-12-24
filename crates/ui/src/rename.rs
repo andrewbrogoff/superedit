@@ -164,7 +164,7 @@ impl Workspace {
             checked.push((path, open, edits));
         }
 
-        let in_front = self.active;
+        let (in_front, focus) = (self.active, window.focused(cx));
         self.renamed.clear();
         for (path, open, edits) in checked {
             let editor = match (open, read.remove(&path)) {
@@ -181,6 +181,9 @@ impl Workspace {
             self.renamed.push(editor.entity_id());
         }
         self.activate(in_front, window, cx);
+        if let Some(focus) = focus {
+            window.focus(&focus, cx); // The user may be in the tree by now, and the keys they press there are not for the text.
+        }
         if self.renamed == [self.editors[in_front].entity_id()] {
             self.renamed.clear(); // The user sees that this text is not saved.
         }
