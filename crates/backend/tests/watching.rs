@@ -190,8 +190,13 @@ fn a_deleted_file_is_reported_as_gone_even_if_a_file_took_the_place_of_its_folde
 
     fs::remove_dir_all(folder.join("a")).unwrap();
     fs::write(folder.join("a"), "").unwrap();
-    let path = text_of(&folder.join("a/file.txt"));
-    interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: None });
+    let file = folder.join("a/file.txt");
+    interface.wait_for(|event| match event {
+        Event::FileChanged { path, stamp: None } if Path::new(path) == file => true,
+        // macOS may forget what was in a folder that is gone by the time it reports the changes.
+        Event::FileChanged { path, .. } => cfg!(target_os = "macos") && file.starts_with(path),
+        _ => false,
+    });
 }
 
 /// Makes a folder the way Cargo makes `target`: the mark is already in it when it gets its name.
