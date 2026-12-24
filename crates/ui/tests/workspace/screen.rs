@@ -134,6 +134,14 @@ impl Screen {
         Some(point(bounds.left() + px(4.0), bounds.center().y))
     }
 
+    /// Something in the window must have the keyboard, and it must be on the screen. Otherwise keys do nothing, or change a hidden text.
+    #[track_caller]
+    pub fn check_keyboard(&mut self) {
+        // It names the elements around the keyboard, from the window inwards, as they were drawn last.
+        let around = self.cx.update(|window, _| window.context_stack());
+        assert!(!around.is_empty(), "nothing on the screen has the keyboard");
+    }
+
     /// The text of the document in front.
     #[track_caller]
     pub fn text(&self) -> String {

@@ -72,7 +72,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        show_questions(cx);
+        show_questions(cx.weak_entity(), cx);
         // Such as after the Enter key on a button that then goes away. GPUI calls this at the end of a drawing, and plans no other
         // one if the focus changes right here. What is typed would then go nowhere, so this asks for another one. The focus itself
         // cannot wait for that, because GPUI may be drawing just now to find out where to send a key.
@@ -223,7 +223,12 @@ impl Workspace {
     pub(crate) fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.wanted = Some(path.clone());
         match self.position(&path, cx) {
-            Some(index) => self.activate(index, window, cx),
+            Some(index) => {
+                // It may still wait for a save to end before it closes, but the user wants it again.
+                let id = self.editors[index].entity_id();
+                self.closing.retain(|closing| *closing != id);
+                self.activate(index, window, cx);
+            }
             // A second answer could come after the user has closed the tab again, and bring it back.
             None if self.backend.is_opening(&path) => {}
             None => self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx),
@@ -247,8 +252,7 @@ impl Workspace {
             // News of a change since then may have come before the tab was there.
             self.look(&editor, cx);
         }
-        // The editor asks its own questions, without `ask_user`.
-        if self.wanted.as_ref() == Some(&path) && !window.has_active_prompt() {
+        if self.wanted.as_ref() == Some(&path) {
             self.open_file(path, window, cx);
         }
     }
@@ -545,7 +549,7 @@ impl Workspace {
                         editor.update(cx, |editor, _| editor.document.give_up());
                         workspace.look(&editor, cx);
                     }
-                    (1, Conflict::Unreadable(_)) => workspace.close(&editor, cx),
+                    (1, Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
                     _ => workspace.forget_place(&editor, cx),
                 }
             },
@@ -613,7 +617,7 @@ impl Workspace {
         let document = &editor.read(cx).document;
         let id = editor.entity_id();
         if !document.is_unsaved() {
-            return self.close(editor, cx);
+            return self.close(editor, window, cx);
         }
         // Someone who saves and closes right away must not be asked. If it takes long, closing a second time asks.
         if self.is_being_saved(editor, cx) && !self.closing.contains(&id) {
@@ -636,7 +640,7 @@ impl Workspace {
                 }
                 1 => {
                     workspace.stop_closing();
-                    workspace.close(&editor, cx);
+                    workspace.close(&editor, window, cx);
                 }
                 _ => workspace.stop_closing(),
             },
@@ -645,11 +649,13 @@ impl Workspace {
 
     /// Closes a tab for good.
     ///
-    /// This can happen long after the user has asked for it, when a save has ended. So the keyboard moves only if it was in the tab,
-    /// and then `on_focus_lost` in [`Workspace::new`] gives it to the next one.
-    fn close(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+    /// This can happen long after the user has asked for it, when a save has ended. So the keyboard moves only if it was in the tab.
+    /// Then it moves at once, because the next key can come before the next drawing.
+    fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
         self.editors.remove(index);
+        let had_keyboard =
+            [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         let path = editor.update(cx, |editor, _| {
             editor.document.discard();
             editor.document.path().map(String::from)
@@ -657,6 +663,9 @@ impl Workspace {
         self.tell_closed(path);
         if index < self.active || self.active == self.editors.len() {
             self.active = self.active.saturating_sub(1);
+        }
+        if had_keyboard {
+            self.focus_document(window, cx);
         }
         cx.notify();
     }
@@ -717,7 +726,7 @@ impl Workspace {
     /// Closes what was waiting for a document to be saved, which it is now.
     fn go_on_closing(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing.contains(&editor.entity_id()) {
-            self.close(editor, cx);
+            self.close(editor, window, cx);
         }
         if self.quitting {
             self.save_and_quit(window, cx);
@@ -756,7 +765,6 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.wanted = None;
         let answer = window.prompt(PromptLevel::Info, question, Some(detail), answers, cx);
         cx.spawn_in(window, async move |workspace, cx| {
             // It fails if another question has taken its place.

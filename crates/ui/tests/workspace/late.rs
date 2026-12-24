@@ -5,7 +5,10 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{EntityInputHandler, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, point, px, size};
+use gpui::{
+    App, EntityInputHandler, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    Point, ScrollDelta, ScrollEvent, Window, point, px, size,
+};
 use proptest::prelude::*;
 
 const FILES: &[(&str, &str)] = &[("a", "a"), ("b", "b"), ("front", "front"), ("other", "other")];
@@ -279,13 +282,23 @@ fn a_late_file_stays_behind_the_warning_about_a_text_that_is_too_large() {
     let mut screen = open(&fake);
     screen.double_click("tree:a");
     let editor = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().clone());
-    screen.cx.update(|window, cx| {
-        let text = "x".repeat(text::MAX_BYTES + 1);
-        editor.update(cx, |editor, cx| editor.replace_text_in_range(None, &text, window, cx));
-    });
+    let write_too_much = |screen: &mut Screen| {
+        screen.cx.update(|window, cx| {
+            let text = "x".repeat(text::MAX_BYTES + 1);
+            editor.update(cx, |editor, cx| editor.replace_text_in_range(None, &text, window, cx));
+        });
+    };
+    write_too_much(&mut screen);
     assert!(screen.sees("button:OK"));
     fake.work(&mut screen);
     assert!(screen.sees("button:OK") && screen.sees("behind:a") && screen.sees("front:front"));
+
+    // The mouse can answer it before the file comes, and that is not a click in the window.
+    screen.click("button:OK").double_click("tree:b");
+    write_too_much(&mut screen);
+    screen.click("button:OK");
+    fake.work(&mut screen);
+    assert!(screen.sees("behind:b") && screen.sees("front:front"));
 }
 
 /// The path of a file can also get its tab in another way: a new file is saved there.
@@ -418,6 +431,60 @@ fn a_tab_that_closes_late_leaves_the_front_as_it_is() {
     screen.click("tab:other").press("ctrl-s ctrl-f4").click("tab:front");
     fake.work(&mut screen);
     assert!(screen.sees("front:front") && screen.sees("behind:a") && !screen.sees("tab:other"));
+}
+
+/// The next letter can come before the window is drawn again. It belongs to the text that is in front by then.
+#[test]
+fn no_letter_is_lost_after_a_tab_has_closed() {
+    let press = |key: &'static str, window: &mut Window, cx: &mut App| {
+        window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+    };
+    for with_mouse in [false, true] {
+        let fake = Fake::with_files(FILES);
+        let mut screen = open(&fake);
+        let position = screen.place("close:front").unwrap();
+        screen.cx.update(|window, cx| {
+            if with_mouse {
+                let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+                let down = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+                window.dispatch_event(down.to_platform_input(), cx);
+                let up = MouseUpEvent { position, button, modifiers, click_count };
+                window.dispatch_event(up.to_platform_input(), cx);
+            } else {
+                press(if cfg!(target_os = "macos") { "cmd-w" } else { "ctrl-f4" }, window, cx);
+            }
+            press("x", window, cx);
+            press("y", window, cx);
+        });
+        screen.cx.run_until_parked();
+        assert_eq!(screen.texts(), ["xyother"], "{with_mouse}");
+    }
+}
+
+/// Whoever opens a file again wants to see it, and not that it goes away when its save has ended.
+#[test]
+fn a_file_that_is_opened_again_does_not_close_any_more() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = open_changed(&fake);
+    screen.press("ctrl-s ctrl-f4").click("tab:other").double_click("tree:front");
+    fake.work(&mut screen);
+    assert_eq!(screen.type_text("x").texts(), ["other1", "f1xront"]);
+
+    // Also a new document that has just got its place. The tree still shows a file there, which another program has just deleted.
+    let mut screen = open(&fake);
+    fake.write("a", None);
+    screen.press("alt-insert").type_text("mine").press("ctrl-f4").click("button:Save");
+    screen.cx.simulate_new_path_selection(|_| Some(path("a").into()));
+    screen.cx.run_until_parked();
+    screen.click("tab:other").double_click("tree:a");
+    fake.work(&mut screen);
+    assert_eq!((fake.read("a").as_deref(), screen.sees("front:a")), (Some("mine"), true));
+
+    // The other ones still close.
+    let mut screen = open_changed(&fake);
+    screen.press("ctrl-s ctrl-f4").double_click("tree:other");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts().len(), 1);
 }
 
 /// Selecting with the mouse goes on although a tab behind goes away.
