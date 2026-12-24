@@ -208,12 +208,15 @@ fn one_bad_journal_does_not_hide_the_others() {
     // A folder cannot be read as a file, on any system.
     fs::remove_file(bad.join("0")).unwrap();
     fs::create_dir(bad.join("0")).unwrap();
+    let worse = bad.with_file_name("worse");
+    fs::create_dir_all(worse.join("lock")).unwrap();
     drop(journals.create(&document("good".into())).unwrap());
 
-    let recovery = journals.recover::<u64>("/project").unwrap();
+    let mut recovery = journals.recover::<u64>("/project").unwrap();
     assert_eq!(recovery.documents.len(), 1);
     assert_eq!(recovery.documents[0].0, document("good".into()));
-    assert_eq!(recovery.damaged, [bad]);
+    recovery.damaged.sort();
+    assert_eq!(recovery.damaged, [bad, worse]);
 }
 
 #[test]
@@ -239,7 +242,7 @@ fn a_journal_damaged_twice_leaves_two_copies() {
 /// The program must not stop at such a journal when it starts.
 #[test]
 fn a_long_session_in_a_large_document_is_recovered() {
-    let journals = Journals::new(&state("long")).unwrap();
+    let journals = Journals::new(&state("many-changes")).unwrap();
     let mut journal = journals.create(&document("x".repeat(MAX_BYTES / 2))).unwrap();
     for _ in 0..20_000 {
         journal.append(&typed("y")).unwrap();

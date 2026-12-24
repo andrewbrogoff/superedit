@@ -36,8 +36,6 @@ impl Journals {
                 Ok(found) => recovery.documents.extend(found),
                 // Another window has it open.
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                // Another window deleted it after we opened the lock.
-                Err(_) if matches!(fs::exists(journal.join("lock")), Ok(false)) => {}
                 Err(_) => recovery.damaged.push(journal),
             }
         }
@@ -51,12 +49,17 @@ impl Journals {
         folder: &str,
         damaged: &mut Vec<PathBuf>,
     ) -> io::Result<Option<(Document<Stamp>, Journal)>> {
-        let lock = match File::options().write(true).open(journal.join("lock")) {
+        let path = journal.join("lock");
+        let lock = match File::options().write(true).open(&path) {
             // Another window is just creating or deleting this journal.
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             lock => lock?,
         };
         lock.try_lock()?;
+        // Another window deleted it after we opened the lock. From here on that cannot happen, because we hold the lock.
+        if !fs::exists(path)? {
+            return Ok(None);
+        }
         for number in file_numbers(journal)?.into_iter().rev() {
             let path = journal.join(number.to_string());
             let kept = journal.with_extension(format!("{}.damaged", random_name()));
@@ -112,7 +115,7 @@ fn replay<Stamp: DeserializeOwned>(lines: &mut impl BufRead) -> io::Result<Optio
     let mut fresh_at = good_bytes;
     loop {
         // The buffer keeps every change for undo. A fresh one forgets them, or a long journal could need more memory than there is.
-        if good_bytes - fresh_at > MAX_BYTES {
+        if good_bytes - fresh_at >= MAX_BYTES {
             buffer = Buffer::new(&buffer.text()).expect("no edit makes a buffer too large");
             fresh_at = good_bytes;
         }
