@@ -9,7 +9,11 @@ use serde_json::{Value, json};
 /// Waits for the rename question, answers it, and returns the warning that comes with the rename.
 fn finish_rename(fake: &mut Fake, id: u64, address: &str) -> Option<String> {
     let question = fake.expect("textDocument/rename");
-    fake.reply(&question, json!({ "changes": { address: [edit(0, 0, 3)] } }));
+    answer_rename(fake, id, &question, address)
+}
+
+fn answer_rename(fake: &mut Fake, id: u64, question: &Value, address: &str) -> Option<String> {
+    fake.reply(question, json!({ "changes": { address: [edit(0, 0, 3)] } }));
     match fake.answer_to(id) {
         Ok(Response::Rename { warning, .. }) => warning,
         other => panic!("{other:?}"),
@@ -140,7 +144,8 @@ fn a_rename_interrupted_by_a_change_on_disk_is_asked_again() {
 
 #[test]
 fn clangd_must_have_checked_every_open_document_and_read_the_project() {
-    let folder = Folder::with(&[("compile_commands.json", r#"[{ "file": "a.c" }]"#)]);
+    let folder = Folder::with(&[("a.c", "old")]);
+    folder.write("compile_commands.json", json!([compile_command(&folder, "a.c")]).to_string());
     let (path, address) = (folder.path("a.c"), folder.address("a.c"));
     let mut fake = Fake::start("clangd", &folder);
     fake.open(&path, 1, "old");
@@ -162,37 +167,92 @@ fn clangd_must_have_checked_every_open_document_and_read_the_project() {
     assert_eq!(finish_rename(&mut fake, 2, &address), None);
 }
 
+/// What a build tool writes about one source file.
+fn compile_command(folder: &Folder, file: &str) -> Value {
+    json!({ "directory": folder.root(), "file": file, "command": format!("clang -c {file}") })
+}
+
 #[test]
 fn clangd_warns_without_a_usable_compile_commands_file() {
-    const LIST: &str = r#"[{ "file": "a.c" }]"#;
     // The file is `sub/a.c`. All of this was measured with the real clangd.
     let cases: [(&[(&str, &str)], bool); 8] = [
         (&[], false),
         (&[("compile_commands.json", "[]")], false),
         (&[("compile_commands.json", "[{")], false),
-        (&[("sub/compile_commands.json", LIST)], true),
-        (&[("build/compile_commands.json", LIST)], true),
-        (&[("sub/compile_commands.json", "[]"), ("compile_commands.json", LIST)], false),
-        (&[("sub/compile_commands.json", "[{"), ("compile_commands.json", LIST)], true),
-        (&[("compile_commands.json", "[]"), ("build/compile_commands.json", LIST)], false),
+        (&[("sub/compile_commands.json", "LIST")], true),
+        (&[("build/compile_commands.json", "LIST")], true),
+        (&[("sub/compile_commands.json", "[]"), ("compile_commands.json", "LIST")], false),
+        (&[("sub/compile_commands.json", "[{"), ("compile_commands.json", "LIST")], true),
+        (&[("compile_commands.json", "[]"), ("build/compile_commands.json", "LIST")], false),
     ];
     for (files, usable) in cases {
-        let folder = Folder::with(files);
-        let (path, address) = (folder.path("sub/a.c"), folder.address("sub/a.c"));
-        folder.write("sub/a.c", "old");
-        let mut fake = Fake::start("clangd", &folder);
-        fake.open(&path, 1, "old");
-        fake.ask(1, &path, (0, 0), rename());
-        assert!(is_silent(&mut fake), "{files:?}");
-        no_problems(&mut fake, &address);
-        if usable {
-            assert!(is_silent(&mut fake), "{files:?}");
-            progress(&mut fake, "end", Value::Null);
+        let folder = Folder::with(&[("sub/a.c", "old")]);
+        let list = json!([compile_command(&folder, "sub/a.c")]).to_string();
+        for (name, text) in files {
+            folder.write(name, text.replace("LIST", &list));
         }
-        let warning = finish_rename(&mut fake, 1, &address);
-        assert_eq!(warning.is_none(), usable, "{files:?}");
-        assert!(warning.is_none_or(|warning| warning.contains("compile_commands.json")));
+        assert_eq!(waits_for_the_index(&folder), usable, "{files:?}");
     }
+}
+
+#[test]
+fn clangd_waits_only_for_a_list_that_it_accepts_and_that_names_a_file() {
+    let folder = Folder::with(&[("sub/a.c", "old")]);
+    let real = || compile_command(&folder, "sub/a.c");
+    let with = |key: &str, value: Value| {
+        let mut entry = real();
+        entry[key] = value;
+        entry
+    };
+    let without = |key: &str| {
+        let mut entry = real();
+        entry.as_object_mut().unwrap().remove(key);
+        entry
+    };
+    let mut arguments = without("command");
+    arguments["arguments"] = json!(["clang", "-c", "sub/a.c"]);
+    let elsewhere = with("directory", folder.path("not on this computer").into());
+    // This file exists, but only as seen from the folder in which the tests run.
+    let mut relative = with("directory", ".".into());
+    relative["file"] = "src/lib.rs".into();
+    // Whether clangd ever says that it has finished was measured with the real one, for each of these.
+    for (list, usable) in [
+        (json!([real(), compile_command(&folder, "missing.c")]), true),
+        (json!([elsewhere, real()]), true),
+        (json!([arguments]), true),
+        (json!([with("output", "a.o".into())]), true),
+        (json!([elsewhere]), false),
+        (json!([relative]), false),
+        (json!([real(), {}]), false),
+        (json!([{}]), false),
+        (json!([without("command")]), false),
+        (json!([without("directory")]), false),
+        (json!([without("file")]), false),
+        (json!([with("other", "x".into())]), false),
+    ] {
+        folder.write("compile_commands.json", list.to_string());
+        assert_eq!(waits_for_the_index(&folder), usable, "{list}");
+    }
+}
+
+/// Renames in `sub/a.c`. Returns whether that waits until clangd has read the project. If not, it must come with a warning.
+fn waits_for_the_index(folder: &Folder) -> bool {
+    let (path, address) = (folder.path("sub/a.c"), folder.address("sub/a.c"));
+    let mut fake = Fake::start("clangd", folder);
+    fake.open(&path, 1, "old");
+    fake.ask(1, &path, (0, 0), rename());
+    assert!(is_silent(&mut fake));
+    no_problems(&mut fake, &address);
+    let mut questions = fake.read_until_silence();
+    let waits = questions.is_empty();
+    if waits {
+        progress(&mut fake, "end", Value::Null);
+        questions.push(fake.expect("textDocument/rename"));
+    }
+    let warning = answer_rename(&mut fake, 1, &questions[0], &address);
+    assert_eq!(warning.is_none(), waits);
+    assert!(warning.is_none_or(|warning| warning.contains("compile_commands.json")));
+    waits
 }
 
 #[test]
@@ -243,6 +303,8 @@ fn zls_without_zig_never_loads_a_project_so_the_rename_comes_with_a_warning() {
 fn zls_is_asked_at_once_where_there_is_no_project() {
     let folder = Folder::with(&[]);
     let mut fake = Fake::start("zls", &folder);
+    // Without a project it does not matter that Zig is missing.
+    fake.notify("window/showMessage", json!({ "type": 2, "message": "zig executable could not be found" }));
     fake.open(&folder.path("a.zig"), 1, "old");
     folder.write("a.zig", "old");
     fake.ask(1, &folder.path("a.zig"), (0, 0), rename());

@@ -239,8 +239,30 @@ fn links_are_followed_before_a_rename_is_trusted() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_change_to_a_file_is_also_a_change_to_every_link_that_leads_to_it() {
+    use std::os::unix::fs::symlink;
+    let folder = Folder::with(&[("a.py", "old"), ("b.py", "old"), ("c.py", "old")]);
+    let (path, link) = (folder.path("a.py"), folder.path("link.py"));
+    symlink(folder.path("b.py"), &link).unwrap();
+    let mut fake = Fake::start("ty", &folder);
+    fake.open(&path, 1, "old");
+    // First the file behind the link changes. Then the link does, and is changed again before the answer arrives.
+    for (id, changed, new_target) in [(1, folder.path("b.py"), "b.py"), (2, link.clone(), "c.py")] {
+        fake.ask(id, &path, (0, 0), rename());
+        let question = fake.expect("textDocument/rename");
+        fake.client().changed_on_disk(&[changed]);
+        fake.expect("workspace/didChangeWatchedFiles");
+        std::fs::remove_file(&link).unwrap();
+        symlink(folder.path(new_target), &link).unwrap();
+        fake.reply(&question, json!({ "changes": { folder.address("link.py"): [edit(0, 0, 3)] } }));
+        assert_eq!(fake.answer_to(id), Err(Failure::Stale));
+    }
+}
+
 /// There, upper and lower case are the same name, so a server can name an open document in another spelling.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_document_that_is_open_in_another_spelling_is_not_read_from_disk() {
     let folder = Folder::with(&[("a.py", "old")]);

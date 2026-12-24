@@ -299,7 +299,10 @@ impl Language {
         }
         let editor = Editor::start(self.command, &files);
         if self.command == CLANGD {
-            let names: Vec<&str> = files.iter().map(|(name, _)| *name).filter(|name| name.ends_with(".cpp")).collect();
+            let mut names: Vec<&str> =
+                files.iter().map(|(name, _)| *name).filter(|name| name.ends_with(".cpp")).collect();
+            // Such lists are often older than the files. clangd passes over the missing one.
+            names.push("deleted.cpp");
             editor.folder.write("compile_commands.json", compile_commands(&editor.folder, &names));
         }
         editor
@@ -528,7 +531,8 @@ fn rust_without_a_project_gives_the_reason() {
 
 #[test]
 fn c_without_a_usable_compile_commands_file_warns_but_knows_all_open_tabs() {
-    for database in [None, Some("[]"), Some("[{ \"directory\":")] {
+    let foreign = r#"[{ "directory": "/other computer", "file": "a.c", "command": "clang -c a.c" }]"#;
+    for database in [None, Some("[]"), Some("[{ \"directory\":"), Some("[{}]"), Some(foreign)] {
         let mut editor = Editor::start(
             CLANGD,
             &[("a.h", "int foo(int x);\n"), ("a.c", "#include \"a.h\"\nint foo(int x) { return x; }\n")],

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 /// How long a server may take to stop by itself.
 const PATIENCE_AT_END: Duration = Duration::from_secs(2);
 
-/// How long a rename waits for the project to load, and how long any answer may take.
+/// How long a rename waits for the project to load, and then how long any answer may take. So a rename can take twice this.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// The protocol's code for "I do not know this request".
@@ -73,8 +73,8 @@ pub(crate) struct Session {
     problems: HashMap<String, Problems>,
     /// Counts every change to any file.
     clock: u64,
-    /// When each file last changed, by that clock.
-    changed: HashMap<String, u64>,
+    /// When each file last changed, by that clock. See [`both_names`].
+    changed: HashMap<PathBuf, u64>,
 
     /// Questions that the server cannot be asked yet.
     waiting: Vec<Question>,
@@ -291,7 +291,7 @@ impl Session {
     fn note_change(&mut self, path: &str) -> Option<String> {
         let address = address::from_path(path, HERE)?;
         self.clock += 1;
-        self.changed.insert(address.clone(), self.clock);
+        self.changed.extend(both_names(path).map(|name| (name, self.clock)));
         Some(address)
     }
 
@@ -519,7 +519,7 @@ impl Session {
     }
 
     fn read_answer(&self, question: &Question, answer: Result<Value, ServerError>) -> Result<Response, Refusal> {
-        if self.changed_since(&question.address, question.clock) {
+        if self.changed_since(&question.at.path, question.clock) {
             return Err(Failure::Stale.into());
         }
         let warning =
@@ -540,10 +540,10 @@ impl Session {
 
     /// Finds the text of a file that an answer names: the open document, or the file on disk.
     fn find(&self, path: &str, question: &Question) -> Result<Source, Failure> {
-        let address = address::from_path(path, HERE).unwrap_or_default();
-        if self.changed_since(&address, question.clock) {
+        if self.changed_since(path, question.clock) {
             return Err(Failure::Stale);
         }
+        let address = address::from_path(path, HERE).unwrap_or_default();
         if let Some(Document { path, version, text, .. }) = self.documents.get(&address) {
             return Ok(Source { path: path.clone(), text: text.clone(), base: Base::Version(*version) });
         }
@@ -557,11 +557,11 @@ impl Session {
         Ok(source)
     }
 
-    fn changed_since(&self, address: &str, clock: u64) -> bool {
-        self.changed.get(address).is_some_and(|changed| *changed > clock)
+    fn changed_since(&self, path: &str, clock: u64) -> bool {
+        both_names(path).iter().filter_map(|name| self.changed.get(name)).any(|changed| *changed > clock)
     }
 
-    /// Refuses a rename that reaches outside the open folder, such as into a library, or names a file by a link.
+    /// Refuses a rename that reaches outside the open folder, such as into a library, or names one file in two ways.
     fn check_files(&self, files: &[FileEdits]) -> Result<(), Failure> {
         let open: HashSet<_> =
             self.documents.values().filter_map(|document| resolve(Path::new(&document.path))).collect();
@@ -771,7 +771,7 @@ impl Question {
 
     /// The address of a file that does not exist, in the same folder. See [`Session::prepare`].
     fn made_up_file(&self) -> String {
-        format!("{}.made-up", self.address)
+        format!("{}.{}.made-up", self.address, std::process::id())
     }
 
     /// How long this question may wait before it is asked.
@@ -829,6 +829,12 @@ fn read_file(path: &str) -> Result<Source, Failure> {
     let base = Base::Disk(Stamp::of(&bytes));
     let text = String::from_utf8(bytes).map_err(|_| Failure::Failed(format!("{path} is not UTF-8 text.")))?;
     Ok(Source { path: path.to_owned(), text, base })
+}
+
+/// A path as it is, and with links followed. An answer may name a link to a file that changed, and a link can itself change.
+fn both_names(path: &str) -> [PathBuf; 2] {
+    let path = PathBuf::from(path);
+    [resolve(&path).unwrap_or_else(|| path.clone()), path]
 }
 
 /// Follows all links in a path. A new document may not be on disk yet, but its folder is.

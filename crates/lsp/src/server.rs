@@ -6,7 +6,7 @@
 use crate::message::{Progress, ServerStatus};
 use serde::Deserialize;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A language server that superedit knows.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,7 +103,7 @@ impl Server {
                     .into()
             }),
             // Zig 0.17.1 now and then crashes while it loads a project that is fine, so a second try can help.
-            Self::Zls => trouble.map(|_| {
+            Self::Zls => trouble.filter(|_| finds_project).map(|_| {
                 "Other files may have been missed, because zls could not load build.zig. \
                  Try again. If that does not help, check that `zig` is on your PATH, and run `zig build` to see why."
                     .into()
@@ -141,14 +141,29 @@ impl Loading {
     }
 }
 
+/// How a source file is compiled. clangd refuses the whole list if one entry has anything else in it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompileCommand {
+    directory: PathBuf,
+    file: PathBuf,
+    command: Option<String>,
+    arguments: Option<Vec<String>>,
+    #[serde(rename = "output")]
+    _output: Option<String>,
+}
+
 /// Looks for `compile_commands.json` the way clangd does: in each folder from the file's own upwards, then in its `build`.
-/// clangd skips a file it cannot read, but an empty list stops its search.
+/// clangd skips a list it refuses. But a list in which no file exists, such as one from another computer, stops its search,
+/// and then it never reports that it has finished.
 fn has_compile_commands(file: &Path) -> bool {
     for folder in file.ancestors().skip(1) {
         let places = [folder.join("compile_commands.json"), folder.join("build/compile_commands.json")];
         let Some(text) = places.iter().find_map(|place| std::fs::read(place).ok()) else { continue };
-        if let Ok(commands) = serde_json::from_slice::<Vec<Value>>(&text) {
-            return !commands.is_empty();
+        let Ok(commands) = serde_json::from_slice::<Vec<CompileCommand>>(&text) else { continue };
+        if commands.iter().all(|entry| entry.command.is_some() || entry.arguments.is_some()) {
+            let mut sources = commands.iter().map(|entry| entry.directory.join(&entry.file));
+            return sources.any(|source| source.is_absolute() && source.exists());
         }
     }
     false

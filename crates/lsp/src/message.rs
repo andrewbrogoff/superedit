@@ -127,7 +127,7 @@ pub(crate) enum DocumentChange {
 pub(crate) struct TextDocument {
     pub uri: String,
     /// Which text the edits are for. Servers leave it out for files that are not open.
-    pub version: Option<u64>,
+    pub version: Option<i64>,
 }
 
 /// A notice with all the problems of one file.
