@@ -182,10 +182,9 @@ impl Watch {
         if !self.trusted {
             return;
         }
-        let own = self.folder.join(".git");
-        if WATCH_EACH_FOLDER && own.is_dir() {
+        if WATCH_EACH_FOLDER {
             // Before Git looks at it. If it is still being made, its next change makes us look again.
-            self.watch(&own, RecursiveMode::NonRecursive);
+            self.watch(&self.folder.join(".git"), RecursiveMode::NonRecursive);
         }
         self.git_folder = Repo::find(&self.folder).ok().flatten().and_then(|repo| repo.git_folder().ok());
         if let Some(git_folder) = self.git_folder.clone()

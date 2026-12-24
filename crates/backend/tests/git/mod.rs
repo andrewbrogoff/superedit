@@ -245,7 +245,12 @@ fn new_repository() {
     for round in ["first", "second"] {
         assert!(matches!(interface.ask(Request::Git(GitRequest::Status)), Err(Failure::Unsupported(_))));
         home.git(&folder, &["init", "--quiet"]);
-        interface.wait_for(|event| *event == Event::GitChanged);
+        // The open folder also has a new entry now.
+        let mut wanted = vec![Event::GitChanged, Event::DirChanged { path: text_of(&folder) }];
+        interface.wait_for(|event| {
+            wanted.retain(|still| still != event);
+            wanted.is_empty()
+        });
         assert_eq!(status(&mut interface), ("main".into(), vec![]));
         home.git(&folder, &["switch", "--quiet", "--create", round]);
         while status(&mut interface).0 != round {
