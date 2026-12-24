@@ -4,7 +4,7 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{EntityInputHandler, Pixels, Point, ScrollDelta, ScrollEvent, point, px};
+use gpui::{EntityInputHandler, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, point, px, size};
 use proptest::prelude::*;
 
 const FILES: &[(&str, &str)] = &[("a", "a"), ("b", "b"), ("front", "front"), ("other", "other")];
@@ -40,16 +40,20 @@ fn a_file_takes_the_keyboard_if_the_user_waits_for_it() {
     screen.type_text("x").shows("xb");
 }
 
-/// The wheel and the mouse do nothing that a file could disturb.
+/// The wheel and the mouse do nothing that a file could disturb, and neither does a key like Ctrl that is let go after a click.
 #[test]
 fn looking_around_is_still_waiting() {
     let fake = Fake::with_files(FILES);
     let mut screen = open(&fake);
     screen.double_click("tree:a");
     let position = screen.place("tab:other").unwrap();
-    screen.cx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+    screen.cx.simulate_mouse_move(position, None, Modifiers::none());
     let delta = ScrollDelta::Pixels(point(px(0.0), px(-10.0)));
     screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+    for held in [Modifiers::control(), Modifiers::shift(), Modifiers::alt(), Modifiers::command()] {
+        screen.cx.simulate_modifiers_change(held);
+        screen.cx.simulate_modifiers_change(Modifiers::none());
+    }
     fake.work(&mut screen);
     screen.type_text("x").shows("xa");
 }
@@ -87,7 +91,7 @@ fn a_late_file_stays_behind_what_the_user_does() {
 
 fn type_after_click(screen: &mut Screen, text: &str) {
     let place = in_the_text(screen);
-    screen.cx.simulate_click(place, gpui::Modifiers::none());
+    screen.cx.simulate_click(place, Modifiers::none());
     screen.type_text(text);
 }
 
@@ -99,7 +103,7 @@ fn a_late_file_does_not_scroll_what_the_user_reads() {
     let mut screen = open(&fake);
     let place = in_the_text(&mut screen);
     let click = |screen: &mut Screen| {
-        screen.cx.simulate_click(place, gpui::Modifiers::none());
+        screen.cx.simulate_click(place, Modifiers::none());
         screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).buffer().selections()[0].head)
     };
     let at_the_top = click(&mut screen);
@@ -201,21 +205,83 @@ fn the_first_file_can_be_late_too() {
     screen.type_text("x").shows("xa");
 }
 
-/// Someone who is impatient asks twice. The first answer is as good as the second, and the second must not take the keyboard again.
+/// Someone who is impatient asks twice. One answer is enough. A second one would bring the tab back after it was closed.
 #[test]
-fn a_file_that_was_asked_for_twice_comes_with_the_first_answer() {
+fn a_file_that_was_asked_for_twice_is_read_once() {
     let fake = Fake::with_files(FILES);
     let mut screen = open(&fake);
     screen.double_click("tree:a").double_click("tree:a");
     fake.take_messages();
+    assert!(fake.do_file_work() && !fake.do_file_work() && fake.tell(true));
+    screen.cx.run_until_parked();
+    assert!(screen.sees("front:a"));
+    screen.press("ctrl-f4");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), ["other", "front"]);
+
+    // Asking again after it was closed, or after the user did something else, works as the first time.
+    screen.double_click("tree:a").press("down").double_click("tree:a");
+    fake.work(&mut screen);
+    screen.type_text("x").shows("xa");
+}
+
+/// Not even for a moment does the first of two files take the keyboard. What is typed in that moment would go into it.
+#[test]
+fn only_the_last_of_two_files_comes_to_the_front() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = open(&fake);
+    screen.double_click("tree:a").double_click("tree:b");
+    fake.take_messages();
     assert!(fake.do_file_work() && fake.do_file_work() && fake.tell(true));
     screen.cx.run_until_parked();
-    screen.type_text("x").shows("xa");
-    screen.click("tab:front");
+    assert!(screen.sees("behind:a") && screen.sees("front:front") && is_in_tree(&mut screen, "b"));
     assert!(fake.tell(true));
+    screen.cx.run_until_parked();
+    assert!(screen.sees("front:b") && !is_in_tree(&mut screen, "b"));
+}
+
+/// Someone who looks for a tab and is about to click it must not hit another one.
+#[test]
+fn a_late_file_does_not_move_the_row_of_tabs() {
+    let names: Vec<_> = (0..8).map(|number| format!("a_long_name_{number}")).collect();
+    let files: Vec<_> = names.iter().map(|name| (name.as_str(), "text")).chain([("late", "late")]).collect();
+    let fake = Fake::with_files(&files);
+    let mut screen = fake.open(&empty_folder("late"));
+    for name in &names {
+        screen.double_click(&format!("tree:{name}"));
+        fake.work(&mut screen);
+    }
+    screen.cx.simulate_resize(size(px(700.0), px(600.0)));
+    screen.double_click("tree:late").press("down");
+    let position = screen.place("front:a_long_name_7").unwrap();
+    let delta = ScrollDelta::Pixels(point(px(300.0), px(0.0)));
+    screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+    let before = screen.place("tab:a_long_name_4").unwrap();
+    assert!(screen.place("front:a_long_name_7").unwrap().x > position.x, "the row was scrolled");
     fake.work(&mut screen);
-    assert!(screen.sees("behind:a"));
-    assert_eq!(screen.texts(), ["other", "front", "xa"]);
+    assert!(screen.sees("behind:late"));
+    assert_eq!(screen.place("tab:a_long_name_4").unwrap(), before);
+
+    // A tab that comes to the front is brought into view.
+    screen.click("tab:a_long_name_4").press("ctrl-tab ctrl-tab ctrl-tab ctrl-tab");
+    let place = screen.place("front:late").unwrap();
+    assert!(place.x < px(700.0) && place.x > px(200.0));
+}
+
+/// The editor itself shows this one, when an input method writes more than fits.
+#[test]
+fn a_late_file_stays_behind_the_warning_about_a_text_that_is_too_large() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = open(&fake);
+    screen.double_click("tree:a");
+    let editor = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().clone());
+    screen.cx.update(|window, cx| {
+        let text = "x".repeat(text::MAX_BYTES + 1);
+        editor.update(cx, |editor, cx| editor.replace_text_in_range(None, &text, window, cx));
+    });
+    assert!(screen.sees("button:OK"));
+    fake.work(&mut screen);
+    assert!(screen.sees("button:OK") && screen.sees("behind:a") && screen.sees("front:front"));
 }
 
 /// The path of a file can also get its tab in another way: a new file is saved there.
@@ -262,6 +328,7 @@ proptest! {
         let fake = Fake::with_files(FILES);
         let mut screen = open(&fake);
         let mut front = "front";
+        let mut shown = "front";
         for step in steps {
             match step {
                 Step::Ask(name) => {
@@ -289,6 +356,11 @@ proptest! {
                     while fake.do_file_work() {}
                     fake.turn_answers_around();
                 }
+            }
+            // Until then, what was in front stays there, and no other file is shown for a moment.
+            if !screen.sees(&format!("front:{shown}")) {
+                prop_assert!(screen.sees(&format!("front:{front}")), "neither {shown} nor {front} is in front");
+                shown = front;
             }
         }
         fake.work(&mut screen);

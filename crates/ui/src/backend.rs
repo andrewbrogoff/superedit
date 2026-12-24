@@ -48,6 +48,11 @@ impl Backend {
             start_error: None,
         }
     }
+
+    /// Whether the answer to a request to open this file is still to come.
+    pub fn is_opening(&self, file: &str) -> bool {
+        self.asked.values().any(|asked| matches!(asked, Asked::Open { path } if path == file))
+    }
 }
 
 /// What a request was for.
