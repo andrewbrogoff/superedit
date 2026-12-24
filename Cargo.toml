@@ -15,7 +15,9 @@ unsafe_code = "forbid"
 missing_docs = "deny"
 
 [workspace.dependencies]
+backend = { path = "crates/backend" }
 git = { path = "crates/git" }
+journal = { path = "crates/journal" }
 protocol = { path = "crates/protocol" }
 text = { path = "crates/text" }
 ui = { path = "crates/ui" }

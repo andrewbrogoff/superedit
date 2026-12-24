@@ -16,6 +16,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    ui::run(ui::Options { smoke });
+    let connect = || Err(std::io::Error::other("the builder of the processes replaces this"));
+    ui::run(connect, ui::Options { folder: None, state_dir: std::env::temp_dir(), smoke });
     ExitCode::SUCCESS
 }

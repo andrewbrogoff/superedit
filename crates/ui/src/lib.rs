@@ -18,12 +18,26 @@ pub use editor::Editor;
 pub use highlight::Language;
 pub use keys::bind_keys;
 
+use futures::channel::mpsc::Receiver;
 use gpui::{App, Context, Entity, Focusable, QuitMode, Render, Window, WindowOptions, prelude::*};
-use std::{fmt::Display, io};
+use protocol::{Outbox, ToUi};
+use std::{fmt::Display, io, path::PathBuf, sync::Arc};
 use text::Buffer;
+
+/// The connection to one running backend.
+pub struct Link {
+    /// Takes messages for the backend. Closing it asks the backend to end.
+    pub outbox: Arc<Outbox>,
+    /// Gives what the backend says. It ends when the backend does.
+    pub receive: Receiver<ToUi>,
+}
 
 /// How to start the interface.
 pub struct Options {
+    /// The folder to open, as an absolute path.
+    pub folder: Option<PathBuf>,
+    /// Where to keep what must survive a crash, above all the journals of unsaved text.
+    pub state_dir: PathBuf,
     /// Show some code, print `in colour` when it can be seen, and close the window when the standard input ends.
     ///
     /// Automated tests use this to check that a real window works, and to take a picture of it.
@@ -32,8 +46,11 @@ pub struct Options {
 
 /// Opens the window and stays here until it is closed.
 ///
+/// `connect` starts a backend. It is called again when that one ends.
+///
 /// If no window can be opened, it prints the reason and ends the program with a failure.
-pub fn run(options: Options) {
+pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
+    let _ = connect; // The builder of the workspace replaces this.
     gpui_platform::application().run(move |cx: &mut App| {
         // On Linux without a screen, GPUI would go on with an invisible window and seem to hang.
         if cx.compositor_name() == "headless" {

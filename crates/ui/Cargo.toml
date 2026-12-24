@@ -12,8 +12,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+futures = { version = "0.3", default-features = false, features = ["std"] }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 text.workspace = true
