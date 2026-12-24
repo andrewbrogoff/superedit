@@ -202,9 +202,9 @@ fn an_adapter_that_dies_takes_its_program_along() {
     let mut user = launch(&[&address, "stackTrace:die"]);
     let _adapter = accept(&listener);
     let mut program = accept(&listener);
+    program.read_exact(&mut [0; 4]).unwrap();
     let reason = failed("the debugger stopped working\nI feel unwell");
     assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), reason);
-    program.read_exact(&mut [0; 4]).unwrap();
     expect_end(program);
 }
 
