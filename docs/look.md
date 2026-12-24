@@ -89,7 +89,7 @@ so that columns do not line up and the caret has no place inside. Characters tha
 
 | PR | Needs | Passes when |
 | --- | --- | --- |
-| keys | app | Each shortcut above does what it says on each system. Focus goes to the right place after opening, hiding, closing the last tab and answering a question |
+| keys | app | Each shortcut marked `keys` above does what it says on each system. Focus goes to the right place after opening, hiding, closing the last tab and answering a question |
 | title-bar | app | With the decorations left to us, the row appears, and its close button asks like every other way to close: Save, Discard, Cancel. When the system draws them again, it is gone |
 | look: Slate in dark and light, following the system; the font; the stripe with `Files`; the title, "+" and edge of the panel; tabs, the line of the caret, the status bar. One click in the tree selects, two open | keys | A coloured document goes from dark to light and back without an edit. All pairs have enough contrast. `a -> b` is as wide as six digits on each system |
 | themes: Paper and Dusk, the two buttons, remembering the choice | look | Each click changes the whole window. Dark stays dark when the desktop changes, and going back to System follows it at once. The choice is there after a restart, and a damaged file does no harm |
