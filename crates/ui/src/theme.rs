@@ -1,83 +1,326 @@
-//! The colours of the whole window: one dark theme.
+//! All colours of the window: three themes, each dark and light.
 //!
-//! A tree-sitter query gives each piece of code a dotted name, such as `function.method`. [`syntax`] turns that name into a colour.
+//! The user chooses one, and whether it is dark, light, or what the system wants. Whatever is drawn asks [`theme`] for its colours each
+//! time and keeps none, so a change is seen at once. Colours are written as `0xRRGGBB`.
 
-use gpui::{Hsla, rgb, rgba};
+use crate::highlight::Syntax;
+use gpui::{App, Global, WindowAppearance};
+use serde::{Deserialize, Serialize};
 
-/// Behind the document, and behind the tab that belongs to it.
-pub(crate) const BACKGROUND: u32 = 0x1e1e1e;
-/// Behind everything around the document.
-pub(crate) const PANEL: u32 = 0x282828;
-/// Between two parts of the window.
-pub(crate) const BORDER: u32 = 0x3c3c3c;
-/// Behind what the mouse points at.
-pub(crate) const HOVER: u32 = 0x353535;
-/// Behind the chosen line of the tree.
-pub(crate) const CHOSEN: u32 = 0x3a4a5c;
-pub(crate) const BUTTON: u32 = 0x454545;
-/// Around the button that the keyboard would press.
-pub(crate) const FOCUS: u32 = 0x79b8ff;
-/// Behind what the user has to know.
-pub(crate) const WARNING: u32 = 0x4a3c1e;
-pub(crate) const TEXT: u32 = 0xd4d4d4;
-/// For what matters less.
-pub(crate) const FAINT_TEXT: u32 = 0xa8a8a8;
-
-/// The colour for each name. A name that is not here gets the colour of its first part.
-///
-/// Some code has two names, one around or on top of the other. A name that is missing here altogether, such as `spell`,
-/// leaves the other one's colour alone. Names that must take that colour away are listed with the colour of plain text.
-const SYNTAX: &[(&str, u32)] = &[
-    ("attribute", 0x9cdcfe),
-    ("boolean", 0x79b8ff),
-    ("character", 0xe0a080),
-    ("comment", 0x8fb879),
-    ("constant", 0x79b8ff),
-    ("constructor", 0x4ec9b0),
-    ("embedded", TEXT),
-    ("escape", 0xe3c078),
-    ("function", 0xdcdcaa),
-    ("keyword", 0xd29bd0),
-    ("label", 0xe3c078),
-    ("module", 0x4ec9b0),
-    ("number", 0xb5cea8),
-    ("property", 0x9cdcfe),
-    ("string", 0xe0a080),
-    ("string.escape", 0xe3c078),
-    ("tag", 0x79b8ff),
-    ("type", 0x4ec9b0),
-    ("variable", TEXT),
-    ("variable.builtin", 0x79b8ff),
-    ("variable.member", 0x9cdcfe),
-];
-
-pub(crate) fn text() -> Hsla {
-    rgb(TEXT).into()
+/// How the tab in front differs from the others.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum TabInFront {
+    /// It has a rounded shape behind it.
+    #[default]
+    Rounded,
+    /// It has a thin line under it and a bold title. The line must be enough: on Linux, GPUI 0.3.0 shows bold only if the font
+    /// `IBM Plex Sans` is installed.
+    Underlined,
+    /// It has the colour of the document and touches it.
+    Joined,
 }
 
-pub(crate) fn line_number() -> Hsla {
-    rgb(0x8c8c8c).into()
+pub(crate) struct Theme {
+    pub tab_in_front: TabInFront,
+    /// Behind the document.
+    pub background: u32,
+    /// Behind everything around the document.
+    pub panel: u32,
+    /// Between two parts of the window.
+    pub border: u32,
+    /// Behind what the mouse points at.
+    pub hover: u32,
+    /// Behind what is chosen, such as a line of the tree or the tab in front.
+    pub chosen: u32,
+    pub button: u32,
+    /// Around the button that the keyboard would press.
+    pub accent: u32,
+    /// Behind what the user has to know.
+    pub notice: u32,
+    pub text: u32,
+    /// For what matters less.
+    pub faint_text: u32,
+    /// Behind the line that has the caret.
+    pub caret_line: u32,
+    pub line_number: u32,
+    pub caret: u32,
+    /// Behind selected text.
+    pub selection: u32,
+    comment: u32,
+    function: u32,
+    keyword: u32,
+    number: u32,
+    string: u32,
+    types: u32,
 }
 
-/// For the line that has the caret.
-pub(crate) fn current_line_number() -> Hsla {
-    rgb(0xc6c6c6).into()
-}
+/// Slate: cool grey with an indigo accent.
+const SLATE_DARK: Theme = Theme {
+    tab_in_front: TabInFront::Rounded,
+    background: 0x1b1c21,
+    panel: 0x16171b,
+    border: 0x2a2c34,
+    hover: 0x212329,
+    chosen: 0x292c3f,
+    button: 0x2e313b,
+    accent: 0xa3adff,
+    notice: 0x3d3520,
+    text: 0xe4e5eb,
+    faint_text: 0x9da0ae,
+    caret_line: 0x212228,
+    line_number: 0x8b8e9c,
+    caret: 0xffffff,
+    selection: 0x2e3354,
+    comment: 0x9b9ead,
+    function: 0x86c8f4,
+    keyword: 0xa3adff,
+    number: 0xf2b37e,
+    string: 0x8fd3b6,
+    types: 0xeeaccb,
+};
 
-pub(crate) fn caret() -> Hsla {
-    rgb(0xffffff).into()
-}
+const SLATE_LIGHT: Theme = Theme {
+    tab_in_front: TabInFront::Rounded,
+    background: 0xffffff,
+    panel: 0xf7f7f9,
+    border: 0xe4e5ea,
+    hover: 0xeeeff3,
+    chosen: 0xe8eafc,
+    button: 0xe4e6ec,
+    accent: 0x4a54d4,
+    notice: 0xfdf1d0,
+    text: 0x1d1e24,
+    faint_text: 0x60626e,
+    caret_line: 0xf6f7fb,
+    line_number: 0x686b77,
+    caret: 0x000000,
+    selection: 0xdddffa,
+    comment: 0x5b5e6a,
+    function: 0x0b6496,
+    keyword: 0x4a54d4,
+    number: 0xa0480a,
+    string: 0x11704c,
+    types: 0xa3306b,
+};
 
-pub(crate) fn selection() -> Hsla {
-    rgba(0x4a90e044).into()
-}
+/// Paper: black, white and thin lines. Only code has colours, and quiet ones.
+const PAPER_DARK: Theme = Theme {
+    tab_in_front: TabInFront::Underlined,
+    background: 0x151515,
+    panel: 0x151515,
+    border: 0x2b2b2b,
+    hover: 0x222222,
+    chosen: 0x262626,
+    button: 0x303030,
+    accent: 0xededed,
+    notice: 0x3b3421,
+    text: 0xededed,
+    faint_text: 0x9c9c9c,
+    caret_line: 0x1c1c1c,
+    line_number: 0x8a8a8a,
+    caret: 0xffffff,
+    selection: 0x323232,
+    comment: 0x9a9a9a,
+    function: 0xffffff,
+    keyword: 0x9fbbe0,
+    number: 0xdca78f,
+    string: 0xa9c99b,
+    types: 0xd9c99f,
+};
 
-/// Returns the colour for a name from a query, or `None` if the name says nothing about colour.
-pub(crate) fn syntax(mut name: &str) -> Option<Hsla> {
-    loop {
-        if let Some((_, colour)) = SYNTAX.iter().find(|(known, _)| *known == name) {
-            return Some(rgb(*colour).into());
+const PAPER_LIGHT: Theme = Theme {
+    tab_in_front: TabInFront::Underlined,
+    background: 0xffffff,
+    panel: 0xffffff,
+    border: 0xe5e5e5,
+    hover: 0xf4f4f4,
+    chosen: 0xefefef,
+    button: 0xe8e8e8,
+    accent: 0x171717,
+    notice: 0xfdf3d6,
+    text: 0x171717,
+    faint_text: 0x636363,
+    caret_line: 0xf7f7f7,
+    line_number: 0x6b6b6b,
+    caret: 0x000000,
+    selection: 0xdcdcdc,
+    comment: 0x5f5f5f,
+    function: 0x000000,
+    keyword: 0x355c91,
+    number: 0x98452a,
+    string: 0x44682f,
+    types: 0x77590f,
+};
+
+/// Dusk: blue with a coral accent.
+const DUSK_DARK: Theme = Theme {
+    tab_in_front: TabInFront::Joined,
+    background: 0x1c2231,
+    panel: 0x141925,
+    border: 0x2a3346,
+    hover: 0x1d2434,
+    chosen: 0x283149,
+    button: 0x2b3550,
+    accent: 0xffa488,
+    notice: 0x43372a,
+    text: 0xdee4f1,
+    faint_text: 0x97a3bb,
+    caret_line: 0x222a3b,
+    line_number: 0x8c99b3,
+    caret: 0xffffff,
+    selection: 0x2e3a54,
+    comment: 0x99a6bc,
+    function: 0x90ccff,
+    keyword: 0xff9fb3,
+    number: 0xffcf8a,
+    string: 0x90dfc8,
+    types: 0xc9b8ff,
+};
+
+const DUSK_LIGHT: Theme = Theme {
+    tab_in_front: TabInFront::Joined,
+    background: 0xffffff,
+    panel: 0xedf0f6,
+    border: 0xd5dbe7,
+    hover: 0xe3e8f2,
+    chosen: 0xdce3f1,
+    button: 0xd8dfec,
+    accent: 0xaa3517,
+    notice: 0xfdeed3,
+    text: 0x1a2233,
+    faint_text: 0x55607a,
+    caret_line: 0xf5f7fb,
+    line_number: 0x5f6a82,
+    caret: 0x000000,
+    selection: 0xd7dff3,
+    comment: 0x545e77,
+    function: 0x1a5dac,
+    keyword: 0xb0255a,
+    number: 0x965000,
+    string: 0x0a6c58,
+    types: 0x6540b4,
+};
+
+impl Theme {
+    pub fn code(&self, syntax: Syntax) -> u32 {
+        match syntax {
+            Syntax::Plain => self.text,
+            Syntax::Comment => self.comment,
+            Syntax::Function => self.function,
+            Syntax::Keyword => self.keyword,
+            Syntax::Number => self.number,
+            Syntax::String => self.string,
+            Syntax::Type => self.types,
         }
-        (name, _) = name.rsplit_once('.')?;
     }
+}
+
+/// The themes to choose from. The user reads these names, and those of [`Mode`], on the buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum ThemeName {
+    /// Cool grey with an indigo accent.
+    #[default]
+    Slate,
+    /// Black, white and thin lines.
+    Paper,
+    /// Blue with a coral accent.
+    Dusk,
+}
+
+/// Whether a theme is dark or light.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Mode {
+    /// As the system wants it, also when it changes its mind.
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+/// What the user chose. A small file in the state folder keeps it, such as `{"theme":"Paper","mode":"Dark"}`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    /// Its colours and the shape of its tabs.
+    pub theme: ThemeName,
+    /// Dark or light.
+    pub mode: Mode,
+}
+
+impl Choice {
+    pub(crate) fn with_next_theme(self) -> Self {
+        let theme = match self.theme {
+            ThemeName::Slate => ThemeName::Paper,
+            ThemeName::Paper => ThemeName::Dusk,
+            ThemeName::Dusk => ThemeName::Slate,
+        };
+        Self { theme, ..self }
+    }
+
+    pub(crate) fn with_next_mode(self) -> Self {
+        let mode = match self.mode {
+            Mode::System => Mode::Light,
+            Mode::Light => Mode::Dark,
+            Mode::Dark => Mode::System,
+        };
+        Self { mode, ..self }
+    }
+}
+
+/// The name of that file.
+pub(crate) const FILE: &str = "theme.json";
+
+#[derive(Clone, Copy, Default)]
+struct Current {
+    choice: Choice,
+    system_is_dark: bool,
+}
+
+impl Global for Current {}
+
+fn current(cx: &App) -> Current {
+    cx.try_global().copied().unwrap_or_default()
+}
+
+pub(crate) fn choice(cx: &App) -> Choice {
+    current(cx).choice
+}
+
+/// The theme to draw with.
+pub(crate) fn theme(cx: &App) -> &'static Theme {
+    let Current { choice, system_is_dark } = current(cx);
+    let is_dark = match choice.mode {
+        Mode::System => system_is_dark,
+        Mode::Light => false,
+        Mode::Dark => true,
+    };
+    match (choice.theme, is_dark) {
+        (ThemeName::Slate, true) => &SLATE_DARK,
+        (ThemeName::Slate, false) => &SLATE_LIGHT,
+        (ThemeName::Paper, true) => &PAPER_DARK,
+        (ThemeName::Paper, false) => &PAPER_LIGHT,
+        (ThemeName::Dusk, true) => &DUSK_DARK,
+        (ThemeName::Dusk, false) => &DUSK_LIGHT,
+    }
+}
+
+/// Draws all windows as the user wants them.
+pub fn choose(choice: Choice, cx: &mut App) {
+    cx.default_global::<Current>().choice = choice;
+    // This is for the title bar on a Mac. Other systems have nothing like it. While it is set, a Mac window reports this instead of what
+    // the system wants. `None` makes it report the system again.
+    cx.set_window_appearance(match choice.mode {
+        Mode::System => None,
+        Mode::Light => Some(WindowAppearance::Light),
+        Mode::Dark => Some(WindowAppearance::Dark),
+    });
+    cx.refresh_windows();
+}
+
+/// Takes note of what the system wants. It is light until the system says something else.
+pub fn set_appearance(appearance: WindowAppearance, cx: &mut App) {
+    cx.default_global::<Current>().system_is_dark =
+        matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark);
+    cx.refresh_windows();
 }

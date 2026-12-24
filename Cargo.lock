@@ -533,6 +533,8 @@ name = "backend"
 version = "0.1.0"
 dependencies = [
  "dap",
+ "git",
+ "lsp",
  "nix",
  "notify",
  "proptest",
@@ -5260,6 +5262,7 @@ version = "0.1.0"
 dependencies = [
  "backend",
  "dap",
+ "embed-resource",
  "futures",
  "gpui",
  "journal",

@@ -27,6 +27,7 @@ fn measure(name: &str, text: &str, language: Option<Language>, turns: usize) -> 
             Ok(None)
         });
     cx.update(ui::bind_keys);
+    cx.update(|cx| ui::load_font(cx));
     let buffer = Buffer::new(text).unwrap();
     let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
         let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));

@@ -2,7 +2,7 @@
 //!
 //! GPUI's own [`ShapedLine`] does most of this, but it does not know tabs. So a line is cut at its tabs into pieces.
 
-use gpui::{App, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, px};
+use gpui::{App, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, px, rgb};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -12,7 +12,8 @@ const TAB_COLUMNS: f32 = 4.0;
 /// How to paint one character.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Look {
-    pub colour: Hsla,
+    /// As in the [`theme`](crate::theme).
+    pub colour: u32,
     pub underlined: bool,
 }
 
@@ -111,9 +112,10 @@ fn runs(text: &str, looks: &[Look], style: &TextStyle) -> Vec<TextRun> {
     for (start, character) in text.char_indices() {
         let look = looks[start];
         if last != Some(look) {
-            let underline = UnderlineStyle { color: Some(look.colour), thickness: px(1.0), wavy: false };
+            let colour = Hsla::from(rgb(look.colour));
+            let underline = UnderlineStyle { color: Some(colour), thickness: px(1.0), wavy: false };
             let mut run = style.to_run(0);
-            run.color = look.colour;
+            run.color = colour;
             run.underline = look.underlined.then_some(underline);
             runs.push(run);
             last = Some(look);

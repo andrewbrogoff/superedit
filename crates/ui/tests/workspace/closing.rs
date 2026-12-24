@@ -12,7 +12,7 @@ fn edit_two() -> (Fake, Screen, PathBuf) {
     let state_dir = empty_folder("closing");
     let mut screen = fake.open(&state_dir);
     for name in ["tree:a", "tree:b"] {
-        screen.click(name);
+        screen.double_click(name);
         fake.work(&mut screen);
         screen.type_text("1");
     }
@@ -189,7 +189,7 @@ fn saving_everything_closes_the_window() {
 fn the_place_of_a_new_document_is_asked_for_once_while_the_window_closes() {
     let fake = Fake::with_files(&[("b", "b")]);
     let mut screen = fake.open(&empty_folder("closing"));
-    screen.press("alt-insert").type_text("new").click("tree:b");
+    screen.press("alt-insert").type_text("new").double_click("tree:b");
     fake.work(&mut screen);
     screen.type_text("1").press("ctrl-s");
     assert!(!screen.cx.simulate_close());

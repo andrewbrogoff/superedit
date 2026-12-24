@@ -13,8 +13,10 @@ use crate::editor::{Edited, Editor};
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
+use crate::tabs::TabsInView;
+use crate::theme::{self, choose, set_appearance};
 use crate::tree::Tree;
-use crate::{Link, trust};
+use crate::{Link, state_file, trust};
 use gpui::{
     App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, PromptLevel, ScrollHandle, Task, Window, prelude::*,
 };
@@ -33,7 +35,7 @@ pub struct Workspace {
     pub(crate) backend: Backend,
     /// Has the keyboard while there is neither a document nor a panel, so that all shortcuts of the window still work.
     pub(crate) focus: FocusHandle,
-    state_dir: PathBuf,
+    pub(crate) state_dir: PathBuf,
     /// `None` until a folder is open. Without one there are no documents.
     pub(crate) store: Option<Rc<Store>>,
     /// Whether the user trusts the open folder, or `None` if they have not said it.
@@ -44,6 +46,7 @@ pub struct Workspace {
     /// The tab in front, as an index into `editors`. It means nothing while there are none.
     pub(crate) active: usize,
     pub(crate) tabs_scroll: ScrollHandle,
+    pub(crate) tabs_in_view: TabsInView,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     /// What outside tools cannot do at the moment, by the name of the tool.
@@ -76,10 +79,13 @@ impl Workspace {
             cx.defer_in(window, |_, window, _| window.refresh());
         })
         .detach();
+        choose(state_file::read(&state_dir, theme::FILE), cx);
+        set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
-        cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        window.set_window_title("superedit"); // Until a folder is open.
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.may_close(window, cx)).unwrap_or(true)
@@ -94,6 +100,7 @@ impl Workspace {
             editors: Vec::new(),
             active: 0,
             tabs_scroll: ScrollHandle::new(),
+            tabs_in_view: TabsInView::default(),
             messages: Vec::new(),
             tool_problems: BTreeMap::new(),
             sync: Task::ready(()),

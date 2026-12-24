@@ -4,7 +4,7 @@
 //! the test program again, for itself alone, with a home folder and an environment made for it.
 
 use git::Repo;
-use protocol::{ChangeKind, Failure, GitRequest, Hunk, Response, Side, Stamp};
+use protocol::{ChangeKind, Failure, GitRequest, Hunk, LineChange, Response, Side, Stamp};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -29,6 +29,7 @@ pub const HOSTILE: &str = "
 [diff]
     context = 0
     external = echo
+    interHunkContext = 9
     mnemonicPrefix = true
     noPrefix = true
     relative = true
@@ -157,9 +158,23 @@ impl Sandbox {
 
     pub fn status(&self) -> Vec<(String, Option<ChangeKind>, Option<ChangeKind>)> {
         match self.run(GitRequest::Status) {
-            Ok(Response::Status(files)) => {
+            Ok(Response::Status { files, .. }) => {
                 files.into_iter().map(|file| (file.path, file.staged, file.unstaged)).collect()
             }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn branch(&self) -> String {
+        match self.run(GitRequest::Status) {
+            Ok(Response::Status { branch, .. }) => branch,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn changed_lines(&self, name: &str) -> Vec<LineChange> {
+        match self.run(GitRequest::ChangedLines { path: self.path(name) }) {
+            Ok(Response::ChangedLines(changes)) => changes,
             other => panic!("{other:?}"),
         }
     }

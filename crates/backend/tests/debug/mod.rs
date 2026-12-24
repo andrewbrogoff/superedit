@@ -2,8 +2,9 @@
 //!
 //! The backend runs in a process of its own, because it must find other tools than this one.
 
+use crate::git::Home;
 use crate::support::{Interface, PATIENCE, empty_folder, text_of};
-use crate::{end, start, this_program};
+use crate::{end, start};
 use proptest::prelude::*;
 use proptest::sample::select;
 use proptest::test_runner::{Config, TestRunner};
@@ -18,13 +19,11 @@ use std::{env, fs, thread};
 
 /// Starts a backend whose user has these settings, and opens a trusted folder. Each tool in `path` is on `PATH`.
 fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> (Child, Interface, PathBuf) {
-    let folder = empty_folder(name);
-    let [home, project] = ["home", "project"].map(|name| folder.join(name));
-    fs::create_dir_all(home.join(".config/superedit")).unwrap();
-    fs::write(home.join(".config/superedit/tools.json"), tools.to_string()).unwrap();
+    let home = Home::new(name, "");
+    home.set_tools(tools);
+    let project = home.0.join("project");
     fs::create_dir(&project).unwrap();
-    let mut program = this_program();
-    program.arg("backend").env("HOME", &home).env("USERPROFILE", &home);
+    let mut program = home.command();
     if let Some(path) = path {
         program.env("PATH", path);
     }
@@ -39,7 +38,7 @@ fn fake(tricks: &[&str]) -> Vec<String> {
     [&[program.as_str(), "debugger"], tricks].concat().into_iter().map(String::from).collect()
 }
 
-fn launch(program: &str) -> Request {
+pub fn launch(program: &str) -> Request {
     let cwd = env!("CARGO_TARGET_TMPDIR").into();
     Request::Debug(DebugRequest::Launch(Launch { program: program.into(), args: vec![], cwd, breakpoints: vec![] }))
 }
@@ -48,11 +47,11 @@ fn stop() -> Request {
     Request::Debug(DebugRequest::Stop)
 }
 
-fn stack() -> Request {
+pub fn stack() -> Request {
     Request::Debug(DebugRequest::Stack { thread: 7 })
 }
 
-fn failed(reason: &str) -> Result<Response, Failure> {
+pub fn failed(reason: &str) -> Result<Response, Failure> {
     Err(Failure::Failed(reason.into()))
 }
 
@@ -60,7 +59,7 @@ fn is_start(event: &Event) -> bool {
     matches!(event, Event::DebugStarted { .. })
 }
 
-fn is_end(event: &Event) -> bool {
+pub fn is_end(event: &Event) -> bool {
     matches!(event, Event::DebugEnded { .. })
 }
 
@@ -177,7 +176,7 @@ pub fn end_of_the_backend() {
 }
 
 /// Settings for a pretend debugger with a program. First the debugger connects to the listener, and then the program.
-fn fake_with_program(trick: &str) -> (TcpListener, serde_json::Value) {
+pub fn fake_with_program(trick: &str) -> (TcpListener, serde_json::Value) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let program = format!("program:{}", listener.local_addr().unwrap());
     (listener, json!({ "lldb-dap": fake(&[trick, &program]) }))
@@ -265,7 +264,7 @@ fn build(source: &Path, folder: &Path) -> PathBuf {
 }
 
 /// Waits until a program connects to the test.
-fn accept(listener: &TcpListener) -> TcpStream {
+pub fn accept(listener: &TcpListener) -> TcpStream {
     let listener = listener.try_clone().unwrap();
     let (send, connected) = mpsc::channel();
     thread::spawn(move || send.send(listener.accept()));
@@ -275,7 +274,7 @@ fn accept(listener: &TcpListener) -> TcpStream {
 }
 
 /// Waits until the program at the other end is gone. Windows reports a killed program as an error instead of the end.
-fn expect_end(mut program: TcpStream) {
+pub fn expect_end(mut program: TcpStream) {
     let mut bytes = [0; 64];
     loop {
         match program.read(&mut bytes) {

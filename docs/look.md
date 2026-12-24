@@ -64,6 +64,9 @@ Rules for all of it:
 - On a Mac, a shifted sign arrives as that sign: Cmd+Shift+] is `cmd-}`. The tests press what the system really sends.
 - Known limits of other keyboards: where a digit needs Shift, as on a French one, Alt+1, Ctrl+4 and Cmd+1 need it too.
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
+- Alt codes on Windows, such as Alt+130 for `é`, are no shortcuts. Known limit: while Num Lock is off, a code fails if 4, 6 or 0 is its first
+  digit, or follows a 5 at the start. GPUI does not say that these keys are on the number pad.
+  And after Alt+Up, Down, Home, End, PageUp or PageDown, the shortcuts Alt+Left, Alt+Right and Alt+Insert wait until Alt is let go.
 
 ## Themes and font
 There are three themes, each dark and light:
@@ -71,7 +74,7 @@ There are three themes, each dark and light:
 | Theme | Colours | Tab in front |
 | --- | --- | --- |
 | Slate, the default | Cool grey with an indigo accent | A rounded shape |
-| Paper | Black, white and thin lines | Bold, without a shape |
+| Paper | Black, white and thin lines | Bold, with a thin line under it |
 | Dusk | Blue with a coral accent | Joined to the text |
 
 - A theme is one struct of named colours and the shape of its tabs. Everything else is drawn in the same way for all three. A pull request that needs a new colour adds all six values.

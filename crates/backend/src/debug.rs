@@ -3,6 +3,7 @@
 //! The crate `dap` does the work. This file finds the right debugger for a program, and decides what happens to requests that come
 //! before, after and between programs.
 
+use crate::tools::find_tool;
 use dap::{Adapter, Session};
 use protocol::{DebugRequest, Failure, Response, ToUi};
 use std::path::Path;
@@ -50,7 +51,7 @@ pub fn run(requests: Receiver<Option<(u64, DebugRequest)>>, send: SyncSender<ToU
 /// Chooses the debugger by the ending of the program's name. If it is missing, the failure says how to get it.
 fn find_adapter(program: &str) -> Result<Adapter, Failure> {
     let find = |name, args: &[&str], hint| {
-        super::find_tool(name, args).map_err(|failure| match failure {
+        find_tool(name, args).map_err(|failure| match failure {
             Failure::Unsupported(reason) => Failure::Unsupported(format!("{reason}. {hint}")),
             wrong_setting => wrong_setting,
         })

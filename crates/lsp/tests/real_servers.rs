@@ -154,7 +154,7 @@ impl Editor {
         let wanted = self.folder.path(name);
         loop {
             let news = self.news.recv_timeout(LIMIT);
-            if let ToUi::Event(Event::Diagnostics { path, items }) = news.expect("there should be other problems")
+            if let ToUi::Event(Event::Diagnostics { path, items, .. }) = news.expect("there should be other problems")
                 && path == wanted
                 && are_right(&items)
             {
@@ -404,6 +404,16 @@ fn changes_on_disk(language: &Language) {
     editor.close(&user(0));
     editor.client().changed_on_disk(&[editor.folder.path(&user(0))]);
     language.rename_changes(&mut editor, "bar", 0..3);
+}
+
+/// ty ignores a file it has never seen if it is told only that the file changed. The files above were there when it started.
+#[test]
+fn a_python_file_that_never_existed_before_is_renamed_too() {
+    let mut editor = PYTHON.start(1);
+    editor.open(&[PYTHON.definition]);
+    PYTHON.rename_changes(&mut editor, "bar", 0..1);
+    editor.change_on_disk(&(PYTHON.user)(1), Some(&(PYTHON.user_text)(1, true)));
+    PYTHON.rename_changes(&mut editor, "bar", 0..2);
 }
 
 /// Another program writes thousands of files, such as a formatter, and only the last two really change.

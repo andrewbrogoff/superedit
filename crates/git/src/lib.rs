@@ -1,4 +1,4 @@
-//! Git for the editor: which files changed, their diffs, staging whole files or single hunks, and committing.
+//! Git for the editor: the branch, which files and lines changed, diffs, staging whole files or single hunks, and committing.
 //!
 //! The backend calls [`Repo::find`] for the opened folder, then [`Repo::run`] for each request of the interface.
 //! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
@@ -9,7 +9,9 @@
 pub mod patch;
 
 use patch::{Patch, RawHunk, select_hunks};
-use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineKind, Response, Side, Stamp};
+use protocol::{
+    ChangeKind, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, Response, Side, Stamp,
+};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -34,7 +36,7 @@ const LITERAL: &str = "--literal-pathspecs";
 
 /// Makes every diff look the same, whatever the user's settings say, so that it can be read here and applied by Git.
 /// Without `autoRefreshIndex=false`, a diff would lock the repository, even with `GIT_OPTIONAL_LOCKS` below.
-const DIFF: [&str; 15] = [
+const DIFF: [&str; 16] = [
     LITERAL,
     "-c",
     "diff.suppressBlankEmpty=false",
@@ -49,6 +51,7 @@ const DIFF: [&str; 15] = [
     "--submodule=short",
     "--src-prefix=a/",
     "--dst-prefix=b/",
+    "--inter-hunk-context=0",
     "-U3",
 ];
 
@@ -77,6 +80,12 @@ impl Repo {
         Ok(Some(Self { root }))
     }
 
+    /// The folder where Git keeps what belongs to this work tree, such as `HEAD` and `index`. For a submodule or a linked work tree
+    /// that is somewhere else than its files.
+    pub fn git_folder(&self) -> Result<PathBuf, Failure> {
+        first_line(&self.git(&["rev-parse", "--absolute-git-dir"], b"")?).map(PathBuf::from)
+    }
+
     /// Carries out one request and waits for it. A commit waits for the user's hooks, so it can take long. It also waits for
     /// programs that a hook leaves running, unless the hook sends their output elsewhere.
     /// Git and signing never ask on a terminal. A hook that opens the terminal itself still can, unless the caller's process has none.
@@ -92,13 +101,14 @@ impl Repo {
             return Err(Failure::Unsupported(format!("{path}: a name that may not be valid Unicode cannot be used")));
         }
         match request {
-            GitRequest::Status => self.status().map(Response::Status),
+            GitRequest::Status => Ok(Response::Status { branch: self.branch()?, files: self.status()? }),
             GitRequest::Diff { path, side } => {
                 let diff = self.diff(&path, side)?;
                 let hunks = Patch::parse(&diff).unwrap_or_default().hunks;
                 let hunks = hunks.iter().map(|hunk| shown(hunk, side)).collect();
                 Ok(Response::Diff { stamp: Stamp::of(&diff), hunks })
             }
+            GitRequest::ChangedLines { path } => self.changed_lines(&path).map(Response::ChangedLines),
             GitRequest::ApplyHunks { path, side, diff, hunks } => self.apply_hunks(&path, side, diff, &hunks),
             GitRequest::ApplyFile { path, side } => {
                 let action: &[&str] = match side {
@@ -118,6 +128,12 @@ impl Repo {
                 Ok(Response::Committed { id: first_line(&id)? })
             }
         }
+    }
+
+    fn branch(&self) -> Result<String, Failure> {
+        // Unlike `symbolic-ref --short`, this does not change the name if a tag has the same one.
+        let branch = first_line(&self.git(&["branch", "--show-current"], b"")?)?;
+        if branch.is_empty() { first_line(&self.git(&["rev-parse", "--short", "HEAD"], b"")?) } else { Ok(branch) }
     }
 
     fn status(&self) -> Result<Vec<FileStatus>, Failure> {
@@ -148,7 +164,36 @@ impl Repo {
             Side::Unstaged => &[],
             Side::Staged => &["--cached", "-R"],
         };
-        let diff = self.git(&[&DIFF, direction, &["--", path]].concat(), b"")?;
+        self.compare(path, direction)
+    }
+
+    fn changed_lines(&self, path: &str) -> Result<Vec<LineChange>, Failure> {
+        // The user sees the text of the file that the link leads to, but Git compares where it leads.
+        if Path::new(path).is_symlink() {
+            return Ok(Vec::new());
+        }
+        let last_commit = match self.git(&["rev-parse", "--verify", "--quiet", "HEAD"], b"") {
+            Ok(_) => "HEAD".into(),
+            // Before the first commit everything is new, as if compared with an empty folder. This is Git's name for one.
+            Err(_) => first_line(&self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?)?,
+        };
+        let diff = self.compare(path, &["-U0", &last_commit])?;
+        let patch = Patch::parse(&diff).unwrap_or_default();
+        // The file is gone, or the user told Git to forget it. In both cases there are no lines to mark.
+        if patch.header.iter().any(|line| line.starts_with(b"deleted file mode ")) {
+            return Ok(Vec::new());
+        }
+        let change = |hunk: &RawHunk<'_>| {
+            let (added, removed) = (hunk.new.count, hunk.old.count);
+            // Git counts from 1. Where lines are only removed, it names the line above.
+            LineChange { start: hunk.new.start.saturating_sub(u32::from(added > 0)), added, removed }
+        };
+        Ok(patch.hunks.iter().map(change).collect())
+    }
+
+    /// Runs `git diff` for one file.
+    fn compare(&self, path: &str, options: &[&str]) -> Result<Vec<u8>, Failure> {
+        let diff = self.git(&[&DIFF, options, &["--", path]].concat(), b"")?;
         // Git knows the link and not the files behind it. For those it prints nothing, as if they had no changes.
         // If it does print something, a folder of the repository became a link, and this is one of its deleted files.
         let mut folders = Path::new(path).ancestors().skip(1).take_while(|folder| *folder != self.root);
@@ -215,7 +260,9 @@ fn git(folder: &Path) -> Command {
 fn output(mut command: Command, input: &[u8]) -> Result<Vec<u8>, Failure> {
     let child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = child.map_err(|error| match error.kind() {
-        ErrorKind::NotFound => Failure::Unsupported("Git is not installed, or not on the PATH.".into()),
+        ErrorKind::NotFound => Failure::Unsupported(
+            "Git is not installed, or not on the PATH. Get it from https://git-scm.com/downloads".into(),
+        ),
         _ => failed(error),
     })?;
     let stdin = child.stdin.take();

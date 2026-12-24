@@ -5,7 +5,7 @@
 //!
 //! An element inside another one comes first. So Tab types spaces in the editor, and moves to the next button everywhere else.
 
-use gpui::{Action, App, KeyBinding, actions};
+use gpui::{Action, App, Global, KeyBinding, Modifiers, ModifiersChangedEvent, OperatingSystem, Window, actions};
 use text::Motion;
 
 // Where keys work: an element with this name must have the focus, or something inside it.
@@ -63,6 +63,16 @@ const OTHER_MOTIONS: &[(&str, Motion)] = &[
     ("ctrl-end", Motion::End),
 ];
 
+/// The shortcut of an action as people write it, such as `Ctrl+F4`, or `Cmd+W` on a Mac. If it has several, this is the first.
+pub(crate) fn shortcut(action: &dyn Action, cx: &App) -> String {
+    let keys = cx.key_bindings();
+    let keys = keys.borrow();
+    let binding = keys.bindings_for_action(action).next().expect("only actions with a key are asked for");
+    let parts = binding.keystrokes()[0].unparse(cx.platform_info().os);
+    let capital = |part: &str| part[..1].to_uppercase() + &part[1..];
+    parts.split('-').map(capital).collect::<Vec<_>>().join("+")
+}
+
 /// Sets all keys. Call this once, when the program starts.
 pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
@@ -85,6 +95,46 @@ pub fn bind_keys(cx: &mut App) {
     // The last of several bindings for a key wins. So the order matters as soon as Ctrl+Up, or Option+Up on a Mac, also does
     // something else.
     bind_caret_keys(cx);
+    if cx.platform_info().os == OperatingSystem::Windows {
+        leave_alt_codes_to_windows(cx);
+    }
+}
+
+/// Whether the keys pressed since Alt went down are those of an Alt code.
+struct InAltCode(bool);
+
+impl Global for InAltCode {}
+
+/// On Windows, holding Alt and pressing 1 3 0 on the number pad types `é`. None of these keys may be a shortcut, such as Alt+1.
+///
+/// Stopping a key here only skips the shortcuts. The [`Workspace`](crate::Workspace) lets it go on to Windows, which makes the character.
+fn leave_alt_codes_to_windows(cx: &mut App) {
+    cx.set_global(InAltCode(false));
+    cx.intercept_keystrokes(|event, _, cx| {
+        let key = &event.keystroke;
+        let is_on_pad = match key.key.as_str() {
+            // Without Num Lock, the digits of the pad are these. Alt has no shortcut with the first six.
+            "home" | "up" | "pageup" | "end" | "down" | "pagedown" => true,
+            // It has with 4, 6 and 0, and GPUI does not say whether they are on the pad. So a code that starts with one of them fails.
+            // One that starts with 5 fails too if they follow, because GPUI tells nothing about that key.
+            "left" | "right" | "insert" => cx.global::<InAltCode>().0,
+            digit => digit.parse::<u8>().is_ok(),
+        };
+        // Only the digits above the letters have a character while Alt is held.
+        let in_code = is_on_pad && key.modifiers == Modifiers::alt() && key.key_char.is_none();
+        cx.set_global(InAltCode(in_code));
+        if in_code {
+            cx.stop_propagation();
+        }
+    })
+    .detach();
+}
+
+/// Letting go of Alt ends the code, so Alt+Insert is a shortcut again.
+pub(crate) fn end_alt_code(event: &ModifiersChangedEvent, _: &mut Window, cx: &mut App) {
+    if !event.modifiers.alt {
+        cx.set_global(InAltCode(false));
+    }
 }
 
 fn bind_editor_keys(cx: &mut App) {

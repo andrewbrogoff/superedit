@@ -1,53 +1,11 @@
-//! Who may ask for what, and how the backend ends.
+//! Requests and input that make no sense, and how the backend ends.
 
 mod support;
 
-use protocol::{
-    DebugRequest, Failure, GitRequest, LanguageAsk, MAX_MESSAGE_BYTES, Place, Request, Response, ToBackend, frame,
-};
+use protocol::{Failure, MAX_MESSAGE_BYTES, Request, ToBackend, frame};
 use std::io;
-use std::sync::mpsc;
-use std::thread;
 use std::time::{Duration, Instant};
-use support::{Interface, PATIENCE, empty_folder, save_request, text_of};
-use text::Point;
-
-/// One request for each kind of tool that could run code from the opened folder.
-fn tool_requests() -> [Request; 3] {
-    let at = Place { path: "/a.py".into(), version: 1, point: Point { line: 0, utf16: 0 } };
-    [
-        Request::Language { at, ask: LanguageAsk::Complete },
-        Request::Git(GitRequest::Status),
-        Request::Debug(DebugRequest::Stop),
-    ]
-}
-
-#[test]
-fn tools_are_refused_until_the_open_folder_is_trusted() {
-    let trusted = empty_folder("trusted");
-    let stranger = empty_folder("stranger");
-    std::fs::write(stranger.join("file.txt"), "text").unwrap();
-    let (mut interface, _end) = Interface::with_backend();
-    let answers = |interface: &mut Interface| tool_requests().map(|request| interface.ask(request));
-    let refused = [Err(Failure::Untrusted), Err(Failure::Untrusted), Err(Failure::Untrusted)];
-
-    assert_eq!(answers(&mut interface), refused, "no folder is open");
-    interface.open(&stranger, false);
-    assert_eq!(answers(&mut interface), refused);
-    // Looking at the files of a stranger is safe.
-    let path = text_of(&stranger.join("file.txt"));
-    assert!(matches!(interface.ask(Request::ReadFile { path }), Ok(Response::File { .. })));
-
-    interface.open(&trusted, true);
-    let [language, git, debug] = answers(&mut interface);
-    for answer in [language, git] {
-        assert!(matches!(answer, Err(Failure::Unsupported(_))), "{answer:?}");
-    }
-    assert_eq!(debug, Ok(Response::Done));
-    // Trust belongs to one folder. It does not carry over to the next.
-    interface.open(&stranger, false);
-    assert_eq!(answers(&mut interface), refused);
-}
+use support::{Interface, empty_folder, save_request, text_of};
 
 #[test]
 fn opening_something_that_is_not_a_folder_fails() {
@@ -77,32 +35,6 @@ fn an_answer_too_large_to_send_becomes_a_failure() {
 fn input_that_makes_no_sense_ends_the_backend_with_an_error() {
     let result = backend::run(&b"\x02\0\0\0{]"[..], |_| Ok(()));
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
-}
-
-/// There are so many requests that every worker has to wait for the output.
-#[test]
-fn the_backend_ends_within_five_seconds_even_if_its_workers_are_stuck() {
-    let mut input = Vec::new();
-    let mut requests = vec![Request::OpenFolder { path: text_of(&empty_folder("stuck")), trusted: true }];
-    for _ in 0..100 {
-        requests.extend(tool_requests());
-        requests.push(Request::ReadFile { path: "/missing".into() });
-    }
-    for (body, id) in requests.into_iter().zip(1..) {
-        frame::write_frame(&mut input, &ToBackend::Request { id, body }).unwrap();
-    }
-    let (ended, end) = mpsc::channel();
-    thread::spawn(move || {
-        let start = Instant::now();
-        // As with a pipe that nobody reads.
-        let stuck = |_: &_| loop {
-            thread::park();
-        };
-        backend::run(input.as_slice(), stuck).unwrap();
-        ended.send(start.elapsed()).unwrap();
-    });
-    let time = end.recv_timeout(PATIENCE).expect("the backend did not end");
-    assert!(time < Duration::from_secs(5), "it took {time:?}");
 }
 
 /// The process ends when `backend::run` returns, so returning too early would throw saves away.

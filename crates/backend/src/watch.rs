@@ -3,12 +3,15 @@
 //! The system reports changes in different ways on Linux, macOS and Windows, so its reports only say where to look.
 //! What we tell comes from looking at the disk: a file has a new stamp, or it is gone.
 //!
-//! What tools write for themselves is left out, see [`Watch::is_ignored`].
+//! For Git it only tells that something changed, see [`GIT_FILES`].
+//!
+//! What tools write for themselves is left out, see [`is_ignored`].
 //! Links to folders inside the open folder are not followed. A link to a file gets the stamp of the file it leads to, but only when
 //! the link itself changes.
 
 use crate::files::{failed, read_start};
 use crate::language::Language;
+use ::git::Repo;
 use notify::event::{EventKind, ModifyKind};
 use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use protocol::{Event, Response, Stamp, ToUi, ToolState};
@@ -26,6 +29,17 @@ const WATCH_EACH_FOLDER: bool = cfg!(target_os = "linux");
 /// Programs often write a file in several steps. After this pause we usually see only the result.
 const PAUSE: Duration = Duration::from_millis(50);
 
+/// Git writes one of these when the branch, what is staged or the last commit changes. A commit does not always write `index`.
+/// The last one is for the newer way to store branches, "reftable", which writes neither `HEAD` nor its log.
+///
+/// Known limits: with `core.logAllRefUpdates=false`, amending, an empty commit and `reset --soft` write none of them. Commits
+/// in a submodule, or in another repository below the open folder, are not looked for, and neither is a repository that is made
+/// above the open folder.
+const GIT_FILES: [&str; 4] = ["HEAD", "index", "logs/HEAD", "reftable/tables.list"];
+
+/// The folders that [`GIT_FILES`] are in: Git's folder itself, and two in it. Git makes `logs` with the first commit.
+const GIT_FOLDERS: [&str; 3] = ["", "logs", "reftable"];
+
 /// What the system reports: a change somewhere, or an error.
 type News = notify::Result<notify::Event>;
 
@@ -34,10 +48,12 @@ pub type Handle = Arc<Sender<News>>;
 
 /// Starts to watch `folder`, on a thread of its own. It tells the state of the "file watcher", and then it
 /// answers request `id`. If the state is `Ready`, changes are reported from that moment on.
-pub fn start(id: u64, folder: PathBuf, send: SyncSender<ToUi>, language: Arc<Language>) -> Handle {
+pub fn start(id: u64, folder: PathBuf, trusted: bool, send: SyncSender<ToUi>, language: Arc<Language>) -> Handle {
     let (sender, news) = mpsc::channel();
     let handle = Arc::new(sender);
-    let mut watch = Watch { folder, send, language, news: Arc::downgrade(&handle), watcher: None, problem: None };
+    let news_sender = Arc::downgrade(&handle);
+    let mut watch =
+        Watch { folder, trusted, git_folder: None, send, language, news: news_sender, watcher: None, problem: None };
     thread::spawn(move || {
         let path = watch.folder.to_string_lossy();
         if let Err(error) = fs::read_dir(&watch.folder) {
@@ -56,6 +72,10 @@ pub fn start(id: u64, folder: PathBuf, send: SyncSender<ToUi>, language: Arc<Lan
 
 struct Watch {
     folder: PathBuf,
+    /// Only then Git may run here.
+    trusted: bool,
+    /// Where Git keeps [`GIT_FILES`], if the open folder is in a repository. It can be outside the open folder.
+    git_folder: Option<PathBuf>,
     send: SyncSender<ToUi>,
     language: Arc<Language>,
     /// Where the watcher puts its news.
@@ -89,6 +109,10 @@ impl Watch {
             if changes_were_lost {
                 self.start_again();
             }
+            let git_changed = self.take_git_news(&mut places) || changes_were_lost && self.trusted;
+            if git_changed {
+                self.tell(Event::GitChanged);
+            }
             let (folders, files) = self.look_at(places.into_iter().collect());
             self.report(folders, files);
             if !self.folder.exists() {
@@ -98,6 +122,31 @@ impl Watch {
                 self.tell_state(ToolState::Stopped { last_error });
             }
         }
+    }
+
+    /// Returns whether something changed for Git, and takes out everything outside the open folder.
+    fn take_git_news(&mut self, places: &mut BTreeMap<PathBuf, bool>) -> bool {
+        let own = self.folder.join(".git");
+        let old = self.git_folder.clone();
+        let inside = old.iter().flat_map(|folder| GIT_FOLDERS.map(|name| folder.join(name)));
+        let is_new = inside.chain([own.clone()]).any(|folder| places.get(&folder) == Some(&true));
+        let own_changed = places.keys().any(|path| *path != own && path.starts_with(&own));
+        // Git can still be busy with making a repository here. Until it is done, it finds none, or the one around this folder.
+        let is_unfinished = match &old {
+            Some(old) => own_changed && fs::canonicalize(old).ok() != fs::canonicalize(&own).ok(),
+            None => own.exists(),
+        };
+        let look_again = is_new || is_unfinished;
+        if look_again {
+            self.watch_git();
+        }
+        let changed = old
+            .iter()
+            .chain(&self.git_folder)
+            .any(|folder| look_again || GIT_FILES.iter().any(|file| places.contains_key(&folder.join(file))));
+        // The user can have put Git's folder anywhere, and it is still watched when it no longer belongs to the open folder.
+        places.retain(|path, _| path.starts_with(&self.folder));
+        changed
     }
 
     /// The system could not keep up. A folder made meanwhile may not be watched, so this begins from the start.
@@ -128,6 +177,27 @@ impl Watch {
             self.look_at(vec![(self.folder.clone(), true)]);
         } else {
             self.watch(&self.folder.clone(), RecursiveMode::Recursive);
+        }
+        self.watch_git();
+    }
+
+    /// Finds the repository, and watches the few folders of Git where [`GIT_FILES`] are. Why there is none, the first request tells.
+    fn watch_git(&mut self) {
+        self.git_folder = None;
+        if !self.trusted {
+            return;
+        }
+        if WATCH_EACH_FOLDER {
+            // Before Git looks at it. If it is still being made, its next change makes us look again.
+            self.watch(&self.folder.join(".git"), RecursiveMode::NonRecursive);
+        }
+        self.git_folder = Repo::find(&self.folder).ok().flatten().and_then(|repo| repo.git_folder().ok());
+        if let Some(git_folder) = self.git_folder.clone()
+            && (WATCH_EACH_FOLDER || !git_folder.starts_with(&self.folder))
+        {
+            for name in GIT_FOLDERS {
+                self.watch(&git_folder.join(name), RecursiveMode::NonRecursive);
+            }
         }
     }
 
@@ -161,11 +231,11 @@ impl Watch {
             if came_or_went
                 && path != self.folder
                 && let Some(parent) = path.parent()
-                && !self.is_ignored(parent)
+                && !is_ignored(&self.folder, parent)
             {
                 folders.insert(parent.to_path_buf());
             }
-            if self.is_ignored(&path) {
+            if is_ignored(&self.folder, &path) {
                 continue;
             }
             let is_folder = path.is_dir();
@@ -193,18 +263,6 @@ impl Watch {
     /// The folders between a path and the open folder.
     fn folders_above<'a>(&self, path: &'a Path) -> impl Iterator<Item = &'a Path> {
         path.ancestors().take_while(|folder| *folder != self.folder).skip(1)
-    }
-
-    /// Whether a path belongs to what tools write for themselves: `.git`, `.cache`, `.zig-cache` and Cargo's `target`.
-    fn is_ignored(&self, path: &Path) -> bool {
-        path.ancestors().take_while(|part| *part != self.folder).any(|part| {
-            match part.file_name().and_then(|name| name.to_str()) {
-                Some(".git" | ".cache" | ".zig-cache") => true,
-                // Other projects may keep their own files in a folder with this name. Cargo marks the ones it makes.
-                Some("target") => part.join("CACHEDIR.TAG").exists(),
-                _ => false,
-            }
-        })
     }
 
     fn report(&self, folders: BTreeSet<PathBuf>, files: BTreeSet<PathBuf>) {
@@ -237,6 +295,18 @@ impl Watch {
             let _ = self.send.send(ToUi::Event(event));
         }
     }
+}
+
+/// Whether a path in the open folder belongs to what tools write for themselves: `.git`, `.cache`, `.zig-cache` and Cargo's `target`.
+pub fn is_ignored(open_folder: &Path, path: &Path) -> bool {
+    path.ancestors().take_while(|part| *part != open_folder).any(|part| {
+        match part.file_name().and_then(|name| name.to_str()) {
+            Some(".git" | ".cache" | ".zig-cache") => true,
+            // Other projects may keep their own files in a folder with this name. Cargo marks the ones it makes.
+            Some("target") => part.join("CACHEDIR.TAG").exists(),
+            _ => false,
+        }
+    })
 }
 
 /// Messages can only name paths that are valid Unicode. Others cannot be opened anyway.

@@ -9,7 +9,7 @@ use std::path::Path;
 fn open_file() -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(&empty_folder("saving"));
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     (fake, screen)
 }
@@ -92,7 +92,7 @@ fn undo_stops_at_each_text_that_was_saved() {
 fn save_twice(state_dir: &Path) -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(state_dir);
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     screen.type_text("1").press("ctrl-s end").type_text("2").press("ctrl-s");
     (fake, screen)
@@ -172,7 +172,7 @@ fn undo_is_no_way_back_to_what_the_file_held_before_a_save() {
     let state_dir = empty_folder("saving");
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(&state_dir);
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     screen.press("ctrl-a backspace ctrl-s ctrl-z ctrl-s");
     write_without_an_answer(&fake, &mut screen);
@@ -260,7 +260,7 @@ fn a_new_document_gets_its_place_when_it_is_saved() {
     fake.work(&mut screen);
     assert_eq!(fake.read("new.rs").unwrap(), "fn main() {}");
     assert!(screen.sees("tab:new.rs") && screen.sees("tree:new.rs") && !screen.sees("●:new.rs"));
-    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).colours(0..12));
+    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).syntax(0..12));
     assert_ne!(colours[0], colours[11], "the name says that this is Rust");
 
     // It can also be empty.
