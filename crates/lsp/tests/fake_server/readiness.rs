@@ -1,9 +1,9 @@
 //! When a rename is asked, and which warning comes with it. The design document says why each server needs its own rule.
 //! Here the test decides when the server is ready. `real_servers.rs` checks the same rules against the real ones.
 
-use crate::fake::{CONTENT_MODIFIED, Fake, edit, rename};
+use crate::fake::{CONTENT_MODIFIED, Fake, edit, rename, tool};
 use crate::folder::Folder;
-use protocol::{Failure, LanguageAsk, Response};
+use protocol::{Failure, LanguageAsk, Response, ToolState};
 use serde_json::{Value, json};
 use std::fs;
 
@@ -236,6 +236,29 @@ fn a_question_that_a_change_interrupts_is_asked_again() {
         fake.expect("textDocument/didChange");
         fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
         assert_eq!(fake.answer_to(3), Err(Failure::Stale));
+    }
+}
+
+/// The user sees this, so that nobody wonders why suggestions are missing.
+#[test]
+fn a_server_is_starting_until_it_has_loaded_the_project() {
+    let folder = Folder::with(&[]);
+    for server in ["rust-analyzer", "clangd", "zls"] {
+        // Until it says something about this, it counts as ready, because it may never do so.
+        let mut fake = Fake::start(server, &folder);
+        let load = |fake: &mut Fake, is_loading: bool| match server {
+            "rust-analyzer" => {
+                fake.notify("experimental/serverStatus", json!({ "quiescent": !is_loading, "health": "ok" }));
+            }
+            _ => progress(fake, if is_loading { "begin" } else { "end" }, Value::Null),
+        };
+        // Each is said only once. It can load again, such as after a change of `Cargo.toml`.
+        for (is_loading, state) in [(true, ToolState::Starting), (false, ToolState::Ready), (true, ToolState::Starting)]
+        {
+            load(&mut fake, is_loading);
+            load(&mut fake, is_loading);
+            assert_eq!(fake.next_news(), tool(server, state));
+        }
     }
 }
 

@@ -36,6 +36,7 @@ fn with_open_questions(folder: &Folder, last_words: &str) -> (Fake, Value) {
     fake.expect_made_up_file("rust-analyzer/viewFileText", &folder.address("a.rs"));
     fake.notify("experimental/serverStatus", json!({ "quiescent": false, "health": "ok" }));
     fake.read_until_silence();
+    assert_eq!(fake.next_news(), tool("rust-analyzer", ToolState::Starting));
     fake.ask(4, &path, (0, 0), rename());
     (fake, definition)
 }

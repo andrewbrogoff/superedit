@@ -153,7 +153,7 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    carets behind the same name, and makes all of them as one step for Undo.
 
 Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks in the same way. If there is one place, `go_to` notes the way back and
-calls `open_file`, which also opens a file without a tab. If there are several, the small window lists them. Each edit moves the places on the way
+calls `open_file`, which also opens a file without a tab. The place then waits in `wanted`, as "Opening a file" says. If there are several, the small window lists them. Each edit moves the places on the way
 back along with their text, in `keep_way_back`.
 
 ## Renaming something
@@ -344,5 +344,5 @@ only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_f
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
 
-A `Tool` event says when a server starts, is ready, stops or is missing. [`tools`](../crates/ui/src/tools.rs) shows that in the status bar, or as a line
+A `Tool` event says when a server starts or loads the project, is ready, stops or is missing. [`tools`](../crates/ui/src/tools.rs) shows that in the status bar, or as a line
 that the user has to dismiss only once.

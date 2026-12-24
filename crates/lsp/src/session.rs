@@ -400,9 +400,13 @@ impl Session {
     }
 
     fn notice(&mut self, method: &str, params: Value) -> Result<(), serde_json::Error> {
+        let was_loading = self.loading.is_going_on();
         self.loading.hear(self.server, method, &params)?;
         if self.loading.must_start_again() {
             self.load_again();
+        }
+        if self.loading.is_going_on() != was_loading {
+            self.show_loading();
         }
         if method == "textDocument/publishDiagnostics" {
             let published: PublishedDiagnostics = serde_json::from_value(params)?;
@@ -432,7 +436,7 @@ impl Session {
         let builds: BTreeSet<_> =
             folders.map(|folder| folder.join("build.zig")).filter(|build| build.is_file()).collect();
         for address in builds.iter().filter_map(|build| address::from_path(build.to_str()?, HERE)) {
-            self.loading.finished = false;
+            self.loading.finished = Some(false);
             self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
         }
     }
@@ -467,7 +471,11 @@ impl Session {
         }
         self.documents = documents;
         self.ask_for_all_problems();
-        self.show_state(ToolState::Ready);
+        self.show_loading();
+    }
+
+    fn show_loading(&self) {
+        self.show_state(if self.loading.is_going_on() { ToolState::Starting } else { ToolState::Ready });
     }
 }
 
