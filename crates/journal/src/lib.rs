@@ -91,7 +91,7 @@ pub struct Journal {
     folder: PathBuf,
     /// The name of the file in use.
     number: u64,
-    /// The file in use, or `None` after an append failed.
+    /// The file in use, or `None` after an append or a sync failed.
     file: Option<Arc<OpenFile>>,
     written: mpsc::Sender<Written>,
 }
@@ -120,7 +120,7 @@ impl Journal {
     }
 
     /// Starts again from `document`, which holds the current text. Use it after a save that newer edits have overtaken,
-    /// and to make a journal work again after an append failed.
+    /// and to make a journal work again after [`Journal::append`] failed.
     ///
     /// After an error, the journal is as it was before.
     pub fn replace<Stamp: Serialize>(&mut self, document: &Document<Stamp>) -> io::Result<()> {
@@ -139,7 +139,7 @@ impl Journal {
         let path = self.folder.join(number.to_string());
         let file = create_private(&path)?;
         if let Err(error) = write_line(&file, document) {
-            // Recovery would report half a file as damaged, but nothing is lost: the older file still counts.
+            // Recovery passes over half a file, but the disk may be full, and the older file still has to grow.
             let _ = fs::remove_file(path);
             return Err(error);
         }
