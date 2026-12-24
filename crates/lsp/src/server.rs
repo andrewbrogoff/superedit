@@ -107,8 +107,8 @@ impl Server {
                 file.ancestors().skip(1).find(|folder| has_src(folder)).and_then(part).map(|part| {
                     format!(
                         "Other files may have been missed, because ty does not read the pyproject.toml in `{part}`. \
-                         Look for the old name there too, unless all packages are installed as editable (`pip install -e`) \
-                         in the .venv of the open folder."
+                         Look for the old name there too. \
+                         Installing it as editable (`pip install -e`) in the .venv of the open folder can help."
                     )
                 })
             }
