@@ -150,6 +150,19 @@ fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
             fake.expect("textDocument/didChange");
             fake.expect("textDocument/diagnostic");
         });
+        scope.spawn(|| {
+            // Asking again after an interruption does not start the wait again.
+            let mut fake = Fake::start("rust-analyzer", &folder);
+            fake.open(&path, 1, "old");
+            let start = Instant::now();
+            fake.ask(1, &path, (0, 0), LanguageAsk::Complete);
+            let question = fake.expect("textDocument/completion");
+            thread::sleep(Duration::from_secs(10));
+            fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
+            fake.expect("textDocument/completion");
+            assert!(failure_text(fake.answer_to(1)).contains("did not answer in time"));
+            assert!(start.elapsed() < Duration::from_secs(38), "{:?}", start.elapsed());
+        });
         // These answer at once, but never get ahead. One never takes in what changed on disk, for the other it changes for ever.
         for (gone, reason) in [(false, "still loading"), (true, "Stale")] {
             let (folder, path) = (&folder, &path);

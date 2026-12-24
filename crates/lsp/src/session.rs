@@ -786,6 +786,8 @@ impl Session {
         let deadline = match &purpose {
             Purpose::Shutdown => Instant::now() + PATIENCE_AT_END,
             Purpose::Prepare(question) => question.deadline(),
+            // It may have been asked before. Only a rename has waited for the project first.
+            Purpose::Answer(question) if !question.is_rename() => question.deadline(),
             _ => Instant::now() + PATIENCE,
         };
         self.calls.insert(self.last_call, Call { purpose, deadline });
