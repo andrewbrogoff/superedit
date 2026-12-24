@@ -252,7 +252,7 @@ impl World {
                     "{text:?} became {new:?}"
                 ),
                 None if !is_unsaved => {}
-                None => assert!(self.fake.saves().iter().any(|(saved, _)| saved.text == *text), "{text:?} is gone"),
+                None => assert!(self.fake.state().saved.contains(text), "{text:?} is gone"),
             }
         }
         let seen = self.fake.state().told.clone().into_iter();

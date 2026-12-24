@@ -54,50 +54,43 @@ pub fn typist() {
     });
     let mut typed = count(&screen.text());
     writeln!(test, "{typed}").unwrap();
-    while !is_done.load(Ordering::Relaxed) {
+    let mut type_one = |screen: &mut Screen| {
         screen.press("ctrl-end").type_text(&digit(typed));
         typed += 1;
         assert_eq!(count(&screen.text()), typed);
         writeln!(test, "{typed}").unwrap();
+        typed
+    };
+    while !is_done.load(Ordering::Relaxed) {
+        let typed = type_one(&mut screen);
         if typed.is_multiple_of(3) {
             save(&mut screen);
         }
         pass_time(&mut screen);
     }
-    save(&mut screen);
-    close(&mut screen);
+    // A question that is still to come would stop the closing. After a save that worked, none can come.
     until(&mut screen, |screen| {
-        // The answer to an earlier save can still bring up the question, and that stops the closing.
-        if screen.is_open() && answer_question(screen) {
-            close(screen);
-        }
-        !screen.is_open()
+        save(screen);
+        !["●", "changed on disk"].iter().any(|mark| screen.sees(&format!("{mark}:{FILE}")))
     });
+    type_one(&mut screen);
+    screen.press("ctrl-s");
+    // The window closes at once, or by itself after the save.
+    if screen.cx.simulate_close() {
+        screen.cx.update(|window, _| window.remove_window());
+    }
+    until(&mut screen, |screen| !screen.is_open());
     writeln!(test, "{typed}").unwrap();
     superedit::finish_cleanup();
 }
 
+/// If the last window died before it heard that its save had worked, superedit asks which text is right.
 fn save(screen: &mut Screen) {
     screen.press("ctrl-s");
-    answer_question(screen);
-}
-
-/// If the last window died before it heard that its save had worked, superedit asks which text is right.
-fn answer_question(screen: &mut Screen) -> bool {
-    if screen.sees("button:Choose") {
-        screen.click("button:Choose");
-    }
-    let is_asked = screen.sees("button:Save mine");
-    if is_asked {
-        screen.click("button:Save mine");
-    }
-    is_asked
-}
-
-/// The window closes at once, or by itself after the save.
-fn close(screen: &mut Screen) {
-    if screen.cx.simulate_close() {
-        screen.cx.update(|window, _| window.remove_window());
+    for answer in ["button:Choose", "button:Save mine"] {
+        if screen.sees(answer) {
+            screen.click(answer);
+        }
     }
 }
 

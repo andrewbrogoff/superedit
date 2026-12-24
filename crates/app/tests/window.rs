@@ -63,6 +63,7 @@ fn a_real_window_opens_its_folder_and_finds_the_text_that_a_crash_left_there() {
     fs::create_dir_all(&project).unwrap();
     let below = if cfg!(target_os = "macos") { "Library/Application Support" } else { "" };
     let state = home.join(below).join("superedit");
+    let project = project.canonicalize().unwrap();
     let folder = project.to_str().unwrap().into();
     let document = Document::<()> { folder, path: None, stamp: None, text: "unsaved".into() };
     drop(Journals::new(&state).unwrap().create(&document).unwrap());

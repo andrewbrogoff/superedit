@@ -125,29 +125,28 @@ fn without_a_journal_typing_goes_on_and_the_warning_ends_when_it_works_again() {
     fs::write(&state_dir, "").unwrap(); // This file is in the way of the folder.
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&state_dir);
+    let warning = warning(&state_dir);
     let could_not_look = |screen: &mut Screen| screen.sees("button:Dismiss");
     assert!(could_not_look(&mut screen));
     screen.click("tree:a");
     fake.work(&mut screen);
-    assert_eq!(warnings(&mut screen, &state_dir), 0, "there is nothing to lose yet");
+    assert!(!screen.sees(&warning), "there is nothing to lose yet");
     screen.type_text("1").type_text("2").shows("12a");
-    assert_eq!(warnings(&mut screen, &state_dir), 1);
+    assert!(screen.sees(&warning));
     screen.wait(10_000);
-    assert_eq!(warnings(&mut screen, &state_dir), 1);
+    assert!(screen.sees(&warning));
 
     fs::remove_file(&state_dir).unwrap();
     screen.wait(1_000).type_text("3").wait(1_000);
-    assert_eq!(warnings(&mut screen, &state_dir), 0, "typing must not put this off");
+    assert!(!screen.sees(&warning), "typing must not put this off");
     screen.kill();
     fake.open(&state_dir).shows("123a");
 }
 
-/// Counts the warnings about the journal of `a`, with the reason that the system gives if `state_dir` is a file.
-fn warnings(screen: &mut Screen, state_dir: &std::path::Path) -> usize {
-    let reason = fs::create_dir_all(state_dir.join("journals")).err();
-    let _ = fs::remove_dir(state_dir.join("journals")); // Only an empty one, so nothing of the program is lost.
-    let texts = reason.map(|reason| format!("notice:A crash would lose the unsaved text of a: {reason}"));
-    texts.iter().filter(|text| screen.sees(text)).count()
+/// The warning about the journal of `a` while a file is at `state_dir`, with the reason that the system gives.
+fn warning(state_dir: &std::path::Path) -> String {
+    let reason = fs::create_dir_all(state_dir.join("journals")).unwrap_err();
+    format!("notice:A crash would lose the unsaved text of a: {reason}")
 }
 
 /// As when the disk of the journals fails for a while. The journal is told by its thread, which works about once a second.
@@ -201,16 +200,17 @@ fn journals_of_other_folders_and_windows_are_left_alone() {
 fn the_journal_of_a_deleted_file_is_tried_again() {
     let state_dir = empty_folder("recovery").join("state");
     fs::write(&state_dir, "").unwrap();
+    let warning = warning(&state_dir);
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&state_dir);
     screen.click("tree:a");
     fake.work(&mut screen);
     fake.write("a", None);
     fake.work(&mut screen);
-    assert_eq!(warnings(&mut screen, &state_dir), 1);
+    assert!(screen.sees(&warning));
     fs::remove_file(&state_dir).unwrap();
     screen.wait(2_000);
-    assert_eq!(warnings(&mut screen, &state_dir), 0);
+    assert!(!screen.sees(&warning));
     screen.kill();
     fake.open(&state_dir).shows("a");
 }

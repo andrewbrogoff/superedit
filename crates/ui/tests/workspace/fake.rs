@@ -47,6 +47,8 @@ pub struct State {
     pub told: BTreeMap<String, String>,
     /// The path and the text of each file that a save replaced.
     pub overwritten: Vec<(String, String)>,
+    /// Every text that a save has put into a file, or found there already.
+    pub saved: BTreeSet<String>,
 }
 
 struct Running {
@@ -248,16 +250,18 @@ impl State {
         }
         let old = self.disk.get(&path).cloned();
         let saved = Ok(Response::Saved { version, stamp: stamp(&text) });
+        if old.as_ref() != Some(&text) && old.as_deref().map(stamp) != expected {
+            return Err(Failure::Conflict);
+        }
+        self.saved.insert(text.clone());
         if old.as_ref() == Some(&text) {
             return saved;
-        }
-        if old.as_deref().map(stamp) != expected {
-            return Err(Failure::Conflict);
         }
         self.overwritten.extend(old.map(|old| (path.clone(), old)));
         // The watcher also sees the temporary file come and go.
         let name = Path::new(&path).file_name().unwrap().to_str().unwrap();
-        self.change(path.replace(name, &format!(".{name}.superedit-0")), None);
+        let temporary = Path::new(&path).with_file_name(format!(".{name}.superedit-0"));
+        self.change(temporary.to_str().unwrap().into(), None);
         self.change(path, Some(text));
         saved
     }
