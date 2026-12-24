@@ -1,0 +1,280 @@
+//! Drawing the document: line numbers, selections, text and carets.
+//!
+//! For each frame, GPUI first gives the size of the text area to [`Editor::lay_out`], which scrolls to the caret if needed and finds
+//! the place of everything in view. That is a [`Screen`]. Then [`Editor::paint`] draws it. Lines out of view cost nothing.
+
+use crate::editor::{Editor, clip, range_of};
+use crate::line::{Line, Look, column_width};
+use crate::theme;
+use gpui::{
+    App, Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, Font, FontFeatures, Hsla, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, fill, font, point, prelude::*, px, size,
+};
+use std::ops::Range;
+use text::Selection;
+
+/// A line is drawn up to this many characters.
+const DRAWN_CHARACTERS: usize = 10_000;
+
+/// Columns behind that many characters, which have one or two UTF-16 units each. If one of these is inside a character, the other is not.
+const ENOUGH_COLUMNS: [u32; 2] = [20_000, 20_001];
+
+/// The number of bytes that are searched for colours at once. All lines in view together can be far longer.
+const ASKED_AT_ONCE: usize = 16_384;
+
+/// Shown after a line that is not drawn to its end.
+const CUT_OFF: &str = " … this line is too long to show in full";
+
+/// The columns beside the line numbers: one before them and two behind.
+const GUTTER_COLUMNS: usize = 3;
+
+const CARET_WIDTH: Pixels = px(2.0);
+
+/// What was drawn last, and where.
+#[derive(Default)]
+pub(crate) struct Screen {
+    /// The part of the window that shows text, to the right of the line numbers.
+    pub area: Bounds<Pixels>,
+    pub line_height: Pixels,
+    rows: Vec<Row>,
+    /// How far the text is scrolled sideways.
+    left: Pixels,
+}
+
+/// One line of the document in view.
+pub(crate) struct Row {
+    pub number: u32,
+    /// The offset of its first byte.
+    pub start: usize,
+    /// The part that is drawn: all of it, unless the line is very long.
+    pub line: Line,
+    /// The offset after its last byte.
+    end: usize,
+    top: Pixels,
+}
+
+impl Row {
+    /// What to show behind the line if it is not drawn to its end.
+    fn mark(&self) -> &'static str {
+        if self.start + self.line.len() < self.end { CUT_OFF } else { "" }
+    }
+}
+
+impl Screen {
+    /// The number of lines for Page Up and Page Down. It is never zero, or these keys would do nothing in a tiny window.
+    pub fn page(&self) -> u32 {
+        ((self.area.size.height / self.line_height) as u32).max(1)
+    }
+
+    /// Returns the line at a height. Above and below the text it is the nearest line in view.
+    pub fn row_at(&self, y: Pixels) -> Option<&Row> {
+        self.rows.iter().find(|row| y < row.top + self.line_height).or(self.rows.last())
+    }
+
+    /// The left end of the text. It can be out of view.
+    pub fn text_left(&self) -> Pixels {
+        self.area.left() - self.left
+    }
+
+    /// Returns the upper end of a caret at an offset, or `None` if its line is not in view.
+    pub fn place_of(&self, offset: usize) -> Option<Point<Pixels>> {
+        let row = self.rows.iter().find(|row| (row.start..=row.end).contains(&offset))?;
+        Some(point(self.text_left() + row.line.x(offset - row.start), row.top))
+    }
+}
+
+/// The colours of some lines, one for each byte from `start` on.
+///
+/// Searching the code takes about as long for one line as for a whole screen of them, so it is done for many lines at once.
+#[derive(Default)]
+struct Colours {
+    start: usize,
+    found: Vec<Hsla>,
+}
+
+impl Colours {
+    /// Returns the colours of a later part, or `None` if they have not been searched for.
+    fn of(&self, part: &Range<usize>) -> Option<&[Hsla]> {
+        self.found.get(part.start - self.start..part.end - self.start)
+    }
+}
+
+/// The element that shows the document.
+pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<()> {
+    let painted = editor.clone();
+    canvas(
+        move |bounds, window, cx| editor.update(cx, |editor, _| editor.lay_out(bounds, window)),
+        move |_, (), window, cx| painted.update(cx, |editor, cx| editor.paint(window, cx)),
+    )
+    .size_full()
+}
+
+/// Picks a font in which all characters have the same width, from those that are installed.
+pub(crate) fn code_font(cx: &App) -> Font {
+    // The first two come with every Mac and every Windows. Linux systems differ.
+    let wanted =
+        ["Menlo", "Consolas", "DejaVu Sans Mono", "Adwaita Mono", "Ubuntu Mono", "Liberation Mono", "Noto Sans Mono"];
+    let installed = cx.text_system().all_font_names();
+    let found = wanted.into_iter().find(|name| installed.iter().any(|other| other == name));
+    let mut font = font(found.unwrap_or(wanted[0]));
+    // A ligature draws several characters as one sign, and then the caret has no place between them.
+    font.features = FontFeatures::disable_ligatures();
+    font
+}
+
+impl Editor {
+    /// Finds what is in view, and where.
+    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let line_height = window.line_height();
+        let column = column_width(window);
+        let line_count = self.buffer.line_count();
+        let gutter = column * (line_count.to_string().len() + GUTTER_COLUMNS) as f32;
+        let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), bounds.bottom_right());
+        let lines_in_view = f64::from(area.size.height / line_height);
+        let lead = self.lead().head;
+
+        let reveal = std::mem::take(&mut self.reveal);
+        if reveal {
+            let line = f64::from(self.line_of(lead));
+            self.top = self.top.max(line + 1.0 - lines_in_view).min(line);
+            window.invalidate_character_coordinates(); // The input method's list of choices must follow the caret.
+        }
+        self.top = self.top.min(line_count as f64 - lines_in_view).max(0.0);
+
+        let first = self.top as usize;
+        let last = ((self.top + lines_in_view).ceil() as usize).min(line_count);
+        let view_end = self.whole_line(last.saturating_sub(1) as u32).end;
+        let mut colours = Colours::default();
+        let mut rows = Vec::new();
+        for number in first..last {
+            let top = area.top() + line_height * (number as f64 - self.top) as f32;
+            rows.push(self.lay_out_row(number as u32, top, view_end, &mut colours, window));
+        }
+
+        // One column more than the text, so that a caret at the end is in view too.
+        let width_of = |row: &Row| row.line.width() + column * (row.mark().chars().count() + 1) as f32;
+        let widest = rows.iter().map(width_of).max().unwrap_or_default();
+        self.screen = Screen { area, line_height, rows, left: px(0.0) };
+        if reveal && let Some(place) = self.screen.place_of(lead) {
+            let x = place.x - area.left();
+            self.left = self.left.max(x + column - area.size.width).min(x);
+        }
+        self.left = self.left.min(widest - area.size.width).max(px(0.0));
+        self.screen.left = self.left;
+    }
+
+    fn lay_out_row(&self, number: u32, top: Pixels, view_end: usize, colours: &mut Colours, window: &Window) -> Row {
+        let start = self.whole_line(number).start;
+        let offset_of = |utf16| self.buffer.offset(text::Point { line: number, utf16 });
+        let end = offset_of(u32::MAX).unwrap_or(start);
+        // A line can be as long as the document, so only its beginning is copied.
+        let limit = ENOUGH_COLUMNS.into_iter().find_map(offset_of).unwrap_or(start);
+        let mut text = self.buffer.slice(start..limit).unwrap_or_default();
+        if let Some((drawn, _)) = text.char_indices().nth(DRAWN_CHARACTERS) {
+            text.truncate(drawn);
+        }
+
+        let drawn = start..start + text.len();
+        if colours.of(&drawn).is_none() {
+            let part = start..view_end.min(start.saturating_add(ASKED_AT_ONCE)).max(drawn.end);
+            *colours = Colours { start, found: self.colours(part) };
+        }
+        let colours = colours.of(&drawn).unwrap_or_default().iter();
+        let mut looks: Vec<_> = colours.map(|&colour| Look { colour, underlined: false }).collect();
+        for range in &self.composing {
+            for look in &mut looks[clip(range, drawn.clone())] {
+                look.underlined = true;
+            }
+        }
+        Row { number, start, line: Line::new(text, &looks, window), end, top }
+    }
+
+    fn paint(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = ElementInputHandler::new(self.screen.area, cx.entity());
+        window.handle_input(&self.focus, input, cx);
+        self.listen_for_mouse(window, cx);
+
+        self.paint_line_numbers(window, cx);
+        window.with_content_mask(Some(ContentMask { bounds: self.screen.area }), |window| {
+            self.paint_selections(window);
+            for row in &self.screen.rows {
+                let origin = point(self.screen.text_left(), row.top);
+                row.line.paint(origin, window, cx);
+                let end = point(origin.x + row.line.width(), row.top);
+                plain_line(row.mark(), theme::line_number(), window).paint(end, window, cx);
+            }
+            if self.focus.is_focused(window) {
+                self.paint_carets(window);
+            }
+        });
+    }
+
+    /// Follows the mouse everywhere, because a drag can leave the editor and end elsewhere.
+    fn listen_for_mouse(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = cx.entity();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase.bubble() {
+                editor.update(cx, |editor, cx| editor.mouse_moved(event, cx));
+            }
+        });
+        let editor = cx.entity();
+        window.on_mouse_event(move |event: &MouseUpEvent, _, _, cx| {
+            if event.button == MouseButton::Left {
+                editor.update(cx, |editor, _| editor.drag = None);
+            }
+        });
+    }
+
+    fn paint_line_numbers(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.line_of(self.lead().head);
+        let right = self.screen.area.left() - column_width(window) * 2.0;
+        for row in &self.screen.rows {
+            let colour = if row.number == current { theme::current_line_number() } else { theme::line_number() };
+            let number = plain_line(&(row.number + 1).to_string(), colour, window);
+            number.paint(point(right - number.width(), row.top), window, cx);
+        }
+    }
+
+    fn paint_selections(&self, window: &mut Window) {
+        for selected in self.selections_in_view().iter().map(range_of) {
+            for row in &self.screen.rows {
+                let part = clip(&selected, row.start..row.start + row.line.len());
+                let left = row.line.x(part.start);
+                let mut right = row.line.x(part.end);
+                if selected.contains(&row.end) {
+                    right += column_width(window); // Shows that the line ending is selected too.
+                }
+                if left == right {
+                    continue;
+                }
+                let origin = point(self.screen.text_left() + left, row.top);
+                window.paint_quad(fill(
+                    Bounds::new(origin, size(right - left, self.screen.line_height)),
+                    theme::selection(),
+                ));
+            }
+        }
+    }
+
+    fn paint_carets(&self, window: &mut Window) {
+        for selection in self.selections_in_view() {
+            if let Some(place) = self.screen.place_of(selection.head) {
+                let caret = Bounds::new(place, size(CARET_WIDTH, self.screen.line_height));
+                window.paint_quad(fill(caret, theme::caret()));
+            }
+        }
+    }
+
+    fn selections_in_view(&self) -> &[Selection] {
+        let selections = self.buffer.selections();
+        let (Some(first), Some(last)) = (self.screen.rows.first(), self.screen.rows.last()) else { return &[] };
+        let start = selections.partition_point(|selection| range_of(selection).end < first.start);
+        let end = selections.partition_point(|selection| range_of(selection).start <= last.end);
+        &selections[start..end]
+    }
+}
+
+/// A short text in one colour, such as a line number.
+fn plain_line(text: &str, colour: Hsla, window: &Window) -> Line {
+    Line::new(text.into(), &vec![Look { colour, underlined: false }; text.len()], window)
+}

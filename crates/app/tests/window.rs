@@ -1,6 +1,7 @@
 //! Runs the real program, as a user would.
 
-use std::process::{Command, Output, Stdio};
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -8,9 +9,12 @@ fn superedit() -> Command {
     Command::new(env!("CARGO_BIN_EXE_superedit"))
 }
 
-/// Runs a program to its end. Fails if it takes longer than a minute, so that a hang cannot block the tests.
-fn finish(command: &mut Command) -> Output {
-    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+fn run(command: &mut Command) -> Output {
+    finish(command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+}
+
+/// Waits for the end of a program. Fails if it takes longer than a minute, so that a hang cannot block the tests.
+fn finish(mut child: Child) -> Output {
     let deadline = Instant::now() + Duration::from_secs(60);
     while child.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
@@ -23,15 +27,26 @@ fn finish(command: &mut Command) -> Output {
 }
 
 #[test]
-fn a_real_window_draws_twice_and_closing_it_ends_the_program() {
-    let output = finish(superedit().arg("--smoke"));
-    assert!(output.status.success(), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stdout).contains("drawing 2"), "{output:?}");
+fn a_real_window_shows_code_in_colour_and_closing_it_ends_the_program() {
+    let mut child = superedit().arg("--smoke").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take();
+    let output = BufReader::new(child.stdout.take().unwrap());
+    let reader = thread::spawn(move || {
+        for line in output.lines().map(Result::unwrap) {
+            if line == "in colour" {
+                input = None; // This closes the window.
+            }
+        }
+        input
+    });
+    let status = finish(child).status;
+    assert!(status.success(), "{status}");
+    assert!(reader.join().unwrap().is_none(), "the program ended before it showed any colours");
 }
 
 #[test]
 fn an_unknown_argument_shows_how_to_use_the_program() {
-    let output = finish(superedit().arg("--smok"));
+    let output = run(superedit().arg("--smok"));
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8(output.stderr).unwrap().contains("usage: superedit"));
 }
@@ -40,7 +55,7 @@ fn an_unknown_argument_shows_how_to_use_the_program() {
 #[cfg(target_os = "linux")]
 #[test]
 fn without_a_display_the_program_says_so_and_ends() {
-    let output = finish(superedit().env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY"));
+    let output = run(superedit().env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY"));
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8(output.stderr).unwrap().contains("there is no display"));
 }
@@ -49,9 +64,8 @@ fn without_a_display_the_program_says_so_and_ends() {
 #[test]
 fn without_graphics_drivers_the_program_gives_the_reason_and_ends() {
     let nowhere = "/no/such/folder";
-    let output = finish(
-        superedit().env("VK_DRIVER_FILES", nowhere).env("__EGL_VENDOR_LIBRARY_FILENAMES", nowhere).arg("--smoke"),
-    );
+    let output =
+        run(superedit().env("VK_DRIVER_FILES", nowhere).env("__EGL_VENDOR_LIBRARY_FILENAMES", nowhere).arg("--smoke"));
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8(output.stderr).unwrap().contains("surface"));
 }

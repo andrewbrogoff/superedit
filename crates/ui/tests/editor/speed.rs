@@ -1,0 +1,90 @@
+//! How long the editor takes from a key press to the finished drawing, with the system's own fonts.
+//!
+//! These need a quiet computer and a release build, so they only run when asked for:
+//!
+//! ```sh
+//! cargo test --release -p ui --test editor -- speed --ignored --nocapture --test-threads 1
+//! ```
+//!
+//! What the graphics card does afterwards is not measured. Neither is the other thread that reads the code for its colours.
+
+use gpui::{AnyWindowHandle, Focusable, HeadlessAppContext, Keystroke, px, size};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use text::Buffer;
+use ui::{Editor, Language};
+
+/// Most screens show 60 pictures in a second, which leaves this long for each.
+const FRAME: Duration = Duration::from_millis(16);
+
+/// Presses each key in turn, and returns the time that 95% of them did not exceed.
+fn measure(name: &str, text: &str, language: Option<Language>, turns: usize) -> Duration {
+    let mut cx =
+        HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), Arc::new(()), || {
+            Ok(None)
+        });
+    cx.update(ui::bind_keys);
+    let buffer = Buffer::new(text).unwrap();
+    let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
+        let editor = gpui::AppContext::new(cx, |cx| Editor::new(buffer, language, cx));
+        window.focus(&editor.focus_handle(cx), cx);
+        editor
+    });
+    let window: AnyWindowHandle = window.unwrap().into();
+    cx.run_until_parked();
+
+    let mut times = Vec::new();
+    for turn in 0..turns {
+        let key = Keystroke::parse(KEYS[turn % KEYS.len()]).unwrap();
+        let start = Instant::now();
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_keystroke(key, cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        times.push(start.elapsed());
+        if turn % 20 == 19 {
+            cx.run_until_parked(); // Reads the changed code. In between, the old colours are moved along.
+        }
+    }
+    times.sort();
+    let slowest = times[times.len() - 1];
+    let most = times[times.len() * 95 / 100];
+    println!("{name}: middle {:?}, 95% {most:?}, slowest {slowest:?}", times[times.len() / 2]);
+    most
+}
+
+/// What a user may do, all over the document.
+const KEYS: &[&str] =
+    &["pagedown", "x", "down", "enter", "ctrl-end", "y", "pageup", "backspace", "end", "ctrl-z", "ctrl-home"];
+
+fn lines_of_code(count: usize) -> String {
+    include_str!("../../src/editor.rs").lines().cycle().take(count).flat_map(|line| [line, "\n"]).collect()
+}
+
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn a_hundred_thousand_lines_are_drawn_in_time() {
+    assert!(measure("100,000 lines", &lines_of_code(100_000), Some(Language::Rust), 300) < FRAME);
+}
+
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn the_largest_documents_stay_usable() {
+    // The keys add a little, so these start slightly below the 8 MiB that a document can have.
+    let room = 8 * 1024 * 1024 - 1000;
+    let fill = |piece: &str| piece.repeat(room / piece.len());
+    let documents = [
+        // It is cut off in the middle of a function each time, so most of it is one large mistake.
+        ("8 MiB of broken code", fill(&lines_of_code(100)), Some(Language::Rust)),
+        ("one line of 8 MiB", fill("let a = \"b\"; "), Some(Language::Rust)),
+        ("one word of 8 MiB", fill("x"), Some(Language::Rust)),
+        ("8 MiB of emoji", fill("👩‍👩‍👧‍👦👍🏽🇫🇷❤️ é\n"), None),
+        ("one line of emoji", fill("👩‍👩‍👧‍👦👍🏽🇫🇷❤️ é"), None),
+    ];
+    for (name, text, language) in documents {
+        assert!(measure(name, &text, language, 60) < 2 * FRAME, "{name}");
+    }
+}

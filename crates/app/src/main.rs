@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: superedit [--smoke]
 
-  --smoke  open the window, draw it twice and exit (for automated tests)";
+  --smoke  show some code until the standard input ends (for automated tests)";
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();

@@ -1,0 +1,136 @@
+//! The mouse: clicking, selecting by dragging, and scrolling.
+
+use crate::drawing::Row;
+use crate::editor::{Editor, caret, range_of};
+use gpui::{Context, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, Task, Window, px};
+use std::{ops::Range, time::Duration};
+use text::{Motion, Selection};
+
+/// How often the text scrolls while the mouse is held beyond the edge.
+const SCROLL_INTERVAL: Duration = Duration::from_millis(30);
+
+/// The left button is down, and a selection follows the mouse.
+pub(crate) struct Drag {
+    /// The other selections. They stay as they are.
+    others: Vec<Selection>,
+    /// What the first click selected. The selection never gets smaller than this.
+    origin: Range<usize>,
+    /// One click selects by character, two by word, and more by line.
+    clicks: usize,
+    pointer: Point<Pixels>,
+    /// Scrolls while the mouse is beyond the edge, where no events come if it stays still. It ends with the drag.
+    _scrolling: Task<()>,
+}
+
+impl Editor {
+    pub(crate) fn mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let lead = self.lead();
+        let mut others = Vec::new();
+        let mut origin = self.unit_at(event.position, event.click_count);
+        if event.modifiers.shift {
+            others.extend(self.buffer.selections().iter().filter(|selection| **selection != lead));
+            origin = lead.anchor..lead.anchor;
+        } else if event.modifiers.alt {
+            others.extend(self.buffer.selections());
+        }
+        let scrolling = cx.spawn(async move |editor, cx| {
+            loop {
+                cx.background_executor().timer(SCROLL_INTERVAL).await;
+                if editor.update(cx, |editor, cx| editor.scroll_while_dragging(cx)).is_err() {
+                    return; // The editor was closed.
+                }
+            }
+        });
+        let (clicks, pointer) = (event.click_count, event.position);
+        self.drag = Some(Drag { others, origin, clicks, pointer, _scrolling: scrolling });
+        self.drag_to(event.position, cx);
+    }
+
+    pub(crate) fn mouse_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !event.dragging() {
+            self.drag = None; // The button may have been released where this window could not see it.
+        }
+        self.drag_to(event.position, cx);
+    }
+
+    /// Makes the selection reach to the mouse.
+    fn drag_to(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(mut drag) = self.drag.take() else { return };
+        drag.pointer = pointer;
+        let unit = self.unit_at(pointer, drag.clicks);
+        let selection = if unit.start < drag.origin.start {
+            Selection { anchor: drag.origin.end, head: unit.start }
+        } else {
+            Selection { anchor: drag.origin.start, head: unit.end.max(drag.origin.end) }
+        };
+        let mut selections = drag.others.clone();
+        selections.push(selection);
+        self.select(selections);
+        self.composing.clear();
+        cx.notify();
+        // Selections that touch have become one, so this looks for the one that the mouse is in.
+        let reached = |other: &Selection| range_of(other).end >= selection.head;
+        self.lead = self.buffer.selections().iter().position(reached).unwrap_or(0);
+        self.drag = Some(drag);
+    }
+
+    /// Scrolls faster the further the mouse is beyond the edge.
+    fn scroll_while_dragging(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = &self.drag else { return };
+        let (pointer, area) = (drag.pointer, self.screen.area);
+        let beyond =
+            |place: Pixels, start: Pixels, end: Pixels| (place - end).max(px(0.0)) + (place - start).min(px(0.0));
+        let x = beyond(pointer.x, area.left(), area.right());
+        let y = beyond(pointer.y, area.top(), area.bottom());
+        if x != px(0.0) || y != px(0.0) {
+            self.scroll_by(x, y);
+            self.drag_to(pointer, cx);
+        }
+    }
+
+    pub(crate) fn scroll(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(self.screen.line_height);
+        // Some systems turn the wheel sideways themselves while Shift is held.
+        let sideways = event.modifiers.shift && delta.x == px(0.0);
+        let (x, y) = if sideways { (delta.y, delta.x) } else { (delta.x, delta.y) };
+        self.scroll_by(-x, -y);
+        cx.notify();
+    }
+
+    /// Scrolls by a distance. The next drawing makes sure that it does not go past the end of the text.
+    fn scroll_by(&mut self, x: Pixels, y: Pixels) {
+        self.left += x;
+        self.top += f64::from(y / self.screen.line_height);
+    }
+
+    /// Returns what a click selects: a place between two characters, a word or a line.
+    fn unit_at(&mut self, pointer: Point<Pixels>, clicks: usize) -> Range<usize> {
+        let place = self.offset_at(pointer);
+        let Some(row) = self.screen.row_at(pointer.y) else { return place..place };
+        match clicks {
+            1 => place..place,
+            2 => {
+                let character = row.line.character_at(pointer.x - self.screen.text_left());
+                if character.is_empty() { place..place } else { self.word_at(row.start + character.start) }
+            }
+            _ => self.whole_line(row.number),
+        }
+    }
+
+    /// Returns the place for a caret that is nearest to the mouse.
+    pub(crate) fn offset_at(&self, pointer: Point<Pixels>) -> usize {
+        let nearest = |row: &Row| row.start + row.line.nearest(pointer.x - self.screen.text_left());
+        self.screen.row_at(pointer.y).map_or(0, nearest)
+    }
+
+    /// Returns the word around a character. Between two words this is the next one.
+    fn word_at(&mut self, character: usize) -> Range<usize> {
+        let before = self.buffer.selections().to_vec();
+        self.select(vec![caret(character)]);
+        self.buffer.move_selections(Motion::WordRight, false);
+        self.buffer.move_selections(Motion::WordLeft, true);
+        let word = range_of(&self.buffer.selections()[0]);
+        self.select(before);
+        word
+    }
+}

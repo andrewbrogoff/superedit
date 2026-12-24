@@ -14,3 +14,21 @@ workspace = true
 [dependencies]
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+serde.workspace = true
+serde_json.workspace = true
+text.workspace = true
+tree-sitter = "0.27"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-css = "0.25"
+tree-sitter-html = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-zig = "1"
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
+image = { version = "0.25", default-features = false }
+proptest = "1"

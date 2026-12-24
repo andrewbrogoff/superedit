@@ -3,17 +3,30 @@
 //! This crate uses GPUI, the interface library made for the Zed editor. GPUI calls [`Render::render`] on a view
 //! whenever the window needs drawing, and the view answers with the elements to show.
 //!
-//! For now the window is empty. The editor, the file tree and the panels will be added here.
+//! For now the window holds one [`Editor`] with an empty document. Tabs, the file tree and the panels will be added here.
 
-use gpui::{App, Context, QuitMode, Render, Window, WindowOptions, div, prelude::*, rgb};
-use std::fmt::Display;
+mod drawing;
+mod editor;
+mod highlight;
+mod input;
+mod keys;
+mod line;
+mod mouse;
+mod theme;
+
+pub use editor::Editor;
+pub use highlight::Language;
+pub use keys::bind_keys;
+
+use gpui::{App, Context, Entity, Focusable, QuitMode, Render, Window, WindowOptions, prelude::*};
+use std::{fmt::Display, io};
+use text::Buffer;
 
 /// How to start the interface.
 pub struct Options {
-    /// Draw the window twice, print a line each time, then close it.
+    /// Show some code, print `in colour` when it can be seen, and close the window when the standard input ends.
     ///
-    /// Automated tests use this to check that a real window works. The first drawing alone proves little:
-    /// the second one shows that the system took the first and asked for more.
+    /// Automated tests use this to check that a real window works, and to take a picture of it.
     pub smoke: bool,
 }
 
@@ -28,8 +41,9 @@ pub fn run(options: Options) {
         }
         // By default a Mac program stays open without windows. This one has a single window, so closing it is quitting.
         cx.set_quit_mode(QuitMode::LastWindowClosed);
-        let window = cx.open_window(WindowOptions::default(), move |_, cx| {
-            cx.new(|_| Shell { smoke: options.smoke, times_drawn: 0 })
+        bind_keys(cx);
+        let window = cx.open_window(WindowOptions::default(), move |window, cx| {
+            cx.new(|cx| Shell::new(options.smoke, window, cx))
         });
         cx.spawn(async move |_| {
             if let Err(error) = window.await {
@@ -49,29 +63,36 @@ fn give_up(reason: impl Display) -> ! {
 
 /// The view that fills the window.
 struct Shell {
-    /// See [`Options::smoke`].
-    smoke: bool,
-    /// Only counted for the smoke test.
-    times_drawn: u32,
+    editor: Entity<Editor>,
 }
 
 impl Shell {
-    fn continue_smoke_test(&mut self, window: &Window) {
-        self.times_drawn += 1;
-        println!("drawing {}", self.times_drawn);
-        if self.times_drawn == 1 {
-            window.request_animation_frame();
-        } else {
-            window.on_next_frame(|window, _| window.remove_window());
+    fn new(smoke: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The smoke test shows this very file.
+        let (text, language) = if smoke { (include_str!("lib.rs"), Some(Language::Rust)) } else { ("", None) };
+        let buffer = Buffer::new(text).expect("this is far below the largest size");
+        let editor = cx.new(|cx| Editor::new(buffer, language, cx));
+        window.focus(&editor.focus_handle(cx), cx);
+        if smoke {
+            // The first news from the editor is that it has read the code. The next frame shows the colours, and the system
+            // asks for another one only after it has taken that.
+            cx.observe_in(&editor, window, |_, _, window, _| {
+                window.on_next_frame(|window, _| window.on_next_frame(|_, _| println!("in colour")));
+            })
+            .detach();
+            let input_ended = cx.background_spawn(async { io::copy(&mut io::stdin(), &mut io::sink()) });
+            cx.spawn_in(window, async move |_, cx| {
+                let _ = input_ended.await;
+                cx.update(|window, _| window.remove_window())
+            })
+            .detach();
         }
+        Self { editor }
     }
 }
 
 impl Render for Shell {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        if self.smoke {
-            self.continue_smoke_test(window);
-        }
-        div().size_full().bg(rgb(0x1e1e1e))
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.editor.clone()
     }
 }
