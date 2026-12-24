@@ -70,33 +70,35 @@ impl Server {
         matches!(self, Self::Clangd | Self::Zls)
     }
 
-    /// Whether the file belongs to a project that the server can load. Without one it only knows some of the files.
-    pub fn finds_project(self, file: &Path) -> bool {
+    /// The folder of the project that the file belongs to, if the server can load it. Without one it only knows some of the files.
+    pub fn project(self, file: &Path, open_folder: &Path) -> Option<PathBuf> {
         match self {
-            Self::Clangd => has_compile_commands(file),
-            Self::Zls => file.ancestors().skip(1).any(|folder| folder.join("build.zig").is_file()),
-            // These two say so themselves, and ty needs no project file.
-            Self::Ty | Self::TypeScript | Self::RustAnalyzer => true,
+            Self::Clangd => folder_with_compile_commands(file).map(Path::to_owned),
+            // Of several, ZLS prefers the highest.
+            Self::Zls => folders_with_build_file(file).last().map(Path::to_owned),
+            // rust-analyzer and TypeScript say so themselves, and ty needs no project file.
+            Self::Ty | Self::TypeScript | Self::RustAnalyzer => Some(open_folder.to_owned()),
         }
     }
 
     /// Whether the server has loaded what a correct rename needs.
-    pub fn is_ready(self, loading: &Loading, finds_project: bool, all_documents_checked: bool) -> bool {
+    pub fn is_ready(self, loading: &Loading, has_project: bool, all_documents_checked: bool) -> bool {
         match self {
             Self::Ty | Self::TypeScript => true,
             Self::RustAnalyzer => loading.finished,
             // clangd knows the unsaved text of an open file only once it has reported its problems.
-            Self::Clangd => all_documents_checked && (loading.finished || !finds_project),
-            Self::Zls => loading.finished || !finds_project,
+            Self::Clangd => all_documents_checked && (loading.finished || !has_project),
+            Self::Zls => loading.finished || !has_project,
         }
     }
 
     /// Why a rename may have missed files, and how to fix that.
-    pub fn warning(self, loading: &Loading, file: &Path, finds_project: bool) -> Option<String> {
+    pub fn warning(self, loading: &Loading, file: &Path, project: Option<&Path>, open_folder: &Path) -> Option<String> {
         let trouble = loading.trouble.as_ref();
-        match self {
+        let has_project = project.is_some();
+        let reason = match self {
             Self::Ty => None,
-            Self::TypeScript => (!finds_project).then(|| {
+            Self::TypeScript => (!has_project).then(|| {
                 "Other files were not checked, because no configuration covers this one. \
                  Add a jsconfig.json, or set allowJs in your tsconfig.json."
                     .into()
@@ -104,12 +106,12 @@ impl Server {
             Self::RustAnalyzer => trouble.map(|trouble| {
                 format!("Other files may have been missed, because rust-analyzer reports a problem: {trouble}")
             }),
-            Self::Clangd => (!finds_project).then(|| {
+            Self::Clangd => (!has_project).then(|| {
                 "Only open files were checked, because clangd found no usable compile_commands.json. \
                  Your build tool can write one. With CMake, use -DCMAKE_EXPORT_COMPILE_COMMANDS=ON."
                     .into()
             }),
-            Self::Zls if !finds_project => None,
+            Self::Zls if !has_project => None,
             Self::Zls if trouble.is_some() => Some(
                 "Other files may have been missed, because zls could not load build.zig. \
                  Try again. If that does not help, check that `zig` is on your PATH, and run `zig build` to see why."
@@ -117,10 +119,19 @@ impl Server {
             ),
             Self::Zls => has_several_modules(file).then(|| {
                 "Files in other modules may have been missed, because zls does not look for them. \
-                 Run `zig build` to see whether anything still uses the old name."
+                 Save all files and run `zig build` to see whether anything still uses the old name."
                     .into()
             }),
-        }
+        };
+        // With a project of its own, a folder next to this one can use the name too.
+        reason.or_else(|| {
+            let part = project?.strip_prefix(open_folder).ok().filter(|part| *part != Path::new(""))?;
+            let (part, name) = (part.display(), self.name());
+            Some(format!(
+                "Files outside `{part}` may have been missed, because {name} looks at one project at a time. \
+                 Look for the old name there too."
+            ))
+        })
     }
 }
 
@@ -169,12 +180,16 @@ impl Loading {
     }
 }
 
-/// Whether the project has more than one module. ZLS searches the one that a file belongs to, but not those that import it.
+/// The folders with a `build.zig` above a file, starting with the nearest.
+fn folders_with_build_file(file: &Path) -> impl Iterator<Item = &Path> {
+    file.ancestors().skip(1).filter(|folder| folder.join("build.zig").is_file())
+}
+
+/// Whether a module of the project imports another. ZLS searches the one that a file belongs to, but not those that import it.
 fn has_several_modules(file: &Path) -> bool {
-    let builds = file.ancestors().skip(1).map(|folder| folder.join("build.zig")).filter(|build| build.is_file());
-    let texts = builds.filter_map(|build| std::fs::read_to_string(build).ok());
-    // Every module names its first file this way.
-    texts.map(|text| text.matches("root_source_file").count()).sum::<usize>() > 1
+    let mut builds = folders_with_build_file(file).filter_map(|folder| std::fs::read(folder.join("build.zig")).ok());
+    // Either `.imports = …`, or `addImport` and `addAnonymousImport`.
+    builds.any(|text| [".imports", "Import("].iter().any(|sign| String::from_utf8_lossy(&text).contains(sign)))
 }
 
 /// How a source file is compiled. clangd refuses the whole list if one entry has anything else in it.
@@ -192,7 +207,7 @@ struct CompileCommand {
 /// Looks for `compile_commands.json` the way clangd does: in each folder from the file's own upwards, then in its `build`.
 /// clangd skips a list it refuses. But a list in which no file exists, such as one from another computer, stops its search,
 /// and then it never reports that it has finished.
-fn has_compile_commands(file: &Path) -> bool {
+fn folder_with_compile_commands(file: &Path) -> Option<&Path> {
     for folder in file.ancestors().skip(1) {
         let places = [folder.join("compile_commands.json"), folder.join("build/compile_commands.json")];
         // Reading a pipe would wait until another program writes to it.
@@ -201,8 +216,8 @@ fn has_compile_commands(file: &Path) -> bool {
         let Ok(commands) = serde_json::from_slice::<Vec<CompileCommand>>(&text) else { continue };
         if commands.iter().all(|entry| entry.command.is_some() || entry.arguments.is_some()) {
             let mut sources = commands.iter().map(|entry| entry.directory.join(&entry.file));
-            return sources.any(|source| source.is_absolute() && source.is_file());
+            return sources.any(|source| source.is_absolute() && source.is_file()).then_some(folder);
         }
     }
-    false
+    None
 }

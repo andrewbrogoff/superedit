@@ -122,8 +122,8 @@ struct Question {
     clock: u64,
     /// Whether the server must first be asked something else. See [`Session::prepare`].
     needs_preparation: bool,
-    /// See [`Server::finds_project`].
-    finds_project: bool,
+    /// See [`Server::project`].
+    project: Option<PathBuf>,
 }
 
 /// Something we asked the server.
@@ -325,13 +325,13 @@ impl Session {
             since: Instant::now(),
             clock: self.clock,
             needs_preparation: false,
-            finds_project: true,
+            project: None,
         };
         if question.is_rename() {
-            question.finds_project = self.server.finds_project(Path::new(&question.at.path));
+            question.project = self.server.project(Path::new(&question.at.path), &self.root);
             question.needs_preparation = match self.server {
                 Server::TypeScript | Server::RustAnalyzer => true,
-                Server::Zls => question.finds_project,
+                Server::Zls => question.project.is_some(),
                 _ => false,
             };
         }
@@ -477,7 +477,7 @@ impl Session {
         let all_checked = self.documents.values().all(|document| document.checked);
         for mut question in std::mem::take(&mut self.waiting) {
             let ready =
-                !question.is_rename() || self.server.is_ready(&self.loading, question.finds_project, all_checked);
+                !question.is_rename() || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
             // Only the preparation makes ZLS load.
             if question.needs_preparation && (ready || self.server == Server::Zls) {
                 question.needs_preparation = false;
@@ -530,8 +530,9 @@ impl Session {
             return self.call(VIEW_FILE, params, Purpose::Prepare(question));
         }
         if self.server == Server::TypeScript {
-            let config = answer.ok().and_then(|info| Some(info["configFilePath"].as_str()?.to_owned()));
-            question.finds_project = config.is_some_and(|path| !path.is_empty());
+            // Without a configuration, the name is missing or empty, and neither is in a folder.
+            question.project =
+                answer.ok().and_then(|info| Some(Path::new(info["configFilePath"].as_str()?).parent()?.into()));
         }
         self.waiting.push(question);
     }
@@ -565,7 +566,10 @@ impl Session {
         }
         let warning = question
             .is_rename()
-            .then(|| self.server.warning(&self.loading, Path::new(&question.at.path), question.finds_project))
+            .then(|| {
+                let file = Path::new(&question.at.path);
+                self.server.warning(&self.loading, file, question.project.as_deref(), &self.root)
+            })
             .flatten();
         let answer = answer.map_err(|error| match (error.is_content_modified(), &warning) {
             (true, _) => Failure::Stale,

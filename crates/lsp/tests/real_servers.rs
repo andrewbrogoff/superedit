@@ -598,16 +598,61 @@ fn every_kind_of_zig_name_is_renamed() {
 /// `zig init` makes such a project. ZLS searches only the module of the file itself, so it misses who uses that module.
 #[test]
 fn zig_with_several_modules_warns() {
+    for use_lib in [
+        "const main = module(b, \"main.zig\", &.{});\nmain.addImport(\"lib\", lib);",
+        "const main = module(b, \"main.zig\", &.{.{ .name = \"lib\", .module = lib }});",
+    ] {
+        let build = format!(
+            "const Build = @import(\"std\").Build;\n\
+             fn module(b: *Build, path: []const u8, imports: []const Build.Module.Import) *Build.Module {{\n\
+             const options: Build.Module.CreateOptions = .{{\n\
+             .root_source_file = b.path(path), .target = b.graph.host, .imports = imports }};\n\
+             return b.createModule(options);\n}}\n\
+             pub fn build(b: *Build) void {{\nconst lib = module(b, \"lib.zig\", &.{{}});\n{use_lib}\n\
+             b.installArtifact(b.addExecutable(.{{ .name = \"program\", .root_module = main }}));\n}}\n"
+        );
+        let main = "const lib = @import(\"lib\");\npub fn main() void { lib.foo(); }\n";
+        let files = [("build.zig", &*build), ("main.zig", main), ("lib.zig", ZIG.definition_text)];
+        let mut editor = Editor::start(ZIG.command, &files);
+        editor.open(&["lib.zig"]);
+        rename_with_warning(&mut editor, "lib.zig", "other modules", &["lib.zig"]);
+    }
+}
+
+/// The folder `app` uses `lib`, but has a project of its own. The server that is asked about `lib` does not look there.
+#[test]
+fn a_project_in_a_part_of_the_open_folder_warns() {
+    let config = JAVASCRIPT.project[0].1;
     let build = "pub fn build(b: *@import(\"std\").Build) void {\n\
-                 const lib = b.createModule(.{ .root_source_file = b.path(\"lib.zig\"), .target = b.graph.host });\n\
-                 const main = b.createModule(.{ .root_source_file = b.path(\"main.zig\"), .target = b.graph.host });\n\
-                 main.addImport(\"lib\", lib);\n\
-                 b.installArtifact(b.addExecutable(.{ .name = \"program\", .root_module = main }));\n}\n";
-    let main = "const lib = @import(\"lib\");\npub fn main() void { lib.foo(); }\n";
-    let files = [("build.zig", build), ("main.zig", main), ("lib.zig", ZIG.definition_text)];
-    let mut editor = Editor::start(ZIG.command, &files);
-    editor.open(&["lib.zig"]);
-    rename_with_warning(&mut editor, "lib.zig", "other modules", &["lib.zig"]);
+                 const module = b.createModule(.{ .root_source_file = b.path(\"a.zig\"), .target = b.graph.host });\n\
+                 b.installArtifact(b.addLibrary(.{ .name = \"a\", .root_module = module }));\n}\n";
+    let javascript = [
+        ("lib/jsconfig.json", config),
+        ("app/jsconfig.json", config),
+        ("lib/a.js", JAVASCRIPT.definition_text),
+        ("app/b.js", "import { foo } from \"../lib/a.js\";\nfoo();\n"),
+    ];
+    let c =
+        [("lib/a.c", "int foo(void) { return 1; }\n"), ("app/b.c", "int foo(void);\nint g(void) { return foo(); }\n")];
+    let zig = [
+        ("lib/build.zig", build),
+        ("app/build.zig", build),
+        ("lib/a.zig", ZIG.definition_text),
+        ("app/b.zig", "const a = @import(\"../lib/a.zig\");\npub fn g() void { a.foo(); }\n"),
+    ];
+    for (command, files, name) in
+        [(JAVASCRIPT.command, &javascript[..], "lib/a.js"), (CLANGD, &c, "lib/a.c"), (ZIG.command, &zig, "lib/a.zig")]
+    {
+        let mut editor = Editor::start(command, files);
+        if command == CLANGD {
+            for (project, file) in [("lib", "lib/a.c"), ("app", "app/b.c")] {
+                let database = compile_commands(&editor.folder, &[file]);
+                editor.folder.write(&format!("{project}/build/compile_commands.json"), database);
+            }
+        }
+        editor.open(&[name]);
+        rename_with_warning(&mut editor, name, "Files outside `lib`", &[name]);
+    }
 }
 
 #[test]
@@ -620,5 +665,6 @@ fn a_zig_project_below_the_open_folder_counts() {
     ];
     let mut editor = Editor::start(ZIG.command, &files);
     editor.open(&["deep/project/a.zig"]);
-    editor.rename_everywhere("deep/project/a.zig", "foo", "bar", &["deep/project/a.zig", "deep/project/b.zig"]);
+    let files = ["deep/project/a.zig", "deep/project/b.zig"];
+    rename_with_warning(&mut editor, "deep/project/a.zig", "Files outside `deep/project`", &files);
 }

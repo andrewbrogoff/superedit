@@ -323,8 +323,7 @@ fn waits_for_the_index(folder: &Folder) -> bool {
         questions.push(fake.expect("textDocument/rename"));
     }
     let warning = answer_rename(&mut fake, 1, &questions[0], &address);
-    assert_eq!(warning.is_none(), waits);
-    assert!(warning.is_none_or(|warning| warning.contains("compile_commands.json")));
+    assert_eq!(warning.is_some_and(|warning| warning.contains("compile_commands.json")), !waits);
     waits
 }
 
@@ -395,7 +394,8 @@ fn zls_loads_the_project_again_if_zig_crashed() {
             fake.reply(&question, json!([]));
         }
         load(&mut fake, end, outcome);
-        assert_eq!(finish_rename(&mut fake, 1, &address).is_some(), warns);
+        let warning = finish_rename(&mut fake, 1, &address);
+        assert_eq!(warning.is_some_and(|warning| warning.contains("could not load")), warns);
     }
 }
 
