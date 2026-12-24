@@ -17,28 +17,49 @@ program does not start it yet. The language server client waits for the backend 
 1. [`main`](../crates/app/src/main.rs) reads the arguments and calls `ui::run`.
 2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. If there is no screen or no
    graphics driver, it prints the reason and ends.
-3. GPUI asks the `Shell` view what to draw. For now that is a dark background.
-4. Closing the window ends the program.
+3. The window holds one view, `Shell`, and that holds one [`Editor`](../crates/ui/src/editor.rs) with an empty document.
+4. GPUI asks the views what to draw, now and after each change. "Drawing the document" below goes on from here.
+5. Closing the window ends the program.
 
 ## Typing a character
 
-The window does not show text yet. This is what happens inside a document, a [`Buffer`](../crates/text/src/buffer.rs), once it does.
-
-1. The interface calls `Buffer::insert` with what was typed. It says whether this belongs to the same undo step as the last edit, because only
-   the interface knows how much time passed.
-2. `insert` makes one `Edit` for each caret. Enter becomes the line ending that the document already uses. If the document would grow past
+1. The system gives the typed text to `replace_text_in_range` in [`input`](../crates/ui/src/input.rs). Keys that type nothing, such as arrows,
+   take another way: [`keys`](../crates/ui/src/keys.rs) lists what each one does.
+2. `Editor::type_text` calls `Buffer::insert`. It says whether this belongs to the same undo step as the last edit, because only
+   the interface knows how much time passed. From here on, the text is the business of [`Buffer`](../crates/text/src/buffer.rs).
+3. `insert` makes one `Edit` for each caret. Enter becomes the line ending that the document already uses. If the document would grow past
    8 MiB, the edit is refused before the typed text is copied for each caret.
-3. `commit` notes the text that will be replaced, and [`follow`](../crates/text/src/selection.rs) works out where each caret goes.
-4. [`apply`](../crates/text/src/history.rs) changes the text, starting with the last edit so that the offsets of the others stay right.
-5. The edit goes on the undo list as a `Step`. If it belongs to the last step, `join` first makes one change out of the two.
-6. `insert` returns the `Change`, which is all that the recovery journal and the syntax colours need to know.
-7. The interface passes the `Change` to [`Journal::append`](../crates/journal/src/lib.rs) before it draws the new text.
+4. `commit` notes the text that will be replaced, and [`follow`](../crates/text/src/selection.rs) works out where each caret goes.
+5. [`apply`](../crates/text/src/history.rs) changes the text, starting with the last edit so that the offsets of the others stay right.
+6. The edit goes on the undo list as a `Step`. If it belongs to the last step, `join` first makes one change out of the two.
+7. `insert` returns the `Change`, and `Editor::changed` passes it on to the syntax colours. Then it asks GPUI for a new drawing.
+   Later, [`Journal::append`](../crates/journal/src/lib.rs) will get the `Change` first.
 
 Undo takes the last `Step`, and [`invert`](../crates/text/src/history.rs) turns its change around: what was inserted is removed, and what was
 removed is inserted. That is then applied like any other change, and returned like any other change.
 
 An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crates/text/src/motion.rs) where each caret goes.
 Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
+
+With a dead key or an input method, the system calls `replace_and_mark_text_in_range` instead. The text goes into the document at once, but it is
+underlined, and the next call replaces it. All of that is one undo step, and `Buffer::cancel` takes it back if the user gives up.
+
+## Drawing the document
+
+1. GPUI calls `lay_out` in [`drawing`](../crates/ui/src/drawing.rs) with the size of the window. If a caret was moved, it scrolls there first.
+2. For each line in view, `lay_out_row` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) gives the colours, for many lines at once.
+   [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
+3. The result is a `Screen`. `paint` draws it: line numbers, selections, text, and then the carets.
+4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
+   If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
+
+## Colouring code
+
+1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.
+2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::colours` asks only for the lines in view.
+3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. Then the changed parts are
+   read again as in step 1.
+4. If the text changed while the other thread was reading, its tree is thrown away and the newest text is read.
 
 ## Getting unsaved text back after a crash
 

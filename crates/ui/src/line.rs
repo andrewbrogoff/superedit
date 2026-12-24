@@ -1,0 +1,126 @@
+//! One line of text, ready to be painted, and the way between its bytes and places on the screen.
+//!
+//! GPUI's own [`ShapedLine`] does most of this, but it does not know tabs. So a line is cut at its tabs into pieces.
+
+use gpui::{App, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, px};
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// The columns between one tab stop and the next.
+const TAB_COLUMNS: f32 = 4.0;
+
+/// How to paint one character.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Look {
+    pub colour: Hsla,
+    pub underlined: bool,
+}
+
+pub(crate) struct Line {
+    text: String,
+    /// The text between the tabs. There is always at least one piece, and it may be empty.
+    pieces: Vec<Piece>,
+}
+
+struct Piece {
+    start: usize,
+    x: Pixels,
+    shaped: ShapedLine,
+}
+
+impl Line {
+    /// Finds the place of each character. `looks` has one entry for each byte of `text`.
+    pub fn new(text: String, looks: &[Look], window: &Window) -> Self {
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let tab = column_width(window) * TAB_COLUMNS;
+        let mut pieces = Vec::new();
+        let (mut start, mut x) = (0, px(0.0));
+        for piece in text.split('\t') {
+            let runs = runs(piece, &looks[start..], &style);
+            let shaped = window.text_system().shape_line(piece.to_owned().into(), font_size, &runs, None);
+            let end = x + shaped.width();
+            pieces.push(Piece { start, x, shaped });
+            start += piece.len() + 1;
+            // Half a column more, because the letters can end just before a tab stop. The tab would have no width there.
+            x = tab * (((end + tab / 8.0) / tab).floor() + 1.0);
+        }
+        Self { text, pieces }
+    }
+
+    pub fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    pub fn width(&self) -> Pixels {
+        self.x(self.len())
+    }
+
+    /// Returns where a byte is, from the start of the line. A place past the end counts as the end.
+    pub fn x(&self, index: usize) -> Pixels {
+        let after = self.pieces.partition_point(|piece| piece.start <= index);
+        let piece = &self.pieces[after - 1];
+        piece.x + piece.shaped.x_for_index(index - piece.start)
+    }
+
+    /// Returns the bytes of the visible character at a distance from the start of the line.
+    ///
+    /// Past the end this is the last character, and in an empty line it is an empty range.
+    pub fn character_at(&self, x: Pixels) -> Range<usize> {
+        let after = self.pieces.partition_point(|piece| piece.x <= x);
+        let piece = &self.pieces[after.max(1) - 1];
+        // Past the last character of a piece comes its tab.
+        let index = piece.start + piece.shaped.index_for_x(x - piece.x).unwrap_or(piece.shaped.len());
+        let mut range = 0..0;
+        for (start, character) in self.text.grapheme_indices(true) {
+            range = start..start + character.len();
+            if index < range.end {
+                break;
+            }
+        }
+        range
+    }
+
+    /// Returns the place for a caret that is nearest to a distance from the start of the line.
+    pub fn nearest(&self, x: Pixels) -> usize {
+        let Range { start, end } = self.character_at(x);
+        [start, end].into_iter().min_by_key(|&place| (x - self.x(place)).abs()).unwrap_or(start)
+    }
+
+    pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        for piece in &self.pieces {
+            let origin = Point { x: origin.x + piece.x, y: origin.y };
+            let line_height = window.line_height();
+            // It fails if a character cannot be put into the graphics memory. The others are still painted next time.
+            let _ = piece.shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
+        }
+    }
+}
+
+/// The width of a digit, and of every other plain character in a font for code.
+pub(crate) fn column_width(window: &Window) -> Pixels {
+    let style = window.text_style();
+    let text_system = window.text_system();
+    text_system.layout_width(text_system.resolve_font(&style.font()), style.font_size.to_pixels(window.rem_size()), '0')
+}
+
+/// Joins neighbours that look the same, which is how GPUI wants to be told.
+fn runs(text: &str, looks: &[Look], style: &TextStyle) -> Vec<TextRun> {
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut last = None;
+    for (start, character) in text.char_indices() {
+        let look = looks[start];
+        if last != Some(look) {
+            let underline = UnderlineStyle { color: Some(look.colour), thickness: px(1.0), wavy: false };
+            let mut run = style.to_run(0);
+            run.color = look.colour;
+            run.underline = look.underlined.then_some(underline);
+            runs.push(run);
+            last = Some(look);
+        }
+        if let Some(run) = runs.last_mut() {
+            run.len += character.len_utf8();
+        }
+    }
+    runs
+}

@@ -1,0 +1,225 @@
+//! A window with one editor, and a short way to write down a text with its carets.
+//!
+//! In such a text, `|` is a caret, and a selection goes from its `[` or `]` to its caret: `one [two|` was selected from left to right,
+//! and `one |two]` from right to left.
+//!
+//! In the test window every character is 8.4 pixels wide, an emoji twice that, and a line is 20 pixels high.
+
+use gpui::{
+    App, Context, Entity, Focusable, Hsla, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Size, TestAppContext,
+    VisualTestContext, Window, point, px, size,
+};
+use std::time::Duration;
+use text::{Buffer, Selection};
+use ui::{Editor, Language};
+
+pub const COLUMN: f32 = 8.4;
+pub const LINE: f32 = 20.0;
+
+pub struct Screen {
+    pub cx: VisualTestContext,
+    pub editor: Entity<Editor>,
+}
+
+impl Screen {
+    /// Opens a window with room for ten lines on Linux.
+    pub fn open(marked: &str) -> Self {
+        Self::with(marked, None, size(px(800.0), px(10.0 * LINE)))
+    }
+
+    pub fn with(marked: &str, language: Option<Language>, size: Size<Pixels>) -> Self {
+        Self::on(OperatingSystem::Linux, marked, language, size)
+    }
+
+    pub fn on(os: OperatingSystem, marked: &str, language: Option<Language>, size: Size<Pixels>) -> Self {
+        let (text, selections) = without_marks(marked);
+        let mut buffer = Buffer::new(&text).unwrap();
+        buffer.set_selections(selections).unwrap();
+        Self::show(os, buffer, language, size)
+    }
+
+    pub fn show(os: OperatingSystem, buffer: Buffer, language: Option<Language>, size: Size<Pixels>) -> Self {
+        let mut cx = TestAppContext::single();
+        cx.set_platform_info(PlatformInfo { os, target: PlatformTarget::Native });
+        cx.update(ui::bind_keys);
+        let window = cx.open_window(size, |window, cx| {
+            let editor = Editor::new(buffer, language, cx);
+            window.focus(&editor.focus_handle(cx), cx);
+            editor
+        });
+        let editor = window.root(&mut cx).unwrap();
+        let screen = Self { cx: VisualTestContext::from_window(window.into(), &cx), editor };
+        screen.cx.run_until_parked();
+        screen
+    }
+
+    /// Presses keys, such as `ctrl-z`. Several are separated by spaces.
+    pub fn press(&mut self, keys: &str) -> &mut Self {
+        self.cx.simulate_keystrokes(keys);
+        self
+    }
+
+    pub fn type_text(&mut self, text: &str) -> &mut Self {
+        self.cx.simulate_input(text);
+        self
+    }
+
+    pub fn wait(&mut self, time: Duration) -> &mut Self {
+        self.cx.executor().advance_clock(time);
+        self.cx.run_until_parked();
+        self
+    }
+
+    pub fn text(&self) -> String {
+        self.cx.read(|cx| self.editor.read(cx).buffer().text())
+    }
+
+    /// The text with its carets.
+    pub fn marked(&self) -> String {
+        self.cx.read(|cx| {
+            let buffer = self.editor.read(cx).buffer();
+            with_marks(&buffer.text(), buffer.selections())
+        })
+    }
+
+    #[track_caller]
+    pub fn shows(&mut self, marked: &str) -> &mut Self {
+        assert_eq!(self.marked(), marked);
+        self
+    }
+}
+
+/// Lets several things happen before the window is drawn again, as in a real program. The test window draws after each update.
+pub struct Now<'a> {
+    window: &'a mut Window,
+    cx: &'a mut App,
+}
+
+impl Screen {
+    pub fn at_once(&mut self, happen: impl FnOnce(&Self, &mut Now)) {
+        let mut cx = self.cx.clone();
+        cx.update(|window, cx| happen(self, &mut Now { window, cx }));
+        self.cx.run_until_parked();
+    }
+}
+
+impl Now<'_> {
+    pub fn key(&mut self, _: &Screen, key: &'static str) {
+        self.window.dispatch_keystroke(Keystroke::parse(key).unwrap(), self.cx);
+    }
+
+    pub fn send(&mut self, _: &Screen, event: impl InputEvent) {
+        self.window.dispatch_event(event.to_platform_input(), self.cx);
+    }
+
+    /// Calls the editor directly, as GPUI does for the input method.
+    pub fn editor<R>(
+        &mut self,
+        screen: &Screen,
+        call: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>) -> R,
+    ) -> R {
+        screen.editor.update(self.cx, |editor, cx| call(editor, self.window, cx))
+    }
+}
+
+/// The mouse.
+impl Screen {
+    /// The middle of the left edge of a character that is in view.
+    pub fn place(&self, line: i32, column: f32) -> Point<Pixels> {
+        let lines = self.cx.read(|cx| self.editor.read(cx).buffer().line_count());
+        let gutter = lines.to_string().len() as f32 + 3.0;
+        point(px((gutter + column) * COLUMN), px((line as f32 + 0.5) * LINE))
+    }
+
+    pub fn send(&mut self, event: impl InputEvent) -> &mut Self {
+        self.cx.simulate_event(event);
+        self
+    }
+
+    pub fn mouse_down(&mut self, position: Point<Pixels>, click_count: usize, modifiers: Modifiers) -> &mut Self {
+        self.send(MouseDownEvent { position, click_count, modifiers, button: MouseButton::Left, first_mouse: false })
+    }
+
+    pub fn mouse_up(&mut self, position: Point<Pixels>) -> &mut Self {
+        self.send(MouseUpEvent { position, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 1 })
+    }
+
+    pub fn drag(&mut self, position: Point<Pixels>) -> &mut Self {
+        self.send(MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::none() })
+    }
+
+    pub fn click(&mut self, position: Point<Pixels>, modifiers: Modifiers) -> &mut Self {
+        self.mouse_down(position, 1, modifiers).mouse_up(position)
+    }
+
+    /// Clicks several times in the same place, as fast as a user does.
+    pub fn clicks(&mut self, position: Point<Pixels>, count: usize) -> &mut Self {
+        for click in 1..=count {
+            self.mouse_down(position, click, Modifiers::none()).mouse_up(position);
+        }
+        self
+    }
+}
+
+/// What was painted, in lines and columns from the upper left corner of the text area.
+impl Screen {
+    /// The line and column of each caret.
+    pub fn carets(&mut self) -> Vec<(i32, i32)> {
+        let carets = self.boxes(|colour| colour.a == 1.0 && colour.l == 1.0);
+        carets.into_iter().map(|(line, column, _)| (line, column)).collect()
+    }
+
+    /// The line, column and width of each stretch of selected text.
+    pub fn selections(&mut self) -> Vec<(i32, i32, i32)> {
+        self.boxes(|colour| colour.a < 1.0)
+    }
+
+    fn boxes(&mut self, wanted: impl Fn(Hsla) -> bool) -> Vec<(i32, i32, i32)> {
+        let left = f32::from(self.place(0, 0.0).x);
+        let (quads, scale) = self.cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
+        let mut boxes = Vec::new();
+        for quad in quads {
+            if quad.background.as_solid().is_some_and(&wanted) {
+                let (x, y) = (quad.bounds.origin.x.as_f32() / scale, quad.bounds.origin.y.as_f32() / scale);
+                let columns = |pixels: f32| (pixels / COLUMN).round() as i32;
+                let width = quad.bounds.size.width.as_f32() / scale;
+                boxes.push(((y / LINE).round() as i32, columns(x - left), columns(width)));
+            }
+        }
+        boxes.sort();
+        boxes
+    }
+}
+
+/// Takes the marks out of a text.
+fn without_marks(marked: &str) -> (String, Vec<Selection>) {
+    let mut text = String::new();
+    let mut selections: Vec<Selection> = Vec::new();
+    let mut anchor = None;
+    for character in marked.chars() {
+        let here = text.len();
+        match character {
+            '[' => anchor = Some(here),
+            ']' => selections.last_mut().unwrap().anchor = here,
+            '|' => selections.push(Selection { anchor: anchor.take().unwrap_or(here), head: here }),
+            other => text.push(other),
+        }
+    }
+    (text, selections)
+}
+
+fn with_marks(text: &str, selections: &[Selection]) -> String {
+    let mut marked = text.to_owned();
+    // From the last to the first, so that the offsets of the marks still to do stay right.
+    for &Selection { anchor, head } in selections.iter().rev() {
+        if anchor > head {
+            marked.insert(anchor, ']');
+        }
+        marked.insert(head, '|');
+        if anchor < head {
+            marked.insert(anchor, '[');
+        }
+    }
+    marked
+}

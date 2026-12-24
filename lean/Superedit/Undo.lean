@@ -6,7 +6,7 @@ import Superedit.Slice
 This file proves three promises about the text a user types:
 
 - `undo_exact`: taking a change back gives exactly the text from before it.
-- `undo_all`: after any mix of edits, undos and redos, pressing undo until nothing is left gives the first text.
+- `undo_all`: after any mix of edits, undos, redos and cancels, pressing undo until nothing is left gives the first text.
 - `recover_exact`: after a crash, replaying the journal gives exactly the text that was on screen.
 
 It models `Buffer` in the Rust crate `text`, and the journal that the interface writes.
@@ -154,6 +154,8 @@ inductive Op where
   | edit (es : List Edit)
   | undo
   | redo
+  /-- An undo that cannot be done again, for text that an input method gave up. -/
+  | cancel
 
 /-- Puts edits in the order of their places. Edits at the same place keep their order. -/
 def sortEdits (es : List Edit) : List Edit :=
@@ -181,6 +183,11 @@ def step (s : State) : Op → State × Option (List Edit)
     | next :: later =>
       ({ text := apply s.text next.edits, undo := next :: s.undo, redo := later, version := s.version + 1 },
         some next.edits)
+  | .cancel =>
+    match s.undo with
+    | [] => (s, none)
+    | last :: older =>
+      ({ text := apply s.text last.inverse, undo := older, redo := [], version := s.version + 1 }, some last.inverse)
 
 /-- Carries out a list of `Op`s, one after the other. -/
 def run (s : State) (ops : List Op) : State :=
@@ -237,6 +244,16 @@ theorem step_sound {first : Text} {s : State} (op : Op) (sound : Sound first s) 
     case h_2 next later stack =>
       rw [stack] at on
       exact ⟨⟨s.text, on.1, rfl, back⟩, on.2⟩
+  | cancel =>
+    simp only [step]
+    split
+    case h_1 => exact ⟨back, on⟩
+    case h_2 last older stack =>
+      rw [stack] at back
+      obtain ⟨before, fits, now, back⟩ := back
+      have text : apply s.text last.inverse = before := by rw [now, fits.2, undo_exact fits.1]
+      simp only [Sound, text]
+      exact ⟨back, trivial⟩
 
 theorem run_sound {first : Text} {s : State} (ops : List Op) (sound : Sound first s) : Sound first (run s ops) := by
   induction ops generalizing s with
@@ -250,7 +267,7 @@ theorem undoAll_empties (s : State) : (undoAll s).undo = [] := by
   | nil => rfl
   | cons last older ih => exact ih ..
 
-/-- After any mix of edits, undos and redos, undoing everything gives the first text. -/
+/-- After any mix of edits, undos, redos and cancels, undoing everything gives the first text. -/
 theorem undo_all (t : Text) (ops : List Op) : (undoAll (run (start t) ops)).text = t := by
   have sound : Sound t (start t) := ⟨rfl, trivial⟩
   have undone : Sound t (undoAll (run (start t) ops)) := run_sound _ (run_sound ops sound)

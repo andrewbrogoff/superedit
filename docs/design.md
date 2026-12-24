@@ -114,10 +114,13 @@ impl Buffer {
     pub fn set_selections(&mut self, selections: Vec<Selection>) -> Result<(), EditError>;
     pub fn move_selections(&mut self, motion: Motion, extend: bool);
     pub fn edit(&mut self, edits: Vec<Edit>, group: Group) -> Result<Change, EditError>;
+    pub fn replace(&mut self, edits: Vec<Edit>, group: Group) -> Result<Change, EditError>; // with a caret behind each edit
     pub fn insert(&mut self, text: &str, group: Group) -> Result<Change, EditError>; // at every selection
+    pub fn with_line_endings(&self, text: &str) -> String;       // those of the document
     pub fn delete(&mut self, motion: Motion, group: Group) -> Change; // selections, or one motion from each caret
     pub fn undo(&mut self) -> Option<Change>;
     pub fn redo(&mut self) -> Option<Change>;
+    pub fn cancel(&mut self) -> Option<Change>;      // undo that cannot be redone, for a cancelled composition
     pub fn mark_saved(&mut self, version: u64);      // an older version than the current one leaves the buffer dirty
     pub fn is_dirty(&self) -> bool;                  // by history position, so undoing to the saved state is clean
 }

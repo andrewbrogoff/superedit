@@ -9,8 +9,8 @@ compares its answers with those of the Rust code. It reads one case from each li
 Everything is a decimal number. Numbers are separated by spaces, lists of numbers by `,`, and the parts of a case by `|`.
 A part may be empty, and extra spaces do no harm. There are three kinds of case:
 
-**`edits | text | operation | operation ...`** opens a text and does things to it. An operation is `undo`, `redo`, or the
-edits of one change. Each edit is a start, an end, and then the bytes to insert. The answer is the version, the text, and
+**`edits | text | operation | operation ...`** opens a text and does things to it. An operation is `undo`, `redo`, `cancel`, or
+the edits of one change. Each edit is a start, an end, and then the bytes to insert. The answer is the version, the text, and
 one part for each change that was made, which is what the journal holds:
 
     edits | 97 98 99 | 0 1 120 121, 2 3 | undo
@@ -48,6 +48,7 @@ def readOp (part : String) : Option Op :=
   match part.trimAscii.toString with
   | "undo" => some .undo
   | "redo" => some .redo
+  | "cancel" => some .cancel
   | edits => do some (.edit (← (← readLists edits).mapM readEdit))
 
 def readSelection : List Nat → Option Sel
