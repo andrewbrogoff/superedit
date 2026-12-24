@@ -125,7 +125,10 @@ impl Workspace {
     }
 
     pub(crate) fn note_failure(&mut self, spot: Spot, failure: Failure, cx: &mut Context<Self>) {
-        self.note(spot, explain(failure), cx);
+        let reason = explain(failure);
+        if !self.tools.is_told(&reason) {
+            self.note(spot, reason, cx);
+        }
     }
 
     /// Whether the user is still at this place, with the keyboard in the text.

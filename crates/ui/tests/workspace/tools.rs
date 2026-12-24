@@ -2,7 +2,7 @@
 
 use crate::fake::Fake;
 use crate::screen::{Screen, empty_folder};
-use protocol::{Event, ToolState};
+use protocol::{Event, Failure, ToolState};
 
 fn say(fake: &Fake, screen: &mut Screen, name: &str, state: ToolState) {
     fake.say(Event::Tool { name: name.into(), state }, screen);
@@ -52,6 +52,30 @@ fn a_dismissed_problem_does_not_come_back() {
     say(&fake, &mut screen, "clangd", missing("install it"));
     say(&fake, &mut screen, "ty", stopped("it crashed"));
     assert!(screen.sees("notice:clangd: install it") && screen.sees("notice:ty: it crashed"));
+}
+
+#[test]
+fn a_missing_tool_is_not_told_again_by_each_question() {
+    let fake = Fake::with_files(&[("a.py", "one")]);
+    let mut screen = fake.open(&empty_folder("tools-questions"));
+    screen.double_click("tree:a.py");
+    fake.work(&mut screen);
+    let unsupported = || Err(Failure::Unsupported("install it".into()));
+    say(&fake, &mut screen, "ty", missing("install it"));
+    for key in ["ctrl-b", "ctrl-space"] {
+        screen.press(key);
+        fake.answer(unsupported(), &mut screen);
+        assert!(screen.sees("notice:ty: install it") && !screen.sees("popup"));
+    }
+    screen.press("shift-f6").type_text("two").press("enter");
+    fake.answer(unsupported(), &mut screen);
+    assert!(screen.sees("notice:one was not renamed, and nothing was changed."));
+    // Without the line, a key that does nothing would be a riddle.
+    screen.click("button:Dismiss").click("button:Dismiss");
+    assert!(!screen.sees("notice:ty: install it"));
+    screen.press("ctrl-b");
+    fake.answer(unsupported(), &mut screen);
+    assert!(screen.sees("note:install it"));
 }
 
 #[test]

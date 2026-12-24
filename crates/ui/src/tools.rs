@@ -34,6 +34,11 @@ impl Tools {
         problems.filter(|problem| !self.dismissed.contains(problem))
     }
 
+    /// Whether a line at the bottom says this already. A question to a missing tool fails for the same reason that the line gives.
+    pub fn is_told(&self, reason: &str) -> bool {
+        self.problems().any(|(_, told)| told == reason)
+    }
+
     /// The names of the tools that are starting, such as `ty, clangd`.
     pub fn starting(&self) -> Option<String> {
         let starting = self.not_ready.iter().filter(|(_, state)| **state == ToolState::Starting);

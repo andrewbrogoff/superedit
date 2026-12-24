@@ -75,7 +75,9 @@ impl Workspace {
             let _ = workspace.update(cx, |workspace, cx| {
                 workspace.renaming = None;
                 if let Err(failure) = result {
-                    workspace.tell(format!("{old} was not renamed, and nothing was changed: {}", explain(failure)), cx);
+                    let reason = Some(explain(failure)).filter(|reason| !workspace.tools.is_told(reason));
+                    let reason = reason.map_or(".".into(), |reason| format!(": {reason}"));
+                    workspace.tell(format!("{old} was not renamed, and nothing was changed{reason}"), cx);
                 }
                 cx.notify();
             });
