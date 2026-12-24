@@ -103,11 +103,11 @@ impl Server {
         };
         let reason = match self {
             Self::Ty => {
-                let project = file.ancestors().skip(1).find(|folder| folder.join("pyproject.toml").is_file());
-                project.filter(|project| project.join("src").is_dir()).and_then(part).map(|part| {
+                let nearest = file.ancestors().skip(1).find(|folder| folder.join("pyproject.toml").is_file());
+                nearest.filter(|folder| folder.join("src").is_dir()).and_then(part).map(|part| {
                     format!(
-                        "Other files in `{part}` may have been missed, because ty does not read the pyproject.toml there. \
-                         Open `{part}` itself to rename in all of them."
+                        "Other files may have been missed, because ty does not read the pyproject.toml in `{part}`. \
+                         Look for the old name there too. If `{part}` is installed in the .venv of the open folder, ty finds everything."
                     )
                 })
             }
