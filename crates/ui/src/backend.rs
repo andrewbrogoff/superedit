@@ -8,7 +8,7 @@ use crate::document::explain;
 use crate::workspace::Workspace;
 use futures::{StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
-use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi, ToolState};
+use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi};
 use std::{
     collections::HashMap,
     io, mem,
@@ -105,7 +105,7 @@ impl Workspace {
         };
         self.backend.start_error = None;
         self.backend.outbox = Some(outbox);
-        self.tool_problems.clear();
+        self.tools.clear();
         self.forget_problems(cx); // The tools that found them ended too, and the new ones do not know what to take back.
         self.backend.listening = cx.spawn_in(window, async move |workspace, cx| {
             while let Some(message) = receive.next().await {
@@ -232,14 +232,5 @@ impl Workspace {
             }
             Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
         }
-    }
-
-    fn tool_changed(&mut self, name: String, state: ToolState, cx: &mut Context<Self>) {
-        match state {
-            ToolState::Starting | ToolState::Ready => self.tool_problems.remove(&name),
-            ToolState::Missing { hint } => self.tool_problems.insert(name, hint),
-            ToolState::Stopped { last_error } => self.tool_problems.insert(name, last_error),
-        };
-        cx.notify();
     }
 }

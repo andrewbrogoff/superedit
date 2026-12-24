@@ -13,7 +13,9 @@ impl Workspace {
         let bar = div().h(px(30.0)).flex_none().flex().items_center().gap(px(18.0)).px_4().border_t_1();
         let bar = bar.border_color(rgb(theme.border)).text_color(rgb(theme.faint_text)).text_size(px(12.0));
         let part = |name, text: String| div().debug_selector(|| format!("{name}:{text}")).child(text).flex_none();
-        let work = self.renaming.as_ref().map(|name| part("work", format!("Renaming {name}…")));
+        let renaming = self.renaming.as_ref().map(|name| part("work", format!("Renaming {name}…")));
+        let starting = self.tools.starting().map(|names| part("work", format!("Starting {names}…")));
+        let work = [starting, renaming].into_iter().flatten();
         let Some(editor) = self.editor() else { return bar.children(work) };
         let editor = editor.read(cx);
         // If there is little room, the start of the path is cut, because the name of the file is at its end.

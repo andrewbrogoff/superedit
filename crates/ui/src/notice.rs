@@ -11,8 +11,8 @@ use crate::theme::theme;
 use crate::title_bar;
 use crate::workspace::Workspace;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role, Stateful, Window,
-    div, prelude::*, px, rgb, rgba,
+    App, Context, ElementId, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role,
+    Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
 
 /// The lines at the bottom.
@@ -61,8 +61,12 @@ impl Workspace {
             let text = if renamed == 1 { "1 file".into() } else { format!("{renamed} files") };
             add(format!("The rename is not saved yet in {text}."), Some(save));
         }
-        for (tool, problem) in &self.tool_problems {
-            add(format!("{tool}: {problem}"), None);
+        for problem in self.tools.problems() {
+            let (tool, reason) = &problem;
+            let (id, text) = (format!("dismiss {tool}"), format!("{tool}: {reason}"));
+            let dismiss = button(ElementId::Name(id.into()), "Dismiss", cx)
+                .on_click(cx.listener(move |workspace, _, _, cx| workspace.dismiss_tool(problem.clone(), cx)));
+            add(text, Some(dismiss));
         }
         if self.store.is_some() && self.trusted != Some(true) {
             let trust = button("trust", "Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {

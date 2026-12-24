@@ -29,6 +29,7 @@ mod status;
 mod tabs;
 mod theme;
 mod title_bar;
+mod tools;
 mod tree;
 mod trust;
 mod workspace;

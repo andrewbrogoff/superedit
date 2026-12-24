@@ -308,3 +308,6 @@ As an example, someone renames a function in a Rust file.
    project, a warning says so.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
+
+A `Tool` event says when a server starts, is ready, stops or is missing. [`tools`](../crates/ui/src/tools.rs) shows that in the status bar, or as a line
+that the user has to dismiss only once.

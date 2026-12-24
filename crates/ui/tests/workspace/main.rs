@@ -24,4 +24,5 @@ mod speed;
 mod status;
 mod themes;
 mod title_bar;
+mod tools;
 mod tree;

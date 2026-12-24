@@ -2,7 +2,8 @@
 //! another program changes a file.
 //!
 //! The other files add to the same [`Workspace`]: `backend` talks to the second process, `tree` shows the files, `tabs` the
-//! documents, and `notice` what the user has to know or decide.
+//! documents, and `notice` what the user has to know or decide. What language servers know is in `problems`, `completion`,
+//! `definition` and `rename`.
 //!
 //! The rule behind this file: what a file holds is known only from reading it. News of a change just makes the backend read it again.
 //! So news may be late, repeated or wrong for a moment, and nothing on the screen flickers.
@@ -18,6 +19,7 @@ use crate::panel::FIRST_HEIGHT;
 use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::theme::set_appearance;
+use crate::tools::Tools;
 use crate::tree::Tree;
 use crate::{Link, trust};
 use gpui::{
@@ -25,7 +27,7 @@ use gpui::{
     prelude::*,
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
-use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc, time::Duration};
+use std::{io, path::Path, path::PathBuf, rc::Rc, time::Duration};
 use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
@@ -64,8 +66,7 @@ pub struct Workspace {
     pub(crate) renamed: Vec<EntityId>,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
-    /// What outside tools cannot do at the moment, by the name of the tool.
-    pub(crate) tool_problems: BTreeMap<String, String>,
+    pub(crate) tools: Tools,
     /// Sends the newest texts to the backend after a short pause.
     sync: Task<()>,
     /// Tries to start failed journals again. `None` while all work.
@@ -119,7 +120,7 @@ impl Workspace {
             renaming: None,
             renamed: Vec::new(),
             messages: Vec::new(),
-            tool_problems: BTreeMap::new(),
+            tools: Tools::default(),
             sync: Task::ready(()),
             repair: None,
             closing: Vec::new(),
