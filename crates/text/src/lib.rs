@@ -5,6 +5,16 @@
 //!
 //! Offsets count UTF-8 bytes from the start of the document, because that is how Rust stores text.
 //! [`Point`] is the other way to name a place, used when talking to language servers.
+//!
+//! Start at [`Buffer`], which is an open document. It is built from three files of small functions: `selection` keeps selections
+//! apart, `motion` finds where the caret goes, and `history` makes changes and takes them back.
+
+mod buffer;
+mod history;
+mod motion;
+mod selection;
+
+pub use buffer::Buffer;
 
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -62,13 +72,17 @@ pub enum Group {
     /// One undo takes back this edit alone.
     New,
     /// One undo takes back this edit together with the one before it.
+    ///
+    /// Typing and deleting at the carets still start a new step if, since the last edit, a caret was moved, something was
+    /// undone or redone, or the document was saved. [`Buffer::edit`] always joins, because it does not depend on the carets:
+    /// an input method moves the caret within the word it is composing, and the whole word must be one step.
     Join,
 }
 
 /// Why an edit or a selection was refused. The document is unchanged.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditError {
-    /// It reaches past the end of the document.
+    /// It reaches past the end of the document, or ends before it starts.
     OutOfBounds,
     /// It would cut a character in half.
     NotCharBoundary,
@@ -78,7 +92,7 @@ pub enum EditError {
     TooLarge,
 }
 
-/// A way to move the caret.
+/// A way to move the caret. It never stops inside a visible character, however many `char`s that has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
     /// One visible character back.
@@ -89,9 +103,11 @@ pub enum Motion {
     Up,
     /// One line down.
     Down,
-    /// To the start of this word or the previous one.
+    /// To the start of this word or the previous one. A run of symbols, such as `+=`, counts as a word.
+    /// It stops at the start of the line; from there, it goes to the end of the line above.
     WordLeft,
-    /// To the end of this word or the next one.
+    /// To the end of this word or the next one. A run of symbols counts as a word.
+    /// It stops at the end of the line; from there, it goes to the start of the line below.
     WordRight,
     /// To the start of the line.
     LineStart,

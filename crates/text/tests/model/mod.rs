@@ -1,0 +1,399 @@
+//! A second, much simpler editor to compare [`Buffer`] with. It keeps the text in a plain `String`, and copies all of it for undo.
+//!
+//! [`run`] turns bytes into an editing session, does it with both, and compares them after every action.
+//! The property tests and the fuzz target `edits` both use it, so a crash found by the fuzzer can be replayed as a test.
+
+use text::{Buffer, Change, Edit, Group, Motion, Point, Selection};
+use unicode_segmentation::UnicodeSegmentation;
+
+/// Text that has caused trouble in editors: every line ending, and characters made of several bytes, units or `char`s.
+const PIECES: [&str; 16] = [
+    "a",
+    "word ",
+    "x_1",
+    "\n",
+    "\r",
+    "\r\n",
+    "é",
+    "e\u{301}",
+    "😀",
+    "👨‍👩‍👧",
+    "🇩🇪",
+    "\t",
+    "\u{feff}",
+    "+= ",
+    "中文",
+    "\u{200d}",
+];
+
+/// The bytes that decide what happens. When they run out, the rest are zeros.
+struct Choices<'a>(&'a [u8]);
+
+impl Choices<'_> {
+    fn byte(&mut self) -> usize {
+        let Some((first, rest)) = self.0.split_first() else { return 0 };
+        self.0 = rest;
+        usize::from(*first)
+    }
+
+    fn text(&mut self, most_pieces: usize) -> String {
+        let count = self.byte() % (most_pieces + 1);
+        (0..count).map(|_| PIECES[self.byte() % PIECES.len()]).collect()
+    }
+
+    /// Chooses an offset, nearly always a valid one.
+    fn offset(&mut self, text: &str) -> usize {
+        let anywhere = (self.byte() * 256 + self.byte()) % (text.len() + 2);
+        if self.byte() == 255 { anywhere } else { text.floor_char_boundary(anywhere) }
+    }
+
+    fn group(&mut self) -> Group {
+        if self.byte().is_multiple_of(2) { Group::Join } else { Group::New }
+    }
+
+    fn motion(&mut self) -> Motion {
+        use Motion::*;
+        let lines = (self.byte() % 5) as u32;
+        let all = [
+            Left,
+            Right,
+            Up,
+            Down,
+            WordLeft,
+            WordRight,
+            LineStart,
+            LineEnd,
+            PageUp(lines),
+            PageDown(lines),
+            Start,
+            End,
+        ];
+        all[self.byte() % all.len()]
+    }
+}
+
+/// Splits text into lines the way language servers do: at LF, CR LF and CR.
+fn lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut rest = text;
+    while let Some(end) = rest.find(['\r', '\n']) {
+        lines.push(&rest[..end]);
+        rest = &rest[end..];
+        rest = rest.strip_prefix("\r\n").unwrap_or_else(|| &rest[1..]);
+    }
+    lines.push(rest);
+    lines
+}
+
+fn splits_crlf(text: &str, offset: usize) -> bool {
+    text[..offset].ends_with('\r') && text[offset..].starts_with('\n')
+}
+
+fn start(selection: &Selection) -> usize {
+    selection.anchor.min(selection.head)
+}
+
+fn end(selection: &Selection) -> usize {
+    selection.anchor.max(selection.head)
+}
+
+/// Carries out a change on a plain string, and checks what the change says it removed.
+fn carry_out(text: &str, change: &Change) -> String {
+    assert_eq!(change.edits.len(), change.removed.len());
+    let mut result = String::new();
+    let mut done = 0;
+    for (edit, removed) in change.edits.iter().zip(&change.removed) {
+        assert_eq!(&text[edit.range.clone()], removed);
+        result += &text[done..edit.range.start];
+        result += &edit.insert;
+        done = edit.range.end;
+    }
+    result + &text[done..]
+}
+
+/// The text and the selections at one time.
+type Moment = (String, Vec<Selection>);
+
+struct Model {
+    text: String,
+    /// For each undo step, how things were right before and right after it.
+    undo: Vec<[Moment; 2]>,
+    redo: Vec<[Moment; 2]>,
+    burst_over: bool,
+    /// The text at every version so far.
+    versions: Vec<String>,
+    saved: String,
+}
+
+/// Runs the editing session that `bytes` describe. Panics if [`Buffer`] and the model ever disagree.
+pub fn run(bytes: &[u8]) {
+    let mut choices = Choices(bytes);
+    // The rope keeps text in pieces of about a thousand bytes, so make some texts long enough to need several.
+    let original = choices.text(40).repeat(if choices.byte() % 8 == 7 { 12 } else { 1 });
+    let mut buffer = Buffer::new(&original).unwrap();
+    let mut model = Model {
+        text: original.clone(),
+        undo: Vec::new(),
+        redo: Vec::new(),
+        burst_over: false,
+        versions: vec![original.clone()],
+        saved: original.clone(),
+    };
+    while !choices.0.is_empty() {
+        act(&mut choices, &mut buffer, &mut model);
+        compare(&buffer, &model);
+    }
+    compare_positions(&buffer, &model.text);
+
+    while buffer.undo().is_some() {}
+    assert_eq!(buffer.text(), original, "undoing everything");
+    let end = model.redo.first().map_or(model.text, |[_, (text, _)]| text.clone());
+    while buffer.redo().is_some() {}
+    assert_eq!(buffer.text(), end, "redoing everything");
+}
+
+fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
+    let before = buffer.selections().to_vec();
+    match choices.byte() % 16 {
+        0..4 => {
+            let insert = choices.text(3);
+            let group = choices.group();
+            let change = buffer.insert(&insert, group).unwrap();
+            let first_line = lines(&model.text)[0].len();
+            let ending = ["\r\n", "\r", "\n"].into_iter().find(|ending| model.text[first_line..].starts_with(ending));
+            let insert = lines(&insert).join(ending.unwrap_or("\n"));
+            let ranges = before.iter().map(|selection| start(selection)..end(selection)).collect();
+            model.type_over(ranges, &insert, buffer, &change, before, group);
+            model.expect_carets(buffer, &change);
+        }
+        4..7 => {
+            let (motion, group) = (choices.motion(), choices.group());
+            // A caret deletes exactly what Shift and the same motion would select.
+            let mut selecting = Buffer::new(&model.text).unwrap();
+            let (carets, mut doomed): (Vec<_>, Vec<_>) = before.iter().partition(|caret| caret.anchor == caret.head);
+            if !carets.is_empty() {
+                selecting.set_selections(carets).unwrap();
+                selecting.move_selections(motion, true);
+                doomed.extend(selecting.selections());
+            }
+            selecting.set_selections(doomed).unwrap();
+            let ranges = selecting.selections().iter().map(|selection| start(selection)..end(selection)).collect();
+            let change = buffer.delete(motion, group);
+            model.type_over(ranges, "", buffer, &change, before, group);
+            model.expect_carets(buffer, &change);
+        }
+        7..10 => {
+            let count = choices.byte() % 5;
+            let edits: Vec<Edit> = (0..count)
+                .map(|_| {
+                    let (one, other) = (choices.offset(&model.text), choices.offset(&model.text));
+                    let ordered = one.min(other)..one.max(other);
+                    let range = if choices.byte() == 255 { one..other } else { ordered };
+                    Edit { range, insert: choices.text(2) }
+                })
+                .collect();
+            let group = choices.group();
+            let mut sorted = edits.clone();
+            sorted.sort_by_key(|edit| (edit.range.start, edit.range.end));
+            let valid = edits.iter().all(|edit| model.text.get(edit.range.clone()).is_some())
+                && sorted.is_sorted_by(|one, next| one.range.end <= next.range.start);
+            match buffer.edit(edits, group) {
+                Ok(change) => {
+                    assert!(valid, "accepted bad edits: {sorted:?}");
+                    sorted.retain(|edit| !edit.range.is_empty() || !edit.insert.is_empty());
+                    assert_eq!(change.edits, sorted);
+                    model.record(buffer, &change, before, group == Group::Join);
+                }
+                Err(error) => assert!(!valid, "{error:?} for {sorted:?}"),
+            }
+        }
+        10 => {
+            let change = buffer.undo();
+            assert_eq!(change.is_some(), !model.undo.is_empty());
+            if let (Some(change), Some(step)) = (change, model.undo.pop()) {
+                model.return_to(buffer, &change, &step[0]);
+                model.redo.push(step);
+            }
+        }
+        11 => {
+            let change = buffer.redo();
+            assert_eq!(change.is_some(), !model.redo.is_empty());
+            if let (Some(change), Some(step)) = (change, model.redo.pop()) {
+                model.return_to(buffer, &change, &step[1]);
+                model.undo.push(step);
+            }
+        }
+        12..14 => {
+            let count = 1 + choices.byte() % 5;
+            let wanted: Vec<Selection> = (0..count)
+                .map(|_| Selection { anchor: choices.offset(&model.text), head: choices.offset(&model.text) })
+                .collect();
+            let valid = wanted.iter().all(|selection| model.text.get(start(selection)..end(selection)).is_some());
+            assert_eq!(buffer.set_selections(wanted.clone()).is_ok(), valid);
+            if valid {
+                model.burst_over = true;
+                for offset in 0..=model.text.len() {
+                    let covered = |list: &[Selection]| list.iter().any(|one| (start(one)..=end(one)).contains(&offset));
+                    // Next to CR LF, a selection may have grown or shrunk by one byte so that it does not split it.
+                    let near_crlf = offset > 0 && model.text.as_bytes()[offset - 1..].starts_with(b"\r\n")
+                        || model.text.as_bytes()[offset..].starts_with(b"\r\n");
+                    assert!(near_crlf || covered(buffer.selections()) == covered(&wanted), "{offset} in {wanted:?}");
+                }
+            }
+        }
+        14 => {
+            let (motion, extend) = (choices.motion(), choices.byte().is_multiple_of(2));
+            buffer.move_selections(motion, extend);
+            model.burst_over = true;
+            model.expect_motion(buffer, &before, motion, extend);
+        }
+        _ => {
+            // Usually the current version; sometimes an older one, as when the user types while a save is running.
+            let version = model.versions.len() - 1 - (choices.byte() % 4).min(model.versions.len() - 1);
+            buffer.mark_saved(version as u64);
+            model.saved = model.versions[version].clone();
+            model.burst_over = true;
+            assert!(!buffer.is_dirty() || model.saved != model.text || version + 1 < model.versions.len());
+        }
+    }
+}
+
+impl Model {
+    /// Expects `change` to replace each of `ranges` with `insert`.
+    fn type_over(
+        &mut self,
+        ranges: Vec<std::ops::Range<usize>>,
+        insert: &str,
+        buffer: &Buffer,
+        change: &Change,
+        before: Vec<Selection>,
+        group: Group,
+    ) {
+        let mut expected = self.text.clone();
+        for range in ranges.into_iter().rev() {
+            expected.replace_range(range, insert);
+        }
+        assert_eq!(carry_out(&self.text, change), expected);
+        self.record(buffer, change, before, group == Group::Join && !self.burst_over);
+    }
+
+    /// Follows a change that starts or joins an undo step.
+    fn record(&mut self, buffer: &Buffer, change: &Change, selections: Vec<Selection>, joins: bool) {
+        let version = self.versions.len() as u64;
+        if change.edits.is_empty() {
+            assert_eq!((change.before, change.after), (version - 1, version - 1));
+            return;
+        }
+        let mut before = (self.text.clone(), selections);
+        self.follow(change);
+        if joins && let Some(last) = self.undo.pop() {
+            [before, _] = last;
+        }
+        self.undo.push([before, (self.text.clone(), buffer.selections().to_vec())]);
+        self.redo.clear();
+        self.burst_over = false;
+    }
+
+    /// Follows an undo or redo, which should lead to `moment`.
+    fn return_to(&mut self, buffer: &Buffer, change: &Change, moment: &Moment) {
+        self.follow(change);
+        assert_eq!((&self.text, buffer.selections()), (&moment.0, moment.1.as_slice()));
+        self.burst_over = true;
+    }
+
+    fn follow(&mut self, change: &Change) {
+        let version = self.versions.len() as u64;
+        assert_eq!((change.before, change.after), (version - 1, version));
+        self.text = carry_out(&self.text, change);
+        self.versions.push(self.text.clone());
+    }
+
+    /// After typing, there is a caret behind each edit and nothing is selected.
+    fn expect_carets(&self, buffer: &Buffer, change: &Change) {
+        assert!(buffer.selections().iter().all(|caret| caret.anchor == caret.head));
+        let (mut added, mut removed) = (0, 0);
+        for edit in &change.edits {
+            added += edit.insert.len();
+            removed += edit.range.len();
+            let mut caret = edit.range.start + added + edit.range.len() - removed;
+            if splits_crlf(&self.text, caret) {
+                caret -= 1;
+            }
+            assert!(buffer.selections().iter().any(|one| one.head == caret), "no caret at {caret}");
+        }
+    }
+
+    fn expect_motion(&self, buffer: &Buffer, before: &[Selection], motion: Motion, extend: bool) {
+        let mut stops: Vec<usize> = self.text.grapheme_indices(true).map(|(offset, _)| offset).collect();
+        stops.push(self.text.len());
+        let is_collapse = |one: &Selection| !extend && one.anchor != one.head;
+        for old in before.iter().filter(|one| !is_collapse(one)) {
+            let expected = match motion {
+                Motion::Left => stops.iter().rfind(|stop| **stop < old.head).copied().unwrap_or(0),
+                Motion::Right => stops.iter().find(|stop| **stop > old.head).copied().unwrap_or(self.text.len()),
+                _ => continue,
+            };
+            assert!(buffer.selections().iter().any(|new| (start(new)..=end(new)).contains(&expected)));
+        }
+        if !before.iter().any(is_collapse) {
+            // When growing selections meet, the caret can end up at the anchor of one of them, and an anchor can be anywhere.
+            let was_anchor = |head| extend && before.iter().any(|old| old.anchor == head);
+            for Selection { head, .. } in buffer.selections() {
+                assert!(stops.contains(head) || was_anchor(*head), "{motion:?} stopped inside a visible character");
+            }
+        }
+        assert!(extend || buffer.selections().iter().all(|one| one.anchor == one.head));
+    }
+}
+
+fn compare(buffer: &Buffer, model: &Model) {
+    let text = &model.text;
+    assert_eq!(&buffer.text(), text);
+    assert_eq!(buffer.len(), text.len());
+    assert_eq!(buffer.version() as usize, model.versions.len() - 1);
+    let expected = lines(text);
+    assert_eq!(buffer.line_count(), expected.len());
+    for (index, line) in expected.iter().enumerate() {
+        assert_eq!(buffer.line(index).as_deref(), Some(*line));
+    }
+
+    let selections = buffer.selections();
+    assert!(!selections.is_empty());
+    assert!(selections.is_sorted_by(|one, next| end(one) < start(next)), "{selections:?} touch");
+    for offset in selections.iter().flat_map(|one| [one.anchor, one.head]) {
+        assert!(text.is_char_boundary(offset) && !splits_crlf(text, offset), "bad place {offset}");
+    }
+
+    // Saying "saved" about other text would lose work, so this must never happen.
+    assert!(buffer.is_dirty() || model.saved == *text);
+}
+
+/// Compares every way to name a place with counting from the start of the text, at every offset and one past the end.
+fn compare_positions(buffer: &Buffer, text: &str) {
+    let (mut units, mut line, mut line_start) = (0, 0, 0);
+    for offset in 0..=text.len() {
+        if !text.is_char_boundary(offset) {
+            assert_eq!((buffer.point(offset), buffer.offset_to_utf16(offset)), (None, None));
+            continue;
+        }
+        assert_eq!(buffer.offset_to_utf16(offset), Some(units));
+        assert_eq!(buffer.utf16_to_offset(units), Some(offset));
+        let point = Point { line, utf16: units as u32 - line_start };
+        assert_eq!(buffer.point(offset), Some(point));
+        // Language servers cannot name the place between CR and LF. They mean the end of the line.
+        let named = if splits_crlf(text, offset) { offset - 1 } else { offset };
+        assert_eq!(buffer.offset(point), Some(named));
+
+        let Some(character) = text[offset..].chars().next() else { continue };
+        units += character.len_utf16();
+        if character == '\n' || character == '\r' && !text[offset..].starts_with("\r\n") {
+            line += 1;
+            line_start = units as u32;
+        }
+    }
+    let past = text.len() + 1;
+    assert_eq!(
+        (buffer.point(past), buffer.offset_to_utf16(past), buffer.utf16_to_offset(units + 1)),
+        (None, None, None)
+    );
+}
