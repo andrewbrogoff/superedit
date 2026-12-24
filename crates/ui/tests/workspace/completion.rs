@@ -266,7 +266,7 @@ fn a_suggestion_can_fill_a_document_but_not_more() {
 
     let (fake, mut screen) = open("\n");
     screen.press("ctrl ctrl-up").type_text("x");
-    fake.answer(suggest(0, &half), &mut screen);
+    fake.answer(suggest(0, &format!("{half}x")), &mut screen);
     screen.press("enter");
     assert!(screen.sees("question:This text is too large"));
     screen.click("button:OK").shows("x\nx");
