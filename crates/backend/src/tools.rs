@@ -48,8 +48,8 @@ fn find_on_path(program: &str) -> Option<String> {
     env::split_paths(&path)
         // An entry like "." would mean a different folder each time, perhaps the opened one.
         .filter(|folder| folder.is_absolute())
-        // On Windows, tools installed by npm are `.cmd` files.
-        .flat_map(|folder| [EXE_SUFFIX, ".cmd"].map(|suffix| folder.join(format!("{program}{suffix}"))))
+        // On Windows, tools installed by npm are `.cmd` files. The user's setting may name the ending already.
+        .flat_map(|folder| [EXE_SUFFIX, ".cmd", ""].map(|suffix| folder.join(format!("{program}{suffix}"))))
         .find(|file| file.is_file())?
         .into_os_string()
         .into_string()

@@ -141,10 +141,14 @@ fn the_size_limit_is_the_same_for_reading_and_saving() {
 
     assert_eq!(interface.save(&file, &too_large, Some(stamp(&largest))), Err(Failure::TooLarge));
     assert!(fs::read_to_string(&file).unwrap() == largest);
+    assert_eq!(interface.save(&file, "small", Some(stamp(&largest))), saved("small"));
+
     fs::write(&file, &too_large).unwrap();
     assert_eq!(read(&mut interface, &file), Err(Failure::TooLarge));
-    // Another program made the file larger than we can open. That is a change like any other, and must not be overwritten.
-    assert_eq!(interface.save(&file, "small", Some(stamp(&largest))), Err(Failure::Conflict));
+    // Its stamp says nothing about what comes after the start, so not even the right one allows to replace it.
+    let answer = interface.save(&file, "small", Some(stamp(&too_large)));
+    assert!(is_failure_about(&answer, "has grown past the size"), "{answer:?}");
+    assert!(fs::read_to_string(&file).unwrap() == too_large);
 }
 
 #[test]
@@ -381,16 +385,13 @@ mod unix {
         let was_noticed = (0..200).any(|_| {
             fs::write(&file, "old").unwrap();
             let id = interface.request(save_request(&file, &ours, Some(stamp("old"))));
-            // The temporary file shows that the first look is over.
-            let start = Instant::now();
-            while names_in(&folder).len() < 2 && fs::metadata(&file).unwrap().len() == 3 {
-                assert!(start.elapsed() < support::PATIENCE, "nothing was written");
-            }
+            support::wait_for_writing(&file, 3);
             fs::write(&file, "theirs").unwrap();
             interface.answer(id) == Err(Failure::Conflict)
         });
         assert!(was_noticed);
         assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+        assert_eq!(names_in(&folder), ["file.txt"]);
     }
 
     /// Whoever opens the temporary file while everyone may do so can read the text that is written into it afterwards.

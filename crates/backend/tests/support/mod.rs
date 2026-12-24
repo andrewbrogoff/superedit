@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 /// How long a test waits for something that must happen. Only a broken backend takes this long, however slow the machine is.
@@ -135,6 +135,14 @@ pub fn save_request(path: &Path, text: &str, expected: Option<Stamp>) -> Request
     Request::Save { snapshot: Snapshot { path: text_of(path), version: 7, text: text.into() }, expected }
 }
 
+/// Waits until a save of `file` has made its temporary file, or is over already. Before it, the file had `old_size` bytes.
+pub fn wait_for_writing(file: &Path, old_size: u64) {
+    let start = Instant::now();
+    while names_in(file.parent().unwrap()).len() < 2 && fs::metadata(file).unwrap().len() == old_size {
+        assert!(start.elapsed() < PATIENCE, "nothing was written");
+    }
+}
+
 pub fn saved(text: &str) -> Result<Response, Failure> {
     Ok(Response::Saved { version: 7, stamp: stamp(text) })
 }
@@ -148,15 +156,28 @@ pub fn text_of(path: &Path) -> String {
     path.components().collect::<PathBuf>().into_os_string().into_string().unwrap()
 }
 
-/// Makes an empty folder for one test. What an earlier run left there is deleted.
+/// Makes an empty folder for one test. What an earlier run left there is deleted, even if that run was stopped halfway.
 pub fn empty_folder(name: &str) -> PathBuf {
     let folder = PathBuf::from(text_of(&Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)));
-    // A run that was stopped halfway may have left it closed for new files.
     #[cfg(unix)]
-    let _ = fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(0o755));
-    let _ = fs::remove_dir_all(&folder);
+    open_folders(&folder);
+    if let Err(error) = fs::remove_dir_all(&folder) {
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{}: {error}", folder.display());
+    }
     fs::create_dir_all(&folder).unwrap();
     folder
+}
+
+/// Some tests take away the right to change a folder, and then nobody can delete what is in it.
+#[cfg(unix)]
+fn open_folders(folder: &Path) {
+    let _ = fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o755));
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        // A link is not a folder here, so nothing outside is touched.
+        if entry.file_type().unwrap().is_dir() {
+            open_folders(&entry.path());
+        }
+    }
 }
 
 /// The names in a folder, sorted.

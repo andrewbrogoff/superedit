@@ -115,8 +115,9 @@ The backend will call this crate when the user starts the debugger. It already w
 2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
    when the interface repeats a save because the backend died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
+   A file that has grown too large to open is an error, because its stamp covers only the start.
 4. Otherwise it writes the text to a temporary file beside the real one, with the same group and permissions.
-5. It looks at the stamp once more. Then the temporary file takes the real one's name in one step. Whoever looks sees the old file or the
+5. It looks at the file once more, as in steps 2 and 3. Then the temporary file takes the real one's name in one step. Whoever looks sees the old file or the
    new one, never a mix.
 6. If anything goes wrong, all of this is repeated from step 2 for about a second. Another program may block a file for a moment, and may
    change it meanwhile.

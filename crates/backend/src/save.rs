@@ -7,8 +7,6 @@
 //! - If the file has a second name (a hard link), that name keeps the old content.
 //! - If another program writes in the instant between our last look at the file and the swap, its change is lost.
 //!   Rights and links are looked at earlier: if they change while the text is being written, that is not noticed.
-//! - Of a file larger than a document only the start is compared. A change further back is not noticed when the user chooses
-//!   to overwrite the file.
 //! - A file in a folder where we may not create files cannot be saved, even if the file itself is writable.
 //! - Access lists and extended attributes are not kept. On Windows the new file takes the access list of its folder.
 //! - A file that belongs to someone else belongs to the user who saved it afterwards.
@@ -50,22 +48,41 @@ pub fn save(snapshot: &Snapshot, expected: Option<Stamp>) -> Result<Response, Fa
 /// After an error this starts from nothing, because whoever blocked the file may have changed anything about it.
 fn write(path: &Path, text: &[u8], expected: Option<Stamp>) -> io::Result<bool> {
     let target = follow_links(path)?;
-    let disk = read_if_exists(&target)?;
-    if disk.as_deref() == Some(text) {
-        return Ok(true);
-    }
-    if disk.as_deref().map(Stamp::of) != expected {
-        return Ok(false);
+    if let Some(answer) = look(&target, text, expected)? {
+        return Ok(answer);
     }
     // Replacing a file needs no permission to write to it. So ask for that here, or we would overwrite read-only files.
-    let old = disk.map(|_| open_regular(&target, OpenOptions::new().write(true))).transpose()?;
+    let old = expected.map(|_| open_regular(&target, OpenOptions::new().write(true))).transpose()?;
     let (temporary, file) = create_temporary(&target, old.is_some())?;
-    let result = fill(file, old, text).and_then(|()| replace(&temporary, &target, expected));
-    // After a success its name is free again, and another superedit may be using it already.
-    if result.is_err() {
+    // Look again, because writing a large text takes time.
+    let result = fill(file, old, text).and_then(|()| look(&target, text, expected)).and_then(|answer| {
+        if answer.is_none() {
+            replace(&temporary, &target)?;
+        }
+        Ok(answer)
+    });
+    // Once the file is replaced, the temporary name is free again, and another superedit may be using it already.
+    if !matches!(result, Ok(None)) {
         let _ = fs::remove_file(&temporary);
     }
-    result.map(|()| true)
+    Ok(result?.unwrap_or(true))
+}
+
+/// Looks at the file on disk. Returns the answer of [`write()`] if there is one already, or `None` if the file is to be replaced.
+fn look(target: &Path, text: &[u8], expected: Option<Stamp>) -> io::Result<Option<bool>> {
+    let disk = match read_start(target) {
+        // A new document has no file yet.
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        result => Some(result?),
+    };
+    if disk.as_deref() == Some(text) {
+        return Ok(Some(true));
+    }
+    // Its stamp covers only the start, so a change further back would be lost.
+    if disk.as_ref().is_some_and(|disk| disk.len() > MAX_BYTES) {
+        return Err(io::Error::other("the file has grown past the size superedit can open"));
+    }
+    Ok((disk.as_deref().map(Stamp::of) != expected).then_some(false))
 }
 
 /// Finds the real file, so that saving through a link changes the file and keeps the link.
@@ -77,14 +94,6 @@ fn follow_links(path: &Path) -> io::Result<PathBuf> {
             Ok(folder.canonicalize()?.join(name))
         }
         found => found,
-    }
-}
-
-/// Reads a file. A new document has none yet.
-fn read_if_exists(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match read_start(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        result => result.map(Some),
     }
 }
 
@@ -110,9 +119,8 @@ fn create_temporary(target: &Path, replaces_a_file: bool) -> io::Result<(PathBuf
     }
 }
 
-/// Writes the text to the new file and waits until it is really on the disk.
+/// Gives the new file the rights of the old one, writes the text and waits until it is really on the disk.
 fn fill(mut file: File, old: Option<File>, text: &[u8]) -> io::Result<()> {
-    // Do this first, so that the text is never readable for more people than before.
     if let Some(old) = old {
         let old = old.metadata()?;
         let permissions = old.permissions();
@@ -138,11 +146,7 @@ fn keep_group(old: &Metadata, new: &File, mut permissions: Permissions) -> Permi
 }
 
 /// Puts the finished temporary file in the place of the real one.
-fn replace(temporary: &Path, target: &Path, expected: Option<Stamp>) -> io::Result<()> {
-    // Look again, because writing a large text takes time.
-    if read_if_exists(target)?.as_deref().map(Stamp::of) != expected {
-        return Err(io::Error::other("another program changed the file during the save"));
-    }
+fn replace(temporary: &Path, target: &Path) -> io::Result<()> {
     fs::rename(temporary, target)?;
     // Makes the new name survive a power cut. The save has already worked, so a file system that cannot do this is no error.
     #[cfg(unix)]

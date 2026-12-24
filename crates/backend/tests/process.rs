@@ -4,13 +4,13 @@
 
 mod support;
 
-use protocol::{Event, Request, ToolState};
+use protocol::{Event, Failure, Request, ToolState};
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{env, fs, io, thread};
-use support::{Interface, empty_folder, save_request, saved, stamp, text_of};
+use support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of, wait_for_writing};
 
 fn main() {
     let arguments: Vec<_> = env::args().skip(1).collect();
@@ -26,6 +26,9 @@ fn run_tests() {
         ("a_backend_killed_while_saving_leaves_the_old_file_or_the_new_one", killed_while_saving),
         ("tools_are_found_on_path_or_in_the_users_settings", finding_tools),
     ];
+    if cfg!(unix) {
+        tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
+    }
     if cfg!(target_os = "linux") {
         tests.push(("the_user_hears_that_changes_were_lost", lost_changes));
     }
@@ -134,7 +137,9 @@ fn finding_tools() {
     };
     let command = |program: &str, args: &[&str]| format!("Ok(ToolCommand {{ program: {program:?}, args: {args:?} }})");
 
-    assert_eq!(find("both"), command(&text_of(&first.join(on_both)), &["--stdio"]));
+    for name in ["both", on_both] {
+        assert_eq!(find(name), command(&text_of(&first.join(on_both)), &["--stdio"]));
+    }
     assert_eq!(find("from-npm"), command(&text_of(&second.join(from_npm)), &["--stdio"]));
     fs::write(settings.join("planted"), "").unwrap();
     assert!(find("planted").contains("planted was not found on PATH"));
@@ -160,26 +165,56 @@ fn watcher_problem(interface: &mut Interface) -> String {
     }
 }
 
+fn signal(child: &Child, name: &str) {
+    assert!(Command::new("kill").args([name, &child.id().to_string()]).status().unwrap().success());
+}
+
+/// Freezes the backend while it writes the text, until it is too late for another try.
+fn changed_while_saving() {
+    let folder = empty_folder("slow");
+    let file = folder.join("file.txt");
+    let ours = "x".repeat(text::MAX_BYTES);
+    let (child, mut interface) = start_backend();
+    for (change, right) in [("theirs", Err(Failure::Conflict)), (&ours, saved(&ours))] {
+        // Sometimes the save is over before it freezes. That cannot happen every time.
+        let was_right = (0..100).any(|_| {
+            fs::write(&file, "old").unwrap();
+            let id = interface.request(save_request(&file, &ours, Some(stamp("old"))));
+            wait_for_writing(&file, 3);
+            signal(&child, "-STOP");
+            let is_frozen = names_in(&folder).len() == 2;
+            if is_frozen {
+                fs::write(&file, change).unwrap();
+                thread::sleep(Duration::from_secs(1));
+            }
+            signal(&child, "-CONT");
+            let answer = interface.answer(id);
+            assert!(!matches!(answer, Err(Failure::Failed(_))), "{answer:?}");
+            is_frozen && answer == right
+        });
+        assert!(was_right);
+        assert!(fs::read_to_string(&file).unwrap() == change);
+        assert_eq!(names_in(&folder), ["file.txt"]);
+    }
+    end(child, interface);
+}
+
 /// Freezes the backend, so that more changes pile up in the system than it keeps for a program.
 fn lost_changes() {
     let folder = empty_folder("lost");
     let (child, mut interface) = start_backend();
     interface.open(&folder, false);
-    let signal = |name: &str| {
-        let status = Command::new("kill").args([name, &child.id().to_string()]).status().unwrap();
-        assert!(status.success());
-    };
     let limit: usize = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap().trim().parse().unwrap();
 
-    signal("-STOP");
+    signal(&child, "-STOP");
     // Two files in turn, because the system counts equal changes in a row as one.
-    for _ in 0..=limit / 2 {
+    for _ in 0..=limit {
         fs::write(folder.join("a"), "").unwrap();
         fs::write(folder.join("b"), "").unwrap();
     }
     // The news of this one is certainly lost. The backend must find the folder by itself.
     fs::create_dir(folder.join("made-meanwhile")).unwrap();
-    signal("-CONT");
+    signal(&child, "-CONT");
 
     let reason = watcher_problem(&mut interface);
     assert!(reason.contains("missed"), "{reason}");

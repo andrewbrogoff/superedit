@@ -150,7 +150,8 @@ pub enum Event {
     FileChanged {
         /// The file's path.
         path: String,
-        /// Its stamp now, or `None` if it is gone.
+        /// Its stamp now, or `None` if it is gone. If a whole folder goes away, only the folder may be named, and everything
+        /// below it is gone too.
         stamp: Option<Stamp>,
     },
     /// Something was added to or removed from a folder.
