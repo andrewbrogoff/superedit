@@ -126,7 +126,8 @@ impl Editor {
         let line_height = window.line_height();
         let column = column_width(window);
         let line_count = self.document.line_count();
-        let gutter = column * (line_count.to_string().len() + GUTTER_COLUMNS) as f32;
+        let columns = if self.document.is_field() { 0 } else { line_count.to_string().len() + GUTTER_COLUMNS };
+        let gutter = column * columns as f32;
         let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), bounds.bottom_right());
         let lines_in_view = f64::from(area.size.height / line_height);
         let lead = self.lead().head;
@@ -203,12 +204,9 @@ impl Editor {
         self.listen_for_mouse(window, cx);
 
         let theme = theme(cx);
-        let current = self.line_of(self.lead().head);
-        if let Some(row) = self.screen.rows.iter().find(|row| row.number == current) {
-            let whole_width = size(bounds.size.width, self.screen.line_height);
-            window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(theme.caret_line)));
+        if !self.document.is_field() {
+            self.paint_line_numbers(bounds, theme, window, cx);
         }
-        self.paint_line_numbers(current, theme, window, cx);
         window.with_content_mask(Some(ContentMask { bounds: self.screen.area }), |window| {
             self.paint_selections(theme, window);
             for row in &self.screen.rows {
@@ -240,7 +238,13 @@ impl Editor {
         });
     }
 
-    fn paint_line_numbers(&self, current: u32, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) {
+    /// Draws the line numbers, and a background for the line of the caret.
+    fn paint_line_numbers(&self, bounds: Bounds<Pixels>, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.line_of(self.lead().head);
+        if let Some(row) = self.screen.rows.iter().find(|row| row.number == current) {
+            let whole_width = size(bounds.size.width, self.screen.line_height);
+            window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(theme.caret_line)));
+        }
         let right = self.screen.area.left() - column_width(window) * 2.0;
         for row in &self.screen.rows {
             let colour = if row.number == current { theme.text } else { theme.line_number };

@@ -153,6 +153,8 @@ fn everything_in_the_window_is_easy_to_read_in_both_themes() {
         let mut window = Window::open(appearance);
         window.find_suggestions();
         window.is_easy_to_read(&["measure", "scale", "fn(Shape)"]);
+        window.press("escape end shift-f6");
+        window.is_easy_to_read(&["New name"]);
     }
 }
 
@@ -201,6 +203,8 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
     follows(&mut window);
     let mut window = Window::open(WindowAppearance::Dark);
     window.find_suggestions();
+    follows(&mut window);
+    window.press("escape end shift-f6");
     follows(&mut window);
 }
 

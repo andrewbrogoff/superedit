@@ -12,12 +12,14 @@ impl Workspace {
         let theme = theme(cx);
         let bar = div().h(px(30.0)).flex_none().flex().items_center().gap(px(18.0)).px_4().border_t_1();
         let bar = bar.border_color(rgb(theme.border)).text_color(rgb(theme.faint_text)).text_size(px(12.0));
-        let Some(editor) = self.editor() else { return bar };
-        let editor = editor.read(cx);
         let part = |name, text: String| div().debug_selector(|| format!("{name}:{text}")).child(text).flex_none();
+        let work = self.renaming.as_ref().map(|name| part("work", format!("Renaming {name}…")));
+        let Some(editor) = self.editor() else { return bar.children(work) };
+        let editor = editor.read(cx);
         // If there is little room, the start of the path is cut, because the name of the file is at its end.
         let path = part("path", self.path_to_show(editor)).flex_1().min_w_0();
         bar.child(path.whitespace_nowrap().overflow_hidden().text_ellipsis_start())
+            .children(work)
             .child(part("caret", editor.caret_position()))
             .child(part("ending", editor.line_ending().into()))
     }

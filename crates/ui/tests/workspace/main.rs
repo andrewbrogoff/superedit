@@ -17,6 +17,7 @@ mod questions;
 mod random;
 mod real;
 mod recovery;
+mod rename;
 mod saving;
 mod screen;
 mod speed;

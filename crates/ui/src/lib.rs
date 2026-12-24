@@ -24,6 +24,7 @@ mod notice;
 mod panel;
 mod popup;
 mod problems;
+mod rename;
 mod status;
 mod tabs;
 mod theme;

@@ -5,7 +5,7 @@
 //!
 //! Only one question is asked at a time. A slow server would otherwise work through questions whose answers nobody wants any more.
 
-use crate::document::Document;
+use crate::document::{Document, edit_of};
 use crate::editor::{Editor, Typed, caret};
 use crate::keys::Complete;
 use crate::popup::{Content, Popup, Spot};
@@ -55,7 +55,7 @@ impl Suggestions {
     /// Takes in an answer about the text as it is now.
     fn new(found: Vec<Completion>, name: &str, at: usize, document: &Document) -> Self {
         let suggestion = |Completion { label, detail, edits }| {
-            let edits: Option<Vec<_>> = edits.into_iter().map(|edit| document.edit_of(edit)).collect();
+            let edits: Option<Vec<_>> = edits.into_iter().map(|edit| edit_of(document, edit)).collect();
             let edits = edits?;
             let main = edits.iter().rposition(|edit| edit.range.start <= at && at <= edit.range.end)?;
             let detail = detail.unwrap_or_default();
@@ -100,12 +100,12 @@ fn fit(label: &str, name: &str) -> Option<u8> {
     name.chars().all(|wanted| rest.any(|character| character == wanted)).then_some(2)
 }
 
-fn is_in_name(character: char) -> bool {
+pub(crate) fn is_in_name(character: char) -> bool {
     character.is_alphanumeric() || character == '_' || character == '$'
 }
 
 /// The name at the end of a text. It can be empty.
-fn last_name(text: &str) -> &str {
+pub(crate) fn last_name(text: &str) -> &str {
     let before = text.trim_end_matches(is_in_name);
     &text[before.len()..]
 }

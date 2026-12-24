@@ -6,12 +6,13 @@
 use crate::completion::Suggestions;
 use crate::definition::Definition;
 use crate::document::explain;
+use crate::editor::Editor;
 use crate::font::code_font;
 use crate::keys::{self, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    AnyElement, App, AvailableSpace, Canvas, Context, Div, EntityId, MouseButton, Pixels, Role, ScrollStrategy,
+    AnyElement, App, AvailableSpace, Canvas, Context, Div, Entity, EntityId, MouseButton, Pixels, Role, ScrollStrategy,
     Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size, uniform_list,
 };
 use protocol::{Failure, LanguageAsk, Place, Request, Response};
@@ -48,6 +49,11 @@ pub(crate) enum Content {
     Suggestions(Suggestions),
     /// The user has to say which one is meant.
     Definitions(Vec<Definition>),
+    /// A field for the new name of something. It has the keyboard.
+    NewName {
+        old: String,
+        field: Entity<Editor>,
+    },
 }
 
 impl Popup {
@@ -58,7 +64,7 @@ impl Popup {
     /// The number of lines to choose from.
     fn count(&self) -> usize {
         match &self.content {
-            Content::Note(_) => 0,
+            Content::Note(_) | Content::NewName { .. } => 0,
             Content::Suggestions(suggestions) => suggestions.count(),
             Content::Definitions(definitions) => definitions.len(),
         }
@@ -67,7 +73,7 @@ impl Popup {
     /// The text of a line, and more about it.
     pub fn row(&self, index: usize) -> Option<(&str, &str)> {
         match &self.content {
-            Content::Note(_) => None,
+            Content::Note(_) | Content::NewName { .. } => None,
             Content::Suggestions(suggestions) => suggestions.row(index),
             Content::Definitions(definitions) => Some((&definitions.get(index)?.label, "")),
         }
@@ -88,14 +94,18 @@ impl Workspace {
         Some(Spot { editor: id, version: editor.document.version(), caret: editor.lead().head })
     }
 
-    /// Asks a language server about the caret. Returns `None` if there is nobody to ask: the user does not trust the folder, or the
-    /// document has no file yet.
+    /// Whether a language server can be asked. It cannot if the user does not trust the folder, or if the document has no file yet.
+    pub(crate) fn can_ask(&self, cx: &App) -> bool {
+        self.trusted == Some(true) && self.editor().is_some_and(|editor| editor.read(cx).document.path().is_some())
+    }
+
+    /// Asks a language server about the caret, or returns `None` if it cannot be asked.
     pub(crate) fn ask_language(
         &mut self,
         ask: LanguageAsk,
         cx: &mut Context<Self>,
     ) -> Option<impl Future<Output = Result<Response, Failure>> + use<>> {
-        if self.trusted != Some(true) {
+        if !self.can_ask(cx) {
             return None;
         }
         let editor = self.editor()?.read(cx);
@@ -126,7 +136,14 @@ impl Workspace {
 
     /// Closes the small window if the user has gone on. This is called before each drawing.
     pub(crate) fn close_old_popup(&mut self, window: &Window, cx: &App) {
-        if self.popup.as_ref().is_some_and(|popup| !self.is_at(popup.spot, window, cx)) {
+        let Some(popup) = &self.popup else { return };
+        let is_there = match &popup.content {
+            Content::NewName { field, .. } => {
+                self.spot(cx) == Some(popup.spot) && field.read(cx).focus.is_focused(window)
+            }
+            _ => self.is_at(popup.spot, window, cx),
+        };
+        if !is_there {
             self.popup = None;
         }
     }
@@ -144,11 +161,12 @@ impl Workspace {
             .child(popup_canvas(cx))
     }
 
-    fn leave_popup(&mut self, _: &LeavePanel, _: &mut Window, cx: &mut Context<Self>) {
+    fn leave_popup(&mut self, _: &LeavePanel, window: &mut Window, cx: &mut Context<Self>) {
         match self.popup.take() {
-            Some(_) => cx.notify(),
+            Some(_) => self.focus_document(window, cx),
             None => cx.propagate(),
         }
+        cx.notify();
     }
 
     fn row_above(&mut self, _: &SelectAbove, _: &mut Window, cx: &mut Context<Self>) {
@@ -174,6 +192,7 @@ impl Workspace {
         cx.notify();
         match content {
             Content::Note(_) => cx.propagate(),
+            Content::NewName { old, field } => self.name_was_given(old, &field, window, cx),
             Content::Suggestions(suggestions) => self.take_suggestion(&suggestions, chosen, window, cx),
             Content::Definitions(mut definitions) => self.go_to(definitions.swap_remove(chosen), window, cx),
         }
@@ -198,6 +217,11 @@ impl Workspace {
         if let Content::Note(text) = &popup.content {
             let note = div().debug_selector(|| format!("note:{text}")).child(text.clone());
             return frame.px_2().child(note).into_any_element();
+        }
+        if let Content::NewName { field, .. } = &popup.content {
+            let label = div().text_color(rgb(theme.faint_text)).child("New name");
+            let field = div().debug_selector(|| "new name".into()).w(px(240.0)).h(px(22.0)).child(field.clone());
+            return frame.px_2().flex().items_center().gap_3().child(label).child(field).into_any_element();
         }
         let rows = cx.processor(|workspace, range: Range<usize>, _, cx| {
             range.filter_map(|index| workspace.render_popup_row(index, cx)).collect()

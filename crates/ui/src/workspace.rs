@@ -58,6 +58,10 @@ pub struct Workspace {
     pub(crate) wishes: Wishes,
     /// The files and places from which the user went to a definition. The last one is the newest.
     pub(crate) way_back: Vec<(String, Point)>,
+    /// The name that is being changed, while the answer is awaited.
+    pub(crate) renaming: Option<String>,
+    /// The documents that the last rename changed, until they are saved.
+    pub(crate) renamed: Vec<EntityId>,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     /// What outside tools cannot do at the moment, by the name of the tool.
@@ -112,6 +116,8 @@ impl Workspace {
             popup: None,
             wishes: Wishes::default(),
             way_back: Vec::new(),
+            renaming: None,
+            renamed: Vec::new(),
             messages: Vec::new(),
             tool_problems: BTreeMap::new(),
             sync: Task::ready(()),
@@ -244,13 +250,26 @@ impl Workspace {
     ) {
         // If it was asked for twice, there is a tab by now.
         if self.position(&path, cx).is_none() {
-            let Some(store) = self.store.clone() else { return };
-            self.add(Document::opened(path.clone(), text, stamp, store), None, window, cx);
+            self.add_file(path.clone(), text, stamp, window, cx);
             self.sync_now(cx);
-            // News of a change since then may have come before the tab was there.
-            self.look(&self.editors[self.active].clone(), cx);
         }
         self.open_file(path, place, window, cx);
+    }
+
+    /// Adds a tab for a file that was just read.
+    pub(crate) fn add_file(
+        &mut self,
+        path: String,
+        text: &str,
+        stamp: Stamp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        let store = self.store.clone().expect("files are read only in an open folder");
+        let editor = self.add(Document::opened(path, text, stamp, store), None, window, cx);
+        // News of a change since then may have come before the tab was there.
+        self.look(&editor, cx);
+        editor
     }
 
     pub(crate) fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -271,7 +290,13 @@ impl Workspace {
     }
 
     /// Adds a tab and shows it. The language is that of the file, unless there is none.
-    fn add(&mut self, document: Document, language: Option<Language>, window: &mut Window, cx: &mut Context<Self>) {
+    fn add(
+        &mut self,
+        document: Document,
+        language: Option<Language>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
         let language = document.path().map_or(language, Language::of);
         let editor = cx.new(|cx| Editor::new(document, language, cx));
         cx.subscribe(&editor, |workspace, editor, _: &Edited, cx| {
@@ -289,8 +314,9 @@ impl Workspace {
         })
         .detach();
         self.mark_problems(&editor, None, cx);
-        self.editors.push(editor);
+        self.editors.push(editor.clone());
         self.activate(self.editors.len() - 1, window, cx);
+        editor
     }
 
     /// Returns a path as text, or tells the user why that is not possible.
@@ -450,10 +476,13 @@ impl Workspace {
                     self.forget_place(editor, cx);
                 }
             }
-            Ok(_) => match next {
-                Some(request) => self.ask(request, Asked::Save(editor.entity_id()), cx),
-                None => self.go_on_closing(editor, window, cx),
-            },
+            Ok(_) => {
+                self.renamed.retain(|id| *id != editor.entity_id());
+                match next {
+                    Some(request) => self.ask(request, Asked::Save(editor.entity_id()), cx),
+                    None => self.go_on_closing(editor, window, cx),
+                }
+            }
         }
     }
 

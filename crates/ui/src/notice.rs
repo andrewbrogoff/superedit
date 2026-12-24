@@ -54,6 +54,13 @@ impl Workspace {
                 add(text, Some(choose));
             }
         }
+        let renamed = self.unsaved_after_rename(cx).len();
+        if renamed > 0 {
+            let save = button("save renamed", "Save all", cx)
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.save_renamed(window, cx)));
+            let text = if renamed == 1 { "1 file".into() } else { format!("{renamed} files") };
+            add(format!("The rename is not saved yet in {text}."), Some(save));
+        }
         for (tool, problem) in &self.tool_problems {
             add(format!("{tool}: {problem}"), None);
         }

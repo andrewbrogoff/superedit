@@ -144,6 +144,19 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks in the same way. If there is one place, `go_to` notes the way back and
 calls `open_file`, which also opens a file without a tab. If there are several, the small window lists them.
 
+## Renaming something
+
+1. Shift+F6 calls `start_rename` in [`rename`](../crates/ui/src/rename.rs). The box is a second [`Editor`](../crates/ui/src/editor.rs), whose `Document` is a field:
+   it has no journal and is never saved.
+2. Enter calls `name_was_given`. It notes the version of every open text in `before`, sends the newest texts, and asks the language server.
+   "Asking a language server" below says what happens there.
+3. The answer has the edits of each file, and names the exact text that they were made for. If the server warns that it may have missed files,
+   `change_files` asks the user first. Then it has each file without a tab read, and compares the stamp of what was read.
+4. `make_edits` does the rest in one go, so nothing can come between. If any open text is not as it was in `before`, or any edit does not work in
+   a copy of its text, it ends here and nothing was changed.
+5. Now all texts change, each as one step for Undo. A file without a tab gets one. Its text is unsaved, has a journal, and knows the stamp of the file.
+6. A line in the window offers to save all of them. That is the normal save, so a file that another program changed since is a conflict as always.
+
 ## Colouring code
 
 1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.
