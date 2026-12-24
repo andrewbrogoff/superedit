@@ -226,6 +226,20 @@ fn files_of_a_folder_that_was_swapped_for_another_are_reported_as_gone() {
     interface.wait_for(|event| *event == Event::FileChanged { path: new.clone(), stamp: Some(stamp("text")) });
 }
 
+/// Linux only: Windows does not let anyone rename the open folder, and macOS would not say that it was swapped.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_open_folder_that_was_swapped_for_an_empty_one_is_reported() {
+    let folder = empty_folder("open-swapped");
+    let new = empty_folder("open-swapped-new");
+    fs::write(folder.join("file"), "").unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    fs::rename(&folder, empty_folder("open-swapped-old")).unwrap();
+    fs::rename(new, &folder).unwrap();
+    interface.wait_for(|event| *event == Event::FileChanged { path: text_of(&folder), stamp: None });
+}
+
 /// Makes a folder the way Cargo makes `target`: the mark is already in it when it gets its name.
 fn make_cargo_target(target: &Path) {
     let unnamed = target.with_file_name("targetXYZ");

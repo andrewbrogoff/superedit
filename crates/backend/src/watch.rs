@@ -168,9 +168,10 @@ impl Watch {
                 continue;
             }
             let is_folder = path.is_dir();
+            // If the open folder was just made, macOS calls it new with every change in it.
+            let is_really_new = came_or_went && !(cfg!(target_os = "macos") && path == self.folder);
             // Where a new folder is now, there may have been a file before, or another folder with other files.
-            // For a while, macOS calls the open folder new with every change in it, if it was just made.
-            if !is_folder || (came_or_went && path != self.folder) {
+            if is_really_new || !is_folder {
                 files.insert(path.clone());
             }
             // The opened folder may be a link itself. A link inside it is never entered.
