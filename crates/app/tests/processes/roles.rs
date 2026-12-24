@@ -24,7 +24,7 @@ pub const TOOLS: &str = "SUPEREDIT_TEST_TOOLS";
 pub const FLOOD: usize = 400;
 
 /// Tells the test that this process exists. The connection stays open until the process ends.
-fn report(name: &str) -> TcpStream {
+pub fn report(name: &str) -> TcpStream {
     let mut test = TcpStream::connect(env::var(ADDRESS).unwrap()).unwrap();
     writeln!(test, "{name} {}", process::id()).unwrap();
     test

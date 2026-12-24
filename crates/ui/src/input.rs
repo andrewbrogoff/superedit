@@ -12,17 +12,17 @@
 use crate::editor::{Editor, range_of};
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, point, size};
 use std::ops::Range;
-use text::{Edit, Group, Selection};
+use text::{Buffer, Edit, Group, Selection};
 
 impl Editor {
     /// Returns `None` for a range that is not in the document.
     fn bytes(&self, units: Range<usize>) -> Option<Range<usize>> {
-        let bytes = self.buffer.utf16_to_offset(units.start)?..self.buffer.utf16_to_offset(units.end)?;
+        let bytes = self.document.utf16_to_offset(units.start)?..self.document.utf16_to_offset(units.end)?;
         (bytes.start <= bytes.end).then_some(bytes)
     }
 
     fn units(&self, bytes: Range<usize>) -> Option<Range<usize>> {
-        Some(self.buffer.offset_to_utf16(bytes.start)?..self.buffer.offset_to_utf16(bytes.end)?)
+        Some(self.document.offset_to_utf16(bytes.start)?..self.document.offset_to_utf16(bytes.end)?)
     }
 
     /// Returns where the system wants its text: usually over the last state of the composition, or else at the carets.
@@ -31,7 +31,7 @@ impl Editor {
     fn places(&self, named: Option<Range<usize>>) -> Vec<Range<usize>> {
         match named {
             Some(range) if !self.composing.contains(&range) => vec![range],
-            _ if self.composing.is_empty() => self.buffer.selections().iter().map(range_of).collect(),
+            _ if self.composing.is_empty() => self.document.selections().iter().map(range_of).collect(),
             _ => self.composing.clone(),
         }
     }
@@ -48,9 +48,9 @@ impl Editor {
     ) -> Vec<Range<usize>> {
         let group = if self.composing.is_empty() { Group::New } else { Group::Join };
         let edits = places.iter().map(|range| Edit { range: range.clone(), insert: text.into() }).collect();
-        let result = self.buffer.replace(edits, group);
+        let change = self.document.edit(|buffer| buffer.replace(edits, group).ok());
         let mut written = Vec::new();
-        if result.is_ok() {
+        if change.is_some() {
             let mut removed = 0;
             for place in places {
                 let start = place.start - removed + written.len() * text.len();
@@ -60,14 +60,14 @@ impl Editor {
         } else {
             self.cancel_composition(cx);
         }
-        self.finish_single_edit(result, window, cx);
+        self.finish_single_edit(change, window, cx);
         written
     }
 
     /// Takes back everything that the composition wrote, also if it replaced a selection.
     fn cancel_composition(&mut self, cx: &mut Context<Self>) {
         if !self.composing.is_empty()
-            && let Some(change) = self.buffer.cancel()
+            && let Some(change) = self.document.edit(Buffer::cancel)
         {
             self.changed(&change, cx);
         }
@@ -136,7 +136,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        self.buffer.slice(self.bytes(range)?)
+        self.document.slice(self.bytes(range)?)
     }
 
     /// Tells the input method where to show its list of choices. Right after an edit, that is where the text was drawn last.
@@ -162,7 +162,7 @@ impl EntityInputHandler for Editor {
         if !self.is_drawn() {
             return None;
         }
-        self.buffer.offset_to_utf16(self.offset_at(point))
+        self.document.offset_to_utf16(self.offset_at(point))
     }
 }
 

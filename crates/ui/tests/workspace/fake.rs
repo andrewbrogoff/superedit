@@ -1,0 +1,296 @@
+//! A backend whose every step is taken by the test, so that it can take them in any order.
+//!
+//! It keeps the rules of the real one. One worker reads and writes files in the order asked. Another looks at what changed. Each
+//! sends its own messages in order, but nothing is said about the order between the two. Its disk is a list of texts.
+
+use crate::screen::Screen;
+use futures::channel::mpsc::{self, Sender};
+use protocol::{Entry, Event, Failure, Outbox, Request, Response, Snapshot, Stamp, ToBackend, ToUi};
+use std::cell::{RefCell, RefMut};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
+use std::path::{MAIN_SEPARATOR_STR, Path};
+use std::rc::Rc;
+use std::sync::Arc;
+use ui::Link;
+
+pub const FOLDER: &str = if cfg!(windows) { "C:\\project" } else { "/project" };
+
+/// The path of a file in the open folder. `name` can be `src/main.rs`.
+pub fn path(name: &str) -> String {
+    format!("{FOLDER}{MAIN_SEPARATOR_STR}{}", name.replace('/', MAIN_SEPARATOR_STR))
+}
+
+pub fn stamp(text: &str) -> Stamp {
+    Stamp::of(text.as_bytes())
+}
+
+/// The backend and its disk. All clones are the same one.
+#[derive(Clone, Default)]
+pub struct Fake(Rc<RefCell<State>>);
+
+#[derive(Default)]
+pub struct State {
+    /// The text of each file, by its path.
+    pub disk: BTreeMap<String, String>,
+    /// The running backend.
+    running: Option<Running>,
+    /// How often the interface started a backend.
+    pub starts: usize,
+    /// Makes every start fail.
+    pub cannot_start: bool,
+    /// Every message from the interface, for all backends together.
+    pub received: Vec<ToBackend>,
+    /// Refuses all saves for this reason.
+    pub save_failure: Option<Failure>,
+    /// What each file held when the interface was last told its text.
+    pub told: BTreeMap<String, String>,
+    /// The path and the text of each file that a save replaced.
+    pub overwritten: Vec<(String, String)>,
+    /// Every text that a save has put into a file, or found there already.
+    pub saved: BTreeSet<String>,
+}
+
+struct Running {
+    outbox: Arc<Outbox>,
+    send: Sender<ToUi>,
+    /// What the file worker has to do.
+    file_work: VecDeque<(u64, Request)>,
+    /// What the watcher has to look at. `None` until a folder is open.
+    changed: Option<BTreeSet<String>>,
+    /// Each with the path that it is about.
+    from_files: VecDeque<(String, ToUi)>,
+    from_watcher: VecDeque<ToUi>,
+}
+
+impl Fake {
+    pub fn with_files(files: &[(&str, &str)]) -> Self {
+        let fake = Self::default();
+        fake.state().disk = files.iter().map(|(name, text)| (path(name), (*text).into())).collect();
+        fake
+    }
+
+    pub fn state(&self) -> RefMut<'_, State> {
+        self.0.borrow_mut()
+    }
+
+    /// Opens a window that uses this backend, and says that the folder is trusted.
+    pub fn open(&self, state_dir: &Path) -> Screen {
+        let mut screen = Screen::open(self.connect(), state_dir, FOLDER);
+        if screen.sees("button:Trust") {
+            screen.click("button:Trust");
+        }
+        self.work(&mut screen);
+        screen
+    }
+
+    pub fn connect(&self) -> impl Fn() -> io::Result<Link> + 'static {
+        let state = self.0.clone();
+        move || {
+            let mut state = state.borrow_mut();
+            state.starts += 1;
+            if state.cannot_start {
+                return Err(io::Error::other("no such program"));
+            }
+            let (send, receive) = mpsc::channel(1000);
+            let outbox = Arc::new(Outbox::new());
+            state.running = Some(Running {
+                outbox: outbox.clone(),
+                send,
+                file_work: VecDeque::new(),
+                changed: None,
+                from_files: VecDeque::new(),
+                from_watcher: VecDeque::new(),
+            });
+            Ok(Link { outbox, receive })
+        }
+    }
+
+    /// Does everything there is to do, until nobody has anything left to say.
+    pub fn work(&self, screen: &mut Screen) {
+        self.work_with(|| screen.cx.run_until_parked());
+    }
+
+    /// The same, for a window that is not a [`Screen`]. `let_work` lets the interface do everything it can.
+    pub fn work_with(&self, mut let_work: impl FnMut()) {
+        let_work();
+        while self.take_messages() | self.do_file_work() | self.look_for_changes() | self.tell(true) | self.tell(false)
+        {
+            let_work();
+        }
+    }
+
+    /// Takes what the interface has sent. Returns whether there was anything, like each of these steps.
+    pub fn take_messages(&self) -> bool {
+        const LAST: ToBackend = ToBackend::Close { path: String::new() };
+        let mut state = self.state();
+        let Some(running) = &mut state.running else { return false };
+        // `next` waits if there is nothing, so this makes sure that there is something.
+        running.outbox.push(LAST);
+        let mut received = Vec::new();
+        while let Some(message) = running.outbox.next().filter(|message| *message != LAST) {
+            if let ToBackend::Request { id, body } = &message {
+                if matches!(body, Request::OpenFolder { .. }) {
+                    running.changed = Some(BTreeSet::new());
+                    running.from_watcher.push_back(ToUi::Response { id: *id, result: Ok(Response::Done) });
+                } else {
+                    running.file_work.push_back((*id, body.clone()));
+                }
+            }
+            received.push(message);
+        }
+        let any = !received.is_empty();
+        state.received.extend(received);
+        any
+    }
+
+    /// Reads or writes one file.
+    pub fn do_file_work(&self) -> bool {
+        let state = &mut *self.state();
+        let Some((id, request)) = state.running.as_mut().and_then(|running| running.file_work.pop_front()) else {
+            return false;
+        };
+        let (path, result) = match request {
+            Request::ReadDir { path } => (path.clone(), list(&state.disk, &path)),
+            Request::ReadFile { path } => (path.clone(), state.read(&path)),
+            Request::Save { snapshot, expected } => (snapshot.path.clone(), state.save(snapshot, expected)),
+            other => panic!("nothing asks for this yet: {other:?}"),
+        };
+        state.running.as_mut().unwrap().from_files.push_back((path, ToUi::Response { id, result }));
+        true
+    }
+
+    /// Looks at each file that changed, and notes what to say about it.
+    pub fn look_for_changes(&self) -> bool {
+        let state = &mut *self.state();
+        let Some(running) = &mut state.running else { return false };
+        let Some(changed) = &mut running.changed else { return false };
+        let changed = std::mem::take(changed);
+        let any = !changed.is_empty();
+        for path in changed {
+            let folder = Path::new(&path).parent().unwrap().to_str().unwrap().into();
+            running.from_watcher.push_back(ToUi::Event(Event::DirChanged { path: folder }));
+            let stamp = state.disk.get(&path).map(|text| stamp(text));
+            running.from_watcher.push_back(ToUi::Event(Event::FileChanged { path, stamp }));
+        }
+        any
+    }
+
+    /// Gives the interface the next message of the file worker or of the watcher.
+    pub fn tell(&self, of_files: bool) -> bool {
+        let state = &mut *self.state();
+        let Some(running) = &mut state.running else { return false };
+        let message = if of_files {
+            let Some((path, message)) = running.from_files.pop_front() else { return false };
+            if let ToUi::Response { result: Ok(Response::File { text, .. }), .. } = &message {
+                state.told.insert(path, text.clone());
+            }
+            message
+        } else {
+            let Some(message) = running.from_watcher.pop_front() else { return false };
+            message
+        };
+        // It fails if the window was closed.
+        let _ = running.send.try_send(message);
+        true
+    }
+
+    /// Sends news as it is, true or not.
+    pub fn say(&self, event: Event, screen: &mut Screen) {
+        self.state().running.as_mut().unwrap().send.try_send(ToUi::Event(event)).unwrap();
+        screen.cx.run_until_parked();
+    }
+
+    /// Another program writes a file, or deletes it.
+    pub fn write(&self, name: &str, text: Option<&str>) {
+        self.state().change(path(name), text.map(String::from));
+    }
+
+    pub fn read(&self, name: &str) -> Option<String> {
+        self.state().disk.get(&path(name)).cloned()
+    }
+
+    /// The queue of the running backend.
+    pub fn outbox(&self) -> Arc<Outbox> {
+        self.state().running.as_ref().unwrap().outbox.clone()
+    }
+
+    /// The backend dies. What it had not said yet is lost.
+    pub fn end(&self, screen: &mut Screen) {
+        self.state().running = None;
+        screen.cx.run_until_parked();
+    }
+
+    /// The saves that were asked for, in order.
+    pub fn saves(&self) -> Vec<(Snapshot, Option<Stamp>)> {
+        self.take_messages();
+        let of_save = |message: &ToBackend| match message {
+            ToBackend::Request { body: Request::Save { snapshot, expected }, .. } => {
+                Some((snapshot.clone(), *expected))
+            }
+            _ => None,
+        };
+        self.state().received.iter().filter_map(of_save).collect()
+    }
+}
+
+impl State {
+    fn read(&self, path: &str) -> Result<Response, Failure> {
+        match self.disk.get(path) {
+            Some(text) if text == NOT_TEXT => Err(Failure::Unsupported("only text can be opened".into())),
+            Some(text) => Ok(Response::File { text: text.clone(), stamp: stamp(text) }),
+            None => Err(Failure::Failed(format!("{path}: no such file"))),
+        }
+    }
+
+    fn save(&mut self, snapshot: Snapshot, expected: Option<Stamp>) -> Result<Response, Failure> {
+        let Snapshot { path, version, text } = snapshot;
+        if let Some(failure) = &self.save_failure {
+            return Err(failure.clone());
+        }
+        let old = self.disk.get(&path).cloned();
+        let saved = Ok(Response::Saved { version, stamp: stamp(&text) });
+        if old.as_ref() != Some(&text) && old.as_deref().map(stamp) != expected {
+            return Err(Failure::Conflict);
+        }
+        self.saved.insert(text.clone());
+        if old.as_ref() == Some(&text) {
+            return saved;
+        }
+        self.overwritten.extend(old.map(|old| (path.clone(), old)));
+        // The watcher also sees the temporary file come and go.
+        let name = Path::new(&path).file_name().unwrap().to_str().unwrap();
+        let temporary = Path::new(&path).with_file_name(format!(".{name}.superedit-0"));
+        self.change(temporary.to_str().unwrap().into(), None);
+        self.change(path, Some(text));
+        saved
+    }
+
+    fn change(&mut self, path: String, text: Option<String>) {
+        if let Some(changed) = self.running.as_mut().and_then(|running| running.changed.as_mut()) {
+            changed.insert(path.clone());
+        }
+        match text {
+            Some(text) => self.disk.insert(path, text),
+            None => self.disk.remove(&path),
+        };
+    }
+}
+
+/// The content of a file that the backend refuses to open.
+pub const NOT_TEXT: &str = "not text";
+
+/// Folders first, then files, each by name. A folder without files does not exist, except the open one.
+fn list(disk: &BTreeMap<String, String>, folder: &str) -> Result<Response, Failure> {
+    let mut entries = BTreeSet::new();
+    for path in disk.keys().filter_map(|path| Path::new(path).strip_prefix(folder).ok()) {
+        let mut parts = path.components().map(|part| part.as_os_str().to_str().unwrap().to_owned());
+        let name = parts.next().unwrap();
+        let is_file = parts.next().is_none();
+        entries.insert((is_file, name));
+    }
+    if entries.is_empty() && folder != FOLDER {
+        return Err(Failure::Failed("no such folder".into()));
+    }
+    Ok(Response::Entries(entries.into_iter().map(|(is_file, name)| Entry { name, is_dir: !is_file }).collect()))
+}

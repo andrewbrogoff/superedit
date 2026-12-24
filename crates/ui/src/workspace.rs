@@ -1,0 +1,716 @@
+//! The open folder and everything that belongs to it: its documents, how they are opened, saved and closed, and what happens when
+//! another program changes a file.
+//!
+//! The other files add to the same [`Workspace`]: `backend` talks to the second process, `tree` shows the files, `tabs` the
+//! documents, and `notice` what the user has to know or decide.
+//!
+//! The rule behind this file: what a file holds is known only from reading it. News of a change just makes the backend read it again.
+//! So news may be late, repeated or wrong for a moment, and nothing on the screen flickers.
+
+use crate::backend::{Asked, Backend};
+use crate::document::{Conflict, Document, Store, explain, name_of};
+use crate::editor::{Edited, Editor};
+use crate::highlight::Language;
+use crate::keys::{CloseTab, NewFile, Save};
+use crate::notice::show_questions;
+use crate::tree::Tree;
+use crate::{Link, trust};
+use gpui::{App, Context, Entity, EntityId, PathPromptOptions, PromptLevel, ScrollHandle, Task, Window, prelude::*};
+use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
+use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc, time::Duration};
+use text::Buffer;
+
+/// The backend gets a new text once nothing was typed for this long.
+const SYNC_DELAY: Duration = Duration::from_millis(50);
+
+/// How often a journal that failed is started again. Each time, the whole text is written.
+const REPAIR_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The view that fills the window.
+pub struct Workspace {
+    pub(crate) backend: Backend,
+    state_dir: PathBuf,
+    /// `None` until a folder is open. Without one there are no documents.
+    pub(crate) store: Option<Rc<Store>>,
+    /// Whether the user trusts the open folder, or `None` if they have not said it.
+    pub(crate) trusted: Option<bool>,
+    pub(crate) tree: Tree,
+    /// One for each open document, in the order of the tabs.
+    pub(crate) editors: Vec<Entity<Editor>>,
+    /// The tab in front, as an index into `editors`. It means nothing while there are none.
+    pub(crate) active: usize,
+    pub(crate) tabs_scroll: ScrollHandle,
+    /// What went wrong and was not dismissed yet.
+    pub(crate) messages: Vec<String>,
+    /// What outside tools cannot do at the moment, by the name of the tool.
+    pub(crate) tool_problems: BTreeMap<String, String>,
+    /// Sends the newest texts to the backend after a short pause.
+    sync: Task<()>,
+    /// Tries to start failed journals again. `None` while all work.
+    repair: Option<Task<()>>,
+    /// The tabs to close as soon as they are saved.
+    closing: Vec<EntityId>,
+    /// Whether to close the window as soon as everything is saved.
+    quitting: bool,
+}
+
+/// Opening.
+impl Workspace {
+    /// Makes an empty window. `connect` starts a backend, and `state_dir` is where to keep what must survive a crash.
+    pub fn new(
+        connect: impl Fn() -> io::Result<Link> + 'static,
+        state_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        show_questions(cx);
+        // Such as after the Enter key on a button that then goes away.
+        cx.on_focus_lost(window, |workspace, window, cx| workspace.focus_document(window, cx)).detach();
+        let tree = Tree::new(cx);
+        window.focus(&tree.focus, cx);
+        let workspace = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| workspace.may_close(window, cx)).unwrap_or(true)
+        });
+        Self {
+            backend: Backend::new(connect),
+            state_dir,
+            store: None,
+            trusted: None,
+            tree,
+            editors: Vec::new(),
+            active: 0,
+            tabs_scroll: ScrollHandle::new(),
+            messages: Vec::new(),
+            tool_problems: BTreeMap::new(),
+            sync: Task::ready(()),
+            repair: None,
+            closing: Vec::new(),
+            quitting: false,
+        }
+    }
+
+    /// Lets the user pick the folder to open.
+    pub fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let options = PathPromptOptions { files: false, directories: true, multiple: false, prompt: None };
+        let chosen = cx.prompt_for_paths(options);
+        cx.spawn_in(window, async move |workspace, cx| {
+            let Ok(chosen) = chosen.await else { return };
+            let _ = workspace.update_in(cx, |workspace, window, cx| match chosen {
+                Ok(paths) => {
+                    if let Some(folder) = paths.into_iter().flatten().next() {
+                        workspace.open_folder(&folder, window, cx);
+                    }
+                }
+                Err(error) => workspace.tell(format!("No folder can be chosen here: {error}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Opens a folder, given by its absolute path, together with the unsaved text that an earlier window left there.
+    pub fn open_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_folder(folder, window, cx);
+        if self.store.is_some() && self.trusted.is_none() {
+            self.ask_for_trust(window, cx);
+        }
+    }
+
+    /// Opens a folder without asking whether the user trusts it.
+    pub(crate) fn show_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // Journals and trust are found by this name too.
+        let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
+        window.set_window_title(&format!("{} - superedit", name_of(Some(&folder))));
+        self.tree.root = folder.clone();
+        let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
+        self.store = Some(store.clone());
+        window.focus(&self.tree.focus, cx);
+        self.recover(store, window, cx);
+
+        self.trusted = trust::remembered(&self.state_dir, &folder);
+        self.start_backend(window, cx);
+    }
+
+    fn recover(&mut self, store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) {
+        match store.recover() {
+            Ok(found) => {
+                for (mut document, journal) in found.documents {
+                    let path = document.path.take_if(|path| self.position(path, cx).is_some());
+                    if let Some(path) = &path {
+                        // Two windows had this file open.
+                        document.stamp = None;
+                        self.tell(format!("{path} was open twice. One of its unsaved texts is now a new document"), cx);
+                    }
+                    let language = path.as_deref().and_then(Language::of);
+                    let mut document = Document::recovered(document, journal, store.clone());
+                    if path.is_some() {
+                        document.restart_journal(); // The old one still names the file.
+                    }
+                    self.add(document, language, window, cx);
+                }
+                self.watch_journals(cx);
+                for path in found.damaged {
+                    let path = path.display();
+                    self.tell(
+                        format!("Some unsaved text of an earlier crash is damaged. What is left is in {path}"),
+                        cx,
+                    );
+                }
+            }
+            Err(error) => self.tell(format!("Unsaved text of an earlier crash could not be looked for: {error}"), cx),
+        }
+    }
+
+    pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let question = "Do you trust the files in this folder?";
+        let detail = "Language servers, Git and debuggers can run code from it. \
+            If you do not trust it, they stay off. You can still read, edit and save files.";
+        self.ask_user(question, detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
+            let trusted = match answer {
+                0 => false,
+                1 => true,
+                _ => return,
+            };
+            if let Err(error) = trust::remember(&workspace.state_dir, &workspace.tree.root, trusted) {
+                workspace
+                    .tell(format!("Your answer will be asked for again, because it could not be kept: {error}"), cx);
+            }
+            workspace.trusted = Some(trusted);
+            workspace.tell_folder(cx);
+        });
+    }
+
+    /// Shows the document of a file, and opens it if needed.
+    pub(crate) fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        match self.position(&path, cx) {
+            Some(index) => self.activate(index, window, cx),
+            None => self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx),
+        }
+    }
+
+    /// Opens a tab for a file that was just read.
+    pub(crate) fn show_file(
+        &mut self,
+        path: String,
+        text: &str,
+        stamp: Stamp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.position(&path, cx).is_some() {
+            return self.open_file(path, window, cx); // It was asked for twice.
+        }
+        let Some(store) = self.store.clone() else { return };
+        self.add(Document::opened(path, text, stamp, store), None, window, cx);
+        self.sync_now(cx);
+        // News of a change since then may have come before the tab was there.
+        self.look(&self.editors[self.active].clone(), cx);
+    }
+
+    pub(crate) fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_untitled("", None, window, cx);
+    }
+
+    /// Opens a tab for a new document with this text.
+    pub(crate) fn add_untitled(
+        &mut self,
+        text: &str,
+        language: Option<Language>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = self.store.clone() else { return };
+        let buffer = Buffer::new(text).expect("no text of the program itself is too large");
+        self.add(Document::untitled(buffer, store), language, window, cx);
+    }
+
+    /// Adds a tab and shows it. The language is that of the file, unless there is none.
+    fn add(&mut self, document: Document, language: Option<Language>, window: &mut Window, cx: &mut Context<Self>) {
+        let language = document.path().map_or(language, Language::of);
+        let editor = cx.new(|cx| Editor::new(document, language, cx));
+        cx.subscribe(&editor, |workspace, editor, _: &Edited, cx| {
+            // If the document only follows its file, there is still nothing to lose.
+            if editor.read(cx).document.is_unsaved() {
+                workspace.stop_closing();
+            }
+            workspace.sync_later(cx);
+            workspace.watch_journals(cx);
+        })
+        .detach();
+        self.editors.push(editor);
+        self.activate(self.editors.len() - 1, window, cx);
+    }
+
+    /// Returns a path as text, or tells the user why that is not possible.
+    fn in_unicode(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<String> {
+        let shown = path.display().to_string();
+        let path = path.into_os_string().into_string();
+        if path.is_err() {
+            self.tell(format!("{shown}: a name that is not valid Unicode cannot be used"), cx);
+        }
+        path.ok()
+    }
+
+    /// Shows a message until the user dismisses it.
+    pub(crate) fn tell(&mut self, message: String, cx: &mut Context<Self>) {
+        if !self.messages.contains(&message) {
+            self.messages.push(message);
+        }
+        cx.notify();
+    }
+}
+
+/// Knowing about the documents.
+impl Workspace {
+    /// The editor in front, or `None` if no document is open.
+    pub fn editor(&self) -> Option<&Entity<Editor>> {
+        self.editors.get(self.active)
+    }
+
+    /// The editors of all open documents, in the order of the tabs.
+    pub fn editors(&self) -> &[Entity<Editor>] {
+        &self.editors
+    }
+
+    /// The tab of a file, if it is open.
+    fn position(&self, path: &str, cx: &App) -> Option<usize> {
+        self.editors.iter().position(|editor| editor.read(cx).document.path() == Some(path))
+    }
+
+    /// Finds an open document. An answer for one that was closed in the meantime must be dropped.
+    pub(crate) fn find(&self, id: EntityId) -> Option<Entity<Editor>> {
+        self.editors.iter().find(|editor| editor.entity_id() == id).cloned()
+    }
+
+    /// Whether everything that is to be seen has arrived. Without a backend, no files will.
+    pub(crate) fn is_complete(&self, cx: &App) -> bool {
+        let is_listed = self.tree.is_listed() || self.backend.outbox.is_none();
+        is_listed && self.editor().is_none_or(|editor| editor.read(cx).is_coloured())
+    }
+
+    fn unsaved(&self, cx: &Context<Self>) -> Vec<Entity<Editor>> {
+        self.editors.iter().filter(|editor| editor.read(cx).document.is_unsaved()).cloned().collect()
+    }
+}
+
+/// Keeping the text safe.
+impl Workspace {
+    fn sync_later(&mut self, cx: &mut Context<Self>) {
+        self.sync = cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(SYNC_DELAY).await;
+            let _ = workspace.update(cx, |workspace, cx| workspace.sync_now(cx));
+        });
+    }
+
+    /// Sends each text that the backend does not have yet. Requests that depend on a text must come after this.
+    pub(crate) fn sync_now(&mut self, cx: &mut Context<Self>) {
+        let Some(outbox) = &self.backend.outbox else { return };
+        for editor in &self.editors {
+            editor.update(cx, |editor, _| {
+                let document = &mut editor.document;
+                let version = document.version();
+                if let Some(path) = document.path()
+                    && document.synced != Some(version)
+                {
+                    outbox.push(ToBackend::Sync(Snapshot { path: path.into(), version, text: document.text() }));
+                    document.synced = Some(version);
+                }
+            });
+        }
+    }
+
+    /// Starts to repair the journals if one has failed.
+    pub(crate) fn watch_journals(&mut self, cx: &mut Context<Self>) {
+        let has_failed = |editor: &Entity<Editor>| editor.read(cx).document.journal_error().is_some();
+        if self.repair.is_some() || !self.editors.iter().any(has_failed) {
+            return;
+        }
+        self.repair = Some(cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(REPAIR_INTERVAL).await;
+            let _ = workspace.update(cx, |workspace, cx| {
+                for editor in &workspace.editors {
+                    editor.update(cx, |editor, _| {
+                        if editor.document.journal_error().is_some() {
+                            editor.document.restart_journal();
+                        }
+                    });
+                }
+                workspace.repair = None;
+                workspace.watch_journals(cx);
+                cx.notify();
+            });
+        }));
+    }
+}
+
+/// Saving.
+impl Workspace {
+    pub(crate) fn save_active(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor().cloned() {
+            self.save(&editor, window, cx);
+        }
+    }
+
+    /// Saves a document, after asking the user for whatever is missing.
+    pub(crate) fn save(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let document = &editor.read(cx).document;
+        if let Some(conflict) = document.conflict() {
+            return self.ask_about_conflict(editor, conflict.clone(), window, cx);
+        }
+        if document.path().is_none() {
+            return self.ask_for_path(editor, window, cx);
+        }
+        if !document.is_unsaved() {
+            return self.go_on_closing(editor, window, cx);
+        }
+        self.sync_now(cx);
+        if let Some(request) = editor.update(cx, |editor, _| editor.document.start_save()) {
+            self.ask(request, Asked::Save(editor.entity_id()), cx);
+        }
+    }
+
+    pub(crate) fn save_was_answered(
+        &mut self,
+        editor: &Entity<Editor>,
+        result: Result<Response, Failure>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = editor.update(cx, |editor, cx| {
+            cx.notify();
+            let saved = match result {
+                Ok(Response::Saved { version, stamp }) => Some((version, stamp)),
+                _ => None,
+            };
+            editor.document.end_save(saved)
+        });
+        self.watch_journals(cx);
+        // After a conflict, the user will be asked about what is there now.
+        if editor.read(cx).document.outdated || result == Err(Failure::Conflict) {
+            self.look(editor, cx);
+        }
+        match result {
+            Err(failure) => {
+                self.stop_closing();
+                if failure != Failure::Conflict {
+                    let name = name_of(editor.read(cx).document.path()).to_owned();
+                    self.tell(format!("{name} was not saved: {}", explain(failure)), cx);
+                    self.forget_place(editor, cx);
+                }
+            }
+            Ok(_) => match next {
+                Some(request) => self.ask(request, Asked::Save(editor.entity_id()), cx),
+                None => self.go_on_closing(editor, window, cx),
+            },
+        }
+    }
+
+    /// If a document is not in its place yet, that did not work, and the next save asks for another one.
+    fn forget_place(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let path = editor.update(cx, |editor, _| editor.document.forget_place());
+        self.tell_closed(path);
+        self.watch_journals(cx);
+        cx.notify();
+    }
+
+    /// Lets the user choose where a new document goes, and saves it there. If there is a file already, that is a conflict.
+    fn ask_for_path(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_new_path(Path::new(&self.tree.root), None);
+        let editor = editor.clone();
+        cx.spawn_in(window, async move |workspace, cx| {
+            let chosen = chosen.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                let path = match chosen {
+                    Ok(Ok(Some(path))) => {
+                        let place =
+                            path.parent().zip(path.file_name()).map(|(folder, name)| real_folder(folder).join(name));
+                        workspace.in_unicode(place.unwrap_or(path), cx)
+                    }
+                    Ok(Err(error)) => {
+                        workspace.tell(format!("No place for the file can be chosen here: {error}"), cx);
+                        None
+                    }
+                    _ => None,
+                };
+                if workspace.find(editor.entity_id()).is_none() {
+                    return; // The tab was closed in the meantime.
+                }
+                match path {
+                    Some(path) if workspace.position(&path, cx).is_some() => {
+                        workspace.stop_closing();
+                        workspace.tell(format!("{path} is already open in another tab"), cx);
+                    }
+                    Some(path) if editor.read(cx).document.path().is_none() => {
+                        editor.update(cx, |editor, cx| editor.set_path(path, cx));
+                        workspace.save(&editor, window, cx);
+                    }
+                    _ => workspace.stop_closing(),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn ask_about_conflict(
+        &mut self,
+        editor: &Entity<Editor>,
+        conflict: Conflict,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let question = editor.read(cx).document.describe(&conflict);
+        let editor = editor.clone();
+        let (detail, theirs) = match &conflict {
+            Conflict::Changed(_) => (
+                "Yours replaces the file. Theirs replaces your text here, and Undo brings it back.".into(),
+                "Use theirs",
+            ),
+            Conflict::Unreadable(reason) => {
+                (format!("It may be gone. If you close the tab, its text is lost. {reason}"), "Close the tab")
+            }
+        };
+        self.ask_user(
+            &question,
+            &detail,
+            // While the window is closing, this can appear at any moment. So the harmless answer comes first.
+            &["Cancel", theirs, "Save mine"],
+            window,
+            cx,
+            move |workspace, answer, window, cx| {
+                if answer == 2 {
+                    editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
+                    return workspace.save(&editor, window, cx);
+                }
+                workspace.stop_closing();
+                match (answer, &conflict) {
+                    (1, Conflict::Changed(_)) => {
+                        editor.update(cx, |editor, _| editor.document.give_up());
+                        workspace.look(&editor, cx);
+                    }
+                    (1, Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
+                    _ => workspace.forget_place(&editor, cx),
+                }
+            },
+        );
+    }
+}
+
+/// The name by which tools know a folder. They follow links, and we must mean the same files.
+fn real_folder(folder: &Path) -> PathBuf {
+    // Windows writes real places in a form that tools do not understand. Links are rare there.
+    let real = if cfg!(windows) { None } else { folder.canonicalize().ok() };
+    // Taking the path apart removes a slash at its end.
+    real.unwrap_or_else(|| folder.components().collect())
+}
+
+/// Following changes by other programs.
+impl Workspace {
+    /// Something happened to a file, or to the folder that holds it.
+    pub(crate) fn file_changed(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
+        self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
+        for editor in self.editors.clone() {
+            let document = &editor.read(cx).document;
+            let Some(own) = document.path() else { continue };
+            let is_news = if own == path { !document.knows(stamp) } else { Path::new(own).starts_with(path) };
+            if is_news {
+                self.look(&editor, cx);
+            }
+        }
+    }
+
+    /// Has the file of a document read again, unless that must wait for another answer. Then it happens right after that.
+    pub(crate) fn look(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let must_wait = editor.update(cx, |editor, _| {
+            let document = &mut editor.document;
+            document.outdated = document.saving.is_some() || document.reading;
+            document.outdated
+        });
+        let path = editor.read(cx).document.path().map(String::from);
+        if let Some(path) = path.filter(|_| !must_wait) {
+            editor.update(cx, |editor, _| editor.document.reading = true);
+            let asked = Asked::Look { id: editor.entity_id(), path: path.clone() };
+            self.ask(Request::ReadFile { path }, asked, cx);
+        }
+    }
+
+    /// Reads everything on the screen again, because changes may have been missed.
+    pub(crate) fn look_at_everything(&mut self, cx: &mut Context<Self>) {
+        self.list_folders(cx);
+        for editor in self.editors.clone() {
+            self.look(&editor, cx);
+        }
+    }
+}
+
+/// Closing.
+impl Workspace {
+    pub(crate) fn close_active(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor().cloned() {
+            self.close_tab(&editor, window, cx);
+        }
+    }
+
+    /// Closes a tab, after asking what to do with unsaved text.
+    pub(crate) fn close_tab(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let document = &editor.read(cx).document;
+        let id = editor.entity_id();
+        if !document.is_unsaved() {
+            return self.close(editor, window, cx);
+        }
+        // Someone who saves and closes right away must not be asked. If it takes long, closing a second time asks.
+        if self.is_being_saved(editor, cx) && !self.closing.contains(&id) {
+            return self.closing.push(id);
+        }
+        self.stop_closing(); // A save that ends now must not close the tab under the question.
+        let question = format!("Save the changes in {}?", name_of(document.path()));
+        let is_saving = document.saving.is_some();
+        let editor = editor.clone();
+        self.ask_user(
+            &question,
+            what_is_lost(is_saving),
+            SAVE_OR_DISCARD,
+            window,
+            cx,
+            move |workspace, answer, window, cx| match answer {
+                0 => {
+                    workspace.closing.push(id);
+                    workspace.save(&editor, window, cx);
+                }
+                1 => {
+                    workspace.stop_closing();
+                    workspace.close(&editor, window, cx);
+                }
+                _ => workspace.stop_closing(),
+            },
+        );
+    }
+
+    /// Closes a tab for good.
+    fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
+        self.editors.remove(index);
+        let path = editor.update(cx, |editor, _| {
+            editor.document.discard();
+            editor.document.path().map(String::from)
+        });
+        self.tell_closed(path);
+        if index < self.active || self.active == self.editors.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        self.activate(self.active, window, cx);
+    }
+
+    /// Lets the backend forget a document, if it has a path.
+    fn tell_closed(&self, path: Option<String>) {
+        if let (Some(path), Some(outbox)) = (path, &self.backend.outbox) {
+            outbox.push(ToBackend::Close { path });
+        }
+    }
+
+    /// Whether the text will soon be on disk without any more questions.
+    fn is_being_saved(&self, editor: &Entity<Editor>, cx: &App) -> bool {
+        self.backend.outbox.is_some() && editor.read(cx).document.is_being_saved()
+    }
+
+    /// Says whether the window may close now. If not, the user is asked, and it closes later.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let unsaved = self.unsaved(cx);
+        if unsaved.is_empty() {
+            return true;
+        }
+        // As for a single tab.
+        if unsaved.iter().all(|editor| self.is_being_saved(editor, cx)) && !self.quitting {
+            self.quitting = true;
+            return false;
+        }
+        self.stop_closing();
+        let question = match unsaved.as_slice() {
+            [only] => format!("Save the changes in {}?", name_of(only.read(cx).document.path())),
+            _ => format!("Save the changes in {} files?", unsaved.len()),
+        };
+        let detail = what_is_lost(unsaved.iter().any(|editor| editor.read(cx).document.saving.is_some()));
+        self.ask_user(&question, detail, SAVE_OR_DISCARD, window, cx, |workspace, answer, window, cx| match answer {
+            0 => {
+                workspace.quitting = true;
+                workspace.save_and_quit(window, cx);
+            }
+            1 => {
+                for editor in workspace.unsaved(cx) {
+                    editor.update(cx, |editor, _| editor.document.discard());
+                }
+                window.remove_window();
+            }
+            _ => workspace.stop_closing(),
+        });
+        false
+    }
+
+    /// Saves one document after the other, because each may have a question for the user. Then it closes the window.
+    fn save_and_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.unsaved(cx).first() {
+            Some(editor) => self.save(editor, window, cx),
+            None => window.remove_window(),
+        }
+    }
+
+    /// Closes what was waiting for a document to be saved, which it is now.
+    fn go_on_closing(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.contains(&editor.entity_id()) {
+            self.close(editor, window, cx);
+        }
+        if self.quitting {
+            self.save_and_quit(window, cx);
+        }
+    }
+
+    /// Any edit, any failure, any other answer and a new question about closing end a pending close. Otherwise a later save would
+    /// close something, or would save a text that was not meant to be saved.
+    fn stop_closing(&mut self) {
+        self.closing.clear();
+        self.quitting = false;
+    }
+}
+
+const SAVE_OR_DISCARD: &[&str] = &["Save", "Discard", "Cancel"];
+
+/// What happens if the user discards the changes. After that, nobody looks at the answer to a save, or sends the next one.
+fn what_is_lost(is_saving: bool) -> &'static str {
+    if is_saving {
+        "Otherwise they are lost. A save is still under way, and its text may be lost too."
+    } else {
+        "Otherwise they are lost."
+    }
+}
+
+/// Asking the user.
+impl Workspace {
+    /// Shows a question above everything else. `then` gets the position of the chosen answer, or a position that no answer has if the
+    /// user chose none. If another question takes its place, `then` is never called, because the user has not decided anything.
+    pub(crate) fn ask_user(
+        &mut self,
+        question: &str,
+        detail: &str,
+        answers: &[&str],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let answer = window.prompt(PromptLevel::Info, question, Some(detail), answers, cx);
+        cx.spawn_in(window, async move |workspace, cx| {
+            // It fails if another question has taken its place.
+            if let Ok(answer) = answer.await {
+                let _ = workspace.update_in(cx, |workspace, window, cx| then(workspace, answer, window, cx));
+            }
+        })
+        .detach();
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        // The window was closed, so the backend must end too.
+        if let Some(outbox) = self.backend.outbox.take() {
+            outbox.close();
+        }
+    }
+}

@@ -73,8 +73,9 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
   test derives or constructors, or exist to reach a line. A line that no honest test reaches is deleted, or its exclusion is explained in the PR.
 - Mutation testing checks the tests: a tool breaks the changed code on purpose, and the tests must notice. Each surviving
   break is fixed with a better test or explained in the PR.
-- Everything that reads outside data has a fuzzer: message frames, LSP and DAP replies, Git diffs, journals, file addresses and
+- Our own parsers and our own checks of outside data have a fuzzer: message frames, LSP and DAP replies, Git diffs, journals, file addresses and
   random editing sequences. Fuzzers run briefly on every PR and for longer each night. Every crash found becomes a permanent test.
+  Plain JSON that serde turns into a type needs no fuzzer, because that would only test serde.
 
 ### Review rules
 - Reviewers validate each finding before reporting it, by running it where possible, and give the evidence. An unverified worry is labelled as one and does not affect the score.

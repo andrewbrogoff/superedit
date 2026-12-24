@@ -127,14 +127,14 @@ pub(crate) fn code_font(cx: &App) -> Font {
 impl Editor {
     /// Whether the text on the screen is the newest. If not, the places in [`Screen`] are not those of the text.
     pub(crate) fn is_drawn(&self) -> bool {
-        self.screen.version == self.buffer.version()
+        self.screen.version == self.document.version()
     }
 
     /// Finds what is in view, and where.
     fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
         let line_height = window.line_height();
         let column = column_width(window);
-        let line_count = self.buffer.line_count();
+        let line_count = self.document.line_count();
         let gutter = column * (line_count.to_string().len() + GUTTER_COLUMNS) as f32;
         let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), bounds.bottom_right());
         let lines_in_view = f64::from(area.size.height / line_height);
@@ -161,7 +161,7 @@ impl Editor {
         // One column more than the text, so that a caret at the end is in view too.
         let width_of = |row: &Row| row.line.width() + column * (row.mark().chars().count() + 1) as f32;
         let widest = rows.iter().map(width_of).max().unwrap_or_default();
-        self.screen = Screen { area, line_height, version: self.buffer.version(), rows, left: px(0.0) };
+        self.screen = Screen { area, line_height, version: self.document.version(), rows, left: px(0.0) };
         if reveal && let Some(place) = self.screen.place_of(lead) {
             let x = place.x - area.left();
             self.left = self.left.max(x + column - area.size.width).min(x);
@@ -172,11 +172,11 @@ impl Editor {
 
     fn lay_out_row(&self, number: u32, top: Pixels, view_end: usize, colours: &mut Colours, window: &Window) -> Row {
         let start = self.whole_line(number).start;
-        let offset_of = |utf16| self.buffer.offset(text::Point { line: number, utf16 });
+        let offset_of = |utf16| self.document.offset(text::Point { line: number, utf16 });
         let end = offset_of(u32::MAX).unwrap_or(start);
         // A line can be as long as the document, so only its beginning is copied.
         let limit = ENOUGH_COLUMNS.into_iter().find_map(offset_of).unwrap_or(start);
-        let mut text = self.buffer.slice(start..limit).unwrap_or_default();
+        let mut text = self.document.slice(start..limit).unwrap_or_default();
         if let Some((drawn, _)) = text.char_indices().nth(DRAWN_CHARACTERS) {
             text.truncate(drawn);
         }
@@ -273,7 +273,7 @@ impl Editor {
     }
 
     fn selections_in_view(&self) -> &[Selection] {
-        let selections = self.buffer.selections();
+        let selections = self.document.selections();
         let (Some(first), Some(last)) = (self.screen.rows.first(), self.screen.rows.last()) else { return &[] };
         let start = selections.partition_point(|selection| range_of(selection).end < first.start);
         let end = selections.partition_point(|selection| range_of(selection).start <= last.end);

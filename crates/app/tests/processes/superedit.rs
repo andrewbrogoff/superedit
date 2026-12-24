@@ -224,6 +224,22 @@ impl Witness {
         matches!(answer, Err(error) if is_timeout(error.kind()))
     }
 
+    /// Waits for the next line, which is a number.
+    pub fn next_number(&mut self) -> usize {
+        let mut line = String::new();
+        self.connection.read_line(&mut line).unwrap();
+        line.trim_end().parse().expect("the process ended")
+    }
+
+    pub fn wait_for_number(&mut self, number: usize) {
+        while self.next_number() < number {}
+    }
+
+    /// Waits until the process is gone. Returns the last number that was not read yet.
+    pub fn last_number(&mut self) -> Option<usize> {
+        self.last_words().lines().next_back().map(|number| number.parse().unwrap())
+    }
+
     /// Waits for the first number, then reads on until no more come. Returns the last.
     pub fn numbers_until_quiet(&mut self) -> usize {
         let mut text = Vec::new();

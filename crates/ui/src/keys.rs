@@ -2,14 +2,22 @@
 //!
 //! GPUI looks up a pressed key in these tables and sends the action to the editor that has the focus. A key that is not here
 //! types its character, see `input.rs`.
+//!
+//! An element inside another one comes first. So Tab types spaces in the editor, and moves to the next button everywhere else.
 
 use gpui::{Action, App, KeyBinding, actions};
 use text::Motion;
 
-/// Where the keys work: an element with this name must have the focus.
-pub(crate) const CONTEXT: &str = "Editor";
+// Where keys work: an element with this name must have the focus, or something inside it.
+pub(crate) const EDITOR: &str = "Editor";
+pub(crate) const TREE: &str = "Tree";
+pub(crate) const WORKSPACE: &str = "Workspace";
+pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
+actions!(tree, [SelectAbove, SelectBelow, OpenSelected, OpenFolder, CloseFolder]);
+actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, SwitchFocus, NextButton, PreviousButton]);
+actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
 /// Moves every caret.
 #[derive(Clone, PartialEq, Action)]
@@ -53,8 +61,34 @@ const OTHER_MOTIONS: &[(&str, Motion)] = &[
     ("ctrl-end", Motion::End),
 ];
 
-/// Sets the keys of the editor. Call this once, when the program starts.
+/// Sets all keys. Call this once, when the program starts.
 pub fn bind_keys(cx: &mut App) {
+    bind_editor_keys(cx);
+
+    bind_in(TREE, "up", SelectAbove, cx);
+    bind_in(TREE, "down", SelectBelow, cx);
+    bind_in(TREE, "right", OpenFolder, cx);
+    bind_in(TREE, "left", CloseFolder, cx);
+    bind_in(TREE, "enter", OpenSelected, cx);
+    bind_in(TREE, "escape", SwitchFocus, cx);
+
+    bind_in(WORKSPACE, "secondary-s", Save, cx);
+    bind_in(WORKSPACE, "secondary-n", NewFile, cx);
+    bind_in(WORKSPACE, "secondary-w", CloseTab, cx);
+    bind_in(WORKSPACE, "secondary-0", SwitchFocus, cx);
+    bind_in(WORKSPACE, "ctrl-tab", NextTab, cx);
+    bind_in(WORKSPACE, "ctrl-shift-tab", PreviousTab, cx);
+    bind_in(WORKSPACE, "tab", NextButton, cx);
+    bind_in(WORKSPACE, "shift-tab", PreviousButton, cx);
+
+    for (key, back_key) in [("tab", "shift-tab"), ("right", "left"), ("down", "up")] {
+        bind_in(QUESTION, key, NextAnswer, cx);
+        bind_in(QUESTION, back_key, PreviousAnswer, cx);
+    }
+    bind_in(QUESTION, "escape", NoAnswer, cx);
+}
+
+fn bind_editor_keys(cx: &mut App) {
     let mac = cx.platform_info().is_mac();
     for (key, motion) in MOTIONS.iter().chain(if mac { MAC_MOTIONS } else { OTHER_MOTIONS }) {
         bind(key, Move { motion: *motion, extend: false }, cx);
@@ -94,7 +128,11 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 fn bind(key: &str, action: impl Action, cx: &mut App) {
-    let context = gpui::KeyBindingContextPredicate::parse(CONTEXT).expect("a plain name");
+    bind_in(EDITOR, key, action, cx);
+}
+
+fn bind_in(context: &str, key: &str, action: impl Action, cx: &mut App) {
+    let context = gpui::KeyBindingContextPredicate::parse(context).expect("a plain name");
     let binding = KeyBinding::load(key, Box::new(action), Some(context.into()), false, None, cx);
     cx.bind_keys([binding.expect("the tables hold only valid keys")]);
 }

@@ -10,12 +10,23 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Size, TestAppContext,
     VisualTestContext, Window, point, px, size,
 };
-use std::time::Duration;
+use std::{fs, path::PathBuf, rc::Rc, sync::OnceLock, time::Duration};
 use text::{Buffer, Selection};
-use ui::{Editor, Language};
+use ui::{Document, Editor, Language, Store};
 
 pub const COLUMN: f32 = 8.4;
 pub const LINE: f32 = 20.0;
+
+/// Makes a document. Its journal is real, as in the program, but nobody will look for it.
+pub fn document(buffer: Buffer) -> Document {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    let folder = FOLDER.get_or_init(|| {
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ui-editor");
+        let _ = fs::remove_dir_all(&folder); // Left by an earlier run, if there was one.
+        folder
+    });
+    Document::untitled(buffer, Rc::new(Store::new(folder.clone(), String::new())))
+}
 
 pub struct Screen {
     pub cx: VisualTestContext,
@@ -44,7 +55,7 @@ impl Screen {
         cx.set_platform_info(PlatformInfo { os, target: PlatformTarget::Native });
         cx.update(ui::bind_keys);
         let window = cx.open_window(size, |window, cx| {
-            let editor = Editor::new(buffer, language, cx);
+            let editor = Editor::new(document(buffer), language, cx);
             window.focus(&editor.focus_handle(cx), cx);
             editor
         });

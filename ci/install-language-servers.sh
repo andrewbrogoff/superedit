@@ -61,7 +61,7 @@ add_to_path() {
 while read -r for_system program address sum; do
   [[ $for_system == "$system" || $for_system == all ]] || continue
   archive=${address##*/}
-  curl --fail --silent --show-error --location --retry 3 --output "$archive" "$address"
+  curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --speed-limit 1000 --speed-time 30 --output "$archive" "$address"
   if [[ $(sha256sum "$archive") != "$sum "* ]]; then
     echo "$archive is not the file we expected" >&2
     exit 1

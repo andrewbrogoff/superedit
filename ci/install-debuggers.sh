@@ -18,7 +18,7 @@ js_debug=https://github.com/microsoft/vscode-js-debug/releases/download/v1.151.0
 
 # download URL SUM FILE
 download() {
-  curl --fail --silent --show-error --location --retry 3 --output "$3" "$1"
+  curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --speed-limit 1000 --speed-time 30 --output "$3" "$1"
   if [[ $(sha256sum "$3") != "$2 "* ]]; then
     echo "$3 is not the file we expected" >&2
     exit 1

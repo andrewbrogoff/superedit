@@ -6,6 +6,7 @@ use gpui::{px, size};
 use ui::Language;
 #[cfg(target_os = "linux")]
 use {
+    crate::screen::document,
     gpui::{
         Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, point, prelude::*,
     },
@@ -188,7 +189,7 @@ proptest! {
         let mut cx = REAL_FONTS.with(|fonts| HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None)));
         let text = pieces.concat();
         let buffer = Buffer::new(&text).unwrap();
-        let window = cx.open_window(size(px(400.0), px(5.0 * LINE)), |_, cx| cx.new(|cx| Editor::new(buffer, None, cx)));
+        let window = cx.open_window(size(px(400.0), px(5.0 * LINE)), |_, cx| cx.new(|cx| Editor::new(document(buffer), None, cx)));
         let window = window.unwrap();
         cx.run_until_parked();
         for line in 0..5 {
@@ -216,7 +217,7 @@ fn a_tab_has_a_width_and_ends_at_a_tab_stop_with_real_fonts() {
         let mut cx =
             REAL_FONTS.with(|fonts| HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None)));
         let window = cx.open_window(size(px(1000.0), px(LINE)), |window, cx| {
-            let editor = cx.new(|cx| Editor::new(buffer, None, cx));
+            let editor = cx.new(|cx| Editor::new(document(buffer), None, cx));
             window.focus(&editor.focus_handle(cx), cx);
             editor
         });

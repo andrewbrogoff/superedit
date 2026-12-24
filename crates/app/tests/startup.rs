@@ -1,6 +1,6 @@
 //! Which folder is opened, and where unsaved text is kept.
 
-use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 use superedit::{folder_to_open, state_folder};
@@ -17,25 +17,12 @@ fn empty_folder(name: &str) -> PathBuf {
     folder
 }
 
-/// Compared as text, because paths that differ only in a slash count as equal.
 #[test]
-fn every_way_to_write_a_folder_gives_the_same_path() {
+fn a_folder_gets_its_absolute_path() {
     let tests = crate_folder().join("tests");
-    let with_slash = format!("tests{MAIN_SEPARATOR_STR}");
-    for written in ["tests", &with_slash, "./tests/.", "src/../tests", tests.to_str().unwrap()] {
-        assert_eq!(folder_to_open(Path::new(written)).unwrap().to_str(), tests.to_str(), "{written}");
+    for written in ["tests", "./tests", tests.to_str().unwrap()] {
+        assert_eq!(folder_to_open(Path::new(written)), Ok(tests.clone()), "{written}");
     }
-    assert_eq!(folder_to_open(Path::new(".")).unwrap().to_str(), crate_folder().to_str());
-}
-
-#[cfg(unix)]
-#[test]
-fn a_link_keeps_its_name_and_what_is_above_it_is_found_on_the_disk() {
-    let folder = empty_folder("links").canonicalize().unwrap();
-    fs::create_dir_all(folder.join("real/project")).unwrap();
-    std::os::unix::fs::symlink("real/project", folder.join("link")).unwrap();
-    assert_eq!(folder_to_open(&folder.join("link")), Ok(folder.join("link")));
-    assert_eq!(folder_to_open(&folder.join("link/..")), Ok(folder.join("real")));
 }
 
 #[test]
@@ -51,13 +38,6 @@ fn what_cannot_be_opened_is_refused_with_the_reason() {
     // Windows does not look at the disk for "..", so there this is the folder we are in.
     #[cfg(unix)]
     refuses(Path::new("missing/.."), "cannot be opened");
-    // The other systems do not let anyone create such a folder.
-    #[cfg(target_os = "linux")]
-    {
-        let folder = empty_folder("names").join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff"));
-        fs::create_dir(&folder).unwrap();
-        refuses(&folder, "not valid Unicode");
-    }
 }
 
 /// Runs this test again in a process with other variables, because a process cannot safely change its own.

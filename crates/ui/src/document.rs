@@ -1,0 +1,403 @@
+//! One open document: its text, and everything that keeps this text from being lost.
+//!
+//! The text itself is a [`Buffer`], which can be read through the [`Document`] but only changed by [`Document::edit`]. So no change can
+//! miss the journal, the copy on disk that brings unsaved text back after a crash.
+//!
+//! A document also knows which state of its file it is based on. If another program changes the file, that shows here, and
+//! nothing is overwritten before the user has chosen. This file never talks to the backend. `workspace` does, and reports here.
+
+use journal::{Journal, Journals, Recovery};
+use protocol::{Failure, Request, Snapshot, Stamp};
+use std::{cell::OnceCell, io, ops::Deref, path::Path, path::PathBuf, rc::Rc};
+use text::{Buffer, Change, Edit, EditError, Group, Motion, Point, Selection};
+
+/// The version of no text at all. Marking it as saved says that the text is not on disk, whatever is undone.
+const NEVER: u64 = u64::MAX;
+
+/// Where the journals of the documents of one window are kept.
+pub struct Store {
+    /// The open folder.
+    pub(crate) folder: String,
+    state_dir: PathBuf,
+    /// Empty until it is needed, and as long as it cannot be made.
+    journals: OnceCell<Journals>,
+}
+
+impl Store {
+    /// Keeps journals in `state_dir`, marked as belonging to the open `folder`.
+    pub fn new(state_dir: PathBuf, folder: String) -> Self {
+        Self { folder, state_dir, journals: OnceCell::new() }
+    }
+
+    /// Takes over what an earlier window left behind.
+    pub(crate) fn recover(&self) -> io::Result<Recovery<Stamp>> {
+        self.journals()?.recover(&self.folder)
+    }
+
+    fn journals(&self) -> io::Result<&Journals> {
+        if let Some(journals) = self.journals.get() {
+            return Ok(journals);
+        }
+        let journals = Journals::new(&self.state_dir)?;
+        Ok(self.journals.get_or_init(|| journals))
+    }
+}
+
+/// An open document. It has a journal exactly while it has unsaved text.
+pub struct Document {
+    buffer: Buffer,
+    store: Rc<Store>,
+    /// `None` until the user has chosen a place for a new document.
+    path: Option<String>,
+    /// Whether the text was never in the file at `path`, so that this may turn out to be the wrong place.
+    pub(crate) is_new: bool,
+    /// The stamp of the file that the text is based on, or `None` if there was no file.
+    base: Option<Stamp>,
+    conflict: Option<Conflict>,
+    /// The version of the text that the user wants to be replaced by what is in the file.
+    given_up: Option<u64>,
+    /// The save that the backend has not answered yet.
+    pub(crate) saving: Option<Saving>,
+    /// Whether the backend is reading the file for this document.
+    pub(crate) reading: bool,
+    /// Whether the file may have changed since the backend was last asked to read it.
+    pub(crate) outdated: bool,
+    /// The version of the text that the backend has.
+    pub(crate) synced: Option<u64>,
+    journal: Option<Journal>,
+    journal_error: Option<String>,
+}
+
+/// Why the text must not simply be saved.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Conflict {
+    /// Another program wrote the file, which now has this stamp.
+    Changed(Stamp),
+    /// The file cannot be read any more, most often because it was deleted. This is the reason.
+    Unreadable(String),
+}
+
+/// A save on its way. It is kept so that a new backend can be sent exactly the same one.
+pub(crate) struct Saving {
+    snapshot: Snapshot,
+    expected: Option<Stamp>,
+    /// The text that the user asked to save in the meantime.
+    next: Option<Snapshot>,
+}
+
+impl Saving {
+    pub fn request(&self) -> Request {
+        Request::Save { snapshot: self.snapshot.clone(), expected: self.expected }
+    }
+}
+
+impl Deref for Document {
+    type Target = Buffer;
+
+    fn deref(&self) -> &Buffer {
+        &self.buffer
+    }
+}
+
+/// Opening and closing.
+impl Document {
+    /// A new document, which has no file yet.
+    pub fn untitled(buffer: Buffer, store: Rc<Store>) -> Self {
+        Self {
+            buffer,
+            store,
+            path: None,
+            is_new: true,
+            base: None,
+            conflict: None,
+            given_up: None,
+            saving: None,
+            reading: false,
+            outdated: false,
+            synced: None,
+            journal: None,
+            journal_error: None,
+        }
+    }
+
+    /// A document that was just read from its file.
+    pub(crate) fn opened(path: String, text: &str, stamp: Stamp, store: Rc<Store>) -> Self {
+        let buffer = Buffer::new(text).expect("the backend refuses larger files");
+        Self { path: Some(path), is_new: false, base: Some(stamp), ..Self::untitled(buffer, store) }
+    }
+
+    /// The unsaved text of an earlier window.
+    pub(crate) fn recovered(found: journal::Document<Stamp>, journal: Journal, store: Rc<Store>) -> Self {
+        let mut buffer = Buffer::new(&found.text).expect("a journal holds no larger text");
+        buffer.mark_saved(NEVER);
+        let is_new = found.stamp.is_none();
+        Self { path: found.path, is_new, base: found.stamp, journal: Some(journal), ..Self::untitled(buffer, store) }
+    }
+
+    /// Forgets the journal, because the tab is closed and the user does not want the text back.
+    pub(crate) fn discard(&mut self) {
+        self.journal_error = None;
+        if let Some(journal) = self.journal.take() {
+            // If this fails, the worst that can happen is that the text is offered once more.
+            let _ = journal.delete();
+        }
+    }
+}
+
+/// Knowing about it.
+impl Document {
+    pub(crate) fn path(&self) -> Option<&str> {
+        self.path.as_deref()
+    }
+
+    /// Whether text would be lost if there were no journal.
+    pub(crate) fn is_unsaved(&self) -> bool {
+        self.buffer.is_dirty() || self.conflict.is_some()
+    }
+
+    /// Whether the last save that the user asked for is under way and has exactly this text.
+    pub(crate) fn is_being_saved(&self) -> bool {
+        let last = self.saving.as_ref().map(|saving| saving.next.as_ref().unwrap_or(&saving.snapshot));
+        last.is_some_and(|snapshot| snapshot.version == self.buffer.version())
+    }
+
+    pub(crate) fn conflict(&self) -> Option<&Conflict> {
+        self.conflict.as_ref()
+    }
+
+    /// Says in plain words what a conflict is about.
+    pub(crate) fn describe(&self, conflict: &Conflict) -> String {
+        let name = name_of(self.path());
+        match conflict {
+            Conflict::Changed(_) if self.is_new => format!("There is already a file {name}"),
+            Conflict::Changed(_) => format!("Another program changed {name}"),
+            Conflict::Unreadable(_) => format!("The file of {name} cannot be read"),
+        }
+    }
+
+    /// Why a crash would lose text at the moment.
+    pub(crate) fn journal_error(&self) -> Option<&str> {
+        self.journal_error.as_deref()
+    }
+
+    /// Whether news of the file only says what is known already, as it does after each of our own saves.
+    pub(crate) fn knows(&self, news: Option<Stamp>) -> bool {
+        let known = match &self.conflict {
+            None => self.base,
+            Some(Conflict::Changed(stamp)) => Some(*stamp),
+            Some(Conflict::Unreadable(_)) => None,
+        };
+        news.is_some() && news == known && self.saving.is_none() && !self.reading
+    }
+}
+
+/// Changing the text.
+impl Document {
+    /// Changes the text, and writes the change to the journal before anyone can see it. `make` returns the change it made.
+    pub(crate) fn edit(&mut self, make: impl FnOnce(&mut Buffer) -> Option<Change>) -> Option<Change> {
+        let change = make(&mut self.buffer)?;
+        if !change.edits.is_empty() {
+            self.record(&change);
+        }
+        Some(change)
+    }
+
+    fn record(&mut self, change: &Change) {
+        if !self.is_unsaved() {
+            self.discard(); // The user went back to the saved text.
+        } else if let Some(journal) = &mut self.journal {
+            if let Err(error) = journal.append(change) {
+                self.journal_error = Some(error.to_string());
+            }
+        } else if self.journal_error.is_none() {
+            self.restart_journal();
+        }
+    }
+
+    /// Begins a journal with the text as it is now. An older one of this document counts until that has worked.
+    ///
+    /// This writes the whole text, so after an error it is not tried again with each letter, but by `workspace` now and then.
+    pub(crate) fn restart_journal(&mut self) {
+        let document = journal::Document {
+            folder: self.store.folder.clone(),
+            path: self.path.clone(),
+            stamp: self.base,
+            text: self.buffer.text(),
+        };
+        let result = match &mut self.journal {
+            Some(journal) => journal.replace(&document),
+            None => self
+                .store
+                .journals()
+                .and_then(|journals| journals.create(&document))
+                .map(|journal| self.journal = Some(journal)),
+        };
+        self.journal_error = result.err().map(|error| error.to_string());
+    }
+
+    pub(crate) fn set_selections(&mut self, selections: Vec<Selection>) -> Result<(), EditError> {
+        self.buffer.set_selections(selections)
+    }
+
+    pub(crate) fn move_selections(&mut self, motion: Motion, extend: bool) {
+        self.buffer.move_selections(motion, extend);
+    }
+}
+
+/// Saving, and what other programs do to the file.
+impl Document {
+    /// Gives a new document its place.
+    pub(crate) fn set_path(&mut self, path: String) {
+        self.path = Some(path);
+        self.buffer.mark_saved(NEVER); // Even an empty document is not on disk yet.
+        self.restart_journal();
+    }
+
+    /// Takes back the place of a document that is not in it yet, so that the next save asks for another one.
+    /// Returns the path if there was such a place.
+    pub(crate) fn forget_place(&mut self) -> Option<String> {
+        let path = self.path.take_if(|_| self.is_new)?;
+        self.base = None;
+        self.conflict = None;
+        self.given_up = None;
+        self.reading = false;
+        self.outdated = false;
+        self.synced = None;
+        self.restart_journal();
+        Some(path)
+    }
+
+    /// Starts to save the current text, and returns what to send. During another save, it keeps the text until that is answered.
+    /// A document without a path cannot be saved.
+    pub(crate) fn start_save(&mut self) -> Option<Request> {
+        let snapshot = Snapshot { path: self.path.clone()?, version: self.buffer.version(), text: self.buffer.text() };
+        if let Some(saving) = &mut self.saving {
+            saving.next = (snapshot.version != saving.snapshot.version).then_some(snapshot);
+            self.buffer.mark_saved(NEVER); // So Undo stops at this text too, as at that of the first save.
+            return None;
+        }
+        Some(self.send(snapshot))
+    }
+
+    /// Until the save is answered, nobody knows what the file holds. So no version counts as saved, not even one that Undo
+    /// brings back. If the save fails, it stays like that until the file is saved or read.
+    fn send(&mut self, snapshot: Snapshot) -> Request {
+        self.buffer.mark_saved(NEVER);
+        self.saving.insert(Saving { snapshot, expected: self.base, next: None }).request()
+    }
+
+    /// The backend has answered the save. `saved` is the version and the stamp of the file, if it worked.
+    /// If it did, the text that the user asked to save in the meantime is next, and this returns what to send.
+    pub(crate) fn end_save(&mut self, saved: Option<(u64, Stamp)>) -> Option<Request> {
+        let next = self.saving.take().and_then(|saving| saving.next);
+        let request = saved.and_then(|(version, stamp)| {
+            self.is_new = false;
+            self.base = Some(stamp);
+            self.buffer.mark_saved(version);
+            next.map(|snapshot| self.send(snapshot))
+        });
+        if !self.is_unsaved() {
+            self.discard();
+        } else if saved.is_some() {
+            self.restart_journal(); // The text was edited since. It is now based on another file than the journal says.
+        }
+        request
+    }
+
+    /// Lets the text be replaced by what is in the file, as soon as that was read. Text that is typed until then is kept.
+    pub(crate) fn give_up(&mut self) {
+        self.given_up = Some(self.buffer.version());
+    }
+
+    /// Takes in what the file holds now. If no unsaved text is lost by it, the document follows the file, and the change is returned.
+    pub(crate) fn file_was_read(&mut self, text: &str, stamp: Stamp) -> Option<Change> {
+        let is_given_up = self.given_up.take() == Some(self.buffer.version());
+        if is_given_up || !self.buffer.is_dirty() || self.buffer.text() == text {
+            let change = follow_file(&mut self.buffer, text);
+            self.is_new = false;
+            self.base = Some(stamp);
+            self.conflict = None;
+            self.buffer.mark_saved(self.buffer.version());
+            self.discard();
+            return Some(change);
+        }
+        self.conflict = (self.base != Some(stamp)).then_some(Conflict::Changed(stamp));
+        None
+    }
+
+    /// Takes in that the file cannot be read.
+    pub(crate) fn file_is_unreadable(&mut self, failure: Failure) {
+        self.given_up = None;
+        if self.base.is_none() && matches!(failure, Failure::Failed(_)) {
+            self.conflict = None; // It is a new document, so there should be no file.
+            return;
+        }
+        self.conflict = Some(Conflict::Unreadable(explain(failure)));
+        // The text may have been safe in the file until now.
+        if self.journal.is_none() {
+            self.restart_journal();
+        }
+    }
+
+    /// Lets the next save overwrite the file, unless it has changed since the user was asked about this conflict.
+    pub(crate) fn keep_mine(&mut self, conflict: &Conflict) {
+        self.given_up = None;
+        if self.conflict.as_ref() != Some(conflict) {
+            return;
+        }
+        self.base = match conflict {
+            Conflict::Changed(stamp) => Some(*stamp),
+            Conflict::Unreadable(_) => None,
+        };
+        self.conflict = None;
+        self.buffer.mark_saved(NEVER);
+    }
+}
+
+/// Makes the buffer hold `text`, with a single edit that leaves out what is the same at the start and at the end.
+///
+/// The carets stay with the text behind them. Where that changed too, they keep their line and column.
+fn follow_file(buffer: &mut Buffer, text: &str) -> Change {
+    let edit = difference(&buffer.text(), text);
+    let (changed, inserted) = (edit.range.clone(), edit.insert.len());
+    let place = |offset: usize| (offset, buffer.point(offset).expect("carets are inside the document"));
+    let places: Vec<_> = buffer.selections().iter().map(|one| (place(one.anchor), place(one.head))).collect();
+
+    let change = buffer.edit(vec![edit], Group::New).expect("no file larger than a document is ever read");
+
+    let moved = |(offset, point): (usize, Point)| {
+        if offset >= changed.end {
+            offset - changed.len() + inserted
+        } else {
+            buffer.offset(point).unwrap_or(changed.start + inserted)
+        }
+    };
+    let selections = places.into_iter().map(|(anchor, head)| Selection { anchor: moved(anchor), head: moved(head) });
+    let selections = selections.collect();
+    buffer.set_selections(selections).expect("both ends are inside the new text");
+    change
+}
+
+/// Returns the shortest single edit that turns `old` into `new`.
+fn difference(old: &str, new: &str) -> Edit {
+    let same = |(one, other): &(char, char)| one == other;
+    let length = |pair: (char, char)| pair.0.len_utf8();
+    let start = old.chars().zip(new.chars()).take_while(same).map(length).sum();
+    let end: usize = old[start..].chars().rev().zip(new[start..].chars().rev()).take_while(same).map(length).sum();
+    Edit { range: start..old.len() - end, insert: new[start..new.len() - end].into() }
+}
+
+/// The name to show for a path, or for a document without one.
+pub(crate) fn name_of(path: Option<&str>) -> &str {
+    path.map_or("Untitled", |path| Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path))
+}
+
+/// Says in plain words why something could not be done.
+pub(crate) fn explain(failure: Failure) -> String {
+    match failure {
+        Failure::Failed(reason) | Failure::Unsupported(reason) => reason,
+        Failure::TooLarge => "the file is larger than 8 MiB, which is the most superedit can open".into(),
+        // These are answers to other questions than those about files.
+        Failure::Conflict | Failure::Stale | Failure::Untrusted => "this is not possible at the moment".into(),
+    }
+}

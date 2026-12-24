@@ -302,6 +302,33 @@ fn a_folder_that_only_looks_like_a_build_folder_is_watched() {
     }
 }
 
+/// Only Linux says exactly what happened to a folder. macOS calls one that was made lately new with every change.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_that_only_got_other_permissions_is_not_reported() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = empty_folder("permissions");
+    fs::create_dir(folder.join("sub")).unwrap();
+    fs::write(folder.join("sub/file"), "").unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    fs::set_permissions(folder.join("sub"), fs::Permissions::from_mode(0o700)).unwrap();
+    // It comes after everything that the first change could cause, because news of one moment is in the order of the names.
+    let last = text_of(&folder.join("z last"));
+    fs::write(&last, "").unwrap();
+    let mut heard = Vec::new();
+    interface.wait_for(|event| {
+        heard.push(event.clone());
+        matches!(event, Event::FileChanged { path, .. } if *path == last)
+    });
+    let sub = folder.join("sub");
+    let about_sub = |event: &&Event| match event {
+        Event::FileChanged { path, .. } | Event::DirChanged { path } => Path::new(path).starts_with(&sub),
+        _ => false,
+    };
+    assert_eq!(heard.iter().find(about_sub), None);
+}
+
 /// At most the one message that was being sent may still arrive, even in the middle of a long report.
 #[test]
 fn opening_another_folder_ends_the_news_about_the_first() {

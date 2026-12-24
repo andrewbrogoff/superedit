@@ -32,7 +32,7 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 | js-debug works with one child session over TCP | A 50-line client read `sum = 42` |
 | Highlighting is fast enough and needs no `unsafe` of ours | 8 grammars under `forbid(unsafe_code)`. 100,000 lines: first parse 154 ms, reparse 7 ms, visible page 0.2 ms |
 | Whole snapshots are cheap | 8 MiB: 3.8 ms to encode, 8.2 ms to decode. All five language servers accept a change with no range |
-| Journal appends are cheap, except now and then on btrfs | An 8 MiB document, 30 edits a second, a sync every second, a disk busy with other builds: 99% under 0.03 ms. But 20 of 5,381 took over 1 ms, the worst 0.3 s, because btrfs does not let anyone write to a part of a file that is on its way to the disk. In memory: worst 0.03 ms |
+| Journal appends are cheap, except now and then on btrfs | An 8 MiB document, 30 edits a second, a sync every second, a disk busy with other builds: 99% under 0.03 ms. But 20 of 5,381 took over 1 ms, the worst 0.3 s, because btrfs does not let anyone write to a part of a file that is on its way to the disk. In memory: worst 0.03 ms. In the whole interface, one key once took 1.4 s, most likely for this reason. A second measurement: middle 0.009 ms, 10 of 5,228 over 16 ms, worst 0.9 s. It stays this way, so that text is in the journal before it is drawn |
 | ty, TypeScript and rust-analyzer stay correct when told what changed on disk | New files must be announced as created: ty and TypeScript ignore "changed" for them |
 | clangd and ZLS lose track of files; a fresh start fixes them | clangd ignores those notices. ZLS ignores new files and forgets a file whose tab was closed. After 200 of 400 C++ files changed, a restarted clangd was right in 1.5 s. With 10 unsaved tabs, it found 2 of 22 uses until it had reported on every tab, then all 22, 0.4 s after starting |
 | Some projects hide files from their server | Without `jsconfig.json`, TypeScript renamed 1 of 2 files. Without `compile_commands.json`, clangd renamed 1 of 62 |
@@ -57,8 +57,8 @@ One binary. `superedit` runs the interface and starts `superedit --backend`, tal
 | Power loss | A thread calls `fsync` on changed journals about once a second. This is a target, not a promise: a slow disk can take longer |
 
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
-after a restart sends the same thing. Saving is idempotent. File-change events for that document wait for the answer,
-so our own save is never mistaken for an outside change.
+after a restart sends the same thing. A second Ctrl+S keeps its own snapshot, which is sent once the first save has worked.
+Saving is idempotent. File-change events for that document wait for the answer, so our own save is never mistaken for an outside change.
 
 **Journal.** One file per dirty document: a header (open folder, path, base stamp, base text), then one JSON line per `Change`, holding all its edits.
 It is a small crate of its own, so that its tests and its fuzz target need not build the interface.

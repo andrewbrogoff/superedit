@@ -27,6 +27,8 @@ rustix.workspace = true
 
 [dev-dependencies]
 dap = { path = "../dap" }
+gpui = { version = "=0.3.0", features = ["test-support"] }
+journal.workspace = true
 lsp = { path = "../lsp" }
 text.workspace = true
 

@@ -180,8 +180,9 @@ fn printed(
     text
 }
 
-/// Ends a program by its process number, together with what it has started. Nothing happens if it has already ended, or if it is
-/// known to be a stranger.
+/// Ends a program by its process number, together with what it has started. Nothing happens if all of
+/// that has already ended, or if it is known to be a stranger. Except on Windows, a child that has moved
+/// to a process group of its own stays.
 ///
 /// The standard library can only end programs it started.
 pub(crate) fn kill_program(pid: u32) {

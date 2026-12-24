@@ -32,7 +32,12 @@ impl Editor {
         let (editor, event) = (cx.entity(), event.clone());
         window.defer(cx, move |window, cx| {
             window.draw(cx).clear(cx);
-            editor.update(cx, |editor, cx| editor.start_drag(&event, cx));
+            editor.update(cx, |editor, cx| {
+                // Its tab may have been left at the same moment. Then it was not drawn.
+                if editor.is_drawn() {
+                    editor.start_drag(&event, cx);
+                }
+            });
         });
     }
 
@@ -41,10 +46,10 @@ impl Editor {
         let mut others = Vec::new();
         let mut origin = self.unit_at(event.position, event.click_count);
         if event.modifiers.shift {
-            others.extend(self.buffer.selections().iter().filter(|selection| **selection != lead));
+            others.extend(self.document.selections().iter().filter(|selection| **selection != lead));
             origin = lead.anchor..lead.anchor;
         } else if event.modifiers.alt {
-            others.extend(self.buffer.selections());
+            others.extend(self.document.selections());
         }
         let scrolling = cx.spawn(async move |editor, cx| {
             loop {
@@ -87,7 +92,7 @@ impl Editor {
         cx.notify();
         // Selections that touch have become one, so this looks for the one that the mouse is in.
         let reached = |other: &Selection| range_of(other).end >= selection.head;
-        self.lead = self.buffer.selections().iter().position(reached).unwrap_or(0);
+        self.lead = self.document.selections().iter().position(reached).unwrap_or(0);
         self.drag = Some(drag);
     }
 
@@ -142,11 +147,11 @@ impl Editor {
 
     /// Returns the word around a character. Between two words this is the next one.
     fn word_at(&mut self, character: usize) -> Range<usize> {
-        let before = self.buffer.selections().to_vec();
+        let before = self.document.selections().to_vec();
         self.select(vec![caret(character)]);
-        self.buffer.move_selections(Motion::WordRight, false);
-        self.buffer.move_selections(Motion::WordLeft, true);
-        let word = range_of(&self.buffer.selections()[0]);
+        self.document.move_selections(Motion::WordRight, false);
+        self.document.move_selections(Motion::WordLeft, true);
+        let word = range_of(&self.document.selections()[0]);
         self.select(before);
         word
     }
