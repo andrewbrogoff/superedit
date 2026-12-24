@@ -433,7 +433,7 @@ impl Debugger {
     /// Adds how to install debugpy, if it has never worked here. Python itself only says that a module is missing. If the user's
     /// setting names Python and nothing else, it says nothing at all.
     fn with_hint(&self, reason: String) -> String {
-        let is_missing = !self.started && matches!(self.adapter, Adapter::Debugpy(_));
+        let is_missing = !self.started && matches!(self.adapter, Adapter::Debugpy(..));
         if is_missing { format!("{reason}\n{PYTHON_HINT}") } else { reason }
     }
 

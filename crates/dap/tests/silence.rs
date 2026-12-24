@@ -9,7 +9,7 @@ use std::time::Duration;
 #[test]
 fn a_python_that_says_nothing_gives_a_hint() {
     let program = env!("CARGO_BIN_EXE_fake_adapter").into();
-    let adapter = Adapter::Debugpy(ToolCommand { program, args: vec!["initialize:ignore".into()] });
+    let adapter = Adapter::Debugpy(ToolCommand { program, args: vec!["initialize:ignore".into()] }, None);
     let launch = Launch { program: "/program.py".into(), args: vec![], cwd: "/".into(), breakpoints: vec![] };
     let (send, received) = sync_channel(100);
     let _session = Session::launch(0, adapter, launch, send);

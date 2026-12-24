@@ -87,7 +87,7 @@ struct Dispatcher {
     files: Worker,
     git: Worker,
     /// `None` tells the debugger that another folder is opened.
-    debug: Sender<Option<(u64, DebugRequest)>>,
+    debug: Sender<Option<(u64, PathBuf, DebugRequest)>>,
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
@@ -156,7 +156,7 @@ impl Dispatcher {
         };
         match body {
             Request::Git(request) => self.git.run(id, move || git::run(&folder, request)),
-            Request::Debug(request) => self.debug.send(Some((id, request))).expect(WORKER_CRASHED),
+            Request::Debug(request) => self.debug.send(Some((id, folder, request))).expect(WORKER_CRASHED),
             Request::Language { at, ask } => {
                 if let Err(failure) = self.language.ask(id, at, ask) {
                     self.files.run(id, || Err(failure));

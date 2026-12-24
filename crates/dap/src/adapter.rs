@@ -44,10 +44,11 @@ const MAX_PRINTED: u64 = 16 << 10;
 /// The debuggers we use, and how to start each.
 #[derive(Clone, Debug)]
 pub enum Adapter {
-    /// For Python: `python -P -m debugpy.adapter`. The program runs in the same Python, which must be 3.11 or later.
+    /// For Python: `python -P -m debugpy.adapter`, which must be 3.11 or later. The program runs in the Python named second, which
+    /// needs no debugpy, or else in the same one.
     ///
     /// Without `-P`, debugpy would run a `json.py` or `types.py` in our own working folder instead of Python's.
-    Debugpy(ToolCommand),
+    Debugpy(ToolCommand, Option<String>),
     /// For JavaScript: `node path/to/dapDebugServer.js`.
     JsDebug(ToolCommand),
     /// For programs made by a compiler, such as Rust, C, C++ and Zig: `lldb-dap`.
@@ -66,8 +67,10 @@ impl Adapter {
     pub(crate) fn configuration(&self, launch: &Launch) -> Value {
         let Launch { program, args, cwd, .. } = launch;
         match self {
-            Self::Debugpy(_) => json!({
+            // An empty list means debugpy's own Python.
+            Self::Debugpy(_, python) => json!({
                 "program": program, "args": args, "cwd": cwd, "console": "internalConsole", "subProcess": false,
+                "python": python.as_slice(),
             }),
             // Without `outputCapture`, js-debug passes on `console.log` but not `process.stdout.write`.
             Self::JsDebug(_) => json!({
@@ -83,7 +86,7 @@ impl Adapter {
     pub(crate) fn stop_request(&self) -> (&'static str, Value) {
         match self {
             Self::JsDebug(_) => ("terminate", json!({})),
-            Self::Debugpy(_) | Self::Lldb(_) => ("disconnect", json!({ "terminateDebuggee": true })),
+            Self::Debugpy(..) | Self::Lldb(_) => ("disconnect", json!({ "terminateDebuggee": true })),
         }
     }
 }
@@ -103,7 +106,7 @@ impl Process {
     /// Starts the adapter. js-debug soon sends an [`Input::FirstLine`] to `inputs`, for [`find_port`](Self::find_port).
     /// Call [`connect`](Self::connect) next.
     pub(crate) fn start(adapter: &Adapter, inputs: &SyncSender<Input>) -> Result<Self, Failure> {
-        let (Adapter::Debugpy(tool) | Adapter::JsDebug(tool) | Adapter::Lldb(tool)) = adapter;
+        let (Adapter::Debugpy(tool, _) | Adapter::JsDebug(tool) | Adapter::Lldb(tool)) = adapter;
         let mut command = Command::new(&tool.program);
         command.args(&tool.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if adapter.is_js_debug() {

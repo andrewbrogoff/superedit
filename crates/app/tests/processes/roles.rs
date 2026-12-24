@@ -118,7 +118,7 @@ pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
             }
             "debugpy" => {
                 let tool = command("python", &["-P", "-m", "debugpy.adapter"]);
-                endings.push(debug(Adapter::Debugpy(tool), &program_of_dap("endless.py"), output.clone()));
+                endings.push(debug(Adapter::Debugpy(tool, None), &program_of_dap("endless.py"), output.clone()));
             }
             "js-debug" => {
                 let script = env::var("SUPEREDIT_JS_DEBUG").expect("SUPEREDIT_JS_DEBUG names dapDebugServer.js");

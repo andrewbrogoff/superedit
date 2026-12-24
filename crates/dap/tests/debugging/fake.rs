@@ -220,11 +220,11 @@ fn a_launch_can_be_stopped_while_the_adapter_keeps_it_waiting() {
 /// Python says so itself, but not what to do about it.
 #[test]
 fn a_python_without_debugpy_gives_a_hint() {
-    let reason = User::launch(Adapter::Debugpy(tool(&["initialize:die"])), program()).err().unwrap().0;
+    let reason = User::launch(Adapter::Debugpy(tool(&["initialize:die"]), None), program()).err().unwrap().0;
     let Failure::Failed(reason) = reason else { panic!("{reason:?}") };
     assert!(reason.contains("I feel unwell") && reason.contains("pip install debugpy"), "{reason}");
     // Later, something else must be wrong.
-    let mut user = User::launch(Adapter::Debugpy(tool(&["stackTrace:die"])), program()).ok().unwrap();
+    let mut user = User::launch(Adapter::Debugpy(tool(&["stackTrace:die"]), None), program()).ok().unwrap();
     assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed("the debugger stopped working\nI feel unwell"));
 }
 

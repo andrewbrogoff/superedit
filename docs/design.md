@@ -255,7 +255,7 @@ impl Session {
     pub fn request(&self, id: u64, request: DebugRequest);
     pub fn stop(self);                               // terminate the program and what it started, then the adapter
 }
-pub enum Adapter { Debugpy(ToolCommand), JsDebug(ToolCommand), Lldb(ToolCommand) }
+pub enum Adapter { Debugpy(ToolCommand, Option<String>), JsDebug(ToolCommand), Lldb(ToolCommand) }
 // git: blocking, run on a worker thread
 impl Repo {
     pub fn find(folder: &Path) -> Result<Option<Repo>, Failure>;
@@ -336,7 +336,9 @@ and on Linux `.git` in the open folder, where a repository may be in the making.
 a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.
 Tools are found on `PATH` (including `.cmd` files on Windows), or through an optional `tools.json` in the user's own settings folder,
-never the opened folder. macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
+never the opened folder. That is also so for debugpy, but the Python program itself runs in the nearest
+`.venv` between its folder and the open one, unless `VIRTUAL_ENV` is set. If that Python is broken, the user is told, and no other one is used.
+macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
 
 ### ui (3,000) and app (300)
 

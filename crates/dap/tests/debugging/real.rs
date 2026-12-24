@@ -19,7 +19,7 @@ fn tool(program: &str, args: &[&str]) -> ToolCommand {
 fn debugpy() -> Adapter {
     // Many start an editor in the folder of their program. This one has a `json.py`, which debugpy must not use.
     env::set_current_dir(source("json.py").parent().unwrap()).unwrap();
-    Adapter::Debugpy(tool("python", &["-P", "-m", "debugpy.adapter"]))
+    Adapter::Debugpy(tool("python", &["-P", "-m", "debugpy.adapter"]), None)
 }
 
 fn js_debug() -> Adapter {
@@ -94,7 +94,7 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     let call = line_of(source, "= add(40, 2)");
     let comment = line_of(source, "cannot hold a breakpoint");
     // debugpy moves such a breakpoint up, the others down. This also says how many steps later `second` has its value.
-    let (moved, steps) = if matches!(adapter, Adapter::Debugpy(_)) { (comment - 1, 2) } else { (comment + 1, 1) };
+    let (moved, steps) = if matches!(adapter, Adapter::Debugpy(..)) { (comment - 1, 2) } else { (comment + 1, 1) };
     let mut user = launch(adapter, program, &["hello"], vec![(path.clone(), vec![call, call + 1])]);
 
     let pid = user.wait_for(|event| if let Event::DebugStarted { pid } = event { Some(*pid) } else { None });
@@ -290,7 +290,7 @@ fn a_debugger_that_cannot_start_says_why() {
             other => panic!("{other:?}"),
         }
     };
-    let missing = reason(Adapter::Debugpy(tool("python", &["-m", "no_such_debugger"])), "a.py");
+    let missing = reason(Adapter::Debugpy(tool("python", &["-m", "no_such_debugger"]), None), "a.py");
     assert!(missing.contains("No module named no_such_debugger"), "{missing}");
     let missing = reason(Adapter::JsDebug(tool("node", &["no-such-debugger.js"])), "a.js");
     assert!(missing.contains("Cannot find module"), "{missing}");

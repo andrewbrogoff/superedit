@@ -25,8 +25,8 @@ fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> 
     let project = home.0.join("project");
     fs::create_dir(&project).unwrap();
     let mut program = home.command();
-    // Many start an editor in the folder of their program.
-    program.current_dir(&project);
+    // Many start an editor in the folder of their program. The one who runs the tests may use an environment of their own.
+    program.current_dir(&project).env_remove("VIRTUAL_ENV");
     if let Some(path) = path {
         program.env("PATH", path);
     }
@@ -125,7 +125,7 @@ pub fn any_order() {
     let tools = json!({
         "lldb-dap": fake(&["continue:end"]),
         "js-debug": fake(&["launch:refuse"]),
-        if cfg!(windows) { "python" } else { "python3" }: fake(&["configurationDone:die"]),
+        PYTHON: fake(&["configurationDone:die"]),
     });
     let (child, interface, project) = start_backend("any-order", &tools, None);
     let interface = std::cell::RefCell::new(interface);
@@ -213,9 +213,8 @@ pub fn fake_with_program(trick: &str) -> (TcpListener, serde_json::Value) {
 pub fn missing_debuggers() {
     let empty = empty_folder("no-debuggers");
     let (child, mut interface, _) = start_backend("missing-debuggers", &json!({}), Some(&empty));
-    let python = if cfg!(windows) { "python" } else { "python3" };
     for (program, tool, hint) in [
-        ("a.py", python, "pip install debugpy"),
+        ("a.py", PYTHON, "pip install debugpy"),
         ("a.js", "js-debug", "vscode-js-debug/releases"),
         ("a.mjs", "js-debug", "tools.json"),
         ("a.cjs", "js-debug", "Node"),
@@ -242,6 +241,70 @@ fn programs() -> PathBuf {
 fn real_js_debug() -> serde_json::Value {
     let js_debug = env::var("SUPEREDIT_JS_DEBUG").expect("SUPEREDIT_JS_DEBUG names js-debug's dapDebugServer.js");
     json!({ "js-debug": ["node", js_debug] })
+}
+
+const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
+/// Python itself says which environment it runs in. None of these has debugpy.
+pub fn python_environments() {
+    let (child, mut interface, project) = start_backend("environments", &json!({}), None);
+    let make = |folder: &Path| {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("where.py"), "import sys\nprint(sys.prefix)\n").unwrap();
+        let mut python = Command::new(PYTHON);
+        let status = python.args(["-m", "venv", "--without-pip", ".venv"]).current_dir(folder).status().unwrap();
+        assert!(status.success());
+    };
+    let deep = project.join("package/deep");
+    let own = project.join("tool");
+    make(&project);
+    make(&own);
+    fs::create_dir_all(&deep).unwrap();
+    fs::copy(project.join("where.py"), deep.join("where.py")).unwrap();
+    let nearest = |interface: &mut Interface, folder: &Path| {
+        assert_eq!(interface.ask(launch(&text_of(&folder.join("where.py")))), Ok(Response::Done));
+        let mut output = String::new();
+        interface.wait_for(|event| {
+            if let Event::Output { text } = event {
+                output += text;
+            }
+            is_end(event)
+        });
+        fs::canonicalize(output.trim_end()).unwrap()
+    };
+    let environment = |folder: &Path| fs::canonicalize(folder.join(".venv")).unwrap();
+    assert_eq!(nearest(&mut interface, &project), environment(&project));
+    assert_eq!(nearest(&mut interface, &deep), environment(&project));
+    assert_eq!(nearest(&mut interface, &own), environment(&own));
+    // Nothing above the open folder counts.
+    interface.open(&deep, true);
+    assert_ne!(nearest(&mut interface, &deep), environment(&project));
+
+    // As after an update that took the old Python away.
+    interface.open(&project, true);
+    let python = own.join(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" });
+    fs::remove_file(&python).unwrap();
+    let mut refusal = || {
+        let answer = interface.ask(launch(&text_of(&own.join("where.py"))));
+        let Err(Failure::Failed(reason)) = answer else { panic!("{answer:?}") };
+        assert!(reason.starts_with(&format!("{} cannot be started", text_of(&python))), "{reason}");
+        reason
+    };
+    refusal();
+    #[cfg(unix)]
+    {
+        fs::write(&python, "#!/bin/sh\necho 'No Python here' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(refusal().ends_with("No Python here"));
+    }
+    end(child, interface);
+
+    // The user has chosen another one before the start.
+    let mut program = Home(project.parent().unwrap().into()).command();
+    let (child, mut interface) = start(program.env("VIRTUAL_ENV", project.join(".venv")));
+    interface.open(&project, true);
+    assert_ne!(nearest(&mut interface, &project), environment(&project));
+    end(child, interface);
 }
 
 /// js-debug does not say which process it started, so when it is gone, nobody could end that by its number. Its program ignores
