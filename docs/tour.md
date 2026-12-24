@@ -114,11 +114,13 @@ The backend will call this crate when the user starts the debugger. It already w
 ## Saving a file
 
 1. The interface sends `Save` with the whole text and the stamp of the file as it last saw it.
-2. [`save`](../crates/backend/src/save.rs) follows links to the real file and writes the text to a temporary file beside it.
-3. Then it looks at the real file. If that already holds the text, there is nothing left to do. This happens when the interface repeats
-   a save because the backend died before it answered. If the stamp is not the expected one, another program changed the file. Then the
-   answer is `Conflict` and the file stays as it is.
-4. Otherwise the temporary file takes the real one's name in one step. Whoever looks sees the old file or the new one, never a mix.
+2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
+   when the interface repeats a save because the backend died before it answered.
+3. It writes the text to a temporary file beside the real one, with the same group and permissions.
+4. Then it looks at the real file. If the stamp is not the expected one, another program changed the file. Then the answer is `Conflict` and the
+   file stays as it is.
+5. Otherwise the temporary file takes the real one's name in one step. Whoever looks sees the old file or the new one, never a mix.
+   If the system refuses for the moment, steps 4 and 5 are repeated for about a second.
 
 ## Noticing changes by other programs
 

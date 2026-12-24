@@ -138,7 +138,7 @@ impl Dispatcher {
         let folder = PathBuf::from(&path);
         self.trusted_folder = trusted.then(|| folder.clone());
         self.language.give(ToBackend::Request { id, body: Request::OpenFolder { path, trusted } });
-        // The old watching ends first, so that no news about the old folder follows the answer.
+        // The old watching ends first. Only news that is being sent at this moment can still arrive after the answer.
         self.watch = None;
         self.watch = Some(watch::start(id, folder, self.send.clone(), Arc::clone(&self.language)));
     }

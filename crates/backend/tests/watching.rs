@@ -128,7 +128,8 @@ fn carry_out(step: &Step, folder: &Path, outside: &Path) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 40, max_shrink_iters: 40, ..ProptestConfig::default() })]
+    // Each step towards a shorter example of a failure can take all of `PATIENCE`, so there are only a few.
+    #![proptest_config(ProptestConfig { cases: 40, max_shrink_iters: 3, ..ProptestConfig::default() })]
 
     /// Whatever other programs do, the news is enough to know every folder's entries and every file's content.
     #[test]
@@ -252,17 +253,66 @@ fn a_folder_that_only_looks_like_a_build_folder_is_watched() {
     }
 }
 
+/// At most the one message that was being sent may still arrive, even in the middle of a long report.
 #[test]
 fn opening_another_folder_ends_the_news_about_the_first() {
-    let [first, second] = ["first", "second"].map(empty_folder);
+    let [first, second, outside] = ["first", "second", "first-outside"].map(empty_folder);
+    for number in 0..3000 {
+        fs::write(outside.join(number.to_string()), "").unwrap();
+    }
     let (mut interface, _end) = Interface::with_backend();
     interface.open(&first, false);
+    // All of it appears at once, so that the backend has thousands of files to report.
+    fs::rename(outside, first.join("new")).unwrap();
+    interface.wait_for(|event| matches!(event, Event::FileChanged { .. }));
     interface.open(&second, false);
-    fs::write(first.join("file"), "").unwrap();
-    let path = second.join("file");
+    // The rest of the news came before the answer.
+    interface.news.clear();
+
+    let path = text_of(&second.join("file"));
     fs::write(&path, "").unwrap();
+    let mut late = Vec::new();
+    interface.wait_for(|event| {
+        let is_last = matches!(event, Event::FileChanged { path: changed, .. } if *changed == path);
+        if matches!(event, Event::FileChanged { path, .. } if Path::new(path).starts_with(&first)) {
+            late.push(event.clone());
+        }
+        is_last
+    });
+    assert!(late.len() <= 1, "{} late messages", late.len());
+}
+
+#[test]
+fn a_file_rewritten_in_place_is_reported() {
+    let folder = empty_folder("rewritten");
+    let path = text_of(&folder.join("file.txt"));
+    fs::write(&path, "old").unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    fs::write(&path, "new").unwrap();
+    interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: Some(stamp("new")) });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_opened_through_a_link_is_watched_but_links_inside_it_are_not_followed() {
+    use std::os::unix::fs::symlink;
+    let folder = empty_folder("linked");
+    for name in ["real", "elsewhere"] {
+        fs::create_dir(folder.join(name)).unwrap();
+    }
+    let link = folder.join("link");
+    symlink("real", &link).unwrap();
+    symlink("../elsewhere", link.join("inside")).unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&link, false);
+
+    // News is sorted by name, so news from behind the link called "inside" would come before "last".
+    let last = link.join("last");
+    fs::write(folder.join("elsewhere/file"), "").unwrap();
+    fs::write(&last, "").unwrap();
     let news = interface.wait_for(|event| matches!(event, Event::FileChanged { .. }));
-    assert_eq!(news, Event::FileChanged { path: text_of(&path), stamp: Some(stamp("")) });
+    assert_eq!(news, Event::FileChanged { path: text_of(&last), stamp: Some(stamp("")) });
 }
 
 /// A file that does not fit into a document still counts as changed, so an open tab can say so.

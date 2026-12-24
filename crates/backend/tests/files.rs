@@ -168,11 +168,13 @@ fn a_read_only_file_is_not_overwritten() {
 
     let (mut interface, _end) = Interface::with_backend();
     let answer = interface.save(&file, "new", Some(stamp("old")));
+    let same_text = interface.save(&file, "old", Some(stamp("old")));
     // Before any check can fail, so that the folder can be deleted on Windows.
     fs::set_permissions(&file, writable).unwrap();
 
     assert!(is_failure_about(&answer, "file.txt"), "{answer:?}");
     assert_eq!((fs::read_to_string(&file).unwrap(), names_in(&folder)), ("old".into(), vec!["file.txt".into()]));
+    assert_eq!(same_text, saved("old"), "there was nothing to write");
 }
 
 #[test]
@@ -191,31 +193,29 @@ fn a_file_with_the_longest_possible_name_can_be_saved() {
     assert_eq!(interface.save(&file, "text", None), saved("text"));
 }
 
+/// A killed save leaves its temporary file behind, and another superedit may be using one at this moment.
 #[test]
-fn a_save_cleans_up_after_a_killed_one_but_keeps_the_users_files() {
-    let folder = empty_folder("leftovers");
-    let users = [".a.txt.superedit-notes", ".b.txt.superedit-12", "a.txt"];
-    for name in users.into_iter().chain([".a.txt.superedit-12"]) {
-        fs::write(folder.join(name), "").unwrap();
+fn a_save_works_beside_temporary_files_of_others_and_leaves_them_alone() {
+    let folder = empty_folder("temporary-files");
+    let file = folder.join("a.txt");
+    fs::write(&file, "old").unwrap();
+    let others = [".a.txt.superedit-0", ".a.txt.superedit-1"].map(|name| folder.join(name));
+    for other in &others {
+        fs::write(other, "not ours").unwrap();
     }
     let (mut interface, _end) = Interface::with_backend();
-    assert_eq!(interface.save(&folder.join("a.txt"), "text", Some(stamp(""))), saved("text"));
-    assert_eq!(names_in(&folder), users);
-}
-
-#[test]
-fn a_save_that_was_asked_for_is_finished_when_the_interface_goes_away() {
-    let file = empty_folder("last-save").join("file.txt");
-    let (mut interface, end) = Interface::with_backend();
-    interface.request(save_request(&file, "text", None));
-    interface.end(end);
-    assert_eq!(fs::read_to_string(&file).unwrap(), "text");
+    assert_eq!(interface.save(&file, "new", None), Err(Failure::Conflict));
+    assert_eq!(interface.save(&file, "new", Some(stamp("old"))), saved("new"));
+    assert_eq!(names_in(&folder).len(), 3, "{:?}", names_in(&folder));
+    for other in &others {
+        assert_eq!(fs::read_to_string(other).unwrap(), "not ours");
+    }
 }
 
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
     use std::process::Command;
 
     #[test]
@@ -260,6 +260,72 @@ mod unix {
             assert_eq!(interface.save(&file, "new", Some(stamp("old"))), saved("new"));
             assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, mode);
         }
+    }
+
+    #[test]
+    fn a_file_shared_with_a_group_stays_shared_with_that_group() {
+        let file = empty_folder("group").join("file.txt");
+        fs::write(&file, "old").unwrap();
+        let usual_group = fs::metadata(&file).unwrap().gid();
+        let groups = Command::new("id").arg("-G").output().unwrap().stdout;
+        let groups = String::from_utf8(groups).unwrap();
+        // Someone in one group only has no other group to share with.
+        let Some(group) = groups.split_whitespace().map(|id| id.parse().unwrap()).find(|id| *id != usual_group) else {
+            return;
+        };
+        chown(&file, None, Some(group)).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+
+        let (mut interface, _end) = Interface::with_backend();
+        assert_eq!(interface.save(&file, "new", Some(stamp("old"))), saved("new"));
+        let found = fs::metadata(&file).unwrap();
+        assert_eq!((found.gid(), found.mode() & 0o777), (group, 0o640));
+    }
+
+    /// The program that keeps us from replacing a file is often the one that is writing to it.
+    #[test]
+    fn a_change_made_while_the_file_cannot_be_replaced_is_not_lost() {
+        let folder = empty_folder("blocked");
+        let file = folder.join("file.txt");
+        let ours = "x".repeat(1 << 20);
+        let block = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        let (mut interface, _end) = Interface::with_backend();
+        loop {
+            fs::write(&file, "old").unwrap();
+            let id = interface.request(save_request(&file, &ours, Some(stamp("old"))));
+            // The temporary file shows that the save is under way.
+            while names_in(&folder).len() < 2 && fs::metadata(&file).unwrap().len() == 3 {}
+            block(0o555);
+            // If it is still there, the save has yet to replace the file, and now it cannot.
+            let is_blocked = names_in(&folder).len() == 2;
+            if is_blocked {
+                // Time for a few tries to fail. A slow machine may get to none, which hides a mistake but fails no test.
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                fs::write(&file, "theirs").unwrap();
+            }
+            block(0o755);
+            let answer = interface.answer(id);
+            if is_blocked {
+                // On a very slow machine the save may have given up already. That is right too.
+                assert!(matches!(answer, Err(Failure::Conflict | Failure::Failed(_))), "their text was overwritten");
+                assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_takes_no_new_files_is_an_error() {
+        let folder = empty_folder("no-new-files");
+        let file = folder.join("file.txt");
+        fs::write(&file, "old").unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        let (mut interface, _end) = Interface::with_backend();
+        let answer = interface.save(&file, "new", Some(stamp("old")));
+        // Or `cargo clean` could not delete it.
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(answer, Err(Failure::Failed(_))), "{answer:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old");
     }
 
     /// Opening a pipe waits until another program opens its other end, which would block every later save.

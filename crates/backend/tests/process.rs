@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 use std::{env, fs, io, thread};
-use support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
+use support::{Interface, empty_folder, save_request, saved, stamp, text_of};
 
 fn main() {
     let arguments: Vec<_> = env::args().skip(1).collect();
@@ -29,6 +29,8 @@ fn run_tests() {
     if cfg!(target_os = "linux") {
         tests.push(("the_user_hears_that_changes_were_lost", lost_changes));
     }
+    #[cfg(target_os = "linux")]
+    tests.push(("a_file_whose_group_cannot_be_kept_opens_to_nobody_new", foreign_group));
     // All at once. A failure ends the program with an error when the scope ends.
     thread::scope(|scope| {
         for (name, test) in tests {
@@ -42,7 +44,11 @@ fn this_program() -> Command {
 }
 
 fn start_backend() -> (Child, Interface) {
-    let mut child = this_program().arg("backend").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    start(this_program().arg("backend"))
+}
+
+fn start(program: &mut Command) -> (Child, Interface) {
+    let mut child = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let interface = Interface::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
     (child, interface)
 }
@@ -88,7 +94,6 @@ fn killed_while_saving() {
         assert!(interface.ask(save) == saved(&new), "round {round}: the repeated save failed");
         end(child, interface);
         assert!(fs::read_to_string(&file).unwrap() == new);
-        assert_eq!(names_in(&folder), ["file.txt"]);
         old = new;
     }
 }
@@ -181,5 +186,22 @@ fn lost_changes() {
     let path = text_of(&folder.join("made-meanwhile/file"));
     fs::write(&path, "text").unwrap();
     interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: Some(stamp("text")) });
+    end(child, interface);
+}
+
+/// Runs the backend where the system knows no groups, so none can be kept. For a user outside a file's group it is the same.
+#[cfg(target_os = "linux")]
+fn foreign_group() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = empty_folder("foreign-group");
+    let (child, mut interface) =
+        start(Command::new("unshare").arg("--user").arg(env::current_exe().unwrap()).arg("backend"));
+    for (before, after) in [(0o660, 0o600), (0o775, 0o755), (0o600, 0o600)] {
+        let file = folder.join(format!("{before:o}"));
+        fs::write(&file, "old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(before)).unwrap();
+        assert_eq!(interface.save(&file, "new", Some(stamp("old"))), saved("new"));
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o7777, after);
+    }
     end(child, interface);
 }

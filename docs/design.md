@@ -335,7 +335,7 @@ On Windows a kill-on-close job holds every descendant, so ending the job is enou
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
 | Messages | `serde` 1, `serde_json` 1 |
 | File addresses | `url` 2 |
-| Watching | `notify` 8 (9.0 is four days old) |
+| Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Windows job | `process-wrap` 11, on Windows only; the standard library has no jobs |
 | Tests only | `proptest` 1 |
 
@@ -353,7 +353,7 @@ Standard library for the rest: atomic save, locks, threads, channels, state fold
 - **Queued messages:** snapshot, rename, snapshot with a blocked pipe still gives the rename the first snapshot.
 - **Stale answers:** a completion, definition or rename for an old version, or for a closed tab, is dropped. Diagnostics may be old; they only decorate.
 - **Rename:** real servers, including Rust's shorthand fields, `r#type` and Zig's `@"odd name"`. Files changed, created or deleted on disk just before are treated as they now are, for all five servers. So is a rename straight after opening a large project. A file changed between the answer and reading it rejects the rename. A file whose tab was opened, edited, saved and closed is still renamed. Unsaved uses in ten other open tabs are renamed too, for all five servers. A JavaScript folder without a config file, a C folder whose `compile_commands.json` is missing, empty or unreadable (also with ten unsaved tabs), and one with a broken `build.zig` get an answer with a warning, not a wait. `build/compile_commands.json` and a `build.zig` below the opened folder count as found. All files change or none. Unopened files open as unsaved tabs, so nothing is written silently. Links are resolved before checking that a file is inside the folder. File creation and deletion are refused.
-- **Save:** resolve links, write a temporary file beside it, copy permissions, sync, check the stamp again, rename, sync the folder on Unix. Retry briefly on Windows sharing violations. If the disk already holds the text, report success. Hard links are broken by the rename, and a small race with other writers remains; both are documented.
+- **Save:** resolve links. If the disk already holds the text, report success. Otherwise write a temporary file beside it, keep the group and permissions, sync, check the stamp, rename, sync the folder on Unix. If the rename is blocked, as by a Windows sharing violation, retry briefly and check the stamp before every try. If the group cannot be kept, the new file's group gets only the rights that everyone had. Hard links are broken by the rename, and a small race with other writers remains; `save.rs` documents these and the other limits.
 - **Outside changes:** a clean buffer reloads as an undoable edit. A changed one shows a conflict and is never overwritten without a choice.
 - **Staging, both directions:** repeated identical blocks with an earlier hunk left out, missing final newline, CRLF, spaces, leading dashes, wildcard characters in names, mode changes, added and deleted files, renamed files, and hostile user Git settings. The diff must be one whose forward and reversed hunks differ.
 - **Windows addresses:** drive-letter case, `%3A`, network paths, spaces, `#`.

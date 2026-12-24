@@ -3,7 +3,7 @@
 //! The system reports changes in different ways on Linux, macOS and Windows, so its reports only say where to look.
 //! What we tell comes from looking at the disk: a file has a new stamp, or it is gone.
 //!
-//! What tools write for themselves is left out, see [`Watch::is_ignored`]. Links to folders are not followed.
+//! What tools write for themselves is left out, see [`Watch::is_ignored`]. Links inside the folder are not followed.
 
 use crate::files::{failed, read_start};
 use crate::language::Language;
@@ -140,6 +140,7 @@ impl Watch {
     }
 
     /// Finds out which folders have different entries now, and which files may have a different content.
+    /// On Linux it also starts to watch every new folder it finds.
     ///
     /// Each path comes with whether it may be new or gone. Everything inside a new folder is new too: it may have been put there
     /// before we could watch the folder.
@@ -157,7 +158,9 @@ impl Watch {
             if self.is_ignored(&path) {
                 continue;
             }
-            if !fs::symlink_metadata(&path).is_ok_and(|found| found.is_dir()) {
+            // The opened folder may be a link itself. Links inside it are not followed.
+            let is_link = path != self.folder && path.is_symlink();
+            if is_link || !path.is_dir() {
                 files.insert(path);
             } else if came_or_went {
                 if WATCH_EACH_FOLDER {
@@ -207,7 +210,10 @@ impl Watch {
     }
 
     fn tell(&self, event: Event) {
-        let _ = self.send.send(ToUi::Event(event));
+        // Without its handle this folder is no longer the open one, though a long report may still be under way.
+        if self.news.strong_count() > 0 {
+            let _ = self.send.send(ToUi::Event(event));
+        }
     }
 }
 

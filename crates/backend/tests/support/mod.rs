@@ -18,7 +18,7 @@ pub struct Interface {
     output: Option<Box<dyn Write>>,
     received: Receiver<ToUi>,
     /// News that arrived while waiting for something else.
-    news: VecDeque<Event>,
+    pub news: VecDeque<Event>,
     answers: Vec<(u64, Result<Response, Failure>)>,
     last_id: u64,
 }
@@ -87,7 +87,7 @@ impl Interface {
     }
 
     /// Skips news until some arrives that the test waits for.
-    pub fn wait_for(&mut self, wanted: impl Fn(&Event) -> bool) -> Event {
+    pub fn wait_for(&mut self, mut wanted: impl FnMut(&Event) -> bool) -> Event {
         loop {
             let event = self.next_news();
             if wanted(&event) {
@@ -151,6 +151,9 @@ pub fn text_of(path: &Path) -> String {
 /// Makes an empty folder for one test. What an earlier run left there is deleted.
 pub fn empty_folder(name: &str) -> PathBuf {
     let folder = PathBuf::from(text_of(&Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)));
+    // A run that was stopped halfway may have left it closed for new files.
+    #[cfg(unix)]
+    let _ = fs::set_permissions(&folder, std::os::unix::fs::PermissionsExt::from_mode(0o755));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
     folder
