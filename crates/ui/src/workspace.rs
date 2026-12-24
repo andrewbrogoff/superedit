@@ -13,6 +13,7 @@ use crate::editor::{Edited, Editor};
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
+use crate::tabs::TabsInView;
 use crate::theme::set_appearance;
 use crate::tree::Tree;
 use crate::{Link, trust};
@@ -45,6 +46,7 @@ pub struct Workspace {
     /// The tab in front, as an index into `editors`. It means nothing while there are none.
     pub(crate) active: usize,
     pub(crate) tabs_scroll: ScrollHandle,
+    pub(crate) tabs_in_view: TabsInView,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     /// What outside tools cannot do at the moment, by the name of the tool.
@@ -94,6 +96,7 @@ impl Workspace {
             editors: Vec::new(),
             active: 0,
             tabs_scroll: ScrollHandle::new(),
+            tabs_in_view: TabsInView::default(),
             messages: Vec::new(),
             tool_problems: BTreeMap::new(),
             sync: Task::ready(()),
@@ -245,7 +248,6 @@ impl Workspace {
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
-                workspace.tabs_scroll.scroll_to_item(workspace.active); // The mark for unsaved text makes the tab wider.
             }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);

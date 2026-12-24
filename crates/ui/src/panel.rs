@@ -25,6 +25,11 @@ fn within_limits(width: Pixels, window: &Window) -> Pixels {
 }
 
 impl Workspace {
+    /// How wide the panel is, or `None` while it is hidden.
+    pub(crate) fn panel_width(&self, window: &Window) -> Option<Pixels> {
+        self.tree.is_shown.then(|| within_limits(self.tree.width, window))
+    }
+
     pub(crate) fn render_stripe(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
         let is_shown = self.tree.is_shown;

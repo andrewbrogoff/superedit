@@ -1,14 +1,28 @@
 //! The tabs above the document, and how the parts of the window are put together.
 
 use crate::button::{button, choosable, sign_button};
-use crate::document::{Conflict, name_of};
+use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, CloseTab, FilesPanel, NextButton, NextTab, PreviousButton, PreviousTab};
 use crate::theme::theme;
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
-use gpui::{App, ClickEvent, Context, Entity, Focusable, Render, Role, Stateful, Window, div, prelude::*, px, rgb};
+use gpui::{
+    App, ClickEvent, Context, Entity, Focusable, Pixels, Render, Role, Stateful, Window, div, prelude::*, px, rgb,
+};
 use std::path::Path;
+
+/// Everything that decides which tabs can be seen, as long as the user does not scroll them.
+#[derive(Default, PartialEq)]
+pub(crate) struct TabsInView {
+    /// The tab that must be seen.
+    needed: usize,
+    window_width: Pixels,
+    /// It takes room from the tabs.
+    panel_width: Option<Pixels>,
+    /// The title and the mark of each tab.
+    labels: Vec<(String, &'static str)>,
+}
 
 /// Switching between tabs.
 impl Workspace {
@@ -76,7 +90,7 @@ impl Render for Workspace {
                     .flex()
                     .when(self.store.is_some(), |row| row.child(self.render_stripe(cx)))
                     .when(self.tree.is_shown, |row| row.child(self.render_panel(window, cx)))
-                    .child(self.render_documents(cx)),
+                    .child(self.render_documents(window, cx)),
             )
             .child(self.render_notices(cx))
             .child(self.render_status(cx))
@@ -85,7 +99,25 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    fn render_documents(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Brings the tab in front into view, or the one that Enter would close, whenever a tab or the room for them has changed.
+    fn keep_tab_in_view(&mut self, window: &Window, cx: &App) {
+        let has_keyboard = |editor: &Entity<Editor>| editor.read(cx).close_focus.is_focused(window);
+        let needed = self.editors.iter().position(has_keyboard).unwrap_or(self.active);
+        let labels = self.editors.iter().map(|editor| (self.title(editor, cx), mark(&editor.read(cx).document)));
+        let now = TabsInView {
+            needed,
+            window_width: window.viewport_size().width,
+            panel_width: self.panel_width(window),
+            labels: labels.collect(),
+        };
+        if self.tabs_in_view != now {
+            self.tabs_scroll.scroll_to_item(needed);
+            self.tabs_in_view = now;
+        }
+    }
+
+    fn render_documents(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.keep_tab_in_view(window, cx);
         let theme = theme(cx);
         let column = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(theme.background));
         if let Some(editor) = self.editor() {
@@ -111,18 +143,11 @@ impl Workspace {
     fn render_tab(&self, index: usize, editor: &Entity<Editor>, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let theme = theme(cx);
         let title = self.title(editor, cx);
-        let document = &editor.read(cx).document;
-        let mark = match document.conflict() {
-            Some(Conflict::Changed(_)) if document.is_new => "name taken",
-            Some(Conflict::Changed(_)) => "changed on disk",
-            Some(Conflict::Unreadable(_)) => "not on disk",
-            None if document.is_unsaved() => "●",
-            None => "",
-        };
-        let mark_size = px(if mark == "●" { 8.0 } else { 13.0 });
+        let mark = mark(&editor.read(cx).document);
         let is_active = index == self.active;
         let (tab, closing) = (editor.clone(), editor.clone());
         let close = sign_button("close", "Close", Some(&CloseTab), "×", false, cx)
+            .track_focus(&editor.read(cx).close_focus)
             .debug_selector(|| format!("close:{title}"))
             .px_1()
             .rounded_sm()
@@ -155,7 +180,12 @@ impl Workspace {
                     .child(title.clone()),
             )
             .when(!mark.is_empty(), |tab| {
-                tab.child(div().debug_selector(|| format!("{mark}:{title}")).text_size(mark_size).child(mark))
+                let part = div().debug_selector(|| format!("{mark}:{title}")).child(mark);
+                tab.child(match mark {
+                    UNSAVED => part.flex_none().text_size(px(8.0)),
+                    // A line at the bottom of the window says the same. So these words make room before the name does.
+                    _ => part.min_w_0().truncate().flex_shrink(1000.0),
+                })
             })
             .child(close)
             .on_click(cx.listener(move |workspace, _, window, cx| {
@@ -184,5 +214,18 @@ impl Workspace {
             }
             _ => name.into(),
         }
+    }
+}
+
+const UNSAVED: &str = "●";
+
+/// What a tab says about its document besides the name.
+fn mark(document: &Document) -> &'static str {
+    match document.conflict() {
+        Some(Conflict::Changed(_)) if document.is_new => "name taken",
+        Some(Conflict::Changed(_)) => "changed on disk",
+        Some(Conflict::Unreadable(_)) => "not on disk",
+        None if document.is_unsaved() => UNSAVED,
+        None => "",
     }
 }

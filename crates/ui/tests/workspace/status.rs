@@ -2,7 +2,7 @@
 
 use crate::fake::Fake;
 use crate::screen::{Screen, empty_folder};
-use gpui::{Modifiers, point, px, size};
+use gpui::{Modifiers, Pixels, ScrollDelta, ScrollEvent, point, px, size};
 
 fn open(name: &str, text: &str) -> (Fake, Screen) {
     let fake = Fake::with_files(&[(name, text)]);
@@ -79,21 +79,108 @@ fn long_names_leave_room_for_everything_else() {
     assert!(mark.size.height < title.size.height, "a dot is enough");
 }
 
-/// The mark for unsaved text makes a tab wider after it came to the front.
-#[test]
-fn the_tab_in_front_can_be_closed_in_a_small_window() {
-    for name in ["count.rs", &"long".repeat(60)] {
-        let fake = Fake::with_files(&[("main.rs", ""), (name, "")]);
-        let mut screen = fake.open(&empty_folder("status"));
-        screen.cx.simulate_resize(size(px(420.0), px(260.0)));
-        for file in ["main.rs", name] {
-            screen.double_click(&format!("tree:{file}"));
-            fake.work(&mut screen);
-        }
-        screen.type_text("1");
-        let close = screen.cx.debug_bounds(format!("close:{name}").leak()).unwrap();
-        assert!(screen.sees(&format!("●:{name}")) && close.right() <= px(420.0), "{name} is closed at {close:?}");
+/// Opens several files in a small window. The last one is in front.
+fn open_all(names: &[&str], width: f32) -> (Fake, Screen) {
+    let fake = Fake::with_files(&names.iter().map(|name| (*name, "")).collect::<Vec<_>>());
+    let mut screen = fake.open(&empty_folder("status"));
+    screen.cx.simulate_resize(size(px(width), px(400.0)));
+    for name in names {
+        screen.double_click(&format!("tree:{name}"));
+        fake.work(&mut screen);
     }
+    (fake, screen)
+}
+
+/// Fails if the user cannot see the sign that closes this tab.
+#[track_caller]
+fn can_be_closed(screen: &mut Screen, name: &str) {
+    let (left, right) = (screen.cx.debug_bounds("panel"), screen.cx.update(|window, _| window.viewport_size().width));
+    let left = left.map_or(px(44.0), |panel| panel.right());
+    let close = screen.cx.debug_bounds(format!("close:{name}").leak()).unwrap();
+    assert!(close.left() >= left && close.right() <= right, "{name} is closed at {close:?}, not in {left} to {right}");
+}
+
+/// A tab grows after it came to the front, or loses its room.
+#[test]
+fn the_tab_in_front_stays_in_view() {
+    let long = "long".repeat(60);
+    for name in ["count.rs", &long] {
+        let (fake, mut screen) = open_all(&["main.rs", name], 420.0);
+        screen.type_text("1");
+        assert!(screen.sees(&format!("●:{name}")));
+        can_be_closed(&mut screen, name);
+        fake.write(name, Some("theirs"));
+        fake.work(&mut screen);
+        assert!(screen.sees(&format!("changed on disk:{name}")));
+        can_be_closed(&mut screen, name);
+    }
+    let (_, mut screen) = open_all(&["main.rs", "count.rs"], 1000.0);
+    screen.cx.simulate_resize(size(px(380.0), px(400.0)));
+    can_be_closed(&mut screen, "count.rs");
+    let (_, mut screen) = open_all(&["main.rs", "count.rs"], 420.0);
+    screen.press("alt-1 alt-1");
+    screen.cx.simulate_resize(size(px(260.0), px(400.0)));
+    can_be_closed(&mut screen, "count.rs");
+    screen.press("alt-1"); // The panel takes some of the room.
+    can_be_closed(&mut screen, "count.rs");
+}
+
+#[test]
+fn a_tab_that_gets_a_longer_name_stays_in_view() {
+    let (fake, mut screen) = open_all(&["a", "b"], 420.0);
+    screen.press("alt-insert").type_text("1").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(crate::fake::path("a_much_longer_name.txt").into()));
+    fake.work(&mut screen);
+    can_be_closed(&mut screen, "a_much_longer_name.txt");
+}
+
+/// Otherwise Enter would close a tab that the user does not see.
+#[test]
+fn a_tab_comes_into_view_when_the_keyboard_gets_to_the_sign_that_closes_it() {
+    let (_, mut screen) = open_all(&["first.rs", "second.rs", "third.rs"], 420.0);
+    can_be_closed(&mut screen, "third.rs");
+    screen.press("alt-1 tab");
+    for name in ["first.rs", "second.rs", "third.rs"] {
+        can_be_closed(&mut screen, name);
+        screen.press("tab");
+    }
+    screen.press("shift-tab shift-tab shift-tab");
+    can_be_closed(&mut screen, "first.rs");
+    screen.press_button().press("escape");
+    assert!(!screen.sees("tab:first.rs") && screen.sees("tab:second.rs"));
+    can_be_closed(&mut screen, "third.rs");
+}
+
+#[test]
+fn the_user_can_look_at_other_tabs_and_come_back() {
+    let (_, mut screen) = open_all(&["first.rs", "second.rs", "third.rs"], 420.0);
+    let left = |screen: &mut Screen, name| screen.cx.debug_bounds(name).unwrap().left();
+    let before = left(&mut screen, "tab:first.rs");
+    let event = ScrollEvent {
+        position: point(px(300.0), px(18.0)),
+        delta: ScrollDelta::Pixels(point(px(500.0), px(0.0))),
+        ..Default::default()
+    };
+    screen.cx.simulate_event(event);
+    let after = left(&mut screen, "tab:first.rs");
+    assert!(before < px(220.0) && after > px(220.0), "from {before} to {after}");
+    screen.double_click("tree:third.rs");
+    can_be_closed(&mut screen, "third.rs");
+}
+
+/// What has happened is also said in a line at the bottom. The name is only here.
+#[test]
+fn words_about_a_conflict_are_cut_before_the_name() {
+    let (fake, mut screen) = open_all(&["count.rs"], 1000.0);
+    let width = |screen: &mut Screen| screen.cx.debug_bounds("front:count.rs").unwrap().size.width;
+    let wide: Pixels = width(&mut screen);
+    screen.type_text("1");
+    fake.write("count.rs", Some("theirs"));
+    fake.work(&mut screen);
+    screen.cx.simulate_resize(size(px(320.0), px(400.0)));
+    assert!(screen.sees("changed on disk:count.rs"));
+    assert_eq!(width(&mut screen), wide);
+    can_be_closed(&mut screen, "count.rs");
 }
 
 #[test]
