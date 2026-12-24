@@ -406,6 +406,16 @@ fn changes_on_disk(language: &Language) {
     language.rename_changes(&mut editor, "bar", 0..3);
 }
 
+/// ty ignores a file it has never seen if it is told only that the file changed. The files above were there when it started.
+#[test]
+fn a_python_file_that_never_existed_before_is_renamed_too() {
+    let mut editor = PYTHON.start(1);
+    editor.open(&[PYTHON.definition]);
+    PYTHON.rename_changes(&mut editor, "bar", 0..1);
+    editor.change_on_disk(&(PYTHON.user)(1), Some(&(PYTHON.user_text)(1, true)));
+    PYTHON.rename_changes(&mut editor, "bar", 0..2);
+}
+
 /// Another program writes thousands of files, such as a formatter, and only the last two really change.
 /// The rename comes before the server has read them all.
 fn many_changes_at_once(language: &Language) {
