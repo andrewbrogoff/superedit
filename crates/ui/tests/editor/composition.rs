@@ -71,16 +71,21 @@ fn a_dead_key_and_a_letter_make_one_letter() {
     screen.compose("´", None).shows("caf´|").commit("é").shows("café|").press("ctrl-z").shows("caf|");
 }
 
-/// Systems cancel in different ways: with an empty composition, with an empty text, or with an empty text in the marked place.
+/// Systems cancel in different ways: with an empty composition or an empty text, in the marked place, in no place or in an empty one.
 #[test]
 fn a_cancelled_composition_leaves_no_trace() {
-    for way in 0..3 {
+    for way in 0..5 {
         let mut screen = Screen::open("|");
         screen.type_text("a").press("shift-left");
         screen.compose("n", None).compose("ni", None).shows("ni|");
         screen.system(|system| match way {
             0 => system.replace_and_mark_text_in_range(None, "", None),
             1 => system.replace_text_in_range(None, ""),
+            2 => system.replace_text_in_range(Some(0..0), ""),
+            3 => {
+                let marked = system.marked_text_range();
+                system.replace_and_mark_text_in_range(marked, "", None);
+            }
             _ => {
                 let marked = system.marked_text_range();
                 system.replace_text_in_range(marked, "");
@@ -193,6 +198,8 @@ fn the_system_can_name_the_text_to_replace() {
     screen.shows("x|é").commit("y").shows("y|é");
     screen.system(|system| system.replace_text_in_range(Some(0..1), ""));
     screen.shows("|é");
+    screen.system(|system| system.replace_and_mark_text_in_range(Some(0..1), "", None));
+    screen.shows("|");
 }
 
 #[test]

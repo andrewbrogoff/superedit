@@ -83,7 +83,7 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         let named = range.and_then(|units| self.bytes(units));
-        if text.is_empty() && named.as_ref().is_none_or(|range| self.composing.contains(range)) {
+        if text.is_empty() && named.as_ref().is_none_or(|range| range.is_empty() || self.composing.contains(range)) {
             self.cancel_composition(cx);
         } else if self.composing.is_empty() && named.is_none() {
             self.type_text(text, window, cx);
@@ -101,7 +101,7 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         if text.is_empty() {
-            return self.cancel_composition(cx);
+            return self.replace_text_in_range(range, text, window, cx); // There is nothing to mark.
         }
         let named = range.and_then(|units| self.bytes(units));
         let written = self.write(self.places(named), text, window, cx);
