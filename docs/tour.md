@@ -25,7 +25,8 @@ The backend does not exist yet. This is how the parts that are ready will be use
 
 1. The interface makes a [`ToBackend`](../crates/protocol/src/messages.rs) message, for example `Sync` with a document's newest text.
 2. It puts the message in the [`Outbox`](../crates/protocol/src/outbox.rs) and carries on at once. If older text of the same document is still
-   waiting there, the newer text takes its place, so a slow backend never faces a pile of outdated copies.
+   waiting there, the newer text takes its place, so a slow backend never faces a pile of outdated copies. If something else waits between the
+   two, such as a rename, both are sent, because the rename is about the older text.
 3. A separate thread takes messages out and calls [`write_frame`](../crates/protocol/src/frame.rs), which writes the length and then the message as JSON.
 4. The backend calls `read_frame` to get the message back. Data that is cut off, malformed or too large gives an error.
 

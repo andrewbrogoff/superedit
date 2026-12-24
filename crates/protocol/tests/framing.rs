@@ -2,7 +2,10 @@
 
 use proptest::prelude::*;
 use protocol::{MAX_MESSAGE_BYTES, Request, Snapshot, ToBackend, content_length, frame};
-use std::io::{self, BufReader, ErrorKind, Read};
+use std::io::{self, BufReader, BufWriter, ErrorKind, Read};
+
+/// A message of 23 bytes, as JSON.
+const CLOSE: &str = r#"{"Close":{"path":"/a"}}"#;
 
 /// Reads messages until the input ends or breaks. Returns them, and what stopped the reading if it broke.
 fn read_all(mut next: impl FnMut() -> io::Result<Option<ToBackend>>) -> (Vec<ToBackend>, Option<ErrorKind>) {
@@ -46,17 +49,20 @@ proptest! {
         messages in prop::collection::vec(any_message(), 0..5),
         cut in any::<prop::sample::Index>(),
     ) {
-        type Format = (fn(&mut Vec<u8>, &ToBackend) -> io::Result<()>, fn(&[u8]) -> (Vec<ToBackend>, Option<ErrorKind>));
+        type Pipe = BufWriter<Vec<u8>>;
+        type Format = (fn(&mut Pipe, &ToBackend) -> io::Result<()>, fn(&[u8]) -> (Vec<ToBackend>, Option<ErrorKind>));
         let formats: [Format; 2] =
             [(frame::write_frame, read_frames), (content_length::write_frame, read_content_length)];
         for (write, read) in formats {
-            let mut pipe = Vec::new();
+            // Like the standard output, this holds small messages back until they are flushed.
+            let mut pipe = BufWriter::new(Vec::new());
             let mut ends = vec![0];
             for message in &messages {
                 write(&mut pipe, message).unwrap();
-                ends.push(pipe.len());
+                ends.push(pipe.get_ref().len());
             }
-            prop_assert_eq!(read(&pipe), (messages.clone(), None));
+            let pipe = pipe.get_ref();
+            prop_assert_eq!(read(pipe), (messages.clone(), None));
 
             let cut = cut.index(pipe.len() + 1);
             let whole = ends.iter().filter(|end| **end <= cut).count() - 1;
@@ -128,29 +134,31 @@ fn a_document_of_the_largest_size_fits_even_when_every_character_is_escaped() {
 #[test]
 fn damaged_messages_are_errors() {
     assert_eq!(read_frames(b"\x02\0\0\0{]"), (vec![], Some(ErrorKind::InvalidData)));
-    let long_header = format!("X: {}\r\nContent-Length: 2\r\n\r\n{{}}", "x".repeat(10_000));
-    for damaged in [
-        "Content-Length: 2\r\n\r\n{]",
-        "Content-Length: two\r\n\r\n{}",
-        "Content-Length: -2\r\n\r\n{}",
-        "Content-Type: json\r\n\r\n{}",
+    assert_eq!(read_content_length(b"Content-Length: 2\r\n\r\n{]"), (vec![], Some(ErrorKind::InvalidData)));
+
+    // The message itself is fine, so only the headers can be the reason for the error.
+    let long_header = format!("X: {}\r\nContent-Length: 23\r\n\r\n", "x".repeat(10_000));
+    for headers in [
+        "Content-Length: two\r\n\r\n",
+        "Content-Length: -2\r\n\r\n",
+        "Content-Type: json\r\n\r\n",
         "\r\n",
         &long_header,
     ] {
-        assert_eq!(read_content_length(damaged.as_bytes()), (vec![], Some(ErrorKind::InvalidData)), "{damaged:.40}");
+        let message = format!("{headers}{CLOSE}");
+        assert_eq!(read_content_length(message.as_bytes()), (vec![], Some(ErrorKind::InvalidData)), "{headers:.40}");
     }
 }
 
 #[test]
 fn headers_are_read_as_loosely_as_real_tools_write_them() {
-    let body = r#"{"Close":{"path":"/a"}}"#;
     let expected = ToBackend::Close { path: "/a".into() };
     for headers in [
         "content-length:23\r\n\r\n",
         "Content-Length:  23  \r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n",
         "Content-Length: 23\n\n",
     ] {
-        let message = format!("{headers}{body}");
+        let message = format!("{headers}{CLOSE}");
         assert_eq!(read_content_length(message.as_bytes()), (vec![expected.clone()], None), "{headers:?}");
     }
 }

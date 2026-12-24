@@ -8,7 +8,7 @@ fn superedit() -> Command {
     Command::new(env!("CARGO_BIN_EXE_superedit"))
 }
 
-/// Runs a program to its end. Fails if it takes longer than a minute, which only a window that never draws does.
+/// Runs a program to its end. Fails if it takes longer than a minute, so that a hang cannot block the tests.
 fn finish(command: &mut Command) -> Output {
     let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
