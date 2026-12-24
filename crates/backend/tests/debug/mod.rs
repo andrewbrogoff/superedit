@@ -335,7 +335,7 @@ pub fn python_environments() {
     let home = Home(project.parent().unwrap().into());
     // This user starts debugpy through another program.
     #[cfg(unix)]
-    home.set_tools(&json!({ PYTHON: ["env", PYTHON, "-P", "-m", "debugpy.adapter"] }));
+    home.set_tools(&json!({ PYTHON: ["env", "-u", "NOTHING", PYTHON, "-P", "-m", "debugpy.adapter"] }));
     let (child, mut interface) = start(home.command().env("VIRTUAL_ENV", project.join(".venv")));
     interface.open(&deep, true);
     assert_eq!(nearest(&mut interface, &deep), environment(&project));

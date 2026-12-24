@@ -12,6 +12,7 @@ use protocol::{Failure, Launch, ToolCommand};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel};
 use std::thread;
@@ -76,7 +77,8 @@ impl Adapter {
                 });
                 // The helper that starts and ends the program would also run in the program's Python. If that hangs at its start,
                 // nobody could end it. The user's command can start with another tool, as in `uv run python`, which cannot run the helper.
-                if tool.args.first().is_some_and(|first| first.starts_with('-')) {
+                let name = Path::new(&tool.program).file_name().unwrap_or_default();
+                if name.to_string_lossy().starts_with("python") {
                     configuration["debugLauncherPython"] = tool.program.as_str().into();
                 }
                 configuration
