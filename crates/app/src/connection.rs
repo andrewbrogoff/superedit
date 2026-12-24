@@ -61,14 +61,17 @@ pub fn connect() -> io::Result<Link> {
     let guard =
         Guard { backend, reader_ended, outbox: Arc::clone(&outbox), send: send.clone(), debugged: debugged.clone() };
 
+    // The system can refuse a thread. `thread::spawn` would end the interface then.
+    // The guard is first, because it cleans up if one of the others is refused: it sees that `receive` is gone. If the guard itself
+    // is refused, the backend loses its input, and ends by itself.
+    let guard = thread::Builder::new().spawn(move || guard.run())?;
+    GUARDS.lock().expect(NEVER_POISONED).push((Arc::clone(&outbox), guard));
     let messages = Arc::clone(&outbox);
-    thread::spawn(move || write_messages(input, &messages));
-    thread::spawn(move || {
+    thread::Builder::new().spawn(move || write_messages(input, &messages))?;
+    thread::Builder::new().spawn(move || {
         read_messages(output, send, &debugged);
         drop(reader_is_alive);
-    });
-    let guard = thread::spawn(move || guard.run());
-    GUARDS.lock().expect(NEVER_POISONED).push((Arc::clone(&outbox), guard));
+    })?;
     Ok(Link { outbox, receive })
 }
 
