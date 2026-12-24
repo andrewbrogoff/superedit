@@ -79,7 +79,7 @@ fn find_python(folder: &Path, program: &Path) -> Result<Option<String>, Failure>
     let mut environments = inside.map(|above| above.join(".venv"));
     // A link that leads nowhere is there too.
     let mut nearest = || environments.find(|path| path.symlink_metadata().is_ok() && !path.is_file());
-    let active = env::var_os("VIRTUAL_ENV").filter(|path| !path.is_empty()).map(PathBuf::from);
+    let active = env::var_os("VIRTUAL_ENV").map(PathBuf::from).filter(|path| path.is_absolute());
     let Some(environment) = active.or_else(&mut nearest) else {
         return Ok(None);
     };
