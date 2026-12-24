@@ -1,57 +1,189 @@
-//! Answers questions about code. The language panel will connect the `lsp` crate here; until then the answer says that it is missing.
+//! Passes on what happens in the editor and on the disk to the language servers, so that they can answer questions about code.
 //!
-//! Language servers must hear about everything that happens to files, so this is where the other parts of the backend report it.
+//! Each language has a [`Server`](server::Server) with a thread of its own, because a server can need two seconds to stop, and
+//! the other languages must not wait for that. What a thread has not taken yet stands in its [`Inbox`]. Putting something
+//! there never waits.
 
-use protocol::{Failure, Outbox, Request, ToBackend, ToUi};
-use std::sync::Arc;
+mod known_files;
+mod server;
+
+use protocol::{Failure, LanguageAsk, Place, Snapshot, ToUi};
+use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::SyncSender;
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+
+/// How to start the server for one language.
+struct Tool {
+    name: &'static str,
+    args: &'static [&'static str],
+    /// The files it is for, by the endings of their names.
+    endings: &'static [&'static str],
+    /// What to do if it is missing.
+    how_to_install: &'static str,
+}
+
+/// The opening note of the crate `lsp` says why the arguments must be these.
+const TOOLS: [Tool; 5] = [
+    Tool {
+        name: "ty",
+        args: &["server"],
+        endings: &["py", "pyi"],
+        how_to_install: "Install it with `uv tool install ty` or `pip install ty`.",
+    },
+    Tool {
+        name: "tsc",
+        args: &["--lsp", "--stdio"],
+        endings: &["js", "mjs", "cjs", "jsx"],
+        how_to_install: "Install TypeScript 7 or newer with `npm install --global typescript`.",
+    },
+    Tool {
+        name: "rust-analyzer",
+        args: &[],
+        endings: &["rs"],
+        how_to_install: "Install it with `rustup component add rust-analyzer`.",
+    },
+    Tool {
+        name: "clangd",
+        args: &["--background-index", "--rename-file-limit=0"],
+        endings: &["c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx"],
+        how_to_install: "https://clangd.llvm.org/installation says how to install it.",
+    },
+    Tool {
+        name: "zls",
+        args: &[],
+        endings: &["zig"],
+        how_to_install: "Install the version that belongs to your version of Zig, from https://zigtools.org/zls/install.",
+    },
+];
 
 /// The language servers of the open folder.
 pub struct Language {
-    /// Messages for the thread of this file. An [`Outbox`] keeps only the newest text of each document,
-    /// so a stuck server does not pile up copies.
-    inbox: Outbox,
-    send: SyncSender<ToUi>,
+    /// One for each of the [`TOOLS`], in the same order.
+    inboxes: Vec<Arc<Inbox>>,
 }
 
 impl Language {
-    /// Starts the thread that answers. It ends after [`stop`](Self::stop).
-    pub fn start(send: SyncSender<ToUi>) -> Arc<Self> {
-        let language = Arc::new(Self { inbox: Outbox::new(), send });
-        let worker = Arc::clone(&language);
-        thread::spawn(move || worker.run());
-        language
+    /// Starts a thread for each language. No server runs until a document of its language is open in a trusted folder.
+    pub fn start(send: &SyncSender<ToUi>) -> Self {
+        let start = |tool| {
+            let inbox = Arc::new(Inbox::default());
+            let server = server::Server::new(tool, Arc::clone(&inbox), send.clone());
+            thread::spawn(move || server.run());
+            inbox
+        };
+        Self { inboxes: TOOLS.iter().map(start).collect() }
     }
 
-    /// Passes on a text, a closed document, an opened folder or a question. It never waits.
-    ///
-    /// Questions come only for a folder the user trusts. The rest comes for every folder, and must not start a server for an
-    /// untrusted one.
-    pub fn give(&self, message: ToBackend) {
-        self.inbox.push(message);
+    /// Another folder is open now, or the same one again. The servers of the old one are stopped.
+    pub fn open_folder(&self, path: &Path, trusted: bool) {
+        self.tell_all(|news| news.folder = Some((path.to_owned(), trusted)));
     }
 
-    /// Our own save changed this file.
-    pub fn saved(&self, _path: &str) {}
-
-    /// These files in the open folder are new, changed or gone.
-    pub fn changed_on_disk(&self, _paths: &[String]) {}
-
-    /// Files changed and nobody knows which, so what the servers know can no longer be trusted.
-    pub fn changes_were_lost(&self) {}
-
-    /// Ends the thread. Questions that still wait are dropped, because nobody is left to read the answers.
-    pub fn stop(&self) {
-        self.inbox.close();
-    }
-
-    fn run(&self) {
-        while let Some(message) = self.inbox.next() {
-            if let ToBackend::Request { id, body: Request::Language { .. } } = message {
-                let failure = Failure::Unsupported("superedit cannot use language servers yet".into());
-                let _ = self.send.send(ToUi::Response { id, result: Err(failure) });
-            }
+    /// Passes on the newest text of an open document.
+    pub fn sync(&self, snapshot: Snapshot) {
+        if let Some(inbox) = self.inbox_for(&snapshot.path) {
+            inbox.put(|news| {
+                news.texts.insert(snapshot.path.clone(), snapshot);
+            });
         }
     }
+
+    /// The document's tab was closed.
+    pub fn close(&self, path: String) {
+        if let Some(inbox) = self.inbox_for(&path) {
+            inbox.put(|news| {
+                news.texts.remove(&path);
+                news.closed.insert(path);
+            });
+        }
+    }
+
+    /// Asks about a place in a document. The answer goes to the interface, unless there is no server for this kind of file.
+    pub fn ask(&self, id: u64, at: Place, ask: LanguageAsk) -> Result<(), Failure> {
+        let no_server = || Failure::Unsupported(format!("superedit has no language server for {}", at.path));
+        let inbox = self.inbox_for(&at.path).ok_or_else(no_server)?;
+        inbox.put(|news| news.questions.push((id, at, ask)));
+        Ok(())
+    }
+
+    /// Our own save changed this file. The watcher tells it too, but later, and not if the file is outside the open folder.
+    pub fn saved(&self, path: &str) {
+        if let Some(inbox) = self.inbox_for(path) {
+            inbox.put(|news| {
+                news.saved.insert(path.to_owned());
+            });
+        }
+        self.changed_on_disk(&[path.to_owned()]);
+    }
+
+    /// These files and folders are new, changed or gone. A folder stands for everything that was in it.
+    /// What is in it now must be named too.
+    pub fn changed_on_disk(&self, paths: &[String]) {
+        self.tell_all(|news| news.changed.extend(paths.iter().map(PathBuf::from)));
+    }
+
+    /// Files changed and nobody knows which, so what the servers know can no longer be trusted.
+    pub fn changes_were_lost(&self) {
+        self.tell_all(|news| news.changes_were_lost = true);
+    }
+
+    /// Stops all servers and ends the threads. Questions that still wait are dropped, because nobody is left to read the answers.
+    pub fn stop(&self) {
+        self.tell_all(|news| news.is_over = true);
+    }
+
+    fn inbox_for(&self, path: &str) -> Option<&Inbox> {
+        let ending = Path::new(path).extension()?.to_str()?;
+        let index = TOOLS.iter().position(|tool| tool.endings.contains(&ending))?;
+        Some(&self.inboxes[index])
+    }
+
+    fn tell_all(&self, change: impl Fn(&mut News)) {
+        self.inboxes.iter().for_each(|inbox| inbox.put(&change));
+    }
 }
+
+/// What a server's thread has not heard yet. If a server is stuck, this does not grow with every key that is pressed: only the
+/// newest text of each document is kept. Questions about an older one get no useful answer anyway.
+#[derive(Default, PartialEq)]
+struct News {
+    /// The folder that was opened, and whether the user trusts it.
+    folder: Option<(PathBuf, bool)>,
+    /// Documents that were closed. If one is in `texts` too, it was opened again after that.
+    closed: BTreeSet<String>,
+    texts: BTreeMap<String, Snapshot>,
+    saved: BTreeSet<String>,
+    /// What changed on disk. A folder comes before the files in it.
+    changed: BTreeSet<PathBuf>,
+    changes_were_lost: bool,
+    questions: Vec<(u64, Place, LanguageAsk)>,
+    /// Whether the thread must end.
+    is_over: bool,
+}
+
+/// Holds the [`News`] for one thread.
+#[derive(Default)]
+struct Inbox {
+    news: Mutex<News>,
+    arrived: Condvar,
+}
+
+impl Inbox {
+    fn put(&self, change: impl FnOnce(&mut News)) {
+        change(&mut self.news.lock().expect(NEVER_POISONED));
+        self.arrived.notify_one();
+    }
+
+    /// Waits until there is news, and takes all of it. Returns `None` once the thread must end.
+    fn take(&self) -> Option<News> {
+        let news = self.news.lock().expect(NEVER_POISONED);
+        let mut news = self.arrived.wait_while(news, |news| *news == News::default()).expect(NEVER_POISONED);
+        Some(mem::take(&mut *news)).filter(|news| !news.is_over)
+    }
+}
+
+/// A lock is poisoned when a thread panics while holding it.
+const NEVER_POISONED: &str = "no code panics while holding this lock";

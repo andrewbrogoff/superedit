@@ -23,6 +23,7 @@ panic = "abort"
 backend = { path = "crates/backend" }
 git = { path = "crates/git" }
 journal = { path = "crates/journal" }
+lsp = { path = "crates/lsp" }
 protocol = { path = "crates/protocol" }
 text = { path = "crates/text" }
 ui = { path = "crates/ui" }

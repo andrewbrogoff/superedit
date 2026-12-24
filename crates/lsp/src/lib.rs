@@ -50,6 +50,10 @@ use std::path::Path;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 
+/// How the note begins that ends a rename's warning if the project covers only a part of the open folder. It comes with every
+/// rename there, also if nothing was missed. So the backend shows it only once.
+pub const NOTE_ABOUT_OTHER_PARTS: &str = "Files outside ";
+
 /// How many inputs may wait for the session. More than a few pile up only if the interface reads nothing.
 const QUEUE: usize = 64;
 

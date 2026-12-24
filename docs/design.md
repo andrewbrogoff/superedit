@@ -310,7 +310,8 @@ impl Repo {
 `output` writes a message to the pipe. `app` provides it, so that it also sees which program is being debugged.
 
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
-One file each for language, Git and debug requests; until its panel PR lands, each answers `Unsupported`.
+One file each for Git and debug requests; until its panel PR lands, each answers `Unsupported`.
+Each language has a thread of its own. A language server that ended is started again for the next text or question, but not after three in a row that answered nothing.
 It watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
 file that Cargo puts there. If the watcher reports lost events, the language servers are restarted.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.

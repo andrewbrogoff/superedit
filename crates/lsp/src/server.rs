@@ -3,6 +3,7 @@
 //! A server that is asked to rename too early misses files and does not say so. Each has its own way to show that it has
 //! finished loading, and its own reason for not seeing the whole project. The design document has the measurements.
 
+use crate::NOTE_ABOUT_OTHER_PARTS;
 use crate::message::{Progress, ServerStatus};
 use serde::Deserialize;
 use serde_json::Value;
@@ -141,7 +142,7 @@ impl Server {
         let outside = project.and_then(part).map(|part| {
             let name = self.name();
             format!(
-                "Files outside `{part}` may have been missed, because {name} may not look outside its project. \
+                "{NOTE_ABOUT_OTHER_PARTS}`{part}` may have been missed, because {name} may not look outside its project. \
                  Look for the old name there too."
             )
         });
