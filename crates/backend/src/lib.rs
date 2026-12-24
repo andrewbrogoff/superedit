@@ -1,0 +1,190 @@
+//! The second process of superedit: it works with files and outside tools, so that nothing slow or broken can freeze typing.
+//!
+//! [`run`] reads requests from the interface and answers each one exactly once. It owns nothing that could be lost: the
+//! interface keeps all text, and starts a new backend if this one dies.
+//!
+//! The thread that calls [`run`] only passes requests on, so it always notices when the interface goes away. The work happens on
+//! other threads, and each is free to be slow:
+//!
+//! - one reads and saves files, in the order asked (`files.rs` and `save.rs`);
+//! - one watches the open folder (`watch.rs`);
+//! - one each serves language servers, Git and the debugger (`language.rs`, `git.rs`, `debug.rs`);
+//! - one writes all answers and news to the interface.
+
+mod debug;
+mod files;
+mod git;
+mod language;
+mod save;
+mod tools;
+mod watch;
+
+pub use tools::find_tool;
+
+use language::Language;
+use protocol::{DebugRequest, Failure, Request, Response, ToBackend, ToUi, frame};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::thread;
+use std::time::Duration;
+
+/// How many messages may wait for a slow interface. Then the threads that send more have to wait, so memory stays small.
+const WAITING_MESSAGES: usize = 16;
+
+/// How long the threads get to finish at the end. The promise is five seconds in all; stopping a stubborn tool takes two.
+const STOP_LIMIT: Duration = Duration::from_secs(3);
+
+/// Serves the interface until `input` ends, then stops all work and returns within five seconds.
+///
+/// Work that is stuck, for example on a network disk that went away, is left behind. It ends with the process.
+/// Input that cannot be understood ends the backend in the same way, and gives an error.
+pub fn run(mut input: impl Read, output: impl Write + Send + 'static) -> io::Result<()> {
+    let (send, messages) = mpsc::sync_channel(WAITING_MESSAGES);
+    let (writer_is_alive, writer_ended) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        write_messages(output, messages);
+        drop(writer_is_alive);
+    });
+
+    let mut dispatcher = Dispatcher::new(send);
+    let result = loop {
+        match frame::read_frame(&mut input) {
+            Ok(Some(message)) => dispatcher.handle(message),
+            Ok(None) => break Ok(()),
+            Err(error) => break Err(error),
+        }
+    };
+    dispatcher.stop();
+
+    // Every other thread holds a sender for the writer, so the writer ends after all of them. Waiting for it is enough.
+    let _ = writer_ended.recv_timeout(STOP_LIMIT);
+    result
+}
+
+/// Sends everything to the interface until no thread is left that could send more.
+///
+/// If the interface is gone, every write fails. The loop goes on all the same, because its end tells [`run`] that the other
+/// threads have finished their work.
+fn write_messages(mut output: impl Write, messages: Receiver<ToUi>) {
+    for message in messages {
+        let result = frame::write_frame(&mut output, &message);
+        if let (Err(error), ToUi::Response { id, .. }) = (result, message)
+            && error.kind() == ErrorKind::InvalidData
+        {
+            // The answer was too large and nothing was written. The request still needs an answer.
+            let failure = Failure::Failed(error.to_string());
+            let _ = frame::write_frame(&mut output, &ToUi::Response { id, result: Err(failure) });
+        }
+    }
+}
+
+/// Gives each message to the thread that does the work. It never waits for one of them.
+struct Dispatcher {
+    files: Worker,
+    git: Worker,
+    debug: Sender<(u64, DebugRequest)>,
+    language: Arc<Language>,
+    /// Ends the watching of the open folder when dropped.
+    watch: Option<watch::Handle>,
+    /// The open folder, if the user trusts it.
+    trusted_folder: Option<PathBuf>,
+    send: SyncSender<ToUi>,
+}
+
+impl Dispatcher {
+    fn new(send: SyncSender<ToUi>) -> Self {
+        let (debug, debug_requests) = mpsc::channel();
+        let debug_send = send.clone();
+        thread::spawn(move || debug::run(debug_requests, debug_send));
+        Self {
+            files: Worker::start(send.clone()),
+            git: Worker::start(send.clone()),
+            debug,
+            language: Language::start(send.clone()),
+            watch: None,
+            trusted_folder: None,
+            send,
+        }
+    }
+
+    fn handle(&mut self, message: ToBackend) {
+        match message {
+            // Only language servers care about text that is not saved.
+            ToBackend::Sync(_) | ToBackend::Close { .. } => self.language.give(message),
+            ToBackend::Request { id, body } => self.request(id, body),
+        }
+    }
+
+    fn request(&mut self, id: u64, body: Request) {
+        match body {
+            Request::OpenFolder { path, trusted } => self.open_folder(id, path, trusted),
+            Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
+            Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
+            Request::Save { snapshot, expected } => {
+                let language = Arc::clone(&self.language);
+                self.files.run(id, move || {
+                    let saved = save::save(&snapshot, expected)?;
+                    language.saved(&snapshot.path);
+                    Ok(saved)
+                });
+            }
+            Request::Language { .. } | Request::Git(_) | Request::Debug(_) => self.tool_request(id, body),
+        }
+    }
+
+    fn open_folder(&mut self, id: u64, path: String, trusted: bool) {
+        let folder = PathBuf::from(&path);
+        self.trusted_folder = trusted.then(|| folder.clone());
+        self.language.give(ToBackend::Request { id, body: Request::OpenFolder { path, trusted } });
+        // The old watching ends first, so that no news about the old folder follows the answer.
+        self.watch = None;
+        self.watch = Some(watch::start(id, folder, self.send.clone(), Arc::clone(&self.language)));
+    }
+
+    /// Passes on a request that can make a tool run code from the folder, but only if the user trusts the folder.
+    fn tool_request(&self, id: u64, body: Request) {
+        let Some(folder) = self.trusted_folder.clone() else {
+            // The file worker answers, because sending from this thread could wait for the interface.
+            return self.files.run(id, || Err(Failure::Untrusted));
+        };
+        match body {
+            Request::Git(request) => self.git.run(id, move || git::run(&folder, request)),
+            Request::Debug(request) => self.debug.send((id, request)).expect(WORKER_CRASHED),
+            _ => self.language.give(ToBackend::Request { id, body }),
+        }
+    }
+
+    /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
+    fn stop(self) {
+        self.language.stop();
+    }
+}
+
+/// Without this thread its requests would never be answered. The backend ends too, and the interface starts a new one.
+const WORKER_CRASHED: &str = "a worker thread crashed";
+
+type Job = Box<dyn FnOnce() -> Result<Response, Failure> + Send>;
+
+/// A thread that does one job after the other, and answers the request that each belongs to.
+struct Worker {
+    jobs: Sender<(u64, Job)>,
+}
+
+impl Worker {
+    fn start(send: SyncSender<ToUi>) -> Self {
+        let (jobs, queue) = mpsc::channel::<(u64, Job)>();
+        thread::spawn(move || {
+            for (id, job) in queue {
+                // Sending fails only while the backend ends. Work already asked for, such as a save, is still finished.
+                let _ = send.send(ToUi::Response { id, result: job() });
+            }
+        });
+        Self { jobs }
+    }
+
+    fn run(&self, id: u64, job: impl FnOnce() -> Result<Response, Failure> + Send + 'static) {
+        self.jobs.send((id, Box::new(job))).expect(WORKER_CRASHED);
+    }
+}

@@ -12,6 +12,8 @@ superedit is one program that will run as two processes:
 They talk through a pipe. The interface exists today, as an empty window. The document it will show, and the messages and pipe format for the
 backend, are ready.
 
+They talk through a pipe. The interface exists today, as an empty window. The backend exists too, but the program does not start it yet.
+
 ## Starting the program
 
 1. [`main`](../crates/app/src/main.rs) reads the arguments and calls `ui::run`.
@@ -59,7 +61,7 @@ The interface does not do this yet. The `journal` crate is ready for it.
 
 ## Sending a message to the backend
 
-The backend does not exist yet. This is how the parts that are ready will be used.
+The interface does not do this yet. This is how the parts that are ready will be used.
 
 1. The interface makes a [`ToBackend`](../crates/protocol/src/messages.rs) message, for example `Sync` with a document's newest text.
 2. It puts the message in the [`Outbox`](../crates/protocol/src/outbox.rs) and carries on at once. If older text of the same document is still
@@ -100,3 +102,30 @@ The backend will call this crate when the user starts the debugger. It already w
    asks for the stack, the scopes of a frame, and the variables in them.
 5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.
    There is one gap: js-debug never says which process it started, so if js-debug itself hangs, that program can live on.
+
+## Inside the backend
+
+1. [`run`](../crates/backend/src/lib.rs) reads one message after the other. The `Dispatcher` gives each to the thread that does that kind
+   of work and never waits for it. So the backend always notices when the interface goes away.
+2. Requests to language servers, Git and the debugger can run code from the opened folder. The dispatcher refuses them until the user trusts it.
+3. All answers go through one queue to the writer thread, which puts them on the pipe.
+4. When the pipe from the interface ends, every thread finishes its work. After three seconds the backend stops waiting for them.
+
+## Saving a file
+
+1. The interface sends `Save` with the whole text and the stamp of the file as it last saw it.
+2. [`save`](../crates/backend/src/save.rs) follows links to the real file and writes the text to a temporary file beside it.
+3. Then it looks at the real file. If that already holds the text, there is nothing left to do. This happens when the interface repeats
+   a save because the backend died before it answered. If the stamp is not the expected one, another program changed the file. Then the
+   answer is `Conflict` and the file stays as it is.
+4. Otherwise the temporary file takes the real one's name in one step. Whoever looks sees the old file or the new one, never a mix.
+
+## Noticing changes by other programs
+
+1. `OpenFolder` starts [`watch`](../crates/backend/src/watch.rs) on a thread of its own. The answer `Done` means that changes are reported
+   from now on.
+2. The system only says where something happened. After a short pause, `look_at` finds out what is there now. Everything inside a new
+   folder counts as new.
+3. The interface gets `DirChanged` for each folder with other entries, and `FileChanged` with a new stamp, or with none if the path is gone.
+   If a whole folder is gone, only the folder may be named.
+4. If changes were missed, or cannot be seen, a `Tool` event for the "file watcher" says so.

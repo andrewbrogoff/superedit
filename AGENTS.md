@@ -12,6 +12,7 @@ and [docs/design.md](docs/design.md) says how each part is built and in which or
 | `protocol` | Messages between the interface and the backend, and how they are put on a pipe | `text` |
 | `git` | Changed files, staging and commits, through the user's own `git` program | `protocol` |
 | `dap` | Runs a program under a debugger: debugpy, js-debug or lldb-dap | `text`, `protocol` |
+| `backend` | The second process: reads, saves and watches files, and passes work to outside tools. It never holds the only copy of anything | `text`, `protocol` |
 | `ui` | The window and everything in it. It owns the user's text | `text`, `journal`, `protocol` |
 | `app` | The `superedit` program: arguments and startup | `ui` |
 

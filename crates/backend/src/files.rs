@@ -1,0 +1,65 @@
+//! Reads files and folders for the interface.
+//!
+//! Any path is allowed, trusted or not and inside the open folder or not: "go to definition" often leads to a library elsewhere.
+
+use protocol::{Entry, Failure, Response, Stamp};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read};
+use std::path::Path;
+use text::MAX_BYTES;
+
+/// Lists a folder: folders first, then files, each by name.
+pub fn read_dir(path: &str) -> Result<Response, Failure> {
+    let list = || -> io::Result<Vec<Entry>> {
+        fs::read_dir(path)?
+            .map(|item| {
+                let item = item?;
+                // A name that is not Unicode is shown with replacement marks. `failed` explains it if the user opens the file.
+                let name = item.file_name().to_string_lossy().into_owned();
+                // This follows links, so a link to a folder can be opened like a folder.
+                Ok(Entry { name, is_dir: item.path().is_dir() })
+            })
+            .collect()
+    };
+    let mut entries = list().map_err(|error| failed(path, error))?;
+    entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.clone()));
+    Ok(Response::Entries(entries))
+}
+
+/// Reads a whole text file.
+pub fn read_file(path: &str) -> Result<Response, Failure> {
+    let bytes = read_start(Path::new(path)).map_err(|error| failed(path, error))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(Failure::TooLarge);
+    }
+    let stamp = Stamp::of(&bytes);
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Failure::Unsupported(format!("{path}: only text files in UTF-8 can be opened")))?;
+    Ok(Response::File { text, stamp })
+}
+
+/// Reads a file, but at most one byte more than a document may have.
+///
+/// That byte shows that the file is too large, and no huge file fills the memory.
+pub fn read_start(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let file = open_regular(path, OpenOptions::new().read(true))?;
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Opens a normal file. Opening a pipe or a device could wait forever, so those are refused.
+pub fn open_regular(path: &Path, options: &OpenOptions) -> io::Result<File> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("this is not a normal file"));
+    }
+    options.open(path)
+}
+
+/// Explains to the user why working with `path` failed.
+pub fn failed(path: &str, error: io::Error) -> Failure {
+    if path.contains(char::REPLACEMENT_CHARACTER) {
+        return Failure::Unsupported(format!("{path}: a name that is not valid Unicode cannot be used"));
+    }
+    Failure::Failed(format!("{path}: {error}"))
+}

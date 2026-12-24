@@ -1,0 +1,318 @@
+//! What the interface hears when other programs change the open folder.
+
+mod support;
+
+use proptest::prelude::*;
+use protocol::{Entry, Event, Request, Response, Stamp, ToolState};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{array, fs, thread};
+use support::{Interface, empty_folder, stamp, text_of};
+
+/// What an interface knows about a folder if it only listens to the news: which entries each folder has, and each file's stamp.
+#[derive(Default)]
+struct Picture {
+    folders: BTreeMap<String, Vec<Entry>>,
+    stamps: HashMap<String, Option<Stamp>>,
+}
+
+impl Picture {
+    /// Lists a folder and those inside it, as if the user had unfolded all of them.
+    fn list(&mut self, interface: &mut Interface, folder: String) {
+        self.folders.remove(&folder);
+        // The folder may be gone again. Then news about its parent follows.
+        let Ok(Response::Entries(entries)) = interface.ask(Request::ReadDir { path: folder.clone() }) else { return };
+        for entry in entries.iter().filter(|entry| entry.is_dir) {
+            self.list(interface, text_of(&Path::new(&folder).join(&entry.name)));
+        }
+        self.folders.insert(folder, entries);
+    }
+
+    fn hear(&mut self, interface: &mut Interface, event: Event) {
+        match event {
+            Event::DirChanged { path } => self.list(interface, path),
+            Event::FileChanged { path, stamp } => {
+                self.stamps.insert(path, stamp);
+            }
+            Event::Tool { state: ToolState::Ready, .. } => {}
+            other => panic!("unexpected news: {other:?}"),
+        }
+    }
+
+    /// Fails if the news ends before it is enough.
+    fn listen_until_right(&mut self, interface: &mut Interface, folder: &Path) {
+        while !self.is_right(folder) {
+            let event = interface.next_news();
+            self.hear(interface, event);
+            // Comparing with the disk is slow, so listen to everything there is before doing it again.
+            while interface.has_news() {
+                let event = interface.next_news();
+                self.hear(interface, event);
+            }
+        }
+    }
+
+    /// Whether everything below `folder` looks here as it does on the disk.
+    fn is_right(&self, folder: &Path) -> bool {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            let path = entry.path();
+            let is_dir = path.is_dir();
+            let right = match is_dir {
+                true => self.is_right(&path),
+                false => self.stamps.get(&text_of(&path)) == Some(&Some(Stamp::of(&fs::read(&path).unwrap()))),
+            };
+            if !right {
+                return false;
+            }
+            names.push((!is_dir, entry.file_name().into_string().unwrap()));
+        }
+        names.sort();
+        let known = self.folders.get(&text_of(folder)).into_iter().flatten();
+        known.map(|entry| (!entry.is_dir, entry.name.clone())).eq(names)
+    }
+}
+
+/// Something another program does. The numbers choose from a few names, so that the steps often meet.
+#[derive(Clone, Debug)]
+enum Step {
+    Write {
+        place: usize,
+        text: String,
+    },
+    MakeFolder {
+        place: usize,
+    },
+    Delete {
+        place: usize,
+    },
+    Rename {
+        from: usize,
+        to: usize,
+    },
+    /// Moves a folder with a file in it into the project. The system reports only the folder.
+    MoveIn {
+        place: usize,
+    },
+}
+
+const PLACES: [&str; 7] = ["a", "b", "a/a", "a/b", "b/a", "a/a/a", "a/a/b"];
+
+fn any_step() -> impl Strategy<Value = Step> {
+    let place = || 0..PLACES.len();
+    prop_oneof![
+        3 => (place(), "[xy]{0,2}").prop_map(|(place, text)| Step::Write { place, text }),
+        3 => place().prop_map(|place| Step::MakeFolder { place }),
+        1 => place().prop_map(|place| Step::Delete { place }),
+        2 => (place(), place()).prop_map(|(from, to)| Step::Rename { from, to }),
+        1 => place().prop_map(|place| Step::MoveIn { place }),
+    ]
+}
+
+/// Steps that make no sense, such as writing a file into a missing folder, fail and change nothing.
+fn carry_out(step: &Step, folder: &Path, outside: &Path) {
+    let at = |place: &usize| folder.join(PLACES[*place]);
+    let _ = match step {
+        Step::Write { place, text } => fs::write(at(place), text),
+        Step::MakeFolder { place } => fs::create_dir(at(place)),
+        Step::Delete { place } => fs::remove_dir_all(at(place)).or_else(|_| fs::remove_file(at(place))),
+        Step::Rename { from, to } => fs::rename(at(from), at(to)),
+        Step::MoveIn { place } => {
+            let new = outside.join("new");
+            let _ = fs::create_dir_all(new.join("a"));
+            let _ = fs::write(new.join("a/a"), "moved in");
+            fs::rename(new, at(place))
+        }
+    };
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 40, max_shrink_iters: 40, ..ProptestConfig::default() })]
+
+    /// Whatever other programs do, the news is enough to know every folder's entries and every file's content.
+    #[test]
+    fn an_interface_that_listens_knows_what_is_on_the_disk(steps in prop::collection::vec(any_step(), 1..30)) {
+        let folder = empty_folder("model");
+        let outside = empty_folder("model-outside");
+        let (mut interface, end) = Interface::with_backend();
+        interface.open(&folder, false);
+        let mut picture = Picture::default();
+        picture.list(&mut interface, text_of(&folder));
+
+        for step in &steps {
+            carry_out(step, &folder, &outside);
+        }
+        picture.listen_until_right(&mut interface, &folder);
+        interface.end(end);
+    }
+}
+
+/// The backend looks into new folders while another program is still filling them. No file may slip through.
+#[test]
+fn files_made_while_the_backend_looks_at_their_new_folder_are_noticed() {
+    let folder = empty_folder("busy");
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    let mut picture = Picture::default();
+    picture.list(&mut interface, text_of(&folder));
+
+    let backend_has_looked = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let folders: [_; 20] = array::from_fn(|number| folder.join(number.to_string()));
+            folders.iter().for_each(|new| fs::create_dir(new).unwrap());
+            for number in 0.. {
+                folders.iter().for_each(|new| fs::write(new.join(number.to_string()), "").unwrap());
+                if backend_has_looked.load(Ordering::Relaxed) {
+                    break;
+                }
+            }
+        });
+        let event = interface.wait_for(|event| !matches!(event, Event::Tool { .. }));
+        picture.hear(&mut interface, event);
+        backend_has_looked.store(true, Ordering::Relaxed);
+    });
+    picture.listen_until_right(&mut interface, &folder);
+}
+
+#[test]
+fn a_deleted_file_is_reported_as_gone_even_if_a_file_took_the_place_of_its_folder() {
+    let folder = empty_folder("gone");
+    fs::create_dir(folder.join("a")).unwrap();
+    fs::write(folder.join("a/file.txt"), "text").unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+
+    fs::remove_dir_all(folder.join("a")).unwrap();
+    fs::write(folder.join("a"), "").unwrap();
+    let path = text_of(&folder.join("a/file.txt"));
+    interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: None });
+}
+
+/// Makes a folder the way Cargo makes `target`: the mark is already in it when it gets its name.
+fn make_cargo_target(target: &Path) {
+    let unnamed = target.with_file_name("targetXYZ");
+    fs::create_dir(&unnamed).unwrap();
+    fs::write(unnamed.join("CACHEDIR.TAG"), "").unwrap();
+    fs::rename(unnamed, target).unwrap();
+}
+
+#[test]
+fn what_tools_write_for_themselves_is_not_reported() {
+    let folder = empty_folder("ignored");
+    let ignored =
+        [".git", ".cache", ".zig-cache", "sub/.git", "target", "new-target/target"].map(|name| folder.join(name));
+    for name in &ignored[..4] {
+        fs::create_dir_all(name).unwrap();
+    }
+    make_cargo_target(&ignored[4]);
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+
+    // A build that starts later makes its folder only then.
+    fs::create_dir(folder.join("new-target")).unwrap();
+    make_cargo_target(&ignored[5]);
+    // The tree must show the new folder, though not what happens inside.
+    let parent = text_of(&folder.join("new-target"));
+    interface.wait_for(|event| *event == Event::DirChanged { path: parent.clone() });
+
+    for name in &ignored {
+        fs::create_dir(name.join("made")).unwrap();
+        fs::write(name.join("made/file"), "").unwrap();
+    }
+    // News comes in the order of the changes, so nothing about the others can follow after this.
+    let last = text_of(&folder.join("last"));
+    fs::write(&last, "").unwrap();
+    loop {
+        match interface.next_news() {
+            Event::FileChanged { path, .. } if path == last => break,
+            Event::FileChanged { path, .. } | Event::DirChanged { path } => {
+                let inside = ignored.iter().any(|name| Path::new(&path).starts_with(name));
+                assert!(!inside, "{path} should be ignored");
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_folder_that_only_looks_like_a_build_folder_is_watched() {
+    // The open folder may itself be inside a folder that would be ignored.
+    let folder = empty_folder("not-ignored/.cache/project");
+    for name in ["target", "git"] {
+        fs::create_dir(folder.join(name)).unwrap();
+    }
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    for name in ["target/file", "git/file"] {
+        let path = text_of(&folder.join(name));
+        fs::write(&path, "text").unwrap();
+        interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: Some(stamp("text")) });
+    }
+}
+
+#[test]
+fn opening_another_folder_ends_the_news_about_the_first() {
+    let [first, second] = ["first", "second"].map(empty_folder);
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&first, false);
+    interface.open(&second, false);
+    fs::write(first.join("file"), "").unwrap();
+    let path = second.join("file");
+    fs::write(&path, "").unwrap();
+    let news = interface.wait_for(|event| matches!(event, Event::FileChanged { .. }));
+    assert_eq!(news, Event::FileChanged { path: text_of(&path), stamp: Some(stamp("")) });
+}
+
+/// A file that does not fit into a document still counts as changed, so an open tab can say so.
+#[test]
+fn a_file_that_grows_too_large_is_reported() {
+    let folder = empty_folder("huge");
+    let file = folder.join("file.txt");
+    fs::write(&file, "small").unwrap();
+    let outside = empty_folder("huge-outside").join("file.txt");
+    fs::write(&outside, vec![b'x'; text::MAX_BYTES * 2]).unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    fs::rename(outside, &file).unwrap();
+    let news = interface.wait_for(|event| matches!(event, Event::FileChanged { .. }));
+    assert!(matches!(news, Event::FileChanged { stamp: Some(new), .. } if new != stamp("small")), "{news:?}");
+}
+
+/// Reading a pipe waits until another program writes to it, so looking at this one would end all news.
+#[cfg(unix)]
+#[test]
+fn a_pipe_made_in_the_folder_does_not_stop_the_news() {
+    let folder = empty_folder("new-pipe");
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    assert!(std::process::Command::new("mkfifo").arg(folder.join("a-pipe")).status().unwrap().success());
+    let file = folder.join("file.txt");
+    fs::write(&file, "").unwrap();
+    let news = interface.wait_for(|event| matches!(event, Event::FileChanged { .. }));
+    assert_eq!(news, Event::FileChanged { path: text_of(&file), stamp: Some(stamp("")) });
+}
+
+/// Only Linux needs the right to read each folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_user_hears_about_a_folder_that_cannot_be_watched() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = empty_folder("unreadable");
+    let [closed, open] = ["closed", "open"].map(|name| folder.join(name));
+    fs::create_dir(&open).unwrap();
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let state = interface.wait_for(|event| matches!(event, Event::Tool { .. }));
+    let Event::Tool { state: ToolState::Stopped { last_error }, .. } = &state else { panic!("no warning: {state:?}") };
+    assert!(last_error.contains("may be missed") && last_error.contains(&text_of(&closed)), "{last_error}");
+    // The rest of the folder is still watched.
+    let path = text_of(&open.join("file.txt"));
+    fs::write(&path, "").unwrap();
+    interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: Some(stamp("")) });
+}
