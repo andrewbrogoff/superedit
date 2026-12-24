@@ -49,6 +49,8 @@ pub struct Document {
     store: Rc<Store>,
     /// `None` until the user has chosen a place for a new document.
     path: Option<String>,
+    /// Whether the text was never in the file at `path`, so that this may turn out to be the wrong place.
+    pub(crate) is_new: bool,
     /// The stamp of the file that the text is based on, or `None` if there was no file.
     base: Option<Stamp>,
     conflict: Option<Conflict>,
@@ -105,6 +107,7 @@ impl Document {
             buffer,
             store,
             path: None,
+            is_new: true,
             base: None,
             conflict: None,
             given_up: None,
@@ -120,14 +123,15 @@ impl Document {
     /// A document that was just read from its file.
     pub(crate) fn opened(path: String, text: &str, stamp: Stamp, store: Rc<Store>) -> Self {
         let buffer = Buffer::new(text).expect("the backend refuses larger files");
-        Self { path: Some(path), base: Some(stamp), ..Self::untitled(buffer, store) }
+        Self { path: Some(path), is_new: false, base: Some(stamp), ..Self::untitled(buffer, store) }
     }
 
     /// The unsaved text of an earlier window.
     pub(crate) fn recovered(found: journal::Document<Stamp>, journal: Journal, store: Rc<Store>) -> Self {
         let mut buffer = Buffer::new(&found.text).expect("a journal holds no larger text");
         buffer.mark_saved(NEVER);
-        Self { path: found.path, base: found.stamp, journal: Some(journal), ..Self::untitled(buffer, store) }
+        let is_new = found.stamp.is_none();
+        Self { path: found.path, is_new, base: found.stamp, journal: Some(journal), ..Self::untitled(buffer, store) }
     }
 
     /// Forgets the journal, because the tab is closed and the user does not want the text back.
@@ -159,6 +163,16 @@ impl Document {
 
     pub(crate) fn conflict(&self) -> Option<&Conflict> {
         self.conflict.as_ref()
+    }
+
+    /// Says in plain words what a conflict is about.
+    pub(crate) fn describe(&self, conflict: &Conflict) -> String {
+        let name = name_of(self.path());
+        match conflict {
+            Conflict::Changed(_) if self.is_new => format!("There is already a file {name}"),
+            Conflict::Changed(_) => format!("Another program changed {name}"),
+            Conflict::Unreadable(_) => format!("The file of {name} cannot be read"),
+        }
     }
 
     /// Why a crash would lose text at the moment.
@@ -239,6 +253,19 @@ impl Document {
         self.restart_journal();
     }
 
+    /// Takes back the place of a document that is not in it yet, so that the next save asks for another one.
+    /// Returns the path if there was such a place.
+    pub(crate) fn forget_place(&mut self) -> Option<String> {
+        let path = self.path.take_if(|_| self.is_new)?;
+        self.base = None;
+        self.conflict = None;
+        self.reading = false;
+        self.outdated = false;
+        self.synced = None;
+        self.restart_journal();
+        Some(path)
+    }
+
     /// Starts to save the current text, and returns what to send. A document without a path cannot be saved.
     pub(crate) fn start_save(&mut self) -> Option<Request> {
         let snapshot = Snapshot { path: self.path.clone()?, version: self.buffer.version(), text: self.buffer.text() };
@@ -251,6 +278,7 @@ impl Document {
     pub(crate) fn end_save(&mut self, saved: Option<(u64, Stamp)>) -> bool {
         let again = self.saving.take().is_some_and(|saving| saving.again);
         if let Some((version, stamp)) = saved {
+            self.is_new = false;
             self.base = Some(stamp);
             self.buffer.mark_saved(version);
         }
@@ -272,6 +300,7 @@ impl Document {
         let is_given_up = self.given_up.take() == Some(self.buffer.version());
         if is_given_up || !self.buffer.is_dirty() || self.buffer.text() == text {
             let change = follow_file(&mut self.buffer, text);
+            self.is_new = false;
             self.base = Some(stamp);
             self.conflict = None;
             self.buffer.mark_saved(self.buffer.version());
@@ -298,6 +327,7 @@ impl Document {
 
     /// Lets the next save overwrite the file, unless it has changed since the user was asked about this conflict.
     pub(crate) fn keep_mine(&mut self, conflict: &Conflict) {
+        self.given_up = None;
         if self.conflict.as_ref() != Some(conflict) {
             return;
         }

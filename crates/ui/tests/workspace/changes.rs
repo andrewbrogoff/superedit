@@ -82,6 +82,9 @@ fn typing_at_once_in_a_new_tab_is_no_conflict() {
     screen.type_text("1");
     fake.work(&mut screen);
     assert!(!screen.shows("1old").sees("changed on disk:a.txt"));
+    fake.write("a.txt", Some("theirs"));
+    fake.work(&mut screen);
+    assert!(screen.sees("changed on disk:a.txt"));
 }
 
 #[test]
@@ -290,4 +293,91 @@ fn an_answer_for_a_closed_document_is_dropped() {
     screen.shows("1old");
     assert!(!screen.sees("●:a.txt"));
     assert!(!screen.sees(&format!("tab:{FOLDER}")));
+}
+
+/// The save finds a third text there, so the file is read once more.
+#[test]
+fn saving_mine_takes_back_the_choice_of_theirs() {
+    let (fake, mut screen) = open_file("old");
+    screen.type_text("1");
+    fake.write("src/a.txt", Some("theirs"));
+    fake.work(&mut screen);
+    screen.press("ctrl-s").click("button:Use theirs").press("ctrl-s").click("button:Save mine");
+    fake.take_messages();
+    fake.do_file_work();
+    fake.write("src/a.txt", Some("later"));
+    fake.work(&mut screen);
+    assert!(screen.shows("1old").sees("changed on disk:a.txt"));
+}
+
+/// The last text of the file is the one that our save was based on, but the save came between.
+#[test]
+fn a_file_that_is_put_back_right_after_our_save_is_followed() {
+    let (fake, mut screen) = open_file("old");
+    screen.type_text("1").press("ctrl-s");
+    fake.take_messages();
+    fake.do_file_work();
+    fake.write("src/a.txt", Some("old"));
+    fake.look_for_changes();
+    while fake.tell(false) {
+        screen.cx.run_until_parked();
+    }
+    fake.work(&mut screen);
+    assert!(!screen.shows("old").sees("●:a.txt"));
+}
+
+/// The text in between was already read, but has not arrived.
+#[test]
+fn a_file_that_is_put_back_while_it_is_read_is_followed() {
+    let (fake, mut screen) = open_file("old");
+    for text in ["between", "old"] {
+        fake.write("src/a.txt", Some(text));
+        fake.look_for_changes();
+        while fake.tell(false) {
+            screen.cx.run_until_parked();
+        }
+        fake.take_messages();
+        while fake.do_file_work() {}
+    }
+    fake.work(&mut screen);
+    screen.shows("old");
+}
+
+#[test]
+fn a_change_while_the_file_is_opened_is_followed() {
+    let fake = Fake::with_files(&[("a.txt", "old")]);
+    let mut screen = fake.open(&empty_folder("changes"));
+    screen.click("tree:a.txt");
+    fake.take_messages();
+    fake.do_file_work();
+    fake.write("a.txt", Some("theirs"));
+    fake.look_for_changes();
+    while fake.tell(false) {
+        screen.cx.run_until_parked();
+    }
+    fake.tell(true);
+    screen.cx.run_until_parked();
+    screen.shows("old");
+    fake.work(&mut screen);
+    screen.shows("theirs");
+}
+
+/// The file is being read when the user saves and undoes. What was read is the text on the screen, but soon not the one on disk.
+#[test]
+fn a_read_from_before_a_save_does_not_make_text_safe() {
+    let fake = Fake::with_files(&[("a.txt", "old")]);
+    let state_dir = empty_folder("changes");
+    let mut screen = fake.open(&state_dir);
+    screen.click("tree:a.txt");
+    fake.work(&mut screen);
+    fake.say(Event::FileChanged { path: path("a.txt"), stamp: None }, &mut screen);
+    screen.type_text("1").press("ctrl-s ctrl-z").shows("old");
+    fake.take_messages();
+    fake.do_file_work();
+    fake.tell(true);
+    screen.cx.run_until_parked();
+    fake.do_file_work(); // Now the save is on disk.
+    assert_eq!(fake.read("a.txt").unwrap(), "1old");
+    screen.kill();
+    fake.open(&state_dir).shows("old");
 }

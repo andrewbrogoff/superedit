@@ -1,8 +1,8 @@
 //! Anything in any order: typing, saving, other programs that write the same files, late answers, and either process dying.
 //!
-//! Three promises are checked. Unsaved text changes only when the user changes it, and comes back if the window dies. What
-//! another program wrote is never overwritten before the user has seen it or has chosen so. And once all is quiet, a tab
-//! without a mark shows what its file holds.
+//! Four promises are checked. Unsaved text changes only when the user changes it, and comes back if the window dies. What
+//! another program wrote is never overwritten before the user has seen it or has chosen so. The window
+//! closes only if the user still wants it to. And once all is quiet, a tab without a mark shows what its file holds.
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
@@ -29,6 +29,7 @@ enum Step {
     /// The backend does one thing. If the chosen part of it has nothing to do, the next part does something.
     Backend(usize),
     Wait,
+    CloseWindow,
     BackendDies,
     WindowDies,
 }
@@ -52,6 +53,7 @@ fn step() -> impl Strategy<Value = Step> {
         1 => file().prop_map(Step::Delete),
         25 => (0..PARTS.len()).prop_map(Step::Backend),
         1 => Just(Step::Wait),
+        4 => Just(Step::CloseWindow),
         1 => Just(Step::BackendDies),
         1 => Just(Step::WindowDies),
     ]
@@ -71,6 +73,8 @@ struct World {
     known: BTreeSet<(String, String)>,
     /// The texts that the user may have given up for the one in the file.
     given_up: BTreeSet<String>,
+    /// Whether the user has asked to close the window, and has not done anything since that says otherwise.
+    wants_to_quit: bool,
 }
 
 impl World {
@@ -83,20 +87,21 @@ impl World {
             fake.work(&mut screen);
         }
         let known = fake.state().disk.clone().into_iter().collect();
-        Self { fake, screen, state_dir, texts: 0, known, given_up: BTreeSet::new() }
+        Self { fake, screen, state_dir, texts: 0, known, given_up: BTreeSet::new(), wants_to_quit: false }
     }
 
     fn take(&mut self, step: Step) {
         self.texts += 1;
         let new = format!("t{} ", self.texts);
+        let before = self.tabs();
         match step {
             Step::Type => drop(self.screen.type_text(&new)),
             Step::Press(keys) => drop(self.screen.press(keys)),
             Step::Open(row) => drop(self.click(row)),
             Step::Answer(answers) => self.answer(answers),
+            Step::CloseWindow => self.close_window(),
             Step::WindowDies => self.window_dies(),
             _ => {
-                let before = self.tabs();
                 match step {
                     Step::Write(file) => self.fake.write(file, Some(&new)),
                     Step::WriteOld(file) => self.fake.write(file, Some("first one")),
@@ -109,6 +114,10 @@ impl World {
                 self.check_unsaved(&before);
             }
         }
+        if matches!(step, Step::Type | Step::Press(_)) && self.has_new_draft(&before) {
+            self.wants_to_quit = false;
+        }
+        self.check_closed();
         if self.screen.cx.did_prompt_for_new_path() {
             self.screen.cx.simulate_new_path_selection(|_| Some(path(FILES[2]).into()));
             self.screen.cx.run_until_parked();
@@ -127,6 +136,7 @@ impl World {
     fn answer(&mut self, answers: &[&str]) {
         let texts = self.screen.texts();
         let Some(answer) = answers.iter().find(|answer| self.click(&format!("button:{answer}"))) else { return };
+        self.wants_to_quit &= ["Save", "Save mine", "Discard"].contains(answer);
         if *answer == "Use theirs" {
             self.given_up.extend(texts); // The question may be about a tab behind the one in front.
         }
@@ -135,12 +145,40 @@ impl World {
         }
     }
 
-    /// All unsaved text must come back, and nothing that was not there.
-    fn window_dies(&mut self) {
-        let before = self.tabs();
+    fn close_window(&mut self) {
+        if self.screen.cx.simulate_close() {
+            assert!(self.tabs().values().all(|(_, is_unsaved)| !is_unsaved));
+            self.window_dies();
+        } else {
+            self.screen.cx.run_until_parked();
+            self.wants_to_quit = true;
+        }
+    }
+
+    /// If the window has closed by itself, the user opens another one.
+    fn check_closed(&mut self) {
+        if !self.screen.is_open() {
+            assert!(self.wants_to_quit, "the window closed, but nobody wanted that any more");
+            self.open_window();
+            assert!(self.screen.texts().is_empty(), "everything was saved or discarded");
+        }
+    }
+
+    fn open_window(&mut self) {
         let next = Screen::empty(self.fake.connect(), &self.state_dir);
         std::mem::replace(&mut self.screen, next).kill();
         self.screen.open_folder(FOLDER);
+        self.wants_to_quit = false;
+    }
+
+    fn has_new_draft(&self, before: &Tabs) -> bool {
+        self.tabs().iter().any(|(id, tab)| tab.1 && before.get(id).is_some_and(|old| old.0 != tab.0))
+    }
+
+    /// All unsaved text must come back, and nothing that was not there.
+    fn window_dies(&mut self) {
+        let before = self.tabs();
+        self.open_window();
         let found = self.screen.texts();
         for (text, is_unsaved) in before.values() {
             assert!(!is_unsaved || found.contains(text), "{text:?} was lost, and only {found:?} came back");
@@ -186,9 +224,12 @@ impl World {
         self.click("button:Restart");
         self.fake.work(&mut self.screen);
         self.check_overwritten();
+        self.check_closed();
+        self.screen.press("escape"); // A question that came only now.
+        self.fake.work(&mut self.screen);
         for file in FILES {
             let name = file.rsplit('/').next().unwrap();
-            let marks = ["●", "changed on disk", "not on disk"];
+            let marks = ["●", "changed on disk", "name taken", "not on disk"];
             let has_mark = marks.iter().any(|mark| self.screen.sees(&format!("{mark}:{name}")));
             if self.click(&format!("tab:{name}")) && !has_mark {
                 assert_eq!(Some(self.screen.text()), self.fake.read(file), "{name} has no mark");
@@ -199,7 +240,7 @@ impl World {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(150))]
+    #![proptest_config(ProptestConfig { cases: 150, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn no_order_of_events_loses_text(steps in prop::collection::vec(step(), 1..200)) {

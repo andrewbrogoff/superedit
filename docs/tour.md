@@ -75,7 +75,8 @@ includes itself. On Windows the system does this when it closes the job of the d
 5. [`apply`](../crates/text/src/history.rs) changes the text, starting with the last edit so that the offsets of the others stay right.
 6. The edit goes on the undo list as a `Step`. If it belongs to the last step, `join` first makes one change out of the two.
 7. `insert` returns the `Change`. All this happened inside [`Document::edit`](../crates/ui/src/document.rs), the only way to change a text, which now
-   writes the `Change` to the journal. So text that anyone has seen is also on disk.
+   hands the `Change` to the system for the journal. So text that anyone has seen survives if superedit dies. A power cut can still take the last
+   second or so. Handing it over nearly always takes a small part of a millisecond, but a busy disk has made it wait for 1.4 seconds.
 8. `Editor::changed` passes the `Change` on to the syntax colours, and asks GPUI for a new drawing.
 9. The `Workspace` hears of it too. When nothing was typed for 50 ms, `sync_now` sends the whole text to the backend.
 
@@ -121,6 +122,7 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 6. If a complete line makes no sense, the file is damaged. A copy is kept, and `recover` says where, so that the interface can tell the user.
    Damage that still reads as a valid change is not noticed.
 7. Each text comes back as a tab with unsaved text. Its file is read again, because another program may have changed it since.
+   If two windows had the same file open, the second text becomes a new document.
 
 ## Sending a message to the backend
 
@@ -140,7 +142,8 @@ Language servers and debuggers use a slightly different format, in [`content_len
    If five have ended within a minute, it stops trying, and the window shows a Restart button.
 2. `start_backend` tells the new one everything: the folder, all open texts, and each save that was not answered, exactly as it was.
    If the old one had done that save already, the new one sees that the file holds this text, and says that it is saved.
-3. Then every folder and file on the screen is read again, because changes may have been missed. A file that was about to be opened is not, and the window says so.
+3. The folders in the tree are listed again at once. When the new backend says that it notices changes, every folder and file on the screen is read
+   again, because some may have been missed. A file that was about to be opened is not, and the window says so.
 
 ## Staging part of a file
 
@@ -185,7 +188,8 @@ The backend will call this crate when the user starts the debugger. It already w
 ## Saving a file
 
 1. `Workspace::save` sends `Save` with the whole text and the stamp of the file as it last saw it. If a save of this document is under way,
-   it waits for that one's answer. A new document first gets a place, which the user chooses.
+   it waits for that one's answer. A new document first gets a place, which the user chooses. If the text does not get there, `forget_place`
+   takes that back, and the next save asks again.
 2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
    when the interface repeats a save because the backend died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
@@ -199,6 +203,8 @@ The backend will call this crate when the user starts the debugger. It already w
    from the new file. Otherwise the journal is deleted.
 8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts. "Save mine" is a new save that expects
    what the file holds now, so a third version is not overwritten either.
+9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure and any other answer
+   of the user ends that in `stop_closing`.
 
 ## Noticing changes by other programs
 

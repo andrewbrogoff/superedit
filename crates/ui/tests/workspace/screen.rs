@@ -48,7 +48,9 @@ impl Screen {
 
     /// Ends the interface as a crash does: nothing is asked, saved or cleaned up.
     pub fn kill(mut self) {
-        self.cx.update(|window, _| window.remove_window());
+        if self.is_open() {
+            self.cx.update(|window, _| window.remove_window());
+        }
         self.cx.run_until_parked();
     }
 
@@ -97,7 +99,7 @@ impl Screen {
     }
 
     /// A place on something, near its left edge. In the middle of a tab with a short name is already its close button.
-    fn place(&mut self, name: &str) -> Option<Point<Pixels>> {
+    pub fn place(&mut self, name: &str) -> Option<Point<Pixels>> {
         // GPUI wants names that live as long as the program. There are few of them.
         let bounds = self.cx.debug_bounds(name.to_owned().leak())?;
         Some(point(bounds.left() + px(4.0), bounds.center().y))

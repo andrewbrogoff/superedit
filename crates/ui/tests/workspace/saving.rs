@@ -175,3 +175,67 @@ fn the_backend_gets_the_text_after_a_pause_and_before_a_save() {
     screen.press("ctrl-n").type_text("x").wait(1000);
     assert!(synced(&fake).is_empty(), "a document without a path has no name to send it by");
 }
+
+#[test]
+fn a_place_that_does_not_work_is_asked_for_again() {
+    let (fake, mut screen) = open_file();
+    fake.state().save_failure = Some(Failure::Failed("permission denied".into()));
+    screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("locked.rs").into()));
+    fake.work(&mut screen);
+    assert!(screen.sees("notice:locked.rs was not saved: permission denied") && screen.sees("●:Untitled"));
+    assert!(fake.state().received.contains(&ToBackend::Close { path: path("locked.rs") }));
+    fake.state().save_failure = None;
+    screen.press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("open.rs").into()));
+    fake.work(&mut screen);
+    assert_eq!((fake.read("open.rs").unwrap(), fake.read("locked.rs")), ("new".into(), None));
+
+    // From now on the document belongs to its file, whatever goes wrong.
+    fake.state().save_failure = Some(Failure::Failed("permission denied".into()));
+    screen.type_text("1").press("ctrl-s");
+    fake.work(&mut screen);
+    assert!(screen.sees("●:open.rs"));
+}
+
+#[test]
+fn a_place_with_a_file_can_be_given_up() {
+    let (fake, mut screen) = open_file();
+    fake.write("b.txt", Some("theirs"));
+    screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
+    fake.work(&mut screen);
+    assert!(screen.sees("notice:There is already a file b.txt. Your text here is not saved."));
+    assert!(screen.sees("name taken:b.txt"));
+    screen.press("ctrl-s");
+    assert!(screen.sees("question:There is already a file b.txt"));
+    // While the user thinks, the file is read again. That is not about this document any more.
+    fake.write("b.txt", Some("later"));
+    fake.look_for_changes();
+    while fake.tell(false) {
+        screen.cx.run_until_parked();
+    }
+    screen.click("button:Cancel");
+    fake.work(&mut screen);
+    assert!(screen.shows("new").sees("●:Untitled") && !screen.sees("button:Choose"));
+    screen.press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("c.txt").into()));
+    fake.work(&mut screen);
+    assert_eq!((fake.read("b.txt").unwrap(), fake.read("c.txt").unwrap()), ("later".into(), "new".into()));
+}
+
+/// Using theirs makes it an ordinary document of that file.
+#[test]
+fn a_new_document_can_take_the_text_that_is_there() {
+    let (fake, mut screen) = open_file();
+    fake.write("b.txt", Some("theirs"));
+    screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
+    fake.work(&mut screen);
+    screen.press("ctrl-s").click("button:Use theirs");
+    fake.work(&mut screen);
+    screen.shows("theirs").type_text("1");
+    fake.write("b.txt", Some("later"));
+    fake.work(&mut screen);
+    assert!(screen.sees("notice:Another program changed b.txt. Your text here is not saved."));
+}

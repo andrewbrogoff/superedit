@@ -124,7 +124,7 @@ fn a_backend_that_keeps_ending_is_started_again_only_a_few_times() {
 
     // Typing goes on, and so do saves once there is a backend.
     screen.type_text("2").press("ctrl-s").shows("12a");
-    screen.press("ctrl-w ctrl-w").click("button:Cancel"); // The first time, it would wait for the save.
+    screen.press("ctrl-w").click("button:Cancel");
     fake.state().cannot_start = true;
     screen.click("button:Restart");
     let error = "notice:Files cannot be opened or saved, because the backend keeps ending: no such program";
@@ -147,11 +147,13 @@ fn a_backend_that_keeps_ending_is_started_again_only_a_few_times() {
 
 #[test]
 fn a_new_backend_is_told_everything_again() {
-    let fake = Fake::with_files(&[("a", "a"), ("b", "b")]);
+    let fake = Fake::with_files(&[("a", "a"), ("b", "b"), ("c", "c")]);
     let mut screen = fake.open(&empty_folder("restarts"));
-    screen.click("tree:a");
-    fake.work(&mut screen);
-    screen.type_text("1").press("ctrl-s").type_text("2").click("tree:b");
+    for name in ["tree:c", "tree:a"] {
+        screen.click(name);
+        fake.work(&mut screen);
+    }
+    screen.type_text("1").press("ctrl-s").type_text("2").wait(60).click("tree:b"); // The old one has the newest text.
     fake.saves();
     fake.state().received.clear();
     fake.write("a", Some("theirs")); // Nobody says so, because the backend is dead.
@@ -164,7 +166,9 @@ fn a_new_backend_is_told_everything_again() {
     assert_eq!((snapshot.text.as_str(), *expected), ("1a", Some(crate::fake::stamp("a"))), "the same save as before");
     let received = fake.state().received.clone();
     assert!(matches!(&received[0], ToBackend::Request { body: Request::OpenFolder { trusted: true, .. }, .. }));
-    assert!(matches!(&received[1], ToBackend::Sync(snapshot) if snapshot.text == "12a"));
+    assert!(matches!(&received[2], ToBackend::Sync(snapshot) if snapshot.text == "12a"));
+    let read = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::ReadFile { .. }, .. });
+    assert!(!received.iter().any(read), "files are read again only when later changes will be reported");
     fake.work(&mut screen);
     assert_eq!(fake.read("a").unwrap(), "theirs");
     assert!(screen.shows("12a").sees("changed on disk:a"));

@@ -1,7 +1,8 @@
 //! What the user has to know or decide.
 //!
 //! Lines at the bottom of the window say what is wrong. They stay until it is over or the user dismisses them. A [`Question`] is
-//! shown above everything else, but only right after the user did something, so that it never catches a key meant for the text.
+//! shown above everything else. While the window is closing, that can be some time after the last key, so the first answer of a
+//! question that may come late is harmless. It gets the keyboard, and maybe a key that was meant for the text.
 
 use crate::document::{Conflict, name_of};
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
@@ -63,10 +64,9 @@ impl Workspace {
         if let Some(editor) = self.editor() {
             let document = &editor.read(cx).document;
             if let Some(conflict) = document.conflict() {
-                let name = name_of(document.path());
                 let text = match conflict {
-                    Conflict::Changed(_) => format!("Another program changed {name}. Your text here is not saved."),
-                    Conflict::Unreadable(reason) => format!("The file of {name} cannot be read: {reason}"),
+                    Conflict::Changed(_) => format!("{}. Your text here is not saved.", document.describe(conflict)),
+                    Conflict::Unreadable(reason) => format!("{}: {reason}", document.describe(conflict)),
                 };
                 let (editor, conflict) = (editor.clone(), conflict.clone());
                 let choose = button("Choose").on_click(cx.listener(move |workspace, _, window, cx| {

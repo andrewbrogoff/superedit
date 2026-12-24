@@ -222,6 +222,7 @@ impl Workspace {
         let name = name_of(Some(path)).to_owned();
         let is_open = self.tree.open.contains_key(path);
         let is_chosen = self.tree.chosen.as_ref() == Some(path);
+        let has_keyboard = is_chosen && self.tree.focus.is_focused(window);
         let sign = match (is_dir, is_open) {
             (false, _) => "",
             (true, false) => "▸",
@@ -241,9 +242,14 @@ impl Workspace {
             .pl(px(8.0 + INDENT * *depth as f32))
             .cursor_pointer()
             .hover(|row| row.bg(rgb(theme::HOVER)))
-            .when(is_chosen && self.tree.focus.is_focused(window), |row| row.bg(rgb(theme::CHOSEN)))
+            .when(has_keyboard, |row| row.bg(rgb(theme::CHOSEN)))
             .child(div().w(px(16.0)).flex_none().text_color(rgb(theme::FAINT_TEXT)).child(sign))
-            .child(div().truncate().child(name))
+            .child(
+                div()
+                    .debug_selector(|| format!("{}:{name}", if has_keyboard { "keyboard" } else { "name" }))
+                    .truncate()
+                    .child(name.clone()),
+            )
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 window.focus(&workspace.tree.focus, cx);
                 workspace.use_row(index, window, cx);

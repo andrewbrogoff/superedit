@@ -172,7 +172,6 @@ fn text_survives_the_end_of_the_backend_and_of_the_window() {
     story.sees("tree:main.rs").screen.click("tree:main.rs");
     story.shows(CODE).screen.type_text("1").press("ctrl-s").type_text("2");
     story.last.lock().unwrap().take().unwrap().close(); // The backend sees the end of its input and ends.
-    story.until("another backend", |_| true);
     let last = story.last.clone();
     story.until("another backend", move |_| last.lock().unwrap().is_some());
     story.until("the save was answered", |screen| !screen.sees("button:Restart") && screen.sees("●:main.rs"));

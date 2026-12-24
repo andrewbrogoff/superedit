@@ -66,6 +66,8 @@ impl Workspace {
         show_questions(cx);
         // Such as after the Enter key on a button that then goes away.
         cx.on_focus_lost(window, |workspace, window, cx| workspace.focus_document(window, cx)).detach();
+        let tree = Tree::new(cx);
+        window.focus(&tree.focus, cx);
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.may_close(window, cx)).unwrap_or(true)
@@ -75,7 +77,7 @@ impl Workspace {
             state_dir,
             store: None,
             trusted: None,
-            tree: Tree::new(cx),
+            tree,
             editors: Vec::new(),
             active: 0,
             tabs_scroll: ScrollHandle::new(),
@@ -133,8 +135,15 @@ impl Workspace {
     fn recover(&mut self, store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) {
         match store.recover() {
             Ok(found) => {
-                for (document, journal) in found.documents {
-                    self.add(Document::recovered(document, journal, store.clone()), None, window, cx);
+                for (mut document, journal) in found.documents {
+                    let path = document.path.take_if(|path| self.position(path, cx).is_some());
+                    if let Some(path) = &path {
+                        // Two windows had this file open.
+                        document.stamp = None;
+                        self.tell(format!("{path} was open twice. One of its unsaved texts is now a new document"), cx);
+                    }
+                    let language = path.as_deref().and_then(Language::of);
+                    self.add(Document::recovered(document, journal, store.clone()), language, window, cx);
                 }
                 for path in found.damaged {
                     let path = path.display();
@@ -215,7 +224,11 @@ impl Workspace {
     fn add(&mut self, document: Document, language: Option<Language>, window: &mut Window, cx: &mut Context<Self>) {
         let language = document.path().map_or(language, Language::of);
         let editor = cx.new(|cx| Editor::new(document, language, cx));
-        cx.subscribe(&editor, |workspace, _, _: &Edited, cx| {
+        cx.subscribe(&editor, |workspace, editor, _: &Edited, cx| {
+            // If the document only follows its file, there is still nothing to lose.
+            if editor.read(cx).document.is_unsaved() {
+                workspace.stop_closing();
+            }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);
         })
@@ -303,7 +316,7 @@ impl Workspace {
     }
 
     /// Starts to repair the journals if one has failed.
-    fn watch_journals(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn watch_journals(&mut self, cx: &mut Context<Self>) {
         let has_failed = |editor: &Entity<Editor>| editor.read(cx).document.journal_error().is_some();
         if self.repair.is_some() || !self.editors.iter().any(has_failed) {
             return;
@@ -344,7 +357,7 @@ impl Workspace {
             return self.ask_for_path(editor, window, cx);
         }
         if !document.is_unsaved() {
-            return;
+            return self.go_on_closing(editor, window, cx);
         }
         self.sync_now(cx);
         let request = editor.update(cx, |editor, _| match &mut editor.document.saving {
@@ -375,24 +388,30 @@ impl Workspace {
             editor.document.end_save(saved)
         });
         self.watch_journals(cx);
+        // After a conflict, the user will be asked about what is there now.
+        if editor.read(cx).document.outdated || result == Err(Failure::Conflict) {
+            self.look(editor, cx);
+        }
         match result {
             Err(failure) => {
                 self.stop_closing();
-                if failure == Failure::Conflict {
-                    self.look(editor, cx); // To find out what is there now, for the question to the user.
-                } else {
-                    let document = &editor.read(cx).document;
-                    let (name, reason) = (name_of(document.path()), explain(failure));
-                    self.tell(format!("{name} was not saved: {reason}"), cx);
+                if failure != Failure::Conflict {
+                    let name = name_of(editor.read(cx).document.path()).to_owned();
+                    self.tell(format!("{name} was not saved: {}", explain(failure)), cx);
+                    self.forget_place(editor, cx);
                 }
             }
             Ok(_) if again => self.save(editor, window, cx),
-            Ok(_) => {}
+            Ok(_) => self.go_on_closing(editor, window, cx),
         }
-        if editor.read(cx).document.outdated {
-            self.look(editor, cx);
-        }
-        self.go_on_closing(editor, window, cx);
+    }
+
+    /// If a document is not in its place yet, that did not work, and the next save asks for another one.
+    fn forget_place(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let path = editor.update(cx, |editor, _| editor.document.forget_place());
+        self.tell_closed(path);
+        self.watch_journals(cx);
+        cx.notify();
     }
 
     /// Lets the user choose where a new document goes, and saves it there. If there is a file already, that is a conflict.
@@ -410,6 +429,9 @@ impl Workspace {
                     }
                     _ => None,
                 };
+                if workspace.find(editor.entity_id()).is_none() {
+                    return; // The tab was closed in the meantime.
+                }
                 match path {
                     Some(path) if workspace.position(&path, cx).is_some() => {
                         workspace.stop_closing();
@@ -433,37 +455,38 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = name_of(editor.read(cx).document.path()).to_owned();
+        let question = editor.read(cx).document.describe(&conflict);
         let editor = editor.clone();
-        let (question, detail, theirs) = match &conflict {
+        let (detail, theirs) = match &conflict {
             Conflict::Changed(_) => (
-                format!("Another program changed {name}"),
                 "Yours replaces the file. Theirs replaces your text here, and Undo brings it back.".into(),
                 "Use theirs",
             ),
-            Conflict::Unreadable(reason) => (
-                format!("The file of {name} cannot be read"),
-                format!("It may be gone. If you close the tab, its text is lost. {reason}"),
-                "Close the tab",
-            ),
+            Conflict::Unreadable(reason) => {
+                (format!("It may be gone. If you close the tab, its text is lost. {reason}"), "Close the tab")
+            }
         };
         self.ask_user(
             &question,
             &detail,
-            &["Save mine", theirs, "Cancel"],
+            // While the window is closing, this can appear at any moment. So the harmless answer comes first.
+            &["Cancel", theirs, "Save mine"],
             window,
             cx,
-            move |workspace, answer, window, cx| match (answer, &conflict) {
-                (Some(0), _) => {
+            move |workspace, answer, window, cx| {
+                if answer == Some(2) {
                     editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
-                    workspace.save(&editor, window, cx);
+                    return workspace.save(&editor, window, cx);
                 }
-                (Some(1), Conflict::Changed(_)) => {
-                    editor.update(cx, |editor, _| editor.document.give_up());
-                    workspace.look(&editor, cx);
+                workspace.stop_closing();
+                match (answer, &conflict) {
+                    (Some(1), Conflict::Changed(_)) => {
+                        editor.update(cx, |editor, _| editor.document.give_up());
+                        workspace.look(&editor, cx);
+                    }
+                    (Some(1), Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
+                    _ => workspace.forget_place(&editor, cx),
                 }
-                (Some(1), Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
-                _ => workspace.stop_closing(),
             },
         );
     }
@@ -493,7 +516,8 @@ impl Workspace {
         let path = editor.read(cx).document.path().map(String::from);
         if let Some(path) = path.filter(|_| !must_wait) {
             editor.update(cx, |editor, _| editor.document.reading = true);
-            self.ask(Request::ReadFile { path }, Asked::Look(editor.entity_id()), cx);
+            let asked = Asked::Look { id: editor.entity_id(), path: path.clone() };
+            self.ask(Request::ReadFile { path }, asked, cx);
         }
     }
 
@@ -522,7 +546,7 @@ impl Workspace {
             return self.close(editor, window, cx);
         }
         // Someone who saves and closes right away must not be asked. If it takes long, closing a second time asks.
-        if document.is_being_saved() && !self.closing.contains(&id) {
+        if self.is_being_saved(editor, cx) && !self.closing.contains(&id) {
             return self.closing.push(id);
         }
         let question = format!("Save the changes in {}?", name_of(document.path()));
@@ -538,7 +562,10 @@ impl Workspace {
                     workspace.closing.push(id);
                     workspace.save(&editor, window, cx);
                 }
-                Some(1) => workspace.close(&editor, window, cx),
+                Some(1) => {
+                    workspace.stop_closing();
+                    workspace.close(&editor, window, cx);
+                }
                 _ => workspace.stop_closing(),
             },
         );
@@ -552,13 +579,23 @@ impl Workspace {
             editor.document.discard();
             editor.document.path().map(String::from)
         });
-        if let (Some(path), Some(outbox)) = (path, &self.backend.outbox) {
-            outbox.push(ToBackend::Close { path });
-        }
+        self.tell_closed(path);
         if index < self.active || self.active == self.editors.len() {
             self.active = self.active.saturating_sub(1);
         }
         self.activate(self.active, window, cx);
+    }
+
+    /// Lets the backend forget a document, if it has a path.
+    fn tell_closed(&self, path: Option<String>) {
+        if let (Some(path), Some(outbox)) = (path, &self.backend.outbox) {
+            outbox.push(ToBackend::Close { path });
+        }
+    }
+
+    /// Whether the text will soon be on disk without any more questions.
+    fn is_being_saved(&self, editor: &Entity<Editor>, cx: &App) -> bool {
+        self.backend.outbox.is_some() && editor.read(cx).document.is_being_saved()
     }
 
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
@@ -568,8 +605,7 @@ impl Workspace {
             return true;
         }
         // As for a single tab.
-        let being_saved = |editor: &Entity<Editor>| editor.read(cx).document.is_being_saved();
-        if unsaved.iter().all(being_saved) && !self.quitting {
+        if unsaved.iter().all(|editor| self.is_being_saved(editor, cx)) && !self.quitting {
             self.quitting = true;
             return false;
         }
@@ -601,16 +637,9 @@ impl Workspace {
         }
     }
 
-    /// Goes on after a document was saved.
+    /// Closes what was waiting for a document to be saved, which it is now.
     fn go_on_closing(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
-        let document = &editor.read(cx).document;
-        if document.saving.is_some() {
-            return; // It is being saved once more.
-        }
-        let is_unsaved = document.is_unsaved();
-        let waiting = self.closing.len();
-        self.closing.retain(|id| *id != editor.entity_id());
-        if self.closing.len() < waiting && !is_unsaved {
+        if self.closing.contains(&editor.entity_id()) {
             self.close(editor, window, cx);
         }
         if self.quitting {
@@ -618,7 +647,8 @@ impl Workspace {
         }
     }
 
-    /// Something could not be saved or the user changed their mind, so everything stays open.
+    /// Any edit, any failure and any other answer ends a pending close. Otherwise a later save would close something, or would
+    /// save a text that was not meant to be saved.
     fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;

@@ -2,6 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
+use protocol::ToBackend;
 use std::fs;
 
 #[test]
@@ -193,4 +194,51 @@ fn journals_of_other_folders_and_windows_are_left_alone() {
     let other = Screen::open(Fake::default().connect(), &state_dir, &path("inside"));
     assert!(other.texts().is_empty());
     assert_eq!(Screen::open(fake.connect(), &state_dir, &format!("{FOLDER}/")).texts(), ["1a"]);
+}
+
+#[test]
+fn the_journal_of_a_deleted_file_is_tried_again() {
+    let state_dir = empty_folder("recovery").join("state");
+    fs::write(&state_dir, "").unwrap();
+    let fake = Fake::with_files(&[("a", "a")]);
+    let mut screen = fake.open(&state_dir);
+    screen.click("tree:a");
+    fake.work(&mut screen);
+    fake.write("a", None);
+    fake.work(&mut screen);
+    assert_eq!(warnings(&mut screen, &state_dir), 1);
+    fs::remove_file(&state_dir).unwrap();
+    screen.wait(2_000);
+    assert_eq!(warnings(&mut screen, &state_dir), 0);
+    screen.kill();
+    fake.open(&state_dir).shows("a");
+}
+
+/// Both windows had the file open. Two tabs for one file would only overwrite each other.
+#[test]
+fn a_second_text_of_the_same_file_becomes_a_new_document() {
+    let state_dir = empty_folder("recovery");
+    let windows = ["1", "2"].map(|letter| {
+        let fake = Fake::with_files(&[("a.rs", "fn")]);
+        let mut screen = fake.open(&state_dir);
+        screen.click("tree:a.rs");
+        fake.work(&mut screen);
+        screen.type_text(letter);
+        screen
+    });
+    windows.into_iter().for_each(Screen::kill);
+
+    let fake = Fake::with_files(&[("a.rs", "fn")]);
+    let mut screen = fake.open(&state_dir);
+    let mut texts = screen.texts();
+    texts.sort();
+    assert_eq!(texts, ["1fn", "2fn"]);
+    assert!(screen.sees("●:a.rs") && screen.sees("●:Untitled"));
+    let message = format!("notice:{} was open twice. One of its unsaved texts is now a new document", path("a.rs"));
+    assert!(screen.sees(&message));
+    // Closing one of them does not make the backend forget the other one.
+    screen.click("tab:Untitled").press("ctrl-w").click("button:Discard");
+    fake.take_messages();
+    let closed = |message: &ToBackend| matches!(message, ToBackend::Close { .. });
+    assert!(!fake.state().received.iter().any(closed));
 }

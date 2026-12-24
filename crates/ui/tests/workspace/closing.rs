@@ -2,6 +2,7 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
+use protocol::Failure;
 use std::fs;
 use std::path::PathBuf;
 
@@ -165,4 +166,146 @@ fn closing_the_window_ends_the_backend() {
     let outbox = fake.outbox();
     screen.kill();
     assert_eq!(outbox.next(), None);
+}
+
+#[test]
+fn using_their_text_ends_the_closing_of_the_window() {
+    let (fake, mut screen, _) = edit_two();
+    fake.write("a", Some("theirs"));
+    fake.work(&mut screen);
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Save").click("button:Use theirs");
+    fake.work(&mut screen);
+    screen.click("tab:b").press("ctrl-s");
+    fake.work(&mut screen);
+    assert!(screen.is_open() && fake.read("b").unwrap() == "1b");
+}
+
+#[test]
+fn closing_one_tab_for_good_ends_the_closing_of_the_window() {
+    let (fake, mut screen, _) = edit_two();
+    fake.write("a", None);
+    fake.work(&mut screen);
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Save").click("button:Close the tab");
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert!(screen.is_open() && fake.read("b").unwrap() == "1b");
+}
+
+#[test]
+fn discarding_the_tab_that_is_being_saved_ends_the_closing_of_the_window() {
+    let (fake, mut screen, _) = edit_two();
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Save").click("tab:a").press("ctrl-w ctrl-w").click("button:Discard");
+    fake.work(&mut screen);
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert!(screen.is_open() && fake.read("b").unwrap() == "1b");
+}
+
+#[test]
+fn using_their_text_ends_the_closing_of_the_tab() {
+    let (fake, mut screen, _) = edit_two();
+    fake.write("b", Some("theirs"));
+    fake.work(&mut screen);
+    screen.press("ctrl-w").click("button:Save").click("button:Use theirs");
+    fake.work(&mut screen);
+    fake.write("b", None);
+    fake.work(&mut screen);
+    screen.press("ctrl-s").click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!(screen.shows("theirs").texts().len(), 2);
+}
+
+#[test]
+fn typing_ends_the_closing_of_the_window() {
+    let (fake, mut screen, _) = edit_two();
+    screen.press("ctrl-s ctrl-tab ctrl-s");
+    assert!(!screen.cx.simulate_close());
+    screen.type_text("draft ");
+    fake.work(&mut screen);
+    assert!(screen.is_open() && fake.read("a").unwrap() == "1a", "the draft was not meant to be saved");
+}
+
+#[test]
+fn a_change_by_another_program_does_not_end_the_closing_of_the_window() {
+    let (fake, mut screen, _) = edit_two();
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    fake.write("b", Some("theirs"));
+    fake.look_for_changes();
+    while fake.tell(false) {}
+    screen.cx.run_until_parked(); // Now it asks for the new text of `b`.
+    screen.click("tab:a").press("ctrl-s");
+    assert!(!screen.cx.simulate_close());
+    fake.take_messages();
+    for _ in ["the folder", "`b`"] {
+        fake.do_file_work();
+        fake.tell(true);
+    }
+    screen.cx.run_until_parked();
+    assert!(screen.is_open() && screen.texts() == ["1a", "theirs"]);
+    fake.work(&mut screen);
+    assert!(!screen.is_open());
+}
+
+#[test]
+fn a_window_stays_open_if_a_save_fails() {
+    let (fake, mut screen, _) = edit_two();
+    fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Save");
+    fake.work(&mut screen);
+    fake.state().save_failure = None;
+    screen.click("tab:b").press("ctrl-s");
+    fake.work(&mut screen);
+    assert!(screen.is_open() && fake.read("a").unwrap() == "a", "only one was meant to be saved");
+}
+
+/// The question was still open when the file got the same text.
+#[test]
+fn a_tab_with_nothing_left_to_save_closes_at_once() {
+    let (fake, mut screen, _) = edit_two();
+    screen.press("ctrl-w");
+    fake.write("b", Some("1b"));
+    fake.work(&mut screen);
+    screen.click("button:Save");
+    assert_eq!(screen.texts(), ["1a"]);
+}
+
+#[test]
+fn a_closed_tab_does_not_come_back_with_a_place() {
+    let (fake, mut screen, state_dir) = edit_two();
+    screen.press("ctrl-n").type_text("secret").press("ctrl-s ctrl-w").click("button:Discard");
+    screen.cx.simulate_new_path_selection(|_| Some(path("c").into()));
+    fake.work(&mut screen);
+    assert_eq!((fake.read("c"), journals(&state_dir)), (None, 2));
+}
+
+#[test]
+fn without_a_backend_closing_asks_at_once() {
+    let (fake, mut screen, _) = edit_two();
+    screen.press("ctrl-s ctrl-tab ctrl-s");
+    for _ in 0..6 {
+        fake.end(&mut screen);
+    }
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Cancel").press("ctrl-w").click("button:Discard");
+    assert_eq!(screen.texts(), ["1b"]);
+}
+
+/// The first text takes a while to save, and the user may have begun to do something else.
+#[test]
+fn a_late_question_overwrites_nothing_by_a_key_meant_for_the_text() {
+    let (fake, mut screen, _) = edit_two();
+    fake.write("b", Some("theirs"));
+    fake.work(&mut screen);
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Save");
+    fake.work(&mut screen);
+    assert!(screen.sees("button:Save mine"));
+    screen.press_button();
+    fake.work(&mut screen);
+    assert_eq!((fake.read("b").unwrap(), screen.texts()), ("theirs".into(), vec!["1a".into(), "1b".into()]));
 }

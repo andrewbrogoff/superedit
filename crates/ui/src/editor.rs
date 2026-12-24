@@ -142,7 +142,8 @@ impl Editor {
     pub(crate) fn file_was_read(&mut self, result: Result<Response, Failure>, cx: &mut Context<Self>) {
         self.document.reading = false;
         if self.document.saving.is_some() {
-            self.document.outdated = true; // This was read before the save.
+            // This was read before the save. A text that is equal to it would seem safe, but soon the file holds another one.
+            self.document.outdated = true;
             return;
         }
         match result {
@@ -163,10 +164,8 @@ impl Editor {
 
     /// Gives a new document its place on disk, and its colours.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.highlighter.is_none() {
-            self.highlighter = Language::of(&path).map(|language| Highlighter { language, tree: None });
-            self.parse(cx);
-        }
+        self.highlighter = Language::of(&path).map(|language| Highlighter { language, tree: None });
+        self.parse(cx);
         self.document.set_path(path);
         cx.notify();
     }

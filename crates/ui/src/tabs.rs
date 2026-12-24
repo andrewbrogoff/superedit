@@ -72,6 +72,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::switch_focus))
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
+            // There is no tree yet that could have the keyboard.
+            .when(!is_open, |window| window.track_focus(&self.tree.focus))
             .child(
                 div()
                     .flex_1()
@@ -106,6 +108,7 @@ impl Workspace {
         let title = self.title(editor, cx);
         let document = &editor.read(cx).document;
         let mark = match document.conflict() {
+            Some(Conflict::Changed(_)) if document.is_new => "name taken",
             Some(Conflict::Changed(_)) => "changed on disk",
             Some(Conflict::Unreadable(_)) => "not on disk",
             None if document.is_unsaved() => "●",
@@ -144,7 +147,11 @@ impl Workspace {
             .cursor_pointer()
             .text_color(rgb(if is_active { theme::TEXT } else { theme::FAINT_TEXT }))
             .when(is_active, |tab| tab.bg(rgb(theme::BACKGROUND)))
-            .child(title.clone())
+            .child(
+                div()
+                    .debug_selector(|| format!("{}:{title}", if is_active { "front" } else { "behind" }))
+                    .child(title.clone()),
+            )
             .when(!mark.is_empty(), |tab| tab.child(div().debug_selector(|| format!("{mark}:{title}")).child(mark)))
             .child(close)
             .on_click(cx.listener(move |workspace, _, window, cx| {

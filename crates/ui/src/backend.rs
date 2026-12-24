@@ -62,7 +62,10 @@ pub(crate) enum Asked {
         path: String,
     },
     /// The file of an open document, because it may have changed.
-    Look(EntityId),
+    Look {
+        id: EntityId,
+        path: String,
+    },
     Save(EntityId),
 }
 
@@ -110,7 +113,8 @@ impl Workspace {
         for (request, asked) in saves {
             self.ask(request, asked, cx);
         }
-        self.look_at_everything(cx);
+        // Before it answers `OpenFolder`, it goes through the whole project. That can take seconds, and the tree must not wait.
+        self.list_folders(cx);
         cx.notify();
     }
 
@@ -148,7 +152,7 @@ impl Workspace {
     fn has_no_answer(&mut self, asked: Asked, cx: &mut Context<Self>) {
         match asked {
             Asked::Open { path } => self.tell(format!("{path} was not opened, because the backend ended"), cx),
-            Asked::Look(id) => {
+            Asked::Look { id, .. } => {
                 if let Some(editor) = self.find(id) {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
@@ -193,9 +197,13 @@ impl Workspace {
                 Err(failure) => self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx),
                 Ok(_) => {}
             },
-            Asked::Look(id) => {
+            Asked::Look { id, path } => {
                 let Some(editor) = self.find(id) else { return };
+                if editor.read(cx).document.path() != Some(&path) {
+                    return; // It was a new document, and got another place.
+                }
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
+                self.watch_journals(cx);
                 if editor.read(cx).document.outdated {
                     self.look(&editor, cx);
                 }

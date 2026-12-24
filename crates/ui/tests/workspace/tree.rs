@@ -42,6 +42,38 @@ fn a_folder_is_listed_when_it_is_opened_and_when_it_changes() {
 }
 
 #[test]
+fn the_tree_and_the_tabs_show_where_one_is() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = fake.open(&empty_folder("tree"));
+    for name in ["tree:src", "tree:parts", "tree:two.rs", "tree:b.txt"] {
+        screen.click(name);
+        fake.work(&mut screen);
+    }
+    assert!(screen.sees("front:b.txt") && screen.sees("behind:two.rs"));
+    assert!(screen.sees("name:b.txt"), "the keyboard is in the document");
+    screen.press("ctrl-0");
+    assert!(screen.sees("keyboard:b.txt") && screen.sees("name:src"));
+    let [src, parts, two] = ["name:src", "name:parts", "name:two.rs"].map(|name| screen.place(name).unwrap().x);
+    assert_eq!(
+        (parts - src, two - parts),
+        (gpui::px(14.0), gpui::px(14.0)),
+        "what is in a folder is further to the right"
+    );
+}
+
+/// To watch a large project can take seconds.
+#[test]
+fn the_tree_does_not_wait_until_changes_are_noticed() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = Screen::open(fake.connect(), &empty_folder("tree"), FOLDER);
+    fake.take_messages();
+    fake.do_file_work();
+    fake.tell(true);
+    screen.cx.run_until_parked();
+    assert!(screen.sees("tree:src"));
+}
+
+#[test]
 fn the_tree_can_be_used_with_the_keyboard() {
     let fake = Fake::with_files(FILES);
     let mut screen = fake.open(&empty_folder("tree"));
@@ -202,7 +234,7 @@ fn without_a_folder_the_user_is_asked_for_one() {
     let mut screen = Screen::empty(fake.connect(), &empty_folder("folder"));
     assert_eq!(fake.state().starts, 0, "there is nothing to do for a backend yet");
     screen.press("ctrl-n"); // There is no folder that its journal could belong to.
-    screen.click("button:Open folder");
+    screen.press("tab").press_button(); // The keyboard reaches the only button.
     screen.cx.simulate_path_prompt_response(|options| {
         assert!(options.directories && !options.files);
         None
