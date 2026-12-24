@@ -365,8 +365,10 @@ fn zls_is_first_asked_something_that_makes_it_load_the_project() {
         progress(&mut fake, "begin", Value::Null);
         assert!(is_silent(&mut fake));
         progress(&mut fake, "end", outcome.into());
-        let warning = finish_rename(&mut fake, 1, &address);
-        assert_eq!(warning.is_some_and(|warning| warning.contains("build.zig")), warns);
+        let warning = finish_rename(&mut fake, 1, &address).unwrap();
+        assert_eq!(warning.contains("build.zig"), warns);
+        // `zig build` would not show what is wrong outside the project, so that is always said too.
+        assert!(warning.contains("Files outside `project`"), "{warning}");
     }
 }
 

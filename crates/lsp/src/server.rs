@@ -137,13 +137,15 @@ impl Server {
             }),
         };
         // With a project of its own, a folder next to this one can use the name too.
-        reason.or_else(|| {
-            let (part, name) = (part(project?)?, self.name());
-            Some(format!(
+        let outside = project.and_then(part).map(|part| {
+            let name = self.name();
+            format!(
                 "Files outside `{part}` may have been missed, because {name} may not look outside its project. \
                  Look for the old name there too."
-            ))
-        })
+            )
+        });
+        let warnings: Vec<String> = reason.into_iter().chain(outside).collect();
+        (!warnings.is_empty()).then(|| warnings.join(" "))
     }
 }
 
