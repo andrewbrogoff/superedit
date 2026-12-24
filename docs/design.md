@@ -170,7 +170,7 @@ pub enum Response {
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
-    Diagnostics { path: String, items: Vec<Diagnostic> },        // replaces the file's list
+    Diagnostics { tool: String, path: String, items: Vec<Diagnostic> }, // replaces what this tool found in the file
     Tool { name: String, state: ToolState },
     DebugStarted { pid: Option<u32> },                           // None when the debugger does not say, as js-debug does not
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet

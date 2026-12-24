@@ -154,7 +154,7 @@ impl Editor {
         let wanted = self.folder.path(name);
         loop {
             let news = self.news.recv_timeout(LIMIT);
-            if let ToUi::Event(Event::Diagnostics { path, items }) = news.expect("there should be other problems")
+            if let ToUi::Event(Event::Diagnostics { path, items, .. }) = news.expect("there should be other problems")
                 && path == wanted
                 && are_right(&items)
             {

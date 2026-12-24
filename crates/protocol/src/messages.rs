@@ -163,8 +163,10 @@ pub enum Event {
         /// The folder's path.
         path: String,
     },
-    /// The problems found in one file. They replace all earlier ones for that file.
+    /// The problems that one tool found in one file. They replace those that the same tool found there before, and no others.
     Diagnostics {
+        /// The tool's name, as in [`Event::Tool`].
+        tool: String,
         /// The file's path.
         path: String,
         /// The problems.

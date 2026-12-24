@@ -760,7 +760,7 @@ impl Session {
             let items = [problems.sent.as_slice(), &problems.asked].concat();
             let open = self.documents.get(address).map(|document| document.path.clone());
             let path = open.or_else(|| address::to_path(address, HERE)).unwrap_or_default();
-            self.tell(ToUi::Event(Event::Diagnostics { path, items }));
+            self.tell(ToUi::Event(Event::Diagnostics { tool: self.server.name().into(), path, items }));
         }
     }
 }
