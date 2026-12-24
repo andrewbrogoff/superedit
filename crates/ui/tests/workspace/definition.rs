@@ -72,6 +72,15 @@ fn the_way_back_follows_the_text() {
     screen.press("enter ctrl-alt-left ctrl-alt-left").type_text("?").shows("\none new two\nt?!hre+e");
 }
 
+/// The caret was in front of a name, and stays there.
+#[test]
+fn the_way_back_goes_behind_what_is_typed_right_there() {
+    let (fake, mut screen) = open();
+    screen.press("down ctrl-b");
+    fake.answer(places(&[("a.py", 0, 4)]), &mut screen);
+    screen.press("down home").type_text("(").press("ctrl-home ctrl-alt-left").type_text("!").shows("one two\n(!three");
+}
+
 /// The file has become shorter, or has another letter there.
 #[test]
 fn going_back_to_a_place_that_is_gone_leads_to_the_end() {
