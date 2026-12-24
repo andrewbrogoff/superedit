@@ -355,12 +355,14 @@ fn a_folder_opened_through_a_link_is_watched_but_links_inside_it_are_not_followe
     // News is sorted by name, so news from behind the link called "inside" would come before "last".
     let last = link.join("last");
     fs::write(folder.join("elsewhere/file"), "").unwrap();
-    // Changes the link itself, but not where it leads. macOS may still call the link new, because it was just made.
+    // Changes the link itself, but not where it leads.
     if cfg!(target_os = "linux") {
         assert!(std::process::Command::new("touch").arg("-h").arg(link.join("inside")).status().unwrap().success());
     }
     fs::write(&last, "").unwrap();
-    let news = interface.wait_for(|event| matches!(event, Event::FileChanged { .. }));
+    // macOS may call the link itself new, because it was just made.
+    let is_the_link = |path: &str| cfg!(target_os = "macos") && Path::new(path) == link.join("inside");
+    let news = interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if !is_the_link(path)));
     assert_eq!(news, Event::FileChanged { path: text_of(&last), stamp: Some(stamp("")) });
 
     fs::write(folder.join("elsewhere/file"), "text").unwrap();
