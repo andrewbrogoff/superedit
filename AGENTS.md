@@ -58,7 +58,8 @@ If you change how `text` makes edits, undoes them or merges selections, or how `
 - Best first: a property over random input, a comparison with the real tool, a run of the real program, a small example of a known trap.
 - Tests live in each crate's `tests` folder and use only what the crate makes public.
 - Every crate keeps at least 95% of its lines covered. A line that no honest test reaches is deleted, or the pull request says why it stays.
-- Everything that reads outside data has a fuzz target. A crash it finds becomes a normal test too.
+- A parser of our own, and every check of our own on outside data, has a fuzz target. Plain JSON that serde turns into a type needs none.
+  A crash that a fuzzer finds becomes a normal test too.
 
 ## Pull requests
 

@@ -36,7 +36,7 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
 
 ## Starting the backend
 
-`start_backend` in [`backend`](../crates/ui/src/backend.rs) calls `connect` when a folder is opened, and again whenever a backend has ended.
+`start_backend` in [`backend`](../crates/ui/src/backend.rs) calls `connect` when a folder is opened, and again when a backend has ended, up to a limit.
 
 1. [`connect`](../crates/app/src/connection.rs) starts superedit a second time, with `--backend`. The new process is cut off from our terminal, and is
    the first of its own group of programs. On Windows it gets a "job", which holds everything it will ever start.
@@ -75,7 +75,8 @@ includes itself. On Windows the system does this when it closes the job of the d
 5. [`apply`](../crates/text/src/history.rs) changes the text, starting with the last edit so that the offsets of the others stay right.
 6. The edit goes on the undo list as a `Step`. If it belongs to the last step, `join` first makes one change out of the two.
 7. `insert` returns the `Change`. All this happened inside [`Document::edit`](../crates/ui/src/document.rs), the only way to change a text, which now
-   hands the `Change` to the system for the journal. So text that anyone has seen survives if superedit dies. A power cut can still take the last
+   hands the `Change` to the system for the journal. So text that anyone has seen survives if superedit dies, unless
+   a line in the window says that the journal cannot be written. A power cut can still take the last
    second or so. Handing it over nearly always takes a small part of a millisecond, but a busy disk has made it wait for 1.4 seconds.
 8. `Editor::changed` passes the `Change` on to the syntax colours, and asks GPUI for a new drawing.
 9. The `Workspace` hears of it too. When nothing was typed for 50 ms, `sync_now` sends the whole text to the backend.
@@ -139,7 +140,7 @@ Language servers and debuggers use a slightly different format, in [`content_len
 ## When the backend ends
 
 1. The stream of messages ends, and `backend_ended` in [`backend`](../crates/ui/src/backend.rs) starts another one. Typing goes on all the time.
-   If five have ended within a minute, it stops trying, and the window shows a Restart button.
+   After five new ones within a minute it stops trying when the last one ends, and the window shows a Restart button.
 2. `start_backend` tells the new one everything: the folder, all open texts, and each save that was not answered, exactly as it was.
    If the old one had done that save already, the new one sees that the file holds this text, and says that it is saved.
 3. The folders in the tree are listed again at once. When the new backend says that it notices changes, every folder and file on the screen is read
