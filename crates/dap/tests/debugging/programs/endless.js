@@ -7,7 +7,9 @@ process.on("SIGTERM", () => {});
 const connection = net.connect(Number(process.argv[2]), "127.0.0.1");
 if (process.argv.length === 3) {
   connection.write(process.cwd() + "\n");
-  spawn(process.execPath, [...process.argv.slice(1), "child"], { stdio: "inherit" });
+  // On Windows, Node would end its child together with itself. On other systems, the child would leave the process group.
+  const detached = process.platform === "win32";
+  spawn(process.execPath, [...process.argv.slice(1), "child"], { stdio: "inherit", detached });
 } else {
   connection.write("child-of-debugged-program\n");
   connection.pipe(connection);
