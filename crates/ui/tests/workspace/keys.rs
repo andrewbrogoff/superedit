@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, NOT_TEXT};
 use crate::screen::{Screen, empty_folder};
-use gpui::{KeyDownEvent, Keystroke, Modifiers, OperatingSystem, PlatformInput};
+use gpui::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, OperatingSystem, PlatformInput};
 use protocol::{Event, ToolState};
 
 /// The window before each shortcut, as [`describe`] puts it: the tree, three tabs with the second in front, and its three lines.
@@ -254,6 +254,27 @@ fn a_button_that_goes_away_gives_the_keyboard_back() {
     screen.press("alt-1 tab tab").press_button(); // The first one is on the button that closes the tab.
     assert!(!screen.sees("button:Dismiss"));
     screen.type_text("!").shows("!a");
+}
+
+/// The test window draws after each update, but in a real one a key can come first.
+#[test]
+fn a_key_pressed_before_the_window_is_drawn_again_reaches_the_document() {
+    let fake = Fake::with_files(&[("a", "a"), ("photo", NOT_TEXT)]);
+    let mut screen = fake.open(&empty_folder("focus"));
+    for name in ["tree:photo", "tree:a"] {
+        screen.double_click(name);
+        fake.work(&mut screen);
+    }
+    screen.press("alt-1 tab tab");
+    screen.cx.update(|window, cx| {
+        let enter = Keystroke::parse("enter").unwrap();
+        window.dispatch_keystroke(enter.clone(), cx);
+        window.dispatch_event(KeyUpEvent { keystroke: enter }.to_platform_input(), cx);
+        window.refresh();
+        window.dispatch_keystroke(Keystroke::parse("right").unwrap(), cx);
+    });
+    assert!(!screen.sees("button:Dismiss"));
+    screen.type_text("!").shows("a!");
 }
 
 /// It was asked for before the question came.
