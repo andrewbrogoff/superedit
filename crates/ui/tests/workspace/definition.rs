@@ -54,6 +54,13 @@ fn going_back_opens_a_closed_file_again() {
     screen.press("ctrl-tab ctrl-f4 ctrl-alt-left");
     fake.work(&mut screen);
     assert!(screen.sees("front:a.py") && screen.sees("caret:2:1"));
+
+    // Someone who goes on before it is there does not go back any more.
+    screen.press("ctrl-b");
+    fake.answer(places(&[("src/b.py", 0, 0)]), &mut screen);
+    screen.press("ctrl-tab ctrl-f4 ctrl-alt-left down");
+    fake.work(&mut screen);
+    assert!(screen.sees("behind:a.py") && screen.sees("caret:2:1"));
 }
 
 /// The user goes to the definition because they want to change something there.
@@ -158,4 +165,31 @@ fn a_way_back_always_leads_somewhere() {
     assert!(screen.sees("caret:10:1"));
     screen.press("ctrl-alt-left");
     assert!(screen.sees("front:a.py"));
+}
+
+/// The file of the definition has to be read first. This is the same wait as for a file from the tree.
+#[test]
+fn whoever_goes_on_before_the_file_is_there_stays_where_they_are() {
+    for gone_on in ["right", "x", "alt-1"] {
+        let (fake, mut screen) = open();
+        screen.press("ctrl-b");
+        fake.answer(places(&[("src/b.py", 9, 2)]), &mut screen);
+        screen.press(gone_on);
+        fake.work(&mut screen);
+        assert!(screen.sees("front:a.py") && screen.sees("behind:b.py"), "{gone_on}");
+        screen.click("tab:b.py");
+        assert!(screen.sees("caret:1:1"), "{gone_on}");
+    }
+}
+
+/// The server has a better answer when it is asked again, but the file is still on its way.
+#[test]
+fn the_last_of_two_places_in_a_late_file_counts() {
+    let (fake, mut screen) = open();
+    for line in [150, 9] {
+        screen.press("ctrl-b");
+        fake.answer(places(&[("src/b.py", line, 2)]), &mut screen);
+    }
+    fake.work(&mut screen);
+    assert!(screen.sees("front:b.py") && screen.sees("caret:10:3"));
 }

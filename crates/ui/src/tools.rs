@@ -2,7 +2,7 @@
 //!
 //! A tool that is missing or has stopped gets a line at the bottom of the window. It stays until the tool works or the user dismisses it.
 //! The same line then never comes back in this window, however often the tool stops in the same way. The status bar names those
-//! that are starting, because until then there are no suggestions, and nobody would know why.
+//! that are starting or loading the project, because until then suggestions are missing, and nobody would know why.
 
 use crate::workspace::Workspace;
 use gpui::Context;

@@ -90,12 +90,12 @@ fn a_new_backend_starts_its_tools_anew() {
 fn the_status_bar_says_which_tools_are_starting() {
     let (fake, mut screen) = open();
     say(&fake, &mut screen, "ty", ToolState::Starting);
-    assert!(screen.sees("work:Starting ty…"));
+    assert!(screen.sees("work:Loading ty…"));
     say(&fake, &mut screen, "clangd", ToolState::Starting);
     screen.press("alt-insert");
-    assert!(screen.sees("work:Starting clangd, ty…"));
+    assert!(screen.sees("work:Loading clangd, ty…"));
     say(&fake, &mut screen, "ty", ToolState::Ready);
-    assert!(screen.sees("work:Starting clangd…"));
+    assert!(screen.sees("work:Loading clangd…"));
     say(&fake, &mut screen, "clangd", stopped("it crashed"));
-    assert!(!screen.sees("work:Starting clangd…"));
+    assert!(!screen.sees("work:Loading clangd…"));
 }

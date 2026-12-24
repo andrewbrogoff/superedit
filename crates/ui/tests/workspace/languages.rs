@@ -84,7 +84,8 @@ fn script(project: &Project) {
     again_and_again(&mut story, "the whole name", |story| {
         story.screen.press("ctrl-space");
         story.until("an answer", |screen| screen.sees("popup"));
-        if story.screen.sees("note:Nothing fits here.") {
+        let still_loading = format!("note:Nothing fits here yet. Still loading: {}.", project.server);
+        if story.screen.sees("note:Nothing fits here.") || story.screen.sees(&still_loading) {
             story.screen.press("escape");
             return false;
         }

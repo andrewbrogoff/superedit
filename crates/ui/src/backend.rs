@@ -170,7 +170,7 @@ impl Workspace {
     /// There is no backend to answer. Everything but the opening of a file is asked again when there is one.
     fn has_no_answer(&mut self, asked: Asked, cx: &mut Context<Self>) {
         match asked {
-            Asked::Open { path, .. } => self.tell(format!("{path} was not opened, because the backend ended"), cx),
+            Asked::Open { path } => self.tell(format!("{path} was not opened, because the backend ended"), cx),
             Asked::Look { id, .. } => {
                 if let Some(editor) = self.find(id) {
                     editor.update(cx, |editor, _| editor.document.reading = false);

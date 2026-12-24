@@ -20,7 +20,7 @@ impl Workspace {
         let editor = self.editor().map(|editor| editor.read(cx));
         // If there is little room, the start of the path is cut, because the name of the file is at its end.
         let path = part("path", editor.map_or(String::new(), |editor| self.path_to_show(editor))).flex_1().min_w_0();
-        let starting = self.tools.starting().map(|names| part("work", format!("Starting {names}…")));
+        let starting = self.tools.starting().map(|names| part("work", format!("Loading {names}…")));
         let renaming = self.renaming.as_ref().map(|name| part("work", format!("Renaming {name}…")));
         let Choice { theme, mode } = choice(cx);
         bar.child(path.whitespace_nowrap().overflow_hidden().text_ellipsis_start())

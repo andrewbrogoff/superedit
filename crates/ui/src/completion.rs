@@ -200,7 +200,11 @@ impl Workspace {
         if suggestions.count() == 0 {
             self.popup = None;
             if wish.is_command {
-                self.note(wish.spot, "Nothing fits here.".into(), cx);
+                let note = match self.tools.starting() {
+                    Some(names) => format!("Nothing fits here yet. Still loading: {names}."),
+                    None => "Nothing fits here.".into(),
+                };
+                self.note(wish.spot, note, cx);
             }
         } else {
             self.show_suggestions(wish.spot, suggestions);
@@ -223,7 +227,7 @@ impl Workspace {
         let (Content::Suggestions(mut suggestions), Some(editor)) = (popup.content, self.editor()) else { return };
         let document = &editor.read(cx).document;
         // Nothing but the end of the name may have changed. Otherwise the edits belong elsewhere now.
-        let is_next = popup.spot == Spot { version: spot.version - 1, caret: popup.spot.caret, ..spot };
+        let is_next = spot == Spot { version: popup.spot.version + 1, caret: spot.caret, ..popup.spot };
         let is_same_text = document.selections().len() == 1
             && document.len() + suggestions.asked_at == suggestions.asked_length + spot.caret;
         let name = document.slice(suggestions.name_start..spot.caret).unwrap_or_default();

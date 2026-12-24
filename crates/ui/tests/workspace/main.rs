@@ -9,6 +9,7 @@ mod closing;
 mod completion;
 mod definition;
 mod fake;
+mod keyboard;
 mod keys;
 mod languages;
 mod late;

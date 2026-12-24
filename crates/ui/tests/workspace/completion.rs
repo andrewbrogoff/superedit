@@ -3,7 +3,7 @@
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
-use protocol::{Completion, Failure, LanguageAsk, Response, TextEdit};
+use protocol::{Completion, Event, Failure, LanguageAsk, Response, TextEdit, ToolState};
 use text::{MAX_BYTES, Point};
 
 /// Opens a window with one file in front, and puts the caret at its end.
@@ -105,6 +105,17 @@ fn moving_deleting_and_pasting_do_not_ask() {
     let (fake, mut screen) = open("name = other");
     screen.press("left right backspace shift-home ctrl-c ctrl-v ctrl-z");
     assert!(fake.questions().is_empty());
+}
+
+/// A key that deletes counts as typing, also where there is nothing to delete.
+#[test]
+fn a_key_that_changes_nothing_closes_the_list() {
+    let (fake, mut screen) = open("");
+    screen.press("ctrl-space");
+    fake.answer(suggest((0, 0), &["print"]), &mut screen);
+    lists(&mut screen, &["print"]);
+    screen.press("backspace").shows("");
+    lists(&mut screen, &[]);
 }
 
 #[test]
@@ -284,6 +295,10 @@ fn only_the_command_says_that_there_is_nothing() {
     screen.press("ctrl-space");
     fake.answer(suggest((0, 2), &["nothing like it"]), &mut screen);
     assert!(screen.sees("note:Nothing fits here."));
+    fake.say(Event::Tool { name: "rust-analyzer".into(), state: ToolState::Starting }, &mut screen);
+    screen.press("ctrl-space");
+    fake.answer(suggest((0, 2), &[]), &mut screen);
+    assert!(screen.sees("note:Nothing fits here yet. Still loading: rust-analyzer."));
     screen.press("ctrl-space");
     fake.answer(Err(Failure::Failed("the server is asleep".into())), &mut screen);
     assert!(screen.sees("note:the server is asleep"));
