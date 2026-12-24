@@ -14,8 +14,8 @@ use crate::popup::{Content, Popup};
 use crate::theme::theme;
 use crate::workspace::{Goal, Workspace};
 use gpui::{
-    AnyElement, App, Bounds, Canvas, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment,
-    ListState, Pixels, Render, Role, Stateful, Window, canvas, div, list, prelude::*, px, rgb, transparent_black,
+    AnyElement, App, Canvas, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment, ListState,
+    Render, Role, Stateful, Window, canvas, div, list, prelude::*, px, rgb, transparent_black,
 };
 use protocol::{Diagnostic, Severity};
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
@@ -263,17 +263,21 @@ impl Render for Hint {
 /// Lies over the text and shows the messages where the mouse rests. This must come after the text, which knows the places only once
 /// it was laid out.
 pub(crate) fn hints(editor: Entity<Editor>) -> Canvas<AnyElement> {
-    let prepare = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-        let editor = editor.read(cx);
-        let places = editor.marks_in_view(window).into_iter().enumerate().map(|(index, (mark, place))| {
-            let found = editor.problems_at(&mark.range);
-            let origin = place.origin - bounds.origin;
+    let prepare = move |_, window: &mut Window, cx: &mut App| {
+        let text = editor.read(cx).screen.area;
+        let places = editor.read(cx).marks_in_view(window).into_iter().enumerate().map(|(index, (mark, place))| {
+            let (editor, part) = (editor.clone(), mark.range.clone());
+            let origin = place.origin - text.origin;
             let area = div().id(index).absolute().left(origin.x).top(origin.y).w(place.size.width).h(place.size.height);
             // The mouse can go into it, because a very long message must be scrolled.
-            area.hoverable_tooltip(move |_, cx| cx.new(|_| Hint(found.clone())).into())
+            area.hoverable_tooltip(move |_, cx| {
+                let found = editor.read(cx).problems_at(&part);
+                cx.new(|_| Hint(found)).into()
+            })
         });
-        let mut places = div().size_full().relative().children(places).into_any_element();
-        places.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+        // What is scrolled out of the text sideways must not say anything.
+        let mut places = div().size_full().relative().overflow_hidden().children(places).into_any_element();
+        places.prepaint_as_root(text.origin, text.size.into(), window, cx);
         places
     };
     canvas(prepare, |_, mut places, window, cx| places.paint(window, cx)).absolute().size_full()

@@ -199,7 +199,7 @@ fn opening_and_closing_other_tabs_does_not_matter() {
     let cases: [(&str, &[&str]); 4] = [
         ("ctrl-tab ctrl-f4", &[RENAMED]),
         ("alt-1 down down enter", &[B, RENAMED, C]),
-        ("alt-insert", &[B, RENAMED, ""]),
+        ("alt-insert x", &[B, RENAMED, "x"]), // No server knows a text without a file.
         ("alt-1", &[B, RENAMED]),
     ];
     for (keys, texts) in cases {

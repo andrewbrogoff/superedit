@@ -93,7 +93,8 @@ impl Workspace {
     fn is_any_text_new(&self, before: &OpenTexts, cx: &App) -> bool {
         let is_new = |editor: &Entity<Editor>, version| {
             let document = &editor.read(cx).document;
-            document.version() != version || document.is_unsaved() && !self.editors.contains(editor)
+            let is_lost = document.is_unsaved() && !self.editors.contains(editor);
+            document.path().is_some() && (document.version() != version || is_lost)
         };
         let is_opened_since = |editor: &&Entity<Editor>| before.iter().all(|(known, _)| known != *editor);
         before.iter().any(|(editor, version)| is_new(editor, *version))

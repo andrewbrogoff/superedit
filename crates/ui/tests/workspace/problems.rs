@@ -310,6 +310,21 @@ fn the_mouse_rests_on_a_problem_and_its_message_appears() {
     screen.type_text("!").shows("one tw!o\nthree");
 }
 
+/// The start of the line is then behind the line numbers and the list of files, as far as places go.
+#[test]
+fn a_problem_that_is_scrolled_out_of_sight_says_nothing() {
+    let (fake, mut screen) = open(&[("a", &"word ".repeat(1000))]);
+    report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 4990), "first")]);
+    screen.press("end left");
+    let text = screen.cx.debug_bounds("text").unwrap();
+    for (x, is_seen) in [(-20.0, false), (10.0, false), (60.0, true)] {
+        let place = text.origin + point(px(x), px(11.0));
+        screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+        screen.wait(600);
+        assert_eq!(screen.sees(FIRST), is_seen, "{x}");
+    }
+}
+
 #[test]
 fn a_key_shows_the_messages_at_the_caret() {
     let (fake, mut screen) = open(&[("a", "one two\nthree")]);
