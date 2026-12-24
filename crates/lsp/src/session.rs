@@ -231,10 +231,10 @@ impl Session {
 impl Session {
     fn sync(&mut self, snapshot: Snapshot) {
         let Some(address) = self.note_change(&snapshot.path) else { return };
+        self.edited = self.clock; // Also for a new document: its first text can have changes that were not saved.
         let Snapshot { path, version, text } = snapshot;
         if let Some(document) = self.documents.get_mut(&address) {
             (document.version, document.text) = (version, text);
-            self.edited = self.clock;
             let params = json!({
                 "textDocument": { "uri": address, "version": version },
                 "contentChanges": [{ "text": document.text }],
@@ -289,6 +289,7 @@ impl Session {
             self.documents.remove(&address);
             self.edited = self.clock; // From here on, the server knows only the text on disk.
             self.notify("textDocument/didClose", json!({ "textDocument": { "uri": address } }));
+            self.ask_for_all_problems();
         }
     }
 

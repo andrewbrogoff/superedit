@@ -3,7 +3,7 @@
 
 use crate::fake::{CONTENT_MODIFIED, Fake, edit, rename};
 use crate::folder::Folder;
-use protocol::{Failure, Response};
+use protocol::{Failure, LanguageAsk, Response};
 use serde_json::{Value, json};
 
 /// Waits for the rename question, answers it, and returns the warning that comes with the rename.
@@ -156,9 +156,25 @@ fn a_rename_is_refused_if_any_open_document_changed_since() {
     fake.reply(&question, nothing_to_change);
     assert_eq!(fake.answer_to(3), Err(Failure::Stale));
 
+    // A document can be opened and changed before the server hears of it for the first time.
     fake.ask(4, &path, (0, 0), rename());
     fake.catch_up(&address);
-    assert_eq!(finish_rename(&mut fake, 4, &address), None);
+    let question = fake.expect("textDocument/rename");
+    fake.open(&other, 2, "old");
+    fake.reply(&question, json!({ "changes": {} }));
+    assert_eq!(fake.answer_to(4), Err(Failure::Stale));
+
+    fake.ask(5, &path, (0, 0), rename());
+    fake.catch_up(&address);
+    assert_eq!(finish_rename(&mut fake, 5, &address), None);
+
+    // Every other answer is still of use.
+    fake.ask(6, &path, (0, 0), LanguageAsk::Definition);
+    let question = fake.expect("textDocument/definition");
+    fake.sync(&other, 3, "older");
+    fake.expect("textDocument/didChange");
+    fake.reply(&question, Value::Null);
+    assert_eq!(fake.answer_to(6), Ok(Response::Locations(vec![])));
 }
 
 #[test]

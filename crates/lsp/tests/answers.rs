@@ -154,7 +154,16 @@ fn suggestions_come_best_first_with_the_edits_that_insert_them() {
 
 #[test]
 fn the_replaced_word_can_be_empty_or_start_the_line() {
-    for (text, column, start) in [("", 0, 0), ("ab", 2, 0), ("é_1x", 3, 0), ("ab ", 3, 3), ("ab cd", 1, 0)] {
+    for (text, column, start) in [
+        ("", 0, 0),
+        ("ab", 2, 0),
+        ("é_1x", 3, 0),
+        ("ab ", 3, 3),
+        ("ab cd", 1, 0),
+        // JavaScript has names like these, and its server does not say what to replace.
+        ("a.$b", 4, 2),
+        ("a.#b", 4, 2),
+    ] {
         let answer = json!([{ "label": "x" }]);
         let completions = read_with(&LanguageAsk::Complete, point(0, column), answer, text, OPEN);
         let Ok(Response::Completions(completions)) = completions else { panic!("{completions:?}") };

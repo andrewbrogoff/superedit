@@ -431,23 +431,26 @@ fn a_change_anywhere_asks_for_all_problems_again_but_one_at_a_time() {
     fake.reply(&about_a, nothing());
     assert!(fake.read_until_silence().is_empty());
 
-    let mut asked_about_both = |cause: &dyn Fn(&mut Fake)| {
+    let mut asks_about = |names: &[&str], cause: &dyn Fn(&mut Fake)| {
         cause(&mut fake);
         let mut questions = fake.read_until_silence();
         questions.retain(|message| message["method"] == "textDocument/diagnostic");
         let mut asked: Vec<_> =
             questions.iter().map(|question| question["params"]["textDocument"]["uri"].as_str()).collect();
         asked.sort_unstable();
-        assert_eq!(asked, [Some(&*folder.address("a.js")), Some(&*folder.address("b.js"))]);
+        let expected: Vec<_> = names.iter().map(|name| folder.address(name)).collect();
+        assert_eq!(asked, expected.iter().map(|address| Some(&**address)).collect::<Vec<_>>());
         // A server may fail to answer. That is no reason to ask again.
         for question in &questions {
             fake.reply_error(question, -32802, "try later");
         }
         assert!(fake.read_until_silence().is_empty());
     };
-    asked_about_both(&|fake| fake.sync(&b, 1, "text"));
-    asked_about_both(&|fake| fake.client().changed_on_disk(&[folder.path("c.js")]));
-    asked_about_both(&|fake| {
+    asks_about(&["a.js", "b.js"], &|fake| fake.sync(&b, 1, "text"));
+    asks_about(&["a.js", "b.js"], &|fake| fake.client().changed_on_disk(&[folder.path("c.js")]));
+    asks_about(&["a.js", "b.js", "c.js"], &|fake| fake.sync(&folder.path("c.js"), 1, "not saved"));
+    asks_about(&["a.js", "b.js"], &|fake| fake.client().close(&folder.path("c.js")));
+    asks_about(&["a.js", "b.js"], &|fake| {
         fake.write(json!({ "jsonrpc": "2.0", "id": 1, "method": "workspace/diagnostic/refresh" }))
     });
 }

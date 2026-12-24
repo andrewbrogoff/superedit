@@ -91,7 +91,8 @@ fn word_start(text: &str, caret: Point) -> u32 {
             break;
         }
         column += character.len_utf16() as u32;
-        if !(character.is_alphanumeric() || character == '_') {
+        // JavaScript has names such as `$form` and `#secret`, and its server does not say what to replace.
+        if !(character.is_alphanumeric() || "_$#".contains(character)) {
             start = column;
         }
     }
