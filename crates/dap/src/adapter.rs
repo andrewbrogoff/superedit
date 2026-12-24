@@ -68,11 +68,19 @@ impl Adapter {
     pub(crate) fn configuration(&self, launch: &Launch) -> Value {
         let Launch { program, args, cwd, .. } = launch;
         match self {
-            // An empty list means debugpy's own Python.
-            Self::Debugpy(_, python) => json!({
-                "program": program, "args": args, "cwd": cwd, "console": "internalConsole", "subProcess": false,
-                "python": python.as_slice(),
-            }),
+            Self::Debugpy(tool, python) => {
+                // An empty list means debugpy's own Python.
+                let mut configuration = json!({
+                    "program": program, "args": args, "cwd": cwd, "console": "internalConsole", "subProcess": false,
+                    "python": python.as_slice(),
+                });
+                // The helper that starts and ends the program would also run in the program's Python. If that hangs at its start,
+                // nobody could end it. The user's command can start with another tool, as in `uv run python`, which cannot run the helper.
+                if tool.args.first().is_some_and(|first| first.starts_with('-')) {
+                    configuration["debugLauncherPython"] = tool.program.as_str().into();
+                }
+                configuration
+            }
             // Without `outputCapture`, js-debug passes on `console.log` but not `process.stdout.write`.
             Self::JsDebug(_) => json!({
                 "type": "pwa-node", "request": "launch", "program": program, "args": args, "cwd": cwd,

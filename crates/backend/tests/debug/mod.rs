@@ -25,8 +25,9 @@ fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> 
     let project = home.0.join("project");
     fs::create_dir(&project).unwrap();
     let mut program = home.command();
-    // Many start an editor in the folder of their program. The one who runs the tests may use an environment of their own.
-    program.current_dir(&project).env_remove("VIRTUAL_ENV");
+    // Many start an editor in the folder of their program. The one who runs the tests may use an environment of their own,
+    // and an empty name means none.
+    program.current_dir(&project).env("VIRTUAL_ENV", "");
     if let Some(path) = path {
         program.env("PATH", path);
     }
@@ -299,13 +300,25 @@ pub fn python_environments() {
     #[cfg(unix)]
     {
         // The user can stop the start of a Python that hangs.
-        fs::write(&python, "#!/bin/sh\nwhile [ -e \"$0.hangs\" ]; do sleep 0.1; done\n").unwrap();
+        fs::write(&python, "#!/bin/sh\necho $$ > \"$0.runs\"\nwhile [ -e \"$0.hangs\" ]; do sleep 0.1; done\n")
+            .unwrap();
         fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let hangs = python.with_added_extension("hangs");
         fs::write(&hangs, "").unwrap();
         let id = interface.request(launch(&text_of(&own.join("where.py"))));
+        let wait_until = |is_so: &dyn Fn() -> bool| {
+            let end = Instant::now() + PATIENCE;
+            while !is_so() {
+                assert!(Instant::now() < end, "the Python did not start, or it did not end");
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let number = || fs::read_to_string(python.with_added_extension("runs")).unwrap_or_default();
+        wait_until(&|| number().ends_with('\n'));
         assert_eq!(interface.ask(stop()), Ok(Response::Done));
         assert_eq!(interface.answer(id), failed("the program was stopped"));
+        let is_running = || Command::new("kill").args(["-0", number().trim()]).output().unwrap().status.success();
+        wait_until(&|| !is_running());
         fs::remove_file(&hangs).unwrap();
 
         fs::remove_dir_all(&broken).unwrap();
@@ -319,8 +332,11 @@ pub fn python_environments() {
     end(child, interface);
 
     // The environment in which the user started superedit comes first.
-    let mut program = Home(project.parent().unwrap().into()).command();
-    let (child, mut interface) = start(program.env("VIRTUAL_ENV", project.join(".venv")));
+    let home = Home(project.parent().unwrap().into());
+    // This user starts debugpy through another program.
+    #[cfg(unix)]
+    home.set_tools(&json!({ PYTHON: ["env", PYTHON, "-P", "-m", "debugpy.adapter"] }));
+    let (child, mut interface) = start(home.command().env("VIRTUAL_ENV", project.join(".venv")));
     interface.open(&deep, true);
     assert_eq!(nearest(&mut interface, &deep), environment(&project));
     make(&deep);

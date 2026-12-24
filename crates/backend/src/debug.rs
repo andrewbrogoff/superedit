@@ -79,7 +79,8 @@ fn find_python(folder: &Path, program: &Path) -> Result<Option<String>, Failure>
     let mut environments = inside.map(|above| above.join(".venv"));
     // A link that leads nowhere is there too.
     let mut nearest = || environments.find(|path| path.symlink_metadata().is_ok() && !path.is_file());
-    let Some(environment) = env::var_os("VIRTUAL_ENV").map(PathBuf::from).or_else(&mut nearest) else {
+    let active = env::var_os("VIRTUAL_ENV").filter(|path| !path.is_empty()).map(PathBuf::from);
+    let Some(environment) = active.or_else(&mut nearest) else {
         return Ok(None);
     };
     // Mostly a link, which must stay one: Python finds the libraries by the place where it was started.
