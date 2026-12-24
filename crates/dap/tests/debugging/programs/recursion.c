@@ -1,4 +1,9 @@
-// Calls itself until the stack is full, which stops it in the debugger with far more functions than fit in one answer.
-static int endless(int depth) { return endless(depth + 1) + 1; }
+// Crashes when it has called itself so often that its stack has far more functions than fit in one answer.
+static int deeper(int depth) {
+  if (depth == 5000) {
+    *(volatile int *)0 = 1;
+  }
+  return deeper(depth + 1) + 1;
+}
 
-int main(void) { return endless(0); }
+int main(void) { return deeper(0); }

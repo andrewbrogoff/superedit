@@ -259,13 +259,13 @@ fn a_large_array_shows_its_first_elements() {
 
 /// The stack has far more functions than can be listed in one answer.
 #[test]
-fn endless_recursion_shows_the_newest_functions() {
+fn a_crash_deep_in_a_recursion_shows_the_newest_functions() {
     let source = source("recursion.c");
     let mut user = launch(lldb(), &build(&source), &[], vec![]);
     let (thread, _) = user.wait_for_stop();
     let frames = user.stack(thread);
     assert_eq!(frames.len(), 1000);
-    let others: Vec<_> = frames.iter().filter(|frame| !frame.name.contains("endless")).collect();
+    let others: Vec<_> = frames.iter().filter(|frame| !frame.name.contains("deeper")).collect();
     assert!(others.is_empty(), "{} others: {:?}", others.len(), &others[..others.len().min(5)]);
 }
 
