@@ -283,6 +283,8 @@ impl Repo {
   ty misses the users of a `src` below the open folder that has no `pyproject.toml` next to it.
   Every editor with these servers has the same limits. Naming all files that still contain the old name was measured and rejected: in our own code, 94% of
   the local names are also in other files, half of those in 25 or more. These limits go in the user documentation.
+  If another program puts a different text into a file that is not open and gives it exactly its old time, as tools that restore times do, a rename can
+  edit the wrong place in it. ty compares only the time, so it does not notice later either.
 - **Known clangd limit, accepted by the owner:** after a type alias changes in a header, files that include it keep their old meaning in clangd's index,
   so a rename can pick the wrong callers. If the new class also has the new name, nothing reports an error. Edited files open as unsaved tabs, so the user can check them first. This goes in the user documentation.
 - **A rename applies only to the text it was made for.** `lsp` stamps each unopened file when the answer arrives. The interface compares that with what it

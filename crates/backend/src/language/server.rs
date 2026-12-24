@@ -103,9 +103,8 @@ impl Server {
         }
 
         let changed = match &mut self.files {
-            // Not for each key, because this copies the list while a rename is under way.
-            Some(files) if !news.changed.is_empty() => Arc::make_mut(files).update(&news.changed),
-            _ => Vec::new(),
+            Some(files) => Arc::make_mut(files).update(&news.changed),
+            None => Vec::new(),
         };
         if let Some(Running { client, .. }) = &self.running {
             news.closed.iter().for_each(|path| client.close(path));
@@ -179,37 +178,40 @@ impl Server {
             }
             self.stop();
         }
-        let has_work = !self.documents.is_empty() && !self.inbox.is_over();
-        let Some(folder) = self.folder.clone().filter(|_| has_work) else { return };
-        match self.start(&folder) {
+        let Some(folder) = self.folder.clone().filter(|_| !self.documents.is_empty()) else { return };
+        let (failure, state) = match self.start(&folder) {
             Ok(running) => {
                 self.documents.values().for_each(|snapshot| running.client.sync(snapshot));
                 self.running = Some(running);
                 self.missing = None;
+                return;
             }
-            Err(mut failure) => {
-                let state = match &mut failure {
-                    Failure::Unsupported(reason) => {
-                        reason.push_str(&format!(". {}", self.tool.how_to_install));
-                        ToolState::Missing { hint: reason.clone() }
-                    }
-                    Failure::Failed(reason) => ToolState::Stopped { last_error: reason.clone() },
-                    other => ToolState::Stopped { last_error: format!("{other:?}") },
-                };
-                // This happens again with each new text, and works as soon as the user has done something about it.
-                if self.missing.as_ref() != Some(&failure) {
-                    self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));
-                    self.missing = Some(failure);
-                }
+            Err(Failure::Unsupported(reason)) => {
+                let hint = format!("{reason}. {}", self.tool.how_to_install);
+                (Failure::Unsupported(hint.clone()), ToolState::Missing { hint })
             }
+            Err(Failure::Failed(reason)) => {
+                (Failure::Failed(reason.clone()), ToolState::Stopped { last_error: reason })
+            }
+            // The backend is about to end.
+            Err(_) => return,
+        };
+        // This happens again with each new text, and works as soon as the user has done something about it.
+        if self.missing.as_ref() != Some(&failure) {
+            self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));
+            self.missing = Some(failure);
         }
     }
 
-    /// The failure is `Unsupported` if installing the server would help.
+    /// The failure is `Unsupported` if installing the server would help, and `Stale` if the backend is about to end.
     fn start(&mut self, folder: &Path) -> Result<Running, Failure> {
         let command = find_tool(self.tool.name, self.tool.args)?;
         // Before the server reads them, or a file that goes away in between would never be missed.
         self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
+        // Only now, because a large folder takes a while.
+        if self.inbox.is_over() {
+            return Err(Failure::Stale);
+        }
         let (send, messages) = sync_channel(WAITING_MESSAGES);
         let client = Client::start(&command, folder, send)?;
         let health = Arc::new(Health::default());
@@ -241,6 +243,10 @@ impl Server {
 /// Passes on what a server says until it was stopped, and notes how it is doing.
 fn pass_on(messages: Receiver<ToUi>, send: &SyncSender<ToUi>, health: &Health, shown: &ShownNotes, folder: &Path) {
     for mut message in messages {
+        if let ToUi::Response { result: Ok(_), .. } = &message {
+            // Also if the answer has come too late for the interface.
+            health.has_answered.store(true, Relaxed);
+        }
         if let ToUi::Response { id, result } = &mut message
             && let Some(files) = health.renames.lock().expect(NEVER_POISONED).remove(id)
             && let Ok(Response::Rename { files: edited, .. }) = result
@@ -255,11 +261,8 @@ fn pass_on(messages: Receiver<ToUi>, send: &SyncSender<ToUi>, health: &Health, s
             ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. }) => {
                 health.has_ended.store(true, Relaxed);
             }
-            ToUi::Response { result: Ok(answer), .. } => {
-                health.has_answered.store(true, Relaxed);
-                if let Response::Rename { warning, .. } = answer {
-                    *warning = warning.take().and_then(|warning| without_repeated_note(warning, shown, folder));
-                }
+            ToUi::Response { result: Ok(Response::Rename { warning, .. }), .. } => {
+                *warning = warning.take().and_then(|warning| without_repeated_note(warning, shown, folder));
             }
             _ => {}
         }

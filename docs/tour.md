@@ -261,7 +261,7 @@ As an example, someone renames a function in a Rust file.
    If the program is not there, the user is told once how to install it.
 3. The question arrives as `Request::Language`. If the server has ended meanwhile, `start_if_needed` starts another one first, unless three in a row ended
    without answering anything. Before a rename, `prepare_rename` looks through the whole folder and tells the server what changed on disk,
-   because the watcher needs a moment for that. C, C++ and Zig get a new server instead, because theirs lose track of files.
+   because the watcher needs a moment for that. C, C++ and Zig also get a new server, because theirs lose track of files.
    Then `Client::request` passes on the question: this place, this new name.
 4. The rest happens in the thread of a [`Session`](../crates/lsp/src/session.rs). [`Process`](../crates/lsp/src/process.rs) moves the bytes, on threads of its own.
    The session puts the question in `waiting`. A server that is asked for a rename too early misses files without a word, so

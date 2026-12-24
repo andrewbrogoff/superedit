@@ -12,6 +12,7 @@ use protocol::{Event, Failure, LanguageAsk, Request, Response, ToolState};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::{Path, PathBuf};
 use support::{saved, text_of};
 
 fn failure_text(answer: Result<Response, Failure>) -> String {
@@ -539,6 +540,9 @@ fn a_rename_tells_the_server_first_what_changed_on_disk_a_moment_ago() {
         assert_eq!(news, expected);
 
         // The watcher tells the same later. By then it is no news, and no reason to refuse the answer.
+        if !waits {
+            editor.interface.answer(opened).unwrap(); // Now the folder is watched.
+        }
         editor.write("last.py", round);
         let last = BTreeMap::from([(address(&editor.path("last.py")), true)]);
         assert_eq!(news_until(&mut ty, &last), last);
@@ -549,37 +553,87 @@ fn a_rename_tells_the_server_first_what_changed_on_disk_a_moment_ago() {
     }
 }
 
-/// clangd is started for the rename, and may have read the file at any time since then.
+/// Makes a file with a second name outside the open folder. A change under that name is not seen by the watcher, so only the rename
+/// itself can notice it. Returns the second name.
+fn file_with_two_names(editor: &Editor, name: &str) -> PathBuf {
+    editor.write(name, "text");
+    let other_name = editor.place.join(name);
+    fs::hard_link(editor.folder.join(name), &other_name).unwrap();
+    other_name
+}
+
+/// Asks for a rename, which changes `b.py`. That file changes while the server thinks about it.
+fn rename_too_late(editor: &mut Editor, ty: &mut Fake, other_name: &Path) {
+    let id = editor.request("a.py", rename());
+    let question = ty.expect("textDocument/rename");
+    let longer = fs::read_to_string(other_name).unwrap() + " and more";
+    fs::write(other_name, longer).unwrap();
+    ty.reply_with_edit_of(&question, &address(&editor.path("b.py")));
+    assert_eq!(editor.interface.answer(id), Err(Failure::Stale));
+}
+
 #[test]
 fn a_rename_is_refused_if_a_file_it_changes_was_changed_since_the_question() {
     let mut editor = Editor::start("since", &["ty", "clangd"]);
-    editor.write("b.py", "text");
-    editor.write("b.c", "text");
+    let python = file_with_two_names(&editor, "b.py");
+    let c = file_with_two_names(&editor, "b.c");
     editor.interface.open(&editor.folder.clone(), true);
     editor.sync("a.py", 1, "text");
     let mut ty = editor.server("ty");
-    let id = editor.request("a.py", rename());
-    let question = loop {
-        let message = ty.next();
-        if message["method"] == "textDocument/rename" {
-            break message;
-        }
-    };
-    editor.write("b.py", "another text");
-    ty.reply_with_edit_of(&question, &address(&editor.path("b.py")));
-    assert_eq!(editor.interface.answer(id), Err(Failure::Stale));
+    ty.expect("textDocument/didOpen");
+    rename_too_late(&mut editor, &mut ty, &python);
 
+    // clangd is started for the rename, and may have read the file at any time since then.
     editor.sync("a.c", 1, "text");
     drop(editor.server("clangd"));
     let id = editor.request("a.c", rename());
     let mut clangd = editor.silent_server();
-    editor.write("b.c", "another text");
+    fs::write(c, "another text").unwrap();
     clangd.begin();
     clangd.expect("textDocument/didOpen");
     clangd.notify("textDocument/publishDiagnostics", json!({ "uri": address(&editor.path("a.c")), "diagnostics": [] }));
     let question = clangd.expect("textDocument/rename");
     clangd.reply_with_edit_of(&question, &address(&editor.path("b.c")));
     assert_eq!(editor.interface.answer(id), Err(Failure::Stale));
+}
+
+/// An answer that came too late is no sign that the server is broken.
+#[test]
+fn a_server_whose_answer_came_too_late_has_answered() {
+    let mut editor = Editor::start("late", &["ty"]);
+    let other_name = file_with_two_names(&editor, "b.py");
+    editor.interface.open(&editor.folder.clone(), true);
+    // After three in a row that did not answer, there would be no fourth.
+    for version in 1..=4 {
+        editor.sync("a.py", version, "text");
+        let mut ty = editor.server("ty");
+        ty.expect("textDocument/didOpen");
+        if version == 1 {
+            rename_too_late(&mut editor, &mut ty, &other_name);
+        }
+        drop(ty);
+        editor.wait_for_end_of("ty");
+    }
+}
+
+/// The server may have read the text in between, so it must read the file again.
+#[test]
+fn a_rename_tells_the_server_of_a_file_that_changed_and_changed_back() {
+    let mut editor = Editor::trusted("back", &["ty"]);
+    editor.sync("a.py", 1, "text");
+    let mut ty = editor.server("ty");
+    ty.expect("textDocument/didOpen");
+    for name in ["b.py", "last.py"] {
+        // After the news of the second file there is no more to come of the first.
+        editor.write(name, "known");
+        news_until(&mut ty, &BTreeMap::from([(address(&editor.path(name)), true)]));
+    }
+    editor.write("b.py", "other");
+    editor.write("b.py", "known");
+    editor.request("a.py", rename());
+    let news = ty.next();
+    assert_eq!(news["method"], NEWS);
+    assert_eq!(files_in(&news), BTreeMap::from([(address(&editor.path("b.py")), true)]));
 }
 
 #[test]
@@ -592,6 +646,26 @@ fn no_server_is_started_once_the_backend_is_told_to_end() {
     // It does not react, so stopping it takes two seconds. The end comes in the middle of that.
     clangd.expect("shutdown");
     assert_eq!(editor.end().len(), 1);
+}
+
+/// The end comes while the backend looks through a large folder, before it starts the first server.
+#[test]
+fn no_server_is_started_if_the_end_comes_while_the_folder_is_listed() {
+    let start = |round: u32| {
+        let editor = Editor::start(&format!("listed-{round}"), &["ty"]);
+        (0..3000).for_each(|number| editor.write(&format!("{number}.py"), ""));
+        editor
+    };
+    // On a busy computer the end can come too late. That cannot happen every time.
+    let was_in_time = (0..10).any(|round| {
+        let mut editor = start(round);
+        editor.interface.request(Request::OpenFolder { path: text_of(&editor.folder), trusted: true });
+        editor.sync("a.py", 1, "text");
+        // After this answer the listing has begun.
+        editor.interface.ask(Request::ReadDir { path: text_of(&editor.place) }).unwrap();
+        editor.end().is_empty()
+    });
+    assert!(was_in_time);
 }
 
 #[test]

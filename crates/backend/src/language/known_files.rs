@@ -21,7 +21,7 @@ use text::MAX_BYTES;
 pub struct KnownFiles(BTreeMap<PathBuf, Known>);
 
 /// How a file was when we last looked.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Known {
     state: State,
     /// Its content, but only if it has changed since the server was started, because reading every file would take too long.
@@ -29,7 +29,8 @@ struct Known {
     stamp: Option<Stamp>,
 }
 
-/// What changes whenever a file is written, as good as always: its size, and the time that the system notes.
+/// What changes whenever a file is written, as good as always: its size, and the time that the system notes. The design document
+/// names the exception, under the known limits of a rename.
 type State = (u64, Option<SystemTime>);
 
 /// Follows a link, because a server reads the file that it leads to.
@@ -75,7 +76,7 @@ impl KnownFiles {
         let is_other =
             |path: &&PathBuf| self.0.get(*path).map(|known| known.state) != now.get(*path).map(|file| file.state);
         let changed: BTreeSet<_> = self.0.keys().chain(now.keys()).filter(is_other).cloned().collect();
-        changed.into_iter().filter(|path| self.has_other_content(path)).filter_map(to_text).collect()
+        changed.into_iter().filter(|path| self.was_written(path)).filter_map(to_text).collect()
     }
 
     /// Takes in what the watcher or a save reported. Returns each file that is new, changed or gone, but no folders. A file that
@@ -87,21 +88,21 @@ impl KnownFiles {
             files.extend(known.take_while(|file| file.starts_with(path)).cloned());
             files.insert(path.clone());
         }
-        files.into_iter().filter(|path| self.has_other_content(path)).filter_map(to_text).collect()
+        files.into_iter().filter(|path| self.was_written(path)).filter_map(to_text).collect()
     }
 
     /// Looks at one file and remembers how it is now. Returns whether the server must be told.
     ///
-    /// This compares the content, because some disks note the time only in steps of two seconds.
-    fn has_other_content(&mut self, path: &Path) -> bool {
+    /// This compares the content too, because some disks note the time only in steps of two seconds. The content alone would not do:
+    /// if a file changed and changed back, the server may have read the text in between.
+    fn was_written(&mut self, path: &Path) -> bool {
         let now = Known::read(path);
-        let stamp = now.as_ref().map(|file| file.stamp);
-        let before = match now {
+        let before = match now.clone() {
             Some(file) => self.0.insert(path.to_owned(), file),
             None => self.0.remove(path),
         };
         // Without a stamp, nobody knows what the content was.
-        before.map(|file| file.stamp) != stamp || stamp == Some(None)
+        before != now || now.is_some_and(|file| file.stamp.is_none())
     }
 
     /// Whether a file is not as it was when we last looked. Nothing can be said about one that is not in the list, such as one in an
