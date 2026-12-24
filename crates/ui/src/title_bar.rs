@@ -72,7 +72,7 @@ impl Workspace {
 }
 
 fn button(name: &'static str, sign: Div, cx: &App) -> Stateful<Div> {
-    sign_button(name, name, None, sign, cx).debug_selector(|| format!("window:{name}")).w(px(40.0)).h_full()
+    sign_button(name, name, None, sign, false, cx).debug_selector(|| format!("window:{name}")).w(px(40.0)).h_full()
 }
 
 /// What the mouse can take hold of to resize the window, at each side that touches nothing.

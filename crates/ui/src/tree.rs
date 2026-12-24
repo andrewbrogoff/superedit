@@ -4,6 +4,7 @@
 //! size opens at once.
 
 use crate::backend::Asked;
+use crate::button::choosable;
 use crate::document::{explain, name_of};
 use crate::icon::{ARROW_DOWN, ARROW_RIGHT, icon};
 use crate::keys::{
@@ -277,8 +278,7 @@ impl Workspace {
                 },
             ))
         });
-        div()
-            .id(index)
+        choosable(div().id(index), is_chosen, cx)
             .debug_selector(|| format!("tree:{name}"))
             .role(Role::TreeItem)
             .aria_label(name.clone())
@@ -293,8 +293,6 @@ impl Workspace {
             .border_1()
             .border_color(transparent_black())
             .cursor_pointer()
-            .hover(|row| row.bg(rgb(theme.hover)))
-            .when(is_chosen, |row| row.bg(rgb(theme.chosen)))
             .when(has_keyboard, |row| row.border_color(rgb(theme.accent)))
             .child(arrow)
             .child(

@@ -211,6 +211,31 @@ fn icons_are_painted_on_their_buttons() {
     }
 }
 
+/// Hovering says what a click would choose. On what is chosen already, it would only hide that.
+#[test]
+fn what_is_chosen_looks_chosen_under_the_mouse_too() {
+    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
+        let mut window = Window::open(appearance);
+        window.press("escape down down enter");
+        let picture = window.picture();
+        let find = |character, x: std::ops::Range<f32>, y: std::ops::Range<f32>| {
+            let is_there = |place: Point<Pixels>| x.contains(&place.x.into()) && y.contains(&place.y.into());
+            picture.glyphs.iter().position(|glyph| glyph.character == character && is_there(glyph.place)).unwrap()
+        };
+        let icon = find(ICON, 0.0..44.0, 0.0..60.0);
+        let row = find('a', 44.0..220.0, 36.0..200.0);
+        let tab = find('a', 220.0..500.0, 0.0..36.0);
+        let other_row = find('s', 44.0..220.0, 36.0..66.0);
+        let chosen = picture.glyphs[icon].behind;
+        assert_ne!(chosen, picture.glyphs[other_row].behind);
+        for mouse in [other_row, icon, row, tab] {
+            window.point_at(picture.glyphs[mouse].place);
+            let now = window.picture().glyphs;
+            assert_eq!([icon, row, tab].map(|index| now[index].behind), [chosen; 3], "{:?}", picture.glyphs[mouse]);
+        }
+    }
+}
+
 /// The first line in view can be partly scrolled out. Neither its number nor the background of the caret's line may cover the tabs.
 #[test]
 fn nothing_of_the_text_is_painted_over_the_tabs() {

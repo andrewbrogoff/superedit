@@ -1,6 +1,6 @@
 //! The tabs above the document, and how the parts of the window are put together.
 
-use crate::button::{button, sign_button};
+use crate::button::{button, choosable, sign_button};
 use crate::document::{Conflict, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, CloseTab, FilesPanel, NextButton, NextTab, PreviousButton, PreviousTab};
@@ -122,7 +122,7 @@ impl Workspace {
         let mark_size = px(if mark == "●" { 8.0 } else { 13.0 });
         let is_active = index == self.active;
         let (tab, closing) = (editor.clone(), editor.clone());
-        let close = sign_button("close", "Close", Some(&CloseTab), "×", cx)
+        let close = sign_button("close", "Close", Some(&CloseTab), "×", false, cx)
             .debug_selector(|| format!("close:{title}"))
             .px_1()
             .rounded_sm()
@@ -131,8 +131,7 @@ impl Workspace {
                 cx.stop_propagation(); // Or the click would show the tab first.
                 workspace.close_tab(&closing, window, cx);
             }));
-        div()
-            .id(("tab", editor.entity_id()))
+        choosable(div().id(("tab", editor.entity_id())), is_active, cx)
             .debug_selector(|| format!("tab:{title}"))
             .role(Role::Tab)
             .aria_label(format!("{title} {mark}"))
@@ -148,8 +147,6 @@ impl Workspace {
             .rounded_md()
             .cursor_pointer()
             .text_color(rgb(if is_active { theme.text } else { theme.faint_text }))
-            .hover(|tab| tab.bg(rgb(theme.hover)))
-            .when(is_active, |tab| tab.bg(rgb(theme.chosen)))
             .child(
                 div()
                     .debug_selector(|| format!("{}:{title}", if is_active { "front" } else { "behind" }))

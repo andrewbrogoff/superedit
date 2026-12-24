@@ -29,11 +29,10 @@ impl Workspace {
         let theme = theme(cx);
         let is_shown = self.tree.is_shown;
         let colour = if is_shown { theme.accent } else { theme.faint_text };
-        let files = sign_button("files", "Files", Some(&FilesPanel), icon(FOLDER, ICON, colour), cx)
+        let files = sign_button("files", "Files", Some(&FilesPanel), icon(FOLDER, ICON, colour), is_shown, cx)
             .size(px(32.0))
             .rounded_lg()
             .aria_toggled(if is_shown { Toggled::True } else { Toggled::False })
-            .when(is_shown, |button| button.bg(rgb(theme.chosen)))
             .on_click(cx.listener(|workspace, _, window, cx| workspace.files_panel(&FilesPanel, window, cx)));
         let stripe = div().w(STRIPE).flex_none().flex().flex_col().items_center().py(px(6.0));
         stripe.border_r_1().border_color(rgb(theme.border)).child(files)
@@ -41,10 +40,11 @@ impl Workspace {
 
     pub(crate) fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
-        let new_file = sign_button("new file", "New file", Some(&NewFile), icon(PLUS, ICON, theme.faint_text), cx)
-            .size(px(24.0))
-            .rounded_md()
-            .on_click(cx.listener(|workspace, _, window, cx| workspace.new_file(&NewFile, window, cx)));
+        let new_file =
+            sign_button("new file", "New file", Some(&NewFile), icon(PLUS, ICON, theme.faint_text), false, cx)
+                .size(px(24.0))
+                .rounded_md()
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.new_file(&NewFile, window, cx)));
         let title = div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child("Files");
         let head = div().h(px(36.0)).flex_none().flex().items_center().pl(px(14.0)).pr(px(8.0));
         let edge = div()
