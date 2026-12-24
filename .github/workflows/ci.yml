@@ -52,7 +52,7 @@ jobs:
       - name: Install language servers
         run: ci/install-language-servers.sh "$RUNNER_TEMP/language-servers"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-llvm-cov@0.9.4
       - name: Formatting and documentation
@@ -127,7 +127,7 @@ jobs:
       - run: ci/install-debuggers.sh "$RUNNER_TEMP/debuggers"
       - run: ci/install-language-servers.sh "$RUNNER_TEMP/language-servers"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-mutants@27.1.0
       - run: git diff "origin/$BASE...HEAD" > changes.diff
@@ -164,7 +164,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-fuzz@0.13.2
       # Without --target, the ready-made cargo-fuzz builds for the system it was made on, which is not this one.
