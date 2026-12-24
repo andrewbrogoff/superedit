@@ -44,7 +44,7 @@ proptest! {
 
     #[test]
     fn a_journal_cut_at_any_byte_gives_a_text_that_was_on_screen(actions in prop::collection::vec(any::<u8>(), 0..30)) {
-        let mut crashed = Crashed::new(&state("cut"), &actions);
+        let crashed = Crashed::new(&state("cut"), &actions);
         for length in 0..=crashed.bytes.len() {
             crashed.check_cut(length);
         }
@@ -56,7 +56,7 @@ proptest! {
         garbage in prop::collection::vec(prop_oneof![Just(0), Just(b'\n'), Just(b'1'), any::<u8>()], 1..5),
         places in prop::collection::vec(any::<prop::sample::Index>(), 20),
     ) {
-        let mut crashed = Crashed::new(&state("overwritten"), &actions);
+        let crashed = Crashed::new(&state("overwritten"), &actions);
         for place in places {
             crashed.check_overwritten(place.index(crashed.bytes.len()), &garbage);
         }
@@ -78,7 +78,7 @@ fn a_crash_while_a_journal_is_replaced_loses_nothing() {
     for length in 0..=new_bytes.len() {
         let crashed = state("replaced-crashed");
         let journals = Journals::new(&crashed).unwrap();
-        let folder = crashed.join(format!("journals/crash {length}"));
+        let folder = crashed.join("journals/some document");
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("lock"), "").unwrap();
         fs::write(folder.join("0"), &old_bytes).unwrap();
@@ -87,8 +87,6 @@ fn a_crash_while_a_journal_is_replaced_loses_nothing() {
         assert!(recovery.damaged.is_empty(), "nothing was lost");
         let expected = if length == new_bytes.len() { newer.clone() } else { document("still old".into()) };
         assert_eq!(recovery.documents[0].0, expected, "after {length} bytes");
-        // A window that let go of file 1 may still sync it, and that deletes files with lower numbers.
-        assert!(folder.join("2").exists());
     }
 }
 
@@ -104,6 +102,29 @@ fn a_replaced_file_goes_away_once_the_new_one_is_synced() {
     }
     drop(journal);
     assert_eq!(recover(&journals, "/project"), [document("very new".into())]);
+}
+
+/// The older file must stay, because the newer one may turn out to be damaged.
+#[test]
+fn a_sync_that_comes_after_the_journal_was_let_go_deletes_nothing() {
+    let state = state("let-go");
+    let journals = Journals::new(&state).unwrap();
+    // On a slow machine the sync can come first. Then there is no older file, so try again.
+    let folder = loop {
+        let mut journal = journals.create(&document("old".into())).unwrap();
+        let folder = only_journal(&state);
+        journal.replace(&document("new".into())).unwrap();
+        drop(journal);
+        if folder.join("0").exists() {
+            break folder;
+        }
+        fs::remove_dir_all(folder).unwrap();
+    };
+    fs::write(folder.join("1"), "damaged\n").unwrap();
+    // This is not the journal's own project, so it only looks.
+    assert_eq!(journals.recover::<u64>("/other").unwrap().damaged.len(), 1);
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(recover(&journals, "/project"), [document("old".into())]);
 }
 
 #[test]

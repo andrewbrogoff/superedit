@@ -27,7 +27,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Weak, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use text::Change;
@@ -72,7 +72,8 @@ impl Journals {
         fs::create_dir(&folder)?;
         let lock = create_private(&folder.join("lock"))?;
         lock.lock()?;
-        let mut journal = Journal { lock, folder, number: 0, file: None, written: self.written.clone() };
+        let mut journal =
+            Journal { lock: Arc::new(lock), folder, number: 0, file: None, written: self.written.clone() };
         if let Err(error) = journal.start_file(0, document) {
             // What went wrong first is what the user needs to know.
             let _ = journal.delete();
@@ -86,8 +87,8 @@ impl Journals {
 ///
 /// Dropping it leaves the files for a later recovery. [`Journal::delete`] removes them.
 pub struct Journal {
-    #[expect(dead_code, reason = "the lock lasts as long as this file is open")]
-    lock: File,
+    /// The journal is locked as long as this is open.
+    lock: Arc<File>,
     folder: PathBuf,
     /// The name of the file in use.
     number: u64,
@@ -99,6 +100,8 @@ pub struct Journal {
 /// The file that a journal writes to and the sync thread syncs.
 struct OpenFile {
     file: File,
+    /// The lock of its journal, which is gone once the journal is dropped.
+    lock: Weak<File>,
     sync_failed: AtomicBool,
 }
 
@@ -150,7 +153,11 @@ impl Journal {
     /// Uses another file from now on.
     fn switch_to(&mut self, number: u64, file: File) {
         self.number = number;
-        self.use_file(Arc::new(OpenFile { file, sync_failed: AtomicBool::new(false) }));
+        self.use_file(Arc::new(OpenFile {
+            file,
+            lock: Arc::downgrade(&self.lock),
+            sync_failed: AtomicBool::new(false),
+        }));
     }
 
     /// Uses this file for the next change, and has it synced.
@@ -182,7 +189,7 @@ fn sync_written(written: &mpsc::Receiver<Written>) {
             }
             // Linux reports a failed sync only once, so after one failure a later success proves nothing.
             if !file.sync_failed.load(Ordering::Relaxed) {
-                delete_older(&folder, number);
+                delete_older(&folder, number, &file.lock);
             }
         }
     }
@@ -199,9 +206,11 @@ fn sync(folder: &Path, file: &File) -> io::Result<()> {
 }
 
 /// Deletes the files that the one called `number` replaces.
-fn delete_older(folder: &Path, number: u64) {
+fn delete_older(folder: &Path, number: u64, lock: &Weak<File>) {
     // An error means that the journal was deleted meanwhile, or that an older file stays, which does no harm.
     for older in file_numbers(folder).unwrap_or_default().range(..number) {
+        // Without the lock, another window may be using that file.
+        let Some(_locked) = lock.upgrade() else { return };
         let _ = fs::remove_file(folder.join(older.to_string()));
     }
 }
@@ -212,11 +221,11 @@ fn random_name() -> String {
     format!("{:016x}", RandomState::new().hash_one(()))
 }
 
-/// The names of the files in a document's folder, apart from the lock.
+/// The names of the files in a document's folder, apart from the lock. They fit into a `u32`, so there is always a next number.
 fn file_numbers(folder: &Path) -> io::Result<BTreeSet<u64>> {
     let mut numbers = BTreeSet::new();
     for entry in fs::read_dir(folder)? {
-        numbers.extend(entry?.file_name().to_str().and_then(|name| name.parse::<u64>().ok()));
+        numbers.extend(entry?.file_name().to_str().and_then(|name| name.parse::<u32>().ok()).map(u64::from));
     }
     Ok(numbers)
 }

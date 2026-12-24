@@ -5,6 +5,7 @@ use serde::de::DeserializeOwned;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use text::{Buffer, Change, Group};
 
 /// What was found for one folder.
@@ -56,9 +57,7 @@ impl Journals {
             lock => lock?,
         };
         lock.try_lock()?;
-        let numbers = file_numbers(journal)?;
-        let Some(newest) = numbers.last() else { return Ok(None) };
-        for number in numbers.iter().rev() {
+        for number in file_numbers(journal)?.into_iter().rev() {
             let path = journal.join(number.to_string());
             let kept = journal.with_extension(format!("{}.damaged", random_name()));
             let mut file = File::options().read(true).write(true).open(&path)?;
@@ -81,12 +80,8 @@ impl Journals {
             file.set_len(replayed.good_bytes)?;
             file.seek(SeekFrom::End(0))?;
 
-            // A window that let go of this journal may still sync a newer file, and then delete all with lower numbers.
-            let number = newest + 1;
-            fs::rename(&path, journal.join(number.to_string()))?;
-
-            let written = self.written.clone();
-            let mut recovered = Journal { lock, folder: journal.to_path_buf(), number, file: None, written };
+            let (lock, folder, written) = (Arc::new(lock), journal.to_path_buf(), self.written.clone());
+            let mut recovered = Journal { lock, folder, number, file: None, written };
             recovered.switch_to(number, file);
             return Ok(Some((replayed.document, recovered)));
         }
