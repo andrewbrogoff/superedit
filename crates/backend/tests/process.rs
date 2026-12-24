@@ -1,6 +1,7 @@
 //! What can only be shown with a backend in a process of its own: being killed, frozen, or started with other settings.
 //!
-//! Cargo runs this file as a plain program. Without an argument it is the test, and otherwise the backend or a debugger.
+//! Cargo runs this file as a plain program. Its first argument can make it the backend or a debugger. Otherwise it is the test, also
+//! with arguments that Cargo passes on.
 
 mod debug;
 #[path = "../../dap/tests/support/fake_adapter.rs"]
@@ -20,8 +21,9 @@ fn main() {
     match &arguments[..] {
         [role] if role == "backend" => support::run_backend(io::stdin(), io::stdout()).unwrap(),
         [role, name] if role == "find" => println!("{:?}", backend::find_tool(name, &["--stdio"])),
-        [] => run_tests(),
-        _ => fake_debugger::main(),
+        // `run` is the program that the debugger debugs.
+        [role, ..] if role == "debugger" || role == "run" => fake_debugger::main(),
+        _ => run_tests(),
     }
 }
 

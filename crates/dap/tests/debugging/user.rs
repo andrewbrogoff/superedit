@@ -29,7 +29,7 @@ impl User {
         match user.answer(0) {
             Ok(_) => Ok(user),
             Err(failure) => {
-                assert!(user.session.as_ref().unwrap().has_ended());
+                assert!(user.has_ended());
                 Err((failure, user.stop().1))
             }
         }
@@ -41,6 +41,10 @@ impl User {
         let (send, received) = sync_channel(1000);
         let session = Some(Session::launch(0, adapter, launch, send));
         User { session, received, requests: 0, events: Vec::new(), seen: 0 }
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.session.as_ref().unwrap().has_ended()
     }
 
     /// Sends a request without waiting. Returns its number.
@@ -120,7 +124,7 @@ impl User {
             Event::DebugEnded { exit } => Some(*exit),
             _ => None,
         });
-        assert!(self.session.as_ref().unwrap().has_ended());
+        assert!(self.has_ended());
         exit
     }
 

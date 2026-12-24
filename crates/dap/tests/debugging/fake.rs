@@ -143,6 +143,7 @@ fn nothing_comes_after_the_end() {
     // This adapter tells the end first. Then it answers, and even says that the program has stopped.
     let mut user = launch(&["continue:end"]);
     let step = DebugRequest::Step { thread: 7, step: Step::Continue };
+    assert!(!user.has_ended());
     assert_eq!(user.ask(step.clone()), Ok(Response::Done), "the program did run on, to its end");
     // Windows calls this crash 0xC0000005.
     assert_eq!(user.wait_for_end(), Some(-1_073_741_819));
