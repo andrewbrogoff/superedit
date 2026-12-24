@@ -225,14 +225,17 @@ fn sync(folder: &Path, file: &File) -> io::Result<()> {
 
 /// Deletes the files that the one called `number` replaces.
 fn delete_older(folder: &Path, number: u64, lock: &Lock) {
+    let numbers = file_numbers(folder).unwrap_or_default();
     // Held until all are deleted: as soon as the journal is dropped, another window may be using these files.
     let lock = lock.lock().unwrap();
     if lock.is_none() {
         return;
     }
-    // An error means that the journal was deleted meanwhile, or that an older file stays, which does no harm.
-    for older in file_numbers(folder).unwrap_or_default().range(..number) {
-        let _ = fs::remove_file(folder.join(older.to_string()));
+    for older in numbers.range(..number) {
+        // Mostly this means that the journal was deleted meanwhile, and the others too. Otherwise they stay for now, which does no harm.
+        if fs::remove_file(folder.join(older.to_string())).is_err() {
+            return;
+        }
     }
 }
 

@@ -143,7 +143,7 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    text, and `watch_journals` starts the journal again every two seconds until that works.
 3. When the document is saved, `Journal::delete` removes all this. If the user typed on during the save, `Journal::replace` starts a second
    file from the current text instead. The thread deletes the first file once the second is on the disk.
-4. After a crash the system frees the lock. The next window that opens the same folder calls [`Journals::recover`](../crates/journal/src/recovery.rs),
+4. After a crash the system frees the lock. A window that opens the same folder after that calls [`Journals::recover`](../crates/journal/src/recovery.rs),
    which looks for journals that nobody has locked. The lock can stay for a moment, while the disk still takes what the thread gave it.
    A window that opens just then does not show the text, but the next one does.
 5. `replay` takes the text in the first line and makes each change again. It stops at a line that is cut off, which is an edit that never reached the screen.
