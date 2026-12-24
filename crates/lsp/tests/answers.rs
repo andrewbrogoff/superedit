@@ -1,0 +1,236 @@
+//! What a server's answer becomes, and which answers are refused because a place in them does not exist.
+
+use lsp::address::{HERE, from_path};
+use lsp::answer::{Refusal, Source, read};
+use proptest::prelude::*;
+use protocol::{Base, Completion, Failure, LanguageAsk, Location, Place, Response, Stamp, TextEdit};
+use serde_json::{Value, json};
+use text::Point;
+
+const FILE: &str = if cfg!(windows) { r"C:\project\a.py" } else { "/project/a.py" };
+const OPEN: Base = Base::Version(1);
+
+fn read_with(ask: &LanguageAsk, caret: Point, answer: Value, text: &str, base: Base) -> Result<Response, Refusal> {
+    let at = Place { path: FILE.into(), version: 1, point: caret };
+    read(ask, &at, answer, &|path| Ok(Source { path: path.into(), text: text.into(), base }))
+}
+
+fn rename_with(answer: Value, text: &str, base: Base) -> Result<Response, Refusal> {
+    read_with(&LanguageAsk::Rename { name: "new".into() }, point(0, 0), answer, text, base)
+}
+
+fn point(line: u32, utf16: u32) -> Point {
+    Point { line, utf16 }
+}
+
+fn range(start: Point, end: Point) -> Value {
+    json!({
+        "start": { "line": start.line, "character": start.utf16 },
+        "end": { "line": end.line, "character": end.utf16 },
+    })
+}
+
+fn address() -> String {
+    from_path(FILE, HERE).unwrap()
+}
+
+/// Every place in the text, found by walking through it. The slow and obvious way, to compare with.
+fn all_places(text: &str) -> Vec<Point> {
+    let mut place = point(0, 0);
+    let mut places = vec![place];
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        let ends_line = character == '\n' || (character == '\r' && characters.peek() != Some(&'\n'));
+        place = match (ends_line, character) {
+            (true, _) => point(place.line + 1, 0),
+            // The first half of a two-part line ending adds no column.
+            (false, '\r') => continue,
+            (false, _) => point(place.line, place.utf16 + character.len_utf16() as u32),
+        };
+        places.push(place);
+    }
+    places
+}
+
+fn exists(point: Point, places: &[Point]) -> bool {
+    let end_of_line = places.iter().rfind(|place| place.line == point.line);
+    places.contains(&point) || end_of_line.is_some_and(|end| point.utf16 > end.utf16)
+}
+
+proptest! {
+    #[test]
+    fn a_rename_is_accepted_exactly_if_every_place_exists_and_no_edits_overlap(
+        text in "[ab😀é\n\r]{0,12}",
+        ends in prop::collection::vec(((0u32..5, 0u32..7), (0u32..5, 0u32..7)), 1..4),
+    ) {
+        let ends: Vec<_> = ends.into_iter().map(|((a, b), (c, d))| (point(a, b), point(c, d))).collect();
+        let edits: Vec<Value> = ends.iter().map(|(start, end)| json!({ "range": range(*start, *end), "newText": "x" })).collect();
+        let answer = rename_with(json!({ "changes": { address(): edits } }), &text, OPEN);
+
+        let places = all_places(&text);
+        let all_exist = ends.iter().all(|(start, end)| start <= end && exists(*start, &places) && exists(*end, &places));
+        let overlap = |(i, a): (usize, &(Point, Point))| ends.iter().skip(i + 1).any(|b| a.1 > b.0 && b.1 > a.0);
+        prop_assert_eq!(answer.is_ok(), all_exist && !ends.iter().enumerate().any(overlap), "{:?}", answer);
+    }
+}
+
+#[test]
+fn no_edit_reaches_into_a_character() {
+    let edit_to = |column| {
+        let range = range(point(0, 0), point(0, column));
+        rename_with(json!({ "changes": { address(): [{ "range": range, "newText": "x" }] } }), "a😀😀", OPEN).is_ok()
+    };
+    // Each emoji is two columns wide.
+    assert_eq!([1, 2, 3, 4, 5].map(edit_to), [true, false, true, false, true]);
+}
+
+#[test]
+fn a_place_outside_the_text_means_that_the_server_knew_another_text() {
+    let nowhere = range(point(9, 0), point(9, 0));
+    let edit = json!({ "range": nowhere, "newText": "x" });
+    for base in [OPEN, Base::Disk(Stamp::of(b"a"))] {
+        for (ask, answer) in [
+            (LanguageAsk::Complete, json!([{ "label": "x", "textEdit": edit }])),
+            (LanguageAsk::Definition, json!({ "uri": address(), "range": nowhere })),
+            (LanguageAsk::Rename { name: "new".into() }, json!({ "changes": { address(): [edit] } })),
+        ] {
+            assert_eq!(read_with(&ask, point(0, 0), answer, "a", base), Err(Refusal::Failed(Failure::Stale)));
+        }
+    }
+}
+
+#[test]
+fn edits_for_another_version_of_a_document_are_stale() {
+    let edits = json!([{ "range": range(point(0, 0), point(0, 1)), "newText": "x" }]);
+    let on_disk = Base::Disk(Stamp::of(b"abc"));
+    for (version, base, fits) in [
+        (json!(1), OPEN, true),
+        (Value::Null, OPEN, true),
+        (json!(2), OPEN, false),
+        (json!(-1), OPEN, false),
+        (json!(1), on_disk, false),
+    ] {
+        let document = json!({ "uri": address(), "version": version });
+        let answer = json!({ "documentChanges": [{ "textDocument": document, "edits": edits }] });
+        let answer = rename_with(answer, "abc", base);
+        assert_eq!(answer.is_ok(), fits, "{version}");
+        assert!(fits || answer == Err(Refusal::Failed(Failure::Stale)));
+    }
+}
+
+#[test]
+fn suggestions_come_best_first_with_the_edits_that_insert_them() {
+    let text = "import os\n😀 x.pa\n";
+    let caret = point(1, 7);
+    let answer = json!({ "isIncomplete": true, "items": [
+        { "label": "third", "insertText": "inserted", "sortText": "3" },
+        { "label": "first", "detail": "int", "sortText": "1", "additionalTextEdits": [
+            { "range": range(point(0, 0), point(0, 0)), "newText": "import first\n" },
+        ] },
+        { "label": "2nd", "textEdit": { "range": range(point(1, 6), caret), "newText": "second" } },
+        // TypeScript would need another question to find out which import this takes.
+        { "label": "imported", "sortText": "0", "data": { "autoImport": {} } },
+    ] });
+    let edit = |start, end, insert: &str| TextEdit { start, end, insert: insert.into() };
+    let suggestion = |label: &str, detail: Option<&str>, edits| Completion {
+        label: label.into(),
+        detail: detail.map(Into::into),
+        edits,
+    };
+    // Where the server names no place, the word "pa" is replaced. It does not reach over the point before it.
+    let word = point(1, 5);
+    let expected = vec![
+        suggestion(
+            "first",
+            Some("int"),
+            vec![edit(point(0, 0), point(0, 0), "import first\n"), edit(word, caret, "first")],
+        ),
+        suggestion("2nd", None, vec![edit(point(1, 6), caret, "second")]),
+        suggestion("third", None, vec![edit(word, caret, "inserted")]),
+    ];
+    let completions = read_with(&LanguageAsk::Complete, caret, answer, text, OPEN);
+    assert_eq!(completions, Ok(Response::Completions(expected)));
+}
+
+#[test]
+fn the_replaced_word_can_be_empty_or_start_the_line() {
+    for (text, column, start) in [
+        ("", 0, 0),
+        ("ab", 2, 0),
+        ("é_1x", 3, 0),
+        ("ab ", 3, 3),
+        ("ab cd", 1, 0),
+        // JavaScript has names like these, and its server does not say what to replace.
+        ("a.$b", 4, 2),
+        ("a.#b", 4, 2),
+        // An accent and a sign of Hindi that are characters of their own, but not letters.
+        ("a.cafe\u{301}", 7, 2),
+        ("a.हिन्दी", 8, 2),
+        // Other spaces and signs do not belong to a name, such as the space on French keyboards.
+        ("return\u{a0}fo", 9, 7),
+        ("\u{feff}fo", 3, 1),
+        ("“fo", 3, 1),
+    ] {
+        let answer = json!([{ "label": "x" }]);
+        let completions = read_with(&LanguageAsk::Complete, point(0, column), answer, text, OPEN);
+        let Ok(Response::Completions(completions)) = completions else { panic!("{completions:?}") };
+        assert_eq!(completions[0].edits[0].start, point(0, start), "{text:?}");
+    }
+}
+
+#[test]
+fn definitions_come_as_one_place_or_many() {
+    let place = json!({ "uri": address(), "range": range(point(0, 1), point(0, 2)) });
+    let found = Location { path: FILE.into(), start: point(0, 1), end: point(0, 2) };
+    let made_up = json!({ "uri": "bundled:///lib.d.ts", "range": range(point(5, 0), point(5, 0)) });
+    for (answer, expected) in
+        [(Value::Null, vec![]), (place.clone(), vec![found.clone()]), (json!([place, made_up]), vec![found])]
+    {
+        let locations = read_with(&LanguageAsk::Definition, point(0, 0), answer, "abc", OPEN);
+        assert_eq!(locations, Ok(Response::Locations(expected)));
+    }
+}
+
+#[test]
+fn a_backwards_or_unreadable_answer_breaks_the_protocol() {
+    let backwards = json!({ "uri": address(), "range": range(point(0, 2), point(0, 1)) });
+    for (ask, answer) in [
+        (LanguageAsk::Definition, backwards),
+        (LanguageAsk::Definition, json!("a.py")),
+        (LanguageAsk::Complete, json!([{ "name": "label is missing" }])),
+        (LanguageAsk::Rename { name: "new".into() }, json!({ "changes": [] })),
+    ] {
+        let refused = read_with(&ask, point(0, 0), answer.clone(), "abc", OPEN);
+        assert!(matches!(refused, Err(Refusal::Broken(_))), "{answer} gave {refused:?}");
+    }
+}
+
+#[test]
+fn a_rename_that_does_more_than_edit_files_is_refused() {
+    let edit = json!([{ "range": range(point(0, 0), point(0, 1)), "newText": "x" }]);
+    for (answer, reason) in [
+        (json!({ "documentChanges": [{ "kind": "create", "uri": address() }] }), "create a file"),
+        (json!({ "changes": { "untitled:1": edit } }), "untitled:1"),
+        (json!({ "changes": { address(): [] } }), "nothing to rename"),
+        (Value::Null, "nothing to rename"),
+    ] {
+        let refused = rename_with(answer, "abc", OPEN);
+        let Err(Refusal::Failed(Failure::Failed(message))) = &refused else { panic!("{refused:?}") };
+        assert!(message.contains(reason), "{message}");
+    }
+}
+
+#[test]
+fn a_file_may_be_listed_in_parts_but_not_under_two_addresses() {
+    let edit = |column| json!({ "range": range(point(0, column), point(0, column + 1)), "newText": "x" });
+    let part =
+        |uri: String, column| json!({ "textDocument": { "uri": uri, "version": null }, "edits": [edit(column)] });
+    let parts = json!({ "documentChanges": [part(address(), 2), part(address(), 0)] });
+    let Ok(Response::Rename { files, .. }) = rename_with(parts, "abc", OPEN) else { panic!("refused") };
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].edits.iter().map(|edit| edit.start.utf16).collect::<Vec<_>>(), [0, 2]);
+
+    let same_file = address().replace("a.py", "%61.py");
+    let twice = json!({ "documentChanges": [part(address(), 0), part(same_file, 0)] });
+    assert!(matches!(rename_with(twice, "abc", OPEN), Err(Refusal::Broken(_))));
+}

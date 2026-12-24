@@ -12,6 +12,7 @@ dap = { path = "../crates/dap" }
 git = { path = "../crates/git" }
 journal = { path = "../crates/journal" }
 libfuzzer-sys = "0.4"
+lsp = { path = "../crates/lsp" }
 protocol = { path = "../crates/protocol" }
 serde_json = "1"
 text = { path = "../crates/text" }
@@ -36,6 +37,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "file_address"
+path = "fuzz_targets/file_address.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "git_diff"
 path = "fuzz_targets/git_diff.rs"
 test = false
@@ -50,6 +57,12 @@ doc = false
 [[bin]]
 name = "dap_reply"
 path = "fuzz_targets/dap_reply.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "lsp_reply"
+path = "fuzz_targets/lsp_reply.rs"
 test = false
 doc = false
 

@@ -37,6 +37,7 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 | clangd and ZLS lose track of files; a fresh start fixes them | clangd ignores those notices. ZLS ignores new files and forgets a file whose tab was closed. After 200 of 400 C++ files changed, a restarted clangd was right in 1.5 s. With 10 unsaved tabs, it found 2 of 22 uses until it had reported on every tab, then all 22, 0.4 s after starting |
 | Some projects hide files from their server | Without `jsconfig.json`, TypeScript renamed 1 of 2 files. Without `compile_commands.json`, clangd renamed 1 of 62 |
 | A server asked to rename too early answers wrongly, without an error | clangd 0 of 200 files, ZLS 1 of 61, rust-analyzer 0 of 200. ZLS says when it is ready: under heavy load, all 147 runs it reported as "Success" were right and all 15 it reported as "Failed" were wrong |
+| Zig 0.17.1 crashes in 3% to 6% of all loads, and in 22% on one busy core | A [known bug](https://codeberg.org/ziglang/zig/issues/37217) in its build server, which is not fixed yet. Another load of the same project often works |
 | clangd refuses renames over 50 files unless told otherwise | `--rename-file-limit=0` lifts it |
 | Cargo marks the build folder it creates | `target/CACHEDIR.TAG` was there as soon as the folder was |
 | Closing a tool's input, waiting two seconds, then killing leaves nothing running | Frozen lldb-dap and debugpy, each with a program that ignores polite signals; rust-analyzer during a long `cargo check`, which it runs in a group of its own |
@@ -265,16 +266,24 @@ impl Repo {
 
   | Server | It is ready when | It warns when |
   | --- | --- | --- |
-  | ty | It has started | |
+  | ty | It has started | The `pyproject.toml` above the file is below the open folder and has a `src` next to it. ty does not find `src` then |
   | TypeScript | It has started | Its `custom/projectInfo` names no config file: add a `jsconfig.json`, or `allowJs` to your `tsconfig.json` |
   | rust-analyzer | Its status notice says it is quiet | That notice reports a problem, such as no `Cargo.toml` |
-  | clangd | It has sent diagnostics, even an empty list, for every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only an empty or unreadable one |
-  | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. Without one: at once | It reports "Failed" |
+  | clangd | It has sent diagnostics, even an empty list, for every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only one that is unreadable or in which no file exists |
+  | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. If Zig crashed, we make it load again, up to 19 times. Without one: at once | It reports "Failed", or that it cannot find `zig`. Also if `build.zig` has several modules, as `zig init` makes it: ZLS searches only one module of the file, not those that import it |
 
+  If the project covers only a part of the open folder, such as `lib` next to `app` with a `tsconfig.json` each, all but ty and rust-analyzer look no further.
+  A warning then names that part. It also comes where nothing is missed, such as with `references` between the two.
+- **Known limits of a rename, found by the council:** a server also misses some files without a warning, mostly those that the project's own settings
+  leave out: tests outside `include` in `tsconfig.json`, sources missing from `compile_commands.json`, code in an inactive `#ifdef`, a crate in `exclude`.
+  ty misses the users of a `src` below the open folder that has no `pyproject.toml` next to it.
+  Every editor with these servers has the same limits. Naming all files that still contain the old name was measured and rejected: in our own code, 94% of
+  the local names are also in other files, half of those in 25 or more. These limits go in the user documentation.
 - **Known clangd limit, accepted by the owner:** after a type alias changes in a header, files that include it keep their old meaning in clangd's index,
   so a rename can pick the wrong callers. If the new class also has the new name, nothing reports an error. Edited files open as unsaved tabs, so the user can check them first. This goes in the user documentation.
 - **A rename applies only to the text it was made for.** `lsp` stamps each unopened file when the answer arrives. The interface compares that with what it
-  reads, and one mismatch rejects the whole rename as `Stale`. So does a change notice for any named file while the request runs.
+  reads, and one mismatch rejects the whole rename as `Stale`. So does a change notice for any named file while the request runs,
+  and a change to any open document, because the answer may be from before it.
 - **Staging uses `git apply --cached`, as `git add -p` does.** Git applies its own filters, so CRLF settings just work.
 - **To unstage, we ask Git for the diff that would undo what is staged** (`git diff --cached -R`). The panel shows that same diff with added
   and removed swapped, so hunk 2 on screen is hunk 2 in the patch. From there staging and unstaging are the same: one pure function drops the hunks
@@ -332,6 +341,7 @@ On Windows a kill-on-close job holds every descendant, so ending the job is enou
 | Interface | `gpui` and `gpui_platform` =0.3.0, `futures` (already in GPUI's tree) |
 | Text | `ropey` 1.6.1 without default features, plus `cr_lines` and `simd`, so its lines are exactly LSP's |
 | Cursor movement | `unicode-segmentation` 1 |
+| Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
 | Messages | `serde` 1, `serde_json` 1 |
 | File addresses | `url` 2 |

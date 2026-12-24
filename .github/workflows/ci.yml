@@ -49,6 +49,8 @@ jobs:
         run: rustup toolchain install
       - name: Install debuggers
         run: ci/install-debuggers.sh "$RUNNER_TEMP/debuggers"
+      - name: Install language servers
+        run: ci/install-language-servers.sh "$RUNNER_TEMP/language-servers"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
@@ -94,15 +96,15 @@ jobs:
       - run: python3 ci/coverage.py coverage-*.lcov
 
   # Breaks the changed code on purpose, one small way at a time. The tests must notice each time.
-  # A large change has hundreds of ways, so four machines share them.
+  # A large change has hundreds of ways, so eight machines share them.
   mutants:
     if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
+        part: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -111,6 +113,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - run: rustup toolchain install
       - run: ci/install-debuggers.sh "$RUNNER_TEMP/debuggers"
+      - run: ci/install-language-servers.sh "$RUNNER_TEMP/language-servers"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
@@ -120,9 +123,13 @@ jobs:
           BASE: ${{ github.base_ref }}
       # Exit code 3 means a break made a test hang, which is a way of noticing it. That code also hides unnoticed breaks,
       # so the list of those is checked separately.
+      # One failed test is enough. Stopping there is an unfinished feature of the test runner, which RUSTC_BOOTSTRAP allows.
       - run: |
-          xvfb-run -a cargo mutants --in-diff changes.diff --in-place --shard ${{ matrix.part }}/4 || test $? -eq 3
+          xvfb-run -a cargo mutants --in-diff changes.diff --in-place --shard ${{ matrix.part }}/8 \
+            -- -- -Z unstable-options --fail-fast || test $? -eq 3
           test ! -s mutants.out/missed.txt
+        env:
+          RUSTC_BOOTSTRAP: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

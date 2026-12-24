@@ -1,0 +1,893 @@
+//! One language server's life, from start to stop. A single thread runs it and owns everything it knows.
+//!
+//! The thread takes one [`Input`] at a time: a call from the backend, or something the server did. So nothing here is
+//! shared or needs a lock.
+//!
+//! Each question from the interface is always in exactly one place: in `waiting` until it can be asked, then in `calls`
+//! until the server answers. Whatever takes it out of there answers it. That is why each gets exactly one answer.
+
+use crate::address::{self, HERE};
+use crate::answer::{self, Refusal, Source, unreadable};
+use crate::message::{self, DiagnosticReport, Message, PublishedDiagnostics, ServerError, position};
+use crate::process::Process;
+use crate::server::{Loading, Server};
+use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Place};
+use protocol::{Response, Snapshot, Stamp, ToUi, ToolState};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// How long a server may take to stop by itself.
+const PATIENCE_AT_END: Duration = Duration::from_secs(2);
+
+/// How long a rename waits for the project to load, and then how long any answer may take. So a rename can take twice this.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// The protocol's code for "I do not know this request".
+const METHOD_NOT_FOUND: i64 = -32601;
+
+/// rust-analyzer's own request for the text of a file as it knows it.
+const VIEW_FILE: &str = "rust-analyzer/viewFileText";
+
+/// Something for the session to deal with.
+pub(crate) enum Input {
+    // From the backend.
+    Sync(Snapshot),
+    Saved(String),
+    ChangedOnDisk(Vec<String>),
+    Close(String),
+    Request {
+        id: u64,
+        at: Place,
+        ask: LanguageAsk,
+    },
+    Stop,
+    // From the server.
+    Message(Message),
+    /// The server took the last message we wrote.
+    Written,
+    /// Nothing more will come from the server. The text says why.
+    Ended(String),
+}
+
+/// Everything the session knows. Files are named by their address, in our own spelling.
+pub(crate) struct Session {
+    server: Server,
+    /// The open folder, with links resolved.
+    root: PathBuf,
+    send: SyncSender<ToUi>,
+    inputs: Receiver<Input>,
+    /// The running server, or why there is none.
+    process: Result<Process, String>,
+    /// Whether the server has answered our first message. Until then it must be sent nothing else.
+    initialized: bool,
+    /// Whether the server wants to be asked for problems.
+    reports_when_asked: bool,
+    loading: Loading,
+
+    documents: HashMap<String, Document>,
+    problems: HashMap<String, Problems>,
+    /// Counts every change to any file.
+    clock: u64,
+    /// When each file last changed, by that clock. See [`both_names`].
+    changed: HashMap<PathBuf, u64>,
+    /// When the text of any open document last changed, by that clock.
+    edited: u64,
+    /// Changes that the server has not been told, because it is still starting. It may have read those files already.
+    changes_on_disk: Vec<Value>,
+
+    /// Questions that the server cannot be asked yet.
+    waiting: Vec<Question>,
+    /// What we asked the server, by the number we gave it.
+    calls: HashMap<u64, Call>,
+    last_call: u64,
+    /// Calls we gave up on. Their answers may still come.
+    abandoned: HashSet<u64>,
+}
+
+/// An open document, as the backend last sent it.
+struct Document {
+    path: String,
+    version: u64,
+    text: String,
+    /// Whether the server has sent the problems of this document at least once.
+    checked: bool,
+    /// Whether we have asked for its problems and wait for the answer.
+    asked: bool,
+    /// Whether something changed since we asked, so that we must ask again.
+    ask_again: bool,
+}
+
+/// The problems of one file. Some servers send them, some must be asked, and rust-analyzer does both.
+#[derive(Clone, Default, PartialEq)]
+struct Problems {
+    sent: Vec<Diagnostic>,
+    asked: Vec<Diagnostic>,
+}
+
+/// A question from the interface.
+struct Question {
+    id: u64,
+    at: Place,
+    address: String,
+    ask: LanguageAsk,
+    /// When it was asked.
+    since: Instant,
+    /// The same, by the count of changes.
+    clock: u64,
+    /// Whether the server must first be asked something else. See [`Session::prepare`].
+    needs_preparation: bool,
+    /// See [`Server::project`].
+    project: Option<PathBuf>,
+}
+
+/// Something we asked the server.
+struct Call {
+    purpose: Purpose,
+    deadline: Instant,
+}
+
+enum Purpose {
+    Initialize,
+    Shutdown,
+    /// The answer that this question needs first. See [`Session::prepare`].
+    Prepare(Question),
+    Answer(Question),
+    /// The problems of the document with this address.
+    Problems(String),
+}
+
+impl Session {
+    pub fn new(
+        server: Server,
+        root: PathBuf,
+        process: Process,
+        send: SyncSender<ToUi>,
+        inputs: Receiver<Input>,
+    ) -> Self {
+        Self {
+            server,
+            root,
+            send,
+            inputs,
+            process: Ok(process),
+            initialized: false,
+            reports_when_asked: false,
+            loading: Loading::default(),
+            documents: HashMap::new(),
+            problems: HashMap::new(),
+            clock: 0,
+            changed: HashMap::new(),
+            edited: 0,
+            changes_on_disk: vec![],
+            waiting: vec![],
+            calls: HashMap::new(),
+            last_call: 0,
+            abandoned: HashSet::new(),
+        }
+    }
+
+    /// Runs until [`Input::Stop`]. If the server fails, every later question is answered with the reason.
+    pub fn run(mut self, folder_address: &str) {
+        self.show_state(ToolState::Starting);
+        self.call("initialize", hello(folder_address), Purpose::Initialize);
+        loop {
+            let outcome = match self.next_input() {
+                Some(Input::Stop) => return self.stop(),
+                Some(input) => self.handle(input),
+                None => self.give_up_late_calls(),
+            };
+            match outcome {
+                Ok(()) => self.ask_waiting(),
+                Err(reason) => self.give_up_server(reason),
+            }
+        }
+    }
+
+    /// Waits for the next input. Returns `None` once a deadline has passed.
+    fn next_input(&self) -> Option<Input> {
+        let calls = self.calls.values().map(|call| call.deadline);
+        let questions = self.waiting.iter().map(Question::deadline);
+        let received = match calls.chain(questions).min() {
+            Some(deadline) => self.inputs.recv_timeout(deadline.checked_duration_since(Instant::now())?),
+            None => self.inputs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
+            Ok(input) => Some(input),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Input::Stop),
+        }
+    }
+
+    /// Deals with one input. An error means that the server cannot be used any more, and says why.
+    fn handle(&mut self, input: Input) -> Result<(), String> {
+        let Ok(process) = &mut self.process else {
+            // Whatever a dead server still had to say no longer matters.
+            if let Input::Request { id, .. } = input {
+                self.refuse(id);
+            }
+            return Ok(());
+        };
+        match input {
+            Input::Sync(snapshot) => self.sync(snapshot),
+            Input::Saved(path) => self.saved(&path),
+            Input::ChangedOnDisk(paths) => self.changed_on_disk(&paths),
+            Input::Close(path) => self.close(&path),
+            Input::Request { id, at, ask } => self.request(id, at, ask),
+            Input::Written => process.written(),
+            Input::Message(message) => self.receive(message)?,
+            Input::Ended(reason) => return Err(reason),
+            Input::Stop => {}
+        }
+        match &self.process {
+            Ok(process) if process.is_stuck() => Err("it stopped reading what we send".into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Calls from the backend.
+impl Session {
+    fn sync(&mut self, snapshot: Snapshot) {
+        let Some(address) = self.note_change(&snapshot.path) else { return };
+        self.edited = self.clock; // Also for a new document: its first text can have changes that were not saved.
+        let Snapshot { path, version, text } = snapshot;
+        if let Some(document) = self.documents.get_mut(&address) {
+            (document.version, document.text) = (version, text);
+            let params = json!({
+                "textDocument": { "uri": address, "version": version },
+                "contentChanges": [{ "text": document.text }],
+            });
+            self.notify("textDocument/didChange", params);
+        } else {
+            let document = Document { path, version, text, checked: false, asked: false, ask_again: false };
+            self.open(&address, version, &document.text);
+            self.documents.insert(address, document);
+        }
+        self.ask_for_all_problems();
+    }
+
+    fn open(&mut self, address: &str, version: u64, text: &str) {
+        let params = json!({
+            "textDocument": {
+                "uri": address,
+                "languageId": self.server.language(),
+                "version": version,
+                "text": text,
+            },
+        });
+        self.notify("textDocument/didOpen", params);
+    }
+
+    fn saved(&mut self, path: &str) {
+        let address = address::from_path(path, HERE).filter(|address| self.documents.contains_key(address));
+        if let Some(address) = address {
+            self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
+        }
+    }
+
+    fn changed_on_disk(&mut self, paths: &[String]) {
+        const CREATED: u8 = 1;
+        const DELETED: u8 = 3;
+        for path in paths {
+            if let Some(address) = self.note_change(path) {
+                // Some servers ignore "changed" for files they have not seen, so every file that exists counts as created.
+                let kind = if Path::new(path).exists() { CREATED } else { DELETED };
+                self.changes_on_disk.push(json!({ "uri": address, "type": kind }));
+            }
+        }
+        self.tell_changes_on_disk();
+        self.ask_for_all_problems();
+    }
+
+    /// Does nothing until the server has started.
+    fn tell_changes_on_disk(&mut self) {
+        if self.initialized && !self.changes_on_disk.is_empty() {
+            let changes = std::mem::take(&mut self.changes_on_disk);
+            self.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+        }
+    }
+
+    fn close(&mut self, path: &str) {
+        let Some(address) = self.note_change(path) else { return };
+        if self.documents.contains_key(&address) {
+            self.change_problems(&address, |problems| problems.asked.clear());
+            self.documents.remove(&address);
+            self.edited = self.clock; // From here on, the server knows only the text on disk.
+            self.notify("textDocument/didClose", json!({ "textDocument": { "uri": address } }));
+            self.ask_for_all_problems();
+        }
+    }
+
+    /// Remembers that a file changed now, and returns its address. A path that has none cannot be one of ours.
+    fn note_change(&mut self, path: &str) -> Option<String> {
+        let address = address::from_path(path, HERE)?;
+        self.clock += 1;
+        self.changed.extend(both_names(path).map(|name| (name, self.clock)));
+        Some(address)
+    }
+
+    fn request(&mut self, id: u64, at: Place, ask: LanguageAsk) {
+        let address = address::from_path(&at.path, HERE).unwrap_or_default();
+        if self.documents.get(&address).is_none_or(|document| document.version != at.version) {
+            return self.answer(id, Err(Failure::Stale));
+        }
+        let mut question = Question {
+            id,
+            at,
+            address,
+            ask,
+            since: Instant::now(),
+            clock: self.clock,
+            needs_preparation: false,
+            project: None,
+        };
+        if question.is_rename() {
+            question.project = self.server.project(Path::new(&question.at.path), &self.root);
+            question.needs_preparation = match self.server {
+                Server::TypeScript | Server::RustAnalyzer => true,
+                Server::Zls => question.project.is_some(),
+                _ => false,
+            };
+        }
+        self.waiting.push(question);
+    }
+
+    /// Ends the server in an orderly way: "shutdown", then "exit", then by force.
+    fn stop(mut self) {
+        let deadline = Instant::now() + PATIENCE_AT_END;
+        for question in self.take_questions() {
+            self.answer(question.id, Err(Failure::Failed(format!("{} was stopped.", self.server.name()))));
+        }
+        if self.process.is_ok() && self.initialized {
+            self.call("shutdown", Value::Null, Purpose::Shutdown);
+            // Other messages may still come before the answer, and can make us ask more. Only this answer counts.
+            while self.calls.values().any(|call| matches!(call.purpose, Purpose::Shutdown))
+                && self.next_input().is_some_and(|input| self.handle(input).is_ok())
+            {}
+        }
+        self.clear_problems();
+        if let Ok(process) = self.process {
+            process.end(deadline);
+        }
+    }
+}
+
+/// Messages from the server.
+impl Session {
+    fn receive(&mut self, message: Message) -> Result<(), String> {
+        match (message.method, message.id) {
+            (Some(method), Some(id)) => self.reply(&method, &id),
+            (Some(method), None) => self.notice(&method, message.params).map_err(|error| unreadable(&error))?,
+            (None, id) => {
+                let number = id.and_then(|id| id.as_u64()).unwrap_or_default();
+                if let Some(call) = self.calls.remove(&number) {
+                    return self.answered(call.purpose, message.error.map_or(Ok(message.result), Err));
+                }
+                if !self.abandoned.remove(&number) {
+                    return Err("it answered something we did not ask".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Answers a request of the server. It may wait for this, so even one we do not know gets an answer.
+    fn reply(&mut self, method: &str, id: &Value) {
+        let result = match method {
+            "client/registerCapability" | "client/unregisterCapability" | "window/workDoneProgress/create" => {
+                Value::Null
+            }
+            "workspace/diagnostic/refresh" => {
+                self.ask_for_all_problems();
+                Value::Null
+            }
+            _ => {
+                let error = json!({ "code": METHOD_NOT_FOUND, "message": format!("superedit does not know {method}") });
+                return self.send(json!({ "id": id, "error": error }));
+            }
+        };
+        self.send(json!({ "id": id, "result": result }));
+    }
+
+    fn notice(&mut self, method: &str, params: Value) -> Result<(), serde_json::Error> {
+        self.loading.hear(self.server, method, &params)?;
+        if self.loading.must_start_again() {
+            self.load_again();
+        }
+        if method == "textDocument/publishDiagnostics" {
+            let published: PublishedDiagnostics = serde_json::from_value(params)?;
+            // Our own spelling of the address.
+            let address = address::to_path(&published.uri, HERE).and_then(|path| address::from_path(&path, HERE));
+            if let Some(address) = address {
+                if let Some(document) = self.documents.get_mut(&address) {
+                    document.checked = true;
+                }
+                let found = self.readable(published.diagnostics);
+                self.change_problems(&address, |problems| problems.sent = found);
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes ZLS load the project of the waiting rename once more. It does that when a `build.zig` it knows is saved.
+    fn load_again(&mut self) {
+        // ZLS says that it has finished a moment before it has, and ignores what it is told until then.
+        thread::sleep(Duration::from_millis(50));
+        let prepared = self.calls.values().filter_map(|call| match &call.purpose {
+            Purpose::Prepare(question) => Some(question),
+            _ => None,
+        });
+        let renames = self.waiting.iter().chain(prepared);
+        let folders = renames.flat_map(|question| Path::new(&question.at.path).ancestors().skip(1));
+        let builds: BTreeSet<_> =
+            folders.map(|folder| folder.join("build.zig")).filter(|build| build.is_file()).collect();
+        for address in builds.iter().filter_map(|build| address::from_path(build.to_str()?, HERE)) {
+            self.loading.finished = false;
+            self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
+        }
+    }
+
+    /// Deals with the answer to something we asked.
+    fn answered(&mut self, purpose: Purpose, answer: Result<Value, ServerError>) -> Result<(), String> {
+        match purpose {
+            Purpose::Initialize => {
+                let answer = answer.map_err(|error| format!("it refused to start: {}", error.message))?;
+                self.begin(&answer["capabilities"]);
+            }
+            Purpose::Shutdown => {}
+            Purpose::Prepare(question) => self.prepared(question, answer),
+            Purpose::Answer(question) => return self.finish(question, answer),
+            Purpose::Problems(address) => {
+                let report = answer.ok().map(serde_json::from_value).transpose().map_err(|error| unreadable(&error))?;
+                self.problems_answered(address, report);
+            }
+        }
+        Ok(())
+    }
+
+    /// The server is ready to talk: tell it about every open document.
+    fn begin(&mut self, capabilities: &Value) {
+        self.initialized = true;
+        self.reports_when_asked = !capabilities["diagnosticProvider"].is_null();
+        self.notify("initialized", json!({}));
+        self.tell_changes_on_disk();
+        let documents = std::mem::take(&mut self.documents);
+        for (address, document) in &documents {
+            self.open(address, document.version, &document.text);
+        }
+        self.documents = documents;
+        self.ask_for_all_problems();
+        self.show_state(ToolState::Ready);
+    }
+}
+
+/// Questions from the interface.
+impl Session {
+    /// Asks the server every waiting question that it can answer now.
+    fn ask_waiting(&mut self) {
+        if !self.initialized {
+            return;
+        }
+        let all_checked = self.documents.values().all(|document| document.checked);
+        for mut question in std::mem::take(&mut self.waiting) {
+            let ready =
+                !question.is_rename() || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
+            // Only the preparation makes ZLS load.
+            if question.needs_preparation && (ready || self.server == Server::Zls) {
+                question.needs_preparation = false;
+                self.prepare(question);
+            } else if ready {
+                let (method, params) = question.for_server();
+                self.call(method, params, Purpose::Answer(question));
+            } else {
+                self.waiting.push(question);
+            }
+        }
+    }
+
+    /// Asks what must be answered before a rename. The other two servers need no such question.
+    fn prepare(&mut self, question: Question) {
+        let made_up = question.made_up_file();
+        let (method, params) = match self.server {
+            Server::TypeScript => {
+                let params = json!({ "textDocument": { "uri": question.address } });
+                return self.call("custom/projectInfo", params, Purpose::Prepare(question));
+            }
+            // ZLS starts to load the project when it is asked about a public name, but the caret may be on anything.
+            // So we ask about a name in a file that we make up, in the same folder.
+            Server::Zls => (
+                "textDocument/references",
+                json!({
+                    "textDocument": { "uri": made_up },
+                    "position": { "line": 0, "character": "pub const ".len() },
+                    "context": { "includeDeclaration": true },
+                }),
+            ),
+            // rust-analyzer reads changed files one after another, and until then answers from the old ones without a word.
+            // A document that is closed gets in the same line. So we close one that is not on disk, and ask until it is gone.
+            _ => (VIEW_FILE, json!({ "uri": made_up })),
+        };
+        self.open(&made_up, 0, "pub const name = 0;");
+        self.call(method, params, Purpose::Prepare(question));
+        self.notify("textDocument/didClose", json!({ "textDocument": { "uri": made_up } }));
+    }
+
+    /// Takes in the answer to [`Self::prepare`].
+    fn prepared(&mut self, mut question: Question, answer: Result<Value, ServerError>) {
+        let still_knows_made_up_file = match &answer {
+            // This is the file's text.
+            Ok(_) => true,
+            Err(error) => error.is_content_modified(),
+        };
+        if self.server == Server::RustAnalyzer && still_knows_made_up_file {
+            let params = json!({ "uri": question.made_up_file() });
+            return self.call(VIEW_FILE, params, Purpose::Prepare(question));
+        }
+        if self.server == Server::TypeScript {
+            // Without a configuration, the name is missing or empty, and neither is in a folder.
+            question.project =
+                answer.ok().and_then(|info| Some(Path::new(info["configFilePath"].as_str()?).parent()?.into()));
+        }
+        self.waiting.push(question);
+    }
+
+    /// Passes the server's answer on. An error means that the server broke the protocol.
+    fn finish(&mut self, question: Question, answer: Result<Value, ServerError>) -> Result<(), String> {
+        // rust-analyzer says this while it takes in a change on disk. Once it has finished, it can be asked again.
+        let must_ask_again = answer.as_ref().is_err_and(ServerError::is_content_modified);
+        let in_time = question.deadline().checked_duration_since(Instant::now()).is_some();
+        if question.is_rename() && must_ask_again && in_time {
+            self.waiting.push(question);
+            return Ok(());
+        }
+        match self.read_answer(&question, answer) {
+            Ok(response) => self.answer(question.id, Ok(response)),
+            Err(Refusal::Failed(failure)) => self.answer(question.id, Err(failure)),
+            Err(Refusal::Broken(reason)) => {
+                // Giving up the server answers this question, like all others that are still open.
+                self.waiting.push(question);
+                return Err(reason);
+            }
+        }
+        Ok(())
+    }
+
+    fn read_answer(&self, question: &Question, answer: Result<Value, ServerError>) -> Result<Response, Refusal> {
+        // The new text of any document may use the name, or use it no more. The answer would not show that it is about older text.
+        let is_outdated_rename = question.is_rename() && self.edited > question.clock;
+        if is_outdated_rename || self.changed_since(&question.at.path, question.clock) {
+            return Err(Failure::Stale.into());
+        }
+        let warning = question
+            .is_rename()
+            .then(|| {
+                let file = Path::new(&question.at.path);
+                self.server.warning(&self.loading, file, question.project.as_deref(), &self.root)
+            })
+            .flatten();
+        let answer = answer.map_err(|error| match (error.is_content_modified(), &warning) {
+            (true, _) => Failure::Stale,
+            (false, None) => Failure::Failed(error.message),
+            (false, Some(warning)) => Failure::Failed(format!("{}\n{warning}", error.message)),
+        })?;
+        let find = |path: &str| self.find(path, question);
+        let mut response = answer::read(&question.ask, &question.at, answer, &find)?;
+        if let Response::Rename { files, warning: shown } = &mut response {
+            self.check_files(files)?;
+            *shown = warning;
+        }
+        Ok(response)
+    }
+
+    /// Finds the text of a file that an answer names: the open document, or the file on disk.
+    fn find(&self, path: &str, question: &Question) -> Result<Source, Failure> {
+        if self.changed_since(path, question.clock) {
+            return Err(Failure::Stale);
+        }
+        let address = address::from_path(path, HERE).unwrap_or_default();
+        if let Some(Document { path, version, text, .. }) = self.documents.get(&address) {
+            return Ok(Source { path: path.clone(), text: text.clone(), base: Base::Version(*version) });
+        }
+        let source = read_file(path)?;
+        // TypeScript does not count this invisible first character in files it reads itself, so its edits would be off by one.
+        if self.server == Server::TypeScript && question.is_rename() && source.text.starts_with('\u{feff}') {
+            return Err(Failure::Failed(format!(
+                "{path} starts with a byte order mark. Open that file, then rename again."
+            )));
+        }
+        Ok(source)
+    }
+
+    fn changed_since(&self, path: &str, clock: u64) -> bool {
+        both_names(path).iter().filter_map(|name| self.changed.get(name)).any(|changed| *changed > clock)
+    }
+
+    /// Refuses a rename that reaches outside the open folder, such as into a library, or names one file in two ways.
+    fn check_files(&self, files: &[FileEdits]) -> Result<(), Failure> {
+        let open: HashSet<_> =
+            self.documents.values().filter_map(|document| resolve(Path::new(&document.path))).collect();
+        let mut seen = HashSet::new();
+        for FileEdits { path, base, .. } in files {
+            let Some(real) = resolve(Path::new(path)).filter(|real| real.starts_with(&self.root)) else {
+                return Err(Failure::Failed(format!(
+                    "This rename would change {path}, which is outside the open folder."
+                )));
+            };
+            // The text on disk is not what the user sees if the file is open under its other name.
+            let is_open_elsewhere = matches!(base, Base::Disk(_)) && open.contains(&real);
+            if is_open_elsewhere || !seen.insert(real) {
+                return Err(Failure::Failed(format!(
+                    "This rename would change {path}, which also has another name, because a link leads to it."
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes out every question that has no answer yet.
+    fn take_questions(&mut self) -> Vec<Question> {
+        let mut questions = std::mem::take(&mut self.waiting);
+        for (number, call) in self.calls.drain() {
+            self.abandoned.insert(number);
+            if let Purpose::Prepare(question) | Purpose::Answer(question) = call.purpose {
+                questions.push(question);
+            }
+        }
+        questions
+    }
+
+    /// Gives up on everything whose deadline has passed. An error means that the server never started.
+    fn give_up_late_calls(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        let is_over = |deadline: Instant| now.checked_duration_since(deadline).is_some();
+        let late: Vec<u64> =
+            self.calls.iter().filter(|(_, call)| is_over(call.deadline)).map(|(number, _)| *number).collect();
+        for number in late {
+            let Some(call) = self.calls.remove(&number) else { continue };
+            self.abandoned.insert(number);
+            match call.purpose {
+                Purpose::Initialize => return Err("it did not start in time".into()),
+                Purpose::Prepare(question) => self.waiting.push(question),
+                Purpose::Answer(question) => {
+                    self.answer(
+                        question.id,
+                        Err(Failure::Failed(format!("{} did not answer in time.", self.server.name()))),
+                    );
+                }
+                Purpose::Problems(address) => self.problems_answered(address, None),
+                Purpose::Shutdown => {}
+            }
+        }
+        for question in std::mem::take(&mut self.waiting) {
+            if is_over(question.deadline()) {
+                let reason = format!("{} is still loading the project. Try again in a moment.", self.server.name());
+                self.answer(question.id, Err(Failure::Failed(reason)));
+            } else {
+                self.waiting.push(question);
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends a server that cannot be used any more, and answers everything it owes us.
+    fn give_up_server(&mut self, mut reason: String) {
+        let Ok(process) = std::mem::replace(&mut self.process, Err(String::new())) else { return };
+        let last_words = process.end(Instant::now()).recv_timeout(PATIENCE_AT_END).unwrap_or_default();
+        if !last_words.is_empty() {
+            reason = format!("{reason}. The last thing it wrote was: {last_words}");
+        }
+        self.process = Err(reason.clone());
+        for question in self.take_questions() {
+            self.refuse(question.id);
+        }
+        self.clear_problems();
+        self.show_state(ToolState::Stopped { last_error: reason });
+    }
+
+    fn refuse(&self, id: u64) {
+        let reason = self.process.as_ref().err().map_or("", String::as_str);
+        self.answer(id, Err(Failure::Failed(format!("{} is not running: {reason}", self.server.name()))));
+    }
+}
+
+/// Problems in the user's code.
+impl Session {
+    /// Asks for the problems of every open document, because a change in one file can cause problems in another.
+    fn ask_for_all_problems(&mut self) {
+        if self.reports_when_asked {
+            for address in self.documents.keys().cloned().collect::<Vec<_>>() {
+                self.ask_for_problems(address);
+            }
+        }
+    }
+
+    /// Asks for the problems of one document, now or as soon as the last answer is here. So a slow server is not flooded.
+    fn ask_for_problems(&mut self, address: String) {
+        let Some(document) = self.documents.get_mut(&address) else { return };
+        document.ask_again = document.asked;
+        if !document.asked {
+            document.asked = true;
+            let params = json!({ "textDocument": { "uri": address } });
+            self.call("textDocument/diagnostic", params, Purpose::Problems(address));
+        }
+    }
+
+    /// Takes in the answer to [`Self::ask_for_problems`]. There is no report if the server could not make one.
+    fn problems_answered(&mut self, address: String, report: Option<DiagnosticReport>) {
+        let Some(document) = self.documents.get_mut(&address) else { return };
+        document.asked = false;
+        let ask_again = document.ask_again;
+        if let Some(report) = report {
+            let found = self.readable(report.items);
+            self.change_problems(&address, |problems| problems.asked = found);
+        }
+        if ask_again {
+            self.ask_for_problems(address);
+        }
+    }
+
+    /// Turns the server's problems into ours. They may be about an older text, so whoever shows them must check the places.
+    fn readable(&self, diagnostics: Vec<message::Diagnostic>) -> Vec<Diagnostic> {
+        let readable = |diagnostic: message::Diagnostic| Diagnostic {
+            start: diagnostic.range.start.into(),
+            end: diagnostic.range.end.into(),
+            severity: diagnostic.severity(),
+            message: diagnostic.message,
+            source: diagnostic.source.unwrap_or_else(|| self.server.name().into()),
+        };
+        diagnostics.into_iter().map(readable).filter(|diagnostic| diagnostic.start <= diagnostic.end).collect()
+    }
+
+    /// Takes all problems off the screen. The next server does not know of them, so it would never say that one is solved.
+    fn clear_problems(&mut self) {
+        for address in self.problems.keys().cloned().collect::<Vec<_>>() {
+            self.change_problems(&address, |problems| *problems = Problems::default());
+        }
+    }
+
+    /// Changes the problems of one file, and tells the interface if that made a difference.
+    fn change_problems(&mut self, address: &str, change: impl FnOnce(&mut Problems)) {
+        let problems = self.problems.entry(address.to_owned()).or_default();
+        let before = problems.clone();
+        change(problems);
+        if *problems != before {
+            let items = [problems.sent.as_slice(), &problems.asked].concat();
+            let open = self.documents.get(address).map(|document| document.path.clone());
+            let path = open.or_else(|| address::to_path(address, HERE)).unwrap_or_default();
+            self.tell(ToUi::Event(Event::Diagnostics { path, items }));
+        }
+    }
+}
+
+/// Sending.
+impl Session {
+    /// Sends a notice. Before the server has started this does nothing, because it is told everything once it has.
+    fn notify(&mut self, method: &str, params: Value) {
+        if self.initialized {
+            self.send(json!({ "method": method, "params": params }));
+        }
+    }
+
+    /// Asks the server something. The answer arrives in [`Self::answered`].
+    fn call(&mut self, method: &str, params: Value, purpose: Purpose) {
+        self.last_call += 1;
+        let mut message = json!({ "id": self.last_call, "method": method });
+        // Some servers refuse `null` where there are no parameters.
+        if !params.is_null() {
+            message["params"] = params;
+        }
+        let deadline = match &purpose {
+            Purpose::Shutdown => Instant::now() + PATIENCE_AT_END,
+            Purpose::Prepare(question) => question.deadline(),
+            _ => Instant::now() + PATIENCE,
+        };
+        self.calls.insert(self.last_call, Call { purpose, deadline });
+        self.send(message);
+    }
+
+    fn send(&mut self, message: Value) {
+        if let Ok(process) = &mut self.process {
+            process.send(message);
+        }
+    }
+
+    fn answer(&self, id: u64, result: Result<Response, Failure>) {
+        self.tell(ToUi::Response { id, result });
+    }
+
+    fn show_state(&self, state: ToolState) {
+        self.tell(ToUi::Event(Event::Tool { name: self.server.name().into(), state }));
+    }
+
+    fn tell(&self, message: ToUi) {
+        // Nobody listens any more only when the backend is ending. It will stop us too.
+        let _ = self.send.send(message);
+    }
+}
+
+impl Question {
+    fn is_rename(&self) -> bool {
+        matches!(self.ask, LanguageAsk::Rename { .. })
+    }
+
+    /// The address of a file that does not exist, in the same folder. See [`Session::prepare`].
+    fn made_up_file(&self) -> String {
+        format!("{}.{}.made-up", self.address, std::process::id())
+    }
+
+    /// How long this question may wait before it is asked.
+    fn deadline(&self) -> Instant {
+        self.since + PATIENCE
+    }
+
+    /// The question as the protocol puts it: a method and its parameters.
+    fn for_server(&self) -> (&'static str, Value) {
+        let mut params = json!({ "textDocument": { "uri": self.address }, "position": position(self.at.point) });
+        let method = match &self.ask {
+            LanguageAsk::Complete => "textDocument/completion",
+            LanguageAsk::Definition => "textDocument/definition",
+            LanguageAsk::Rename { name } => {
+                params["newName"] = name.as_str().into();
+                "textDocument/rename"
+            }
+        };
+        (method, params)
+    }
+}
+
+/// The first message. It says who we are and what we understand, which decides what the server will send us.
+fn hello(folder_address: &str) -> Value {
+    json!({
+        "processId": std::process::id(),
+        "rootUri": folder_address,
+        "workspaceFolders": [{ "uri": folder_address, "name": "folder" }],
+        "capabilities": {
+            "general": { "positionEncodings": ["utf-16"] },
+            // clangd and ZLS report on their loading only with this.
+            "window": { "workDoneProgress": true },
+            "workspace": {
+                // Otherwise some servers watch the folder themselves, and we could not tell when they have noticed a change.
+                "didChangeWatchedFiles": { "dynamicRegistration": true },
+                "diagnostics": { "refreshSupport": true },
+            },
+            // ZLS sends problems only with the first of these. TypeScript never does: it must be asked, which needs the second.
+            "textDocument": { "publishDiagnostics": {}, "diagnostic": {} },
+            // rust-analyzer reports on its loading only with this.
+            "experimental": { "serverStatusNotification": true },
+        },
+    })
+}
+
+/// Reads a file that is not open.
+fn read_file(path: &str) -> Result<Source, Failure> {
+    let refused = |reason: io::Error| Failure::Failed(format!("{path} cannot be read: {reason}"));
+    // Opening a pipe would wait until another program writes to it.
+    if !fs::metadata(path).map_err(refused)?.is_file() {
+        return Err(refused(io::Error::other("it is not a normal file")));
+    }
+    let mut bytes = vec![];
+    File::open(path).and_then(|file| file.take(text::MAX_BYTES as u64 + 1).read_to_end(&mut bytes)).map_err(refused)?;
+    if bytes.len() > text::MAX_BYTES {
+        return Err(Failure::TooLarge);
+    }
+    let base = Base::Disk(Stamp::of(&bytes));
+    let text = String::from_utf8(bytes).map_err(|_| Failure::Failed(format!("{path} is not UTF-8 text.")))?;
+    Ok(Source { path: path.to_owned(), text, base })
+}
+
+/// A path as it is, and with links followed. An answer may name a link to a file that changed, and a link can itself change.
+fn both_names(path: &str) -> [PathBuf; 2] {
+    let path = PathBuf::from(path);
+    [resolve(&path).unwrap_or_else(|| path.clone()), path]
+}
+
+/// Follows all links in a path. A new document may not be on disk yet, but its folder is.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok().or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))
+}
