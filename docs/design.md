@@ -1,7 +1,8 @@
-# superedit MVP design
+# superedit design
 
 Status: approved. In round 7 all three council members scored it 9.9.
 The [spec](spec.md) says what to build. This document says how, and why where the choice was contested.
+It describes the first build. [plan.md](plan.md) says what else comes before the release, and wins where the two differ.
 
 ## 1. Scope
 
