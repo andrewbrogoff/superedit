@@ -196,7 +196,7 @@ fn foreign_group() {
     let folder = empty_folder("foreign-group");
     let (child, mut interface) =
         start(Command::new("unshare").arg("--user").arg(env::current_exe().unwrap()).arg("backend"));
-    for (before, after) in [(0o660, 0o600), (0o775, 0o755), (0o600, 0o600)] {
+    for (before, after) in [(0o660, 0o600), (0o775, 0o755), (0o600, 0o600), (0o604, 0o600)] {
         let file = folder.join(format!("{before:o}"));
         fs::write(&file, "old").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(before)).unwrap();

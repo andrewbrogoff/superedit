@@ -107,10 +107,10 @@ fn fill(mut file: File, old: Option<File>, text: &[u8]) -> io::Result<()> {
 fn keep_group(old: &Metadata, new: &File, mut permissions: Permissions) -> Permissions {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
     if fchown(new, None, Some(old.gid())).is_err() {
-        // The user is not in that group, so the file gets the user's own group. That may do only what everyone may do,
-        // because a save that opens a file to more people is worse than one that shuts the old group out.
-        let everyone = old.mode() & 0o007;
-        permissions.set_mode((old.mode() & 0o700) + everyone * 0o011);
+        // The user is not in that group, so the file gets the user's own group. Members of both groups and everyone else
+        // now have only the rights that the old group and everyone had: a save must never open a file to more people.
+        let shared = (old.mode() >> 3) & old.mode() & 0o007;
+        permissions.set_mode((old.mode() & 0o700) + shared * 0o011);
     }
     permissions
 }
