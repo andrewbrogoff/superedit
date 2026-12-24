@@ -20,7 +20,7 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
    graphics driver, it prints the reason and ends.
 3. The window holds one view, `Shell`, and that holds one [`Editor`](../crates/ui/src/editor.rs) with an empty document.
 4. GPUI asks the views what to draw, now and after each change. "Drawing the document" below goes on from here.
-5. Closing the window ends the program. First, `finish_cleanup` closes the outbox of each backend, which asks it to end, and waits until it is gone.
+5. Closing the window ends the program. First, `finish_cleanup` closes the outbox of each backend, which asks it to end, and waits until it has ended or has been killed.
    On macOS the program ends before that, and the backend cleans up by itself.
 
 ## Starting the backend

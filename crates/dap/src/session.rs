@@ -376,11 +376,12 @@ impl Debugger {
 
     fn adapter_ended(&mut self) {
         self.in_control = false;
-        if let (None, Some(process)) = (&self.over, &mut self.process) {
-            // The program goes first, because it may hold the adapter's error output open.
-            if let Some(pid) = self.pid.take() {
-                kill_program(pid);
-            }
+        if self.over.is_some() {
+            return;
+        }
+        // The program goes first, because it may hold the adapter's error output open.
+        self.end_program();
+        if let Some(process) = &mut self.process {
             let reason = process.last_words();
             self.finish(&reason);
         }
@@ -457,9 +458,7 @@ impl Debugger {
         // If the debugger says later how the program ended, that was our doing and means nothing to the user.
         let exit = self.exit;
         // Not left to the debugger, because lldb-dap would end only the program itself and not what that has started.
-        if let Some(pid) = self.pid.take() {
-            kill_program(pid);
-        }
+        self.end_program();
         if self.in_control {
             // Of js-debug's two connections, only the first can end the program.
             self.connections.truncate(1);
@@ -467,10 +466,19 @@ impl Debugger {
             let request = self.tell_adapter(command, arguments);
             let deadline = Instant::now() + GRACE;
             while self.in_control && self.answers[&request].is_none() && self.receive(deadline) {}
+            // If the launch failed, we may have heard of the program only now.
+            self.end_program();
         }
         self.process = None;
         if self.started {
             self.tell(Event::DebugEnded { exit });
+        }
+    }
+
+    /// Ends the program and what it has started, if we know its number.
+    fn end_program(&mut self) {
+        if let Some(pid) = self.pid.take() {
+            kill_program(pid);
         }
     }
 

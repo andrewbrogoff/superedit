@@ -231,6 +231,22 @@ fn stopping_a_frozen_adapter_ends_it_and_its_program() {
     expect_end(adapter);
 }
 
+/// We hear of the program only after we have asked the adapter to end it, and the adapter does not do that.
+#[test]
+fn a_program_that_starts_after_a_refused_launch_is_ended() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("program:{}", listener.local_addr().unwrap());
+    let tricks = [&address, "configurationDone:late", "disconnect:refuse"];
+    let (failure, events) = User::launch(fake(&tricks), program()).err().unwrap();
+    assert_eq!(Err(failure), failed("I refuse"));
+    last_event_is_the_end(&events);
+    let _adapter = accept(&listener);
+    let mut program = accept(&listener);
+    // Windows can lose this when the program is killed.
+    let _ = program.read(&mut [0; 4]);
+    expect_end(program);
+}
+
 #[test]
 fn a_program_that_prints_without_end_can_be_stopped() {
     let mut user = launch(&["continue:flood"]);

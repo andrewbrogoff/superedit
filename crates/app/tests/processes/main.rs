@@ -382,8 +382,9 @@ fn stranger() {
 }
 
 fn frozen_backend() {
-    let mut superedit = Superedit::start("stubborn");
-    let witnesses = ["backend", "stubborn"].map(|name| superedit.meet(name));
+    let mut superedit = Superedit::start("stubborn debugged");
+    let witnesses = ["backend", "stubborn", "debugged", "child-of-debugged"].map(|name| superedit.meet(name));
+    superedit.wait_for(|event| matches!(event, Event::DebugStarted { .. }));
     witnesses[0].freeze();
     // More than fits into a pipe, so the thread that writes is stuck too.
     superedit.request(Request::Git(protocol::GitRequest::Commit { message: "x".repeat(1 << 20) }));

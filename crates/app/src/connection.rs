@@ -34,8 +34,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(250);
 /// The outbox of each backend, and the thread that guards it.
 static GUARDS: Mutex<Vec<(Arc<Outbox>, JoinHandle<()>)>> = Mutex::new(Vec::new());
 
-/// Ends every backend, and waits until nothing is left of them. Call this last, because nobody cleans up after a dead backend once
-/// the interface has ended.
+/// Ends every backend, and waits until all that is left of them has been killed. Call this last, because nobody cleans up after a
+/// dead backend once the interface has ended.
 pub fn finish_cleanup() {
     let guards = mem::take(&mut *GUARDS.lock().expect(NEVER_POISONED));
     for (outbox, guard) in guards {
@@ -81,6 +81,9 @@ fn start_backend() -> io::Result<Box<dyn ChildWrapper>> {
     let program = if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { env::current_exe()? };
     let mut backend = CommandWrap::with_new(program, |command| {
         command.arg("--backend").stdin(Stdio::piped()).stdout(Stdio::piped());
+        // The name in lists of programs.
+        #[cfg(target_os = "linux")]
+        std::os::unix::process::CommandExt::arg0(command, "superedit");
     });
     // A session is a group that is also cut off from us. A Git hook cannot ask a question in our terminal, where nobody would
     // see it. And if we die while a debugger is frozen, the system does not end the whole group before the backend has cleaned up.
@@ -127,7 +130,7 @@ struct Guard {
 
 impl Guard {
     fn run(mut self) {
-        while !self.has_ended() && !self.was_let_go() {}
+        while !self.ends_soon() && !self.was_let_go() {}
         let was_let_go = self.was_let_go();
         self.outbox.close();
         // The interface sees the end of the messages only when nobody can send more.
@@ -136,7 +139,7 @@ impl Guard {
         if was_let_go {
             // The backend was asked to end, and ends everything else before itself. So there is nothing more to wait for then.
             let asked = Instant::now();
-            while !self.has_ended() && asked.elapsed() <= PATIENCE {}
+            while !self.ends_soon() && asked.elapsed() <= PATIENCE {}
             self.debugged.kill();
         } else {
             // The debugged program must go in any case. Soon its number could belong to a stranger.
@@ -146,7 +149,8 @@ impl Guard {
         // This ends the whole group or job. It fails if that is empty, which is what we want.
         let _ = self.backend.start_kill();
         // Only now, because until then no other program can get the number of the dead backend, which is also that of its group.
-        let _ = self.backend.wait();
+        // On a thread of its own, because a backend that is stuck on a network disk may never end.
+        thread::spawn(move || self.backend.wait());
     }
 
     /// Whether the interface has asked the backend to end.
@@ -155,7 +159,7 @@ impl Guard {
     }
 
     /// Waits a moment. Returns true, perhaps earlier, if the backend has ended or cannot be understood any more.
-    fn has_ended(&mut self) -> bool {
+    fn ends_soon(&mut self) -> bool {
         match self.reader_ended.recv_timeout(LOOK_AGAIN) {
             Err(RecvTimeoutError::Timeout) => self.is_dead(),
             _ => true,

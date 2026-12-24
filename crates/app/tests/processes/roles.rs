@@ -158,7 +158,7 @@ pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
     if is_slow {
         // The interface no longer listens. That must not stop the rest of the work.
         output(&ToUi::Event(Event::Output { text: "not finished yet".into() }))?;
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(Duration::from_secs(2));
     }
     let _ = test.write_all(b"finished");
     result
