@@ -51,6 +51,11 @@ fn text_from_another_program_is_spread_if_it_has_a_line_for_each_caret() {
             }
         }
     }
+
+    // Different endings in one text: the second line is empty.
+    let mut screen = Screen::open("|.\n|.");
+    screen.cx.write_to_clipboard(ClipboardItem::new_string("one\n\r".into()));
+    screen.press("ctrl-v").shows("one|.\n|.");
 }
 
 #[test]

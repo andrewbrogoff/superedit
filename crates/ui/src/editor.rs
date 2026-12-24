@@ -356,7 +356,7 @@ impl Editor {
         let Some(item) = cx.read_from_clipboard() else { return };
         let Some(text) = item.text() else { return };
         // Without copying the text, which can be far larger than any document. Old programs for the Mac end lines with "\r".
-        let lines = || text.strip_suffix('\r').unwrap_or(&text).lines().flat_map(|line| line.split('\r'));
+        let lines = || text.split_terminator('\n').flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'));
         let copied: Option<Copied> = item.metadata().and_then(|copied| serde_json::from_str(copied).ok());
         let selections = self.buffer.selections();
         let result = match copied {
