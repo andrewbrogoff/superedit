@@ -104,7 +104,9 @@ pub fn any_order() {
     let requests =
         [launch("program"), launch("program"), launch("a.js"), launch("a.py"), stop(), stack(), step, open.clone()];
     let strategy = prop::collection::vec((select(requests.to_vec()), any::<bool>()), 0..12);
-    let mut runner = TestRunner::new(Config { cases: 60, failure_persistence: None, ..Config::default() });
+    // All cases share a backend, so after a failure a shorter example would say nothing.
+    let config = Config { cases: 60, max_shrink_iters: 0, failure_persistence: None, ..Config::default() };
+    let mut runner = TestRunner::new(config);
     let result = runner.run(&strategy, |requests| {
         let mut interface = interface.borrow_mut();
         let mut waiting = Vec::new();
