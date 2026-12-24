@@ -3,6 +3,7 @@
 //! Without arguments it behaves well: its program stops at once, and stops again after every step.
 //! Each argument `COMMAND:TRICK` makes it misbehave whenever it is sent that command. `program:ADDRESS` gives it a real
 //! program to debug. The adapter and then the program connect to that address, so that a test can see when each is gone.
+//! `pid:NUMBER` makes it report that number instead.
 //! `configurationDone:late` refuses the launch, and starts the program all the same.
 //! `startDebugging:accept` means that this request, which only js-debug may make, will not be refused.
 //!
@@ -18,10 +19,14 @@ use std::{env, thread};
 
 fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
-    if let [mode, address] = &arguments[..]
-        && mode == "run"
-    {
-        return stay_connected(address);
+    match &arguments[..] {
+        [mode, address] if mode == "run" => return stay_connected(address),
+        #[cfg(unix)]
+        [mode, address] if mode == "run in a new session" => {
+            nix::unistd::setsid().unwrap();
+            return stay_connected(address);
+        }
+        _ => {}
     }
     if let [tricks @ .., _, address] = &arguments[..]
         && address == "127.0.0.1"
@@ -82,7 +87,8 @@ fn main() {
         match command {
             "configurationDone" => {
                 say(json!({ "type": "response", "request_seq": launch, "success": true }));
-                let pid = tricks.get("program").map_or(0, |address| start(address));
+                let pid = tricks.get("pid").map_or(0, |pid| pid.parse().unwrap());
+                let pid = tricks.get("program").map_or(pid, |address| start(address));
                 event("process", json!({ "systemProcessId": pid }));
                 event("stopped", json!({ "reason": "exception", "description": "signal SIGSEGV", "threadId": 7 }));
             }

@@ -180,7 +180,8 @@ fn printed(
     text
 }
 
-/// Ends a program by its process number, together with what it has started. Nothing happens if it has already ended.
+/// Ends a program by its process number, together with what it has started. Nothing happens if it has already ended, or if it is
+/// known to be a stranger.
 ///
 /// The standard library can only end programs it started.
 pub(crate) fn kill_program(pid: u32) {
@@ -188,7 +189,7 @@ pub(crate) fn kill_program(pid: u32) {
     {
         use rustix::process::{Pid, Signal, kill_process_group};
         // debugpy and lldb-dap give the program a group of its own, and what it starts belongs to that too.
-        let group = i32::try_from(pid).ok().and_then(Pid::from_raw);
+        let group = i32::try_from(pid).ok().and_then(Pid::from_raw).filter(|group| !is_stranger(*group));
         let _ = group.map(|group| kill_process_group(group, Signal::KILL));
     }
     #[cfg(windows)]
@@ -197,4 +198,12 @@ pub(crate) fn kill_program(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+/// As in `cleanup.rs` of the `app` crate, which explains it. But here we compare with our own session, even if we are not its first
+/// program.
+#[cfg(unix)]
+fn is_stranger(first: rustix::process::Pid) -> bool {
+    use nix::unistd::{Pid, getsid};
+    getsid(Some(Pid::from_raw(first.as_raw_pid()))).is_ok_and(|session| Ok(session) != getsid(None))
 }

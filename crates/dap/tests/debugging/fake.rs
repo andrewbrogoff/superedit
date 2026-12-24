@@ -247,6 +247,36 @@ fn a_program_that_starts_after_a_refused_launch_is_ended() {
     expect_end(program);
 }
 
+/// An adapter can report a number that belongs to a stranger, for example an old one, or one from inside a container.
+#[test]
+#[cfg(unix)]
+fn a_reported_program_is_left_alone_only_if_it_is_known_to_be_a_stranger() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let program = env!("CARGO_BIN_EXE_fake_adapter");
+
+    let mut stranger = Command::new(program);
+    let mut stranger = stranger.args(["run in a new session", &address]).stdout(Stdio::null()).spawn().unwrap();
+    let mut connection = accept(&listener);
+    connection.read_exact(&mut [0; 4]).unwrap();
+    launch(&[&format!("pid:{}", stranger.id())]).stop();
+    // It ends by itself when we let go of it.
+    drop(connection);
+    assert!(stranger.wait().unwrap().success(), "the stranger was killed");
+
+    // The first program of this group, a shell, is gone. So its session is not known.
+    let mut first = Command::new("sh");
+    first.args(["-c", r#""$0" run "$1" &"#, program, &address]).process_group(0).stdout(Stdio::null());
+    let mut first = first.spawn().unwrap();
+    first.wait().unwrap();
+    let mut child = accept(&listener);
+    child.read_exact(&mut [0; 4]).unwrap();
+    launch(&[&format!("pid:{}", first.id())]).stop();
+    expect_end(child);
+}
+
 #[test]
 fn a_program_that_prints_without_end_can_be_stopped() {
     let mut user = launch(&["continue:flood"]);

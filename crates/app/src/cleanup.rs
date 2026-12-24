@@ -11,6 +11,9 @@
 //! - a program in yet another group, if the tool that started it had to be killed. rust-analyzer does this with Cargo, but
 //!   it ends when it is asked to, and ends Cargo first;
 //! - a program that leaves on purpose to stay, such as the agent that keeps the user's SSH keys;
+//! - a debugged program that its debugger puts into a session of its own, if the debugger does not end it. We take it for a
+//!   stranger;
+//! - in the same way, the debugged program of a backend that someone started by hand, because that has no session of its own;
 //! - what a debugged program has started, if the program ends by itself. That is as in a terminal;
 //! - a debugged program whose start the interface has not heard of when the backend dies, if its debugger had to be killed;
 //! - a tool that does not end when asked, if both our processes are killed within the same two seconds. If the user closes the
