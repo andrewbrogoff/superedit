@@ -16,7 +16,11 @@ use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio, exit};
+use std::time::Duration;
 use std::{env, thread};
+
+/// Longer than any test waits, but not for ever, so that a failed test leaves nothing running.
+const FROZEN: Duration = Duration::from_secs(600);
 
 /// The process tests of `backend` call this too. Their program plays several parts, and this is one of them.
 pub fn main() {
@@ -73,7 +77,7 @@ pub fn main() {
                 event("terminated", json!({}));
             }
             "early" => say(json!({ "type": "response", "request_seq": number, "success": true })),
-            "freeze" => thread::sleep(std::time::Duration::MAX),
+            "freeze" => thread::sleep(FROZEN),
             "flood" => loop {
                 event("output", json!({ "category": "stdout", "output": "again\n" }));
             },
@@ -161,7 +165,7 @@ fn start(address: &str) -> u32 {
 fn take_one_connection(tricks: &[String]) {
     if let Some(address) = tricks.iter().find_map(|trick| trick.strip_prefix("silent:")) {
         let _connected = TcpStream::connect(address).unwrap();
-        thread::sleep(std::time::Duration::MAX);
+        thread::sleep(FROZEN);
     }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     println!("listening at {}", listener.local_addr().unwrap());
