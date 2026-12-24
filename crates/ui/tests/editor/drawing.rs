@@ -6,10 +6,12 @@ use gpui::{px, size};
 use ui::Language;
 #[cfg(target_os = "linux")]
 use {
-    gpui::{HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, point, prelude::*},
+    gpui::{
+        Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, point, prelude::*,
+    },
     proptest::prelude::*,
     std::sync::Arc,
-    text::Buffer,
+    text::{Buffer, Selection},
     ui::Editor,
 };
 
@@ -161,6 +163,14 @@ fn colours_reach_the_screen() {
 }
 
 #[test]
+fn each_line_has_its_own_colours() {
+    let painted = paint("// note\nlet a = 1;", Some(Language::Rust), WIDTH);
+    let colour_of = |character| painted.iter().find(|painted| painted.character == character).unwrap().colour;
+    assert_eq!(colour_of('/'), colour_of('n'));
+    assert_eq!(colour_of('l'), Some(gpui::rgb(0xd29bd0).into()), "the colour of a keyword, not of the comment");
+}
+
+#[test]
 fn the_number_of_the_line_with_the_caret_stands_out() {
     let painted = paint("a\nb\nc", None, WIDTH);
     let colours: Vec<_> = painted.iter().filter(|painted| painted.column == 1).map(|painted| painted.colour).collect();
@@ -191,6 +201,34 @@ proptest! {
         }
         let editor = window.root(&mut cx).unwrap();
         prop_assert_eq!(cx.update(|cx| editor.read(cx).buffer().text()), text);
+    }
+}
+
+/// The width of real letters is not a round number, so many of them can end just before the place where they should.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tab_has_a_width_and_ends_at_a_tab_stop_with_real_fonts() {
+    for length in 1..=80 {
+        let mut buffer = Buffer::new(&format!("{}\ty", "x".repeat(length))).unwrap();
+        let carets = [0, length, length + 1].map(|place| Selection { anchor: place, head: place });
+        buffer.set_selections(carets.to_vec()).unwrap();
+
+        let mut cx =
+            REAL_FONTS.with(|fonts| HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None)));
+        let window = cx.open_window(size(px(1000.0), px(LINE)), |window, cx| {
+            let editor = cx.new(|cx| Editor::new(buffer, None, cx));
+            window.focus(&editor.focus_handle(cx), cx);
+            editor
+        });
+        cx.run_until_parked();
+        let quads = cx.update_window(window.unwrap().into(), |_, window, _| window.painted_quads()).unwrap();
+        let carets = quads.iter().filter(|quad| quad.background.as_solid() == Some(gpui::white()));
+        let mut carets: Vec<f32> = carets.map(|quad| quad.bounds.origin.x.as_f32()).collect();
+        carets.sort_by(f32::total_cmp);
+        let [start, tab, end] = carets[..] else { panic!("{carets:?}") };
+        let column = (tab - start) / length as f32;
+        let expected = (length / 4 + 1) * 4;
+        assert!(((end - start) / column - expected as f32).abs() < 0.25, "a tab after {length} letters: {carets:?}");
     }
 }
 

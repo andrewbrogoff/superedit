@@ -6,9 +6,9 @@
 //! In the test window every character is 8.4 pixels wide, an emoji twice that, and a line is 20 pixels high.
 
 use gpui::{
-    Entity, Focusable, Hsla, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Size, TestAppContext, VisualTestContext, point, px,
-    size,
+    App, Context, Entity, Focusable, Hsla, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Size, TestAppContext,
+    VisualTestContext, Window, point, px, size,
 };
 use std::time::Duration;
 use text::{Buffer, Selection};
@@ -87,6 +87,39 @@ impl Screen {
     pub fn shows(&mut self, marked: &str) -> &mut Self {
         assert_eq!(self.marked(), marked);
         self
+    }
+}
+
+/// Lets several things happen before the window is drawn again, as in a real program. The test window draws after each update.
+pub struct Now<'a> {
+    window: &'a mut Window,
+    cx: &'a mut App,
+}
+
+impl Screen {
+    pub fn at_once(&mut self, happen: impl FnOnce(&Self, &mut Now)) {
+        let mut cx = self.cx.clone();
+        cx.update(|window, cx| happen(self, &mut Now { window, cx }));
+        self.cx.run_until_parked();
+    }
+}
+
+impl Now<'_> {
+    pub fn key(&mut self, _: &Screen, key: &'static str) {
+        self.window.dispatch_keystroke(Keystroke::parse(key).unwrap(), self.cx);
+    }
+
+    pub fn send(&mut self, _: &Screen, event: impl InputEvent) {
+        self.window.dispatch_event(event.to_platform_input(), self.cx);
+    }
+
+    /// Calls the editor directly, as GPUI does for the input method.
+    pub fn editor<R>(
+        &mut self,
+        screen: &Screen,
+        call: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>) -> R,
+    ) -> R {
+        screen.editor.update(self.cx, |editor, cx| call(editor, self.window, cx))
     }
 }
 

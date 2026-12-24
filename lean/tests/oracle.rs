@@ -83,6 +83,7 @@ enum Operation {
     Edit(Vec<(usize, usize, String)>),
     Undo,
     Redo,
+    Cancel,
 }
 
 /// A text and what is done to it. Some edits reach past the end or overlap, so that refusing them is compared too.
@@ -92,6 +93,7 @@ fn any_session() -> impl Strategy<Value = (String, Vec<Operation>)> {
         4 => vec((0..20usize, 0..3usize, text), 1..4).prop_map(Operation::Edit),
         3 => Just(Operation::Undo),
         2 => Just(Operation::Redo),
+        1 => Just(Operation::Cancel),
     ];
     ("[a-cé😀\r\n]{0,30}", vec(operation, 0..16))
 }
@@ -114,6 +116,10 @@ fn edit_undo_and_recover((original, operations): (String, Vec<Operation>)) -> (S
             Operation::Redo => {
                 question += " | redo";
                 buffer.redo()
+            }
+            Operation::Cancel => {
+                question += " | cancel";
+                buffer.cancel()
             }
         };
         // A change without edits means that nothing happened, so there is nothing to write in the journal.

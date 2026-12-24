@@ -88,8 +88,76 @@ fn a_cancelled_composition_leaves_no_trace() {
         });
         screen.shows("|a]");
         assert_eq!(screen.underlined(), 0);
+        screen.press("ctrl-y").shows("|a]");
+        assert_eq!(screen.text(), "a", "a cancelled text must not come back");
         screen.press("ctrl-z").shows("|");
     }
+}
+
+#[test]
+fn a_refused_composition_is_taken_back_as_a_whole() {
+    let full = format!("[z|{}", "x".repeat(text::MAX_BYTES - 1));
+    type Refused = fn(&mut Screen);
+    let refused: [Refused; 2] = [|screen| _ = screen.compose("ni", None), |screen| _ = screen.commit("你")];
+    for refused in refused {
+        let mut screen = Screen::open(&full);
+        screen.compose("n", None);
+        refused(&mut screen);
+        assert!(screen.cx.has_pending_prompt());
+        assert!(screen.marked() == full, "part of the composition is still there");
+        assert_eq!(screen.system(|system| system.marked_text_range()), None);
+        // The system does not know, and cancels later.
+        screen.commit("").press("ctrl-y ctrl-z");
+        assert!(screen.marked() == full);
+    }
+}
+
+#[test]
+fn selecting_all_ends_a_composition() {
+    let mut screen = Screen::open("a|b");
+    screen.compose("ni", None).press("ctrl-a").shows("[anib|");
+    assert_eq!(screen.underlined(), 0);
+    screen.compose("x", None).shows("x|");
+}
+
+/// The list of choices is shown at the caret that was added last, and there is only one list.
+#[test]
+fn the_system_is_told_about_the_caret_that_was_added_last() {
+    let mut screen = Screen::open("a|b\nab\na|b");
+    let middle = screen.place(1, 1.0);
+    screen.click(middle, gpui::Modifiers::alt()).shows("a|b\na|b\na|b");
+    assert_eq!(screen.system(|system| system.selected_text_range(false)).unwrap().range, 4..4);
+    screen.compose("ni", None).shows("ani|b\nani|b\nani|b");
+    assert_eq!(screen.system(|system| system.marked_text_range()), Some(6..8));
+    assert_eq!(screen.system(|system| system.selected_text_range(false)).unwrap().range, 8..8);
+}
+
+/// An emoji takes two of the units that the system counts in.
+#[test]
+fn a_composition_can_have_an_emoji() {
+    let mut screen = Screen::open("|");
+    screen.compose("😀a😀", Some(2..3)).shows("😀[a|😀");
+    assert_eq!(screen.system(|system| system.marked_text_range()), Some(0..5));
+    screen.compose("😀a", Some(3..3)).shows("😀a|").commit("😀").shows("😀|");
+}
+
+#[test]
+fn a_range_that_ends_before_it_starts_counts_as_none() {
+    let reversed = Range { start: 3, end: 1 };
+    let mut screen = Screen::open("abcd|");
+    screen.system(|system| system.replace_text_in_range(Some(reversed.clone()), "e"));
+    screen.shows("abcde|");
+    screen.system(|system| system.replace_and_mark_text_in_range(Some(reversed.clone()), "f", None));
+    screen.shows("abcdef|");
+    assert!(!screen.cx.has_pending_prompt());
+    assert_eq!(screen.system(|system| system.text_for_range(reversed, &mut None)), None);
+}
+
+/// With the text still selected, the next letter would replace it.
+#[test]
+fn doing_a_composition_again_puts_the_caret_behind_it() {
+    let mut screen = Screen::open("[old|");
+    screen.compose("ni", None).commit("你").press("ctrl-z").shows("[old|").press("ctrl-y").shows("你|");
 }
 
 /// Windows sends this now and then without any composition.

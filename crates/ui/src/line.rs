@@ -42,7 +42,8 @@ impl Line {
             let end = x + shaped.width();
             pieces.push(Piece { start, x, shaped });
             start += piece.len() + 1;
-            x = tab * ((end / tab).floor() + 1.0);
+            // Half a column more, because the letters can end just before a tab stop. The tab would have no width there.
+            x = tab * (((end + tab / 8.0) / tab).floor() + 1.0);
         }
         Self { text, pieces }
     }

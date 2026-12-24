@@ -36,6 +36,8 @@ pub(crate) struct Screen {
     /// The part of the window that shows text, to the right of the line numbers.
     pub area: Bounds<Pixels>,
     pub line_height: Pixels,
+    /// The version of the text that was drawn.
+    version: u64,
     rows: Vec<Row>,
     /// How far the text is scrolled sideways.
     left: Pixels,
@@ -123,6 +125,11 @@ pub(crate) fn code_font(cx: &App) -> Font {
 }
 
 impl Editor {
+    /// Whether the text on the screen is the newest. If not, the places in [`Screen`] are not those of the text.
+    pub(crate) fn is_drawn(&self) -> bool {
+        self.screen.version == self.buffer.version()
+    }
+
     /// Finds what is in view, and where.
     fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
         let line_height = window.line_height();
@@ -154,7 +161,7 @@ impl Editor {
         // One column more than the text, so that a caret at the end is in view too.
         let width_of = |row: &Row| row.line.width() + column * (row.mark().chars().count() + 1) as f32;
         let widest = rows.iter().map(width_of).max().unwrap_or_default();
-        self.screen = Screen { area, line_height, rows, left: px(0.0) };
+        self.screen = Screen { area, line_height, version: self.buffer.version(), rows, left: px(0.0) };
         if reveal && let Some(place) = self.screen.place_of(lead) {
             let x = place.x - area.left();
             self.left = self.left.max(x + column - area.size.width).min(x);

@@ -23,7 +23,19 @@ pub(crate) struct Drag {
 }
 
 impl Editor {
-    pub(crate) fn mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_drawn() {
+            return self.start_drag(event, cx);
+        }
+        // The text was edited since the last drawing. GPUI draws first if a key is pressed, but not if the mouse is.
+        let (editor, event) = (cx.entity(), event.clone());
+        window.defer(cx, move |window, cx| {
+            window.draw(cx).clear(cx);
+            editor.update(cx, |editor, cx| editor.start_drag(&event, cx));
+        });
+    }
+
+    fn start_drag(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         let lead = self.lead();
         let mut others = Vec::new();
         let mut origin = self.unit_at(event.position, event.click_count);
@@ -66,7 +78,6 @@ impl Editor {
         let mut selections = drag.others.clone();
         selections.push(selection);
         self.select(selections);
-        self.composing.clear();
         cx.notify();
         // Selections that touch have become one, so this looks for the one that the mouse is in.
         let reached = |other: &Selection| range_of(other).end >= selection.head;

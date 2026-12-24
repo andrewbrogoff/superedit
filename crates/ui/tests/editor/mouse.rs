@@ -1,7 +1,11 @@
 //! Clicking, dragging and scrolling.
 
-use crate::screen::{COLUMN, LINE, Screen};
-use gpui::{Modifiers, MouseMoveEvent, ScrollDelta, ScrollEvent, point, px, size};
+use crate::screen::{COLUMN, LINE, Now, Screen};
+use gpui::{
+    EntityInputHandler, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, point, px, size,
+};
+use proptest::prelude::*;
 use std::time::Duration;
 
 #[test]
@@ -189,4 +193,150 @@ fn a_text_that_fits_does_not_scroll() {
     let mut screen = Screen::with("|a\nb", None, size(px(800.0), px(200.0)));
     wheel(&mut screen, ScrollDelta::Lines(point(-5.0, -5.0)), Modifiers::none());
     assert_eq!(screen.carets(), [(0, 0)]);
+}
+
+/// The place where a drag started may be gone, so the rest of the drag selects nothing.
+#[test]
+fn an_edit_ends_a_drag() {
+    for key in ["backspace", "ctrl-z", "ctrl-v"] {
+        let mut screen = Screen::open("[abc|");
+        screen.press("ctrl-c end").type_text("def");
+        let (start, end) = (screen.place(0, 0.0), screen.place(0, 6.0));
+        screen.mouse_down(end, 1, Modifiers::none()).drag(start).shows("|abcdef]").press(key);
+        let edited = screen.marked();
+        assert_ne!(screen.text(), "abcdef", "{key}");
+        screen.drag(end).drag(start).drag(end).mouse_up(end).shows(&edited);
+    }
+}
+
+/// GPUI draws the window before it passes on a key, but not before a click. So the last drawing can be older than the text.
+#[test]
+fn a_click_right_after_an_edit_goes_where_the_new_text_is() {
+    // Before the edit, the click would be in the middle of a character, or after the end.
+    for (text, column, clicks, expected) in
+        [("x|жжжж", 2.0, 1, "жж|жж"), ("one |two", 7.0, 1, "onetwo|"), ("a |one two", 1.0, 2, "[aone| two")]
+    {
+        let mut screen = Screen::open(text);
+        let place = screen.place(0, column);
+        screen.at_once(|screen, now| {
+            now.key(screen, "backspace");
+            now.send(screen, mouse_down(place, clicks));
+            now.send(screen, MouseUpEvent { position: place, ..Default::default() });
+        });
+        screen.shows(expected);
+        screen.send(MouseMoveEvent { position: point(px(0.0), px(0.0)), ..Default::default() }).shows(expected);
+    }
+}
+
+/// X11 does this if the user clicks after pressing a dead key.
+#[test]
+fn a_click_right_after_a_committed_dead_key_goes_where_the_new_text_is() {
+    let mut screen = Screen::open("|ab");
+    let place = screen.place(0, 2.0);
+    screen.at_once(|screen, now| {
+        now.editor(screen, |editor, window, cx| editor.replace_text_in_range(None, "´", window, cx));
+        now.send(screen, mouse_down(place, 1));
+    });
+    screen.shows("´a|b");
+}
+
+#[test]
+fn what_is_under_the_mouse_is_unknown_until_the_new_text_is_drawn() {
+    let mut screen = Screen::open("x|жжжж");
+    let place = screen.place(0, 3.0);
+    screen.at_once(|screen, now| {
+        now.key(screen, "backspace");
+        let index = now.editor(screen, |editor, window, cx| editor.character_index_for_point(place, window, cx));
+        assert_eq!(index, None);
+    });
+}
+
+fn mouse_down(position: Point<Pixels>, click_count: usize) -> MouseDownEvent {
+    MouseDownEvent { position, click_count, button: MouseButton::Left, ..Default::default() }
+}
+
+/// Something that the system sends.
+#[derive(Clone, Debug)]
+enum Event {
+    Key(&'static str),
+    Down(Point<Pixels>, usize, Modifiers),
+    Move(Point<Pixels>),
+    Up(Point<Pixels>),
+    Wheel(f32),
+    Write(Option<(usize, usize)>, &'static str),
+    Compose(Option<(usize, usize)>, &'static str, Option<(usize, usize)>),
+    Unmark,
+    Ask(Point<Pixels>, (usize, usize)),
+}
+
+fn event() -> impl Strategy<Value = Event> {
+    let keys = "left down shift-right ctrl-right pagedown home ctrl-a escape enter tab backspace ctrl-backspace delete ctrl-z \
+        ctrl-y ctrl-c ctrl-x ctrl-v ctrl-alt-down ctrl-alt-up";
+    let place = || (0.0..300.0f32, -30.0..100.0f32).prop_map(|(x, y)| point(px(x), px(y)));
+    let units = || (0..20usize, 0..20usize);
+    let text = || prop::sample::select(vec!["", "a", "é", "😀", "你好", "\n"]);
+    let modifiers = prop::sample::select(vec![Modifiers::none(), Modifiers::shift(), Modifiers::alt()]);
+    prop_oneof![
+        4 => prop::sample::select(keys.split_whitespace().collect::<Vec<_>>()).prop_map(Event::Key),
+        3 => (place(), 1..4usize, modifiers).prop_map(|(place, clicks, modifiers)| Event::Down(place, clicks, modifiers)),
+        3 => place().prop_map(Event::Move),
+        1 => place().prop_map(Event::Up),
+        1 => (-50.0..50.0f32).prop_map(Event::Wheel),
+        2 => (prop::option::of(units()), text()).prop_map(|(range, text)| Event::Write(range, text)),
+        3 => (prop::option::of(units()), text(), prop::option::of(units()))
+            .prop_map(|(range, text, selected)| Event::Compose(range, text, selected)),
+        1 => Just(Event::Unmark),
+        1 => (place(), units()).prop_map(|(place, range)| Event::Ask(place, range)),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(300))]
+
+    /// Between two drawings, anything can come in any order. A crash would lose the text.
+    #[test]
+    fn no_order_of_events_crashes_the_editor(turns in prop::collection::vec(prop::collection::vec(event(), 1..4), 1..20)) {
+        let original = "one жжжж\r\n\t😀 two\n\nthree(four)\nfive";
+        let mut screen = Screen::with(&format!("|{original}"), None, size(px(300.0), px(3.0 * LINE)));
+        for events in turns {
+            screen.at_once(|screen, now| events.into_iter().for_each(|event| now.happen(screen, event)));
+        }
+        for _ in 0..100 {
+            screen.press("ctrl-z");
+        }
+        prop_assert_eq!(screen.text(), original);
+    }
+}
+
+impl Now<'_> {
+    fn happen(&mut self, screen: &Screen, event: Event) {
+        let range = |(start, end)| start..end;
+        match event {
+            Event::Key(key) => self.key(screen, key),
+            Event::Down(place, clicks, modifiers) => {
+                self.send(screen, MouseDownEvent { modifiers, ..mouse_down(place, clicks) });
+            }
+            Event::Move(position) => {
+                let pressed_button = Some(MouseButton::Left);
+                self.send(screen, MouseMoveEvent { position, pressed_button, ..Default::default() });
+            }
+            Event::Up(position) => self.send(screen, MouseUpEvent { position, ..Default::default() }),
+            Event::Wheel(y) => {
+                let delta = ScrollDelta::Pixels(point(px(0.0), px(y)));
+                self.send(screen, ScrollEvent { delta, ..Default::default() });
+            }
+            Event::Write(units, text) => self.editor(screen, |editor, window, cx| {
+                editor.replace_text_in_range(units.map(range), text, window, cx);
+            }),
+            Event::Compose(units, text, selected) => self.editor(screen, |editor, window, cx| {
+                editor.replace_and_mark_text_in_range(units.map(range), text, selected.map(range), window, cx);
+            }),
+            Event::Unmark => self.editor(screen, |editor, window, cx| editor.unmark_text(window, cx)),
+            Event::Ask(place, units) => self.editor(screen, |editor, window, cx| {
+                editor.character_index_for_point(place, window, cx);
+                editor.bounds_for_range(range(units), window.bounds(), window, cx);
+                editor.text_for_range(range(units), &mut None, window, cx);
+            }),
+        }
+    }
 }

@@ -28,6 +28,8 @@ fn at_another_number_of_carets_each_gets_everything() {
 fn pasting_replaces_what_is_selected() {
     let mut screen = Screen::open("[a| [b|");
     screen.press("ctrl-c ctrl-v").shows("a| b|").press("ctrl-z").shows("[a| [b|");
+    // With the pasted text selected, the next letter would replace it.
+    screen.press("ctrl-y").shows("a| b|");
 }
 
 #[test]
@@ -63,8 +65,68 @@ fn without_a_selection_whole_lines_are_copied_and_pasted_above() {
     screen.press("ctrl-x").shows("|two\n|");
 
     let mut screen = Screen::open("one\ntw|o");
-    screen.press("ctrl-c ctrl-v").shows("one\ntwo\n|two");
-    screen.press("shift-end ctrl-v").shows("one\ntwo\ntwo\n|");
+    screen.press("ctrl-c ctrl-v").shows("one\ntwo\ntw|o");
+    screen.press("shift-end ctrl-v").shows("one\ntwo\ntwtwo\n|");
+}
+
+#[test]
+fn pasted_lines_leave_the_carets_in_their_columns() {
+    let mut screen = Screen::open("a|b|c");
+    screen
+        .press("ctrl-c ctrl-v")
+        .shows("abc\na|b|c")
+        .press("ctrl-z")
+        .shows("a|b|c")
+        .press("ctrl-y")
+        .shows("abc\na|b|c");
+
+    // Two lines at two carets: each gets its own. At three, each gets both.
+    let mut screen = Screen::open("on|e\ntw|o\nthree");
+    screen.press("ctrl-c ctrl-v").shows("one\non|e\ntwo\ntw|o\nthree");
+    let mut screen = Screen::open("on|e\ntw|o\nthree");
+    screen.press("ctrl-c ctrl-alt-down ctrl-v").shows("one\ntwo\non|e\none\ntwo\ntw|o\none\ntwo\nth|ree");
+}
+
+#[test]
+fn pasted_lines_that_are_too_large_leave_everything_as_it_was() {
+    let half = "x".repeat(text::MAX_BYTES / 2 - 1);
+    for places in ["a|b|c", "a|\nb|\nc|"] {
+        let mut screen = Screen::open(&format!("|{half}\n{half}"));
+        screen.press("ctrl-c");
+        // One line for each place would fit alone, but not together with what is there.
+        let mut other = Screen::open(&format!("{places}\n{half}"));
+        other.cx.write_to_clipboard(screen.cx.read_from_clipboard().unwrap());
+        other.press("ctrl-v");
+        assert!(other.cx.has_pending_prompt());
+        assert!(other.marked() == format!("{places}\n{half}"));
+    }
+}
+
+#[test]
+fn copied_lines_can_fill_a_document_exactly() {
+    let half = "x".repeat(text::MAX_BYTES / 2 - 1);
+    let mut screen = Screen::open(&format!("|{half}\n|{half}\n"));
+    screen.press("ctrl-c ctrl-a backspace").shows("|").press("ctrl-v");
+    assert!(!screen.cx.has_pending_prompt());
+    assert!(screen.text() == format!("{half}\n{half}\n"));
+}
+
+/// The lines may come from a document with other line endings.
+#[test]
+fn pasted_text_gets_the_line_endings_of_the_document() {
+    let copied = |marked: &str| {
+        let mut screen = Screen::open(marked);
+        screen.press("ctrl-c").cx.read_from_clipboard().unwrap()
+    };
+    for (from, to, expected) in [
+        ("on|e\ntwo", "a|\r\n", "one\r\na|\r\n"),
+        ("on|e\nt|wo", "a|\r\nb|", "one\r\na|\r\ntwo\r\nb|"),
+        ("[a\nb| [c|", "|\r\n|", "a\r\nb|\r\nc|"),
+    ] {
+        let mut screen = Screen::open(to);
+        screen.cx.write_to_clipboard(copied(from));
+        screen.press("ctrl-v").shows(expected);
+    }
 }
 
 #[test]

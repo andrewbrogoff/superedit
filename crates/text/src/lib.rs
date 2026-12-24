@@ -74,7 +74,7 @@ pub enum Group {
     /// One undo takes back this edit together with the one before it.
     ///
     /// Typing and deleting at the carets still start a new step if, since the last edit, a caret was moved, something was
-    /// undone or redone, or the document was saved. [`Buffer::edit`] always joins, because it does not depend on the carets:
+    /// undone or redone, or the document was saved. [`Buffer::edit`] and [`Buffer::replace`] always join, because the caller names the places:
     /// an input method moves the caret within the word it is composing, and the whole word must be one step.
     Join,
 }

@@ -162,7 +162,7 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
     if model.moves.is_empty() {
         model.moved_from = before.clone();
     }
-    match choices.byte() % 16 {
+    match choices.byte() % 17 {
         0..4 => {
             let insert = choices.text(3);
             let group = choices.group();
@@ -217,12 +217,17 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
             sorted.sort_by_key(|edit| (edit.range.start, edit.range.end));
             let valid = edits.iter().all(|edit| model.text.get(edit.range.clone()).is_some())
                 && sorted.is_sorted_by(|one, next| one.range.end <= next.range.start);
-            match buffer.edit(edits, group) {
+            let puts_carets = choices.byte().is_multiple_of(2);
+            let result = if puts_carets { buffer.replace(edits, group) } else { buffer.edit(edits, group) };
+            match result {
                 Ok(change) => {
                     assert!(valid, "accepted bad edits: {sorted:?}");
                     sorted.retain(|edit| !edit.range.is_empty() || !edit.insert.is_empty());
                     assert_eq!(change.edits, sorted);
                     model.record(buffer, &change, before, group == Group::Join);
+                    if puts_carets && !change.edits.is_empty() {
+                        model.expect_carets(buffer, &change);
+                    }
                 }
                 Err(error) => assert!(!valid, "{error:?} for {sorted:?}"),
             }
@@ -268,6 +273,14 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
             model.burst_over = true;
             model.moves.push((motion, extend));
             model.expect_motion(buffer, &before, motion, extend);
+        }
+        15 => {
+            let change = buffer.cancel();
+            assert_eq!(change.is_some(), !model.undo.is_empty());
+            if let (Some(change), Some([moment, _])) = (change, model.undo.pop()) {
+                model.return_to(buffer, &change, &moment);
+                model.redo.clear();
+            }
         }
         _ => {
             // Usually the current version; sometimes an older one, as when the user types while a save is running.
@@ -341,13 +354,16 @@ impl Model {
         self.moves.clear();
     }
 
-    /// After typing, there is a caret behind each edit and nothing is selected.
+    /// After typing, there is a caret behind each edit and nothing is selected. Edits that touch share the last one's caret.
     fn expect_carets(&self, buffer: &Buffer, change: &Change) {
         assert!(buffer.selections().iter().all(|caret| caret.anchor == caret.head));
         let (mut added, mut removed) = (0, 0);
-        for edit in &change.edits {
+        for (index, edit) in change.edits.iter().enumerate() {
             added += edit.insert.len();
             removed += edit.range.len();
+            if change.edits.get(index + 1).is_some_and(|next| next.range.start == edit.range.end) {
+                continue;
+            }
             let mut caret = edit.range.start + added + edit.range.len() - removed;
             if splits_crlf(&self.text, caret) {
                 caret -= 1;

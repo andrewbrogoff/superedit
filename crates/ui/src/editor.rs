@@ -3,7 +3,8 @@
 //! The document itself is a [`Buffer`], which knows all about text, carets and undo. This file connects it to the keyboard. The other
 //! files add to the same [`Editor`]: `mouse` for the mouse, `input` for typed characters and input methods, and `drawing` for painting.
 //!
-//! Every edit ends in [`Editor::changed`], and everything that moves a caret ends in [`Editor::moved`].
+//! Every edit ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse and
+//! "select all" do not, because there the view should stay where it is.
 
 use crate::drawing::{self, Screen};
 use crate::highlight::{Highlighter, Language};
@@ -19,7 +20,7 @@ use std::{
     ops::Range,
     time::{Duration, Instant},
 };
-use text::{Buffer, Change, Edit, EditError, Group, Motion, Point, Selection};
+use text::{Buffer, Change, Edit, EditError, Group, MAX_BYTES, Motion, Point, Selection};
 
 /// Typing goes into one undo step until there is a pause this long.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -115,6 +116,7 @@ impl Editor {
                 highlighter.follow(change);
             }
             self.parse(cx);
+            self.drag = None; // Its offsets are from before the change.
         }
         self.moved(cx);
     }
@@ -165,8 +167,9 @@ impl Editor {
         selections[self.lead.min(selections.len() - 1)]
     }
 
-    /// Selects places that are known to be in the document.
+    /// Selects places that are known to be in the document. This ends a composition.
     pub(crate) fn select(&mut self, selections: Vec<Selection>) {
+        self.composing.clear();
         self.buffer.set_selections(selections).expect("the places come from the document itself");
     }
 
@@ -312,7 +315,7 @@ impl Editor {
 /// The clipboard.
 ///
 /// Several selections are copied one per line. Pasted at as many carets, each caret gets its own piece; otherwise every caret gets them all.
-/// If nothing is selected, the lines of the carets are copied, and they are pasted above the line of the caret.
+/// If nothing is selected, the lines of the carets are copied, and they are pasted above the lines of the carets.
 impl Editor {
     fn copy(&mut self, _: &keys::Copy, _: &mut Window, cx: &mut Context<Self>) {
         self.copy_places(cx);
@@ -348,27 +351,46 @@ impl Editor {
     fn paste(&mut self, _: &keys::Paste, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
         let Some(text) = item.text() else { return };
-        // Text from another program is cut into lines.
-        let copied = item.metadata().and_then(|copied| serde_json::from_str(copied).ok());
-        let copied =
-            copied.unwrap_or_else(|| Copied { pieces: text.lines().map(String::from).collect(), whole_lines: false });
-
-        let mut places: Vec<_> = self.buffer.selections().iter().map(range_of).collect();
-        if copied.whole_lines && places.iter().all(Range::is_empty) {
-            self.buffer.move_selections(Motion::LineStart, false);
-            places = self.buffer.selections().iter().map(range_of).collect();
-        }
-        if places.len() == 1 || places.len() != copied.pieces.len() {
-            let result = self.buffer.insert(&text, Group::New);
-            return self.finish_single_edit(result, window, cx);
-        }
-        let edits = places.into_iter().zip(copied.pieces).map(|(range, insert)| Edit { range, insert }).collect();
-        let result = self.buffer.edit(edits, Group::New);
-        if result.is_ok() {
-            // An edit keeps the replaced text selected.
-            self.select(self.buffer.selections().iter().map(|pasted| caret(range_of(pasted).end)).collect());
-        }
+        let copied: Option<Copied> = item.metadata().and_then(|copied| serde_json::from_str(copied).ok());
+        let selections = self.buffer.selections();
+        let result = match copied {
+            Some(Copied { pieces, whole_lines: true }) if selections.iter().all(|one| range_of(one).is_empty()) => {
+                self.paste_lines(&text, pieces)
+            }
+            Some(Copied { pieces, .. }) if pieces.len() == selections.len() => self.paste_pieces(pieces),
+            // Text from another program is cut into lines.
+            None if selections.len() > 1 && text.lines().count() == selections.len() => {
+                self.paste_pieces(text.lines().map(String::from).collect())
+            }
+            _ => self.buffer.insert(&text, Group::New),
+        };
         self.finish_single_edit(result, window, cx);
+    }
+
+    /// Replaces each selection with its own piece.
+    fn paste_pieces(&mut self, pieces: Vec<String>) -> Result<Change, EditError> {
+        let ranges = self.buffer.selections().iter().map(range_of);
+        let inserts = pieces.iter().map(|piece| self.buffer.with_line_endings(piece));
+        let edits = ranges.zip(inserts).map(|(range, insert)| Edit { range, insert }).collect();
+        self.buffer.replace(edits, Group::New)
+    }
+
+    /// Inserts copied lines above the lines of the carets. The carets stay where they are in their own lines.
+    fn paste_lines(&mut self, text: &str, mut pieces: Vec<String>) -> Result<Change, EditError> {
+        let start_of_line = |caret: &Selection| self.whole_line(self.line_of(caret.head)).start;
+        let mut starts: Vec<_> = self.buffer.selections().iter().map(start_of_line).collect();
+        starts.dedup();
+        if pieces.len() != starts.len() {
+            // Checked before the text is copied for each place, which could need more memory than there is.
+            if self.buffer.with_line_endings(text).len().saturating_mul(starts.len()) > MAX_BYTES {
+                return Err(EditError::TooLarge);
+            }
+            pieces = vec![text.into(); starts.len()];
+        }
+        let inserts = pieces.iter().map(|piece| self.buffer.with_line_endings(piece));
+        let edits =
+            starts.into_iter().zip(inserts).map(|(start, insert)| Edit { range: start..start, insert }).collect();
+        self.buffer.edit(edits, Group::New)
     }
 }
 

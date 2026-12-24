@@ -194,7 +194,21 @@ impl Buffer {
     /// Makes edits at given places, all at once. They may be in any order, and every offset is into the text as it is now.
     ///
     /// Insertions at the same place keep their order. Selections move along with the text around them.
-    pub fn edit(&mut self, mut edits: Vec<Edit>, group: Group) -> Result<Change, EditError> {
+    pub fn edit(&mut self, edits: Vec<Edit>, group: Group) -> Result<Change, EditError> {
+        let edits = self.check_edits(edits)?;
+        Ok(self.commit(edits, self.selections.clone(), group))
+    }
+
+    /// Like [`Buffer::edit`], but puts a caret behind each edit, as typing does. Redo brings these carets back.
+    /// Edits that touch each other get one caret, behind the last of them.
+    pub fn replace(&mut self, edits: Vec<Edit>, group: Group) -> Result<Change, EditError> {
+        let edits = self.check_edits(edits)?;
+        let carets = carets_behind(&edits);
+        Ok(self.commit(edits, carets, group))
+    }
+
+    /// Sorts edits, and refuses them if they cannot all be made.
+    fn check_edits(&self, mut edits: Vec<Edit>) -> Result<Vec<Edit>, EditError> {
         for Edit { range, .. } in &edits {
             if range.start > range.end {
                 return Err(EditError::OutOfBounds);
@@ -209,7 +223,7 @@ impl Buffer {
         let removed: usize = edits.iter().map(|edit| edit.range.len()).sum();
         let inserted: usize = edits.iter().map(|edit| edit.insert.len()).sum();
         check_size(self.len() - removed + inserted)?;
-        Ok(self.commit(edits, self.selections.clone(), group))
+        Ok(edits)
     }
 
     /// Replaces every selection with `text`, as typing and pasting do. The only possible error is [`EditError::TooLarge`].
@@ -218,13 +232,18 @@ impl Buffer {
     pub fn insert(&mut self, text: &str, group: Group) -> Result<Change, EditError> {
         // A paste can be far larger than any document. At least half of it is left once its line endings are converted.
         check_size(text.len().div_ceil(2))?;
-        let text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', &self.line_ending());
+        let text = self.with_line_endings(text);
         let removed: usize = self.selections.iter().map(|selection| selection.range().len()).sum();
         // Checked before `text` is copied for each caret: a large paste at many carets could need more memory than there is.
         check_size(self.len() - removed + text.len() * self.selections.len())?;
         let ranges = self.selections.iter().map(Selection::range);
         let edits = ranges.map(|range| Edit { range, insert: text.clone() }).collect();
         Ok(self.type_over(edits, group))
+    }
+
+    /// Returns `text` with the line endings of the document, which are those of its first line.
+    pub fn with_line_endings(&self, text: &str) -> String {
+        text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', &self.line_ending())
     }
 
     /// Deletes every selection. A plain caret deletes what `motion` would move over: `Left` is the Backspace key.
@@ -258,9 +277,18 @@ impl Buffer {
         Some(change)
     }
 
+    /// Takes back the last undo step and forgets it, as if it had never been made. `None` if there is nothing to undo.
+    ///
+    /// This is for text that an input method wrote and then gave up.
+    pub fn cancel(&mut self) -> Option<Change> {
+        let change = self.undo()?;
+        self.redo.clear();
+        Some(change)
+    }
+
     /// Makes edits that put a caret after each of them.
     fn type_over(&mut self, edits: Vec<Edit>, group: Group) -> Change {
-        let carets = edits.iter().map(|edit| Selection::over(edit.range.end..edit.range.end)).collect();
+        let carets = carets_behind(&edits);
         self.commit(edits, carets, if self.burst_over { Group::New } else { group })
     }
 
@@ -338,6 +366,11 @@ impl Buffer {
     fn state(&self) -> u64 {
         self.undo.last().map_or(0, |step| step.change.after)
     }
+}
+
+/// The places in the old text from which [`follow`] leads to the end of each edit.
+fn carets_behind(edits: &[Edit]) -> Vec<Selection> {
+    edits.iter().map(|edit| Selection::over(edit.range.end..edit.range.end)).collect()
 }
 
 fn check_size(bytes: usize) -> Result<(), EditError> {

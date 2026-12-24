@@ -42,7 +42,7 @@ An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crat
 Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
 
 With a dead key or an input method, the system calls `replace_and_mark_text_in_range` instead. The text goes into the document at once, but it is
-underlined, and the next call replaces it. All of that is one undo step.
+underlined, and the next call replaces it. All of that is one undo step, and `Buffer::cancel` takes it back if the user gives up.
 
 ## Drawing the document
 
@@ -51,6 +51,7 @@ underlined, and the next call replaces it. All of that is one undo step.
    [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
 3. The result is a `Screen`. `paint` draws it: line numbers, selections, text, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
+   If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
 
 ## Colouring code
 
