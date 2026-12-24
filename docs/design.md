@@ -264,7 +264,8 @@ impl Repo {
   A diff must not lock the repository, and `GIT_OPTIONAL_LOCKS=0` alone does not stop that; `diff.autoRefreshIndex=false` does.
   `status --no-renames --untracked-files=all` shows a rename as a deletion and an addition, each staged on its own.
   File-mode changes are left out of a hunk patch, and a file that became a link is staged only whole. Whole files, also new and binary ones, are staged with
-  `git update-index --add --remove --replace` and unstaged with `git --literal-pathspecs reset`. `git add` would also stage a folder that took the place of a deleted file.
+  `git --literal-pathspecs add` and unstaged with `git --literal-pathspecs reset`. If a folder took the place of a deleted file, `git add` would also stage
+  what is in the folder, so that deletion alone is staged with `git update-index --remove`.
 - **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
 

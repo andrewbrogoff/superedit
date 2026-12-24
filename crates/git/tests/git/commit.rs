@@ -71,6 +71,19 @@ fn a_commit_that_git_refuses_says_why() {
     });
 }
 
+/// Git does not store content that it finds in the other place, and this commit would be broken without that place.
+#[test]
+fn a_commit_is_complete_even_if_git_was_told_of_another_store() {
+    isolated("", &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", "other/.git/objects")], |sandbox| {
+        sandbox.git(&["init", "--quiet", "other"]);
+        sandbox.git_with_input(&["-C", "other", "hash-object", "-w", "--stdin"], b"content\n");
+        sandbox.write("file", "content\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        commit(&sandbox, "message");
+        sandbox.git(&["fsck", "--full"]);
+    });
+}
+
 #[test]
 fn a_hook_sees_git_as_the_user_does() {
     isolated("", &[], |sandbox| {

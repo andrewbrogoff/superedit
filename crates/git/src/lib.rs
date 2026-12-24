@@ -17,12 +17,13 @@ use std::{fs, mem, thread};
 
 /// Settings that Git passes to programs it starts, such as an editor, and that would point us at another repository,
 /// refuse our [`LITERAL`], or overrule our `-U3`.
-const INHERITED: [&str; 8] = [
+const INHERITED: [&str; 9] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_COMMON_DIR",
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_GLOB_PATHSPECS",
     "GIT_ICASE_PATHSPECS",
     "GIT_DIFF_OPTS",
@@ -83,6 +84,13 @@ impl Repo {
     /// A diff without hunks means that the file has no changes, or that they can only be staged as a whole:
     /// a new file that Git does not follow yet, a binary file, a changed file mode, a file that became a link, or a conflict.
     pub fn run(&self, request: GitRequest) -> Result<Response, Failure> {
+        // The status shows a name that is not Unicode with a mark in it, and another file may really be called that.
+        if let GitRequest::Diff { path, .. } | GitRequest::ApplyHunks { path, .. } | GitRequest::ApplyFile { path, .. } =
+            &request
+            && path.contains(char::REPLACEMENT_CHARACTER)
+        {
+            return Err(Failure::Unsupported(format!("{path}: a name that is not valid Unicode cannot be used")));
+        }
         match request {
             GitRequest::Status => self.status().map(Response::Status),
             GitRequest::Diff { path, side } => {
@@ -94,8 +102,10 @@ impl Repo {
             GitRequest::ApplyHunks { path, side, diff, hunks } => self.apply_hunks(&path, side, diff, &hunks),
             GitRequest::ApplyFile { path, side } => {
                 let action: &[&str] = match side {
-                    // Not `git add`: if a folder took the place of a deleted file, that would also stage what is in the folder.
-                    Side::Unstaged => &["update-index", "--add", "--remove", "--replace"],
+                    // The folder took the place of a deleted file. `git add` would also stage what is in the folder.
+                    // This command takes names and not patterns, so it needs no `LITERAL`.
+                    Side::Unstaged if is_plain_folder(Path::new(&path)) => &["update-index", "--remove"],
+                    Side::Unstaged => &[LITERAL, "add"],
                     Side::Staged => &[LITERAL, "reset"],
                 };
                 self.git(&[action, &["--", &path]].concat(), b"")?;
@@ -215,6 +225,11 @@ fn output(mut command: Command, input: &[u8]) -> Result<Vec<u8>, Failure> {
     // Both, because hooks use either, and Git itself prints "nothing to commit" as a normal answer.
     let said = [output.stdout, output.stderr].concat();
     Err(failed(String::from_utf8_lossy(&said).trim()))
+}
+
+/// Whether this is a folder that Git sees as one, and not as a link or as a repository of its own.
+fn is_plain_folder(path: &Path) -> bool {
+    path.is_dir() && !path.is_symlink() && !path.join(".git").exists()
 }
 
 fn failed(reason: impl ToString) -> Failure {

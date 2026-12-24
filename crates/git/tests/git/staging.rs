@@ -409,6 +409,40 @@ fn a_repository_inside_the_repository_is_one_line() {
 }
 
 #[test]
+fn a_repository_that_took_the_place_of_a_file_is_staged_in_one_step() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "content\n");
+        std::fs::remove_file(sandbox.root.join("file")).unwrap();
+        sandbox.git(&["clone", "--quiet", ".", "file"]);
+        sandbox.apply_file("file", Side::Unstaged);
+        assert_eq!(sandbox.status(), [(sandbox.path("file"), Some(ChangeKind::Modified), None)]);
+        assert_eq!(sandbox.git(&["rev-parse", ":file"]), sandbox.git(&["rev-parse", "HEAD"]));
+    });
+}
+
+#[test]
+fn a_file_that_git_was_told_to_leave_alone_is_not_staged() {
+    isolated("", &[], |sandbox| {
+        let refuses = |name: &str| {
+            let before = sandbox.git(&["ls-files", "--stage"]);
+            sandbox.failure(GitRequest::ApplyFile { path: sandbox.path(name), side: Side::Unstaged });
+            assert_eq!(sandbox.git(&["ls-files", "--stage"]), before);
+        };
+        // The user can do this in a terminal after the interface listed the file as changed.
+        sandbox.commit("file", "content\n");
+        sandbox.write("file", "new\n");
+        sandbox.git(&["update-index", "--skip-worktree", "file"]);
+        refuses("file");
+
+        // Files of a repository inside this one belong to that one.
+        sandbox.git(&["clone", "--quiet", ".", "inner"]);
+        sandbox.git(&["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
+        sandbox.write("inner/file", "new\n");
+        refuses("inner/file");
+    });
+}
+
+#[test]
 fn hunks_chosen_from_an_older_diff_are_refused() {
     isolated("", &[], |sandbox| {
         sandbox.commit("file", "old\n");

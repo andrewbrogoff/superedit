@@ -2,7 +2,7 @@
 
 use crate::sandbox::{Sandbox, isolated};
 use git::Repo;
-use protocol::{ChangeKind, Failure, GitRequest, Side};
+use protocol::{ChangeKind, Failure, GitRequest, Side, Stamp};
 use std::fs;
 use std::time::SystemTime;
 
@@ -19,7 +19,8 @@ fn a_repository_is_found_from_any_folder_in_it() {
 
 #[test]
 fn a_folder_without_a_repository_is_not_a_failure_but_a_broken_repository_is() {
-    isolated("", &[], |sandbox| {
+    // The language matters only where Git's German messages are installed. Elsewhere Git speaks English anyway.
+    isolated("", &[("LC_ALL", "en_US.UTF-8"), ("LANGUAGE", "de")], |sandbox| {
         assert!(Repo::find(&sandbox.home).unwrap().is_none());
         assert!(matches!(Repo::find(&sandbox.home.join("missing")), Err(Failure::Failed(_))));
         fs::create_dir(sandbox.home.join("broken")).unwrap();
@@ -83,6 +84,35 @@ fn a_file_outside_the_repository_is_refused() {
         ] {
             assert!(sandbox.failure(request).contains("outside repository"));
         }
+    });
+}
+
+/// Such a name is listed with replacement marks, and another file may really be called that.
+#[test]
+fn a_name_that_is_not_unicode_is_listed_and_never_mistaken_for_another() {
+    isolated("", &[], |sandbox| {
+        let shown = "file\u{FFFD}";
+        sandbox.write(shown, "another file\n");
+        sandbox.write(".git/info/exclude", shown);
+        // Most systems refuse to make a file with this name, but Git can have it from elsewhere.
+        let blob = String::from_utf8(sandbox.git_with_input(&["hash-object", "-w", "--stdin"], b"text\n")).unwrap();
+        let entry = [format!("100644 {}\tfile", blob.trim()).as_bytes(), b"\xff\0"].concat();
+        sandbox.git_with_input(&["update-index", "-z", "--index-info"], &entry);
+        let status = [(sandbox.path(shown), Some(ChangeKind::Added), Some(ChangeKind::Deleted))];
+        assert_eq!(sandbox.status(), status);
+
+        let path = sandbox.path(shown);
+        for side in [Side::Unstaged, Side::Staged] {
+            for request in [
+                GitRequest::Diff { path: path.clone(), side },
+                GitRequest::ApplyHunks { path: path.clone(), side, diff: Stamp::of(b""), hunks: vec![0] },
+                GitRequest::ApplyFile { path: path.clone(), side },
+            ] {
+                let refused = matches!(sandbox.run(request), Err(Failure::Unsupported(why)) if why.contains("Unicode"));
+                assert!(refused);
+            }
+        }
+        assert_eq!(sandbox.status(), status);
     });
 }
 
