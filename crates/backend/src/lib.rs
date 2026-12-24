@@ -41,7 +41,7 @@ const STOP_LIMIT: Duration = Duration::from_secs(3);
 /// Work that is stuck, for example on a network disk that went away, is left behind. It ends with the process.
 /// Input that cannot be understood ends the backend in the same way, and gives an error.
 ///
-/// Every message for the interface goes to `output`, which writes it to the pipe. The caller can so see what passes.
+/// Every message for the interface goes to `output`, which writes it to the pipe. The caller can thus see what passes.
 pub fn run(mut input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()> {
     let (send, messages) = mpsc::sync_channel(WAITING_MESSAGES);
     let (writer_is_alive, writer_ended) = mpsc::channel::<()>();

@@ -19,7 +19,7 @@ pub fn folder_to_open(argument: &Path) -> Result<PathBuf, String> {
         // Paths are compared as text. This drops the last slash of "project/".
         folder.components().collect()
     };
-    if !folder.is_dir() {
+    if !folder.metadata().map_err(explain)?.is_dir() {
         return Err(format!("{} is not a folder", folder.display()));
     }
     if folder.to_str().is_none() {
@@ -28,7 +28,7 @@ pub fn folder_to_open(argument: &Path) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-/// Finds the folder for what must survive a crash, above all unsaved text, and creates it if needed. Only this user can read it.
+/// Finds the folder for what must survive a crash, above all unsaved text, and creates it if needed. A new one can be read only by this user.
 pub fn state_folder() -> Result<PathBuf, String> {
     // A relative path would lead into whatever folder we were started in, perhaps the user's project.
     let place = usual_place().filter(|place| place.is_absolute());

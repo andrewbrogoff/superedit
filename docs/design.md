@@ -247,7 +247,7 @@ impl Client {
 impl Session {
     pub fn launch(adapter: Adapter, launch: Launch, send: SyncSender<ToUi>) -> Result<Session, Failure>;
     pub fn request(&self, id: u64, request: DebugRequest);
-    pub fn stop(self);                               // terminate the program, then the adapter
+    pub fn stop(self);                               // terminate the program and what it started, then the adapter
 }
 pub enum Adapter { Debugpy(ToolCommand), JsDebug(ToolCommand), Lldb(ToolCommand) }
 // git: blocking, run on a worker thread
@@ -334,9 +334,10 @@ is dropped and a new parse starts. A result for a closed tab has nowhere to go. 
 would end the interface; the journal means no text is lost.
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
-After two seconds we kill whatever is left: first the debugged program's group, if it is still running (`DebugStarted` without `DebugEnded`),
-then the backend's own group, which holds the tools. If the backend died, `app` does this and then starts a new one. It collects the dead backend's exit
+The debugged program's group is killed at once, if it is still running (`DebugStarted` without `DebugEnded`). After two seconds we kill whatever is left
+of the backend's own group, which holds the tools. If the backend died, `app` does this, and a new one can start meanwhile. It collects the dead backend's exit
 status only afterwards, so the group's number cannot be reused by a stranger. If the interface died, the backend does it as its last act.
+A backend that was asked to end cleans up itself, so nobody waits after its end. If it is still there after four seconds, it is killed too.
 On Windows a kill-on-close job holds every descendant, so ending the job is enough. It is ended at once, because there tools inherit the backend's
 output, and `receive` could not end before they do. What can escape on Linux and macOS is listed in `cleanup.rs`.
 
@@ -353,6 +354,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | File addresses | `url` 2 |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
+| Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |
 | Tests only | `proptest` 1 |
 
 Development only, never shipped: Lean, `cargo-llvm-cov`, `cargo-mutants`, `cargo-fuzz`.

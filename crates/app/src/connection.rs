@@ -4,18 +4,18 @@
 //! - one reads the backend's messages. If the interface is slow, it waits, and so does the backend: nothing piles up;
 //! - one guards the backend and cleans up after it. `cleanup.rs` explains what there is to clean up.
 
-use crate::cleanup::Debugged;
+use crate::cleanup::{Debugged, NEVER_POISONED};
 use futures::channel::mpsc::{Sender, channel};
 use futures::{SinkExt, executor::block_on};
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use protocol::{Outbox, ToUi, frame};
-use std::env;
 use std::io::{self, Read, Write};
 use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Arc, RwLock};
-use std::thread;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use std::{env, mem};
 use ui::Link;
 
 /// How many messages may wait for a slow interface.
@@ -31,14 +31,19 @@ const GRACE: Duration = Duration::from_secs(if cfg!(windows) { 0 } else { 2 });
 /// How often the guard looks for what nothing can wake it for.
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
 
-/// Held for reading by each guard that is cleaning up.
-static CLEANUP: RwLock<()> = RwLock::new(());
+/// The outbox of each backend, and the thread that guards it.
+static GUARDS: Mutex<Vec<(Arc<Outbox>, JoinHandle<()>)>> = Mutex::new(Vec::new());
 
-/// Waits until nothing is left of the backends that have ended. Call this before the interface ends, or nobody would finish the work.
-///
-/// A backend that still runs is not waited for. It cleans up by itself once the interface is gone.
+/// Ends every backend, and waits until nothing is left of them. Call this last, because nobody cleans up after a dead backend once
+/// the interface has ended.
 pub fn finish_cleanup() {
-    drop(CLEANUP.write());
+    let guards = mem::take(&mut *GUARDS.lock().expect(NEVER_POISONED));
+    for (outbox, guard) in guards {
+        // The window can leave a task behind that never drops its link. Without this, we would wait for that for ever.
+        outbox.close();
+        // It fails only if the guard has panicked. The others still have work to do.
+        let _ = guard.join();
+    }
 }
 
 /// Starts a backend. It ends when the link is dropped or its outbox is closed, and nothing that it started is left then.
@@ -62,7 +67,8 @@ pub fn connect() -> io::Result<Link> {
         read_messages(output, send, &debugged);
         drop(reader_is_alive);
     });
-    thread::spawn(move || guard.run());
+    let guard = thread::spawn(move || guard.run());
+    GUARDS.lock().expect(NEVER_POISONED).push((Arc::clone(&outbox), guard));
     Ok(Link { outbox, receive })
 }
 
@@ -71,7 +77,9 @@ pub fn connect() -> io::Result<Link> {
 /// Its error output is ours. It says something there only when it crashes, and a user who wants to know why starts superedit
 /// in a terminal.
 fn start_backend() -> io::Result<Box<dyn ChildWrapper>> {
-    let mut backend = CommandWrap::with_new(env::current_exe()?, |command| {
+    // On Linux an update can delete or replace the file of a running program. This still leads to the old one.
+    let program = if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { env::current_exe()? };
+    let mut backend = CommandWrap::with_new(program, |command| {
         command.arg("--backend").stdin(Stdio::piped()).stdout(Stdio::piped());
     });
     // A session is a group that is also cut off from us. A Git hook cannot ask a question in our terminal, where nobody would
@@ -119,39 +127,55 @@ struct Guard {
 
 impl Guard {
     fn run(mut self) {
-        self.wait_for_end(|guard| guard.outbox.is_closed() || guard.send.is_closed());
-        let _cleaning = CLEANUP.read();
+        while !self.has_ended() && !self.was_let_go() {}
+        let was_let_go = self.was_let_go();
         self.outbox.close();
         // The interface sees the end of the messages only when nobody can send more.
         self.send.disconnect();
 
-        let asked = Instant::now();
-        if self.wait_for_end(|_| PATIENCE.checked_sub(asked.elapsed()).is_none()) {
+        if was_let_go {
+            // The backend was asked to end, and ends everything else before itself. So there is nothing more to wait for then.
+            let asked = Instant::now();
+            while !self.has_ended() && asked.elapsed() <= PATIENCE {}
+            self.debugged.kill();
+        } else {
+            // The debugged program must go in any case. Soon its number could belong to a stranger.
+            self.debugged.kill();
             thread::sleep(GRACE);
         }
-        self.debugged.kill();
         // This ends the whole group or job. It fails if that is empty, which is what we want.
         let _ = self.backend.start_kill();
         // Only now, because until then no other program can get the number of the dead backend, which is also that of its group.
         let _ = self.backend.wait();
     }
 
-    /// Returns true when the backend has ended, or false when `give_up` says so.
-    fn wait_for_end(&mut self, give_up: impl Fn(&Self) -> bool) -> bool {
-        loop {
-            match self.reader_ended.recv_timeout(LOOK_AGAIN) {
-                Err(RecvTimeoutError::Timeout) if self.is_dead_on_windows() => return true,
-                Err(RecvTimeoutError::Timeout) if give_up(self) => return false,
-                Err(RecvTimeoutError::Timeout) => {}
-                _ => return true,
-            }
+    /// Whether the interface has asked the backend to end.
+    fn was_let_go(&self) -> bool {
+        self.outbox.is_closed() || self.send.is_closed()
+    }
+
+    /// Waits a moment. Returns true, perhaps earlier, if the backend has ended or cannot be understood any more.
+    fn has_ended(&mut self) -> bool {
+        match self.reader_ended.recv_timeout(LOOK_AGAIN) {
+            Err(RecvTimeoutError::Timeout) => self.is_dead(),
+            _ => true,
         }
     }
 
-    /// On Windows, tools inherit the backend's output, so it can stay open after the backend has died. Elsewhere it cannot, and
-    /// looking would free the backend's number.
-    fn is_dead_on_windows(&mut self) -> bool {
+    /// Asks the system. The reading thread does not notice the end while the interface takes no messages, and on Windows also not
+    /// while a tool holds on to the backend's output.
+    fn is_dead(&mut self) -> bool {
+        // Unlike `try_wait`, this does not free the backend's number.
+        #[cfg(unix)]
+        let end = {
+            use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+            let backend = Pid::from_child(self.backend.try_inner_child().expect("a program was started"));
+            let look_only = [WaitIdOptions::EXITED, WaitIdOptions::NOHANG, WaitIdOptions::NOWAIT];
+            waitid(WaitId::Pid(backend), look_only.into_iter().collect())
+        };
         // The inner one is the backend alone, without the other programs in its job.
-        cfg!(windows) && matches!(self.backend.inner_mut().try_wait(), Ok(Some(_)))
+        #[cfg(windows)]
+        let end = self.backend.inner_mut().try_wait();
+        matches!(end, Ok(Some(_)))
     }
 }

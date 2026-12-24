@@ -5,6 +5,3 @@ test_workspace = true
 
 # Programs that only help the tests are not worth breaking.
 exclude_globs = ["crates/*/tests/**"]
-
-# Mutation tests run on Linux, where what is only done on Windows makes no difference.
-exclude_re = ["on_windows"]

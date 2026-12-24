@@ -4,13 +4,13 @@ use dap::Adapter;
 use futures::StreamExt;
 use futures::executor::block_on;
 use protocol::{Event, Launch, Outbox, ToBackend, ToUi, ToolCommand, ToolState, frame};
-use std::any::Any;
 use std::fs::File;
 use std::io::{self, Read, Stdin, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::{self, ChildStdin, Command, Stdio};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 use std::{env, thread};
 use superedit::{Output, connect, finish_cleanup};
 
@@ -68,11 +68,28 @@ pub fn end_of_backend() -> Event {
 
 /// Takes no message, and drops the link when its input ends.
 pub fn silent_interface() {
-    let test = report(if has_terminal() { "interface-with-terminal" } else { "interface" });
+    let test = report("interface");
     let link = connect().unwrap();
     let _ = io::copy(&mut io::stdin(), &mut io::sink());
     drop(link);
     stay(test);
+}
+
+/// Leaves as soon as its input ends, as the real program does when its window closes. It never lets go of its link.
+pub fn hasty_interface() {
+    let _test = report("interface");
+    let _link = connect().unwrap();
+    let _ = io::copy(&mut io::stdin(), &mut io::sink());
+    finish_cleanup();
+}
+
+/// Stays until the test lets go of it, also if the test fails.
+pub fn interface_in_terminal() {
+    let test = report(if has_terminal() { "interface-with-terminal" } else { "interface-without-terminal" });
+    let link = connect().unwrap();
+    stay(test);
+    drop(link);
+    finish_cleanup();
 }
 
 fn has_terminal() -> bool {
@@ -80,37 +97,44 @@ fn has_terminal() -> bool {
 }
 
 /// The real backend, with the tools that the test asks for beside it.
-pub fn backend_with_tools(input: Stdin, mut output: Output) -> io::Result<()> {
+pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
+    let output = Arc::new(Mutex::new(output));
+    let output = move |message: &ToUi| output.lock().unwrap()(message);
     let has_no_terminal = env::var(TOOLS).unwrap() == "terminal" && !has_terminal();
     let mut test = report(if has_no_terminal { "backend-without-terminal" } else { "backend" });
-    // Holds the tools' inputs open, and the sessions with real tools.
-    let mut running: Vec<Box<dyn Any>> = Vec::new();
+    // How to end each tool politely.
+    let mut endings: Vec<Box<dyn FnOnce()>> = Vec::new();
+    let mut is_slow = false;
     for tool in env::var(TOOLS).unwrap().split_whitespace() {
         match tool {
-            "polite" | "stubborn" => running.push(Box::new(start_tool(tool, false))),
+            "polite" | "stubborn" => {
+                let (_, input) = start_tool(tool, false);
+                endings.push(Box::new(|| drop(input)));
+            }
             "debugged" => {
                 let (pid, input) = start_tool(tool, true);
                 output(&ToUi::Event(Event::DebugStarted { pid: Some(pid) }))?;
-                running.push(Box::new(input));
+                endings.push(Box::new(|| drop(input)));
             }
             "debugpy" => {
                 let tool = command("python", &["-P", "-m", "debugpy.adapter"]);
-                running.push(debug(Adapter::Debugpy(tool), &program_of_dap("endless.py"), &mut output));
+                endings.push(debug(Adapter::Debugpy(tool), &program_of_dap("endless.py"), output.clone()));
             }
             "js-debug" => {
                 let script = env::var("SUPEREDIT_JS_DEBUG").expect("SUPEREDIT_JS_DEBUG names dapDebugServer.js");
                 let tool = command("node", &[&script]);
-                running.push(debug(Adapter::JsDebug(tool), &program_of_dap("endless.js"), &mut output));
+                endings.push(debug(Adapter::JsDebug(tool), &program_of_dap("endless.js"), output.clone()));
             }
             "lldb" => {
                 let program = env::current_exe().unwrap().into_os_string().into_string().unwrap();
-                running.push(debug(Adapter::Lldb(command("lldb-dap", &[])), &program, &mut output));
+                endings.push(debug(Adapter::Lldb(command("lldb-dap", &[])), &program, output.clone()));
             }
             "rust-analyzer" => {
                 let (send, messages) = mpsc::sync_channel(100);
                 thread::spawn(move || messages.into_iter().for_each(drop));
                 let folder = env::current_dir().unwrap();
-                running.push(Box::new(lsp::Client::start(&command(tool, &[]), &folder, send).unwrap()));
+                let client = lsp::Client::start(&command(tool, &[]), &folder, send).unwrap();
+                endings.push(Box::new(|| client.stop()));
             }
             "flood" => {
                 for number in 0..FLOOD {
@@ -120,6 +144,7 @@ pub fn backend_with_tools(input: Stdin, mut output: Output) -> io::Result<()> {
             }
             "nonsense" => println!("This is not a message."),
             "terminal" => {}
+            "slow" => is_slow = true,
             // A program with this number was debugged, and has ended.
             ended => {
                 let pid = ended.strip_prefix("ended:").expect(tool).parse().unwrap();
@@ -128,7 +153,13 @@ pub fn backend_with_tools(input: Stdin, mut output: Output) -> io::Result<()> {
             }
         }
     }
-    let result = backend::run(input, output);
+    let result = backend::run(input, output.clone());
+    endings.into_iter().for_each(|end| end());
+    if is_slow {
+        // The interface no longer listens. That must not stop the rest of the work.
+        output(&ToUi::Event(Event::Output { text: "not finished yet".into() }))?;
+        thread::sleep(Duration::from_secs(1));
+    }
     let _ = test.write_all(b"finished");
     result
 }
@@ -143,19 +174,25 @@ fn program_of_dap(name: &str) -> String {
     programs.join(name).into_os_string().into_string().unwrap()
 }
 
-/// Debugs a program with a real debugger, and passes on the news that it runs.
-fn debug(adapter: Adapter, program: &str, output: &mut Output) -> Box<dyn Any> {
+/// Debugs a program with a real debugger, and passes on its news. Returns how to end it.
+fn debug(
+    adapter: Adapter,
+    program: &str,
+    output: impl Fn(&ToUi) -> io::Result<()> + Send + 'static,
+) -> Box<dyn FnOnce()> {
     let port = env::var(ADDRESS).unwrap().rsplit(':').next().unwrap().to_owned();
     let is_our_own = matches!(adapter, Adapter::Lldb(_));
     let args = if is_our_own { vec!["tool".into(), "debugged-program".into()] } else { vec![port] };
     let cwd = env::current_dir().unwrap().into_os_string().into_string().unwrap();
     let launch = Launch { program: program.into(), args, cwd, breakpoints: Vec::new() };
     let (send, messages) = mpsc::sync_channel(100);
+    // It fails when the interface is gone.
+    let news = thread::spawn(move || messages.into_iter().for_each(|message| drop(output(&message))));
     let session = dap::Session::launch(adapter, launch, send).unwrap();
-    messages.try_iter().for_each(|message| output(&message).unwrap());
-    // That it ended is news for later, and the test wants to know what happens if it never comes.
-    thread::spawn(move || messages.into_iter().for_each(drop));
-    Box::new(session)
+    Box::new(|| {
+        session.stop();
+        news.join().unwrap();
+    })
 }
 
 /// Starts this program again as a tool. Returns its number and its input.
@@ -187,7 +224,7 @@ pub fn tool(name: &str) {
                 start_tool("child-in-its-own-group", true);
             }
         }
-        "debugged" => drop(start_tool("child-of-debugged", false)),
+        "debugged" | "debugged-program" => drop(start_tool(&format!("child-of-{name}"), false)),
         _ => {}
     }
     stay(test);

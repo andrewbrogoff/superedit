@@ -4,7 +4,7 @@ use crate::{PATIENCE, roles};
 use protocol::{Event, Failure, Request, Response, ToBackend, ToUi, frame};
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -12,6 +12,8 @@ use std::{env, thread};
 
 /// One running superedit, with a connection from each of its processes.
 pub struct Superedit {
+    /// What to start. This is the test program itself.
+    pub program: PathBuf,
     interface: Option<Child>,
     input: Option<ChildStdin>,
     messages: Receiver<ToUi>,
@@ -56,7 +58,8 @@ impl Superedit {
             }
         });
         let messages = mpsc::channel().1;
-        Self { interface: None, input: None, messages, address, arrivals, waiting: Vec::new(), last_id: 0 }
+        let program = env::current_exe().unwrap();
+        Self { program, interface: None, input: None, messages, address, arrivals, waiting: Vec::new(), last_id: 0 }
     }
 
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -67,7 +70,7 @@ impl Superedit {
 
     /// This test program in another role.
     pub fn program(&self, role: &[&str]) -> Command {
-        let mut command = self.command(env::current_exe().unwrap());
+        let mut command = self.command(&self.program);
         command.args(role);
         command
     }
@@ -75,6 +78,10 @@ impl Superedit {
     pub fn run(&mut self, role: &str, folder: &Path, tools: &str) {
         let mut command = self.program(&[role]);
         command.env(roles::TOOLS, tools).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped());
+        if folder == Path::new(".") {
+            // Only the real tools are looked up there. Cleaning up must work without it.
+            command.env("PATH", "");
+        }
         let mut interface = command.spawn().unwrap();
         self.input = interface.stdin.take();
         let mut output = interface.stdout.take().unwrap();
@@ -217,14 +224,15 @@ impl Witness {
         matches!(answer, Err(error) if is_timeout(error.kind()))
     }
 
-    /// Reads one number after the other until no more come. Returns the last.
+    /// Waits for the first number, then reads on until no more come. Returns the last.
     pub fn numbers_until_quiet(&mut self) -> usize {
+        let mut text = Vec::new();
+        self.connection.read_until(b'\n', &mut text).unwrap();
         self.set_patience(Duration::from_secs(1));
-        let mut text = String::new();
-        let error = self.connection.read_to_string(&mut text).expect_err("the process ended");
+        let error = self.connection.read_to_end(&mut text).expect_err("the process ended");
         assert!(is_timeout(error.kind()), "{error}");
         self.set_patience(PATIENCE);
-        text.lines().last().unwrap().parse().unwrap()
+        String::from_utf8(text).unwrap().lines().last().unwrap().parse().unwrap()
     }
 
     fn set_patience(&self, patience: Duration) {

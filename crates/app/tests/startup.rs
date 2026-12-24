@@ -45,7 +45,8 @@ fn what_cannot_be_opened_is_refused_with_the_reason() {
         assert!(refusal.contains(reason), "{refusal}");
     };
     refuses(Path::new("Cargo.toml"), "Cargo.toml is not a folder");
-    refuses(Path::new("missing"), "missing is not a folder");
+    let reason = fs::metadata("missing").unwrap_err().to_string();
+    refuses(Path::new("missing"), &format!("missing cannot be opened: {reason}"));
     refuses(Path::new(""), "cannot be opened");
     // Windows does not look at the disk for "..", so there this is the folder we are in.
     #[cfg(unix)]

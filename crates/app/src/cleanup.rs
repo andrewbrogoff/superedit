@@ -6,11 +6,13 @@
 //!
 //! On Linux and macOS programs form groups, and a whole group can be killed at once. A program belongs to the group of the one that
 //! started it, unless it leaves. So two groups hold everything: the backend's own, and that of the debugged program, because
-//! debuggers give it a group of its own. Three things can escape there:
+//! debugpy and lldb-dap give it a group of its own. These can escape there:
 //!
 //! - a program in yet another group, if the tool that started it had to be killed. rust-analyzer does this with Cargo, but
 //!   it ends when it is asked to, and ends Cargo first;
 //! - a program that leaves on purpose to stay, such as the agent that keeps the user's SSH keys;
+//! - what a debugged program has started, if the program ends by itself. That is as in a terminal;
+//! - a debugged program whose start the interface has not heard of when the backend dies, if its debugger had to be killed;
 //! - a tool that does not end when asked, if both our processes are killed within the same two seconds. If the user closes the
 //!   window in that time, `finish_cleanup` waits. On macOS closing it ends the process before that.
 //!
@@ -18,7 +20,7 @@
 
 use protocol::{Event, ToUi, frame};
 use std::io::{self, Stdin, Write};
-use std::process::{self, Command, Stdio};
+use std::process;
 use std::sync::{Arc, Mutex};
 
 /// Sends a message to the interface.
@@ -51,9 +53,7 @@ impl Debugged {
     /// Learns from a message on its way to the interface whether a program is being debugged.
     pub fn note(&self, message: &ToUi) {
         let group = match message {
-            // A debugger in a container can say 1. Here that would mean every program of this user, and 0 would mean our own group.
-            // No test tries these, because it would end far more than itself if this line were wrong.
-            ToUi::Event(Event::DebugStarted { pid }) => pid.filter(|pid| !matches!(pid, 0 | 1)),
+            ToUi::Event(Event::DebugStarted { pid }) => *pid,
             // From now on the number can belong to a stranger.
             ToUi::Event(Event::DebugEnded { .. }) => None,
             _ => return,
@@ -68,14 +68,20 @@ impl Debugged {
     }
 }
 
-const NEVER_POISONED: &str = "no code panics while holding this lock";
+pub(crate) const NEVER_POISONED: &str = "no code panics while holding this lock";
 
 /// Kills all programs of a group, which has the number of its first program. Does nothing if there is no such group.
 ///
-/// The standard library can only end programs it started itself.
+/// On Windows it does nothing at all. There the end of the job does this work.
 fn kill_group(group: u32) {
-    if cfg!(unix) {
-        // Without the "--", some versions of `kill` take a group for an option.
-        let _ = Command::new("kill").args(["-s", "KILL", "--", &format!("-{group}")]).stderr(Stdio::null()).status();
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+        // A debugger in a container can say 1. Here that would mean every program of this user.
+        // No test tries this, because it would end far more than itself if this line were wrong.
+        let group = i32::try_from(group).ok().and_then(Pid::from_raw).filter(|group| !group.is_init());
+        let _ = group.map(|group| kill_process_group(group, Signal::KILL));
     }
+    #[cfg(windows)]
+    let _ = group;
 }

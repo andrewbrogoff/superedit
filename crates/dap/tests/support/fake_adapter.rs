@@ -133,8 +133,12 @@ fn say(message: Value) {
 }
 
 fn start(address: &str) -> u32 {
-    // As with the real ones, only the adapter's messages may go to its output.
-    Command::new(env::current_exe().unwrap()).args(["run", address]).stdout(Stdio::null()).spawn().unwrap().id()
+    let mut program = Command::new(env::current_exe().unwrap());
+    // As with the real ones, only the adapter's messages may go to its output, and the program gets a group of its own.
+    program.args(["run", address]).stdout(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut program, 0);
+    program.spawn().unwrap().id()
 }
 
 /// Runs this program again for the connection, and carries the messages.

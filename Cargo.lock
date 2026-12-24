@@ -1195,6 +1195,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "protocol",
+ "rustix",
  "serde",
  "serde_json",
 ]
@@ -5260,6 +5261,7 @@ dependencies = [
  "lsp",
  "process-wrap",
  "protocol",
+ "rustix",
  "text",
  "ui",
 ]

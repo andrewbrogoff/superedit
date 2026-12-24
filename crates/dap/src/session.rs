@@ -389,10 +389,11 @@ impl Debugger {
     fn handle_event(&mut self, connection: usize, event: &str, body: &Value) {
         match event {
             "initialized" => self.initialized = true,
-            // Number 0 would mean ourselves when we end the program by its number.
             "process" => {
                 let pid = body["systemProcessId"].as_u64().and_then(|pid| u32::try_from(pid).ok());
-                self.program_started(pid.filter(|pid| *pid != 0));
+                // When we end the program by its number, 0 would mean ourselves, and 1 every program of this user. A debugger in a
+                // container can say 1.
+                self.program_started(pid.filter(|pid| !matches!(pid, 0 | 1)));
             }
             "breakpoint" => self.move_breakpoint(&body["breakpoint"]),
             "stopped" => {
@@ -453,6 +454,12 @@ impl Debugger {
             return;
         }
         self.finish("the program was stopped");
+        // If the debugger says later how the program ended, that was our doing and means nothing to the user.
+        let exit = self.exit;
+        // Not left to the debugger, because lldb-dap would end only the program itself and not what that has started.
+        if let Some(pid) = self.pid.take() {
+            kill_program(pid);
+        }
         if self.in_control {
             // Of js-debug's two connections, only the first can end the program.
             self.connections.truncate(1);
@@ -460,16 +467,10 @@ impl Debugger {
             let request = self.tell_adapter(command, arguments);
             let deadline = Instant::now() + GRACE;
             while self.in_control && self.answers[&request].is_none() && self.receive(deadline) {}
-            if let Some(Ok(_)) = self.answers[&request] {
-                self.pid = None;
-            }
         }
         self.process = None;
-        if let Some(pid) = self.pid {
-            kill_program(pid);
-        }
         if self.started {
-            self.tell(Event::DebugEnded { exit: self.exit });
+            self.tell(Event::DebugEnded { exit });
         }
     }
 
