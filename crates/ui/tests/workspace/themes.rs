@@ -357,6 +357,52 @@ fn the_tab_in_front_has_the_shape_of_its_theme() {
     }
 }
 
+/// Paper needs the line, because many systems have no bold font for the window. The guidelines ask for a contrast of 3.
+#[test]
+fn only_the_tab_in_front_of_paper_has_a_line_under_it() {
+    for choice in all_themes() {
+        let fake = Fake::with_files(&[("a", "a"), ("b", "b")]);
+        let mut screen = fake.open(&empty_folder("themes"));
+        for file in ["tree:a", "tree:b"] {
+            screen.double_click(file);
+            fake.work(&mut screen);
+        }
+        screen.cx.update(|_, cx| ui::choose(choice, cx));
+        screen.cx.run_until_parked();
+        for (front, behind) in [("b", "a"), ("a", "b")] {
+            screen.click(&format!("tab:{front}"));
+            let mut place = |name: String| screen.cx.debug_bounds(name.leak()).unwrap();
+            let (tab, other) = (place(format!("tab:{front}")), place(format!("tab:{behind}")));
+            assert_eq!((tab.top(), tab.bottom()), (other.top(), other.bottom()));
+            assert_eq!(place(format!("front:{front}")).top(), place(format!("behind:{behind}")).top());
+
+            let quads = screen.cx.update(|window, _| window.painted_quads());
+            let row = px(36.0).scale(2.0);
+            let is_line =
+                |quad: &&gpui::Quad| quad.bounds.bottom() < row && quad.bounds.size.height <= px(1.0).scale(2.0);
+            let lines: Vec<_> = quads.iter().filter(is_line).collect();
+            if choice.theme != ThemeName::Paper {
+                assert!(lines.is_empty(), "{choice:?}");
+                continue;
+            }
+            let [line] = lines[..] else { panic!("{lines:?}") };
+            let under = tab.scale(2.0);
+            assert_eq!(
+                (line.bounds.left(), line.bounds.right(), line.bounds.bottom()),
+                (under.left(), under.right(), under.bottom())
+            );
+            let colour = line.background.as_solid().unwrap();
+            for around in
+                quads.iter().filter(|quad| quad.bounds.contains(&line.bounds.origin) && quad.bounds != line.bounds)
+            {
+                for around in [around.background.as_solid().unwrap(), around.border_color] {
+                    assert!(around.a == 0.0 || contrast(colour, around) >= 3.0, "{around:?}");
+                }
+            }
+        }
+    }
+}
+
 /// In Dusk it is one shape with the text below it: no gap, and no round corners there.
 #[test]
 fn a_joined_tab_runs_into_the_text() {

@@ -13,8 +13,9 @@ pub(crate) enum TabInFront {
     /// It has a rounded shape behind it.
     #[default]
     Rounded,
-    /// Its title is bold. On Linux, GPUI 0.3.0 shows that only if the font `IBM Plex Sans` is installed: what it takes instead is never bold.
-    Bold,
+    /// It has a thin line under it and a bold title. The line must be enough: on Linux, GPUI 0.3.0 shows bold only if the font
+    /// `IBM Plex Sans` is installed.
+    Underlined,
     /// It has the colour of the document and touches it.
     Joined,
 }
@@ -104,7 +105,7 @@ const SLATE_LIGHT: Theme = Theme {
 
 /// Paper: black, white and thin lines. Only code has colours, and quiet ones.
 const PAPER_DARK: Theme = Theme {
-    tab_in_front: TabInFront::Bold,
+    tab_in_front: TabInFront::Underlined,
     background: 0x151515,
     panel: 0x151515,
     border: 0x2b2b2b,
@@ -128,7 +129,7 @@ const PAPER_DARK: Theme = Theme {
 };
 
 const PAPER_LIGHT: Theme = Theme {
-    tab_in_front: TabInFront::Bold,
+    tab_in_front: TabInFront::Underlined,
     background: 0xffffff,
     panel: 0xffffff,
     border: 0xe5e5e5,

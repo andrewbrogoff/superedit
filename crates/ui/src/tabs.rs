@@ -131,7 +131,7 @@ impl Workspace {
             let bar = div().id("tabs").role(Role::TabList).h(px(36.0)).flex().flex_none().items_center();
             let bar = match theme.tab_in_front {
                 TabInFront::Rounded => bar.px(px(6.0)).gap_1(),
-                TabInFront::Bold => bar.border_b_1().border_color(rgb(theme.border)),
+                TabInFront::Underlined => bar.border_b_1().border_color(rgb(theme.border)),
                 TabInFront::Joined => bar.items_end().bg(rgb(theme.panel)),
             };
             let bar = bar.overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
@@ -172,7 +172,11 @@ impl Workspace {
             _ => shape.h(px(26.0)).rounded_md(),
         };
         let shape = match theme.tab_in_front {
-            TabInFront::Bold if is_active => shape.font_weight(FontWeight::SEMIBOLD),
+            TabInFront::Underlined if is_active => {
+                // A border would push the title up.
+                let line = div().absolute().bottom_0().left_0().w_full().h(px(1.0)).bg(rgb(theme.text));
+                shape.font_weight(FontWeight::SEMIBOLD).child(line)
+            }
             TabInFront::Joined if is_active => shape.bg(rgb(theme.background)),
             _ => choosable(shape, is_active, cx),
         };
