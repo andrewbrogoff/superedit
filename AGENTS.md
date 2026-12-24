@@ -10,9 +10,9 @@ and [docs/design.md](docs/design.md) says how each part is built and in which or
 | `text` | The text being edited: positions, selections, cursor movement, edits and undo. No files, windows or clocks | |
 | `journal` | A copy on disk of unsaved text, and getting it back after a crash | `text` |
 | `protocol` | Messages between the interface and the backend, and how they are put on a pipe | `text` |
-| `git` | Changed files, staging and commits, through the user's own `git` program | `protocol` |
+| `git` | The branch, changed files and lines, staging and commits, through the user's own `git` program | `protocol` |
 | `dap` | Runs a program under a debugger: debugpy, js-debug or lldb-dap | `text`, `protocol` |
-| `backend` | The second process: reads, saves and watches files, and passes work to outside tools. It never holds the only copy of anything | `text`, `protocol` |
+| `backend` | The second process: reads, saves and watches files, and passes work to outside tools. It never holds the only copy of anything | `text`, `protocol`, `git` |
 | `lsp` | Runs one language server: tells it about the open documents, asks it questions and checks its answers | `text`, `protocol` |
 | `ui` | The window and everything in it. It owns the user's text | `text`, `journal`, `protocol` |
 | `app` | The `superedit` program: startup, the second process, and cleaning up after both | `ui`, `backend`, `protocol` |

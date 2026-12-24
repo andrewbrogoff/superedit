@@ -6,7 +6,7 @@ use proptest::test_runner::{Config, TestRunner};
 use protocol::{ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, Side};
 
 /// A file as a list of lines with their ends.
-type Lines = Vec<Vec<u8>>;
+pub type Lines = Vec<Vec<u8>>;
 
 fn any_line() -> impl Strategy<Value = Vec<u8>> {
     let special = prop::sample::select(vec![
@@ -28,7 +28,7 @@ fn any_line() -> impl Strategy<Value = Vec<u8>> {
 
 /// A file before and after a few changes, either of them perhaps without a final line end.
 /// The file repeats a block, so that a hunk put in a slightly wrong place still fits there, and only the result is wrong.
-fn any_change() -> impl Strategy<Value = (Lines, Lines)> {
+pub fn any_change() -> impl Strategy<Value = (Lines, Lines)> {
     let edit = (any::<prop::sample::Index>(), 0..3_usize, prop::collection::vec(any_line(), 0..4));
     let lines =
         (prop::collection::vec(any_line(), 0..4), 1..40_usize).prop_map(|(block, times)| vec![block; times].concat());

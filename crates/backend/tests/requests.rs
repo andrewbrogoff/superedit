@@ -40,7 +40,7 @@ fn tools_are_refused_until_the_open_folder_is_trusted() {
 
     interface.open(&trusted, true);
     for answer in answers(&mut interface) {
-        assert!(matches!(answer, Err(Failure::Unsupported(_))), "{answer:?}");
+        assert_ne!(answer, Err(Failure::Untrusted));
     }
     // Trust belongs to one folder. It does not carry over to the next.
     interface.open(&stranger, false);

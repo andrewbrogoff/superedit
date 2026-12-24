@@ -2,6 +2,7 @@
 //!
 //! Cargo runs this file as a plain program. With an argument it is the backend, and without one it is the test.
 
+mod git;
 mod support;
 
 use protocol::{Event, Failure, Request, ToolState};
@@ -26,6 +27,7 @@ fn run_tests() {
         ("a_backend_killed_while_saving_leaves_the_old_file_or_the_new_one", killed_while_saving),
         ("tools_are_found_on_path_or_in_the_users_settings", finding_tools),
     ];
+    tests.extend(git::TESTS);
     if cfg!(unix) {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }

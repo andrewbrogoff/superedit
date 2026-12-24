@@ -123,8 +123,13 @@ pub enum Response {
         /// Why other files may have been missed, and how to fix that. `None` if the server saw the whole project.
         warning: Option<String>,
     },
-    /// The files Git sees as changed.
-    Status(Vec<FileStatus>),
+    /// What Git says about the repository.
+    Status {
+        /// The name of the branch, also before its first commit. If no branch is checked out, the short hash of the commit.
+        branch: String,
+        /// The files Git sees as changed.
+        files: Vec<FileStatus>,
+    },
     /// The changes in one file.
     Diff {
         /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`].
@@ -132,6 +137,8 @@ pub enum Response {
         /// The changed parts, from top to bottom.
         hunks: Vec<Hunk>,
     },
+    /// Where one file on disk differs from the last commit, from top to bottom.
+    ChangedLines(Vec<LineChange>),
     /// A commit was made.
     Committed {
         /// The new commit's hash.
@@ -163,6 +170,9 @@ pub enum Event {
         /// The folder's path.
         path: String,
     },
+    /// The branch, the last commit or what is staged may be another one now, whoever did it. Earlier answers about Git may be out of date.
+    /// It is only sent for a trusted folder.
+    GitChanged,
     /// The problems found in one file. They replace all earlier ones for that file.
     Diagnostics {
         /// The file's path.
@@ -377,6 +387,12 @@ pub enum GitRequest {
         /// Which of its changes.
         side: Side,
     },
+    /// Which lines of one file are not as in the last commit, staged or not? Answered with `ChangedLines`.
+    /// There are none if Git does not track the file, or cannot compare its lines.
+    ChangedLines {
+        /// The file's path.
+        path: String,
+    },
     /// Move some hunks to the other side. Answered with `Done`.
     ApplyHunks {
         /// The file's path.
@@ -435,6 +451,17 @@ pub enum ChangeKind {
     Untracked,
     /// A merge left it for the user to sort out.
     Conflicted,
+}
+
+/// Some lines of a file that were added, changed or removed since the last commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineChange {
+    /// The first of the new lines. If there are none, the old ones were right above this line, which can be one past the end.
+    pub start: u32,
+    /// How many lines the file has here now.
+    pub added: u32,
+    /// How many lines the commit had here.
+    pub removed: u32,
 }
 
 /// One changed part of a file, with a few unchanged lines around it.

@@ -1,6 +1,6 @@
 [package]
 name = "git"
-description = "Changed files, staging and commits, through the Git command line"
+description = "The branch, changed files and lines, staging and commits, through the Git command line"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

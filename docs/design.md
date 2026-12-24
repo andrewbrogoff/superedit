@@ -12,7 +12,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Editor | One window, one folder, lazy file tree, new file, tabs, mouse and keyboard editing, multiple cursors, clipboard, input methods, atomic save, syntax highlighting |
 | Backend | Second process for files, watching and tools; restart without losing text |
 | Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig |
-| Git | Changed files, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
+| Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
 Out: findings and index (steps 2 and 4, so those crates are not created), the FastAPI prototype (it gates step 4),
@@ -148,6 +148,7 @@ pub struct Place { pub path: String, pub version: u64, pub point: Point }
 pub enum LanguageAsk { Complete, Definition, Rename { name: String } }
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String },
+    ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
     ApplyHunks { path: String, side: Side, diff: Stamp, hunks: Vec<usize> }, // stages Unstaged hunks, unstages Staged ones
     ApplyFile { path: String, side: Side },
 }
@@ -164,11 +165,13 @@ pub enum Response {
     Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
-    Status(Vec<FileStatus>), Diff { stamp: Stamp, hunks: Vec<Hunk> }, Committed { id: String },
+    Status { branch: String, files: Vec<FileStatus> },           // branch: the short commit if none is checked out
+    ChangedLines(Vec<LineChange>), Diff { stamp: Stamp, hunks: Vec<Hunk> }, Committed { id: String },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
+    GitChanged,                                                  // ask again: branch, last commit or staging area
     Diagnostics { path: String, items: Vec<Diagnostic> },        // replaces the file's list
     Tool { name: String, state: ToolState },
     DebugStarted { pid: Option<u32> },                           // None when the debugger does not say, as js-debug does not
@@ -188,6 +191,7 @@ pub enum Severity { Error, Warning, Info, Hint }
 pub enum ToolState { Starting, Ready, Missing { hint: String }, Stopped { last_error: String } }
 pub struct FileStatus { pub path: String, pub staged: Option<ChangeKind>, pub unstaged: Option<ChangeKind> }
 pub enum ChangeKind { Added, Modified, Deleted, Untracked, Conflicted }
+pub struct LineChange { pub start: u32, pub added: u32, pub removed: u32 } // added 0: they were right above `start`
 pub struct Hunk { pub old_start: u32, pub new_start: u32, pub lines: Vec<HunkLine> }
 pub struct HunkLine { pub kind: LineKind, pub text: String }     // bytes that are not UTF-8 are shown as replacement marks
 pub enum LineKind { Context, Added, Removed }
@@ -293,7 +297,7 @@ impl Repo {
   the user did not choose, then corrects the start lines of the rest, because the dropped hunks no longer move them.
   The diff is recomputed first and must match the stamp the user saw.
 - **The user's Git settings must not change what is staged.** Always run at the top of the work tree, with
-  `--literal-pathspecs -c diff.suppressBlankEmpty=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --submodule=short --src-prefix=a/ --dst-prefix=b/ -U3`
+  `--literal-pathspecs -c diff.suppressBlankEmpty=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --submodule=short --src-prefix=a/ --dst-prefix=b/ --inter-hunk-context=0 -U3`
   and `apply --cached --whitespace=nowarn`. `GIT_DIFF_OPTS` is removed from the environment, because it overrules `-U3`.
   Commits run without `--literal-pathspecs`: Git passes it on to hooks, where a pattern such as `'*.py'` would then find nothing.
   A diff must not lock the repository, and `GIT_OPTIONAL_LOCKS=0` alone does not stop that; `diff.autoRefreshIndex=false` does.
@@ -301,6 +305,8 @@ impl Repo {
   File-mode changes are left out of a hunk patch, and a file that became a link is staged only whole. Whole files, also new and binary ones, are staged with
   `git --literal-pathspecs add` and unstaged with `git --literal-pathspecs reset`. If a folder took the place of a deleted file, `git add` would also stage
   what is in the folder, so there it gets `-u`, which stages only what Git already follows.
+- **Marks compare the disk with the last commit in one step** (`git diff -U0 HEAD`). Adding up the unstaged and the staged diff would need line numbers
+  moved from one to the other. Before the first commit, Git's empty tree takes the place of `HEAD`.
 - **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
 
@@ -309,9 +315,11 @@ impl Repo {
 `output` writes a message to the pipe. `app` provides it, so that it also sees which program is being debugged.
 
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
-One file each for language, Git and debug requests; until its panel PR lands, each answers `Unsupported`.
+One file each for language, Git and debug requests; until their panel PRs land, language and debug answer `Unsupported`.
 It watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
-file that Cargo puts there. If the watcher reports lost events, the language servers are restarted.
+file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are, and tells
+`GitChanged` when `HEAD`, `index`, `logs/HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:
+a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.
 Tools are found on `PATH` (including `.cmd` files on Windows), or through an optional `tools.json` in the user's own settings folder,
 never the opened folder. macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
