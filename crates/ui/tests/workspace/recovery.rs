@@ -18,8 +18,12 @@ fn unsaved_text_comes_back_with_everything_that_was_done_to_it() {
     screen.type_text("x").press("ctrl-s"); // Saved.
     fake.work(&mut screen);
     screen.click("tab:b").type_text("x").press("ctrl-z"); // Undone, so there is nothing to bring back.
-    screen.click("tab:a").type_text("0 ").press("ctrl-right shift-ctrl-right ctrl-x ctrl-z ctrl-z ctrl-y").press("end");
-    screen.press("ctrl-v ctrl-n").type_text("new");
+    screen
+        .click("tab:a")
+        .type_text("0 ")
+        .press("ctrl-right shift-ctrl-right ctrl-x ctrl-z ctrl-z ctrl-shift-z")
+        .press("end");
+    screen.press("ctrl-v alt-insert").type_text("new");
     let texts = screen.texts();
     assert_eq!(texts, ["0 one two two", "b", "xc", "new"]);
     screen.kill();
@@ -246,7 +250,7 @@ fn a_second_text_of_the_same_file_becomes_a_new_document() {
     assert!(screen.sees("●:a.rs") && screen.sees("●:Untitled"));
     assert!(screen.sees(&was_open_twice()));
     // Closing one of them does not make the backend forget the other one.
-    screen.click("tab:Untitled").press("ctrl-w").click("button:Discard");
+    screen.click("tab:Untitled").press("ctrl-f4").click("button:Discard");
     fake.take_messages();
     let closed = |message: &ToBackend| matches!(message, ToBackend::Close { .. });
     assert!(!fake.state().received.iter().any(closed));

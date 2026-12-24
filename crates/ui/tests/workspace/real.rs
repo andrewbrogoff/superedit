@@ -140,7 +140,7 @@ fn a_folder_has_its_real_path_however_it_was_opened() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let state_dir = empty_folder("state");
     let mut story = Story::open(link.join("sub/.."), state_dir.clone());
-    story.screen.press("ctrl-n").type_text("unsaved");
+    story.screen.press("alt-insert").type_text("unsaved");
     story.end();
     // It is the same folder, so its text comes back, and nobody is asked again whether they trust it.
     let mut screen = Screen::open(connect(Last::default()), &state_dir, &format!("{}/", real.display()));
@@ -155,7 +155,7 @@ fn a_file_saved_through_a_link_is_the_one_in_the_tree() {
     let mut story = Story::begin();
     let link = empty_folder("links").join("link");
     std::os::unix::fs::symlink(&story.folder, &link).unwrap();
-    story.screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    story.screen.press("alt-insert").type_text("new").press("ctrl-s");
     story.screen.cx.simulate_new_path_selection(|_| Some(link.join("new.txt")));
     story.sees("tree:new.txt").until("saved", |screen| !screen.sees("●:new.txt"));
     fs::write(story.folder.join("new.txt"), "theirs").unwrap();

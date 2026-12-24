@@ -2,7 +2,7 @@
 
 use crate::document::{Conflict, name_of};
 use crate::editor::Editor;
-use crate::keys::{self, NextButton, NextTab, PreviousButton, PreviousTab, SwitchFocus};
+use crate::keys::{self, NextButton, NextTab, PreviousButton, PreviousTab};
 use crate::notice::button;
 use crate::theme;
 use crate::title_bar::resize_edges;
@@ -12,7 +12,7 @@ use std::path::Path;
 
 /// Switching between tabs.
 impl Workspace {
-    /// Shows a tab. If there are none, the keyboard goes to the tree.
+    /// Shows a tab, and gives it the keyboard.
     pub(crate) fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor() {
             editor.update(cx, |editor, _| editor.drag = None); // Or it would go on scrolling out of sight.
@@ -23,10 +23,15 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Gives the keyboard to the document in front, or to the tree if there is none. A question keeps it as long as it is open.
+    /// Gives the keyboard to the document in front. If there is none, the tree gets it, or else the window itself.
+    /// A question keeps it as long as it is open.
     pub(crate) fn focus_document(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !window.has_active_prompt() {
-            let focus = self.editor().map_or(self.tree.focus.clone(), |editor| editor.focus_handle(cx));
+            let focus = match self.editor() {
+                Some(editor) => editor.focus_handle(cx),
+                None if self.tree.is_shown => self.tree.focus.clone(),
+                None => self.focus.clone(),
+            };
             window.focus(&focus, cx);
         }
     }
@@ -40,23 +45,10 @@ impl Workspace {
         let before = self.active.checked_sub(1).unwrap_or(self.editors.len().saturating_sub(1));
         self.activate(before, window, cx);
     }
-
-    /// Moves the keyboard from the document to the tree, or back.
-    fn switch_focus(&mut self, _: &SwitchFocus, window: &mut Window, cx: &mut Context<Self>) {
-        match self.editor() {
-            Some(editor) if !editor.focus_handle(cx).is_focused(window) => {
-                let focus = editor.focus_handle(cx);
-                window.focus(&focus, cx);
-            }
-            _ => window.focus(&self.tree.focus, cx),
-        }
-        cx.notify();
-    }
 }
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_open = self.store.is_some();
         div()
             .size_full()
             .flex()
@@ -70,19 +62,19 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
-            .on_action(cx.listener(Self::switch_focus))
+            .on_action(cx.listener(Self::files_panel))
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
-            // There is no tree yet that could have the keyboard.
-            .when(!is_open, |window| window.track_focus(&self.tree.focus))
+            // Otherwise a click beside the document would take the keyboard away from it.
+            .when(self.editor().is_none() && !self.tree.is_shown, |window| window.track_focus(&self.focus))
             .children(self.render_title_bar(window, cx))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(is_open, |row| row.child(self.render_tree(cx)))
-                    .child(self.render_documents(is_open, cx)),
+                    .when(self.tree.is_shown, |row| row.child(self.render_tree(cx)))
+                    .child(self.render_documents(cx)),
             )
             .child(self.render_notices(cx))
             .children(resize_edges(window))
@@ -90,7 +82,7 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    fn render_documents(&self, is_open: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_documents(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let column = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(theme::BACKGROUND));
         if let Some(editor) = self.editor() {
             let tabs = self.editors.iter().enumerate();
@@ -99,11 +91,17 @@ impl Workspace {
             let bar = bar.track_scroll(&self.tabs_scroll).bg(rgb(theme::PANEL)).children(tabs);
             return column.child(bar).child(div().flex_1().min_h_0().child(editor.clone()));
         }
-        let hint = if is_open { "Choose a file on the left." } else { "Open a folder to see its files." };
+        let is_open = self.store.is_some();
+        let hint = match (is_open, self.tree.is_shown) {
+            (false, _) => "Open a folder to see its files.",
+            (true, true) => "Choose a file on the left.",
+            (true, false) if cx.platform_info().is_mac() => "Press Cmd+1 to see the files.",
+            (true, false) => "Press Alt+1 to see the files.",
+        };
         let open = button("Open folder").on_click(cx.listener(|workspace, _, window, cx| {
             workspace.choose_folder(window, cx);
         }));
-        let hint = div().text_color(rgb(theme::FAINT_TEXT)).child(hint);
+        let hint = div().debug_selector(|| format!("hint:{hint}")).text_color(rgb(theme::FAINT_TEXT)).child(hint);
         column.items_center().justify_center().gap_3().child(hint).when(!is_open, |column| column.child(open))
     }
 

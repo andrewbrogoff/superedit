@@ -1,8 +1,8 @@
 //! Syntax colours, and that they stay right while the text is edited.
 
 use crate::painted::paint;
-use crate::screen::{LINE, Screen};
-use gpui::{Hsla, Keystroke, OperatingSystem, Rgba, px, rgb, size};
+use crate::screen::{LINE, Screen, press_key};
+use gpui::{Hsla, OperatingSystem, Rgba, px, rgb, size};
 use proptest::prelude::*;
 use text::Buffer;
 use ui::Language;
@@ -151,8 +151,7 @@ fn text_without_a_language_is_plain() {
 
 /// Presses a key without giving the other thread any time.
 fn press_only(screen: &mut Screen, key: &'static str) {
-    let key = Keystroke::parse(key).unwrap();
-    screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+    screen.cx.update(|window, cx| press_key(key, window, cx));
 }
 
 #[test]
@@ -180,7 +179,7 @@ fn colours_stay_on_their_words_also_with_several_carets() {
 /// What a user may do between two drawings: press a key, or give the other thread some time.
 fn action() -> impl Strategy<Value = &'static str> {
     let keys = "left right up down ctrl-left ctrl-right shift-ctrl-right shift-down home end ctrl-home backspace delete \
-        ctrl-backspace ctrl-z ctrl-y ctrl-c ctrl-v enter tab space ctrl-alt-down escape a é 1 _ \" ' ` / * < > { } ( ) ; = # \\";
+        ctrl-backspace ctrl-z ctrl-shift-z ctrl-c ctrl-v enter tab space ctrl+ctrl-down escape a é 1 _ \" ' ` / * < > { } ( ) ; = # \\";
     let keys: Vec<_> = keys.split_whitespace().collect();
     prop_oneof![4 => prop::sample::select(keys), 1 => Just("wait")]
 }

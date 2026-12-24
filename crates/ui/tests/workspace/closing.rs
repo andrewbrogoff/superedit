@@ -28,11 +28,11 @@ fn journals(state_dir: &std::path::Path) -> usize {
 fn a_tab_with_unsaved_text_asks_first() {
     let (fake, mut screen, state_dir) = edit_two();
     assert_eq!(journals(&state_dir), 2);
-    screen.press("ctrl-w").click("button:Cancel").press("ctrl-w escape");
+    screen.press("ctrl-f4").click("button:Cancel").press("ctrl-f4 escape");
     assert_eq!(screen.texts(), ["1a", "1b"]);
-    screen.press("ctrl-w").click("button:Discard");
+    screen.press("ctrl-f4").click("button:Discard");
     assert_eq!((screen.texts(), journals(&state_dir)), (vec!["1a".into()], 1));
-    screen.press("ctrl-w").click("button:Save");
+    screen.press("ctrl-f4").click("button:Save");
     assert_eq!(screen.texts(), ["1a"], "it stays open until it is saved");
     fake.work(&mut screen);
     assert!(screen.texts().is_empty());
@@ -43,20 +43,20 @@ fn a_tab_with_unsaved_text_asks_first() {
 #[test]
 fn a_tab_that_is_being_saved_closes_by_itself() {
     let (fake, mut screen, _) = edit_two();
-    screen.press("ctrl-s ctrl-w");
+    screen.press("ctrl-s ctrl-f4");
     assert!(!screen.sees("button:Discard"));
     fake.work(&mut screen);
     assert_eq!(screen.texts(), ["1a"]);
 
     // If the answer does not come, closing once more asks.
-    screen.press("ctrl-s ctrl-w ctrl-w").click("button:Discard");
+    screen.press("ctrl-s ctrl-f4 ctrl-f4").click("button:Discard");
     assert!(screen.texts().is_empty());
 }
 
 #[test]
 fn a_tab_does_not_close_under_its_question() {
     let (fake, mut screen, _) = edit_two();
-    screen.press("ctrl-s ctrl-w ctrl-w");
+    screen.press("ctrl-s ctrl-f4 ctrl-f4");
     fake.work(&mut screen);
     assert!(screen.sees("button:Discard") && screen.texts() == ["1a", "1b"]);
 }
@@ -64,7 +64,7 @@ fn a_tab_does_not_close_under_its_question() {
 #[test]
 fn a_tab_stays_open_if_something_was_typed_or_the_save_failed() {
     let (fake, mut screen, _) = edit_two();
-    screen.press("ctrl-s ctrl-w").type_text("2");
+    screen.press("ctrl-s ctrl-f4").type_text("2");
     fake.work(&mut screen);
     assert_eq!(screen.texts(), ["1a", "12b"]);
     // A later save does not close it either.
@@ -74,7 +74,7 @@ fn a_tab_stays_open_if_something_was_typed_or_the_save_failed() {
 
     screen.type_text("3");
     fake.write("b", Some("theirs"));
-    screen.press("ctrl-w").click("button:Save");
+    screen.press("ctrl-f4").click("button:Save");
     fake.work(&mut screen);
     assert!(screen.shows("123b").sees("changed on disk:b"));
 }
@@ -84,7 +84,7 @@ fn a_tab_stays_open_if_something_was_typed_or_the_save_failed() {
 fn a_tab_stays_open_if_the_file_cannot_be_written() {
     let (fake, mut screen, _) = edit_two();
     fake.state().save_failure = Some(Failure::Failed("no space left".into()));
-    screen.press("ctrl-s ctrl-w");
+    screen.press("ctrl-s ctrl-f4");
     fake.work(&mut screen);
     assert_eq!(screen.texts(), ["1a", "1b"]);
     fake.state().save_failure = None;
@@ -96,7 +96,7 @@ fn a_tab_stays_open_if_the_file_cannot_be_written() {
 #[test]
 fn saving_once_more_closes_the_tab_after_the_second_save() {
     let (fake, mut screen, _) = edit_two();
-    screen.press("ctrl-s").type_text("2").press("ctrl-w").click("button:Save");
+    screen.press("ctrl-s").type_text("2").press("ctrl-f4").click("button:Save");
     fake.work(&mut screen);
     assert_eq!((screen.texts(), fake.read("b").unwrap()), (vec!["1a".into()], "12b".into()));
 }
@@ -104,7 +104,7 @@ fn saving_once_more_closes_the_tab_after_the_second_save() {
 #[test]
 fn a_tab_that_waits_for_two_saves_closes_after_the_second() {
     let (fake, mut screen, _) = edit_two();
-    screen.press("ctrl-s").type_text("2").press("ctrl-s ctrl-w");
+    screen.press("ctrl-s").type_text("2").press("ctrl-s ctrl-f4");
     assert!(!screen.sees("button:Discard"));
     fake.take_messages();
     assert!(fake.do_file_work() && fake.tell(true));
@@ -120,18 +120,18 @@ fn the_question_says_whether_a_save_is_still_under_way() {
     const LOST: &str = "detail:Otherwise they are lost.";
     const SAVE_TOO: &str = "detail:Otherwise they are lost. A save is still under way, and its text may be lost too.";
     let (fake, mut screen, _) = edit_two();
-    screen.press("ctrl-s").type_text("2").press("ctrl-w");
+    screen.press("ctrl-s").type_text("2").press("ctrl-f4");
     assert!(screen.sees(SAVE_TOO) && !screen.sees(LOST));
     screen.click("button:Cancel");
     assert!(!screen.cx.simulate_close());
     assert!(screen.sees(SAVE_TOO) && !screen.sees(LOST));
     // The other tab has nothing to do with that save.
-    screen.click("button:Cancel").click("tab:a").press("ctrl-w");
+    screen.click("button:Cancel").click("tab:a").press("ctrl-f4");
     assert!(screen.sees(LOST) && !screen.sees(SAVE_TOO));
     screen.click("button:Cancel");
 
     fake.work(&mut screen);
-    screen.click("tab:b").press("ctrl-w");
+    screen.click("tab:b").press("ctrl-f4");
     assert!(screen.sees(LOST) && !screen.sees(SAVE_TOO));
     screen.click("button:Cancel");
     assert!(!screen.cx.simulate_close());
@@ -142,7 +142,7 @@ fn the_question_says_whether_a_save_is_still_under_way() {
 fn a_window_without_unsaved_text_just_closes() {
     let fake = Fake::with_files(&[]);
     let mut screen = fake.open(&empty_folder("closing"));
-    screen.press("ctrl-n");
+    screen.press("alt-insert");
     assert!(screen.cx.simulate_close());
 }
 
@@ -164,7 +164,7 @@ fn a_window_with_unsaved_text_asks_first() {
 #[test]
 fn saving_everything_closes_the_window() {
     let (fake, mut screen, state_dir) = edit_two();
-    screen.press("ctrl-n").type_text("c");
+    screen.press("alt-insert").type_text("c");
     assert!(!screen.cx.simulate_close());
     screen.click("button:Save");
     fake.work(&mut screen);
@@ -184,10 +184,28 @@ fn saving_everything_closes_the_window() {
     assert_eq!((texts, journals(&state_dir)), (["1a".into(), "1b".into(), "c".into()], 0));
 }
 
+/// The end of the save of `b` makes the window look for what is still to be saved.
+#[test]
+fn the_place_of_a_new_document_is_asked_for_once_while_the_window_closes() {
+    let fake = Fake::with_files(&[("b", "b")]);
+    let mut screen = fake.open(&empty_folder("closing"));
+    screen.press("alt-insert").type_text("new").click("tree:b");
+    fake.work(&mut screen);
+    screen.type_text("1").press("ctrl-s");
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Save");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("b").unwrap(), "1b");
+    screen.cx.simulate_new_path_selection(|_| Some(path("c").into()));
+    assert!(!screen.cx.did_prompt_for_new_path(), "there is a second dialog");
+    fake.work(&mut screen);
+    assert!(!screen.is_open() && fake.read("c").unwrap() == "new");
+}
+
 #[test]
 fn a_window_stays_open_if_something_cannot_be_saved() {
     let (fake, mut screen, _) = edit_two();
-    screen.press("ctrl-n").type_text("c");
+    screen.press("alt-insert").type_text("c");
     assert!(!screen.cx.simulate_close());
     screen.click("button:Save");
     fake.work(&mut screen);
@@ -265,7 +283,7 @@ fn closing_one_tab_for_good_ends_the_closing_of_the_window() {
 fn discarding_the_tab_that_is_being_saved_ends_the_closing_of_the_window() {
     let (fake, mut screen, _) = edit_two();
     assert!(!screen.cx.simulate_close());
-    screen.click("button:Save").click("tab:a").press("ctrl-w ctrl-w").click("button:Discard");
+    screen.click("button:Save").click("tab:a").press("ctrl-f4 ctrl-f4").click("button:Discard");
     fake.work(&mut screen);
     screen.press("ctrl-s");
     fake.work(&mut screen);
@@ -277,7 +295,7 @@ fn using_their_text_ends_the_closing_of_the_tab() {
     let (fake, mut screen, _) = edit_two();
     fake.write("b", Some("theirs"));
     fake.work(&mut screen);
-    screen.press("ctrl-w").click("button:Save").click("button:Use theirs");
+    screen.press("ctrl-f4").click("button:Save").click("button:Use theirs");
     fake.work(&mut screen);
     fake.write("b", None);
     fake.work(&mut screen);
@@ -352,7 +370,7 @@ fn a_window_stays_open_if_a_save_fails() {
 #[test]
 fn a_tab_with_nothing_left_to_save_closes_at_once() {
     let (fake, mut screen, _) = edit_two();
-    screen.press("ctrl-w");
+    screen.press("ctrl-f4");
     fake.write("b", Some("1b"));
     fake.work(&mut screen);
     screen.click("button:Save");
@@ -362,7 +380,7 @@ fn a_tab_with_nothing_left_to_save_closes_at_once() {
 #[test]
 fn a_closed_tab_does_not_come_back_with_a_place() {
     let (fake, mut screen, state_dir) = edit_two();
-    screen.press("ctrl-n").type_text("secret").press("ctrl-s ctrl-w").click("button:Discard");
+    screen.press("alt-insert").type_text("secret").press("ctrl-s ctrl-f4").click("button:Discard");
     screen.cx.simulate_new_path_selection(|_| Some(path("c").into()));
     fake.work(&mut screen);
     assert_eq!((fake.read("c"), journals(&state_dir)), (None, 2));
@@ -376,7 +394,7 @@ fn without_a_backend_closing_asks_at_once() {
         fake.end(&mut screen);
     }
     assert!(!screen.cx.simulate_close());
-    screen.click("button:Cancel").press("ctrl-w").click("button:Discard");
+    screen.click("button:Cancel").press("ctrl-f4").click("button:Discard");
     assert_eq!(screen.texts(), ["1b"]);
 }
 

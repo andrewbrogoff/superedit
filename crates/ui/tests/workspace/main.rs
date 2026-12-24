@@ -5,6 +5,7 @@
 mod changes;
 mod closing;
 mod fake;
+mod keys;
 mod questions;
 mod random;
 mod real;

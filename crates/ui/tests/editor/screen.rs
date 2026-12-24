@@ -6,9 +6,9 @@
 //! In the test window every character is 8.4 pixels wide, an emoji twice that, and a line is 20 pixels high.
 
 use gpui::{
-    App, Context, Entity, Focusable, Hsla, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Size, TestAppContext,
-    VisualTestContext, Window, point, px, size,
+    App, Context, Entity, Focusable, Hsla, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Size,
+    TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use std::{fs, path::PathBuf, rc::Rc, sync::OnceLock, time::Duration};
 use text::{Buffer, Selection};
@@ -71,6 +71,20 @@ impl Screen {
         self
     }
 
+    /// Holds exactly these of Ctrl, Shift, Option and so on from now on.
+    pub fn holds(&mut self, modifiers: Modifiers) -> &mut Self {
+        self.send(ModifiersChangedEvent { modifiers, ..Default::default() })
+    }
+
+    /// Presses Ctrl twice and holds it, so that Up and Down add carets.
+    pub fn hold_ctrl(&mut self) -> &mut Self {
+        self.holds(Modifiers::control()).holds(Modifiers::none()).holds(Modifiers::control())
+    }
+
+    pub fn let_go(&mut self) -> &mut Self {
+        self.holds(Modifiers::none())
+    }
+
     pub fn type_text(&mut self, text: &str) -> &mut Self {
         self.cx.simulate_input(text);
         self
@@ -101,6 +115,18 @@ impl Screen {
     }
 }
 
+/// Presses a key. After `ctrl+`, Ctrl was pressed twice and is held, as in `ctrl+ctrl-down`.
+pub fn press_key(keys: &'static str, window: &mut Window, cx: &mut App) {
+    let key = keys.trim_start_matches("ctrl+");
+    if key != keys {
+        for modifiers in [Modifiers::control(), Modifiers::none(), Modifiers::control()] {
+            let event = ModifiersChangedEvent { modifiers, ..Default::default() };
+            window.dispatch_event(event.to_platform_input(), cx);
+        }
+    }
+    window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx);
+}
+
 /// Lets several things happen before the window is drawn again, as in a real program. The test window draws after each update.
 pub struct Now<'a> {
     window: &'a mut Window,
@@ -117,7 +143,7 @@ impl Screen {
 
 impl Now<'_> {
     pub fn key(&mut self, _: &Screen, key: &'static str) {
-        self.window.dispatch_keystroke(Keystroke::parse(key).unwrap(), self.cx);
+        press_key(key, self.window, self.cx);
     }
 
     pub fn send(&mut self, _: &Screen, event: impl InputEvent) {
