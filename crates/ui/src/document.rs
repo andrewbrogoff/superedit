@@ -259,6 +259,7 @@ impl Document {
         let path = self.path.take_if(|_| self.is_new)?;
         self.base = None;
         self.conflict = None;
+        self.given_up = None;
         self.reading = false;
         self.outdated = false;
         self.synced = None;

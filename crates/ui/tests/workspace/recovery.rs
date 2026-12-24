@@ -214,19 +214,28 @@ fn the_journal_of_a_deleted_file_is_tried_again() {
     fake.open(&state_dir).shows("a");
 }
 
-/// Both windows had the file open. Two tabs for one file would only overwrite each other.
-#[test]
-fn a_second_text_of_the_same_file_becomes_a_new_document() {
-    let state_dir = empty_folder("recovery");
+/// Two windows die that had the same file open. They leave `1fn` and `2fn`.
+fn edit_twice(state_dir: &std::path::Path) {
     let windows = ["1", "2"].map(|letter| {
         let fake = Fake::with_files(&[("a.rs", "fn")]);
-        let mut screen = fake.open(&state_dir);
+        let mut screen = fake.open(state_dir);
         screen.click("tree:a.rs");
         fake.work(&mut screen);
         screen.type_text(letter);
         screen
     });
     windows.into_iter().for_each(Screen::kill);
+}
+
+fn was_open_twice() -> String {
+    format!("notice:{} was open twice. One of its unsaved texts is now a new document", path("a.rs"))
+}
+
+/// Two tabs for one file would only overwrite each other.
+#[test]
+fn a_second_text_of_the_same_file_becomes_a_new_document() {
+    let state_dir = empty_folder("recovery");
+    edit_twice(&state_dir);
 
     let fake = Fake::with_files(&[("a.rs", "fn")]);
     let mut screen = fake.open(&state_dir);
@@ -234,11 +243,48 @@ fn a_second_text_of_the_same_file_becomes_a_new_document() {
     texts.sort();
     assert_eq!(texts, ["1fn", "2fn"]);
     assert!(screen.sees("●:a.rs") && screen.sees("●:Untitled"));
-    let message = format!("notice:{} was open twice. One of its unsaved texts is now a new document", path("a.rs"));
-    assert!(screen.sees(&message));
+    assert!(screen.sees(&was_open_twice()));
     // Closing one of them does not make the backend forget the other one.
     screen.click("tab:Untitled").press("ctrl-w").click("button:Discard");
     fake.take_messages();
     let closed = |message: &ToBackend| matches!(message, ToBackend::Close { .. });
     assert!(!fake.state().received.iter().any(closed));
+}
+
+#[test]
+fn a_second_text_stays_a_new_document_after_another_crash() {
+    let state_dir = empty_folder("recovery");
+    edit_twice(&state_dir);
+    let fake = Fake::with_files(&[("a.rs", "fn")]);
+    let mut screen = fake.open(&state_dir);
+    let texts = ["tab:a.rs", "tab:Untitled"].map(|tab| screen.click(tab).text());
+    screen.kill();
+    let mut screen = fake.open(&state_dir);
+    assert!(!screen.sees(&was_open_twice()));
+    assert_eq!(["tab:a.rs", "tab:Untitled"].map(|tab| screen.click(tab).text()), texts);
+    assert_eq!(screen.texts().len(), 2);
+}
+
+/// As when the disk is full just then. Without a backend, no answer starts the repair by chance.
+#[cfg(unix)]
+#[test]
+fn the_new_journal_of_a_second_text_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let state_dir = empty_folder("recovery");
+    edit_twice(&state_dir);
+    let journals: Vec<_> =
+        fs::read_dir(state_dir.join("journals")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    let allow = |mode| {
+        for journal in journals.iter().filter(|path| path.is_dir()) {
+            fs::set_permissions(journal, fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    allow(0o500);
+    let fake = Fake::default();
+    fake.state().cannot_start = true;
+    let mut screen = fake.open(&state_dir);
+    allow(0o700);
+    let warning = "notice:A crash would lose the unsaved text of Untitled: Permission denied (os error 13)";
+    assert!(screen.sees(warning));
+    assert!(!screen.wait(2_000).sees(warning));
 }

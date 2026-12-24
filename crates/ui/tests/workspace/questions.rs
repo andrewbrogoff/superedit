@@ -65,6 +65,29 @@ fn an_answer_that_cannot_be_kept_still_counts_for_now() {
 }
 
 #[test]
+fn windows_that_answer_at_the_same_moment_keep_all_answers() {
+    let state_dir = empty_folder("trust");
+    let folders = |window: usize| (0..25).map(move |number| path(&format!("{window}-{number}")));
+    std::thread::scope(|scope| {
+        for window in 0..4 {
+            let state_dir = &state_dir;
+            scope.spawn(move || {
+                let mut screen = Screen::empty(Fake::default().connect(), state_dir);
+                for folder in folders(window) {
+                    screen.open_folder(&folder);
+                    screen.click("button:Trust");
+                }
+            });
+        }
+    });
+    let mut screen = Screen::empty(Fake::default().connect(), &state_dir);
+    for folder in (0..4).flat_map(folders) {
+        screen.open_folder(&folder);
+        assert!(!screen.sees("button:Trust"), "{folder}");
+    }
+}
+
+#[test]
 fn a_question_is_answered_with_the_keyboard_and_nothing_behind_it_is_reached() {
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&empty_folder("questions"));

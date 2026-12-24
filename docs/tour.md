@@ -203,8 +203,8 @@ The backend will call this crate when the user starts the debugger. It already w
    from the new file. Otherwise the journal is deleted.
 8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts. "Save mine" is a new save that expects
    what the file holds now, so a third version is not overwritten either.
-9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure and any other answer
-   of the user ends that in `stop_closing`.
+9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure, any other answer
+   of the user and a new question about closing end that in `stop_closing`.
 
 ## Noticing changes by other programs
 

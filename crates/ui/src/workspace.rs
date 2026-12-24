@@ -143,8 +143,13 @@ impl Workspace {
                         self.tell(format!("{path} was open twice. One of its unsaved texts is now a new document"), cx);
                     }
                     let language = path.as_deref().and_then(Language::of);
-                    self.add(Document::recovered(document, journal, store.clone()), language, window, cx);
+                    let mut document = Document::recovered(document, journal, store.clone());
+                    if path.is_some() {
+                        document.restart_journal(); // The old one still names the file.
+                    }
+                    self.add(document, language, window, cx);
                 }
+                self.watch_journals(cx);
                 for path in found.damaged {
                     let path = path.display();
                     self.tell(
@@ -549,6 +554,7 @@ impl Workspace {
         if self.is_being_saved(editor, cx) && !self.closing.contains(&id) {
             return self.closing.push(id);
         }
+        self.stop_closing(); // A save that ends now must not close the tab under the question.
         let question = format!("Save the changes in {}?", name_of(document.path()));
         let editor = editor.clone();
         self.ask_user(
@@ -609,6 +615,7 @@ impl Workspace {
             self.quitting = true;
             return false;
         }
+        self.stop_closing();
         let question = match unsaved.as_slice() {
             [only] => format!("Save the changes in {}?", name_of(only.read(cx).document.path())),
             _ => format!("Save the changes in {} files?", unsaved.len()),
@@ -647,8 +654,8 @@ impl Workspace {
         }
     }
 
-    /// Any edit, any failure and any other answer ends a pending close. Otherwise a later save would close something, or would
-    /// save a text that was not meant to be saved.
+    /// Any edit, any failure, any other answer and a new question about closing end a pending close. Otherwise a later save would
+    /// close something, or would save a text that was not meant to be saved.
     fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;

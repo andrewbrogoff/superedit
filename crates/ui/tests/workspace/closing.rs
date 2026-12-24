@@ -54,6 +54,14 @@ fn a_tab_that_is_being_saved_closes_by_itself() {
 }
 
 #[test]
+fn a_tab_does_not_close_under_its_question() {
+    let (fake, mut screen, _) = edit_two();
+    screen.press("ctrl-s ctrl-w ctrl-w");
+    fake.work(&mut screen);
+    assert!(screen.sees("button:Discard") && screen.texts() == ["1a", "1b"]);
+}
+
+#[test]
 fn a_tab_stays_open_if_something_was_typed_or_the_save_failed() {
     let (fake, mut screen, _) = edit_two();
     screen.press("ctrl-s ctrl-w").type_text("2");
@@ -158,6 +166,15 @@ fn a_window_whose_texts_are_being_saved_closes_by_itself() {
     assert!(!screen.cx.simulate_close());
     fake.work(&mut screen);
     assert!(!screen.is_open());
+}
+
+#[test]
+fn a_window_does_not_close_under_its_question() {
+    let (fake, mut screen, _) = edit_two();
+    screen.press("ctrl-s ctrl-tab ctrl-s");
+    assert!(!screen.cx.simulate_close() && !screen.cx.simulate_close());
+    fake.work(&mut screen);
+    assert!(screen.is_open() && screen.sees("button:Discard"));
 }
 
 #[test]

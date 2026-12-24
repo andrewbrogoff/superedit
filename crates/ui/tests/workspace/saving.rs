@@ -224,6 +224,22 @@ fn a_place_with_a_file_can_be_given_up() {
     assert_eq!((fake.read("b.txt").unwrap(), fake.read("c.txt").unwrap()), ("later".into(), "new".into()));
 }
 
+/// "Use theirs" was about the first place. The user changed their mind before that file was read.
+#[test]
+fn a_place_that_is_given_up_takes_the_choice_of_its_text_along() {
+    let (fake, mut screen) = open_file();
+    for name in ["x", "y"] {
+        fake.write(name, Some("theirs"));
+    }
+    screen.press("ctrl-n").type_text("MY WORK").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("x").into()));
+    fake.work(&mut screen);
+    screen.press("ctrl-s").click("button:Use theirs").press("ctrl-s").click("button:Cancel").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("y").into()));
+    fake.work(&mut screen);
+    assert!(screen.shows("MY WORK").sees("name taken:y"));
+}
+
 /// Using theirs makes it an ordinary document of that file.
 #[test]
 fn a_new_document_can_take_the_text_that_is_there() {
