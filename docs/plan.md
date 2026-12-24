@@ -22,7 +22,7 @@ Each row is one or more small pull requests. A pull request that adds a key also
 | Git | What design.md says, and push, pull, branches, undoing one change from the margin, and a comparison when a file has changed on disk. A hook that hangs can be stopped, and what it prints is kept only up to a limit |
 | Debugger | What design.md says, and arguments for the program, evaluating an expression, running without the debugger, the project's own `.venv`. Stop works during the start too |
 | Access | Everything by keyboard. A screen reader reads the line of the caret, the tree, the tabs and the questions, tried on Linux and Windows. Nobody on the project has a Mac, so there it stays untried |
-| Release | Installers, an icon, a page that says which tools are missing and how to get them, also when macOS starts superedit without the `PATH` of the shell. A notice of a new version that can be switched off, an update tested with unsaved text, the Macs back in CI |
+| Release | Installers, an icon, a page that says which tools are missing and how to get them. Tools that work in the user's terminal are also found when macOS starts superedit from the Finder or the Dock. A notice of a new version that can be switched off, an update tested with unsaved text, the Macs back in CI |
 
 Signing uses only what is free. For Windows, the [SignPath Foundation](https://signpath.org) signs open source projects that it accepts.
 The macOS version has no certificate from Apple, and the release notes say how to open it anyway.
@@ -39,18 +39,18 @@ All of them hold before the release.
 | Promise | Limit |
 | --- | --- |
 | From a warm start to the visible window, with a folder given | 0.5 s |
-| Opening a Python file of 100,000 lines and 4 MB | Text in 0.25 s, colours in 1 s |
+| Opening a Python file of 100,000 lines and 4 MB, made of real code | Text in 0.25 s, colours in 1 s |
 | From a key to the end of our own drawing, in that file | 95% within 16 ms, none over 100 ms, also while the disk is stuck |
-| From a key to the changed screen, in that file | 95% within 50 ms |
+| From a key to the moment when the system has taken the frame that shows it, in that file | 95% within 50 ms |
 | Saving a small file while another program makes 12,000 files in the folder | 95% within 150 ms |
 | Memory of both processes with three small files | 200 MB |
-| Memory of the window after 600 letters typed into the large file, and 30 seconds of rest | 250 MB, and at most a tenth more after doing it all again |
+| Memory of the window after 600 letters typed into code, and 30 seconds of rest: once in that file, and once in 100,000 lines of `x = 1`, which cost far more on 2026-12-24 | 250 MB, and at most a tenth more after doing it all again |
 | Processor time over 10 seconds without any input | Under 1% of one core. On Windows, no more than an empty window of GPUI, which alone takes about 4% on a fast screen |
-| Files found by name among 100,000 | 0.1 s after the key |
+| Files found by name among 100,000, once the folder has been walked through | 0.1 s after the key |
 
 They run in a release build on one kind of machine, `ubuntu-26.04`, with drawing in software, and the best of three rounds counts. Memory is what belongs to the process alone, with what was swapped out.
 For a disk that is stuck, the journal writes into a pipe that nobody reads. Machines in CI are shared, so there a timed test may take twice the limit.
-These are the only tests that a slow machine may fail. Windows at rest is measured by hand on a real PC before the release.
+These are the only tests that a slow machine may fail. Such a failure is run again, and a second one blocks the merge. Windows at rest is measured by hand on a real PC before the release.
 
 ## Rules that change with this
 
