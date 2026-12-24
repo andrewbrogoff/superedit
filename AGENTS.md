@@ -28,10 +28,12 @@ cargo llvm-cov --workspace --lcov --output-path target/all.lcov && python3 ci/co
 git diff main... > target/changes.diff && cargo mutants --in-diff target/changes.diff
 RUSTC_BOOTSTRAP=1 cargo fuzz run frame -- -max_total_time=120
 (cd lean && lake build --wfail)                             # checks the proofs
+cargo test --package oracle-test -- --include-ignored       # compares the Rust code with what is proved
 ```
 
 Coverage, mutants and fuzzing need `cargo install cargo-llvm-cov cargo-mutants cargo-fuzz`. Fuzzing works on Linux and macOS.
-The proofs need [Lean](https://lean-lang.org/install/). [lean/Superedit.lean](lean/Superedit.lean) says what they prove and how to read them.
+The last two need [Lean](https://lean-lang.org/install/). [lean/Superedit.lean](lean/Superedit.lean) says what is proved and how to read it.
+If you change how `text` makes edits, undoes them or merges selections, or how `git` chooses hunks, change the Lean definitions too.
 
 ## Rules for code
 

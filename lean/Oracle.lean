@@ -3,8 +3,8 @@ import Superedit
 /-!
 # The oracle: gives the right answer for any case
 
-This program runs the definitions that the theorems are about. A Rust test sends it random cases and compares its answers
-with those of the Rust code. It reads one case from each line, and answers each with one line, at once.
+This program runs the definitions that the theorems are about. The Rust test in `tests/oracle.rs` sends it random cases and
+compares its answers with those of the Rust code. It reads one case from each line, and answers each with one line, at once.
 
 Everything is a decimal number. Numbers are separated by spaces, lists of numbers by `,`, and the parts of a case by `|`.
 A part may be empty, and extra spaces do no harm. There are three kinds of case:

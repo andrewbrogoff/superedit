@@ -1,0 +1,17 @@
+[package]
+name = "oracle-test"
+description = "Compares the Rust code with the proved Lean definitions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+git.workspace = true
+proptest = "1"
+text.workspace = true

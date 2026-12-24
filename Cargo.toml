@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*"]
+members = ["crates/*", "lean"]
 resolver = "3"
 
 [workspace.package]
@@ -15,6 +15,7 @@ unsafe_code = "forbid"
 missing_docs = "deny"
 
 [workspace.dependencies]
+git = { path = "crates/git" }
 protocol = { path = "crates/protocol" }
 text = { path = "crates/text" }
 ui = { path = "crates/ui" }

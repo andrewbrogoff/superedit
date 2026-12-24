@@ -154,7 +154,7 @@ jobs:
           name: fuzz-crashes
           path: fuzz/artifacts
 
-  # Checks the proofs in lean/. The build itself fails on a proof that is unfinished or assumes something new.
+  # Checks the proofs in lean/, and that the Rust code gives the same answers as the proved definitions.
   lean:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
@@ -174,5 +174,10 @@ jobs:
           echo "$LEAN_SHA256  lean.tar.zst" | sha256sum --check
           tar --zstd -xf lean.tar.zst
           echo "$PWD/$name/bin" >> "$GITHUB_PATH"
+      # Fails on a proof that is unfinished or assumes something new.
       - run: lake build --wfail
         working-directory: lean
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # A normal test run ignores this test, because it needs Lean.
+      - run: cargo test --package oracle-test --locked -- --include-ignored

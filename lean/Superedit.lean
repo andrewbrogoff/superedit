@@ -18,8 +18,8 @@ check for developers. The editor does not contain it or need it.
 
 How to read them without knowing Lean: a `def` is a small program. A `theorem` is a promise about those programs, for *every*
 possible input. The part before `:=` is the promise, and worth reading. The part after it is the proof, which Lean checks.
-A promise is only as good as the programs it talks about, so `Oracle.lean` runs those same programs to compare them with
-the Rust code.
+A promise is only as good as the programs it talks about, so `Oracle.lean` runs those same programs, and the Rust test in
+`tests/oracle.rs` compares their answers with those of the real code.
 
 A proof can be left unfinished with `sorry`, or assume something with `axiom`. The code below goes through everything in the
 files above and stops the build if anything rests on more than Lean's own three axioms.
