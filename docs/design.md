@@ -344,14 +344,15 @@ Lean is a development tool. It checks our algorithms while we build and in CI. I
 compile, install or use superedit.
 
 Core Lean 4.37.1, no Mathlib. Text and files are lists; definitions are executable. Only algorithms where a mistake loses or corrupts work.
-`State` holds text, undo and redo stacks and a version. An invalid edit leaves it unchanged, and so does one that changes nothing.
-`Covered` includes both ends, so carets count. `Before` is strict, so equal carets must merge.
+`State` holds text, undo and redo stacks and a version. An invalid edit leaves it unchanged, and so does one that inserts and removes nothing.
+`Covered` includes both ends, so carets count. `Selected` is about characters, so it leaves out the end. `Before` is strict, so equal carets must merge.
 
 ```lean
 theorem undo_exact (h : Valid t es) : apply (apply t es) (invert t es) = t
 theorem undo_all (ops : List Op) : (undoAll (run (start t) ops)).text = t                 -- milestone 2
 theorem normalize_disjoint (ss : List Sel) : (normalize ss).Pairwise Before
 theorem normalize_covers (ss : List Sel) (p : Nat) : Covered (normalize ss) p ↔ Covered ss p
+theorem normalize_selects (ss : List Sel) (p : Nat) : Selected (normalize ss) p ↔ Selected ss p
 theorem recover_exact (ops : List Op) : replay (journal t ops) = (run (start t) ops).text
 theorem stage_exact (h : Hunks old hs) : gitApply old (select keep hs) = some (rebuild old keep hs) -- milestone 6
 ```

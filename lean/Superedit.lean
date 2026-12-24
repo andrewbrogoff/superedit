@@ -12,7 +12,7 @@ check for developers. The editor does not contain it or need it.
 | File | What it proves |
 | --- | --- |
 | `Superedit/Undo.lean` | Undo gives back the exact text, and so does the recovery journal |
-| `Superedit/Selections.lean` | Tidied selections stay apart and cover the same places |
+| `Superedit/Selections.lean` | Tidied selections stay apart, cover the same places and select the same characters |
 | `Superedit/Staging.lean` | Staging some hunks changes exactly those |
 | `Superedit/Slice.lean` | Small facts about cutting lists, which the others share |
 
@@ -21,17 +21,21 @@ possible input. The part before `:=` is the promise, and worth reading. The part
 A promise is only as good as the programs it talks about, so `Oracle.lean` runs those same programs, and the Rust test in
 `tests/oracle.rs` compares their answers with those of the real code.
 
-A proof can be left unfinished with `sorry`, or assume something with `axiom`. The code below goes through everything in the
-files above and stops the build if anything rests on more than Lean's own three axioms.
+A proof can be left unfinished with `sorry`, or assume something with `axiom`. A promise can also be deleted. The code below
+names every promise, so the build stops if one is gone. It also stops if anything in the files above rests on more than
+Lean's own three axioms.
 -/
 
 open Lean in
 run_cmd
   let environment ← getEnv
   let trusted := [``propext, ``Classical.choice, ``Quot.sound]
+  let mut names := #[``Superedit.undo_exact, ``Superedit.undo_all, ``Superedit.recover_exact, ``Superedit.normalize_disjoint,
+    ``Superedit.normalize_covers, ``Superedit.normalize_selects, ``Superedit.stage_exact]
   for file in environment.header.moduleNames, contents in environment.header.moduleData do
     if (`Superedit).isPrefixOf file then
-      for name in contents.constNames do
-        for used in ← collectAxioms name do
-          unless trusted.contains used do
-            throwError "{name} rests on {used}"
+      names := names ++ contents.constNames
+  for name in names do
+    for used in ← collectAxioms name do
+      unless trusted.contains used do
+        throwError "{name} rests on {used}"

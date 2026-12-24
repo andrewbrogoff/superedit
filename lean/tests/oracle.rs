@@ -7,7 +7,7 @@
 //!
 //! Every edit here is an undo step of its own ([`Group::New`]), because the Lean definitions do not join steps.
 
-use git::patch::{RawHunk, Span, select_hunks};
+use git::patch::{Patch, RawHunk, Span, select_hunks};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
@@ -178,16 +178,17 @@ fn any_part() -> impl Strategy<Value = Part> {
 
 fn stage((parts, unchanged_end): (Vec<Part>, Lines)) -> (String, String) {
     let (mut old_file, mut new_file, mut staged_file) = (Lines::new(), Lines::new(), Lines::new());
-    let (mut hunks, mut chosen, mut lean_hunks) = (Vec::new(), Vec::new(), String::new());
+    let (mut diff, mut chosen, mut lean_hunks) = (String::new(), Vec::new(), String::new());
     for (position, part) in parts.iter().enumerate() {
         for file in [&mut old_file, &mut new_file, &mut staged_file] {
             file.extend(&part.unchanged_above);
         }
         lean_hunks +=
             &format!(" | {} {},{},{}", old_file.len(), new_file.len(), numbers(&part.old), numbers(&part.new));
-        let (old_lines, new_lines) = (span(old_file.len(), part.old.len()), span(new_file.len(), part.new.len()));
-        // Choosing hunks only looks at line numbers, so the lines themselves are left out.
-        hunks.push(RawHunk { old: old_lines, new: new_lines, title: b"", lines: Vec::new() });
+        let (old, new) = (span(old_file.len(), part.old.len()), span(new_file.len(), part.new.len()));
+        diff += &format!("@@ -{old} +{new} @@ part {position}\n");
+        diff.extend(part.old.iter().map(|line| format!("-{line}\n")));
+        diff.extend(part.new.iter().map(|line| format!("+{line}\n")));
         staged_file.extend(if part.chosen { &part.new } else { &part.old });
         old_file.extend(&part.old);
         new_file.extend(&part.new);
@@ -196,7 +197,15 @@ fn stage((parts, unchanged_end): (Vec<Part>, Lines)) -> (String, String) {
     old_file.extend(&unchanged_end);
     staged_file.extend(&unchanged_end);
 
-    let starts = select_hunks(&hunks, &chosen).into_iter().map(|hunk| hunk.new.start - u32::from(hunk.new.count > 0));
+    let hunks = Patch::parse(diff.as_bytes()).unwrap().hunks;
+    let selected = select_hunks(&hunks, &chosen);
+    let mut expected: Vec<RawHunk> = chosen.iter().map(|position| hunks[*position].clone()).collect();
+    for (expected, selected) in expected.iter_mut().zip(&selected) {
+        expected.new.start = selected.new.start; // Lean checks this number.
+    }
+    assert_eq!(selected, expected, "more than the start of a hunk changed");
+
+    let starts = selected.iter().map(|hunk| hunk.new.start - u32::from(hunk.new.count > 0));
     let answer = format!("{} | {}", numbers(starts), numbers(staged_file));
     (format!("stage | {} | {}{lean_hunks}", numbers(old_file), numbers(chosen)), answer)
 }

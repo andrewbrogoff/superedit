@@ -1,10 +1,15 @@
 /-!
 # Tidying selections
 
-With many cursors, a move can make selections overlap. This file proves two promises about the function that tidies them:
+With many cursors, a move can make selections overlap. This file proves three promises about the function that tidies them:
 
 - `normalize_disjoint`: the result is sorted, and no two selections overlap or touch.
 - `normalize_covers`: the result covers exactly the places that were covered before.
+- `normalize_selects`: exactly the characters that were selected before are selected.
+
+Together they mean that typing replaces every character the user selected and no other, and happens once at each place where
+there was a cursor. The last promise is needed for selections side by side: 2-3 and 4-5 cover the same places as 2-5, but
+2-5 also selects the character between 3 and 4.
 
 It models `normalize` in the Rust crate `text`.
 
@@ -37,9 +42,8 @@ def Before (a b : Sel) : Prop := a.last < b.first
 /-- Some selection contains the place `p`. Both ends count, so a caret covers its own place. -/
 def Covered (ss : List Sel) (p : Nat) : Prop := ∃ s ∈ ss, s.first ≤ p ∧ p ≤ s.last
 
-theorem covered_cons {s : Sel} {ss : List Sel} {p : Nat} :
-    Covered (s :: ss) p ↔ (s.first ≤ p ∧ p ≤ s.last) ∨ Covered ss p := by
-  simp [Covered]
+/-- Some selection contains the character that starts at `p`. A caret selects nothing. -/
+def Selected (ss : List Sel) (p : Nat) : Prop := ∃ s ∈ ss, s.first ≤ p ∧ p < s.last
 
 /-- Goes through sorted selections. `current` grows for as long as the next one overlaps or touches it. -/
 def mergeFrom (current : Sel) : List Sel → List Sel
@@ -108,8 +112,16 @@ theorem mergeFrom_disjoint {current : Sel} {rest : List Sel} (sorted : Sorted (c
       refine List.pairwise_cons.mpr ⟨fun s member => ?_, ih sorted⟩
       exact Nat.lt_of_lt_of_le (Nat.lt_of_not_le apart) (first_le_of_mem_mergeFrom sorted s member)
 
-theorem mergeFrom_covers {current : Sel} {rest : List Sel} (sorted : Sorted (current :: rest)) (p : Nat) :
-    Covered (mergeFrom current rest) p ↔ Covered (current :: rest) p := by
+/-- One selection reaches from `p` to `q`. With `q = p` this is `Covered`, and with `q = p + 1` it is `Selected`, so what is
+proved about it here holds for both. -/
+def Reaches (ss : List Sel) (p q : Nat) : Prop := ∃ s ∈ ss, s.first ≤ p ∧ q ≤ s.last
+
+theorem reaches_cons {s : Sel} {ss : List Sel} {p q : Nat} :
+    Reaches (s :: ss) p q ↔ (s.first ≤ p ∧ q ≤ s.last) ∨ Reaches ss p q := by
+  simp [Reaches]
+
+theorem mergeFrom_reaches {current : Sel} {rest : List Sel} (sorted : Sorted (current :: rest)) {p q : Nat}
+    (near : q = p ∨ q = p + 1) : Reaches (mergeFrom current rest) p q ↔ Reaches (current :: rest) p q := by
   induction rest generalizing current with
   | nil => simp [mergeFrom]
   | cons next rest ih =>
@@ -117,11 +129,11 @@ theorem mergeFrom_covers {current : Sel} {rest : List Sel} (sorted : Sorted (cur
     split
     case isTrue touching =>
       have order : current.first ≤ next.first := (List.pairwise_cons.mp sorted).1 next (by simp)
-      have grown : current.first ≤ p ∧ p ≤ max current.last next.last ↔
-          (current.first ≤ p ∧ p ≤ current.last) ∨ (next.first ≤ p ∧ p ≤ next.last) := by omega
-      simp only [ih (sorted_grown sorted), covered_cons, first_grown, last_grown, grown, or_assoc]
+      have grown : current.first ≤ p ∧ q ≤ max current.last next.last ↔
+          (current.first ≤ p ∧ q ≤ current.last) ∨ (next.first ≤ p ∧ q ≤ next.last) := by omega
+      simp only [ih (sorted_grown sorted), reaches_cons, first_grown, last_grown, grown, or_assoc]
     case isFalse =>
-      simp only [covered_cons, ih (List.pairwise_cons.mp sorted).2]
+      simp only [reaches_cons, ih (List.pairwise_cons.mp sorted).2]
 
 /-- Tidied selections are sorted, and no two of them overlap or touch. -/
 theorem normalize_disjoint (ss : List Sel) : (normalize ss).Pairwise Before := by
@@ -131,14 +143,22 @@ theorem normalize_disjoint (ss : List Sel) : (normalize ss).Pairwise Before := b
   case h_1 => simp
   case h_2 s rest sort => exact mergeFrom_disjoint (sort ▸ sorted)
 
-/-- Tidied selections cover exactly the places that were covered before. -/
-theorem normalize_covers (ss : List Sel) (p : Nat) : Covered (normalize ss) p ↔ Covered ss p := by
+theorem normalize_reaches (ss : List Sel) {p q : Nat} (near : q = p ∨ q = p + 1) :
+    Reaches (normalize ss) p q ↔ Reaches ss p q := by
   have sorted := sort_sorted ss
-  have same : Covered (ss.mergeSort (fun a b => a.first ≤ b.first)) p ↔ Covered ss p := by
-    simp [Covered, List.mem_mergeSort]
+  have same : Reaches (ss.mergeSort (fun a b => a.first ≤ b.first)) p q ↔ Reaches ss p q := by
+    simp [Reaches, List.mem_mergeSort]
   rw [normalize, ← same]
   split
   case h_1 sort => rw [sort]
-  case h_2 s rest sort => rw [sort]; exact mergeFrom_covers (sort ▸ sorted) p
+  case h_2 s rest sort => rw [sort]; exact mergeFrom_reaches (sort ▸ sorted) near
+
+/-- Tidied selections cover exactly the places that were covered before. -/
+theorem normalize_covers (ss : List Sel) (p : Nat) : Covered (normalize ss) p ↔ Covered ss p :=
+  normalize_reaches ss (.inl rfl)
+
+/-- Tidied selections select exactly the characters that were selected before. -/
+theorem normalize_selects (ss : List Sel) (p : Nat) : Selected (normalize ss) p ↔ Selected ss p :=
+  normalize_reaches ss (.inr rfl)
 
 end Superedit

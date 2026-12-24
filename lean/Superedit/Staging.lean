@@ -65,13 +65,14 @@ instance decideHunksFrom (file : File) : (line removed added : Nat) → (hs : Li
 instance (file : File) (hs : List Hunk) : Decidable (Hunks file hs) :=
   decideHunksFrom file 0 0 0 hs
 
-/-- `select`, from the hunk number `position` on. `removed` and `added` count the lines of the hunks left out so far. -/
-def selectFrom (keep : Nat → Bool) (position removed added : Nat) : List Hunk → List Hunk
+/-- `select`, from the hunk number `position` on. The other two numbers count the old and new lines of the hunks left out so far. -/
+def selectFrom (keep : Nat → Bool) (position leftOutRemoved leftOutAdded : Nat) : List Hunk → List Hunk
   | [] => []
   | h :: hs =>
     if keep position then
-      { h with newStart := h.newStart + removed - added } :: selectFrom keep (position + 1) removed added hs
-    else selectFrom keep (position + 1) (removed + h.old.length) (added + h.new.length) hs
+      { h with newStart := h.newStart + leftOutRemoved - leftOutAdded } ::
+        selectFrom keep (position + 1) leftOutRemoved leftOutAdded hs
+    else selectFrom keep (position + 1) (leftOutRemoved + h.old.length) (leftOutAdded + h.new.length) hs
 
 /-- Keeps the chosen hunks, and corrects where they start in the new file. -/
 def select (keep : Nat → Bool) (hs : List Hunk) : List Hunk :=

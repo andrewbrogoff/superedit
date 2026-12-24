@@ -22,7 +22,9 @@ made the text two longer. Getting such a shift wrong is the kind of mistake thes
 Where the model is simpler than the Rust code:
 
 - A text is a list of numbers, one for each byte. There is no size limit, and no rule against cutting a character in half.
-- Every edit is its own undo step. Rust can also join an edit to the step before it.
+- Every edit is its own undo step. Rust can also join an edit to the step before it, and typing does so for almost every
+  key. So most real undo steps are made by the Rust function `join`, which is not modelled.
+- The journal is a list in memory. Writing it to a file and reading it back are left out.
 - Selections, and the mark that says which text is on disk, are left out.
 -/
 
@@ -158,7 +160,7 @@ def sortEdits (es : List Edit) : List Edit :=
   es.mergeSort (fun a b => a.start < b.start ∨ (a.start = b.start ∧ a.stop ≤ b.stop))
 
 /-- Carries out one `Op`. Gives the new document and the change to write in the journal, or `none` if nothing happened.
-Nothing happens if the edits are not valid, if they change nothing, or if there is nothing to undo or redo. -/
+Nothing happens if the edits are not valid, if they insert and remove nothing, or if there is nothing to undo or redo. -/
 def step (s : State) : Op → State × Option (List Edit)
   | .edit es =>
     let sorted := sortEdits es
@@ -257,7 +259,7 @@ theorem undo_all (t : Text) (ops : List Op) : (undoAll (run (start t) ops)).text
 
 /-! ## The recovery journal -/
 
-/-- What is on disk for a text with unsaved changes: the text it started from, and then one line for every change. -/
+/-- What the journal file says about a text with unsaved changes: the text it started from, and then the edits of every change. -/
 structure Journal where
   base : Text
   lines : List (List Edit)
