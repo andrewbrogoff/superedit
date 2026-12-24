@@ -660,25 +660,49 @@ fn no_server_is_started_once_the_backend_is_told_to_end() {
 #[cfg(target_os = "linux")]
 #[test]
 fn no_server_is_started_if_the_end_comes_while_the_folder_is_listed() {
-    use std::time::Instant;
-    use support::PATIENCE;
+    use std::time::{Duration, Instant};
 
-    let mut editor = Editor::start("listed", &["ty"]);
-    (0..20_000).for_each(|number| editor.write(&format!("{number}.py"), ""));
-    let folder = editor.folder.canonicalize().unwrap();
-    let open_files = PathBuf::from(format!("/proc/{}/fd", editor.backend.id()));
-    let is_listed = || {
-        let mut files = fs::read_dir(&open_files).unwrap().flatten();
-        files.any(|file| fs::read_link(file.path()).is_ok_and(|path| path == folder))
+    let start = |round: u32| {
+        let mut editor = Editor::start(&format!("listed-{round}"), &["ty"]);
+        (0..20_000).for_each(|number| editor.write(&format!("{number}.py"), ""));
+        let folder = editor.folder.canonicalize().unwrap();
+        let open_files = PathBuf::from(format!("/proc/{}/fd", editor.backend.id()));
+        let is_listed = || {
+            let mut files = fs::read_dir(&open_files).unwrap().flatten();
+            files.any(|file| fs::read_link(file.path()).is_ok_and(|path| path == folder))
+        };
+        // After the answer to this, the watcher has looked through the folder and does not do it again.
+        editor.interface.open(&editor.folder.clone(), true);
+        editor.sync("a.py", 1, "text");
+        let start = Instant::now();
+        while !is_listed() && start.elapsed() < Duration::from_secs(5) {}
+        // Frozen, it cannot finish before it is told to end.
+        editor.signal("-STOP");
+        let is_in_time = is_listed();
+        editor.interface.close();
+        editor.signal("-CONT");
+        let started = editor.end();
+        is_in_time.then_some(started)
     };
-    // After the answer to this, the watcher has looked through the folder and does not do it again.
+    // On a busy computer this test can look too late. Such a round says nothing.
+    let started = (0..5).find_map(start).expect("the folder is seen while it is listed");
+    assert!(started.is_empty(), "{started:?}");
+}
+
+/// The user's own command can be a program that only starts the server, such as `uv run ty server`.
+#[test]
+fn a_server_can_be_started_through_another_program() {
+    let mut editor = Editor::start("launcher", &["uv"]);
+    let settings = editor.program("uv").with_file_name(".config/superedit");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(settings.join("tools.json"), r#"{ "ty": ["uv", "run", "ty", "server"] }"#).unwrap();
     editor.interface.open(&editor.folder.clone(), true);
     editor.sync("a.py", 1, "text");
-    let start = Instant::now();
-    while !is_listed() {
-        assert!(start.elapsed() < PATIENCE, "the folder was not listed");
-    }
-    assert!(editor.end().is_empty());
+    let mut launcher = editor.server("uv");
+    assert_eq!(launcher.args, ["run", "ty", "server"]);
+    assert_eq!(launcher.expect_text("textDocument/didOpen"), ("a.py".into(), "text".into()));
+    drop(launcher);
+    editor.end();
 }
 
 #[test]
