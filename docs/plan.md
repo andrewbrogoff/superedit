@@ -28,7 +28,7 @@ Signing uses only what is free. For Windows, the [SignPath Foundation](https://s
 The macOS version has no certificate from Apple, and the release notes say how to open it anyway.
 
 **Unsaved text when typing no longer waits.** A thread of its own writes the journal. While the disk works, what was typed is there within 50 ms, and so it survives a crash
-of the interface. While the disk is stuck, what was typed since then can be lost in such a crash. The text that waits has a limit, and the user is told when writing falls behind.
+of the interface. While the disk is stuck, what was typed since then and in the 50 ms before can be lost in such a crash. The text that waits has a limit, and the user is told when writing falls behind.
 If only the backend ends, nothing is ever lost. The pull request that does this changes sections 2 and 3 and the tests in row 9 of [design.md](design.md), and the [tour](tour.md).
 
 ## Promises that tests measure
