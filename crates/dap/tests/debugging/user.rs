@@ -4,7 +4,7 @@ use dap::{Adapter, Session};
 use protocol::{DebugRequest, Event, Failure, Frame, Launch, Response, Step, ToUi, Variable};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longer than the session itself waits for an adapter, so reaching it means that something never comes.
 pub const FOREVER: Duration = Duration::from_secs(30);
@@ -52,8 +52,9 @@ impl User {
     /// Sends a request and waits for its answer.
     pub fn ask(&mut self, request: DebugRequest) -> Result<Response, Failure> {
         let number = self.send(request);
+        let start = Instant::now();
         loop {
-            match self.received.recv_timeout(FOREVER).expect("an answer") {
+            match self.receive(start).expect("an answer") {
                 ToUi::Response { id, result } if id == number => return result,
                 ToUi::Event(event) => self.events.push(event),
                 other => panic!("answered twice: {other:?}"),
@@ -61,8 +62,17 @@ impl User {
         }
     }
 
+    /// Waits for the next message. A program that prints without end must not keep a broken test going, so all waits for
+    /// one thing count from the same start.
+    fn receive(&self, start: Instant) -> Result<ToUi, RecvTimeoutError> {
+        let left = FOREVER.checked_sub(start.elapsed()).ok_or(RecvTimeoutError::Timeout)?;
+        self.received.recv_timeout(left)
+    }
+
     /// Waits for an event that `wanted` accepts, and skips the others.
+    #[track_caller]
     pub fn wait_for<T>(&mut self, wanted: impl Fn(&Event) -> Option<T>) -> T {
+        let start = Instant::now();
         loop {
             while let Some(event) = self.events.get(self.seen) {
                 self.seen += 1;
@@ -70,7 +80,7 @@ impl User {
                     return found;
                 }
             }
-            match self.received.recv_timeout(FOREVER) {
+            match self.receive(start) {
                 Ok(ToUi::Event(event)) => self.events.push(event),
                 other => panic!("no such event, but {other:?} after {:#?}", self.events),
             }
@@ -87,12 +97,14 @@ impl User {
     }
 
     /// Waits until the program pauses. Returns the thread and the reason.
+    #[track_caller]
     pub fn wait_for_stop(&mut self) -> (i64, String) {
-        self.wait_for(|event| match event {
-            Event::Stopped { thread, reason } => Some((*thread, reason.clone())),
-            Event::DebugEnded { .. } => panic!("the program ended instead of stopping"),
+        let stop = self.wait_for(|event| match event {
+            Event::Stopped { thread, reason } => Some(Some((*thread, reason.clone()))),
+            Event::DebugEnded { .. } => Some(None),
             _ => None,
-        })
+        });
+        stop.unwrap_or_else(|| panic!("the program ended instead of stopping: {:#?}", self.events))
     }
 
     pub fn wait_for_end(&mut self) -> Option<i32> {
@@ -103,6 +115,7 @@ impl User {
     }
 
     /// Takes a step and waits until the program pauses again.
+    #[track_caller]
     pub fn step(&mut self, thread: i64, step: Step) {
         assert_eq!(self.ask(DebugRequest::Step { thread, step }), Ok(Response::Done));
         self.wait_for_stop();
@@ -137,8 +150,9 @@ impl User {
         let session = self.session.take().unwrap();
         thread::spawn(|| session.stop());
         let mut answers = Vec::new();
+        let start = Instant::now();
         loop {
-            match self.received.recv_timeout(FOREVER) {
+            match self.receive(start) {
                 Ok(ToUi::Response { id, result }) => answers.push((id, result)),
                 Ok(ToUi::Event(event)) => self.events.push(event),
                 Err(RecvTimeoutError::Disconnected) => return (answers, self.events),

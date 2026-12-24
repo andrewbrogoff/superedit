@@ -1,3 +1,4 @@
+# Starts a process. The debugger must not make it wait for that.
 import subprocess
 import sys
 

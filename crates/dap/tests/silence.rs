@@ -3,6 +3,7 @@
 use dap::{Adapter, Session};
 use protocol::{DebugRequest, Failure, Launch, Response, ToUi, ToolCommand};
 use std::sync::mpsc::sync_channel;
+use std::time::Duration;
 
 #[test]
 fn a_request_without_an_answer_fails_after_a_while_and_the_next_one_works() {
@@ -13,7 +14,8 @@ fn a_request_without_an_answer_fails_after_a_while_and_the_next_one_works() {
     let session = Session::launch(adapter, launch, send).ok().unwrap();
     session.request(1, DebugRequest::Stack { thread: 7 });
     session.request(2, DebugRequest::Breakpoints { path: "/a".into(), lines: vec![] });
-    let answers = received.iter().filter_map(|message| match message {
+    let messages = std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(60)).ok());
+    let answers = messages.filter_map(|message| match message {
         ToUi::Response { id, result } => Some((id, result)),
         ToUi::Event(_) => None,
     });

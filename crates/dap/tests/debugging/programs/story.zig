@@ -1,3 +1,4 @@
+//! The program of `story` in real.rs, which stops at the call, steps through `add` and reads its variables.
 const std = @import("std");
 
 fn add(a: i32, b: i32) i32 {

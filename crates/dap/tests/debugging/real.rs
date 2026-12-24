@@ -241,7 +241,8 @@ fn a_large_array_shows_its_first_elements() {
         let (thread, _) = user.wait_for_stop();
         let locals = user.locals(thread);
         let is_whole = |elements: &[Variable]| elements.iter().all(|element| element.name != "…");
-        assert!(is_whole(&user.variables(variable(&locals, "hundred").reference)));
+        let hundred = user.variables(variable(&locals, "hundred").reference);
+        assert!(is_whole(&hundred) && hundred.len() >= 100, "{hundred:?}");
         let elements = user.variables(variable(&locals, "large").reference);
         assert_eq!(elements[0].value, first);
         assert!((100..=102).contains(&elements.len()), "{}", elements.len());
@@ -249,7 +250,9 @@ fn a_large_array_shows_its_first_elements() {
         // lldb-dap gives this the number that the large array had.
         user.step(thread, Step::Into);
         let locals = user.locals(thread);
-        assert!(is_whole(&user.variables(variable(&locals, "small").reference)));
+        let small = user.variables(variable(&locals, "small").reference);
+        assert!(is_whole(&small), "{small:?}");
+        assert_eq!(["first", "second"].map(|name| variable(&small, name).value.as_str()), ["1", "2"]);
     }
 }
 
@@ -261,7 +264,8 @@ fn endless_recursion_shows_the_newest_functions() {
     let (thread, _) = user.wait_for_stop();
     let frames = user.stack(thread);
     assert_eq!(frames.len(), 1000);
-    assert!(frames.iter().all(|frame| frame.name.contains("endless")));
+    let others: Vec<_> = frames.iter().filter(|frame| !frame.name.contains("endless")).collect();
+    assert!(others.is_empty(), "{} others: {:?}", others.len(), &others[..others.len().min(5)]);
 }
 
 #[test]

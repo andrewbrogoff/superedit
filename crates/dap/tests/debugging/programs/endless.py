@@ -1,3 +1,4 @@
+# Runs until the debugger ends it. The connection to the test shows when that happens.
 import os
 import select
 import signal

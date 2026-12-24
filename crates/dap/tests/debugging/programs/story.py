@@ -1,3 +1,4 @@
+# The program of `story` in real.rs, which stops at the call, steps through `add` and reads its variables.
 import sys
 
 sys.dont_write_bytecode = True  # or the next line leaves a file here

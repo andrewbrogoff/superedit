@@ -1,3 +1,4 @@
+// Runs until the debugger ends it. The connection to the test shows when that happens.
 const net = require("node:net");
 
 // The program must end even though it ignores polite requests to.

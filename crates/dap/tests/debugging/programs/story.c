@@ -1,3 +1,4 @@
+// The program of `story` in real.rs, which stops at the call, steps through `add` and reads its variables.
 #include <stdio.h>
 
 static int add(int a, int b) {

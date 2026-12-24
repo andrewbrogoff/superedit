@@ -1,3 +1,4 @@
+// Has an array that is too large to show, one that is just small enough, and a small value to look at afterwards.
 function add(small) {
   return small.first + small.second;
 }

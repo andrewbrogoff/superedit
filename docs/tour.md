@@ -99,3 +99,4 @@ The backend will call this crate when the user starts the debugger. It already w
 4. When the program reaches a breakpoint, the adapter sends an event, and `Debugger::handle_event` passes it on as `Event::Stopped`. The interface then
    asks for the stack, the scopes of a frame, and the variables in them.
 5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.
+   There is one gap: js-debug never says which process it started, so if js-debug itself hangs, that program can live on.
