@@ -29,12 +29,16 @@ const WATCH_EACH_FOLDER: bool = cfg!(target_os = "linux");
 /// Programs often write a file in several steps. After this pause we usually see only the result.
 const PAUSE: Duration = Duration::from_millis(50);
 
-/// Git writes one of these whenever the branch, what is staged or the last commit changes. A commit does not always write `index`.
+/// Git writes one of these when the branch, what is staged or the last commit changes. A commit does not always write `index`.
 /// The last one is for the newer way to store branches, "reftable", which writes neither `HEAD` nor its log.
+///
+/// Known limits: with `core.logAllRefUpdates=false`, amending, an empty commit and `reset --soft` write none of them. Commits
+/// in a submodule, or in another repository below the open folder, are not looked for, and neither is a repository that is made
+/// above the open folder.
 const GIT_FILES: [&str; 4] = ["HEAD", "index", "logs/HEAD", "reftable/tables.list"];
 
-/// The folders that [`GIT_FILES`] are in. Git makes the first one with the first commit.
-const GIT_FOLDERS: [&str; 2] = ["logs", "reftable"];
+/// The folders that [`GIT_FILES`] are in: Git's folder itself, and two in it. Git makes `logs` with the first commit.
+const GIT_FOLDERS: [&str; 3] = ["", "logs", "reftable"];
 
 /// What the system reports: a change somewhere, or an error.
 type News = notify::Result<notify::Event>;
@@ -123,17 +127,21 @@ impl Watch {
     /// Takes out what is only about Git, and returns whether something changed there.
     fn take_git_news(&mut self, places: &mut BTreeMap<PathBuf, bool>) -> bool {
         let own = self.folder.join(".git");
-        let inside = self.git_folder.iter().flat_map(|folder| GIT_FOLDERS.map(|name| folder.join(name)));
+        let old = self.git_folder.clone();
+        let inside = old.iter().flat_map(|folder| GIT_FOLDERS.map(|name| folder.join(name)));
         let is_new = inside.chain([own.clone()]).any(|folder| places.get(&folder) == Some(&true));
         // If Git is still busy with making a repository, the next news finds it.
-        let look_again = is_new || self.git_folder.is_none() && own.exists();
+        let look_again = is_new || old.is_none() && own.exists();
         if look_again {
             self.watch_git();
         }
-        let Some(git_folder) = &self.git_folder else { return false };
-        let changed = GIT_FILES.iter().any(|file| places.contains_key(&git_folder.join(file)));
-        places.retain(|path, _| path.starts_with(&self.folder) || !path.starts_with(git_folder));
-        changed || look_again
+        let mut changed = false;
+        for git_folder in old.iter().chain(&self.git_folder) {
+            changed |= look_again || GIT_FILES.iter().any(|file| places.contains_key(&git_folder.join(file)));
+            // The user can have put Git's folder anywhere, and what is outside the open folder is not told.
+            places.retain(|path, _| path.starts_with(&self.folder) || !path.starts_with(git_folder));
+        }
+        changed
     }
 
     /// The system could not keep up. A folder made meanwhile may not be watched, so this begins from the start.
@@ -170,12 +178,19 @@ impl Watch {
 
     /// Finds the repository, and watches the few folders of Git where [`GIT_FILES`] are. Why there is none, the first request tells.
     fn watch_git(&mut self) {
-        let find = |folder: &Path| Repo::find(folder).ok()??.git_folder().ok();
-        self.git_folder = if self.trusted { find(&self.folder) } else { None };
+        self.git_folder = None;
+        if !self.trusted {
+            return;
+        }
+        let own = self.folder.join(".git");
+        if WATCH_EACH_FOLDER && own.is_dir() {
+            // Before Git looks at it. If it is still being made, its next change makes us look again.
+            self.watch(&own, RecursiveMode::NonRecursive);
+        }
+        self.git_folder = Repo::find(&self.folder).ok().flatten().and_then(|repo| repo.git_folder().ok());
         if let Some(git_folder) = self.git_folder.clone()
             && (WATCH_EACH_FOLDER || !git_folder.starts_with(&self.folder))
         {
-            self.watch(&git_folder, RecursiveMode::NonRecursive);
             for name in GIT_FOLDERS {
                 self.watch(&git_folder.join(name), RecursiveMode::NonRecursive);
             }

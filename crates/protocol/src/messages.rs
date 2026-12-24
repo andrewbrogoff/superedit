@@ -171,7 +171,8 @@ pub enum Event {
         path: String,
     },
     /// The branch, the last commit or what is staged may be another one now, whoever did it. Earlier answers about Git may be out of date.
-    /// It is only sent for a trusted folder.
+    /// It is only sent for a trusted folder. Commits inside a submodule, or another repository below the open folder, are not told,
+    /// so the marks of the open files must be asked for again when the window gets the focus.
     GitChanged,
     /// The problems found in one file. They replace all earlier ones for that file.
     Diagnostics {
@@ -378,7 +379,8 @@ pub enum Severity {
 /// Something to do with Git.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GitRequest {
-    /// Which files changed? Answered with `Status`.
+    /// Which files changed? Answered with `Status`. If the open folder is in no repository, that is `Unsupported`. In a bare
+    /// repository, or in a folder `.git`, it is `Failed`.
     Status,
     /// What changed in one file? Answered with `Diff`.
     Diff {
@@ -388,7 +390,8 @@ pub enum GitRequest {
         side: Side,
     },
     /// Which lines of one file are not as in the last commit, staged or not? Answered with `ChangedLines`.
-    /// There are none if Git does not track the file, or cannot compare its lines.
+    /// There are none if Git does not track the file, or cannot compare its lines. A failure, whatever the reason, also means no
+    /// marks, and is not worth a message.
     ChangedLines {
         /// The file's path.
         path: String,

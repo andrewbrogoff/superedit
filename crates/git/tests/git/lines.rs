@@ -70,7 +70,7 @@ fn everything_that_is_not_marked_is_as_in_the_last_commit() {
 
 #[test]
 fn staged_and_unstaged_changes_are_marked_together() {
-    isolated("", &[], |sandbox| {
+    isolated(HOSTILE, &[], |sandbox| {
         sandbox.commit("file", "a\nb\nc\nd\ne\n");
         sandbox.write("file", "new\na\nb\nc\nd\ne\n");
         sandbox.git(&["add", "file"]);

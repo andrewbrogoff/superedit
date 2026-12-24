@@ -210,9 +210,10 @@ fn changed_while_saving() {
 
 /// Freezes the backend, so that more changes pile up in the system than it keeps for a program.
 fn lost_changes() {
-    let folder = empty_folder("lost");
-    let (child, mut interface) = start_backend();
-    interface.open(&folder, false);
+    let home = git::Home::new("lost", "");
+    let folder = home.repository("project");
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
     let limit: usize = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap().trim().parse().unwrap();
 
     signal(&child, "-STOP");
@@ -223,8 +224,11 @@ fn lost_changes() {
     }
     // The news of this one is certainly lost. The backend must find the folder by itself.
     fs::create_dir(folder.join("made-meanwhile")).unwrap();
+    home.git(&folder, &["commit", "--quiet", "--allow-empty", "--message=second"]);
     signal(&child, "-CONT");
 
+    // Told before the reason, and only because it may have been missed too.
+    interface.wait_for(|event| *event == Event::GitChanged);
     let reason = watcher_problem(&mut interface);
     assert!(reason.contains("missed"), "{reason}");
     let path = text_of(&folder.join("made-meanwhile/file"));
