@@ -74,7 +74,7 @@ There are three themes, each dark and light:
 | Theme | Colours | Tab in front |
 | --- | --- | --- |
 | Slate, the default | Cool grey with an indigo accent | A rounded shape |
-| Paper | Black, white and thin lines | Bold, without a shape |
+| Paper | Black, white and thin lines | Bold, with a thin line under it |
 | Dusk | Blue with a coral accent | Joined to the text |
 
 - A theme is one struct of named colours and the shape of its tabs. Everything else is drawn in the same way for all three. A pull request that needs a new colour adds all six values.

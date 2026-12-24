@@ -19,7 +19,7 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
    On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. That needs Windows 11 24H2
    or newer. After a start from Explorer nobody would see the reason, so `tell_without_window` opens a terminal for it.
 2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. `window_options` puts it
-   in the middle of the main screen, unless the system names none, as on Wayland.
+   in the middle of the main screen, unless the system names none, as on Wayland. Then GPUI chooses the size, and Wayland the place.
    If there is no screen or no graphics driver, it prints the reason and ends.
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
@@ -129,12 +129,15 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
 
-## Changing between dark and light
+## Choosing a theme, dark or light
 
 1. The system says at the start and after each change whether it wants a dark or a light window. A Linux desktop may say it a moment later, or never.
    Until then the window is light.
-2. The `Workspace` passes that on to `set_appearance` in [`theme`](../crates/ui/src/theme.rs), which chooses one of the two themes and has the window drawn again.
-3. All colours are in that file. Whatever is drawn calls `theme` for them each time and keeps none, so no old colour can stay on the screen.
+2. The `Workspace` passes that on to `set_appearance` in [`theme`](../crates/ui/src/theme.rs), which notes it and has the window drawn again.
+3. `theme` in the same file picks one of six sets of colours: three themes, each dark and light. If the user chose `Dark` or `Light`, it does not
+   matter what the system wants. Whatever is drawn calls `theme` each time and keeps no colour, so no old colour can stay on the screen.
+4. A click on one of the two buttons in the [`status`](../crates/ui/src/status.rs) bar calls `choose` in `theme` with the next choice.
+   [`state_file`](../crates/ui/src/state_file.rs) then keeps it in a small file, which `Workspace::new` reads at the next start.
 
 ## Getting unsaved text back after a crash
 

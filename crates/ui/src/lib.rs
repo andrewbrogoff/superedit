@@ -20,6 +20,7 @@ mod line;
 mod mouse;
 mod notice;
 mod panel;
+mod state_file;
 mod status;
 mod tabs;
 mod theme;
@@ -33,7 +34,7 @@ pub use editor::Editor;
 pub use font::load_font;
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
-pub use theme::set_appearance;
+pub use theme::{Choice, Mode, ThemeName, choose, set_appearance};
 pub use workspace::Workspace;
 
 use futures::channel::mpsc::Receiver;

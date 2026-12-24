@@ -35,17 +35,18 @@ pub(crate) fn choosable(element: Stateful<Div>, is_chosen: bool, cx: &App) -> St
 /// A button with only a sign on it. If the mouse rests there, its name appears, with the shortcut that does the same.
 pub(crate) fn sign_button(
     id: &'static str,
-    name: &'static str,
+    name: impl Into<SharedString>,
     shortcut: Option<&dyn Action>,
     sign: impl IntoElement,
     is_chosen: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    let name = name.into();
     let hint = match shortcut {
         Some(action) => format!("{name} ({})", keys::shortcut(action, cx)),
-        None => name.into(),
+        None => name.to_string(),
     };
-    choosable(bare_button(id, name.into(), cx), is_chosen, cx)
+    choosable(bare_button(id, name, cx), is_chosen, cx)
         .flex()
         .items_center()
         .justify_center()
