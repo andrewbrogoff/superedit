@@ -27,9 +27,11 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
 cargo llvm-cov --workspace --lcov --output-path target/all.lcov && python3 ci/coverage.py target/all.lcov
 git diff main... > target/changes.diff && cargo mutants --in-diff target/changes.diff
 RUSTC_BOOTSTRAP=1 cargo fuzz run frame -- -max_total_time=120
+(cd lean && lake build --wfail)                             # checks the proofs
 ```
 
-The last three need `cargo install cargo-llvm-cov cargo-mutants cargo-fuzz`. Fuzzing works on Linux and macOS.
+Coverage, mutants and fuzzing need `cargo install cargo-llvm-cov cargo-mutants cargo-fuzz`. Fuzzing works on Linux and macOS.
+The proofs need [Lean](https://lean-lang.org/install/). [lean/Superedit.lean](lean/Superedit.lean) says what they prove and how to read them.
 
 ## Rules for code
 
