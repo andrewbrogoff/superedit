@@ -596,29 +596,45 @@ fn every_kind_of_zig_name_is_renamed() {
     editor.rename_everywhere("a.zig", "local", "bar", &["a.zig"]);
 }
 
-/// `zig init` makes such a project. ZLS searches only the module of the file itself, so it misses who uses that module.
+/// `zig init` makes such a project. ZLS searches only one module of the file itself, so it misses who else uses the file.
 #[test]
 fn zig_with_several_modules_warns() {
-    let options = |file: &str| format!(".root_source_file = b.path(\"{file}\"), .target = b.graph.host");
-    let (main, lib) = (options("main.zig"), options("lib.zig"));
-    for modules in [
-        // The function names the first file of both modules, so counting the modules would not work.
-        "const lib = module(b, \"lib.zig\");\nconst main = module(b, \"main.zig\");\nmain.addImport(\"lib\", lib);"
-            .into(),
-        format!(
-            "const lib = b.createModule(.{{ {lib} }});\n\
-             const main = b.createModule(.{{ {main}, .imports = &.{{.{{ .name = \"lib\", .module = lib }}}} }});"
+    let first_file = |file: &str| format!(".root_source_file = b.path({file}), .target = b.graph.host");
+    let (any, main, lib) = (first_file("file"), first_file("\"main.zig\""), first_file("\"lib.zig\""));
+    for (import, function, modules) in [
+        // A function makes both modules, so `build.zig` names their first files in only one place.
+        (
+            "lib",
+            format!("fn module(b: *Build, file: []const u8) *Build.Module {{ return b.createModule(.{{ {any} }}); }}"),
+            "const lib = module(b, \"lib.zig\"); const main = module(b, \"main.zig\"); main.addImport(\"lib\", lib);"
+                .into(),
+        ),
+        (
+            "lib",
+            format!(
+                "fn module(b: *Build, file: []const u8, imports: []const Build.Module.Import) *Build.Module {{\n\
+                 return b.createModule(.{{ {any}, .imports = imports }}); }}"
+            ),
+            "const lib = module(b, \"lib.zig\", &.{});\n\
+             const main = module(b, \"main.zig\", &.{.{ .name = \"lib\", .module = lib }});"
+                .into(),
+        ),
+        // Two programs share a file.
+        (
+            "lib.zig",
+            String::new(),
+            format!(
+                "b.installArtifact(b.addLibrary(.{{ .name = \"lib\", .root_module = b.createModule(.{{ {lib} }}) }}));\n\
+                 const main = b.createModule(.{{ {main} }});"
+            ),
         ),
     ] {
         let build = format!(
-            "const Build = @import(\"std\").Build;\n\
-             pub fn build(b: *Build) void {{\n{modules}\n\
-             b.installArtifact(b.addExecutable(.{{ .name = \"program\", .root_module = main }}));\n}}\n\
-             fn module(b: *Build, file: []const u8) *Build.Module {{\n\
-             return b.createModule(.{{ .root_source_file = b.path(file), .target = b.graph.host }});\n}}\n"
+            "const Build = @import(\"std\").Build;\n{function}\npub fn build(b: *Build) void {{\n{modules}\n\
+             b.installArtifact(b.addExecutable(.{{ .name = \"program\", .root_module = main }}));\n}}\n"
         );
-        let main = "const lib = @import(\"lib\");\npub fn main() void { lib.foo(); }\n";
-        let files = [("build.zig", &*build), ("main.zig", main), ("lib.zig", ZIG.definition_text)];
+        let main = format!("const lib = @import(\"{import}\");\npub fn main() void {{ lib.foo(); }}\n");
+        let files = [("build.zig", &*build), ("main.zig", &*main), ("lib.zig", ZIG.definition_text)];
         let mut editor = Editor::start(ZIG.command, &files);
         editor.open(&["lib.zig"]);
         rename_with_warning(&mut editor, "lib.zig", "other modules", &["lib.zig"]);

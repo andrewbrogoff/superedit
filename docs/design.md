@@ -270,7 +270,7 @@ impl Repo {
   | TypeScript | It has started | Its `custom/projectInfo` names no config file: add a `jsconfig.json`, or `allowJs` to your `tsconfig.json` |
   | rust-analyzer | Its status notice says it is quiet | That notice reports a problem, such as no `Cargo.toml` |
   | clangd | It has sent diagnostics, even an empty list, for every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only one that is unreadable or in which no file exists |
-  | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. If Zig crashed, we make it load again, up to 19 times. Without one: at once | It reports "Failed", or that it cannot find `zig`. Also if a module in `build.zig` imports another, as `zig init` makes it: ZLS searches only the module of the file, not those that import it |
+  | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. If Zig crashed, we make it load again, up to 19 times. Without one: at once | It reports "Failed", or that it cannot find `zig`. Also if `build.zig` has several modules, as `zig init` makes it: ZLS searches only one module of the file, not those that import it |
 
   If the project covers only a part of the open folder, such as `lib` next to `app` with a `tsconfig.json` each, all but ty and rust-analyzer look no further.
   A warning then names that part.

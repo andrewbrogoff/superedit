@@ -140,7 +140,7 @@ impl Server {
         reason.or_else(|| {
             let (part, name) = (part(project?)?, self.name());
             Some(format!(
-                "Files outside `{part}` may have been missed, because {name} looks at one project at a time. \
+                "Files outside `{part}` may have been missed, because {name} may not look outside its project. \
                  Look for the old name there too."
             ))
         })
@@ -197,11 +197,15 @@ fn folders_with_build_file(file: &Path) -> impl Iterator<Item = &Path> {
     file.ancestors().skip(1).filter(|folder| folder.join("build.zig").is_file())
 }
 
-/// Whether a module of the project imports another. ZLS searches the one that a file belongs to, but not those that import it.
+/// Whether the project has more than one module. ZLS searches only one that a file belongs to, and not those that import it.
 fn has_several_modules(file: &Path) -> bool {
     let mut builds = folders_with_build_file(file).filter_map(|folder| std::fs::read(folder.join("build.zig")).ok());
-    // Either `.imports = …`, or `addImport` and `addAnonymousImport`.
-    builds.any(|text| [".imports", "Import("].iter().any(|sign| String::from_utf8_lossy(&text).contains(sign)))
+    builds.any(|text| {
+        let text = String::from_utf8_lossy(&text);
+        // Each module has its first file. But a function can make several, which shows where one imports another:
+        // `.imports = …`, `addImport` or `addAnonymousImport`.
+        text.matches("root_source_file").count() > 1 || text.contains(".imports") || text.contains("Import(")
+    })
 }
 
 /// How a source file is compiled. clangd refuses the whole list if one entry has anything else in it.
