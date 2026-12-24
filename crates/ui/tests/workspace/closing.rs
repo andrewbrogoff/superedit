@@ -282,6 +282,23 @@ fn typing_ends_the_closing_of_the_window() {
     assert!(screen.is_open() && fake.read("a").unwrap() == "1a", "the draft was not meant to be saved");
 }
 
+/// The end of the save of `b` brings up the question about `a` once more.
+#[test]
+fn a_question_that_replaces_another_does_not_end_the_closing_of_the_window() {
+    let (fake, mut screen, _) = edit_two();
+    fake.write("a", Some("theirs"));
+    fake.work(&mut screen);
+    screen.press("ctrl-s"); // This is `b`.
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Save");
+    assert!(screen.sees("question:Another program changed a"));
+    fake.work(&mut screen);
+    screen.click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!((fake.read("a").unwrap(), fake.read("b").unwrap()), ("1a".into(), "1b".into()));
+    assert!(!screen.is_open());
+}
+
 #[test]
 fn a_change_by_another_program_does_not_end_the_closing_of_the_window() {
     let (fake, mut screen, _) = edit_two();

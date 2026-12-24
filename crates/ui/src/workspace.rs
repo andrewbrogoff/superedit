@@ -52,6 +52,8 @@ pub struct Workspace {
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
     quitting: bool,
+    /// How many questions the user was asked. Only the last one can be on the screen.
+    questions: usize,
 }
 
 /// Opening.
@@ -87,6 +89,7 @@ impl Workspace {
             repair: None,
             closing: Vec::new(),
             quitting: false,
+            questions: 0,
         }
     }
 
@@ -685,6 +688,7 @@ fn what_is_lost(is_saving: bool) -> &'static str {
 /// Asking the user.
 impl Workspace {
     /// Shows a question above everything else. `then` gets the position of the chosen answer, or `None` if the user chose none.
+    /// If another question takes its place before that, `then` is never called, because the user has not decided anything.
     pub(crate) fn ask_user(
         &mut self,
         question: &str,
@@ -694,10 +698,16 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<usize>, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.questions += 1;
+        let number = self.questions;
         let answer = window.prompt(PromptLevel::Info, question, Some(detail), answers, cx);
         cx.spawn_in(window, async move |workspace, cx| {
             let answer = answer.await.ok();
-            let _ = workspace.update_in(cx, |workspace, window, cx| then(workspace, answer, window, cx));
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                if answer.is_some() || workspace.questions == number {
+                    then(workspace, answer, window, cx);
+                }
+            });
         })
         .detach();
     }
