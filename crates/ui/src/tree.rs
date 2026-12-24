@@ -5,7 +5,9 @@
 
 use crate::backend::Asked;
 use crate::document::{explain, name_of};
-use crate::keys::{self, CloseFolder, OpenFolder, OpenSelected, SelectAbove, SelectBelow};
+use crate::keys::{
+    self, CloseFolder, FilesPanel, HidePanel, LeavePanel, OpenFolder, OpenSelected, SelectAbove, SelectBelow,
+};
 use crate::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -21,6 +23,8 @@ const INDENT: f32 = 14.0;
 pub(crate) struct Tree {
     /// The path of the open folder. Empty until there is one.
     pub root: String,
+    /// The user can hide it. It is also hidden until a folder is open.
+    pub is_shown: bool,
     /// The entries of each folder that is opened in the tree, or `None` until they have arrived.
     open: BTreeMap<String, Option<Vec<Entry>>>,
     /// The visible lines, from top to bottom. They follow from `open`.
@@ -42,6 +46,7 @@ impl Tree {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             root: String::new(),
+            is_shown: false,
             open: BTreeMap::new(),
             rows: Vec::new(),
             chosen: None,
@@ -128,6 +133,35 @@ impl Workspace {
     }
 }
 
+/// Showing and hiding it.
+impl Workspace {
+    /// Shows the tree and gives it the keyboard.
+    pub(crate) fn show_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.is_shown = true;
+        window.focus(&self.tree.focus, cx);
+        cx.notify();
+    }
+
+    /// Shows the tree, or hides it if it has the keyboard.
+    pub(crate) fn files_panel(&mut self, _: &FilesPanel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tree.focus.is_focused(window) {
+            self.hide_tree(&HidePanel, window, cx);
+        } else if self.store.is_some() {
+            self.show_tree(window, cx);
+        }
+    }
+
+    fn hide_tree(&mut self, _: &HidePanel, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.is_shown = false;
+        self.focus_document(window, cx);
+        cx.notify();
+    }
+
+    fn leave_tree(&mut self, _: &LeavePanel, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_document(window, cx);
+    }
+}
+
 /// Whether this is a file that exists only while a save is under way. Showing it would make the tree flicker.
 fn is_temporary(name: &str) -> bool {
     let number = name.starts_with('.').then(|| name.rsplit_once(".superedit-")).flatten().map(|(_, number)| number);
@@ -200,10 +234,13 @@ impl Workspace {
         });
         div()
             .id("tree")
+            .debug_selector(|| "tree".into())
             .role(Role::Tree)
             .aria_label("Files")
             .key_context(keys::TREE)
             .track_focus(&self.tree.focus)
+            .on_action(cx.listener(Self::hide_tree))
+            .on_action(cx.listener(Self::leave_tree))
             .on_action(cx.listener(Self::select_above))
             .on_action(cx.listener(Self::select_below))
             .on_action(cx.listener(Self::open_selected))

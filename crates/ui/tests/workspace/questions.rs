@@ -93,13 +93,13 @@ fn a_question_is_answered_with_the_keyboard_and_nothing_behind_it_is_reached() {
     let mut screen = fake.open(&empty_folder("questions"));
     screen.click("tree:a");
     fake.work(&mut screen);
-    screen.type_text("1").press("ctrl-w").type_text("x").click("tab:a").press("ctrl-w");
+    screen.type_text("1").press("ctrl-f4").type_text("x").click("tab:a").press("ctrl-f4");
     screen.shows("1a");
     // Save, Discard, Cancel, and around.
     screen.press("tab right down shift-tab left up").press("up").press_button();
     assert!(screen.shows("1a").sees("●:a") && !screen.sees("button:Discard"));
     assert!(fake.saves().is_empty(), "the answer was Cancel");
-    screen.type_text("2").shows("12a").press("ctrl-w tab").press_button();
+    screen.type_text("2").shows("12a").press("ctrl-f4 tab").press_button();
     assert!(screen.texts().is_empty());
 }
 
@@ -147,7 +147,7 @@ fn a_backend_that_keeps_ending_is_started_again_only_a_few_times() {
 
     // Typing goes on, and so do saves once there is a backend.
     screen.type_text("2").press("ctrl-s").shows("12a");
-    screen.press("ctrl-w").click("button:Cancel");
+    screen.press("ctrl-f4").click("button:Cancel");
     fake.state().cannot_start = true;
     screen.click("button:Restart");
     let error = "notice:Files cannot be opened or saved, because the backend keeps ending: no such program";

@@ -13,8 +13,8 @@ use crate::keys::{self, Delete, Move};
 use crate::mouse::Drag;
 use crate::theme;
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Font, Hsla, MouseButton, Pixels,
-    PromptLevel, Render, Window, div, prelude::*, px, rgb,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Font, Hsla, KeyContext,
+    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, Window, div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,9 @@ pub struct Editor {
     pub(crate) focus: FocusHandle,
     /// The caret that the view and the input method follow, as an index into the buffer's selections. Escape keeps it.
     pub(crate) lead: usize,
+    /// `Some` while the user holds the key with which Up and Down add carets. It ends that if the editor or the window loses
+    /// the keyboard, because then nobody says that the key was let go.
+    adding_carets: Option<Subscription>,
     /// The kind and time of the last edit, if the next one may belong to the same undo step.
     burst: Option<(Burst, Instant)>,
     /// What an input method has written but not finished: one range for each caret. It is underlined.
@@ -87,6 +90,7 @@ impl Editor {
             parsing: false,
             focus: cx.focus_handle(),
             lead: 0,
+            adding_carets: None,
             burst: None,
             composing: Vec::new(),
             top: 0.0,
@@ -243,7 +247,8 @@ impl Editor {
         self.moved(cx);
     }
 
-    fn add_caret_above(&mut self, _: &keys::AddCaretAbove, _: &mut Window, cx: &mut Context<Self>) {
+    fn add_caret_above(&mut self, _: &keys::AddCaretAbove, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_adding_carets(window, cx);
         let (first, last) = self.outer_lines();
         if first > 0 {
             let lowest = self.document.selections()[self.document.selections().len() - 1];
@@ -252,11 +257,30 @@ impl Editor {
         }
     }
 
-    fn add_caret_below(&mut self, _: &keys::AddCaretBelow, _: &mut Window, cx: &mut Context<Self>) {
+    fn add_caret_below(&mut self, _: &keys::AddCaretBelow, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_adding_carets(window, cx);
         let (first, last) = self.outer_lines();
         if last as usize + 1 < self.document.line_count() {
             self.add_caret(self.document.selections()[0], Motion::PageDown(last - first + 1), cx);
             self.lead = usize::MAX; // The last one, see `Editor::lead`.
+        }
+    }
+
+    fn start_adding_carets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.adding_carets = Some(cx.on_blur(&self.focus, window, |editor, _, cx| editor.stop_adding_carets(cx)));
+        cx.notify();
+    }
+
+    fn stop_adding_carets(&mut self, cx: &mut Context<Self>) {
+        if self.adding_carets.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn modifiers_changed(&mut self, event: &ModifiersChangedEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let is_held = if cx.platform_info().is_mac() { event.alt } else { event.control };
+        if !is_held {
+            self.stop_adding_carets(cx);
         }
     }
 
@@ -466,6 +490,11 @@ impl Focusable for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut context = KeyContext::default();
+        context.add(keys::EDITOR);
+        if self.adding_carets.is_some() {
+            context.add(keys::ADDING_CARETS);
+        }
         div()
             .size_full()
             .bg(rgb(theme::BACKGROUND))
@@ -473,7 +502,7 @@ impl Render for Editor {
             .text_size(px(14.0))
             .line_height(px(20.0))
             .cursor(CursorStyle::IBeam)
-            .key_context(keys::EDITOR)
+            .key_context(context)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::move_carets))
             .on_action(cx.listener(Self::select_all))
@@ -488,6 +517,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(Self::scroll))
             .child(drawing::text_area(cx.entity()))

@@ -287,7 +287,7 @@ fn a_file_is_read_only_once_at_a_time() {
 #[test]
 fn an_answer_for_a_closed_document_is_dropped() {
     let (fake, mut screen) = open_file("old");
-    screen.type_text("1").press("ctrl-s ctrl-z").press("ctrl-w").click("button:Discard");
+    screen.type_text("1").press("ctrl-s ctrl-z").press("ctrl-f4").click("button:Discard");
     screen.click("tree:a.txt");
     fake.work(&mut screen);
     screen.shows("1old");
