@@ -83,7 +83,10 @@ impl Workspace {
         .detach();
         // This comes before the key does anything. So Enter in the tree first ends the old wish, and then makes a new one.
         let workspace = cx.weak_entity();
-        cx.intercept_keystrokes(move |_, _, cx| {
+        cx.intercept_keystrokes(move |event, _, cx| {
+            if event.keystroke.is_modifier_key() {
+                return; // Such as Ctrl, held for a click and then let go.
+            }
             let _ = workspace.update(cx, |workspace, _| workspace.wanted = None);
         })
         .detach();
@@ -212,8 +215,8 @@ impl Workspace {
     /// Shows the document of a file, and opens it if needed.
     ///
     /// The user may go on before the file is there. What they type then must not go into it. So it gets the front and the keyboard
-    /// only if there was no key, no click, no typed text, no question and no other call of this function since. Otherwise it gets
-    /// a tab behind the others, and nothing else changes.
+    /// only if there was no key, no click, no typed text, no question and no other call of this function since. Dragging the edge of
+    /// the panel or of the window is not a click here. Otherwise the file gets a tab behind the others, and nothing else changes.
     ///
     /// Everything that opens a file for the user must call this, and needs no check of its own for the time after the call. But if
     /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits.
@@ -221,6 +224,8 @@ impl Workspace {
         self.wanted = Some(path.clone());
         match self.position(&path, cx) {
             Some(index) => self.activate(index, window, cx),
+            // A second answer could come after the user has closed the tab again, and bring it back.
+            None if self.backend.is_opening(&path) => {}
             None => self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx),
         }
     }
@@ -234,7 +239,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // If it was asked for twice, there is a tab by now.
+        // A new document that was saved there has a tab already.
         if self.position(&path, cx).is_none() {
             let Some(store) = self.store.clone() else { return };
             let editor = self.add_behind(Document::opened(path.clone(), text, stamp, store), None, cx);
@@ -242,7 +247,8 @@ impl Workspace {
             // News of a change since then may have come before the tab was there.
             self.look(&editor, cx);
         }
-        if self.wanted.as_ref() == Some(&path) {
+        // The editor asks its own questions, without `ask_user`.
+        if self.wanted.as_ref() == Some(&path) && !window.has_active_prompt() {
             self.open_file(path, window, cx);
         }
     }

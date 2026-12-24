@@ -40,7 +40,8 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
    meanwhile is dropped here.
 3. `show_file` makes a [`Document`](../crates/ui/src/document.rs) with the text and the stamp of the file, and an `Editor` that shows it.
    The user may have gone on meanwhile, and what they type must not end up in this file. So it comes to the front and gets the keyboard only
-   if `wanted` still names it. Every key and click clears that, and so do typed text and a question. Otherwise its tab waits behind the others.
+   if `wanted` still names it. Every key and click clears that, and so do typed text and a question, but not a drag of the edge of the panel or
+   of the window. Otherwise its tab waits behind the others.
 4. If the file cannot be opened, a line at the bottom of the window says why.
 
 ## Starting the backend

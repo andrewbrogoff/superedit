@@ -112,7 +112,7 @@ impl Workspace {
     fn keep_tab_in_view(&mut self, window: &Window, cx: &App) {
         let has_keyboard = |editor: &Entity<Editor>| editor.read(cx).close_focus.is_focused(window);
         let labels = self.editors.iter().map(|editor| (self.title(editor, cx), mark(&editor.read(cx).document)));
-        let now = TabsInView {
+        let mut now = TabsInView {
             front: self.active,
             closing: self.editors.iter().position(has_keyboard),
             window_width: window.viewport_size().width,
@@ -120,10 +120,13 @@ impl Workspace {
             shape: theme(cx).tab_in_front,
             labels: labels.collect(),
         };
+        // More tabs at the end hide none of the others. If the row moved, a click could hit another tab than the one that was there.
+        let added = now.labels.split_off(self.tabs_in_view.labels.len().min(now.labels.len()));
         if self.tabs_in_view != now {
             self.tabs_scroll.scroll_to_item(now.closing.unwrap_or(now.front));
-            self.tabs_in_view = now;
         }
+        now.labels.extend(added);
+        self.tabs_in_view = now;
     }
 
     fn render_documents(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
