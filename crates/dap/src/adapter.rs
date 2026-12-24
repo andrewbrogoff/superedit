@@ -78,7 +78,7 @@ impl Adapter {
                 // The helper that starts and ends the program would also run in the program's Python. If that hangs at its start,
                 // nobody could end it. The user's command can start with another tool, as in `uv run python`, which cannot run the helper.
                 let name = Path::new(&tool.program).file_name().unwrap_or_default();
-                if name.to_string_lossy().starts_with("python") {
+                if python.is_some() && name.to_string_lossy().starts_with("python") {
                     configuration["debugLauncherPython"] = tool.program.as_str().into();
                 }
                 configuration
