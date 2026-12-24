@@ -104,7 +104,7 @@ const CODE: &str = "fn main() {}\n";
 #[test]
 fn a_file_is_opened_edited_and_saved() {
     let mut story = Story::begin();
-    story.sees("tree:main.rs").screen.click("tree:main.rs");
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
     story.shows(CODE).screen.type_text("// ").press("ctrl-s");
     story.until("saved", |screen| !screen.sees("●:main.rs"));
     assert_eq!(story.read("main.rs"), format!("// {CODE}"));
@@ -119,13 +119,13 @@ fn a_file_is_opened_edited_and_saved() {
 #[test]
 fn a_new_file_appears_in_the_tree_and_an_edited_one_is_followed() {
     let mut story = Story::begin();
-    story.sees("tree:main.rs").screen.click("tree:main.rs");
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
     story.shows(CODE);
     fs::create_dir(story.folder.join("src")).unwrap();
     fs::write(story.folder.join("main.rs"), "theirs").unwrap();
     story.sees("tree:src").shows("theirs");
     fs::write(story.folder.join("src/lib.rs"), "").unwrap();
-    story.screen.click("tree:src");
+    story.screen.double_click("tree:src");
     story.sees("tree:lib.rs");
     story.end();
 }
@@ -140,7 +140,7 @@ fn a_folder_has_its_real_path_however_it_was_opened() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let state_dir = empty_folder("state");
     let mut story = Story::open(link.join("sub/.."), state_dir.clone());
-    story.screen.press("ctrl-n").type_text("unsaved");
+    story.screen.press("alt-insert").type_text("unsaved");
     story.end();
     // It is the same folder, so its text comes back, and nobody is asked again whether they trust it.
     let mut screen = Screen::open(connect(Last::default()), &state_dir, &format!("{}/", real.display()));
@@ -155,11 +155,11 @@ fn a_file_saved_through_a_link_is_the_one_in_the_tree() {
     let mut story = Story::begin();
     let link = empty_folder("links").join("link");
     std::os::unix::fs::symlink(&story.folder, &link).unwrap();
-    story.screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    story.screen.press("alt-insert").type_text("new").press("ctrl-s");
     story.screen.cx.simulate_new_path_selection(|_| Some(link.join("new.txt")));
     story.sees("tree:new.txt").until("saved", |screen| !screen.sees("●:new.txt"));
     fs::write(story.folder.join("new.txt"), "theirs").unwrap();
-    story.shows("theirs").screen.click("tree:new.txt");
+    story.shows("theirs").screen.double_click("tree:new.txt");
     story.screen.wait(100);
     assert_eq!(story.screen.texts(), ["theirs"]);
     story.end();
@@ -172,7 +172,7 @@ fn a_folder_swapped_for_an_empty_one_is_empty_in_the_tree() {
     let mut story = Story::begin();
     fs::create_dir(story.folder.join("sub")).unwrap();
     fs::write(story.folder.join("sub/inner.txt"), "").unwrap();
-    story.sees("tree:sub").screen.click("tree:sub");
+    story.sees("tree:sub").screen.double_click("tree:sub");
     story.sees("tree:inner.txt");
     let project = story.folder.clone();
     let swap = |folder: &std::path::Path| {
@@ -203,7 +203,7 @@ fn a_folder_with_an_impossible_name_is_not_opened() {
 #[test]
 fn a_change_by_another_program_is_not_overwritten() {
     let mut story = Story::begin();
-    story.sees("tree:main.rs").screen.click("tree:main.rs");
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
     story.shows(CODE).screen.type_text("mine ");
     fs::write(story.folder.join("main.rs"), "theirs").unwrap();
     story.screen.press("ctrl-s"); // Maybe before the news is here. Then the backend notices.
@@ -225,9 +225,9 @@ fn a_swapped_folder_leaves_an_equal_file_alone() {
         fs::create_dir_all(&new).unwrap();
         fs::write(new.join(name), text).unwrap();
     }
-    story.sees("tree:src").screen.click("tree:src");
-    story.sees("tree:same.txt").screen.click("tree:same.txt");
-    story.shows("same").screen.click("tree:other.txt");
+    story.sees("tree:src").screen.double_click("tree:src");
+    story.sees("tree:same.txt").screen.double_click("tree:same.txt");
+    story.shows("same").screen.double_click("tree:other.txt");
     story.shows("before");
     fs::rename(&new, &old).unwrap();
     fs::create_dir(&new).unwrap();
@@ -241,7 +241,7 @@ fn a_swapped_folder_leaves_an_equal_file_alone() {
 #[test]
 fn text_survives_the_end_of_the_backend_and_of_the_window() {
     let mut story = Story::begin();
-    story.sees("tree:main.rs").screen.click("tree:main.rs");
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
     story.shows(CODE).screen.type_text("1").press("ctrl-s").type_text("2");
     story.last.lock().unwrap().take().unwrap().close(); // The backend sees the end of its input and ends.
     let last = story.last.clone();

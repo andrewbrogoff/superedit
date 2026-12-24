@@ -10,13 +10,14 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Area | Included |
 | --- | --- |
 | Editor | One window, one folder, lazy file tree, new file, tabs, mouse and keyboard editing, multiple cursors, clipboard, input methods, atomic save, syntax highlighting |
+| Look and feel | A window and shortcuts that are familiar from other IDEs, three themes of our own, find in the file, go to a file by its name. See [look.md](look.md) |
 | Backend | Second process for files, watching and tools; restart without losing text |
 | Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig |
 | Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
 Out: findings and index (steps 2 and 4, so those crates are not created), the FastAPI prototype (it gates step 4),
-terminal, search, colour themes beyond one built in, colours for code embedded in HTML, settings screen, soft wrap, split panes,
+terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML, settings screen, soft wrap, split panes,
 line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
@@ -27,7 +28,7 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 | Fact | Evidence |
 | --- | --- |
 | A GPUI window draws a second frame on all three systems | GitHub's hosted Windows 2025, macOS 15, Ubuntu 24.04 and Ubuntu 26.04 runners; macOS 26 and ARM are tested by the first PR |
-| GPUI 0.3.0 needs Rust 1.100.0 | 1.99.1 fails on `trim_prefix`; upstream pins 1.100.0 |
+| GPUI 0.3.0 needs Rust 1.100.0 or newer. We use 1.101.0 | 1.99.1 fails on `trim_prefix` |
 | One `lldb-dap` 23.1.8 stops and shows variables for C, C++, Rust and Zig | Scripted sessions. Zig needs a `-fllvm` build; its own backend shows no variables |
 | js-debug works with one child session over TCP | A 50-line client read `sum = 42` |
 | Highlighting is fast enough and needs no `unsafe` of ours | 8 grammars under `forbid(unsafe_code)`. 100,000 lines: first parse 154 ms, reparse 7 ms, visible page 0.2 ms |
@@ -427,7 +428,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 
 | Check | Runs | Passes when |
 | --- | --- | --- |
-| Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel) | All pass |
+| Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel). The Macs are paused until shortly before the release | All pass |
 | Coverage | Every push, results of all systems merged | At least 95% of lines in each crate; each exclusion is explained in the PR |
 | Mutation testing | Every push to a PR, only on changed code, Linux | Every deliberate break is caught or explained |
 | Fuzzing | Two minutes per target on every PR, one hour each night, Linux | No crash, hang or broken property |
@@ -444,6 +445,7 @@ keystrokes and mouse events, and the assembled program by scripts that start it.
 
 Every test runs on Windows 2025, and on Ubuntu 26.04 and macOS 26, both on ARM and Intel, unless it says otherwise.
 One exception: GitHub's Intel Mac cannot open a window, so the ARM Mac opens the window of the Intel version.
+The Macs are paused since 2026-12-24, because GitHub often has none free. They come back, and must pass, before the release.
 
 | PR | Needs | Passes when |
 | --- | --- | --- |
@@ -456,7 +458,8 @@ One exception: GitHub's Intel Mac cannot open a window, so the ARM Mac opens the
 | 7 editor | 2 | Typing, input methods, mouse, colours. 100,000 lines: 95% of our layout and paint times under 16 ms, measured on Linux in release |
 | 8 Lean (Linux) | 2, 3 | Proofs build, oracle agrees, planted bug caught |
 | 9 app | 6, 7 | Kill either process while typing and while saving: the text is all there, nothing is left running |
-| 10 language, 11 Git and 12 debugger panels | 4, 3, 5 and 9 | Milestones 5, 6 and 7 through the real program |
+| Look and feel: several, listed in [look.md](look.md) | 9 | See there |
+| 10 language, 11 Git and 12 debugger panels | 4, 3, 5, 9 and the new look | Milestones 5, 6 and 7 through the real program |
 | 13 release | 10, 11, 12 | Packaged builds pass PR 9's test |
 
 Two to six run in parallel, as do ten to twelve. A panel PR is two tasks, one per crate: one file in `backend` and one in `ui`.
@@ -465,5 +468,6 @@ PR 6 and PR 7 create those files as stubs and register them, so panel PRs share 
 ## 10. Likeliest failures
 
 1. **Works on Linux, broken elsewhere.** Every PR runs on all three systems, and from PR 7, when there is something to see, uploads a screenshot. CI cannot judge feel or input methods, so someone should try a real Windows machine before release. Nobody on the project has a Mac: the release notes say that no person has tried the macOS version yet, and ask for reports.
+   Nor has anyone tried GNOME on Wayland, which leaves the title bar to us. Ours was tried in KWin with its own decorations turned off: moving, resizing at every edge and corner, and all buttons.
 2. **Crates pass alone and fail together.** The protocol lands first. The kill test lands before any panel, and every later PR must pass it.
 3. **The editor is underestimated.** It starts as soon as `text` merges and builds on GPUI's Apache-2.0 input example, with notices kept.

@@ -9,7 +9,7 @@ use std::path::Path;
 fn open_file() -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(&empty_folder("saving"));
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     (fake, screen)
 }
@@ -30,7 +30,7 @@ fn a_save_writes_the_text_and_the_mark_goes_away() {
     // Undo goes back to a text that is no longer on disk.
     screen.press("ctrl-z").shows("old");
     assert!(screen.sees("●:a.txt"));
-    screen.press("ctrl-y");
+    screen.press("ctrl-shift-z");
     assert!(!screen.sees("●:a.txt"));
 }
 
@@ -92,7 +92,7 @@ fn undo_stops_at_each_text_that_was_saved() {
 fn save_twice(state_dir: &Path) -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(state_dir);
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     screen.type_text("1").press("ctrl-s end").type_text("2").press("ctrl-s");
     (fake, screen)
@@ -172,7 +172,7 @@ fn undo_is_no_way_back_to_what_the_file_held_before_a_save() {
     let state_dir = empty_folder("saving");
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(&state_dir);
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     screen.press("ctrl-a backspace ctrl-s ctrl-z ctrl-s");
     write_without_an_answer(&fake, &mut screen);
@@ -251,7 +251,7 @@ fn a_save_that_failed_says_why_and_can_be_repeated() {
 #[test]
 fn a_new_document_gets_its_place_when_it_is_saved() {
     let (fake, mut screen) = open_file();
-    screen.press("ctrl-n").type_text("fn main() {}").press("ctrl-s");
+    screen.press("alt-insert").type_text("fn main() {}").press("ctrl-s");
     assert!(screen.cx.did_prompt_for_new_path());
     screen.cx.simulate_new_path_selection(|folder| {
         assert_eq!(folder, std::path::Path::new(crate::fake::FOLDER));
@@ -260,11 +260,11 @@ fn a_new_document_gets_its_place_when_it_is_saved() {
     fake.work(&mut screen);
     assert_eq!(fake.read("new.rs").unwrap(), "fn main() {}");
     assert!(screen.sees("tab:new.rs") && screen.sees("tree:new.rs") && !screen.sees("●:new.rs"));
-    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).colours(0..12));
+    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).syntax(0..12));
     assert_ne!(colours[0], colours[11], "the name says that this is Rust");
 
     // It can also be empty.
-    screen.press("ctrl-n ctrl-s");
+    screen.press("alt-insert ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("empty").into()));
     fake.work(&mut screen);
     assert_eq!(fake.read("empty").unwrap(), "");
@@ -273,20 +273,23 @@ fn a_new_document_gets_its_place_when_it_is_saved() {
 #[test]
 fn no_place_means_no_save() {
     let (fake, mut screen) = open_file();
-    screen.press("ctrl-n").type_text("x").press("ctrl-s");
+    screen.press("alt-insert").type_text("x").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| None);
     fake.work(&mut screen);
     assert!(screen.sees("●:Untitled") && fake.saves().is_empty());
 }
 
 #[test]
-fn only_the_first_of_two_places_counts() {
+fn a_new_document_is_asked_for_one_place_at_a_time() {
     let (fake, mut screen) = open_file();
-    screen.press("ctrl-n").type_text("x").press("ctrl-s ctrl-s");
+    screen.press("alt-insert").type_text("x").press("ctrl-s ctrl-s");
+    // Another document has a dialog of its own.
+    screen.press("alt-insert").type_text("y").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("first").into()));
     screen.cx.simulate_new_path_selection(|_| Some(path("second").into()));
+    assert!(!screen.cx.did_prompt_for_new_path());
     fake.work(&mut screen);
-    assert!(fake.read("first").is_some() && fake.read("second").is_none() && screen.sees("tab:first"));
+    assert_eq!((fake.read("first").unwrap(), fake.read("second").unwrap()), ("x".into(), "y".into()));
 }
 
 /// The system's dialog has asked too, but the file may be another one by now.
@@ -294,7 +297,7 @@ fn only_the_first_of_two_places_counts() {
 fn a_new_document_does_not_replace_a_file_without_asking() {
     let (fake, mut screen) = open_file();
     fake.write("b.txt", Some("theirs"));
-    screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    screen.press("alt-insert").type_text("new").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
     fake.work(&mut screen);
     assert_eq!(fake.read("b.txt").unwrap(), "theirs");
@@ -307,7 +310,7 @@ fn a_new_document_does_not_replace_a_file_without_asking() {
 #[test]
 fn a_new_document_cannot_take_the_place_of_another_tab() {
     let (fake, mut screen) = open_file();
-    screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    screen.press("alt-insert").type_text("new").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("a.txt").into()));
     fake.work(&mut screen);
     assert!(screen.sees(&format!("notice:{} is already open in another tab", path("a.txt"))));
@@ -333,7 +336,7 @@ fn the_backend_gets_the_text_after_a_pause_and_before_a_save() {
     assert_eq!(synced(&fake), ["12old"]);
     screen.wait(1000).type_text("3").press("ctrl-s");
     assert_eq!(synced(&fake), ["12o3ld", "Request"]);
-    screen.press("ctrl-n").type_text("x").wait(1000);
+    screen.press("alt-insert").type_text("x").wait(1000);
     assert!(synced(&fake).is_empty(), "a document without a path has no name to send it by");
 }
 
@@ -341,7 +344,7 @@ fn the_backend_gets_the_text_after_a_pause_and_before_a_save() {
 fn a_place_that_does_not_work_is_asked_for_again() {
     let (fake, mut screen) = open_file();
     fake.state().save_failure = Some(Failure::Failed("permission denied".into()));
-    screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    screen.press("alt-insert").type_text("new").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("locked.rs").into()));
     fake.work(&mut screen);
     assert!(screen.sees("notice:locked.rs was not saved: permission denied") && screen.sees("●:Untitled"));
@@ -363,7 +366,7 @@ fn a_place_that_does_not_work_is_asked_for_again() {
 fn a_place_with_a_file_can_be_given_up() {
     let (fake, mut screen) = open_file();
     fake.write("b.txt", Some("theirs"));
-    screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    screen.press("alt-insert").type_text("new").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
     fake.work(&mut screen);
     assert!(screen.sees("notice:There is already a file b.txt. Your text here is not saved."));
@@ -392,7 +395,7 @@ fn a_place_that_is_given_up_takes_the_choice_of_its_text_along() {
     for name in ["x", "y"] {
         fake.write(name, Some("theirs"));
     }
-    screen.press("ctrl-n").type_text("MY WORK").press("ctrl-s");
+    screen.press("alt-insert").type_text("MY WORK").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("x").into()));
     fake.work(&mut screen);
     screen.press("ctrl-s").click("button:Use theirs").press("ctrl-s").click("button:Cancel").press("ctrl-s");
@@ -406,7 +409,7 @@ fn a_place_that_is_given_up_takes_the_choice_of_its_text_along() {
 fn a_new_document_can_take_the_text_that_is_there() {
     let (fake, mut screen) = open_file();
     fake.write("b.txt", Some("theirs"));
-    screen.press("ctrl-n").type_text("new").press("ctrl-s");
+    screen.press("alt-insert").type_text("new").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
     fake.work(&mut screen);
     screen.press("ctrl-s").click("button:Use theirs");

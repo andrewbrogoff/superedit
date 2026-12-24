@@ -10,13 +10,15 @@ use text::Motion;
 
 // Where keys work: an element with this name must have the focus, or something inside it.
 pub(crate) const EDITOR: &str = "Editor";
+// The editor has this name too while the user holds the key that adds carets.
+pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
 pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
-actions!(tree, [SelectAbove, SelectBelow, OpenSelected, OpenFolder, CloseFolder]);
-actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, SwitchFocus, NextButton, PreviousButton]);
+actions!(tree, [SelectAbove, SelectBelow, OpenSelected, OpenFolder, CloseFolder, LeavePanel, HidePanel]);
+actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
 /// Moves every caret.
@@ -61,31 +63,38 @@ const OTHER_MOTIONS: &[(&str, Motion)] = &[
     ("ctrl-end", Motion::End),
 ];
 
+/// The shortcut of an action as people write it, such as `Ctrl+F4`, or `Cmd+W` on a Mac. If it has several, this is the first.
+pub(crate) fn shortcut(action: &dyn Action, cx: &App) -> String {
+    let keys = cx.key_bindings();
+    let keys = keys.borrow();
+    let binding = keys.bindings_for_action(action).next().expect("only actions with a key are asked for");
+    let parts = binding.keystrokes()[0].unparse(cx.platform_info().os);
+    let capital = |part: &str| part[..1].to_uppercase() + &part[1..];
+    parts.split('-').map(capital).collect::<Vec<_>>().join("+")
+}
+
 /// Sets all keys. Call this once, when the program starts.
 pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
+    bind_workspace_keys(cx);
 
     bind_in(TREE, "up", SelectAbove, cx);
     bind_in(TREE, "down", SelectBelow, cx);
     bind_in(TREE, "right", OpenFolder, cx);
     bind_in(TREE, "left", CloseFolder, cx);
     bind_in(TREE, "enter", OpenSelected, cx);
-    bind_in(TREE, "escape", SwitchFocus, cx);
-
-    bind_in(WORKSPACE, "secondary-s", Save, cx);
-    bind_in(WORKSPACE, "secondary-n", NewFile, cx);
-    bind_in(WORKSPACE, "secondary-w", CloseTab, cx);
-    bind_in(WORKSPACE, "secondary-0", SwitchFocus, cx);
-    bind_in(WORKSPACE, "ctrl-tab", NextTab, cx);
-    bind_in(WORKSPACE, "ctrl-shift-tab", PreviousTab, cx);
-    bind_in(WORKSPACE, "tab", NextButton, cx);
-    bind_in(WORKSPACE, "shift-tab", PreviousButton, cx);
+    bind_in(TREE, "escape", LeavePanel, cx);
+    bind_in(TREE, "shift-escape", HidePanel, cx);
 
     for (key, back_key) in [("tab", "shift-tab"), ("right", "left"), ("down", "up")] {
         bind_in(QUESTION, key, NextAnswer, cx);
         bind_in(QUESTION, back_key, PreviousAnswer, cx);
     }
     bind_in(QUESTION, "escape", NoAnswer, cx);
+
+    // The last of several bindings for a key wins. So the order matters as soon as Ctrl+Up, or Option+Up on a Mac, also does
+    // something else.
+    bind_caret_keys(cx);
 }
 
 fn bind_editor_keys(cx: &mut App) {
@@ -114,17 +123,39 @@ fn bind_editor_keys(cx: &mut App) {
     bind("secondary-x", Cut, cx);
     bind("secondary-v", Paste, cx);
     bind("escape", KeepOneCaret, cx);
-    if mac {
-        bind("cmd-alt-up", AddCaretAbove, cx);
-        bind("cmd-alt-down", AddCaretBelow, cx);
+}
+
+fn bind_workspace_keys(cx: &mut App) {
+    if cx.platform_info().is_mac() {
+        bind_in(WORKSPACE, "cmd-w", CloseTab, cx);
+        // A Mac sends the sign that Shift makes of a key, so these are Cmd+Shift+] and Cmd+Shift+[.
+        bind_in(WORKSPACE, "cmd-}", NextTab, cx);
+        bind_in(WORKSPACE, "cmd-{", PreviousTab, cx);
+        bind_in(WORKSPACE, "cmd-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "cmd-n", NewFile, cx);
     } else {
-        bind("ctrl-y", Redo, cx);
-        bind("ctrl-alt-up", AddCaretAbove, cx);
-        bind("ctrl-alt-down", AddCaretBelow, cx);
-        // Many Linux desktops keep the two above for themselves.
-        bind("alt-shift-up", AddCaretAbove, cx);
-        bind("alt-shift-down", AddCaretBelow, cx);
+        bind_in(WORKSPACE, "ctrl-f4", CloseTab, cx);
+        // KDE keeps Ctrl+F4 for itself.
+        bind_in(WORKSPACE, "ctrl-4", CloseTab, cx);
+        bind_in(WORKSPACE, "alt-right", NextTab, cx);
+        bind_in(WORKSPACE, "alt-left", PreviousTab, cx);
+        bind_in(WORKSPACE, "alt-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "alt-insert", NewFile, cx);
     }
+    bind_in(WORKSPACE, "secondary-s", Save, cx);
+    bind_in(WORKSPACE, "ctrl-tab", NextTab, cx);
+    bind_in(WORKSPACE, "ctrl-shift-tab", PreviousTab, cx);
+    bind_in(WORKSPACE, "tab", NextButton, cx);
+    bind_in(WORKSPACE, "shift-tab", PreviousButton, cx);
+}
+
+/// Press Ctrl, press it again and hold it: then each Up or Down adds a caret, until it is let go. On a Mac it is Option.
+fn bind_caret_keys(cx: &mut App) {
+    let held = if cx.platform_info().is_mac() { "alt" } else { "ctrl" };
+    bind(&format!("{held} {held}-up"), AddCaretAbove, cx);
+    bind(&format!("{held} {held}-down"), AddCaretBelow, cx);
+    bind_in(ADDING_CARETS, &format!("{held}-up"), AddCaretAbove, cx);
+    bind_in(ADDING_CARETS, &format!("{held}-down"), AddCaretBelow, cx);
 }
 
 fn bind(key: &str, action: impl Action, cx: &mut App) {

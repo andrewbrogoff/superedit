@@ -42,8 +42,8 @@ fn typing_without_a_pause_is_one_undo_step() {
     screen.type_text("one").press("enter").type_text("tw");
     screen.wait(PAUSE - Duration::from_millis(1)).type_text("o").wait(PAUSE).type_text("three");
     screen.press("ctrl-z").shows("one\ntwo|").press("ctrl-z").shows("|");
-    screen.press("ctrl-shift-z").shows("one\ntwo|").press("ctrl-y").shows("one\ntwothree|");
-    screen.press("ctrl-y").shows("one\ntwothree|");
+    screen.press("ctrl-shift-z").shows("one\ntwo|").press("ctrl-shift-z").shows("one\ntwothree|");
+    screen.press("ctrl-shift-z").shows("one\ntwothree|");
 }
 
 /// If both were one step, it would take a letter in and out again, and undoing it would seem to do nothing.

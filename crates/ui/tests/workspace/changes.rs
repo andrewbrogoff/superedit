@@ -7,9 +7,9 @@ use protocol::{Event, Request, ToBackend};
 fn open_file(text: &str) -> (Fake, Screen) {
     let fake = Fake::with_files(&[("src/a.txt", text)]);
     let mut screen = fake.open(&empty_folder("changes"));
-    screen.click("tree:src");
+    screen.double_click("tree:src");
     fake.work(&mut screen);
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     (fake, screen)
 }
@@ -45,7 +45,7 @@ fn a_caret_stays_with_its_text_or_at_the_end_of_what_replaced_it() {
 fn the_backend_and_the_colours_follow_too() {
     let fake = Fake::with_files(&[("a.rs", "let a = 1;")]);
     let mut screen = fake.open(&empty_folder("changes"));
-    screen.click("tree:a.rs");
+    screen.double_click("tree:a.rs");
     fake.work(&mut screen);
     let text = "// All of this is a comment now.";
     fake.write("a.rs", Some(text));
@@ -55,7 +55,7 @@ fn the_backend_and_the_colours_follow_too() {
     fake.take_messages();
     let is_new = |message: &ToBackend| matches!(message, ToBackend::Sync(snapshot) if snapshot.text == text);
     assert!(fake.state().received.iter().any(is_new));
-    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).colours(0..text.len()));
+    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).syntax(0..text.len()));
     assert!(colours.iter().all(|colour| *colour == colours[0]));
 }
 
@@ -74,7 +74,7 @@ fn a_caret_in_the_middle_of_a_change_keeps_its_line_and_column() {
 fn typing_at_once_in_a_new_tab_is_no_conflict() {
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(&empty_folder("changes"));
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.take_messages();
     fake.do_file_work();
     fake.tell(true);
@@ -287,8 +287,8 @@ fn a_file_is_read_only_once_at_a_time() {
 #[test]
 fn an_answer_for_a_closed_document_is_dropped() {
     let (fake, mut screen) = open_file("old");
-    screen.type_text("1").press("ctrl-s ctrl-z").press("ctrl-w").click("button:Discard");
-    screen.click("tree:a.txt");
+    screen.type_text("1").press("ctrl-s ctrl-z").press("ctrl-f4").click("button:Discard");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     screen.shows("1old");
     assert!(!screen.sees("●:a.txt"));
@@ -347,7 +347,7 @@ fn a_file_that_is_put_back_while_it_is_read_is_followed() {
 fn a_change_while_the_file_is_opened_is_followed() {
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(&empty_folder("changes"));
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.take_messages();
     fake.do_file_work();
     fake.write("a.txt", Some("theirs"));
@@ -368,7 +368,7 @@ fn a_read_from_before_a_save_does_not_make_text_safe() {
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let state_dir = empty_folder("changes");
     let mut screen = fake.open(&state_dir);
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     fake.say(Event::FileChanged { path: path("a.txt"), stamp: None }, &mut screen);
     screen.type_text("1").press("ctrl-s ctrl-z").shows("old");

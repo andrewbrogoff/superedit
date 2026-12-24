@@ -4,13 +4,18 @@
 //! size opens at once.
 
 use crate::backend::Asked;
+use crate::button::choosable;
 use crate::document::{explain, name_of};
-use crate::keys::{self, CloseFolder, OpenFolder, OpenSelected, SelectAbove, SelectBelow};
-use crate::theme;
+use crate::icon::{ARROW_DOWN, ARROW_RIGHT, icon};
+use crate::keys::{
+    self, CloseFolder, FilesPanel, HidePanel, LeavePanel, OpenFolder, OpenSelected, SelectAbove, SelectBelow,
+};
+use crate::panel::FIRST_WIDTH;
+use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    Context, FocusHandle, Role, ScrollStrategy, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb,
-    uniform_list,
+    ClickEvent, Context, FocusHandle, Pixels, Role, ScrollStrategy, Stateful, UniformListScrollHandle, Window, div,
+    prelude::*, px, rgb, transparent_black, uniform_list,
 };
 use protocol::{Entry, Failure, Request, Response};
 use std::{collections::BTreeMap, path::Path};
@@ -21,6 +26,10 @@ const INDENT: f32 = 14.0;
 pub(crate) struct Tree {
     /// The path of the open folder. Empty until there is one.
     pub root: String,
+    /// The user can hide it. It is also hidden until a folder is open.
+    pub is_shown: bool,
+    /// How wide the user wants it. In a small window it is narrower.
+    pub width: Pixels,
     /// The entries of each folder that is opened in the tree, or `None` until they have arrived.
     open: BTreeMap<String, Option<Vec<Entry>>>,
     /// The visible lines, from top to bottom. They follow from `open`.
@@ -42,6 +51,8 @@ impl Tree {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             root: String::new(),
+            is_shown: false,
+            width: FIRST_WIDTH,
             open: BTreeMap::new(),
             rows: Vec::new(),
             chosen: None,
@@ -128,6 +139,35 @@ impl Workspace {
     }
 }
 
+/// Showing and hiding it.
+impl Workspace {
+    /// Shows the tree and gives it the keyboard.
+    pub(crate) fn show_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.is_shown = true;
+        window.focus(&self.tree.focus, cx);
+        cx.notify();
+    }
+
+    /// Shows the tree, or hides it if it has the keyboard.
+    pub(crate) fn files_panel(&mut self, _: &FilesPanel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tree.focus.is_focused(window) {
+            self.hide_tree(&HidePanel, window, cx);
+        } else if self.store.is_some() {
+            self.show_tree(window, cx);
+        }
+    }
+
+    fn hide_tree(&mut self, _: &HidePanel, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.is_shown = false;
+        self.focus_document(window, cx);
+        cx.notify();
+    }
+
+    fn leave_tree(&mut self, _: &LeavePanel, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_document(window, cx);
+    }
+}
+
 /// Whether this is a file that exists only while a save is under way. Showing it would make the tree flicker.
 fn is_temporary(name: &str) -> bool {
     let number = name.starts_with('.').then(|| name.rsplit_once(".superedit-")).flatten().map(|(_, number)| number);
@@ -200,59 +240,75 @@ impl Workspace {
         });
         div()
             .id("tree")
+            .debug_selector(|| "tree".into())
             .role(Role::Tree)
             .aria_label("Files")
             .key_context(keys::TREE)
             .track_focus(&self.tree.focus)
+            .on_action(cx.listener(Self::hide_tree))
+            .on_action(cx.listener(Self::leave_tree))
             .on_action(cx.listener(Self::select_above))
             .on_action(cx.listener(Self::select_below))
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::open_folder_row))
             .on_action(cx.listener(Self::close_folder_row))
-            .w(px(240.0))
-            .flex_none()
+            .flex_1()
+            .min_h_0()
+            .px_2()
             .py_1()
-            .border_r_1()
-            .border_color(rgb(theme::BORDER))
             .child(uniform_list("rows", self.tree.rows.len(), rows).size_full().track_scroll(&self.tree.scroll))
     }
 
     fn render_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let theme = theme(cx);
         let Row { path, is_dir, depth } = &self.tree.rows[index];
         let name = name_of(Some(path)).to_owned();
         let is_open = self.tree.open.contains_key(path);
         let is_chosen = self.tree.chosen.as_ref() == Some(path);
         let has_keyboard = is_chosen && self.tree.focus.is_focused(window);
-        let sign = match (is_dir, is_open) {
-            (false, _) => "",
-            (true, false) => "▸",
-            (true, true) => "▾",
-        };
-        div()
-            .id(index)
+        let arrow = div().id("arrow").debug_selector(|| format!("arrow:{name}"));
+        let arrow = arrow.w(px(18.0)).h_full().flex_none().flex().items_center();
+        let arrow = arrow.when(*is_dir, |arrow| {
+            let sign = if is_open { ARROW_DOWN } else { ARROW_RIGHT };
+            arrow.child(icon(sign, px(12.0), theme.faint_text)).on_click(cx.listener(
+                move |workspace, _, window, cx| {
+                    cx.stop_propagation(); // Or the second of two quick clicks would also count as one on the name.
+                    window.focus(&workspace.tree.focus, cx);
+                    workspace.use_row(index, window, cx);
+                },
+            ))
+        });
+        choosable(div().id(index), is_chosen, cx)
             .debug_selector(|| format!("tree:{name}"))
             .role(Role::TreeItem)
             .aria_label(name.clone())
             .aria_selected(is_chosen)
             .when(*is_dir, |row| row.aria_expanded(is_open))
             .w_full()
-            .h(px(24.0))
+            .h(px(26.0))
             .flex()
             .items_center()
-            .pl(px(8.0 + INDENT * *depth as f32))
+            .pl(px(5.0 + INDENT * *depth as f32))
+            .rounded_md()
+            .border_1()
+            .border_color(transparent_black())
             .cursor_pointer()
-            .hover(|row| row.bg(rgb(theme::HOVER)))
-            .when(has_keyboard, |row| row.bg(rgb(theme::CHOSEN)))
-            .child(div().w(px(16.0)).flex_none().text_color(rgb(theme::FAINT_TEXT)).child(sign))
+            .when(has_keyboard, |row| row.border_color(rgb(theme.accent)))
+            .child(arrow)
             .child(
                 div()
                     .debug_selector(|| format!("{}:{name}", if has_keyboard { "keyboard" } else { "name" }))
                     .truncate()
                     .child(name.clone()),
             )
-            .on_click(cx.listener(move |workspace, _, window, cx| {
+            .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                 window.focus(&workspace.tree.focus, cx);
-                workspace.use_row(index, window, cx);
+                workspace.tree.choose(index);
+                // The system counts on, so the fourth of some quick clicks ends a second double click.
+                if event.click_count().is_multiple_of(2) {
+                    workspace.use_row(index, window, cx);
+                }
+                cx.notify();
             }))
     }
 }

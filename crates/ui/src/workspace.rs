@@ -13,9 +13,13 @@ use crate::editor::{Edited, Editor};
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
+use crate::tabs::TabsInView;
+use crate::theme::set_appearance;
 use crate::tree::Tree;
 use crate::{Link, trust};
-use gpui::{App, Context, Entity, EntityId, PathPromptOptions, PromptLevel, ScrollHandle, Task, Window, prelude::*};
+use gpui::{
+    App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, PromptLevel, ScrollHandle, Task, Window, prelude::*,
+};
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc, time::Duration};
 use text::Buffer;
@@ -29,6 +33,8 @@ const REPAIR_INTERVAL: Duration = Duration::from_secs(2);
 /// The view that fills the window.
 pub struct Workspace {
     pub(crate) backend: Backend,
+    /// Has the keyboard while there is neither a document nor a panel, so that all shortcuts of the window still work.
+    pub(crate) focus: FocusHandle,
     state_dir: PathBuf,
     /// `None` until a folder is open. Without one there are no documents.
     pub(crate) store: Option<Rc<Store>>,
@@ -40,6 +46,7 @@ pub struct Workspace {
     /// The tab in front, as an index into `editors`. It means nothing while there are none.
     pub(crate) active: usize,
     pub(crate) tabs_scroll: ScrollHandle,
+    pub(crate) tabs_in_view: TabsInView,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     /// What outside tools cannot do at the moment, by the name of the tool.
@@ -64,23 +71,34 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Self {
         show_questions(cx);
-        // Such as after the Enter key on a button that then goes away.
-        cx.on_focus_lost(window, |workspace, window, cx| workspace.focus_document(window, cx)).detach();
-        let tree = Tree::new(cx);
-        window.focus(&tree.focus, cx);
+        // Such as after the Enter key on a button that then goes away. GPUI calls this at the end of a drawing, and plans no other
+        // one if the focus changes right here. What is typed would then go nowhere, so this asks for another one. The focus itself
+        // cannot wait for that, because GPUI may be drawing just now to find out where to send a key.
+        cx.on_focus_lost(window, |workspace, window, cx| {
+            workspace.focus_document(window, cx);
+            cx.defer_in(window, |_, window, _| window.refresh());
+        })
+        .detach();
+        set_appearance(window.appearance(), cx);
+        // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
+        cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.may_close(window, cx)).unwrap_or(true)
         });
         Self {
             backend: Backend::new(connect),
+            focus,
             state_dir,
             store: None,
             trusted: None,
-            tree,
+            tree: Tree::new(cx),
             editors: Vec::new(),
             active: 0,
             tabs_scroll: ScrollHandle::new(),
+            tabs_in_view: TabsInView::default(),
             messages: Vec::new(),
             tool_problems: BTreeMap::new(),
             sync: Task::ready(()),
@@ -120,11 +138,11 @@ impl Workspace {
     pub(crate) fn show_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
-        window.set_window_title(&format!("{} - superedit", name_of(Some(&folder))));
         self.tree.root = folder.clone();
         let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
         self.store = Some(store.clone());
-        window.focus(&self.tree.focus, cx);
+        window.set_window_title(&self.window_title());
+        self.show_tree(window, cx);
         self.recover(store, window, cx);
 
         self.trusted = trust::remembered(&self.state_dir, &folder);
@@ -415,11 +433,15 @@ impl Workspace {
 
     /// Lets the user choose where a new document goes, and saves it there. If there is a file already, that is a conflict.
     fn ask_for_path(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        if editor.update(cx, |editor, _| std::mem::replace(&mut editor.document.choosing_place, true)) {
+            return; // The answer to the dialog that is open will do.
+        }
         let chosen = cx.prompt_for_new_path(Path::new(&self.tree.root), None);
         let editor = editor.clone();
         cx.spawn_in(window, async move |workspace, cx| {
             let chosen = chosen.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
+                editor.update(cx, |editor, _| editor.document.choosing_place = false);
                 let path = match chosen {
                     Ok(Ok(Some(path))) => {
                         let place =
@@ -440,11 +462,11 @@ impl Workspace {
                         workspace.stop_closing();
                         workspace.tell(format!("{path} is already open in another tab"), cx);
                     }
-                    Some(path) if editor.read(cx).document.path().is_none() => {
+                    Some(path) => {
                         editor.update(cx, |editor, cx| editor.set_path(path, cx));
                         workspace.save(&editor, window, cx);
                     }
-                    _ => workspace.stop_closing(),
+                    None => workspace.stop_closing(),
                 }
             });
         })
@@ -613,7 +635,7 @@ impl Workspace {
     }
 
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
-    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = self.unsaved(cx);
         if unsaved.is_empty() {
             return true;

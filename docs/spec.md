@@ -61,6 +61,7 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
 - macOS means macOS 26 and Ubuntu means 26.04, each tested on both ARM and Intel processors.
 - When a language server cannot see the whole project, a rename still runs, with a clear warning that other files were not checked and how to fix that.
 - clangd's stale index after a header's type alias changes is an accepted, documented limit. The index is not rebuilt for it.
+- superedit is familiar to people who come from JetBrains' tools, but has a look of its own: three themes to choose from, each dark and light (2026-12-24). [look.md](look.md) says how.
 - The licence is GPL 3.0 or later. If a dependency or borrowed code does not comply with it or with these rules, we write our own.
 - Code is cheap. Any code in this repo may be rewritten or replaced freely, as long as the result is properly validated.
 - Every crate has at least 95% line coverage, from real tests and fuzzers. Coverage is a floor, not the goal.

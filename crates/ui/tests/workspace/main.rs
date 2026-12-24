@@ -2,9 +2,14 @@
 //!
 //! Most use a [`fake`] backend, which does nothing until the test says so. The tests in `real` use the real one with real files.
 
+mod buttons;
 mod changes;
 mod closing;
 mod fake;
+mod keys;
+mod panel;
+#[path = "../shared/picture.rs"]
+mod picture;
 mod questions;
 mod random;
 mod real;
@@ -12,4 +17,7 @@ mod recovery;
 mod saving;
 mod screen;
 mod speed;
+mod status;
+mod themes;
+mod title_bar;
 mod tree;
