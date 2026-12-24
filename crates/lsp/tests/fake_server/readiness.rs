@@ -199,7 +199,7 @@ fn a_rename_is_refused_if_any_open_document_changed_since() {
 }
 
 #[test]
-fn a_rename_interrupted_by_a_change_on_disk_is_asked_again() {
+fn a_question_that_a_change_interrupts_is_asked_again() {
     let folder = Folder::with(&[]);
     let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
     let mut fake = Fake::start("rust-analyzer", &folder);
@@ -217,11 +217,26 @@ fn a_rename_interrupted_by_a_change_on_disk_is_asked_again() {
     quiet(&mut fake, true);
     assert_eq!(finish_rename(&mut fake, 1, &address), None);
 
-    // The other questions are cheap, so the interface decides whether to ask again.
-    fake.ask(2, &path, (0, 0), protocol::LanguageAsk::Definition);
-    let question = fake.expect("textDocument/definition");
-    fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
-    assert_eq!(fake.answer_to(2), Err(Failure::Stale));
+    // The other questions too, but not once the user has typed.
+    let definition = (LanguageAsk::Definition, "textDocument/definition");
+    for (file, (ask, method)) in [("b.rs", definition), ("c.rs", (LanguageAsk::Complete, "textDocument/completion"))] {
+        let path = folder.path(file);
+        fake.open(&path, 1, "old");
+        fake.ask(2, &path, (0, 0), ask.clone());
+        let question = fake.expect(method);
+        fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
+        let again = fake.expect(method);
+        assert_eq!(again["params"], question["params"]);
+        fake.reply(&again, Value::Null);
+        assert!(fake.answer_to(2).is_ok());
+
+        fake.ask(3, &path, (0, 0), ask);
+        let question = fake.expect(method);
+        fake.sync(&path, 2, "older");
+        fake.expect("textDocument/didChange");
+        fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
+        assert_eq!(fake.answer_to(3), Err(Failure::Stale));
+    }
 }
 
 #[test]
