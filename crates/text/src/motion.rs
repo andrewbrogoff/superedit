@@ -14,8 +14,8 @@ pub(crate) fn destination(text: &Rope, from: usize, motion: Motion, column: usiz
     match motion {
         Motion::Left => previous(text, from),
         Motion::Right => next(text, from),
-        Motion::WordLeft => past_word(text, from, previous),
-        Motion::WordRight => past_word(text, from, next),
+        Motion::WordLeft => past_word(text, from, GraphemeCursor::prev_boundary),
+        Motion::WordRight => past_word(text, from, GraphemeCursor::next_boundary),
         Motion::LineStart => text.line_to_byte(line),
         Motion::LineEnd => line_end(text, line),
         Motion::Start => 0,
@@ -80,14 +80,16 @@ fn kind(character: char) -> Kind {
     }
 }
 
-/// Goes past any spaces and then one word, or one run of symbols such as `+=`. `step` is [`next`] or [`previous`].
+/// Goes past any spaces and then one word, or one run of symbols such as `+=`, in the direction of `search`.
 ///
 /// It stops at the edge of a line. From there, it goes past the line break and no further.
-fn past_word(text: &Rope, from: usize, step: fn(&Rope, usize) -> usize) -> usize {
+fn past_word(text: &Rope, from: usize, search: Search) -> usize {
+    // One cursor for the whole way: a new one would count a long row of flags from its start again at each of them.
+    let mut cursor = cursor_at(text, from);
     let mut at = from;
     let mut passing = Kind::Space;
     loop {
-        let beyond = step(text, at);
+        let beyond = boundary(text, &mut cursor, search);
         if beyond == at {
             return at;
         }
@@ -105,22 +107,26 @@ fn past_word(text: &Rope, from: usize, step: fn(&Rope, usize) -> usize) -> usize
 
 /// Returns the end of the visible character after `from`, or `from` itself at the end of the text.
 fn next(text: &Rope, from: usize) -> usize {
-    boundary(text, from, GraphemeCursor::next_boundary)
+    boundary(text, &mut cursor_at(text, from), GraphemeCursor::next_boundary)
 }
 
 /// Returns the start of the visible character before `from`, or `from` itself at the start of the text.
 fn previous(text: &Rope, from: usize) -> usize {
-    boundary(text, from, GraphemeCursor::prev_boundary)
+    boundary(text, &mut cursor_at(text, from), GraphemeCursor::prev_boundary)
+}
+
+fn cursor_at(text: &Rope, from: usize) -> GraphemeCursor {
+    GraphemeCursor::new(from, text.len_bytes(), true)
 }
 
 type Search = fn(&mut GraphemeCursor, &str, usize) -> Result<Option<usize>, GraphemeIncomplete>;
 
 /// Runs one search of the Unicode library, which asks for the pieces of text it needs one at a time.
-fn boundary(text: &Rope, from: usize, search: Search) -> usize {
-    let mut cursor = GraphemeCursor::new(from, text.len_bytes(), true);
+fn boundary(text: &Rope, cursor: &mut GraphemeCursor, search: Search) -> usize {
+    let from = cursor.cur_cursor();
     let (mut piece, mut start, _, _) = text.chunk_at_byte(from);
     loop {
-        let wanted = match search(&mut cursor, piece, start) {
+        let wanted = match search(cursor, piece, start) {
             Ok(found) => return found.unwrap_or(from),
             Err(GraphemeIncomplete::NextChunk) => start + piece.len(),
             Err(GraphemeIncomplete::PrevChunk) => start - 1,

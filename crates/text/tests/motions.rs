@@ -281,3 +281,13 @@ fn delete_removes_selections_and_one_motion_from_each_caret() {
     buffer.delete(Up, Group::New);
     assert_eq!(show(&buffer), "abc|\nefgh");
 }
+
+/// Which flags belong together depends on all the flags before them. Counting those again for each flag would take minutes.
+#[test]
+fn a_word_motion_over_a_very_long_row_of_flags_is_fast() {
+    let mut buffer = Buffer::new(&"🇺🇸".repeat(100_000)).unwrap();
+    buffer.move_selections(WordRight, false);
+    assert_eq!(buffer.selections()[0].head, buffer.len());
+    buffer.move_selections(WordLeft, false);
+    assert_eq!(buffer.selections()[0].head, 0);
+}
