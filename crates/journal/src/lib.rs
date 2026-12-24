@@ -177,7 +177,7 @@ impl Journal {
 
 impl Drop for Journal {
     fn drop(&mut self) {
-        // If the sync thread is deleting an older file, this waits for it. Then another window can take the journal at once.
+        // If the sync thread is deleting older files, normally one or two, this waits. Then another window can take the journal at once.
         *self.lock.lock().unwrap() = None;
     }
 }
@@ -225,13 +225,14 @@ fn sync(folder: &Path, file: &File) -> io::Result<()> {
 
 /// Deletes the files that the one called `number` replaces.
 fn delete_older(folder: &Path, number: u64, lock: &Lock) {
+    // Held until all are deleted: as soon as the journal is dropped, another window may be using these files.
+    let lock = lock.lock().unwrap();
+    if lock.is_none() {
+        return;
+    }
     // An error means that the journal was deleted meanwhile, or that an older file stays, which does no harm.
     for older in file_numbers(folder).unwrap_or_default().range(..number) {
-        // Without the lock, another window may be using that file.
-        let lock = lock.lock().unwrap();
-        if lock.is_some() {
-            let _ = fs::remove_file(folder.join(older.to_string()));
-        }
+        let _ = fs::remove_file(folder.join(older.to_string()));
     }
 }
 
