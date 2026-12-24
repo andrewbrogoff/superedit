@@ -187,7 +187,7 @@ impl Watch {
 
     /// The folders between a path and the open folder.
     fn folders_above<'a>(&self, path: &'a Path) -> impl Iterator<Item = &'a Path> {
-        path.ancestors().skip(1).take_while(|folder| *folder != self.folder)
+        path.ancestors().take_while(|folder| *folder != self.folder).skip(1)
     }
 
     /// Whether a path belongs to what tools write for themselves: `.git`, `.cache`, `.zig-cache` and Cargo's `target`.

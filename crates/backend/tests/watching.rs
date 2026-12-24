@@ -369,6 +369,23 @@ fn a_folder_opened_through_a_link_is_watched_but_links_inside_it_are_not_followe
     interface.wait_for(|event| *event == Event::FileChanged { path: file_link.clone(), stamp: Some(stamp("text")) });
 }
 
+/// On some systems `/home` is a link, so this is where all projects are.
+#[cfg(unix)]
+#[test]
+fn a_folder_below_a_link_is_watched() {
+    let folder = empty_folder("below-a-link");
+    fs::create_dir_all(folder.join("real/project/a")).unwrap();
+    std::os::unix::fs::symlink("real", folder.join("link")).unwrap();
+    let project = folder.join("link/project");
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&project, false);
+    for name in ["file", "a/file"] {
+        let path = text_of(&project.join(name));
+        fs::write(&path, "text").unwrap();
+        interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: Some(stamp("text")) });
+    }
+}
+
 /// The system still has news about what was in the folder when a link is there already.
 #[cfg(unix)]
 #[test]
