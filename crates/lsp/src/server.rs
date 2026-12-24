@@ -163,7 +163,7 @@ fn has_compile_commands(file: &Path) -> bool {
         let Ok(commands) = serde_json::from_slice::<Vec<CompileCommand>>(&text) else { continue };
         if commands.iter().all(|entry| entry.command.is_some() || entry.arguments.is_some()) {
             let mut sources = commands.iter().map(|entry| entry.directory.join(&entry.file));
-            return sources.any(|source| source.is_absolute() && source.exists());
+            return sources.any(|source| source.is_absolute() && source.is_file());
         }
     }
     false

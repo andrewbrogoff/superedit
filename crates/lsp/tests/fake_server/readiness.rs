@@ -116,6 +116,51 @@ fn rust_analyzer_is_asked_once_it_is_quiet() {
     assert!(reason.contains("No references found") && reason.contains("no Cargo.toml"), "{reason}");
 }
 
+/// The other document may use the name now, and a server that had not read it yet would leave it out without a word.
+#[test]
+fn a_rename_is_refused_if_any_open_document_changed_since() {
+    let folder = Folder::with(&[]);
+    let (path, address, other) = (folder.path("a.rs"), folder.address("a.rs"), folder.path("b.rs"));
+    let mut fake = Fake::start("rust-analyzer", &folder);
+    let nothing_to_change = json!({ "changes": {} });
+    fake.open(&path, 1, "old");
+    fake.open(&other, 1, "");
+
+    // While the rename waits for the server to read the project.
+    fake.ask(1, &path, (0, 0), rename());
+    fake.sync(&other, 2, "old");
+    fake.expect("textDocument/didChange");
+    fake.notify("experimental/serverStatus", json!({ "quiescent": true, "health": "ok" }));
+    fake.catch_up(&address);
+    let question = fake.expect("textDocument/rename");
+    fake.reply(&question, nothing_to_change.clone());
+    assert_eq!(fake.answer_to(1), Err(Failure::Stale));
+
+    // While the server works on it. It may notice, and then answer about the newer text.
+    fake.ask(2, &path, (0, 0), rename());
+    fake.catch_up(&address);
+    let question = fake.expect("textDocument/rename");
+    fake.sync(&other, 3, "");
+    fake.expect("textDocument/didChange");
+    fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
+    let question = fake.expect("textDocument/rename");
+    fake.reply(&question, nothing_to_change.clone());
+    assert_eq!(fake.answer_to(2), Err(Failure::Stale));
+
+    // Closing a tab can throw away text that was not saved.
+    fake.ask(3, &path, (0, 0), rename());
+    fake.catch_up(&address);
+    let question = fake.expect("textDocument/rename");
+    fake.client().close(&other);
+    fake.expect("textDocument/didClose");
+    fake.reply(&question, nothing_to_change);
+    assert_eq!(fake.answer_to(3), Err(Failure::Stale));
+
+    fake.ask(4, &path, (0, 0), rename());
+    fake.catch_up(&address);
+    assert_eq!(finish_rename(&mut fake, 4, &address), None);
+}
+
 #[test]
 fn a_rename_interrupted_by_a_change_on_disk_is_asked_again() {
     let folder = Folder::with(&[]);
@@ -229,6 +274,7 @@ fn clangd_waits_only_for_a_list_that_it_accepts_and_that_names_a_file() {
         (json!([without("directory")]), false),
         (json!([without("file")]), false),
         (json!([with("other", "x".into())]), false),
+        (json!([with("file", "".into())]), false),
     ] {
         folder.write("compile_commands.json", list.to_string());
         assert_eq!(waits_for_the_index(&folder), usable, "{list}");

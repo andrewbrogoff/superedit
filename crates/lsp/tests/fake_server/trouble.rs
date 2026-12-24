@@ -282,26 +282,6 @@ fn text_that_a_busy_server_has_not_read_yet_is_replaced_by_newer_text() {
 }
 
 #[test]
-fn a_rename_is_asked_about_the_text_that_it_was_meant_for() {
-    let folder = Folder::with(&[]);
-    let (path, other) = (folder.path("a.py"), folder.path("b.py"));
-    let mut fake = Fake::start("ty", &folder);
-    fake.open(&path, 1, "");
-    fake.open(&other, 1, "");
-    // More than any pipe holds, so that the rest has to wait behind it.
-    fake.sync(&path, 1, &"x".repeat(32 << 20));
-    fake.sync(&other, 2, "before the rename");
-    fake.ask(1, &path, (0, 0), rename());
-    fake.sync(&other, 3, "after the rename");
-
-    fake.expect("textDocument/didChange");
-    let text = |change: Value| change["params"]["contentChanges"][0]["text"].clone();
-    assert_eq!(text(fake.expect("textDocument/didChange")), "before the rename");
-    fake.expect("textDocument/rename");
-    assert_eq!(text(fake.expect("textDocument/didChange")), "after the rename");
-}
-
-#[test]
 fn every_question_is_answered_once_when_the_server_stops_reading() {
     const QUESTIONS: u64 = 10_100;
     let folder = Folder::with(&[]);

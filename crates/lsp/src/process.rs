@@ -110,19 +110,19 @@ impl Process {
 /// Finds the unsent text that `message` makes useless.
 ///
 /// A question may wait behind that text and then meet the newer one. This does no harm, because the session drops
-/// its answer if it names a document that has changed. A rename is different: the newer text can make it leave out files,
-/// and nothing in the answer would show that. Text from before a tab was closed must stay there too.
+/// its answer if it names a document that has changed, and a rename if any document has. But text from before a tab was
+/// closed must stay there.
 fn replaceable<'a>(unsent: &'a mut VecDeque<Value>, message: &Value) -> Option<&'a mut Value> {
     let is_change = |message: &Value| message["method"] == "textDocument/didChange";
     let is_close = |message: &Value| message["method"] == "textDocument/didClose";
-    let is_rename = |message: &Value| message["method"] == "textDocument/rename";
     let document = |message: &Value| message["params"]["textDocument"]["uri"].clone();
     if !is_change(message) {
         return None;
     }
-    let last = unsent.iter_mut().rev().find(|older| {
-        is_rename(older) || (is_change(older) || is_close(older)) && document(older) == document(message)
-    });
+    let last = unsent
+        .iter_mut()
+        .rev()
+        .find(|older| (is_change(older) || is_close(older)) && document(older) == document(message));
     last.filter(|older| is_change(older))
 }
 

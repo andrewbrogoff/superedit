@@ -75,6 +75,8 @@ pub(crate) struct Session {
     clock: u64,
     /// When each file last changed, by that clock. See [`both_names`].
     changed: HashMap<PathBuf, u64>,
+    /// When the text of any open document last changed, by that clock.
+    edited: u64,
 
     /// Questions that the server cannot be asked yet.
     waiting: Vec<Question>,
@@ -158,6 +160,7 @@ impl Session {
             problems: HashMap::new(),
             clock: 0,
             changed: HashMap::new(),
+            edited: 0,
             waiting: vec![],
             calls: HashMap::new(),
             last_call: 0,
@@ -231,6 +234,7 @@ impl Session {
         let Snapshot { path, version, text } = snapshot;
         if let Some(document) = self.documents.get_mut(&address) {
             (document.version, document.text) = (version, text);
+            self.edited = self.clock;
             let params = json!({
                 "textDocument": { "uri": address, "version": version },
                 "contentChanges": [{ "text": document.text }],
@@ -283,6 +287,7 @@ impl Session {
         if self.documents.contains_key(&address) {
             self.change_problems(&address, |problems| problems.asked.clear());
             self.documents.remove(&address);
+            self.edited = self.clock; // From here on, the server knows only the text on disk.
             self.notify("textDocument/didClose", json!({ "textDocument": { "uri": address } }));
         }
     }
@@ -519,7 +524,9 @@ impl Session {
     }
 
     fn read_answer(&self, question: &Question, answer: Result<Value, ServerError>) -> Result<Response, Refusal> {
-        if self.changed_since(&question.at.path, question.clock) {
+        // The new text of any document may use the name, or use it no more. The answer would not show that it is about older text.
+        let is_outdated_rename = question.is_rename() && self.edited > question.clock;
+        if is_outdated_rename || self.changed_since(&question.at.path, question.clock) {
             return Err(Failure::Stale.into());
         }
         let warning =
