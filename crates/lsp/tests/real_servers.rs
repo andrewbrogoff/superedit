@@ -659,6 +659,8 @@ fn python_with_a_project_below_the_open_folder_warns_if_it_has_a_src() {
     let (flat, below_src) = ("server/library/a.py", "server/src/library/a.py");
     let warning = "pyproject.toml in `server`";
     rename_with_warning(&mut start(below_src, &[]), below_src, warning, &[below_src]);
+    let inner = [("server/src/library/pyproject.toml", project)];
+    rename_with_warning(&mut start(below_src, &inner), below_src, warning, &[below_src]);
     start(flat, &[]).rename_everywhere(flat, "foo", "bar", &[flat, "server/tests/test_a.py"]);
 
     // The warning says that ty finds everything if the package is installed. That is a file with the path of its `src`.

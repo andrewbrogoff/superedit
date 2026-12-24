@@ -103,8 +103,8 @@ impl Server {
         };
         let reason = match self {
             Self::Ty => {
-                let nearest = file.ancestors().skip(1).find(|folder| folder.join("pyproject.toml").is_file());
-                nearest.filter(|folder| folder.join("src").is_dir()).and_then(part).map(|part| {
+                let has_src = |folder: &Path| folder.join("pyproject.toml").is_file() && folder.join("src").is_dir();
+                file.ancestors().skip(1).find(|folder| has_src(folder)).and_then(part).map(|part| {
                     format!(
                         "Other files may have been missed, because ty does not read the pyproject.toml in `{part}`. \
                          Look for the old name there too. If `{part}` is installed in the .venv of the open folder, ty finds everything."
