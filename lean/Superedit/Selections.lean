@@ -7,8 +7,8 @@ With many cursors, a move can make selections overlap. This file proves three pr
 - `normalize_covers`: the result covers exactly the places that were covered before.
 - `normalize_selects`: exactly the characters that were selected before are selected.
 
-Together they mean that typing replaces every character the user selected and no other, and happens once at each place where
-there was a cursor. The last promise is needed for selections side by side: 2-3 and 4-5 cover the same places as 2-5, but
+Together they mean that typing replaces every character the user selected and no other, and happens once for each selection
+that is left. The last promise is needed for selections side by side: 2-3 and 4-5 cover the same places as 2-5, but
 2-5 also selects the character between 3 and 4.
 
 It models `normalize` in the Rust crate `text`.
