@@ -1,0 +1,9 @@
+name = "superedit"
+defaultTargets = ["Superedit", "oracle"]
+
+[[lean_lib]]
+name = "Superedit"
+
+[[lean_exe]]
+name = "oracle"
+root = "Oracle"

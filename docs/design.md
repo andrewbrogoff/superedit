@@ -344,28 +344,31 @@ Lean is a development tool. It checks our algorithms while we build and in CI. I
 compile, install or use superedit.
 
 Core Lean 4.37.1, no Mathlib. Text and files are lists; definitions are executable. Only algorithms where a mistake loses or corrupts work.
-`State` holds text, undo and redo stacks and a version. An invalid edit leaves it unchanged. `Covered` includes both ends, so carets count.
-`Before` is strict, so equal carets must merge.
+`State` holds text, undo and redo stacks and a version. An invalid edit leaves it unchanged, and so does one that inserts and removes nothing.
+`Covered` includes both ends, so carets count. `Selected` is about characters, so it leaves out the end. `Before` is strict, so equal carets must merge.
 
 ```lean
 theorem undo_exact (h : Valid t es) : apply (apply t es) (invert t es) = t
 theorem undo_all (ops : List Op) : (undoAll (run (start t) ops)).text = t                 -- milestone 2
 theorem normalize_disjoint (ss : List Sel) : (normalize ss).Pairwise Before
 theorem normalize_covers (ss : List Sel) (p : Nat) : Covered (normalize ss) p ↔ Covered ss p
+theorem normalize_selects (ss : List Sel) (p : Nat) : Selected (normalize ss) p ↔ Selected ss p
 theorem recover_exact (ops : List Op) : replay (journal t ops) = (run (start t) ops).text
-theorem stage_exact (h : Hunks old hs) : gitApply old (select keep hs) = rebuild old keep hs -- milestone 6
+theorem stage_exact (h : Hunks old hs) : gitApply old (select keep hs) = some (rebuild old keep hs) -- milestone 6
 ```
 
-`gitApply` puts each hunk at its new start line, as Git does, so a wrong shift breaks the proof. `rebuild` is written separately:
+`gitApply` puts each hunk at its new start line, as Git does, so a wrong shift breaks the proof. It gives `none` if the hunk's old lines
+are not there, so the `some` says that Git never has to look for them elsewhere. `rebuild` is written separately:
 it walks the old file and swaps in exactly the chosen hunks. `Hunks` requires ordered, separate ranges whose old lines match the file,
 and each new start equal to its old start plus the net lines added by the hunks before it.
 One theorem serves both directions because Git reverses the diff.
 
-**Tie to Rust:** `lake exe oracle` runs the same definitions the theorems describe. On Linux CI a property test sends 10,000 random cases
-through both and requires equal answers. CI fails on `sorry` or a new axiom. Before merging, a planted off-by-one must be caught.
+**Tie to Rust:** `lake exe oracle` runs the same definitions the theorems describe. On Linux CI a property test sends 10,000 random
+editing sessions, 10,000 sets of selections and 10,000 hunk choices through both and requires equal answers. CI fails on `sorry` or
+a new axiom. Before merging, a planted off-by-one must be caught.
 
-**Not covered:** that Rust equals the model beyond those samples, ropey, UTF-16 conversion, JSON, disk behaviour, threads, GPUI, Git's
-fallback search when a hunk does not fit, and the tools.
+**Not covered:** that Rust equals the model beyond those samples, joining edits into one undo step, ropey, UTF-16 conversion, JSON,
+disk behaviour, threads, GPUI, Git's fallback search when a hunk does not fit, and the tools.
 
 ## 8. Tests and review
 
