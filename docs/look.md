@@ -66,6 +66,7 @@ Rules for all of it:
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
 - Alt codes on Windows, such as Alt+130 for `é`, are no shortcuts. Known limit: while Num Lock is off, a code fails if 4, 6 or 0 is its first
   digit, or follows a 5 at the start. GPUI does not say that these keys are on the number pad.
+  And after Alt+Up, Down, Home, End, PageUp or PageDown, the shortcuts Alt+Left, Alt+Right and Alt+Insert wait until Alt is let go.
 
 ## Themes and font
 There are three themes, each dark and light:

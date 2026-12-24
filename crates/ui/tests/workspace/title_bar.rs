@@ -133,13 +133,14 @@ fn a_press_on_the_row_leaves_the_keyboard_to_the_question() {
     decorate(&mut screen, FREE);
     // Without the files and a document, the whole window takes the keyboard when it is clicked.
     screen.press("escape shift-escape");
-    for name in [CLOSE, "edge:Top"] {
+    // The title itself would start to move the window, which GPUI's test window cannot do. The line below it belongs to the row too.
+    let below_the_title = point(bounds(&mut screen, TITLE).0.center().x, px(31.5));
+    for place in [below_the_title, bounds(&mut screen, "edge:Top").0.center()] {
         screen.click("button:Trust…");
         // Without letting go, because that would close the window.
-        let (place, _) = bounds(&mut screen, name);
-        screen.cx.simulate_mouse_down(place.center(), MouseButton::Left, Modifiers::none());
+        screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
         screen.press("escape");
-        assert!(!screen.sees("button:Do not trust"), "Escape answers the question after a press on {name}");
+        assert!(!screen.sees("button:Do not trust"), "Escape answers the question after a press at {place:?}");
     }
 }
 
