@@ -51,8 +51,9 @@ impl Debugged {
     /// Learns from a message on its way to the interface whether a program is being debugged.
     pub fn note(&self, message: &ToUi) {
         let group = match message {
-            // A debugger in a container can say 1. Here that would mean every program of this user.
-            ToUi::Event(Event::DebugStarted { pid }) => pid.filter(|pid| *pid != 1),
+            // A debugger in a container can say 1. Here that would mean every program of this user, and 0 would mean our own group.
+            // No test tries these, because it would end far more than itself if this line were wrong.
+            ToUi::Event(Event::DebugStarted { pid }) => pid.filter(|pid| !matches!(pid, 0 | 1)),
             // From now on the number can belong to a stranger.
             ToUi::Event(Event::DebugEnded { .. }) => None,
             _ => return,
