@@ -80,6 +80,7 @@ impl Render for Workspace {
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
             .capture_key_down(|_, _, cx| cx.propagate())
             .on_modifiers_changed(keys::end_alt_code)
+            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| workspace.wanted = None))
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::close_active))

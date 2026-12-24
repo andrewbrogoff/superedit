@@ -45,6 +45,8 @@ pub struct Workspace {
     pub(crate) editors: Vec<Entity<Editor>>,
     /// The tab in front, as an index into `editors`. It means nothing while there are none.
     pub(crate) active: usize,
+    /// The file that the user asked for last, as long as they have done nothing else since. See [`Workspace::open_file`].
+    pub(crate) wanted: Option<String>,
     pub(crate) tabs_scroll: ScrollHandle,
     pub(crate) tabs_in_view: TabsInView,
     /// What went wrong and was not dismissed yet.
@@ -79,6 +81,12 @@ impl Workspace {
             cx.defer_in(window, |_, window, _| window.refresh());
         })
         .detach();
+        // This comes before the key does anything. So Enter in the tree first ends the old wish, and then makes a new one.
+        let workspace = cx.weak_entity();
+        cx.intercept_keystrokes(move |_, _, cx| {
+            let _ = workspace.update(cx, |workspace, _| workspace.wanted = None);
+        })
+        .detach();
         choose(state_file::read(&state_dir, theme::FILE), cx);
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
@@ -99,6 +107,7 @@ impl Workspace {
             tree: Tree::new(cx),
             editors: Vec::new(),
             active: 0,
+            wanted: None,
             tabs_scroll: ScrollHandle::new(),
             tabs_in_view: TabsInView::default(),
             messages: Vec::new(),
@@ -201,14 +210,22 @@ impl Workspace {
     }
 
     /// Shows the document of a file, and opens it if needed.
+    ///
+    /// The user may go on before the file is there. What they type then must not go into it. So it gets the front and the keyboard
+    /// only if there was no key, no click, no typed text, no question and no other call of this function since. Otherwise it gets
+    /// a tab behind the others, and nothing else changes.
+    ///
+    /// Everything that opens a file for the user must call this, and needs no check of its own for the time after the call. But if
+    /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits.
     pub(crate) fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.wanted = Some(path.clone());
         match self.position(&path, cx) {
             Some(index) => self.activate(index, window, cx),
             None => self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx),
         }
     }
 
-    /// Opens a tab for a file that was just read.
+    /// Opens a tab for a file that was just read, and shows it if the user still waits for it.
     pub(crate) fn show_file(
         &mut self,
         path: String,
@@ -217,14 +234,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.position(&path, cx).is_some() {
-            return self.open_file(path, window, cx); // It was asked for twice.
+        // If it was asked for twice, there is a tab by now.
+        if self.position(&path, cx).is_none() {
+            let Some(store) = self.store.clone() else { return };
+            let editor = self.add_behind(Document::opened(path.clone(), text, stamp, store), None, cx);
+            self.sync_now(cx);
+            // News of a change since then may have come before the tab was there.
+            self.look(&editor, cx);
         }
-        let Some(store) = self.store.clone() else { return };
-        self.add(Document::opened(path, text, stamp, store), None, window, cx);
-        self.sync_now(cx);
-        // News of a change since then may have come before the tab was there.
-        self.look(&self.editors[self.active].clone(), cx);
+        if self.wanted.as_ref() == Some(&path) {
+            self.open_file(path, window, cx);
+        }
     }
 
     pub(crate) fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -246,19 +266,27 @@ impl Workspace {
 
     /// Adds a tab and shows it. The language is that of the file, unless there is none.
     fn add(&mut self, document: Document, language: Option<Language>, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_behind(document, language, cx);
+        self.activate(self.editors.len() - 1, window, cx);
+    }
+
+    /// Adds a tab, and leaves the front and the keyboard as they are. Only the first tab is in front at once.
+    fn add_behind(&mut self, document: Document, language: Option<Language>, cx: &mut Context<Self>) -> Entity<Editor> {
         let language = document.path().map_or(language, Language::of);
         let editor = cx.new(|cx| Editor::new(document, language, cx));
         cx.subscribe(&editor, |workspace, editor, _: &Edited, cx| {
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
+                workspace.wanted = None; // Input methods write without a key.
             }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);
         })
         .detach();
-        self.editors.push(editor);
-        self.activate(self.editors.len() - 1, window, cx);
+        self.editors.push(editor.clone());
+        cx.notify();
+        editor
     }
 
     /// Returns a path as text, or tells the user why that is not possible.
@@ -719,6 +747,7 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.wanted = None;
         let answer = window.prompt(PromptLevel::Info, question, Some(detail), answers, cx);
         cx.spawn_in(window, async move |workspace, cx| {
             // It fails if another question has taken its place.
