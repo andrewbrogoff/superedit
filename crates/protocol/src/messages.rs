@@ -153,6 +153,8 @@ pub enum Event {
         /// Its stamp now, or `None` if there is no file any more. If a whole folder goes away, only the folder may be named, with
         /// a stamp if a file took its place. So whichever it is, forget every file below this path. If another folder took its
         /// place, news of each file in that one follows, except behind a link.
+        ///
+        /// macOS does not always say that the open folder itself was swapped for another one.
         stamp: Option<Stamp>,
     },
     /// Something was added to or removed from a folder.

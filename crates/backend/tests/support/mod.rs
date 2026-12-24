@@ -167,7 +167,7 @@ pub fn text_of(path: &Path) -> String {
 
 /// Makes an empty folder for one test. What an earlier run left there is deleted, even if that run was stopped halfway.
 pub fn empty_folder(name: &str) -> PathBuf {
-    let folder = PathBuf::from(text_of(&Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)));
+    let folder = PathBuf::from(text_of(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("backend").join(name)));
     #[cfg(unix)]
     open_folders(&folder);
     if let Err(error) = fs::remove_dir_all(&folder) {
