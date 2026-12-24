@@ -641,17 +641,24 @@ fn zig_with_several_modules_warns() {
     }
 }
 
-/// Python programs are often laid out this way. ty finds `src` only if `pyproject.toml` is in the open folder itself.
+/// Python programs are often laid out with a `src`. ty finds that only if `pyproject.toml` is in the open folder itself.
 #[test]
-fn python_with_a_project_below_the_open_folder_warns() {
-    let files = [
-        ("server/pyproject.toml", PYTHON.project[0].1),
-        ("server/src/library/a.py", PYTHON.definition_text),
-        ("server/tests/test_a.py", "from library.a import foo\nassert foo() == 1\n"),
-    ];
-    let mut editor = Editor::start(PYTHON.command, &files);
-    editor.open(&["server/src/library/a.py"]);
-    rename_with_warning(&mut editor, "server/src/library/a.py", "Open `server` itself", &["server/src/library/a.py"]);
+fn python_with_a_project_below_the_open_folder_warns_if_it_has_a_src() {
+    let project = PYTHON.project[0].1;
+    let test = "from library.a import foo\nassert foo() == 1\n";
+    let start = |definition: &str| {
+        let files = [
+            ("server/pyproject.toml", project),
+            (definition, PYTHON.definition_text),
+            ("server/tests/test_a.py", test),
+        ];
+        let mut editor = Editor::start(PYTHON.command, &files);
+        editor.open(&[definition]);
+        editor
+    };
+    let (flat, below_src) = ("server/library/a.py", "server/src/library/a.py");
+    rename_with_warning(&mut start(below_src), below_src, "Open `server` itself", &[below_src]);
+    start(flat).rename_everywhere(flat, "foo", "bar", &[flat, "server/tests/test_a.py"]);
 }
 
 /// The folder `app` uses `lib`, but has a project of its own. The server that is asked about `lib` does not look there.

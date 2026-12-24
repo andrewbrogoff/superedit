@@ -276,6 +276,7 @@ impl Repo {
   A warning then names that part. It also comes where nothing is missed, such as with `references` between the two.
 - **Known limits of a rename, found by the council:** a server also misses some files without a warning, mostly those that the project's own settings
   leave out: tests outside `include` in `tsconfig.json`, sources missing from `compile_commands.json`, code in an inactive `#ifdef`, a crate in `exclude`.
+  ty misses the users of a `src` below the open folder that has no `pyproject.toml` next to it.
   Every editor with these servers has the same limits. Naming all files that still contain the old name was measured and rejected: in our own code, 94% of
   the local names are also in other files, half of those in 25 or more. These limits go in the user documentation.
 - **Known clangd limit, accepted by the owner:** after a type alias changes in a header, files that include it keep their old meaning in clangd's index,
