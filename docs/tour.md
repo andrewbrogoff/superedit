@@ -9,10 +9,8 @@ superedit is one program that will run as two processes:
 - **The interface** draws the window and owns the text you type.
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
-They talk through a pipe. The interface exists today, as an empty window. The document it will show, and the messages and pipe format for the
-backend, are ready.
-
-They talk through a pipe. The interface exists today, as an empty window. The backend exists too, but the program does not start it yet.
+They talk through a pipe. The interface exists today, as an empty window. The document it will show is ready. So is the backend, but the
+program does not start it yet.
 
 ## Starting the program
 
@@ -75,7 +73,7 @@ Language servers and debuggers use a slightly different format, in [`content_len
 
 ## Staging part of a file
 
-The backend and the Git panel do not exist yet. This is what the `git` crate will do for them.
+The Git panel does not exist yet. This is what the `git` crate will do for it, once the backend uses it.
 
 1. [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out one request at a time by
    starting the user's own `git`.
