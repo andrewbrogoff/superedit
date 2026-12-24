@@ -377,6 +377,23 @@ fn problems_that_were_sent_and_asked_for_are_shown_together() {
     assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &[]));
 }
 
+/// Not every server says so.
+#[test]
+fn problems_go_away_with_their_file() {
+    let folder = Folder::with(&[("deleted.c", ""), ("open.c", ""), ("changed.c", "")]);
+    let mut fake = Fake::start("clangd", &folder);
+    fake.open(&folder.path("open.c"), 1, "");
+    for name in ["deleted.c", "open.c", "changed.c"] {
+        let sent = json!({ "uri": folder.address(name), "diagnostics": [problem(0, "sent")] });
+        fake.notify("textDocument/publishDiagnostics", sent);
+        assert_eq!(fake.next_news(), shown("clangd", &folder.path(name), &["sent"]));
+    }
+    std::fs::remove_file(folder.path("deleted.c")).unwrap();
+    std::fs::remove_file(folder.path("open.c")).unwrap(); // Its text is still there, in its tab.
+    fake.client().changed_on_disk(&["changed.c", "open.c", "deleted.c"].map(|name| folder.path(name)));
+    assert_eq!(fake.next_news(), shown("clangd", &folder.path("deleted.c"), &[]));
+}
+
 /// The server that takes its place does not know what was on the screen.
 #[test]
 fn problems_go_away_with_the_server_that_found_them() {

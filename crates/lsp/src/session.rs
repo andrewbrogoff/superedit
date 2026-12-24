@@ -278,6 +278,10 @@ impl Session {
             if let Some(address) = self.note_change(path) {
                 // Some servers ignore "changed" for files they have not seen, so every file that exists counts as created.
                 let kind = if Path::new(path).exists() { CREATED } else { DELETED };
+                // Some servers never say that a file without a document has no problems any more.
+                if kind == DELETED && !self.documents.contains_key(&address) {
+                    self.change_problems(&address, |problems| *problems = Problems::default());
+                }
                 self.changes_on_disk.push(json!({ "uri": address, "type": kind }));
             }
         }
