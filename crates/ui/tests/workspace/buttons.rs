@@ -91,8 +91,10 @@ fn a_screen_reader_hears_whether_the_panel_is_open() {
 fn the_sign_that_closes_a_tab_works_with_the_mouse_and_with_the_keyboard() {
     let (_, mut screen) = open_two(OperatingSystem::Linux);
     screen.click("close:a").type_text("!").shows("!b");
+    assert!(!screen.sees("tab:a") && screen.sees("tab:b"));
     let (_, mut screen) = open_two(OperatingSystem::Linux);
     screen.press("alt-1 tab").press_button().type_text("!").shows("!b");
+    assert!(!screen.sees("tab:a") && screen.sees("tab:b"));
 }
 
 #[test]
