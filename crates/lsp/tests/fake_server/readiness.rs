@@ -5,6 +5,7 @@ use crate::fake::{CONTENT_MODIFIED, Fake, edit, rename};
 use crate::folder::Folder;
 use protocol::{Failure, LanguageAsk, Response};
 use serde_json::{Value, json};
+use std::fs;
 
 /// Waits for the rename question, answers it, and returns the warning that comes with the rename.
 fn finish_rename(fake: &mut Fake, id: u64, address: &str) -> Option<String> {
@@ -354,11 +355,16 @@ fn zls_is_first_asked_something_that_makes_it_load_the_project() {
 fn zls_loads_the_project_again_if_zig_crashed() {
     // What it says after how many crashes, and whether the rename then comes with a warning.
     let broken = ("exited with code 1", "Failed", true);
+    // Another program's code, and a folder that is named like a crash.
+    let others = ("exited with code 30", "Failed", true);
+    let named = ("exited with code 3\" exited with code 1", "Failed", true);
     for (crash, crashes, (end, outcome, warns)) in [
         ("terminated with signal ABRT", 1, ("", "Success", false)),
         ("exited with code 3", 19, ("", "Success", false)),
         ("terminated with signal ABRT", 0, broken),
         ("terminated with signal ABRT", 1, broken),
+        ("terminated with signal ABRT", 0, others),
+        ("terminated with signal ABRT", 0, named),
         // By now it is no accident.
         ("terminated with signal ABRT", 19, ("terminated with signal ABRT", "Failed", true)),
     ] {
@@ -385,6 +391,23 @@ fn zls_loads_the_project_again_if_zig_crashed() {
         load(&mut fake, end, outcome);
         assert_eq!(finish_rename(&mut fake, 1, &address).is_some(), warns);
     }
+}
+
+#[test]
+fn zls_does_not_wait_for_a_project_that_was_deleted_when_zig_crashed() {
+    let folder = Folder::with(&[("build.zig", ""), ("a.zig", "old")]);
+    let (path, address) = (folder.path("a.zig"), folder.address("a.zig"));
+    let mut fake = Fake::start("zls", &folder);
+    fake.open(&path, 1, "old");
+    fake.ask(1, &path, (0, 0), rename());
+    let (_, question) = fake.expect_made_up_file("textDocument/references", &address);
+    fake.reply(&question, json!([]));
+    fs::remove_file(folder.path("build.zig")).unwrap();
+    progress(&mut fake, "begin", Value::Null);
+    let message = "build system server in \"/project\" terminated with signal ABRT\ncommand:";
+    fake.notify("window/logMessage", json!({ "type": 1, "message": message }));
+    progress(&mut fake, "end", "Failed".into());
+    assert!(finish_rename(&mut fake, 1, &address).is_some());
 }
 
 #[test]

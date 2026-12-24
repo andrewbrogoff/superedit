@@ -133,12 +133,13 @@ impl Loading {
                 // ZLS ends with "Success" or "Failed". clangd ends without a word.
                 self.trouble = progress.message.filter(|message| message == "Failed");
             }
-            // Zig 0.17.1 now and then crashes after it has loaded a project (codeberg.org/ziglang/zig/issues/37217). A build.zig
-            // with a mistake ends it with code 1 instead. A crash is a signal, or code 3 on Windows.
+            // Zig 0.17.1 now and then crashes after it has loaded a project (codeberg.org/ziglang/zig/issues/37217). That ends it
+            // with a signal, or with code 3 on Windows. A mistake in build.zig is reported in other words.
             (Server::Zls, "window/logMessage") => {
                 let line = params["message"].as_str().and_then(|message| message.lines().next()).unwrap_or_default();
-                let is_crash = line.contains("terminated with signal ABRT") || line.contains("exited with code 3");
-                if line.starts_with("build system server") && is_crash {
+                // The end of the line, because the folder before it can have any name.
+                let line = line.trim_end_matches(" with stderr:");
+                if line.ends_with("\" terminated with signal ABRT") || line.ends_with("\" exited with code 3") {
                     self.crashed = true;
                     self.crashes += 1;
                 }
@@ -158,9 +159,7 @@ impl Loading {
 
     /// Whether the server has to load the project once more, because Zig crashed. Says so once for each time.
     pub fn must_start_again(&mut self) -> bool {
-        let must = self.finished && mem::take(&mut self.crashed) && self.crashes < TOO_MANY_CRASHES;
-        self.finished &= !must;
-        must
+        self.finished && mem::take(&mut self.crashed) && self.crashes < TOO_MANY_CRASHES
     }
 }
 

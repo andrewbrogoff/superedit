@@ -422,8 +422,8 @@ impl Session {
         let folders = self.documents.values().flat_map(|document| Path::new(&document.path).ancestors().skip(1));
         let builds: BTreeSet<_> =
             folders.map(|folder| folder.join("build.zig")).filter(|build| build.is_file()).collect();
-        let addresses: Vec<_> = builds.iter().filter_map(|build| address::from_path(build.to_str()?, HERE)).collect();
-        for address in addresses {
+        for address in builds.iter().filter_map(|build| address::from_path(build.to_str()?, HERE)) {
+            self.loading.finished = false;
             self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
         }
     }
