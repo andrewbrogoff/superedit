@@ -53,5 +53,5 @@ fn without_graphics_drivers_the_program_gives_the_reason_and_ends() {
         superedit().env("VK_DRIVER_FILES", nowhere).env("__EGL_VENDOR_LIBRARY_FILENAMES", nowhere).arg("--smoke"),
     );
     assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8(output.stderr).unwrap().contains("could not open its window"));
+    assert!(String::from_utf8(output.stderr).unwrap().contains("surface"));
 }

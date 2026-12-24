@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 use protocol::{Outbox, Request, Snapshot, ToBackend};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -98,24 +98,22 @@ proptest! {
 #[test]
 fn the_writer_thread_wakes_for_a_message_and_ends_when_the_outbox_closes() {
     let patience = Duration::from_secs(10);
-    let outbox = Outbox::new();
-    thread::scope(|scope| {
-        let (report, received) = mpsc::channel();
-        let writer = &outbox;
-        scope.spawn(move || {
-            while let Some(message) = writer.next() {
-                report.send(Some(message)).unwrap();
-            }
-            report.send(None).unwrap();
-        });
-        // Nothing was pushed yet, so the writer is waiting, or about to.
-        assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
-        outbox.push(sync("/a", 1));
-        assert_eq!(received.recv_timeout(patience), Ok(Some(sync("/a", 1))));
-        assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
-        outbox.close();
-        assert_eq!(received.recv_timeout(patience), Ok(None));
+    let outbox = Arc::new(Outbox::new());
+    let (report, received) = mpsc::channel();
+    let writer = Arc::clone(&outbox);
+    thread::spawn(move || {
+        while let Some(message) = writer.next() {
+            report.send(Some(message)).unwrap();
+        }
+        report.send(None).unwrap();
     });
+    // Nothing was pushed yet, so the writer is waiting, or about to.
+    assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
+    outbox.push(sync("/a", 1));
+    assert_eq!(received.recv_timeout(patience), Ok(Some(sync("/a", 1))));
+    assert!(received.recv_timeout(Duration::from_millis(50)).is_err());
+    outbox.close();
+    assert_eq!(received.recv_timeout(patience), Ok(None));
 }
 
 #[test]

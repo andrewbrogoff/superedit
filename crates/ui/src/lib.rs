@@ -19,7 +19,7 @@ pub struct Options {
 
 /// Opens the window and stays here until it is closed.
 ///
-/// If no window can be opened, it prints the reason and ends the program with exit code 1.
+/// If no window can be opened, it prints the reason and ends the program with a failure.
 pub fn run(options: Options) {
     gpui_platform::application().run(move |cx: &mut App| {
         // On Linux without a screen, GPUI would go on with an invisible window and seem to hang.

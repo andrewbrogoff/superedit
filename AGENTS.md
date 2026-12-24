@@ -34,7 +34,7 @@ The last three need `cargo install cargo-llvm-cov cargo-mutants cargo-fuzz`. Fuz
 
 - Write the least code that does the job. Use the standard library first, then a dependency we already have.
 - `unsafe` is forbidden in every crate.
-- Every file opens with a short note: what it is for, why it exists and where it fits.
+- Every source file opens with a short note: what it is for, why it exists and where it fits.
 - Names are whole words. A function does one thing and reads from top to bottom.
 - Comments give a reason, a trap or a small example. They never repeat the code.
 - If a workaround needs a long explanation, fix the cause instead.

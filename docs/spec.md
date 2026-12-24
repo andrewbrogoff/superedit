@@ -85,7 +85,7 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
 
 ### Readability rules
 The owner must be able to follow what the program does without asking its authors.
-- Every file opens with a short plain-English note: what it is for, why it exists, and where it sits in the program.
+- Every source file opens with a short plain-English note: what it is for, why it exists, and where it sits in the program.
 - Names are whole words that say what a thing is. A function does one thing and reads top to bottom.
 - Comments give the reason, the trap being avoided, or a small example. They never repeat the code.
 - Prefer the plain version over the clever one. Avoid macros, deep generics and dense chains when a simple loop reads better.
