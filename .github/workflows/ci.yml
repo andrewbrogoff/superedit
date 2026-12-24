@@ -60,9 +60,17 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         # Linux machines in CI have no screen, so the window opens on a virtual one.
+        # GitHub's Intel Mac cannot open windows: macOS asks its icon service about each one, and there it never answers.
         run: |
           ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} \
-          cargo llvm-cov --workspace --locked --lcov --output-path coverage-${{ matrix.os }}.lcov
+          cargo llvm-cov --workspace --locked --lcov --output-path coverage-${{ matrix.os }}.lcov \
+          ${{ matrix.os == 'macos-26-intel' && '-- --skip a_real_window' || '' }}
+      # Makes up for the test skipped above. ARM Macs can run Intel programs.
+      - name: Test the Intel version's window on an ARM Mac
+        if: matrix.os == 'macos-26'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo test --package app --locked --target x86_64-apple-darwin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ matrix.os }}

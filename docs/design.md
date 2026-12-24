@@ -384,6 +384,7 @@ keystrokes and mouse events, and the assembled program by scripts that start it.
 ## 9. Pull requests
 
 Every test runs on Windows 2025, and on Ubuntu 26.04 and macOS 26, both on ARM and Intel, unless it says otherwise.
+One exception: GitHub's Intel Mac cannot open a window, so the ARM Mac opens the window of the Intel version. A real Intel Mac is tried by hand before a release.
 
 | PR | Needs | Passes when |
 | --- | --- | --- |
