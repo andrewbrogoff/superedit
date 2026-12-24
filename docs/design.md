@@ -246,7 +246,8 @@ impl Client {
 }
 // dap
 impl Session {
-    pub fn launch(adapter: Adapter, launch: Launch, send: SyncSender<ToUi>) -> Result<Session, Failure>;
+    pub fn launch(id: u64, adapter: Adapter, launch: Launch, send: SyncSender<ToUi>) -> Session; // at once; answers `id` when it runs
+    pub fn has_ended(&self) -> bool;                 // then another program may start
     pub fn request(&self, id: u64, request: DebugRequest);
     pub fn stop(self);                               // terminate the program and what it started, then the adapter
 }
@@ -310,7 +311,9 @@ impl Repo {
 `output` writes a message to the pipe. `app` provides it, so that it also sees which program is being debugged.
 
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
-One file each for language, Git and debug requests; until its panel PR lands, each answers `Unsupported`.
+One file each for language, Git and debug requests; until its panel PR lands, each of the first two answers `Unsupported`.
+One program is debugged at a time. A second start is refused, because the user may be looking at the first; `Stop` and then `Launch` start it again.
+Another folder, or the end of the backend, ends the program, also while it is still being started.
 It watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
 file that Cargo puts there. If the watcher reports lost events, the language servers are restarted.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.

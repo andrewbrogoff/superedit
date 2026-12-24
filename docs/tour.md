@@ -10,7 +10,7 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The backend cannot use language servers, Git or debuggers yet. The crates for them are ready.
+The backend can debug programs, but the window does not ask for it yet. Language servers and Git are still missing. The crates for them are ready.
 
 ## Starting the program
 
@@ -178,13 +178,15 @@ Unstaging takes the same steps. It only starts from another diff: the one that w
 
 ## Debugging a program
 
-The backend will call this crate when the user starts the debugger. It already works on its own.
-
-1. [`Session::launch`](../crates/dap/src/session.rs) starts a debug adapter, which is a separate program that does the real debugging:
-   debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. [`Process`](../crates/dap/src/adapter.rs) starts it and connects to it.
-2. `Debugger::start` introduces us, asks for the launch, sends the breakpoints and lets the program run. js-debug needs a second
-   connection for the program itself, so there this happens twice. `launch` returns once the program runs, or gives the reason why it cannot.
-3. From then on a thread owns everything and carries out one request at a time in `Debugger::carry_out`: it asks the adapter and waits.
+1. The interface sends `Launch` with the program and its breakpoints. The debugger's thread in the backend runs
+   [`debug`](../crates/backend/src/debug.rs). `find_adapter` sees by the ending of the name which debug adapter is needed. That is a separate
+   program that does the real debugging: debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. If it is not there, the answer
+   says how to get it. If another program is being debugged, the answer is a refusal.
+2. [`Session::launch`](../crates/dap/src/session.rs) starts a thread that owns everything about this program, and returns at once. So `Stop`, or
+   another folder, can end a slow start. [`Process`](../crates/dap/src/adapter.rs) starts the adapter and connects to it.
+3. `Debugger::start` introduces us, asks for the launch, sends the breakpoints and lets the program run. js-debug needs a second
+   connection for the program itself, so there this happens twice. `Launch` is answered once the program runs, or with the reason why it cannot.
+   From then on the thread carries out one request at a time in `Debugger::carry_out`: it asks the adapter and waits.
    [`replies`](../crates/dap/src/replies.rs) turns the answer into our own types, and lines counted from one into lines counted from zero.
 4. When the program reaches a breakpoint, the adapter sends an event, and `Debugger::handle_event` passes it on as `Event::Stopped`. The interface then
    asks for the stack, the scopes of a frame, and the variables in them.

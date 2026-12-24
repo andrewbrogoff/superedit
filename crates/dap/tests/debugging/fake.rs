@@ -68,27 +68,29 @@ proptest! {
     fn each_request_gets_one_answer_and_each_start_one_end(
         tricks in prop::collection::vec((select(&COMMANDS[..]), select(&TRICKS[..])), 0..3),
         requests in prop::collection::vec(select(examples()), 0..8),
-        // Either ask one thing after another, or everything at once and stop while most of it is waiting.
-        patient in any::<bool>(),
+        // Ask one thing after another, or everything at once and stop while most of it is waiting, or even do that during the launch.
+        haste in 0..3,
     ) {
         let tricks: Vec<_> = tricks.iter().map(|(command, trick)| format!("{command}:{trick}")).collect();
         let tricks: Vec<_> = tricks.iter().map(String::as_str).collect();
-        let (answers, events, launched) = match User::launch(fake(&tricks), program()) {
-            Ok(mut user) => {
-                let mut sent = Vec::new();
-                for request in requests {
-                    if patient {
-                        let _ = user.ask(request);
-                    } else {
-                        sent.push(user.send(request));
-                    }
-                }
-                let (answers, events) = user.stop();
-                prop_assert_eq!(answers.iter().map(|(id, _)| *id).collect::<Vec<_>>(), sent);
-                (answers, events, true)
-            }
-            Err((_, events)) => (vec![], events, false),
+        let mut user = User::start(fake(&tricks), program());
+        let mut sent = Vec::new();
+        let launched = if haste == 2 {
+            sent.push(0);
+            None
+        } else {
+            Some(user.answer(0).is_ok())
         };
+        for request in requests {
+            if haste == 0 {
+                let _ = user.ask(request);
+            } else {
+                sent.push(user.send(request));
+            }
+        }
+        let (answers, events) = user.stop();
+        prop_assert_eq!(answers.iter().map(|(id, _)| *id).collect::<Vec<_>>(), sent);
+        let launched = launched.unwrap_or_else(|| answers[0].1.is_ok());
         let starts = events.iter().filter(|event| matches!(event, Event::DebugStarted { .. })).count();
         let ends = events.iter().filter(|event| matches!(event, Event::DebugEnded { .. })).count();
         prop_assert!(starts == ends && starts <= 1 && (starts == 1 || !launched), "{:?} {:?}", answers, events);
@@ -161,8 +163,10 @@ fn a_launch_that_fails_gives_the_reason_and_no_events() {
     assert!(format!("{damaged:?}").contains("the debugger sent something we cannot read"), "{damaged:?}");
 
     let missing = ToolCommand { program: "no-such-debugger".into(), args: vec![] };
-    let (Failure::Failed(reason), _) = User::launch(Adapter::Lldb(missing), program()).err().unwrap() else { panic!() };
+    let mut user = User::start(Adapter::Lldb(missing), program());
+    let Err(Failure::Failed(reason)) = user.answer(0) else { panic!() };
     assert!(reason.starts_with("could not start no-such-debugger: "), "{reason}");
+    assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed("the program was stopped"));
 }
 
 /// Its first connection has started the program when it asks for the second, here with nonsense, and does not get it.
@@ -172,6 +176,40 @@ fn js_debug_can_fail_after_the_program_has_started() {
     let events = User::launch(adapter, program()).err().unwrap().1;
     assert_eq!(events[0], Event::DebugStarted { pid: None });
     last_event_is_the_end(&events);
+}
+
+/// The user need not wait until the adapter's time is over.
+#[test]
+fn a_launch_can_be_stopped_while_the_adapter_keeps_it_waiting() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut adapters: Vec<_> = ["initialize:freeze", "launch:freeze", "configurationDone:freeze"]
+        .map(|freeze| fake(&[freeze, &format!("program:{address}")]))
+        .into();
+    // This one never says where it waits for connections.
+    adapters.push(Adapter::JsDebug(tool(&[&format!("silent:{address}")])));
+    for adapter in adapters {
+        let mut user = User::start(adapter, program());
+        let adapter = accept(&listener);
+        let (stack, stop) = (user.send(DebugRequest::Stack { thread: 7 }), user.send(DebugRequest::Stop));
+        let (answers, events) = user.stop();
+        // If the session had waited until the adapter's time was over, the reason would say so.
+        let stopped = || failed("the program was stopped");
+        assert_eq!(answers, [(0, stopped()), (stack, stopped()), (stop, Ok(Response::Done))]);
+        assert!(!events.iter().any(|event| matches!(event, Event::DebugStarted { .. })), "{events:?}");
+        expect_end(adapter);
+    }
+}
+
+/// Python says so itself, but not what to do about it.
+#[test]
+fn a_python_without_debugpy_gives_a_hint() {
+    let reason = User::launch(Adapter::Debugpy(tool(&["initialize:die"])), program()).err().unwrap().0;
+    let Failure::Failed(reason) = reason else { panic!("{reason:?}") };
+    assert!(reason.contains("I feel unwell") && reason.contains("pip install debugpy"), "{reason}");
+    // Later, something else must be wrong.
+    let mut user = User::launch(Adapter::Debugpy(tool(&["stackTrace:die"])), program()).ok().unwrap();
+    assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed("the debugger stopped working\nI feel unwell"));
 }
 
 /// Some versions of lldb-dap do it in this order.

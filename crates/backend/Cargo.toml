@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+dap.workspace = true
 notify = "9"
 protocol.workspace = true
 serde_json.workspace = true
@@ -19,6 +20,9 @@ text.workspace = true
 
 [dev-dependencies]
 proptest = "1"
+
+[target.'cfg(unix)'.dev-dependencies]
+nix.workspace = true
 
 # A plain program instead of a list of tests, because it also plays the backend process that it kills.
 [[test]]

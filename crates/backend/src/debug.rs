@@ -1,12 +1,77 @@
-//! Answers debugger requests. The debugger panel will connect the `dap` crate here; until then the answer says that it is missing.
+//! Runs the user's program under a debugger, one program at a time.
+//!
+//! The crate `dap` does the work. This file finds the right debugger for a program, and decides what happens to requests that come
+//! before, after and between programs.
 
-use protocol::{DebugRequest, Failure, ToUi};
+use dap::{Adapter, Session};
+use protocol::{DebugRequest, Failure, Response, ToUi};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, SyncSender};
 
-/// The whole life of the debugger's thread. It gets requests only for a folder the user trusts, and ends when `requests` does.
-pub fn run(requests: Receiver<(u64, DebugRequest)>, send: SyncSender<ToUi>) {
-    for (id, _request) in requests {
-        let failure = Failure::Unsupported("superedit cannot debug yet".into());
-        let _ = send.send(ToUi::Response { id, result: Err(failure) });
+/// The whole life of the debugger's thread. It gets requests only for a folder the user trusts, and `None` when another folder is
+/// opened. It ends when `requests` does. Both that and another folder end the program.
+///
+/// A start while a program runs is refused, because the user may be in the middle of looking at that one. To start it again, the
+/// interface sends `Stop` and then `Launch`, without waiting in between.
+pub fn run(requests: Receiver<Option<(u64, DebugRequest)>>, send: SyncSender<ToUi>) {
+    let mut session: Option<Session> = None;
+    for request in requests {
+        let Some((id, request)) = request else {
+            session = None;
+            continue;
+        };
+        if session.as_ref().is_some_and(Session::has_ended) && matches!(request, DebugRequest::Launch(_)) {
+            // This waits until the end of the old program is told. Then the start of the new one cannot overtake it.
+            session = None;
+        }
+        let result = match (request, &session) {
+            (DebugRequest::Stop, _) => {
+                session = None;
+                Ok(Response::Done)
+            }
+            // The session answers, also after the end of its program.
+            (request, Some(session)) => {
+                session.request(id, request);
+                continue;
+            }
+            (DebugRequest::Launch(launch), None) => match find_adapter(&launch.program) {
+                Ok(adapter) => {
+                    session = Some(Session::launch(id, adapter, launch, send.clone()));
+                    continue;
+                }
+                Err(failure) => Err(failure),
+            },
+            (_, None) => Err(Failure::Failed("no program is being debugged".into())),
+        };
+        let _ = send.send(ToUi::Response { id, result });
     }
 }
+
+/// Chooses the debugger by the ending of the program's name. If it is missing, the failure says how to get it.
+fn find_adapter(program: &str) -> Result<Adapter, Failure> {
+    let find = |name, args: &[&str], hint| {
+        super::find_tool(name, args).map_err(|failure| match failure {
+            Failure::Unsupported(reason) => Failure::Unsupported(format!("{reason}. {hint}")),
+            wrong_setting => wrong_setting,
+        })
+    };
+    match Path::new(program).extension().and_then(|ending| ending.to_str()) {
+        Some("py") => {
+            // On Windows, `python3` can be a program that only opens the shop. Elsewhere, `python` can be missing or very old.
+            let name = if cfg!(windows) { "python" } else { "python3" };
+            find(name, &["-P", "-m", "debugpy.adapter"], PYTHON_HINT).map(Adapter::Debugpy)
+        }
+        Some("js" | "mjs" | "cjs") => find("js-debug", &[], JS_DEBUG_HINT).map(Adapter::JsDebug),
+        _ => find("lldb-dap", &[], LLDB_HINT).map(Adapter::Lldb),
+    }
+}
+
+const PYTHON_HINT: &str = "Install Python 3.11 or newer, and then debugpy with `pip install debugpy`.";
+
+const JS_DEBUG_HINT: &str = "Debugging JavaScript needs Node and js-debug. Get the file js-debug-dap from \
+    https://github.com/microsoft/vscode-js-debug/releases, unpack it, and write where it is into .config/superedit/tools.json in \
+    your home folder: { \"js-debug\": [\"node\", \"/path/to/js-debug/src/dapDebugServer.js\"] }";
+
+const LLDB_HINT: &str = "It belongs to LLDB, see https://lldb.llvm.org. If it has another name or place, write that into \
+    .config/superedit/tools.json in your home folder: { \"lldb-dap\": [\"/path/to/lldb-dap\"] }. \
+    On a Mac with Xcode, write { \"lldb-dap\": [\"xcrun\", \"lldb-dap\"] }.";

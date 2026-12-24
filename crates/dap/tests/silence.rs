@@ -11,7 +11,7 @@ fn a_request_without_an_answer_fails_after_a_while_and_the_next_one_works() {
     let adapter = Adapter::Lldb(ToolCommand { program, args: vec!["stackTrace:ignore".into()] });
     let launch = Launch { program: "/program".into(), args: vec![], cwd: "/".into(), breakpoints: vec![] };
     let (send, received) = sync_channel(100);
-    let session = Session::launch(adapter, launch, send).ok().unwrap();
+    let session = Session::launch(0, adapter, launch, send);
     session.request(1, DebugRequest::Stack { thread: 7 });
     session.request(2, DebugRequest::Breakpoints { path: "/a".into(), lines: vec![] });
     let messages = std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(60)).ok());
@@ -20,5 +20,8 @@ fn a_request_without_an_answer_fails_after_a_while_and_the_next_one_works() {
         ToUi::Event(_) => None,
     });
     let silence = Failure::Failed("the debugger did not answer within 20 seconds".into());
-    assert_eq!(answers.take(2).collect::<Vec<_>>(), [(1, Err(silence)), (2, Ok(Response::Done))]);
+    assert_eq!(
+        answers.take(3).collect::<Vec<_>>(),
+        [(0, Ok(Response::Done)), (1, Err(silence)), (2, Ok(Response::Done))]
+    );
 }

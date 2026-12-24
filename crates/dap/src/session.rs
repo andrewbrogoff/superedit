@@ -25,6 +25,8 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::mem;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -48,6 +50,8 @@ const ENDED: &str = "the program has ended";
 pub(crate) enum Input {
     /// The user wants something.
     Request { id: u64, request: DebugRequest },
+    /// The first line that js-debug printed. It says where js-debug waits for connections.
+    FirstLine(String),
     /// An adapter sent a message, closed its output (`None`) or sent something unreadable.
     Adapter { connection: usize, message: io::Result<Option<Message>> },
     /// The [`Session`] is gone.
@@ -57,19 +61,23 @@ pub(crate) enum Input {
 /// A program running under a debugger. Dropping it is the same as [`stop`](Self::stop).
 pub struct Session {
     inputs: SyncSender<Input>,
+    has_ended: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Session {
-    /// Starts a program and waits until it runs, or gives the reason why it cannot.
+    /// Starts a program, and returns at once. Request `id` is answered when the program runs, or with the reason why it cannot.
     ///
-    /// This usually takes a few seconds at most, but the adapter may take up to 20 for each of its answers. Events and answers go
-    /// to `send`, and some events before this returns, so another thread must keep receiving them, now and until the session is
-    /// gone. A program that started, even if this then fails, gives one `DebugStarted` and later one `DebugEnded`.
-    pub fn launch(adapter: Adapter, launch: Launch, send: SyncSender<ToUi>) -> Result<Session, Failure> {
+    /// This usually takes a few seconds at most, but the adapter may take up to 20 for each of its answers. [`stop`](Self::stop)
+    /// also ends a start that is under way.
+    ///
+    /// Events and answers go to `send`, so another thread must keep receiving them until the session is gone. A program that
+    /// started, even if the launch then fails, gives one `DebugStarted` and later one `DebugEnded`.
+    pub fn launch(id: u64, adapter: Adapter, launch: Launch, send: SyncSender<ToUi>) -> Session {
         let (inputs, received) = sync_channel(MAX_WAITING);
+        let has_ended = Arc::new(AtomicBool::new(false));
         let mut debugger = Debugger {
-            process: Some(Process::start(&adapter)?),
+            process: None,
             adapter,
             send,
             inputs: received,
@@ -77,6 +85,7 @@ impl Session {
             connections: Vec::new(),
             last_request: 0,
             answers: HashMap::new(),
+            first_line: None,
             initialized: false,
             program_configuration: None,
             breakpoints: HashMap::new(),
@@ -86,13 +95,24 @@ impl Session {
             exit: None,
             in_control: false,
             over: None,
+            has_ended: Arc::clone(&has_ended),
         };
-        if let Err(failure) = debugger.launch(launch, &inputs) {
-            debugger.shut_down();
-            return Err(failure);
-        }
-        let thread = Some(thread::spawn(move || debugger.run()));
-        Ok(Session { inputs, thread })
+        let own_inputs = inputs.clone();
+        let thread = Some(thread::spawn(move || {
+            let result = debugger.launch(launch, own_inputs);
+            if result.is_err() {
+                debugger.shut_down();
+            }
+            let _ = debugger.send.send(ToUi::Response { id, result: result.map(|()| Response::Done) });
+            debugger.run();
+        }));
+        Session { inputs, has_ended, thread }
+    }
+
+    /// Whether the program has ended or could not be started, so that only another session can run one. This is true at the latest
+    /// when the interface is told.
+    pub fn has_ended(&self) -> bool {
+        self.has_ended.load(Ordering::Acquire)
     }
 
     /// Asks for something. The answer goes to the sender given to [`launch`](Self::launch), exactly once, whatever happens to the debugger.
@@ -120,7 +140,7 @@ impl Drop for Session {
 /// Everything known about one debugged program.
 struct Debugger {
     adapter: Adapter,
-    /// The running adapter, until [`shut_down`](Self::shut_down).
+    /// The running adapter, from [`launch`](Self::launch) to [`shut_down`](Self::shut_down).
     process: Option<Process>,
     send: SyncSender<ToUi>,
     inputs: Receiver<Input>,
@@ -131,6 +151,8 @@ struct Debugger {
     last_request: i64,
     /// Our requests that nobody has picked up the answer of, by number. `None` until it is there.
     answers: HashMap<i64, Option<Result<Value, Failure>>>,
+    /// What js-debug printed first.
+    first_line: Option<String>,
     /// Whether the newest connection can take breakpoints.
     initialized: bool,
     /// What js-debug wants us to launch on the second connection.
@@ -148,29 +170,41 @@ struct Debugger {
     in_control: bool,
     /// Why nothing more can be asked, once that is so.
     over: Option<String>,
+    /// Tells the [`Session`] that [`shut_down`](Self::shut_down) was called.
+    has_ended: Arc<AtomicBool>,
 }
 
 impl Debugger {
-    fn launch(&mut self, launch: Launch, inputs: &SyncSender<Input>) -> Result<(), Failure> {
+    fn launch(&mut self, launch: Launch, inputs: SyncSender<Input>) -> Result<(), Failure> {
         let mut configuration = self.adapter.configuration(&launch);
-        self.connect(inputs)?;
+        self.process = Some(Process::start(&self.adapter, &inputs)?);
+        if self.adapter.is_js_debug() {
+            let line = self.wait(|debugger| debugger.first_line.take())?;
+            self.process().find_port(&line)?;
+        }
+        self.connect(&inputs)?;
         self.in_control = true;
         if self.adapter.is_js_debug() {
             self.start(configuration, Vec::new())?;
             configuration = self.wait(|debugger| debugger.program_configuration.take())?;
             // The program exists now. js-debug never gives its process number.
             self.program_started(None);
-            self.connect(inputs)?;
+            self.connect(&inputs)?;
         }
         self.start(configuration, launch.breakpoints)?;
         self.wait(|debugger| debugger.started.then_some(()))
     }
 
     fn connect(&mut self, inputs: &SyncSender<Input>) -> Result<(), Failure> {
-        let process = self.process.as_mut().expect("the adapter runs while a program is launched");
-        self.connections.push(process.connect(self.connections.len(), inputs.clone()).map_err(failed)?);
+        let number = self.connections.len();
+        let connection = self.process().connect(number, inputs.clone()).map_err(failed)?;
+        self.connections.push(connection);
         self.initialized = false;
         Ok(())
+    }
+
+    fn process(&mut self) -> &mut Process {
+        self.process.as_mut().expect("the adapter runs while a program is launched")
     }
 
     /// The three steps at the top of this file, on the newest connection.
@@ -208,6 +242,7 @@ impl Debugger {
                     let _ = self.send.send(ToUi::Response { id, result });
                 }
                 Ok(Input::Adapter { connection, message }) => self.handle(connection, message),
+                Ok(Input::FirstLine(_)) => {} // It came too late.
                 Ok(Input::Quit) | Err(_) => return self.shut_down(),
             }
         }
@@ -290,7 +325,8 @@ impl Debugger {
     /// Sends a request on the newest connection. Returns its number, which [`answer`](Self::answer) needs.
     fn tell_adapter(&mut self, command: &str, arguments: Value) -> i64 {
         let request = json!({ "type": "request", "command": command, "arguments": arguments });
-        let number = self.post(self.connections.len() - 1, request);
+        // There is no connection if the adapter could not be started. Then the request fails because all is over.
+        let number = self.post(self.connections.len().saturating_sub(1), request);
         self.answers.insert(number, None);
         number
     }
@@ -335,6 +371,7 @@ impl Debugger {
         let Some(left) = deadline.checked_duration_since(Instant::now()) else { return false };
         match self.inputs.recv_timeout(left) {
             Ok(Input::Adapter { connection, message }) => self.handle(connection, message),
+            Ok(Input::FirstLine(line)) => self.first_line = Some(line),
             Ok(request) => {
                 if matches!(request, Input::Quit | Input::Request { request: DebugRequest::Stop, .. }) {
                     self.finish("the program was stopped");
@@ -382,7 +419,10 @@ impl Debugger {
         // The program goes first, because it may hold the adapter's error output open.
         self.end_program();
         if let Some(process) = &mut self.process {
-            let reason = process.last_words();
+            let mut reason = process.last_words();
+            if !self.started && matches!(self.adapter, Adapter::Debugpy(_)) {
+                reason += "\nDebugging needs Python 3.11 or newer with debugpy, which `pip install debugpy` installs.";
+            }
             self.finish(&reason);
         }
     }
@@ -451,7 +491,7 @@ impl Debugger {
 
     /// Ends the program, then the adapter, and tells the interface. Does nothing the second time.
     fn shut_down(&mut self) {
-        if self.process.is_none() {
+        if self.has_ended.swap(true, Ordering::Release) {
             return;
         }
         self.finish("the program was stopped");

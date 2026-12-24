@@ -473,7 +473,8 @@ pub enum LineKind {
 /// Something to do with the debugger.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DebugRequest {
-    /// Start a program under the debugger. Answered with `Done`.
+    /// Start a program under the debugger. Answered with `Done` once it runs. Refused while another one runs, so to start it again,
+    /// send `Stop` first. Nobody has to wait for the answer to that.
     Launch(Launch),
     /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
     Breakpoints {

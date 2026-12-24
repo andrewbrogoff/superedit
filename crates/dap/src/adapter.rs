@@ -78,8 +78,9 @@ pub(crate) struct Process {
 }
 
 impl Process {
-    /// Starts the adapter. Call [`connect`](Self::connect) next.
-    pub(crate) fn start(adapter: &Adapter) -> Result<Self, Failure> {
+    /// Starts the adapter. js-debug soon sends an [`Input::FirstLine`] to `inputs`, for [`find_port`](Self::find_port).
+    /// Call [`connect`](Self::connect) next.
+    pub(crate) fn start(adapter: &Adapter, inputs: &SyncSender<Input>) -> Result<Self, Failure> {
         let (Adapter::Debugpy(tool) | Adapter::JsDebug(tool) | Adapter::Lldb(tool)) = adapter;
         let mut command = Command::new(&tool.program);
         command.args(&tool.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -88,16 +89,21 @@ impl Process {
         }
         let mut child =
             command.spawn().map_err(|error| failed(format!("could not start {}: {error}", tool.program)))?;
-        let complaint = printed(child.stderr.take(), |stream, text| stream.read_to_end(text));
-        let mut process = Self { child, complaint, port: None };
+        let (sender, complaint) = channel();
+        printed(child.stderr.take(), |stream, text| stream.read_to_end(text), move |text| drop(sender.send(text)));
         if adapter.is_js_debug() {
-            // The line is "Debug server listening at 127.0.0.1:41234".
-            let line = printed(process.child.stdout.take(), |stream, text| stream.read_until(b'\n', text));
-            let line = line.recv_timeout(PATIENCE).unwrap_or_default();
-            let port = line.trim_end().rsplit(':').next().and_then(|port| port.parse().ok());
-            process.port = Some(port.ok_or_else(|| failed(process.last_words()))?);
+            let inputs = inputs.clone();
+            let tell = move |line| drop(inputs.send(Input::FirstLine(line)));
+            printed(child.stdout.take(), |stream, text| stream.read_until(b'\n', text), tell);
         }
-        Ok(process)
+        Ok(Self { child, complaint, port: None })
+    }
+
+    /// Learns from js-debug's first line where it waits. The line is "Debug server listening at 127.0.0.1:41234".
+    pub(crate) fn find_port(&mut self, line: &str) -> Result<(), Failure> {
+        let port = line.trim_end().rsplit(':').next().and_then(|port| port.parse().ok());
+        self.port = Some(port.ok_or_else(|| failed(self.last_words()))?);
+        Ok(())
     }
 
     /// Opens a connection. Messages put into the returned sender go to the adapter. Its own go to `inputs`, marked with `number`.
@@ -162,22 +168,21 @@ fn write_messages(mut input: impl Write + Send + 'static) -> Sender<Value> {
     sender
 }
 
-/// Gives the first part of what an adapter prints, as much as `read` takes.
+/// Tells the first part of what an adapter prints, as much as `read` takes.
 fn printed(
     stream: Option<impl Read + Send + 'static>,
     read: fn(&mut dyn BufRead, &mut Vec<u8>) -> io::Result<usize>,
-) -> Receiver<String> {
-    let (sender, text) = channel();
+    tell: impl FnOnce(String) + Send + 'static,
+) {
     let mut stream = BufReader::new(stream.expect("all three streams are pipes"));
     thread::spawn(move || {
         let mut bytes = Vec::new();
         // After an error, what was read before it is still worth showing.
         let _ = read(&mut stream.by_ref().take(MAX_PRINTED), &mut bytes);
-        let _ = sender.send(String::from_utf8_lossy(&bytes).into_owned());
+        tell(String::from_utf8_lossy(&bytes).into_owned());
         // Nobody needs the rest, but an adapter whose pipe is full would freeze.
         let _ = io::copy(&mut stream, &mut io::sink());
     });
-    text
 }
 
 /// Ends a program by its process number, together with what it has started. Nothing happens if all of

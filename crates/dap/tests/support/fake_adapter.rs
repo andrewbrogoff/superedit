@@ -7,7 +7,8 @@
 //! `configurationDone:late` refuses the launch, and starts the program all the same.
 //! `startDebugging:accept` means that this request, which only js-debug may make, will not be refused.
 //!
-//! Started like js-debug, it takes one connection from the network, and no second one.
+//! Started like js-debug, it takes one connection from the network, and no second one. With `silent:ADDRESS` it takes none and says
+//! nothing. It only connects to that address itself, so that a test can see when it is gone.
 
 use protocol::content_length::{read_frame, write_frame};
 use serde_json::{Value, json};
@@ -17,7 +18,8 @@ use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio, exit};
 use std::{env, thread};
 
-fn main() {
+/// The process tests of `backend` call this too. Their program plays several parts, and this is one of them.
+pub fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
     match &arguments[..] {
         [mode, address] if mode == "run" => return stay_connected(address),
@@ -157,6 +159,10 @@ fn start(address: &str) -> u32 {
 
 /// Runs this program again for the connection, and carries the messages.
 fn take_one_connection(tricks: &[String]) {
+    if let Some(address) = tricks.iter().find_map(|trick| trick.strip_prefix("silent:")) {
+        let _connected = TcpStream::connect(address).unwrap();
+        thread::sleep(std::time::Duration::MAX);
+    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     println!("listening at {}", listener.local_addr().unwrap());
     let connection = listener.accept().unwrap().0;

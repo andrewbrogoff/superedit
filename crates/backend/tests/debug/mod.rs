@@ -1,0 +1,285 @@
+//! Debugs programs through a backend: first with the pretend debugger of the `dap` crate, then with the three real ones.
+//!
+//! The backend runs in a process of its own, because it must find other tools than this one.
+
+use crate::support::{Interface, PATIENCE, empty_folder, text_of};
+use crate::{end, start, this_program};
+use proptest::prelude::*;
+use proptest::sample::select;
+use proptest::test_runner::{Config, TestRunner};
+use protocol::{DebugRequest, Event, Failure, Launch, Request, Response, Step};
+use serde_json::json;
+use std::io::Read;
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::mpsc;
+use std::{env, fs, thread};
+
+/// Starts a backend whose user has these settings, and opens a trusted folder. Each tool in `path` is on `PATH`.
+fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> (Child, Interface, PathBuf) {
+    let folder = empty_folder(name);
+    let [home, project] = ["home", "project"].map(|name| folder.join(name));
+    fs::create_dir_all(home.join(".config/superedit")).unwrap();
+    fs::write(home.join(".config/superedit/tools.json"), tools.to_string()).unwrap();
+    fs::create_dir(&project).unwrap();
+    let mut program = this_program();
+    program.arg("backend").env("HOME", &home).env("USERPROFILE", &home);
+    if let Some(path) = path {
+        program.env("PATH", path);
+    }
+    let (child, mut interface) = start(&mut program);
+    interface.open(&project, true);
+    (child, interface, project)
+}
+
+/// The command for this program as a debugger that does these tricks. `fake_adapter.rs` explains them.
+fn fake(tricks: &[&str]) -> Vec<String> {
+    let program = text_of(&env::current_exe().unwrap());
+    [&[program.as_str()], tricks].concat().into_iter().map(String::from).collect()
+}
+
+fn launch(program: &str) -> Request {
+    let cwd = env!("CARGO_TARGET_TMPDIR").into();
+    Request::Debug(DebugRequest::Launch(Launch { program: program.into(), args: vec![], cwd, breakpoints: vec![] }))
+}
+
+fn stop() -> Request {
+    Request::Debug(DebugRequest::Stop)
+}
+
+fn stack() -> Request {
+    Request::Debug(DebugRequest::Stack { thread: 7 })
+}
+
+fn failed(reason: &str) -> Result<Response, Failure> {
+    Err(Failure::Failed(reason.into()))
+}
+
+fn is_start(event: &Event) -> bool {
+    matches!(event, Event::DebugStarted { .. })
+}
+
+fn is_end(event: &Event) -> bool {
+    matches!(event, Event::DebugEnded { .. })
+}
+
+pub fn one_after_another() {
+    let (child, mut interface, _) =
+        start_backend("one-after-another", &json!({ "lldb-dap": fake(&["continue:end"]) }), None);
+    let none = failed("no program is being debugged");
+    assert_eq!(interface.ask(stack()), none);
+    assert_eq!(interface.ask(stop()), Ok(Response::Done));
+
+    assert_eq!(interface.ask(launch("first")), Ok(Response::Done));
+    assert_eq!(interface.ask(launch("second")), failed("a program is already being debugged"));
+    assert!(matches!(interface.ask(stack()), Ok(Response::Frames(_))), "the first program goes on");
+    let again = [stop(), launch("first")].map(|request| interface.request(request));
+    assert_eq!(again.map(|id| interface.answer(id)), [Ok(Response::Done), Ok(Response::Done)]);
+
+    let step = DebugRequest::Step { thread: 7, step: Step::Continue };
+    assert_eq!(interface.ask(Request::Debug(step)), Ok(Response::Done));
+    let starts_and_ends: Vec<_> =
+        (0..4).map(|_| interface.wait_for(|event| is_start(event) || is_end(event))).collect();
+    assert_eq!(starts_and_ends.iter().map(is_start).collect::<Vec<_>>(), [true, false, true, false]);
+    assert_eq!(interface.ask(stack()), failed("the program has ended"));
+    // The user can start it again as soon as they see that it has ended.
+    assert_eq!(interface.ask(launch("first")), Ok(Response::Done));
+    assert_eq!(interface.ask(stop()), Ok(Response::Done));
+    assert_eq!(interface.ask(stack()), none);
+    end(child, interface);
+}
+
+/// Whatever is asked, and however fast: each request gets one answer, which `Interface` checks, and starts and ends take turns.
+pub fn any_order() {
+    let tools = json!({
+        "lldb-dap": fake(&["continue:end"]),
+        "js-debug": fake(&["launch:refuse"]),
+        if cfg!(windows) { "python" } else { "python3" }: fake(&["configurationDone:die"]),
+    });
+    let (child, interface, project) = start_backend("any-order", &tools, None);
+    let interface = std::cell::RefCell::new(interface);
+    let open = Request::OpenFolder { path: text_of(&project), trusted: true };
+    let step = Request::Debug(DebugRequest::Step { thread: 7, step: Step::Continue });
+    let requests =
+        [launch("program"), launch("program"), launch("a.js"), launch("a.py"), stop(), stack(), step, open.clone()];
+    let strategy = prop::collection::vec((select(requests.to_vec()), any::<bool>()), 0..12);
+    let mut runner = TestRunner::new(Config { cases: 60, failure_persistence: None, ..Config::default() });
+    let result = runner.run(&strategy, |requests| {
+        let mut interface = interface.borrow_mut();
+        let mut waiting = Vec::new();
+        for (request, is_patient) in requests {
+            let id = interface.request(request);
+            if is_patient {
+                let _ = interface.answer(id);
+            } else {
+                waiting.push(id);
+            }
+        }
+        // The folder is opened again, so nothing of this round may be left. The answer to `Stop` comes after all that.
+        let last = [open.clone(), stop()].map(|request| interface.request(request));
+        waiting.extend(last);
+        for id in waiting {
+            let _ = interface.answer(id);
+        }
+        interface.has_news();
+        let news: Vec<_> = interface.news.drain(..).filter(|event| is_start(event) || is_end(event)).collect();
+        prop_assert!(news.len().is_multiple_of(2), "{news:?}");
+        prop_assert!(news.chunks(2).all(|pair| is_start(&pair[0]) && is_end(&pair[1])), "{news:?}");
+        Ok(())
+    });
+    result.unwrap();
+    end(child, interface.into_inner());
+}
+
+/// The debuggers here are stuck, at the start or later when they already have a program. They do not end by themselves.
+pub fn stuck_debuggers() {
+    for (freeze, has_program) in [("launch:freeze", false), ("stackTrace:freeze", true)] {
+        for (index, ending) in ["stop", "another folder"].into_iter().enumerate() {
+            let (listener, tools) = fake_with_program(freeze);
+            let name = format!("stuck-{has_program}-{index}");
+            let (child, mut interface, project) = start_backend(&name, &tools, None);
+            let mut requests = vec![interface.request(launch("program"))];
+            let mut witnesses = vec![accept(&listener)];
+            if has_program {
+                witnesses.push(accept(&listener));
+                assert_eq!(interface.answer(requests.remove(0)), Ok(Response::Done));
+            }
+            requests.push(interface.request(stack()));
+            // The rest of the backend does not notice.
+            let read = Request::ReadDir { path: text_of(&project) };
+            assert_eq!(interface.ask(read), Ok(Response::Entries(vec![])));
+
+            if ending == "stop" {
+                assert_eq!(interface.ask(stop()), Ok(Response::Done));
+            } else {
+                interface.open(&project, false);
+            }
+            for request in requests {
+                // If the backend had waited until the debugger's time was over, this would say so.
+                assert_eq!(interface.answer(request), failed("the program was stopped"), "{freeze}, {ending}");
+            }
+            witnesses.into_iter().for_each(expect_end);
+            end(child, interface);
+        }
+    }
+}
+
+pub fn end_of_the_backend() {
+    let (listener, tools) = fake_with_program("no:trick");
+    let (child, mut interface, _) = start_backend("end-of-the-backend", &tools, None);
+    assert_eq!(interface.ask(launch("program")), Ok(Response::Done));
+    let witnesses = [accept(&listener), accept(&listener)];
+    end(child, interface);
+    witnesses.into_iter().for_each(expect_end);
+}
+
+/// Settings for a pretend debugger with a program. First the debugger connects to the listener, and then the program.
+fn fake_with_program(trick: &str) -> (TcpListener, serde_json::Value) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let program = format!("program:{}", listener.local_addr().unwrap());
+    (listener, json!({ "lldb-dap": fake(&[trick, &program]) }))
+}
+
+pub fn missing_debuggers() {
+    let empty = empty_folder("no-debuggers");
+    let (child, mut interface, _) = start_backend("missing-debuggers", &json!({}), Some(&empty));
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    for (program, tool, hint) in [
+        ("a.py", python, "pip install debugpy"),
+        ("a.js", "js-debug", "vscode-js-debug/releases"),
+        ("a.mjs", "js-debug", "tools.json"),
+        ("a.cjs", "js-debug", "Node"),
+        ("a", "lldb-dap", "lldb.llvm.org"),
+        ("a.exe", "lldb-dap", "tools.json"),
+    ] {
+        let answer = interface.ask(launch(program));
+        let Err(Failure::Unsupported(reason)) = answer else { panic!("{program}: {answer:?}") };
+        assert!(reason.starts_with(&format!("{tool} was not found on PATH. ")) && reason.contains(hint), "{reason}");
+    }
+    end(child, interface);
+
+    // Here the user must correct the setting, and not install something.
+    let (child, mut interface, _) = start_backend("wrong-setting", &json!({ "lldb-dap": [] }), Some(&empty));
+    assert_eq!(interface.ask(launch("a")), failed("tools.json gives no program for lldb-dap"));
+    end(child, interface);
+}
+
+/// Needs the tools that `ci/install-debuggers.sh` installs, and fails without them.
+pub fn all_six_languages() {
+    let js_debug = env::var("SUPEREDIT_JS_DEBUG").expect("SUPEREDIT_JS_DEBUG names js-debug's dapDebugServer.js");
+    let (child, mut interface, project) =
+        start_backend("six-languages", &json!({ "js-debug": ["node", js_debug] }), None);
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("dap").join("tests/debugging/programs");
+    for name in ["story.py", "story.js", "story.rs", "story.c", "story.cpp", "story.zig"] {
+        let source = programs.join(name);
+        let path = text_of(&source);
+        let text = fs::read_to_string(&source).unwrap();
+        let line = text.lines().position(|line| line.contains("= add(40, 2)")).unwrap() as u32;
+        let program = build(&source, &project);
+        let breakpoints = vec![(path, vec![line])];
+        let launch = Launch { program: text_of(&program), args: vec![], cwd: text_of(&project), breakpoints };
+        assert_eq!(interface.ask(Request::Debug(DebugRequest::Launch(launch))), Ok(Response::Done), "{name}");
+        let Event::Stopped { thread, reason } =
+            interface.wait_for(|event| matches!(event, Event::Stopped { .. }) || is_end(event))
+        else {
+            panic!("{name} ended without a stop");
+        };
+        assert_eq!(reason, "breakpoint", "{name}");
+        let Ok(Response::Frames(frames)) = interface.ask(Request::Debug(DebugRequest::Stack { thread })) else {
+            panic!("{name} has no stack");
+        };
+        let (path, found) = frames[0].place.as_ref().unwrap();
+        // Debuggers may write the same path in another way.
+        assert_eq!(fs::canonicalize(path).unwrap(), fs::canonicalize(&source).unwrap());
+        assert_eq!(*found, line, "{name}");
+        assert_eq!(interface.ask(stop()), Ok(Response::Done));
+        interface.wait_for(is_end);
+    }
+    end(child, interface);
+}
+
+/// Gives the program to debug: the source itself, or what a compiler makes of it.
+fn build(source: &Path, folder: &Path) -> PathBuf {
+    let compiler: &[&str] = match source.extension().unwrap().to_str().unwrap() {
+        "rs" => &["rustc", "-g", "-o"],
+        "c" => &["clang", "-g", "-o"],
+        "cpp" => &["clang++", "-g", "-o"],
+        // Zig's own code generator writes no variables that lldb can read.
+        "zig" => &["zig", "build-exe", "-fllvm"],
+        _ => return source.into(),
+    };
+    let program = folder.join(source.file_name().unwrap()).with_extension(format!("built{}", env::consts::EXE_SUFFIX));
+    let mut command = Command::new(compiler[0]);
+    command.args(&compiler[1..]);
+    if compiler[0] == "zig" {
+        command.arg(format!("-femit-bin={}", program.display()))
+    } else {
+        command.arg(&program)
+    };
+    let output = command.arg(source).current_dir(folder).output().expect("the compiler is installed");
+    assert!(output.status.success(), "{output:?}");
+    program
+}
+
+/// Waits until a program connects to the test.
+fn accept(listener: &TcpListener) -> TcpStream {
+    let listener = listener.try_clone().unwrap();
+    let (send, connected) = mpsc::channel();
+    thread::spawn(move || send.send(listener.accept()));
+    let (program, _) = connected.recv_timeout(PATIENCE).expect("a program connects").unwrap();
+    program.set_read_timeout(Some(PATIENCE)).unwrap();
+    program
+}
+
+/// Waits until the program at the other end is gone. Windows reports a killed program as an error instead of the end.
+fn expect_end(mut program: TcpStream) {
+    let mut bytes = [0; 64];
+    loop {
+        match program.read(&mut bytes) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) => return assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+        }
+    }
+}

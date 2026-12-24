@@ -1,7 +1,10 @@
 //! What can only be shown with a backend in a process of its own: being killed, frozen, or started with other settings.
 //!
-//! Cargo runs this file as a plain program. With an argument it is the backend, and without one it is the test.
+//! Cargo runs this file as a plain program. Without an argument it is the test, and otherwise the backend or a debugger.
 
+mod debug;
+#[path = "../../dap/tests/support/fake_adapter.rs"]
+mod fake_debugger;
 mod support;
 
 use protocol::{Event, Failure, Request, ToolState};
@@ -17,7 +20,8 @@ fn main() {
     match &arguments[..] {
         [role] if role == "backend" => support::run_backend(io::stdin(), io::stdout()).unwrap(),
         [role, name] if role == "find" => println!("{:?}", backend::find_tool(name, &["--stdio"])),
-        _ => run_tests(),
+        [] => run_tests(),
+        _ => fake_debugger::main(),
     }
 }
 
@@ -25,6 +29,12 @@ fn run_tests() {
     let mut tests: Vec<(&str, fn())> = vec![
         ("a_backend_killed_while_saving_leaves_the_old_file_or_the_new_one", killed_while_saving),
         ("tools_are_found_on_path_or_in_the_users_settings", finding_tools),
+        ("programs_are_debugged_one_after_another", debug::one_after_another),
+        ("starts_and_ends_of_programs_take_turns_whatever_is_asked", debug::any_order),
+        ("a_stuck_debugger_holds_up_nothing_else_and_can_be_stopped", debug::stuck_debuggers),
+        ("the_end_of_the_backend_ends_the_debugged_program", debug::end_of_the_backend),
+        ("a_missing_debugger_is_explained", debug::missing_debuggers),
+        ("a_breakpoint_stops_in_all_six_languages", debug::all_six_languages),
     ];
     if cfg!(unix) {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));

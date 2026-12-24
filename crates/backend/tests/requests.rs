@@ -39,9 +39,11 @@ fn tools_are_refused_until_the_open_folder_is_trusted() {
     assert!(matches!(interface.ask(Request::ReadFile { path }), Ok(Response::File { .. })));
 
     interface.open(&trusted, true);
-    for answer in answers(&mut interface) {
+    let [language, git, debug] = answers(&mut interface);
+    for answer in [language, git] {
         assert!(matches!(answer, Err(Failure::Unsupported(_))), "{answer:?}");
     }
+    assert_eq!(debug, Ok(Response::Done));
     // Trust belongs to one folder. It does not carry over to the next.
     interface.open(&stranger, false);
     assert_eq!(answers(&mut interface), refused);

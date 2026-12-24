@@ -21,6 +21,7 @@ panic = "abort"
 
 [workspace.dependencies]
 backend = { path = "crates/backend" }
+dap = { path = "crates/dap" }
 git = { path = "crates/git" }
 journal = { path = "crates/journal" }
 protocol = { path = "crates/protocol" }
