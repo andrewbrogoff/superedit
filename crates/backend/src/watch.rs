@@ -168,6 +168,8 @@ impl Watch {
             if is_link || !path.is_dir() {
                 files.insert(path);
             } else if came_or_went {
+                // There may have been a file here before, or another folder with other files.
+                files.insert(path.clone());
                 if WATCH_EACH_FOLDER {
                     self.watch(&path, RecursiveMode::NonRecursive);
                 }
@@ -196,10 +198,11 @@ impl Watch {
             self.tell(Event::DirChanged { path });
         }
         let mut changed = Vec::new();
+        // A folder is told before the files in it, because the set is sorted.
         for file in files {
             let stamp = match read_start(&file) {
                 Ok(bytes) => Some(Stamp::of(&bytes)),
-                Err(_) if !file.exists() => None,
+                Err(_) if !file.exists() || file.is_dir() => None,
                 // Something that is not a file, or that we may not read. There is no content to report.
                 Err(_) => continue,
             };

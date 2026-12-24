@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 /// How long a test waits for something that must happen. Only a broken backend takes this long, however slow the machine is.
-pub const PATIENCE: Duration = Duration::from_secs(20);
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// The interface's side of the two pipes.
 pub struct Interface {

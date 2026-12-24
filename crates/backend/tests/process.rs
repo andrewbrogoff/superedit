@@ -122,6 +122,12 @@ fn finding_tools() {
     fs::write(second.join("from-npm"), "").unwrap();
     fs::write(second.join(from_npm), "").unwrap();
     fs::create_dir(first.join("from-npm.exe")).unwrap();
+    // pyenv does the same with a `.bat` file.
+    let from_pyenv = if windows { "from-pyenv.bat" } else { "from-pyenv" };
+    fs::write(second.join(from_pyenv), "").unwrap();
+    if windows {
+        fs::write(first.join("from-pyenv"), "").unwrap();
+    }
 
     let find = |name: &str| {
         let output = this_program()
@@ -141,6 +147,7 @@ fn finding_tools() {
         assert_eq!(find(name), command(&text_of(&first.join(on_both)), &["--stdio"]));
     }
     assert_eq!(find("from-npm"), command(&text_of(&second.join(from_npm)), &["--stdio"]));
+    assert_eq!(find("from-pyenv"), command(&text_of(&second.join(from_pyenv)), &["--stdio"]));
     fs::write(settings.join("planted"), "").unwrap();
     assert!(find("planted").contains("planted was not found on PATH"));
 

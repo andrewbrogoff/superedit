@@ -129,6 +129,6 @@ The backend will call this crate when the user starts the debugger. It already w
 2. The system only says where something happened. After a short pause, `look_at` finds out what is there now. Everything inside a new
    folder counts as new.
 3. The interface gets `DirChanged` for each folder with other entries, and `FileChanged` with a new stamp, or with none if the path is gone.
-   If a whole folder is gone, or a file took its place, only the folder may be named.
+   If a whole folder is gone, or something else took its place, only the folder may be named. What is there now is reported after that.
 4. If changes were missed, or cannot be seen, a `Tool` event for the "file watcher" says so. The same happens when the open folder is gone.
    If it comes back, it is watched only after the interface opens it again.

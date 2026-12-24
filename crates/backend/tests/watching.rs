@@ -34,6 +34,8 @@ impl Picture {
         match event {
             Event::DirChanged { path } => self.list(interface, path),
             Event::FileChanged { path, stamp } => {
+                // This also means that every file known below this path is gone.
+                self.stamps.retain(|known, _| !Path::new(known).starts_with(&path));
                 self.stamps.insert(path, stamp);
             }
             Event::Tool { state: ToolState::Ready, .. } => {}
@@ -54,14 +56,20 @@ impl Picture {
         }
     }
 
-    /// Whether everything below `folder` looks here as it does on the disk.
+    /// Whether everything looks here as it does on the disk.
     fn is_right(&self, folder: &Path) -> bool {
+        let is_there = |(path, stamp): (&String, &Option<Stamp>)| stamp.is_none() || Path::new(path).is_file();
+        self.stamps.iter().all(is_there) && self.knows(folder)
+    }
+
+    /// Whether everything on the disk below `folder` is known here.
+    fn knows(&self, folder: &Path) -> bool {
         let mut names = Vec::new();
         for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
             let path = entry.path();
             let is_dir = path.is_dir();
             let right = match is_dir {
-                true => self.is_right(&path),
+                true => self.knows(&path),
                 false => self.stamps.get(&text_of(&path)) == Some(&Some(Stamp::of(&fs::read(&path).unwrap()))),
             };
             if !right {
@@ -142,10 +150,11 @@ proptest! {
         let mut picture = Picture::default();
         picture.list(&mut interface, text_of(&folder));
 
-        for step in &steps {
-            carry_out(step, &folder, &outside);
+        // Listening in between matters: only a file that was heard of can be missed when it goes away.
+        for some in steps.chunks(10) {
+            some.iter().for_each(|step| carry_out(step, &folder, &outside));
+            picture.listen_until_right(&mut interface, &folder);
         }
-        picture.listen_until_right(&mut interface, &folder);
         interface.end(end);
     }
 }
@@ -197,6 +206,24 @@ fn a_deleted_file_is_reported_as_gone_even_if_a_file_took_the_place_of_its_folde
         Event::FileChanged { path, .. } => cfg!(target_os = "macos") && file.parent() == Some(Path::new(path)),
         _ => false,
     });
+}
+
+/// Many tools build a new folder beside the old one, and then swap them.
+#[test]
+fn files_of_a_folder_that_was_swapped_for_another_are_reported_as_gone() {
+    let folder = empty_folder("swapped");
+    fs::create_dir(folder.join("a")).unwrap();
+    fs::write(folder.join("a/old.txt"), "text").unwrap();
+    fs::create_dir(folder.join("new")).unwrap();
+    fs::write(folder.join("new/new.txt"), "text").unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+
+    fs::rename(folder.join("a"), folder.join("old")).unwrap();
+    fs::rename(folder.join("new"), folder.join("a")).unwrap();
+    let [a, new] = ["a", "a/new.txt"].map(|name| text_of(&folder.join(name)));
+    interface.wait_for(|event| *event == Event::FileChanged { path: a.clone(), stamp: None });
+    interface.wait_for(|event| *event == Event::FileChanged { path: new.clone(), stamp: Some(stamp("text")) });
 }
 
 /// Makes a folder the way Cargo makes `target`: the mark is already in it when it gets its name.
