@@ -14,7 +14,7 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
 
 ## Starting the program
 
-1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) turns the folder into an absolute path and
+1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) checks the folder and
    finds the place for unsaved text. If something is wrong with them, the reason is printed and no window opens. Then `main` calls `ui::run`.
 2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. If there is no screen or no
    graphics driver, it prints the reason and ends.

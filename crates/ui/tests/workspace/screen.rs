@@ -38,10 +38,10 @@ impl Screen {
         screen
     }
 
-    pub fn open_folder(&mut self, folder: &str) {
+    pub fn open_folder(&mut self, folder: impl AsRef<Path>) {
         let workspace = self.workspace.clone();
         self.cx.update(|window, cx| {
-            workspace.update(cx, |workspace, cx| workspace.open_folder(Path::new(folder), window, cx));
+            workspace.update(cx, |workspace, cx| workspace.open_folder(folder.as_ref(), window, cx));
         });
         self.cx.run_until_parked();
     }

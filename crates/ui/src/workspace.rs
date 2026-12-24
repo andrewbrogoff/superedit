@@ -118,8 +118,11 @@ impl Workspace {
 
     /// Opens a folder without asking whether the user trusts it.
     pub(crate) fn show_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        // Taking the path apart removes a slash at its end. Journals are found again by this name.
-        let folder: PathBuf = folder.components().collect();
+        // Tools follow links and then name files by their real place, so we would not know our own files again. Journals and trust are
+        // found by this name too. Windows writes real places in a form that tools do not understand. Links are rare there.
+        let real = if cfg!(windows) { None } else { folder.canonicalize().ok() };
+        // Taking the path apart removes a slash at its end.
+        let folder = real.unwrap_or_else(|| folder.components().collect());
         let Some(folder) = self.in_unicode(folder, cx) else { return };
         window.set_window_title(&format!("{} - superedit", name_of(Some(&folder))));
         self.tree.root = folder.clone();

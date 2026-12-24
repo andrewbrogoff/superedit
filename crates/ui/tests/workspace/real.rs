@@ -130,6 +130,37 @@ fn a_new_file_appears_in_the_tree_and_an_edited_one_is_followed() {
     story.end();
 }
 
+/// Tools name files by their real place, and must mean the same files as we do.
+#[cfg(unix)]
+#[test]
+fn a_folder_has_its_real_path_however_it_was_opened() {
+    let real = empty_folder("real project").canonicalize().unwrap();
+    fs::create_dir(real.join("sub")).unwrap();
+    let link = empty_folder("links").join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let state_dir = empty_folder("state");
+    let mut story = Story::open(link.join("sub/.."), state_dir.clone());
+    story.screen.press("ctrl-n").type_text("unsaved");
+    story.end();
+    // It is the same folder, so its text comes back, and nobody is asked again whether they trust it.
+    let mut screen = Screen::open(connect(Last::default()), &state_dir, &format!("{}/", real.display()));
+    assert_eq!((screen.texts(), screen.sees("button:Do not trust")), (vec!["unsaved".into()], false));
+    screen.kill();
+}
+
+/// The other systems do not let anyone create such a folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_with_an_impossible_name_is_not_opened() {
+    let name = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff");
+    let folder = empty_folder("names").canonicalize().unwrap().join(name);
+    fs::create_dir(&folder).unwrap();
+    let mut screen = Screen::empty(connect(Last::default()), &empty_folder("state"));
+    screen.open_folder(&folder);
+    assert!(screen.sees(&format!("notice:{}: a name that is not valid Unicode cannot be used", folder.display())));
+    assert!(!screen.sees("button:Do not trust"));
+}
+
 #[test]
 fn a_change_by_another_program_is_not_overwritten() {
     let mut story = Story::begin();

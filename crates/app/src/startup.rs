@@ -2,28 +2,14 @@
 
 use std::env;
 use std::fs::DirBuilder;
-use std::path::{Component, Path, PathBuf, absolute};
+use std::path::{Path, PathBuf, absolute};
 
-/// Turns the folder from the command line into the path that the whole program uses for it, or says why it cannot be opened.
-///
-/// The path is absolute, because both processes and every tool must mean the same folder by it. Links in it are kept, so that
-/// the user sees the name they know.
+/// Turns the folder from the command line into an absolute path, or says why it cannot be opened.
 pub fn folder_to_open(argument: &Path) -> Result<PathBuf, String> {
     let explain = |error| format!("{} cannot be opened: {error}", argument.display());
     let folder = absolute(argument).map_err(explain)?;
-    let folder = if folder.components().any(|part| part == Component::ParentDir) {
-        // Language servers shorten "project/src/.." to "project", and then we would not know our own files again.
-        // Only the disk can say what is above a link.
-        folder.canonicalize().map_err(explain)?
-    } else {
-        // Paths are compared as text. This drops the last slash of "project/".
-        folder.components().collect()
-    };
     if !folder.metadata().map_err(explain)?.is_dir() {
         return Err(format!("{} is not a folder", folder.display()));
-    }
-    if folder.to_str().is_none() {
-        return Err(format!("{} cannot be opened, because its path is not valid Unicode", folder.display()));
     }
     Ok(folder)
 }
