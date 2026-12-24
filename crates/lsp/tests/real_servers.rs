@@ -13,6 +13,7 @@ use protocol::{
 };
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 use text::Point;
@@ -598,18 +599,23 @@ fn every_kind_of_zig_name_is_renamed() {
 /// `zig init` makes such a project. ZLS searches only the module of the file itself, so it misses who uses that module.
 #[test]
 fn zig_with_several_modules_warns() {
-    for use_lib in [
-        "const main = module(b, \"main.zig\", &.{});\nmain.addImport(\"lib\", lib);",
-        "const main = module(b, \"main.zig\", &.{.{ .name = \"lib\", .module = lib }});",
+    let options = |file: &str| format!(".root_source_file = b.path(\"{file}\"), .target = b.graph.host");
+    let (main, lib) = (options("main.zig"), options("lib.zig"));
+    for modules in [
+        // The function names the first file of both modules, so counting the modules would not work.
+        "const lib = module(b, \"lib.zig\");\nconst main = module(b, \"main.zig\");\nmain.addImport(\"lib\", lib);"
+            .into(),
+        format!(
+            "const lib = b.createModule(.{{ {lib} }});\n\
+             const main = b.createModule(.{{ {main}, .imports = &.{{.{{ .name = \"lib\", .module = lib }}}} }});"
+        ),
     ] {
         let build = format!(
             "const Build = @import(\"std\").Build;\n\
-             fn module(b: *Build, path: []const u8, imports: []const Build.Module.Import) *Build.Module {{\n\
-             const options: Build.Module.CreateOptions = .{{\n\
-             .root_source_file = b.path(path), .target = b.graph.host, .imports = imports }};\n\
-             return b.createModule(options);\n}}\n\
-             pub fn build(b: *Build) void {{\nconst lib = module(b, \"lib.zig\", &.{{}});\n{use_lib}\n\
-             b.installArtifact(b.addExecutable(.{{ .name = \"program\", .root_module = main }}));\n}}\n"
+             pub fn build(b: *Build) void {{\n{modules}\n\
+             b.installArtifact(b.addExecutable(.{{ .name = \"program\", .root_module = main }}));\n}}\n\
+             fn module(b: *Build, file: []const u8) *Build.Module {{\n\
+             return b.createModule(.{{ .root_source_file = b.path(file), .target = b.graph.host }});\n}}\n"
         );
         let main = "const lib = @import(\"lib\");\npub fn main() void { lib.foo(); }\n";
         let files = [("build.zig", &*build), ("main.zig", main), ("lib.zig", ZIG.definition_text)];
@@ -617,6 +623,19 @@ fn zig_with_several_modules_warns() {
         editor.open(&["lib.zig"]);
         rename_with_warning(&mut editor, "lib.zig", "other modules", &["lib.zig"]);
     }
+}
+
+/// Python programs are often laid out this way. ty finds `src` only if `pyproject.toml` is in the open folder itself.
+#[test]
+fn python_with_a_project_below_the_open_folder_warns() {
+    let files = [
+        ("server/pyproject.toml", PYTHON.project[0].1),
+        ("server/src/library/a.py", PYTHON.definition_text),
+        ("server/tests/test_a.py", "from library.a import foo\nassert foo() == 1\n"),
+    ];
+    let mut editor = Editor::start(PYTHON.command, &files);
+    editor.open(&["server/src/library/a.py"]);
+    rename_with_warning(&mut editor, "server/src/library/a.py", "Open `server` itself", &["server/src/library/a.py"]);
 }
 
 /// The folder `app` uses `lib`, but has a project of its own. The server that is asked about `lib` does not look there.
@@ -666,5 +685,6 @@ fn a_zig_project_below_the_open_folder_counts() {
     let mut editor = Editor::start(ZIG.command, &files);
     editor.open(&["deep/project/a.zig"]);
     let files = ["deep/project/a.zig", "deep/project/b.zig"];
-    rename_with_warning(&mut editor, "deep/project/a.zig", "Files outside `deep/project`", &files);
+    let warning = format!("Files outside `{}`", Path::new("deep").join("project").display());
+    rename_with_warning(&mut editor, "deep/project/a.zig", &warning, &files);
 }

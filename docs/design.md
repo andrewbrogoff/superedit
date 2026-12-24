@@ -266,7 +266,7 @@ impl Repo {
 
   | Server | It is ready when | It warns when |
   | --- | --- | --- |
-  | ty | It has started | |
+  | ty | It has started | The `pyproject.toml` above the file is below the open folder and has a `src` next to it. ty does not find `src` then |
   | TypeScript | It has started | Its `custom/projectInfo` names no config file: add a `jsconfig.json`, or `allowJs` to your `tsconfig.json` |
   | rust-analyzer | Its status notice says it is quiet | That notice reports a problem, such as no `Cargo.toml` |
   | clangd | It has sent diagnostics, even an empty list, for every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only one that is unreadable or in which no file exists |
@@ -276,9 +276,8 @@ impl Repo {
   A warning then names that part.
 - **Known limits of a rename, found by the council:** a server also misses some files without a warning, mostly those that the project's own settings
   leave out: tests outside `include` in `tsconfig.json`, sources missing from `compile_commands.json`, code in an inactive `#ifdef`, a crate in `exclude`.
-  ty misses `tests` next to `src` if their `pyproject.toml` is below the open folder. Every editor with these servers has the same limits.
-  Naming all files that still contain the old name was measured and rejected: in our own code, 94% of the local names are also in other files, mostly in
-  25 or more. These limits go in the user documentation.
+  Every editor with these servers has the same limits. Naming all files that still contain the old name was measured and rejected: in our own code, 94% of
+  the local names are also in other files, half of those in 25 or more. These limits go in the user documentation.
 - **Known clangd limit, accepted by the owner:** after a type alias changes in a header, files that include it keep their old meaning in clangd's index,
   so a rename can pick the wrong callers. If the new class also has the new name, nothing reports an error. Edited files open as unsaved tabs, so the user can check them first. This goes in the user documentation.
 - **A rename applies only to the text it was made for.** `lsp` stamps each unopened file when the answer arrives. The interface compares that with what it

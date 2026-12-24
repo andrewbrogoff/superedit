@@ -96,8 +96,21 @@ impl Server {
     pub fn warning(self, loading: &Loading, file: &Path, project: Option<&Path>, open_folder: &Path) -> Option<String> {
         let trouble = loading.trouble.as_ref();
         let has_project = project.is_some();
+        // The name of a folder, if it is only a part of the open one. Windows has two ways to write the same path.
+        let part = |folder: &Path| {
+            let part = folder.canonicalize().ok()?.strip_prefix(open_folder).ok()?.display().to_string();
+            Some(part).filter(|part| !part.is_empty())
+        };
         let reason = match self {
-            Self::Ty => None,
+            Self::Ty => {
+                let project = file.ancestors().skip(1).find(|folder| folder.join("pyproject.toml").is_file());
+                project.filter(|project| project.join("src").is_dir()).and_then(part).map(|part| {
+                    format!(
+                        "Other files in `{part}` may have been missed, because ty does not read the pyproject.toml there. \
+                         Open `{part}` itself to rename in all of them."
+                    )
+                })
+            }
             Self::TypeScript => (!has_project).then(|| {
                 "Other files were not checked, because no configuration covers this one. \
                  Add a jsconfig.json, or set allowJs in your tsconfig.json."
@@ -125,8 +138,7 @@ impl Server {
         };
         // With a project of its own, a folder next to this one can use the name too.
         reason.or_else(|| {
-            let part = project?.strip_prefix(open_folder).ok().filter(|part| *part != Path::new(""))?;
-            let (part, name) = (part.display(), self.name());
+            let (part, name) = (part(project?)?, self.name());
             Some(format!(
                 "Files outside `{part}` may have been missed, because {name} looks at one project at a time. \
                  Look for the old name there too."

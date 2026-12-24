@@ -62,6 +62,26 @@ fn typescript_warns_if_no_configuration_covers_the_file() {
     }
 }
 
+/// One folder can have several paths. On Windows, even a folder without links has two.
+#[cfg(unix)]
+#[test]
+fn a_part_of_the_open_folder_is_recognised_behind_a_link() {
+    let folder = Folder::with(&[("lib/a.js", "old"), ("lib/jsconfig.json", "{}")]);
+    std::os::unix::fs::symlink(folder.root(), folder.path("link")).unwrap();
+    let mut fake = Fake::start("tsc", &folder);
+    fake.open(&folder.path("lib/a.js"), 1, "old");
+    for (id, config, warns) in
+        [(1, "lib/jsconfig.json", true), (2, "link/lib/jsconfig.json", true), (3, "link/jsconfig.json", false)]
+    {
+        fake.ask(id, &folder.path("lib/a.js"), (0, 0), rename());
+        let question = fake.expect("custom/projectInfo");
+        fake.reply(&question, json!({ "configFilePath": folder.path(config) }));
+        let warning = finish_rename(&mut fake, id, &folder.address("lib/a.js"));
+        assert_eq!(warning.is_some(), warns);
+        assert!(warning.is_none_or(|warning| warning.contains("`lib`")));
+    }
+}
+
 #[test]
 fn typescript_miscounts_after_a_byte_order_mark_so_such_a_file_must_be_open() {
     let folder = Folder::with(&[("b.js", "\u{feff}old")]);
