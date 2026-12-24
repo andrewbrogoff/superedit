@@ -1,0 +1,29 @@
+[package]
+name = "lsp"
+description = "Talks to one language server and turns its answers into superedit's own messages"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+text.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+url = "2"
+
+# Plays the language server in the tests.
+[[bin]]
+name = "fake-language-server"
+path = "tests/fake_server/program.rs"
+test = false
+doc = false

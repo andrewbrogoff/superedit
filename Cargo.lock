@@ -2914,6 +2914,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lsp"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "protocol",
+ "serde",
+ "serde_json",
+ "text",
+ "url",
+]
+
+[[package]]
 name = "lyon_geom"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"

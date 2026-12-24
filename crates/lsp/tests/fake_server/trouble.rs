@@ -1,0 +1,327 @@
+//! Servers that break, hang or lie. Whatever they do, each question gets exactly one answer and nothing keeps running.
+
+use crate::fake::{Fake, LIMIT, edit, range, rename, tool};
+use crate::folder::Folder;
+use lsp::Client;
+use protocol::content_length::{read_frame, write_frame};
+use protocol::{Failure, LanguageAsk, Response, ToUi, ToolCommand, ToolState};
+use serde_json::{Value, json};
+use std::io::ErrorKind;
+use std::net::Shutdown;
+use std::sync::mpsc::sync_channel;
+use std::thread;
+use std::time::{Duration, Instant};
+
+fn failure_text(answer: Result<Response, Failure>) -> String {
+    let Err(Failure::Failed(reason)) = answer else { panic!("{answer:?}") };
+    reason
+}
+
+/// Starts rust-analyzer with three open questions: two that were asked, and a rename that waits.
+fn with_open_questions(folder: &Folder, last_words: &str) -> (Fake, Value) {
+    let mut fake = Fake::silent("rust-analyzer", folder, last_words);
+    let hello = fake.expect("initialize");
+    fake.reply(&hello, json!({ "capabilities": {} }));
+    fake.expect("initialized");
+    assert_eq!(fake.next_news(), tool("rust-analyzer", ToolState::Ready));
+    let path = folder.path("a.rs");
+    fake.open(&path, 1, "old");
+    fake.ask(1, &path, (0, 0), LanguageAsk::Complete);
+    fake.ask(2, &path, (0, 0), LanguageAsk::Definition);
+    fake.ask(3, &path, (0, 0), rename());
+    fake.expect("textDocument/completion");
+    let definition = fake.expect("textDocument/definition");
+    (fake, definition)
+}
+
+#[test]
+fn a_server_that_breaks_is_given_up_and_every_question_is_answered_once() {
+    type Trouble = fn(&mut Fake, &Value);
+    let troubles: [(&str, Trouble); 11] = [
+        ("last words", |_, _| {}),
+        ("cannot read", |fake, _| fake.write_raw(b"Content-Length: 2\r\n\r\n{]")),
+        ("cannot read", |fake, _| fake.write_raw(b"Content-Length: 99999999999\r\n\r\n")),
+        ("cannot read", |fake, _| fake.write_raw(b"Content-Length: 10\r\n\r\n{")),
+        ("cannot read", |fake, _| fake.write_raw(&[b'x'; 100_000])),
+        ("cannot read", |fake, question| fake.reply(question, json!("nonsense"))),
+        ("cannot read", |fake, _| fake.notify("textDocument/publishDiagnostics", json!({ "uri": 1 }))),
+        ("cannot read", |fake, _| fake.notify("experimental/serverStatus", json!([]))),
+        ("did not ask", |fake, _| fake.reply(&json!({ "id": 99 }), Value::Null)),
+        ("did not ask", |fake, _| fake.reply(&json!({ "id": null }), Value::Null)),
+        ("outside the text", |fake, question| {
+            let address = question["params"]["textDocument"]["uri"].clone();
+            fake.reply(question, json!({ "uri": address, "range": range(5, 0, 0) }));
+        }),
+    ];
+    for (reason, trouble) in troubles {
+        let folder = Folder::with(&[]);
+        let (mut fake, question) = with_open_questions(&folder, "noise\nlast words\n");
+        trouble(&mut fake, &question);
+        fake.hang_up();
+
+        let mut answered = vec![];
+        let last_error = loop {
+            match fake.next_news() {
+                ToUi::Response { id, result } => answered.push((id, failure_text(result))),
+                ToUi::Event(protocol::Event::Tool { state: ToolState::Stopped { last_error }, .. }) => {
+                    break last_error;
+                }
+                other => panic!("{other:?}"),
+            }
+        };
+        assert!(last_error.contains(reason), "{last_error} should say {reason}");
+        answered.sort();
+        assert_eq!(answered.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(answered.iter().all(|(_, text)| text.contains(&last_error)), "{answered:?}");
+
+        // Later questions get the same answer, and nothing else is said.
+        fake.sync(&folder.path("a.rs"), 1, "new");
+        fake.ask(4, &folder.path("a.rs"), (0, 0), LanguageAsk::Complete);
+        assert!(failure_text(fake.answer_to(4)).contains(&last_error));
+        drop(fake.client.take());
+        assert!(fake.news.recv().is_err());
+    }
+}
+
+#[test]
+fn an_answer_that_comes_twice_ends_the_server() {
+    let folder = Folder::with(&[]);
+    let (mut fake, question) = with_open_questions(&folder, "");
+    fake.reply(&question, Value::Null);
+    assert_eq!(fake.answer_to(2), Ok(Response::Locations(vec![])));
+    fake.reply(&question, Value::Null);
+    fake.hang_up();
+    // The first and third question fail now. The second is not answered again.
+    let mut failed = [fake.next_news(), fake.next_news()].map(|news| match news {
+        ToUi::Response { id, result: Err(_) } => id,
+        other => panic!("{other:?}"),
+    });
+    failed.sort_unstable();
+    assert_eq!(failed, [1, 3]);
+    assert!(matches!(fake.next_news(), ToUi::Event(_)));
+}
+
+#[test]
+fn a_server_that_refuses_to_start_is_given_up() {
+    let folder = Folder::with(&[]);
+    let mut fake = Fake::silent("ty", &folder, "");
+    let hello = fake.expect("initialize");
+    fake.reply_error(&hello, -32603, "bad settings");
+    fake.hang_up();
+    let expected = ToolState::Stopped { last_error: "it refused to start: bad settings".into() };
+    assert_eq!(fake.next_news(), tool("ty", expected));
+}
+
+/// The only test that waits for superedit's patience of 30 seconds to end. Everything that depends on it is here,
+/// so the wait happens once.
+#[test]
+fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.py");
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            // It never even starts.
+            let fake = Fake::silent("ty", &folder, "");
+            fake.sync(&path, 1, "old");
+            fake.ask(1, &path, (0, 0), LanguageAsk::Complete);
+            let mut news = [fake.next_news(), fake.next_news()].map(|news| format!("{news:?}"));
+            news.sort();
+            assert!(news[0].contains("did not start in time"), "{news:?}");
+            assert!(news[1].contains("Response { id: 1, result: Err("), "{news:?}");
+        });
+        scope.spawn(|| {
+            let mut fake = Fake::start_with("ty", &folder, json!({ "diagnosticProvider": {} }));
+            fake.open(&path, 1, "old");
+            fake.expect("textDocument/diagnostic");
+            fake.ask(1, &path, (0, 0), LanguageAsk::Complete);
+            let late = fake.expect("textDocument/completion");
+            assert!(failure_text(fake.answer_to(1)).contains("did not answer in time"));
+            // The late answer is ignored, and the server can still be used.
+            fake.reply(&late, json!([]));
+            fake.ask(2, &path, (0, 0), LanguageAsk::Definition);
+            let question = fake.expect("textDocument/definition");
+            fake.reply(&question, Value::Null);
+            assert_eq!(fake.answer_to(2), Ok(Response::Locations(vec![])));
+            // The problems it never sent are asked for again after the next change.
+            fake.sync(&path, 2, "new");
+            fake.expect("textDocument/didChange");
+            fake.expect("textDocument/diagnostic");
+        });
+        scope.spawn(|| {
+            // It answers at once, but never takes in what changed on disk.
+            let mut fake = Fake::start("rust-analyzer", &folder);
+            fake.open(&path, 1, "old");
+            fake.notify("experimental/serverStatus", json!({ "quiescent": true, "health": "ok" }));
+            fake.ask(1, &path, (0, 0), rename());
+            let connection = fake.output.try_clone().unwrap();
+            let Fake { news, input, output, .. } = &mut fake;
+            thread::scope(|scope| {
+                scope.spawn(move || {
+                    while let Ok(Some(question)) = read_frame::<Value>(input) {
+                        if question["method"] == "rust-analyzer/viewFileText" {
+                            let _ = write_frame(output, &json!({ "id": question["id"], "result": "still here" }));
+                        }
+                    }
+                });
+                let answer = news.recv_timeout(LIMIT);
+                connection.shutdown(Shutdown::Both).unwrap();
+                assert!(format!("{answer:?}").contains("still loading"), "{answer:?}");
+            });
+        });
+        for (server, text) in [("rust-analyzer", "still loading"), ("tsc", "still loading")] {
+            let (folder, path) = (&folder, &path);
+            scope.spawn(move || {
+                // One never finishes loading, the other never says which project the file belongs to.
+                let mut fake = Fake::start(server, folder);
+                fake.open(path, 1, "old");
+                fake.ask(1, path, (0, 0), rename());
+                assert!(failure_text(fake.answer_to(1)).contains(text));
+            });
+        }
+    });
+}
+
+#[test]
+fn a_server_that_does_not_stop_is_killed() {
+    let folder = Folder::with(&[]);
+    let mut fake = Fake::silent("ty", &folder, "stubborn");
+    let hello = fake.expect("initialize");
+    fake.reply(&hello, json!({ "capabilities": {} }));
+    fake.expect("initialized");
+    let path = folder.path("a.py");
+    fake.open(&path, 1, "old");
+    fake.ask(1, &path, (0, 0), LanguageAsk::Complete);
+    fake.expect("textDocument/completion");
+    assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
+
+    let start = Instant::now();
+    fake.client.take().unwrap().stop();
+    assert!(start.elapsed() < Duration::from_secs(20), "it should take two seconds");
+    assert!(failure_text(fake.answer_to(1)).contains("was stopped"));
+    fake.expect("shutdown");
+    // Only the end of the program closes this connection. How it looks from here differs between systems.
+    let end = std::io::copy(&mut fake.input, &mut std::io::sink());
+    let still_open = [ErrorKind::WouldBlock, ErrorKind::TimedOut];
+    assert!(end.as_ref().err().is_none_or(|error| !still_open.contains(&error.kind())), "{end:?}");
+}
+
+#[test]
+fn a_server_that_is_still_starting_is_asked_nothing_before_it_must_end() {
+    let folder = Folder::with(&[]);
+    let mut fake = Fake::silent("ty", &folder, "");
+    fake.client.take().unwrap().stop();
+    fake.expect("initialize");
+    fake.expect("exit");
+}
+
+#[test]
+fn a_server_that_behaves_is_asked_to_stop_before_its_input_closes() {
+    let folder = Folder::with(&[]);
+    // The helper checks the order.
+    Fake::start("ty", &folder).stop();
+}
+
+#[test]
+fn text_that_a_busy_server_has_not_read_yet_is_replaced_by_newer_text() {
+    const VERSIONS: u64 = 200;
+    let folder = Folder::with(&[]);
+    let (path, other) = (folder.path("a.py"), folder.path("b.py"));
+    let mut fake = Fake::start("ty", &folder);
+    let large = "x".repeat(1 << 20);
+    fake.open(&other, 1, "");
+    fake.open(&path, 1, "");
+    // The server reads nothing now, and no pipe holds 200 MiB.
+    for version in 2..=VERSIONS {
+        fake.sync(&path, version, &large);
+    }
+    fake.sync(&other, 2, "short");
+    fake.sync(&path, VERSIONS + 1, "newest");
+    // A question is about the text before it, so later text must not take that place.
+    fake.client().request(
+        1,
+        protocol::Place { path: path.clone(), version: VERSIONS + 1, point: text::Point { line: 0, utf16: 0 } },
+        LanguageAsk::Complete,
+    );
+    fake.sync(&path, VERSIONS + 2, "after the question");
+
+    let mut texts = vec![];
+    loop {
+        let message = fake.read();
+        if message["method"] == "textDocument/completion" {
+            break;
+        }
+        let text = message["params"]["contentChanges"][0]["text"].as_str().unwrap().to_owned();
+        texts.push(text);
+    }
+    assert!(texts.len() < VERSIONS as usize / 2, "{} copies were sent", texts.len());
+    texts.retain(|text| *text != large);
+    texts.sort();
+    assert_eq!(texts, ["newest", "short"]);
+    let last = fake.expect("textDocument/didChange");
+    assert_eq!(last["params"]["contentChanges"][0]["text"], "after the question");
+}
+
+#[test]
+fn a_server_that_talks_but_never_listens_is_given_up() {
+    let folder = Folder::with(&[]);
+    let fake = Fake::start("ty", &folder);
+    // Each request needs a reply that repeats its number, and nobody reads the replies.
+    let number = "9".repeat(5_000);
+    let request = json!({ "jsonrpc": "2.0", "id": number, "method": "test/unknown" });
+    let last_error = thread::scope(|scope| {
+        let mut output = fake.output.try_clone().unwrap();
+        scope.spawn(move || while protocol::content_length::write_frame(&mut output, &request).is_ok() {});
+        let news = fake.next_news();
+        fake.hang_up();
+        format!("{news:?}")
+    });
+    assert!(last_error.contains("stopped reading"), "{last_error}");
+}
+
+#[test]
+fn a_definition_that_names_countless_places_does_not_block_anything() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::start("ty", &folder);
+    fake.open(&path, 1, "old");
+    fake.ask(1, &path, (0, 0), LanguageAsk::Definition);
+    let question = fake.expect("textDocument/definition");
+    let place = json!({ "uri": folder.address("a.py"), "range": range(0, 0, 1) });
+    fake.reply(&question, json!(vec![place; 100_000]));
+    let Ok(Response::Locations(places)) = fake.answer_to(1) else { panic!("no places") };
+    assert_eq!(places.len(), 100);
+}
+
+#[test]
+fn what_cannot_be_started_says_why() {
+    let folder = Folder::with(&[]);
+    let start = |program: &str, root: &str| {
+        let command = ToolCommand { program: program.into(), args: vec![] };
+        Client::start(&command, root.as_ref(), sync_channel(1).0).err()
+    };
+    let root = folder.root().to_str().unwrap();
+    let unknown = start("emacs", root);
+    assert!(matches!(&unknown, Some(Failure::Unsupported(reason)) if reason.contains("emacs")), "{unknown:?}");
+    // Names only count as a whole, with an optional version.
+    assert!(matches!(start("typescript", root), Some(Failure::Unsupported(_))));
+    for (program, root, reason) in [
+        (folder.path("clangd-23"), root, "could not be started"),
+        ("ty".into(), &*folder.path("missing"), "is not a folder"),
+        ("ty".into(), "relative", "is not a folder"),
+    ] {
+        let failure = start(&program, root);
+        assert!(matches!(&failure, Some(Failure::Failed(text)) if text.contains(reason)), "{failure:?}");
+    }
+}
+
+#[test]
+fn news_that_nobody_reads_does_not_keep_the_server_from_stopping() {
+    let folder = Folder::with(&[]);
+    let mut fake = Fake::start("ty", &folder);
+    drop(std::mem::replace(&mut fake.news, sync_channel(1).1));
+    fake.open(&folder.path("a.py"), 1, "old");
+    fake.ask(1, &folder.path("a.py"), (0, 0), rename());
+    let question = fake.expect("textDocument/rename");
+    fake.reply(&question, json!({ "changes": { folder.address("a.py"): [edit(0, 0, 3)] } }));
+    fake.stop();
+}

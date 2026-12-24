@@ -1,0 +1,227 @@
+//! When a rename is asked, and which warning comes with it. The design document says why each server needs its own rule.
+//! Here the test decides when the server is ready. `real_servers.rs` checks the same rules against the real ones.
+
+use crate::fake::{CONTENT_MODIFIED, Fake, edit, rename};
+use crate::folder::Folder;
+use protocol::{Failure, Response};
+use serde_json::{Value, json};
+
+/// Waits for the rename question, answers it, and returns the warning that comes with the rename.
+fn finish_rename(fake: &mut Fake, id: u64, address: &str) -> Option<String> {
+    let question = fake.expect("textDocument/rename");
+    fake.reply(&question, json!({ "changes": { address: [edit(0, 0, 3)] } }));
+    match fake.answer_to(id) {
+        Ok(Response::Rename { warning, .. }) => warning,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn no_problems(fake: &mut Fake, address: &str) {
+    fake.notify("textDocument/publishDiagnostics", json!({ "uri": address, "diagnostics": [] }));
+}
+
+fn progress(fake: &mut Fake, kind: &str, message: Value) {
+    fake.notify("$/progress", json!({ "token": "loading", "value": { "kind": kind, "message": message } }));
+}
+
+fn is_silent(fake: &mut Fake) -> bool {
+    fake.read_until_silence().is_empty()
+}
+
+#[test]
+fn ty_is_asked_at_once() {
+    let folder = Folder::with(&[]);
+    let mut fake = Fake::start("ty", &folder);
+    fake.open(&folder.path("a.py"), 1, "old");
+    fake.ask(1, &folder.path("a.py"), (0, 0), rename());
+    assert_eq!(finish_rename(&mut fake, 1, &folder.address("a.py")), None);
+}
+
+#[test]
+fn typescript_warns_if_no_configuration_covers_the_file() {
+    let folder = Folder::with(&[]);
+    let (path, address) = (folder.path("a.js"), folder.address("a.js"));
+    let mut fake = Fake::start("tsc", &folder);
+    fake.open(&path, 1, "old");
+    for (id, info, warns) in [
+        (1, json!({ "configFilePath": folder.path("jsconfig.json") }), false),
+        (2, json!({ "configFilePath": "" }), true),
+        (3, Value::Null, true),
+    ] {
+        fake.ask(id, &path, (0, 0), rename());
+        let question = fake.expect("custom/projectInfo");
+        assert_eq!(question["params"], json!({ "textDocument": { "uri": address } }));
+        fake.reply(&question, info);
+        let warning = finish_rename(&mut fake, id, &address);
+        assert_eq!(warning.is_some_and(|warning| warning.contains("jsconfig.json")), warns);
+    }
+}
+
+#[test]
+fn typescript_miscounts_after_a_byte_order_mark_so_such_a_file_must_be_open() {
+    let folder = Folder::with(&[("b.js", "\u{feff}old")]);
+    let path = folder.path("a.js");
+    let mut fake = Fake::start("tsc", &folder);
+    fake.open(&path, 1, "old");
+    let rename_b = |fake: &mut Fake, id| {
+        fake.ask(id, &path, (0, 0), rename());
+        let question = fake.expect("custom/projectInfo");
+        fake.reply(&question, Value::Null);
+        let question = fake.expect("textDocument/rename");
+        fake.reply(&question, json!({ "changes": { folder.address("b.js"): [edit(0, 0, 3)] } }));
+        fake.answer_to(id)
+    };
+    let Err(Failure::Failed(reason)) = rename_b(&mut fake, 1) else { panic!("the edit is in the wrong place") };
+    assert!(reason.contains("Open that file"));
+    fake.open(&folder.path("b.js"), 1, "\u{feff}old");
+    assert!(rename_b(&mut fake, 2).is_ok());
+}
+
+#[test]
+fn rust_analyzer_is_asked_once_it_is_quiet() {
+    let folder = Folder::with(&[]);
+    let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
+    let mut fake = Fake::start("rust-analyzer", &folder);
+    let status = |fake: &mut Fake, quiet: bool, health: &str, message: Value| {
+        fake.notify("experimental/serverStatus", json!({ "quiescent": quiet, "health": health, "message": message }));
+    };
+    fake.open(&path, 1, "old");
+    fake.ask(1, &path, (0, 0), rename());
+    status(&mut fake, false, "ok", Value::Null);
+    // It reports on many other tasks, which end long before it is ready.
+    progress(&mut fake, "end", Value::Null);
+    assert!(is_silent(&mut fake));
+    status(&mut fake, true, "ok", Value::Null);
+    fake.catch_up(&address);
+    assert_eq!(finish_rename(&mut fake, 1, &address), None);
+
+    status(&mut fake, true, "error", "no Cargo.toml".into());
+    fake.ask(2, &path, (0, 0), rename());
+    fake.catch_up(&address);
+    let warning = finish_rename(&mut fake, 2, &address).unwrap();
+    assert!(warning.contains("no Cargo.toml"), "{warning}");
+
+    // If it refuses, that problem is the likely reason.
+    fake.ask(3, &path, (0, 0), rename());
+    fake.catch_up(&address);
+    let question = fake.expect("textDocument/rename");
+    fake.reply_error(&question, -32602, "No references found");
+    let Err(Failure::Failed(reason)) = fake.answer_to(3) else { panic!("it should fail") };
+    assert!(reason.contains("No references found") && reason.contains("no Cargo.toml"), "{reason}");
+}
+
+#[test]
+fn a_rename_interrupted_by_a_change_on_disk_is_asked_again() {
+    let folder = Folder::with(&[]);
+    let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
+    let mut fake = Fake::start("rust-analyzer", &folder);
+    let quiet = |fake: &mut Fake, quiet: bool| {
+        fake.notify("experimental/serverStatus", json!({ "quiescent": quiet, "health": "ok" }));
+    };
+    fake.open(&path, 1, "old");
+    quiet(&mut fake, true);
+    fake.ask(1, &path, (0, 0), rename());
+    fake.catch_up(&address);
+    let question = fake.expect("textDocument/rename");
+    quiet(&mut fake, false);
+    fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
+    assert!(is_silent(&mut fake));
+    quiet(&mut fake, true);
+    assert_eq!(finish_rename(&mut fake, 1, &address), None);
+
+    // The other questions are cheap, so the interface decides whether to ask again.
+    fake.ask(2, &path, (0, 0), protocol::LanguageAsk::Definition);
+    let question = fake.expect("textDocument/definition");
+    fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
+    assert_eq!(fake.answer_to(2), Err(Failure::Stale));
+}
+
+#[test]
+fn clangd_must_have_checked_every_open_document_and_read_the_project() {
+    let folder = Folder::with(&[("compile_commands.json", r#"[{ "file": "a.c" }]"#)]);
+    let (path, address) = (folder.path("a.c"), folder.address("a.c"));
+    let mut fake = Fake::start("clangd", &folder);
+    fake.open(&path, 1, "old");
+    fake.open(&folder.path("b.c"), 1, "old");
+    fake.ask(1, &path, (0, 0), rename());
+    progress(&mut fake, "begin", Value::Null);
+    no_problems(&mut fake, &address);
+    no_problems(&mut fake, &folder.address("b.c"));
+    progress(&mut fake, "report", "1/2".into());
+    assert!(is_silent(&mut fake));
+    progress(&mut fake, "end", Value::Null);
+    assert_eq!(finish_rename(&mut fake, 1, &address), None);
+
+    // Now a document it has not checked yet is what it waits for.
+    fake.open(&folder.path("c.c"), 1, "old");
+    fake.ask(2, &path, (0, 0), rename());
+    assert!(is_silent(&mut fake));
+    no_problems(&mut fake, &folder.address("c.c"));
+    assert_eq!(finish_rename(&mut fake, 2, &address), None);
+}
+
+#[test]
+fn clangd_warns_without_a_usable_compile_commands_file() {
+    const LIST: &str = r#"[{ "file": "a.c" }]"#;
+    // The file is `sub/a.c`. All of this was measured with the real clangd.
+    let cases: [(&[(&str, &str)], bool); 8] = [
+        (&[], false),
+        (&[("compile_commands.json", "[]")], false),
+        (&[("compile_commands.json", "[{")], false),
+        (&[("sub/compile_commands.json", LIST)], true),
+        (&[("build/compile_commands.json", LIST)], true),
+        (&[("sub/compile_commands.json", "[]"), ("compile_commands.json", LIST)], false),
+        (&[("sub/compile_commands.json", "[{"), ("compile_commands.json", LIST)], true),
+        (&[("compile_commands.json", "[]"), ("build/compile_commands.json", LIST)], false),
+    ];
+    for (files, usable) in cases {
+        let folder = Folder::with(files);
+        let (path, address) = (folder.path("sub/a.c"), folder.address("sub/a.c"));
+        folder.write("sub/a.c", "old");
+        let mut fake = Fake::start("clangd", &folder);
+        fake.open(&path, 1, "old");
+        fake.ask(1, &path, (0, 0), rename());
+        assert!(is_silent(&mut fake), "{files:?}");
+        no_problems(&mut fake, &address);
+        if usable {
+            assert!(is_silent(&mut fake), "{files:?}");
+            progress(&mut fake, "end", Value::Null);
+        }
+        let warning = finish_rename(&mut fake, 1, &address);
+        assert_eq!(warning.is_none(), usable, "{files:?}");
+        assert!(warning.is_none_or(|warning| warning.contains("compile_commands.json")));
+    }
+}
+
+#[test]
+fn zls_is_first_asked_something_that_makes_it_load_the_project() {
+    for (outcome, warns) in [("Success", false), ("Failed", true)] {
+        let folder = Folder::with(&[("project/build.zig", "")]);
+        let (path, address) = (folder.path("project/src/a.zig"), folder.address("project/src/a.zig"));
+        folder.write("project/src/a.zig", "old");
+        let mut fake = Fake::start("zls", &folder);
+        fake.open(&path, 1, "old");
+        fake.ask(1, &path, (0, 2), rename());
+        // It loads the project only for a public name, so the question must not depend on what is under the caret.
+        let (made_up, question) = fake.expect_made_up_file("textDocument/references", &address);
+        assert_eq!(question["params"]["textDocument"]["uri"], made_up["uri"]);
+        let caret = question["params"]["position"]["character"].as_u64().unwrap() as usize;
+        assert!(made_up["text"].as_str().unwrap()[..caret].ends_with("pub const "));
+        fake.reply(&question, json!([]));
+        progress(&mut fake, "begin", Value::Null);
+        assert!(is_silent(&mut fake));
+        progress(&mut fake, "end", outcome.into());
+        let warning = finish_rename(&mut fake, 1, &address);
+        assert_eq!(warning.is_some_and(|warning| warning.contains("build.zig")), warns);
+    }
+}
+
+#[test]
+fn zls_is_asked_at_once_where_there_is_no_project() {
+    let folder = Folder::with(&[]);
+    let mut fake = Fake::start("zls", &folder);
+    fake.open(&folder.path("a.zig"), 1, "old");
+    folder.write("a.zig", "old");
+    fake.ask(1, &folder.path("a.zig"), (0, 0), rename());
+    assert_eq!(finish_rename(&mut fake, 1, &folder.address("a.zig")), None);
+}

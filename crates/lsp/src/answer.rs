@@ -1,0 +1,244 @@
+//! Turns a server's answer into the answer for the interface, and refuses it if any place in it does not exist.
+//!
+//! An edit at a place that does not exist would damage the user's text, so nothing from a server is passed on unchecked.
+//! This module does no work of its own on files: the caller hands it the text of each file the answer names.
+
+use crate::address::{HERE, to_path};
+use crate::message::{CompletionItem, Completions, DocumentChange, Edit, Locations, WorkspaceEdit};
+use protocol::{Base, Completion, Failure, FileEdits, LanguageAsk, Location, Place, Response, TextEdit};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use text::Point;
+
+/// The text of a file that an answer names.
+pub struct Source {
+    /// The file's path, as the interface knows it.
+    pub path: String,
+    /// The text itself.
+    pub text: String,
+    /// Which version of the file this text is.
+    pub base: Base,
+}
+
+/// Why an answer is not passed on.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The question failed, but the server did nothing wrong.
+    Failed(Failure),
+    /// The server broke the protocol, so nothing else it says can be trusted. The text says how.
+    Broken(String),
+}
+
+impl From<Failure> for Refusal {
+    fn from(failure: Failure) -> Self {
+        Self::Failed(failure)
+    }
+}
+
+/// Reads the answer to the question `ask` about the place `at`. `find` gives the current text of a file, by its path.
+pub fn read(
+    ask: &LanguageAsk,
+    at: &Place,
+    answer: Value,
+    find: &dyn Fn(&str) -> Result<Source, Failure>,
+) -> Result<Response, Refusal> {
+    match ask {
+        LanguageAsk::Complete => completions(answer, at.point, &find(&at.path)?),
+        LanguageAsk::Definition => locations(answer, find),
+        LanguageAsk::Rename { .. } => rename(answer, find),
+    }
+}
+
+fn completions(answer: Value, caret: Point, source: &Source) -> Result<Response, Refusal> {
+    let mut items = match parse(answer)? {
+        None => vec![],
+        Some(Completions::Plain(items) | Completions::Noted { items }) => items,
+    };
+    // TypeScript lists names that need an import, but leaves the import out. Choosing one would insert broken code.
+    items.retain(|item| item.data.get("autoImport").is_none());
+    items.sort_by(|a, b| order(a).cmp(order(b)));
+
+    let word = Point { utf16: word_start(&source.text, caret), ..caret };
+    let completions = items.into_iter().map(|item| completion(item, word, caret)).collect::<Result<Vec<_>, _>>()?;
+    check_points(source, completions.iter().flat_map(|completion| &completion.edits).flat_map(both_ends))?;
+    Ok(Response::Completions(completions))
+}
+
+/// Servers put the best suggestion first by giving it the text that sorts first.
+fn order(item: &CompletionItem) -> &str {
+    item.sort_text.as_ref().unwrap_or(&item.label)
+}
+
+/// A server may leave out what to replace. Then it is the word before the caret.
+fn completion(item: CompletionItem, word: Point, caret: Point) -> Result<Completion, Refusal> {
+    let main = match item.text_edit {
+        Some(edit) => text_edit(edit),
+        None => TextEdit { start: word, end: caret, insert: item.insert_text.unwrap_or_else(|| item.label.clone()) },
+    };
+    let mut edits = vec![main];
+    edits.extend(item.additional_text_edits.into_iter().map(text_edit));
+    Ok(Completion { label: item.label, detail: item.detail, edits: in_order(edits)? })
+}
+
+/// The column where the word that ends at the caret starts.
+fn word_start(text: &str, caret: Point) -> u32 {
+    let line = lines(text).nth(caret.line as usize).unwrap_or_default();
+    let mut column = 0;
+    let mut start = 0;
+    for character in line.chars() {
+        if column >= caret.utf16 {
+            break;
+        }
+        column += character.len_utf16() as u32;
+        if !(character.is_alphanumeric() || character == '_') {
+            start = column;
+        }
+    }
+    start
+}
+
+fn locations(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Result<Response, Refusal> {
+    let locations = match parse(answer)? {
+        None => vec![],
+        Some(Locations::One(location)) => vec![location],
+        Some(Locations::Many(locations)) => locations,
+    };
+    let mut found = vec![];
+    // Each place takes a look into its file, and nobody reads through more of them than this.
+    for location in locations.into_iter().take(100) {
+        // A server can point into something that is not a file, such as code it made up. There is nothing to open then.
+        let Some(path) = to_path(&location.uri, HERE) else { continue };
+        let source = find(&path)?;
+        let (start, end) = (location.range.start.into(), location.range.end.into());
+        check_order(start, end)?;
+        check_points(&source, [start, end])?;
+        found.push(Location { path: source.path, start, end });
+    }
+    Ok(Response::Locations(found))
+}
+
+fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Result<Response, Refusal> {
+    let answer: WorkspaceEdit = parse(answer)?.unwrap_or_default();
+    let mut edits_by_address = answer.changes;
+    for change in answer.document_changes {
+        match change {
+            DocumentChange::Edits { text_document, edits } => {
+                edits_by_address.entry(text_document.uri).or_default().extend(edits);
+            }
+            DocumentChange::File { kind } => {
+                return Err(failed(format!("This rename would also {kind} a file, which superedit does not do.")));
+            }
+        }
+    }
+
+    let mut files: BTreeMap<String, FileEdits> = BTreeMap::new();
+    for (address, edits) in edits_by_address {
+        let path = to_path(&address, HERE).ok_or_else(|| failed(format!("This rename would change {address}.")))?;
+        let source = find(&path)?;
+        let edits = in_order(edits.into_iter().map(text_edit).collect())?;
+        check_points(&source, edits.iter().flat_map(both_ends))?;
+        let file = FileEdits { path: source.path, base: source.base, edits };
+        if let Some(twice) = files.insert(file.path.clone(), file) {
+            return Err(Refusal::Broken(format!("it listed {} twice", twice.path)));
+        }
+    }
+    if files.values().all(|file| file.edits.is_empty()) {
+        return Err(failed("There is nothing to rename here.".into()));
+    }
+    Ok(Response::Rename { files: files.into_values().collect(), warning: None })
+}
+
+fn failed(reason: String) -> Refusal {
+    Refusal::Failed(Failure::Failed(reason))
+}
+
+/// Reads an answer. Servers answer `null` when they found nothing.
+fn parse<T: DeserializeOwned>(answer: Value) -> Result<Option<T>, Refusal> {
+    serde_json::from_value(answer).map_err(|error| Refusal::Broken(unreadable(&error)))
+}
+
+/// What to say about a server whose message has the wrong form.
+pub(crate) fn unreadable(error: &serde_json::Error) -> String {
+    format!("it sent a message we cannot read: {error}")
+}
+
+fn text_edit(edit: Edit) -> TextEdit {
+    TextEdit { start: edit.range.start.into(), end: edit.range.end.into(), insert: edit.new_text }
+}
+
+fn both_ends(edit: &TextEdit) -> [Point; 2] {
+    [edit.start, edit.end]
+}
+
+/// Sorts edits from top to bottom, and refuses them if two touch the same text.
+fn in_order(mut edits: Vec<TextEdit>) -> Result<Vec<TextEdit>, Refusal> {
+    edits.sort_by_key(both_ends);
+    for edit in &edits {
+        check_order(edit.start, edit.end)?;
+    }
+    match edits.is_sorted_by(|above, below| above.end <= below.start) {
+        true => Ok(edits),
+        false => Err(Refusal::Broken("it sent two edits of the same text".into())),
+    }
+}
+
+fn check_order(start: Point, end: Point) -> Result<(), Refusal> {
+    match start <= end {
+        true => Ok(()),
+        false => Err(Refusal::Broken("it sent a range that ends before it starts".into())),
+    }
+}
+
+/// Refuses points that are not in the text.
+///
+/// Open files are exactly as we sent them, so a wrong point there is the server's fault.
+/// A file on disk may have changed after the server read it.
+fn check_points(source: &Source, points: impl IntoIterator<Item = Point>) -> Result<(), Refusal> {
+    match (all_exist(&source.text, points.into_iter().collect()), source.base) {
+        (true, _) => Ok(()),
+        (false, Base::Disk(_)) => Err(Refusal::Failed(Failure::Stale)),
+        (false, Base::Version(_)) => {
+            Err(Refusal::Broken(format!("it sent a place outside the text of {}", source.path)))
+        }
+    }
+}
+
+/// Whether every point is a place in the text: its line exists, and it is not in the middle of a character.
+///
+/// A column past the end of its line is fine. The protocol says it means the end.
+/// This goes through the text once however many points there are, because answers can have many thousands.
+fn all_exist(text: &str, mut points: Vec<Point>) -> bool {
+    points.sort_unstable();
+    let mut lines = lines(text).enumerate();
+    points.chunk_by(|a, b| a.line == b.line).all(|same_line| {
+        let Some((_, line)) = lines.find(|(number, _)| *number == same_line[0].line as usize) else { return false };
+        let middles = middles_of_characters(line);
+        same_line.iter().all(|point| middles.binary_search(&point.utf16).is_err())
+    })
+}
+
+/// The columns that are inside a character. Characters such as emoji take two columns.
+fn middles_of_characters(line: &str) -> Vec<u32> {
+    let mut middles = vec![];
+    let mut column = 0;
+    for character in line.chars() {
+        if character.len_utf16() == 2 {
+            middles.push(column + 1);
+        }
+        column += character.len_utf16() as u32;
+    }
+    middles
+}
+
+/// Splits text into lines the way the protocol does: after `\n`, `\r\n` or `\r`.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let Some(end) = text.find(['\n', '\r']) else { return rest.take() };
+        let ending = if text[end..].starts_with("\r\n") { 2 } else { 1 };
+        rest = Some(&text[end + ending..]);
+        Some(&text[..end])
+    })
+}

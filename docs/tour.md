@@ -10,7 +10,7 @@ superedit is one program that will run as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through a pipe. The interface exists today, as an empty window. The document it will show is ready. So is the backend, but the
-program does not start it yet.
+program does not start it yet. The language server client waits for the backend to use it.
 
 ## Starting the program
 
@@ -132,3 +132,22 @@ The backend will call this crate when the user starts the debugger. It already w
    If a whole folder is gone, or something else took its place, only the folder may be named. What is there now is reported after that.
 4. If changes were missed, or cannot be seen, a `Tool` event for the "file watcher" says so. The same happens when the open folder is gone.
    If it comes back, it is watched only after the interface opens it again.
+
+## Asking a language server
+
+A language server is a separate program that knows one programming language. The backend will run a `Client` for each language in use.
+As an example, someone renames a function in a Rust file.
+
+1. [`Client::start`](../crates/lsp/src/lib.rs) runs `rust-analyzer` and starts a thread for its [`Session`](../crates/lsp/src/session.rs).
+   Everything below happens in that thread. [`Process`](../crates/lsp/src/process.rs) moves the bytes, on threads of its own.
+2. `Client::sync` passes on each document's newest text, and `Client::request` the question: this place, this new name.
+3. The session puts the question in `waiting`. A server that is asked for a rename too early misses files without a word, so
+   [`Server`](../crates/lsp/src/server.rs) decides when this one is ready. That is the part where the five servers differ most.
+4. When it is time, the question moves to `calls` and goes to the server. Whatever happens now, it gets exactly one answer:
+   the server's, or the reason why there is none.
+5. The server answers with a list of places. [`answer::read`](../crates/lsp/src/answer.rs) checks that each exists in the current text of its file,
+   and refuses the whole answer otherwise. The session also refuses it if one of those files has changed since the question.
+6. The interface gets the edits of each file, together with the version of the text they belong to. If the server could not see the whole
+   project, a warning says so.
+
+Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
