@@ -44,7 +44,7 @@ proptest! {
 
     #[test]
     fn a_journal_cut_at_any_byte_gives_a_text_that_was_on_screen(actions in prop::collection::vec(any::<u8>(), 0..30)) {
-        let crashed = Crashed::new(&state("cut"), &actions);
+        let mut crashed = Crashed::new(&state("cut"), &actions);
         for length in 0..=crashed.bytes.len() {
             crashed.check_cut(length);
         }
@@ -56,7 +56,7 @@ proptest! {
         garbage in prop::collection::vec(prop_oneof![Just(0), Just(b'\n'), Just(b'1'), any::<u8>()], 1..5),
         places in prop::collection::vec(any::<prop::sample::Index>(), 20),
     ) {
-        let crashed = Crashed::new(&state("overwritten"), &actions);
+        let mut crashed = Crashed::new(&state("overwritten"), &actions);
         for place in places {
             crashed.check_overwritten(place.index(crashed.bytes.len()), &garbage);
         }
@@ -78,14 +78,17 @@ fn a_crash_while_a_journal_is_replaced_loses_nothing() {
     for length in 0..=new_bytes.len() {
         let crashed = state("replaced-crashed");
         let journals = Journals::new(&crashed).unwrap();
-        let folder = crashed.join("journals/some document");
+        let folder = crashed.join(format!("journals/crash {length}"));
         fs::create_dir(&folder).unwrap();
         fs::write(folder.join("lock"), "").unwrap();
         fs::write(folder.join("0"), &old_bytes).unwrap();
         fs::write(folder.join("1"), &new_bytes[..length]).unwrap();
         let recovery = journals.recover::<u64>("/project").unwrap();
+        assert!(recovery.damaged.is_empty(), "nothing was lost");
         let expected = if length == new_bytes.len() { newer.clone() } else { document("still old".into()) };
         assert_eq!(recovery.documents[0].0, expected, "after {length} bytes");
+        // A window that let go of file 1 may still sync it, and that deletes files with lower numbers.
+        assert!(folder.join("2").exists());
     }
 }
 
@@ -164,6 +167,8 @@ fn one_bad_journal_does_not_hide_the_others() {
     let journals = Journals::new(&state).unwrap();
     drop(journals.create(&document("bad".into())).unwrap());
     let bad = only_journal(&state);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("nowhere", bad.join("1")).unwrap();
     // A folder cannot be read as a file, on any system.
     fs::remove_file(bad.join("0")).unwrap();
     fs::create_dir(bad.join("0")).unwrap();
@@ -176,6 +181,53 @@ fn one_bad_journal_does_not_hide_the_others() {
 }
 
 #[test]
+fn a_journal_damaged_twice_leaves_two_copies() {
+    let state = state("twice");
+    let journals = Journals::new(&state).unwrap();
+    let mut journal = journals.create(&document("text".into())).unwrap();
+    for damage in ["first\n", "second\n"] {
+        drop(journal);
+        let folder = only_journal(&state);
+        let mut files = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path());
+        let file = files.find(|path| !path.ends_with("lock")).unwrap();
+        let content = fs::read_to_string(&file).unwrap();
+        fs::write(&file, content + damage).unwrap();
+        let mut recovery = journals.recover::<u64>("/project").unwrap();
+        assert!(fs::read_to_string(&recovery.damaged[0]).unwrap().ends_with(damage));
+        journal = recovery.documents.remove(0).1;
+    }
+    let copies = fs::read_dir(state.join("journals")).unwrap().map(|entry| entry.unwrap().path());
+    assert_eq!(copies.filter(|path| path.extension().is_some_and(|extension| extension == "damaged")).count(), 2);
+}
+
+/// Without its folder, a file can be written but not synced: the names in the folder are part of it.
+#[cfg(unix)]
+#[test]
+fn a_failed_sync_stops_the_journal_until_it_is_replaced() {
+    let state = state("sync-failed");
+    let journals = Journals::new(&state).unwrap();
+    let mut journal = journals.create(&document("old".into())).unwrap();
+    let folder = only_journal(&state);
+    fs::rename(&folder, state.join("elsewhere")).unwrap();
+    while journal.append(&typed("x")).is_ok() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    fs::rename(state.join("elsewhere"), &folder).unwrap();
+    let size = fs::metadata(folder.join("0")).unwrap().len();
+    journal.append(&typed("told only once")).unwrap();
+    assert_eq!(fs::metadata(folder.join("0")).unwrap().len(), size);
+
+    journal.replace(&document("new".into())).unwrap();
+    journal.append(&typed("very ")).unwrap();
+    while folder.join("0").exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    journal.append(&typed("very ")).unwrap();
+    drop(journal);
+    assert_eq!(recover(&journals, "/project"), [document("very very new".into())]);
+}
+
+#[test]
 fn a_deleted_journal_is_gone() {
     let state = state("deleted");
     let journals = Journals::new(&state).unwrap();
@@ -184,6 +236,8 @@ fn a_deleted_journal_is_gone() {
     let folder = only_journal(&state);
     journal.delete().unwrap();
     assert!(!folder.exists());
+    // Another window can look when only the lock is gone yet.
+    fs::create_dir(folder).unwrap();
     assert_eq!(recover(&journals, "/project"), []);
 }
 

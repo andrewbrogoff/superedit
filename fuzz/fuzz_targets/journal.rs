@@ -13,7 +13,7 @@ mod session;
 fuzz_target!(|input: (u16, [u8; 4], &[u8])| {
     let (place, garbage, actions) = input;
     let state = std::env::temp_dir().join(format!("superedit-fuzz-journal-{}", std::process::id()));
-    let crashed = damage::Crashed::new(&state, &actions[..actions.len().min(400)]);
+    let mut crashed = damage::Crashed::new(&state, &actions[..actions.len().min(400)]);
     let place = usize::from(place) % crashed.bytes.len();
     crashed.check_overwritten(place, &garbage);
     crashed.check_cut(place);

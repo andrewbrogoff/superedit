@@ -64,10 +64,10 @@ It is a small crate of its own, so that its tests and its fuzz target need not b
 - Each document has a folder with a random name, which holds its files and a separate lock file. So its path does not matter, and the lock stays while files come and go.
 - A line is written with `write_all`, ending in a newline. Recovery replays complete lines and stops at the first incomplete one.
 - After `Saved`, the journal is deleted only if the buffer is clean. Otherwise it is atomically replaced by one based on the current text and new stamp:
-  a second file is written beside the first, and counts as soon as its header is complete. The first is deleted once the second is synced, so a power cut finds one of them whole.
-- If an append fails, appending stops and a lasting warning says recovery is off, until a complete new journal has been written.
+  a second file is written beside the first, and counts as soon as its header is complete. The first is deleted once the second is synced, together with its folder, so a power cut finds one of them whole.
+- If an append or a sync fails, appending stops and a lasting warning says recovery is off, until a complete new journal has been written.
 - Journals are private to the user (0600 on Unix) and locked with `File::try_lock`, so a second window cannot take a live one. Typing never asks for a sync. On btrfs it can still have to wait for one, see section 2.
-- A damaged journal is kept under another name, and the user is told where it is.
+- A damaged journal is kept under another name, and the user is told where it is. There are no checksums: damage that still reads as a valid change is not noticed.
 - Opening a folder opens its unlocked journals as unsaved tabs, including files outside it that were edited while it was open. The base stamp still guards the next save.
 
 **Whole snapshots, not patches.** The interface sends a document's full text 50 ms after the last edit, and always before a

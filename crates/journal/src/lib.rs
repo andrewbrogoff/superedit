@@ -13,7 +13,8 @@
 //! ```
 //!
 //! The newest file with a complete first line counts. An older one is deleted only once a newer one is safely on disk, so there
-//! is a usable file at every moment. This file writes journals, and `recovery` reads them.
+//! is a usable file at every moment. A damaged file is kept, as `journals/5d1f09c2ab734e60.<random number>.damaged`. Damage that
+//! still reads as a valid change is not noticed. This file writes journals, and `recovery` reads them.
 
 mod recovery;
 
@@ -25,6 +26,7 @@ use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -66,8 +68,7 @@ impl Journals {
 
     /// Starts the journal of a document. `document` holds the text before the first change that will be appended.
     pub fn create<Stamp: Serialize>(&self, document: &Document<Stamp>) -> io::Result<Journal> {
-        // The standard library gives each `RandomState` its own random keys, which makes this a random number.
-        let folder = self.folder.join(format!("{:016x}", RandomState::new().hash_one(())));
+        let folder = self.folder.join(random_name());
         fs::create_dir(&folder)?;
         let lock = create_private(&folder.join("lock"))?;
         lock.lock()?;
@@ -91,8 +92,14 @@ pub struct Journal {
     /// The name of the file in use.
     number: u64,
     /// The file in use, or `None` after an append failed.
-    file: Option<Arc<File>>,
+    file: Option<Arc<OpenFile>>,
     written: mpsc::Sender<Written>,
+}
+
+/// The file that a journal writes to and the sync thread syncs.
+struct OpenFile {
+    file: File,
+    sync_failed: AtomicBool,
 }
 
 impl Journal {
@@ -100,9 +107,13 @@ impl Journal {
     ///
     /// After an error, recovery gives back the text as it was before this change. Later changes are then ignored, without
     /// another error, until [`Journal::replace`] succeeds: replaying them without this one would produce a wrong text.
+    /// If earlier changes could not be synced, the next one gets the error.
     pub fn append(&mut self, change: &Change) -> io::Result<()> {
         if let Some(file) = self.file.take() {
-            write_line(&file, change)?;
+            if file.sync_failed.load(Ordering::Relaxed) {
+                return Err(io::Error::other("the last edits could not be put on the disk"));
+            }
+            write_line(&file.file, change)?;
             self.use_file(file);
         }
         Ok(())
@@ -123,7 +134,7 @@ impl Journal {
         fs::remove_dir_all(&self.folder)
     }
 
-    /// Writes the first line of a new file, and uses that file from now on.
+    /// Writes the first line of a new file, and switches to it.
     fn start_file<Stamp: Serialize>(&mut self, number: u64, document: &Document<Stamp>) -> io::Result<()> {
         let path = self.folder.join(number.to_string());
         let file = create_private(&path)?;
@@ -132,13 +143,18 @@ impl Journal {
             let _ = fs::remove_file(path);
             return Err(error);
         }
-        self.number = number;
-        self.use_file(Arc::new(file));
+        self.switch_to(number, file);
         Ok(())
     }
 
+    /// Uses another file from now on.
+    fn switch_to(&mut self, number: u64, file: File) {
+        self.number = number;
+        self.use_file(Arc::new(OpenFile { file, sync_failed: AtomicBool::new(false) }));
+    }
+
     /// Uses this file for the next change, and has it synced.
-    fn use_file(&mut self, file: Arc<File>) {
+    fn use_file(&mut self, file: Arc<OpenFile>) {
         self.file = Some(Arc::clone(&file));
         let written = Written { folder: self.folder.clone(), number: self.number, file };
         self.written.send(written).expect("the sync thread runs as long as there is a journal");
@@ -149,7 +165,7 @@ impl Journal {
 struct Written {
     folder: PathBuf,
     number: u64,
-    file: Arc<File>,
+    file: Arc<OpenFile>,
 }
 
 /// Syncs the files that were written to, all of them about once a second. Ends when nobody can write any more.
@@ -161,12 +177,25 @@ fn sync_written(written: &mpsc::Receiver<Written>) {
             newest.insert(next.folder, (next.number, next.file));
         }
         for (folder, (number, file)) in newest {
-            // An error here means only that a power cut could still lose the edits, so the older files stay.
-            if file.sync_data().is_ok() {
+            if sync(&folder, &file.file).is_err() {
+                file.sync_failed.store(true, Ordering::Relaxed);
+            }
+            // Linux reports a failed sync only once, so after one failure a later success proves nothing.
+            if !file.sync_failed.load(Ordering::Relaxed) {
                 delete_older(&folder, number);
             }
         }
     }
+}
+
+/// Puts a file on the disk, and then the names in its folder: on btrfs, a power cut could otherwise take away the lock file.
+fn sync(folder: &Path, file: &File) -> io::Result<()> {
+    file.sync_data()?;
+    // Windows does not let us open a folder.
+    if cfg!(unix) {
+        File::open(folder)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Deletes the files that the one called `number` replaces.
@@ -175,6 +204,12 @@ fn delete_older(folder: &Path, number: u64) {
     for older in file_numbers(folder).unwrap_or_default().range(..number) {
         let _ = fs::remove_file(folder.join(older.to_string()));
     }
+}
+
+/// A name that no other journal has.
+fn random_name() -> String {
+    // The standard library gives each `RandomState` its own random keys, which makes this a random number.
+    format!("{:016x}", RandomState::new().hash_one(()))
 }
 
 /// The names of the files in a document's folder, apart from the lock.

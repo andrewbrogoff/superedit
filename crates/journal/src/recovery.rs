@@ -1,11 +1,10 @@
 //! Finds the journals that a crashed window left behind, and turns each back into a document.
 
-use crate::{Document, Journal, Journals, file_numbers};
+use crate::{Document, Journal, Journals, file_numbers, random_name};
 use serde::de::DeserializeOwned;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use text::{Buffer, Change, Group};
 
 /// What was found for one folder.
@@ -13,7 +12,8 @@ pub struct Recovery<Stamp> {
     /// The unsaved documents, each with its last text. Its journal goes on from exactly that text.
     pub documents: Vec<(Document<Stamp>, Journal)>,
     /// What could not be read, or only in part. Nothing here was thrown away, and the user should be told where it is.
-    /// A damaged journal can belong to another folder if the damage hides that.
+    /// A damaged journal can belong to another folder if the damage hides that. Damage that still reads as a valid change
+    /// is not noticed.
     pub damaged: Vec<PathBuf>,
 }
 
@@ -22,7 +22,7 @@ impl Journals {
     pub fn recover<Stamp: DeserializeOwned>(&self, folder: &str) -> io::Result<Recovery<Stamp>> {
         // One window at a time. Each briefly locks the journals of other folders too, to see whose they are, and a window
         // that is looking for those at the same moment would take them for journals in use.
-        let turn = File::options().write(true).create(true).truncate(true).open(self.folder.join("turn"))?;
+        let turn = File::options().write(true).create(true).truncate(false).open(self.folder.join("turn"))?;
         turn.lock()?;
 
         let mut recovery = Recovery { documents: Vec::new(), damaged: Vec::new() };
@@ -33,8 +33,10 @@ impl Journals {
             }
             match self.recover_one(&journal, folder, &mut recovery.damaged) {
                 Ok(found) => recovery.documents.extend(found),
-                // Another window has it open, or deleted it just now.
-                Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::NotFound) => {}
+                // Another window has it open.
+                Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+                // Another window deleted it just now, which starts with the lock.
+                Err(_) if matches!(fs::exists(journal.join("lock")), Ok(false)) => {}
                 Err(_) => recovery.damaged.push(journal),
             }
         }
@@ -50,13 +52,18 @@ impl Journals {
     ) -> io::Result<Option<(Document<Stamp>, Journal)>> {
         let lock = File::options().write(true).open(journal.join("lock"))?;
         lock.try_lock()?;
-        for number in file_numbers(journal)?.into_iter().rev() {
+        let numbers = file_numbers(journal)?;
+        let Some(newest) = numbers.last() else { return Ok(None) };
+        for number in numbers.iter().rev() {
             let path = journal.join(number.to_string());
-            let kept = journal.with_extension(format!("{number}.damaged"));
+            let kept = journal.with_extension(format!("{}.damaged", random_name()));
             let mut file = File::options().read(true).write(true).open(&path)?;
             let Some(replayed) = replay::<Stamp>(&mut BufReader::new(&file))? else {
-                fs::rename(&path, &kept)?;
-                damaged.push(kept);
+                // If even the first line is incomplete, the file was still being started, and nothing relied on it yet.
+                if fs::read(&path)?.contains(&b'\n') {
+                    fs::rename(&path, &kept)?;
+                    damaged.push(kept);
+                }
                 continue;
             };
             if replayed.document.folder != folder {
@@ -70,10 +77,14 @@ impl Journals {
             file.set_len(replayed.good_bytes)?;
             file.seek(SeekFrom::End(0))?;
 
-            let (folder, written) = (journal.to_path_buf(), self.written.clone());
-            let mut journal = Journal { lock, folder, number, file: None, written };
-            journal.use_file(Arc::new(file));
-            return Ok(Some((replayed.document, journal)));
+            // A window that let go of this journal may still sync a newer file, and then delete all with lower numbers.
+            let number = newest + 1;
+            fs::rename(&path, journal.join(number.to_string()))?;
+
+            let written = self.written.clone();
+            let mut recovered = Journal { lock, folder: journal.to_path_buf(), number, file: None, written };
+            recovered.switch_to(number, file);
+            return Ok(Some((replayed.document, recovered)));
         }
         Ok(None)
     }
