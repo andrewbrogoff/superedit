@@ -89,9 +89,10 @@ fn a_server_that_breaks_is_given_up_and_every_question_is_answered_once() {
 fn an_answer_that_comes_twice_ends_the_server() {
     let folder = Folder::with(&[]);
     let (mut fake, question) = with_open_questions(&folder, "");
-    fake.reply(&question, Value::Null);
-    assert_eq!(fake.answer_to(2), Ok(Response::Locations(vec![])));
-    fake.reply(&question, Value::Null);
+    let place = json!({ "uri": folder.address("a.rs"), "range": range(0, 0, 0) });
+    fake.reply(&question, place.clone());
+    assert!(matches!(fake.answer_to(2), Ok(Response::Locations(_))));
+    fake.reply(&question, place);
     fake.hang_up();
     // The other questions fail now. The second is not answered again.
     let mut failed = [fake.next_news(), fake.next_news(), fake.next_news()].map(|news| match news {

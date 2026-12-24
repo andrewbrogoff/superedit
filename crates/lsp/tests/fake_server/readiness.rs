@@ -1,7 +1,7 @@
 //! When a rename is asked, and which warning comes with it. The design document says why each server needs its own rule.
 //! Here the test decides when the server is ready. `real_servers.rs` checks the same rules against the real ones.
 
-use crate::fake::{CONTENT_MODIFIED, Fake, edit, rename};
+use crate::fake::{CONTENT_MODIFIED, Fake, edit, range, rename};
 use crate::folder::Folder;
 use protocol::{Failure, LanguageAsk, Response};
 use serde_json::{Value, json};
@@ -237,6 +237,40 @@ fn a_question_that_a_change_interrupts_is_asked_again() {
         fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
         assert_eq!(fake.answer_to(3), Err(Failure::Stale));
     }
+}
+
+/// rust-analyzer answers at once, also while it loads the project. It just finds nothing then.
+#[test]
+fn a_definition_that_is_not_found_while_the_project_loads_is_asked_for_again() {
+    let folder = Folder::with(&[("a.rs", "old")]);
+    let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
+    let mut fake = Fake::start("rust-analyzer", &folder);
+    let place = json!([{ "uri": address, "range": range(0, 0, 3) }]);
+    let is_found = |answer: Result<Response, Failure>| match answer {
+        Ok(Response::Locations(found)) => !found.is_empty(),
+        other => panic!("{other:?}"),
+    };
+    fake.open(&path, 1, "old");
+    // One that is found already does not wait.
+    fake.ask(1, &path, (0, 0), LanguageAsk::Definition);
+    let question = fake.expect("textDocument/definition");
+    fake.reply(&question, place.clone());
+    assert!(is_found(fake.answer_to(1)));
+
+    fake.ask(2, &path, (0, 0), LanguageAsk::Definition);
+    let question = fake.expect("textDocument/definition");
+    fake.reply(&question, json!([]));
+    assert!(is_silent(&mut fake));
+    fake.notify("experimental/serverStatus", json!({ "quiescent": true, "health": "ok" }));
+    let question = fake.expect("textDocument/definition");
+    fake.reply(&question, place);
+    assert!(is_found(fake.answer_to(2)));
+
+    // Now there really is none.
+    fake.ask(3, &path, (0, 0), LanguageAsk::Definition);
+    let question = fake.expect("textDocument/definition");
+    fake.reply(&question, json!([]));
+    assert!(!is_found(fake.answer_to(3)));
 }
 
 #[test]
