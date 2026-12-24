@@ -53,7 +53,13 @@ Rules for all of it:
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
 
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
-- Until `commands` lands, Ctrl+W and Ctrl+Y do nothing. People press Ctrl+W several times to extend a selection, and would close several tabs.
+- A command on lines takes the lines that hold a caret or a part of a selection. Lines next to each other move and are copied as one block.
+- Tab indents if a selection reaches over several lines, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.
+  So Shift+Tab does not leave the editor. One level is what the lines around have, or else what is usual for the language.
+- HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
+  a longer comment, nothing happens: these comments cannot be inside each other. A script or a style in HTML gets the comments of its own language.
+  In files of other languages, Ctrl+/ does nothing.
+- Known limit: inside the tags of a `.jsx` file, Ctrl+/ writes `//`, which is not a comment there.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.
 - Ctrl twice: the second press is held, and then each Up or Down adds a caret. It ends when Ctrl is let go or the editor loses the focus.

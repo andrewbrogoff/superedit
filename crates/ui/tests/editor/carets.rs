@@ -61,7 +61,7 @@ fn a_mac_uses_command_for_commands_and_option_for_words() {
     screen.press("alt-backspace").shows("one |").press("cmd-z").shows("one two|").press("cmd-shift-z").shows("one |");
     screen.press("cmd-a").shows("[one |").press("cmd-c right cmd-v").shows("one one |");
     screen.press("home alt-delete").shows("| one ").press("cmd-a cmd-x").shows("|");
-    screen.press("cmd-v enter").shows(" one \n|");
+    screen.press("cmd-v enter").shows(" one \n |");
 }
 
 #[test]
@@ -116,7 +116,8 @@ fn up_and_down_add_carets_only_while_a_key_is_held_that_was_pressed_twice() {
         let (up, down) = (format!("{name}-up"), format!("{name}-down"));
         screen.holds(other).holds(Modifiers::none()).holds(other);
         screen.press(&format!("{other_name}-up")).holds(Modifiers::none()).shows("a\nb\n|c\nd\ne");
-        screen.holds(key).press(&up).holds(Modifiers::none()).shows("a\nb\n|c\nd\ne");
+        // On a Mac, this also extends the selection, and `home` takes that back.
+        screen.holds(key).press(&up).holds(Modifiers::none()).press("home").shows("a\nb\n|c\nd\ne");
 
         screen.holds(key).holds(Modifiers::none()).holds(key);
         screen.press(&up).press(&down).press(&up).shows("|a\n|b\n|c\n|d\ne");
@@ -124,7 +125,7 @@ fn up_and_down_add_carets_only_while_a_key_is_held_that_was_pressed_twice() {
         screen.holds(key | Modifiers::shift()).holds(key).press(&down).shows("|a\n|b\n|c\n|d\n|e");
         screen.press("escape").shows("a\nb\nc\nd\n|e");
         screen.holds(key | Modifiers::shift()).holds(Modifiers::shift()).holds(Modifiers::none());
-        screen.holds(key).press(&up).shows("a\nb\nc\nd\n|e");
+        screen.holds(key).press(&up).press("home").shows("a\nb\nc\nd\n|e");
     }
 }
 

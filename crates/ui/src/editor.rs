@@ -1,10 +1,11 @@
 //! The editor: a view that shows one document and changes it.
 //!
 //! The text itself is in a [`Document`], which writes every change to disk at once. This file connects it to the keyboard. The other
-//! files add to the same [`Editor`]: `mouse` for the mouse, `input` for typed characters and input methods, and `drawing` for painting.
+//! files add to the same [`Editor`]: `mouse` for the mouse, `input` for typed characters and input methods, `commands` for commands on code,
+//! and `drawing` for painting.
 //!
 //! Every edit ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse and
-//! "select all" do not, because there the view should stay where it is.
+//! what selects a large part of the text do not, because there the view should stay where it is.
 
 use crate::document::Document;
 use crate::drawing::{self, Screen};
@@ -28,20 +29,19 @@ use text::{Buffer, Change, Edit, Group, MAX_BYTES, Motion, Point, Selection};
 /// Typing goes into one undo step until there is a pause this long.
 const PAUSE: Duration = Duration::from_secs(1);
 
-/// What the Tab key types.
-const TAB: &str = "    ";
-
 /// A view that shows one document and lets the user change it.
 pub struct Editor {
     pub(crate) document: Document,
-    highlighter: Option<Highlighter>,
+    pub(crate) highlighter: Option<Highlighter>,
     /// Whether another thread is reading the document for its colours.
-    parsing: bool,
+    pub(crate) parsing: bool,
     pub(crate) focus: FocusHandle,
     /// Of the sign on its tab that closes it.
     pub(crate) close_focus: FocusHandle,
     /// The caret that the view and the input method follow, as an index into the buffer's selections. Escape keeps it.
     pub(crate) lead: usize,
+    /// The selections after each step of extending them, with the version of the text. The first are those from before.
+    pub(crate) extended: Vec<(u64, Vec<Selection>)>,
     /// `Some` while the user holds the key with which Up and Down add carets. It ends that if the editor or the window loses
     /// the keyboard, because then nobody says that the key was let go.
     adding_carets: Option<Subscription>,
@@ -69,7 +69,7 @@ impl EventEmitter<Edited> for Editor {}
 
 /// Edits that are done many times in a row.
 #[derive(Clone, Copy, PartialEq)]
-enum Burst {
+pub(crate) enum Burst {
     Typing,
     Deleting,
 }
@@ -93,6 +93,7 @@ impl Editor {
             focus: cx.focus_handle(),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             lead: 0,
+            extended: Vec::new(),
             adding_carets: None,
             burst: None,
             composing: Vec::new(),
@@ -240,8 +241,13 @@ impl Editor {
 
     fn select_all(&mut self, _: &keys::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.select(vec![Selection { anchor: 0, head: self.document.len() }]);
+        self.selected_in_place(cx);
+    }
+
+    /// Follows up a new selection without scrolling to its end, so that the user still sees the same text.
+    pub(crate) fn selected_in_place(&mut self, cx: &mut Context<Self>) {
         self.drag = None;
-        cx.notify(); // Without scrolling to the end, so that the user still sees the same text.
+        cx.notify();
     }
 
     fn keep_one_caret(&mut self, _: &keys::KeepOneCaret, _: &mut Window, cx: &mut Context<Self>) {
@@ -324,14 +330,6 @@ impl Editor {
         self.finish_edit(change, window, cx);
     }
 
-    fn enter(&mut self, _: &keys::Enter, window: &mut Window, cx: &mut Context<Self>) {
-        self.type_text("\n", window, cx);
-    }
-
-    fn tab(&mut self, _: &keys::Tab, window: &mut Window, cx: &mut Context<Self>) {
-        self.type_text(TAB, window, cx);
-    }
-
     fn delete(&mut self, action: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         let group = self.group(Burst::Deleting, cx);
         let Some(change) = self.document.edit(|buffer| Some(buffer.delete(action.0, group))) else { return };
@@ -356,7 +354,7 @@ impl Editor {
     /// Says whether an edit belongs to the undo step of the last one: it is the same kind, and there was no pause.
     ///
     /// Typing and deleting are never joined. A letter that was typed and deleted again would leave a step that does nothing.
-    fn group(&mut self, burst: Burst, cx: &Context<Self>) -> Group {
+    pub(crate) fn group(&mut self, burst: Burst, cx: &Context<Self>) -> Group {
         let now = cx.background_executor().now();
         let last = self.burst.replace((burst, now));
         let joins = last.is_some_and(|(kind, time)| kind == burst && now.duration_since(time) < PAUSE);
@@ -369,7 +367,7 @@ impl Editor {
         self.finish_edit(change, window, cx);
     }
 
-    fn finish_edit(&mut self, change: Option<Change>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn finish_edit(&mut self, change: Option<Change>, window: &mut Window, cx: &mut Context<Self>) {
         match change {
             Some(change) => self.changed(&change, cx),
             // Every place comes from the document itself, so size is the only possible reason.
@@ -514,6 +512,17 @@ impl Render for Editor {
             .on_action(cx.listener(Self::add_caret_below))
             .on_action(cx.listener(Self::enter))
             .on_action(cx.listener(Self::tab))
+            .on_action(cx.listener(Self::unindent))
+            .on_action(cx.listener(Self::start_line_below))
+            .on_action(cx.listener(Self::duplicate_lines))
+            .on_action(cx.listener(Self::delete_lines))
+            .on_action(cx.listener(Self::move_lines_up))
+            .on_action(cx.listener(Self::move_lines_down))
+            .on_action(cx.listener(Self::comment_lines))
+            .on_action(cx.listener(Self::add_occurrence))
+            .on_action(cx.listener(Self::drop_occurrence))
+            .on_action(cx.listener(Self::extend_selection))
+            .on_action(cx.listener(Self::shrink_selection))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))

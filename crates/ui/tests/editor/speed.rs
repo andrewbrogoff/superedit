@@ -21,7 +21,7 @@ use ui::{Editor, Language};
 const FRAME: Duration = Duration::from_millis(16);
 
 /// Presses each key in turn, and returns the time that 95% of them did not exceed.
-fn measure(name: &str, text: &str, language: Option<Language>, turns: usize) -> Duration {
+fn measure(name: &str, text: &str, language: Option<Language>, keys: &[&'static str], turns: usize) -> Duration {
     let mut cx =
         HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), Arc::new(()), || {
             Ok(None)
@@ -39,7 +39,7 @@ fn measure(name: &str, text: &str, language: Option<Language>, turns: usize) -> 
 
     let mut times = Vec::new();
     for turn in 0..turns {
-        let key = Keystroke::parse(KEYS[turn % KEYS.len()]).unwrap();
+        let key = Keystroke::parse(keys[turn % keys.len()]).unwrap();
         let start = Instant::now();
         cx.update_window(window, |_, window, cx| {
             window.dispatch_keystroke(key, cx);
@@ -69,7 +69,7 @@ fn lines_of_code(count: usize) -> String {
 #[test]
 #[ignore = "needs a quiet computer and a release build"]
 fn a_hundred_thousand_lines_are_drawn_in_time() {
-    assert!(measure("100,000 lines", &lines_of_code(100_000), Some(Language::Rust), 300) < FRAME);
+    assert!(measure("100,000 lines", &lines_of_code(100_000), Some(Language::Rust), KEYS, 300) < FRAME);
 }
 
 #[test]
@@ -87,6 +87,17 @@ fn the_largest_documents_stay_usable() {
         ("one line of emoji", fill("👩‍👩‍👧‍👦👍🏽🇫🇷❤️ é"), None),
     ];
     for (name, text, language) in documents {
-        assert!(measure(name, &text, language, 60) < 2 * FRAME, "{name}");
+        assert!(measure(name, &text, language, KEYS, 60) < 2 * FRAME, "{name}");
+    }
+}
+
+/// Nobody does this many times in a row, so it may take longer than a frame.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
+    let text = lines_of_code(100_000);
+    for command in ["ctrl-/", "tab", "shift-tab", "ctrl-d", "ctrl-y", "ctrl-w"] {
+        let keys = ["ctrl-a", command, "ctrl-z"];
+        assert!(measure(command, &text, Some(Language::Rust), &keys, 9) < Duration::from_secs(1), "{command}");
     }
 }
