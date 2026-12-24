@@ -1,0 +1,147 @@
+//! Committing, with the hooks and signing the user set up, and without ever waiting for a terminal.
+
+use crate::sandbox::{HOSTILE, Sandbox, isolated};
+use protocol::{ChangeKind, GitRequest, Response, Side};
+
+fn commit(sandbox: &Sandbox, message: &str) -> String {
+    match sandbox.run(GitRequest::Commit { message: message.into() }) {
+        Ok(Response::Committed { id }) => id,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn refused_commit(sandbox: &Sandbox) -> String {
+    let reason = sandbox.failure(GitRequest::Commit { message: "message".into() });
+    assert_eq!(sandbox.git(&["for-each-ref"]), b"", "something was committed");
+    reason
+}
+
+#[test]
+fn part_of_a_file_is_committed_and_the_rest_stays() {
+    isolated(HOSTILE, &[], |sandbox| {
+        let old = "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n";
+        sandbox.commit("file", old);
+        sandbox.write("file", old.replace('a', "A").replace('j', "J"));
+        sandbox.apply_hunks("file", Side::Unstaged, &[1]);
+
+        // Lines that start with "#" are part of the message, and so is every letter.
+        let message = "Größe 😀\n\n#123 is fixed\n";
+        let id = commit(&sandbox, message);
+        assert_eq!(sandbox.git(&["rev-parse", "HEAD"]), format!("{id}\n").as_bytes());
+        assert_eq!(sandbox.git(&["cat-file", "blob", "HEAD:file"]), old.replace('j', "J").as_bytes());
+        assert_eq!(sandbox.git(&["show", "--no-patch", "--format=%B", "HEAD"]), format!("{message}\n").as_bytes());
+        assert_eq!(sandbox.status(), [(sandbox.path("file"), None, Some(ChangeKind::Modified))]);
+    });
+}
+
+#[test]
+fn everything_works_before_the_first_commit() {
+    isolated("", &[], |sandbox| {
+        assert_eq!(sandbox.status(), []);
+        sandbox.write("one", "1\n");
+        sandbox.write("two", "2\n");
+        for name in ["one", "two"] {
+            sandbox.apply_file(name, Side::Unstaged);
+            assert_eq!(sandbox.diff(name, Side::Staged).1.len(), 1);
+        }
+        sandbox.write("one", "1\nmore\n");
+        sandbox.apply_hunks("one", Side::Unstaged, &[0]);
+        assert_eq!(sandbox.staged("one"), b"1\nmore\n");
+        sandbox.apply_hunks("one", Side::Staged, &[0]);
+        sandbox.apply_file("two", Side::Staged);
+        let untracked = |name| (sandbox.path(name), None, Some(ChangeKind::Untracked));
+        assert_eq!(sandbox.status(), [untracked("one"), untracked("two")]);
+
+        sandbox.apply_file("one", Side::Unstaged);
+        commit(&sandbox, "first");
+        assert_eq!(sandbox.git(&["ls-tree", "--name-only", "HEAD"]), b"one\n");
+    });
+}
+
+#[test]
+fn a_commit_that_git_refuses_says_why() {
+    isolated("", &[], |sandbox| {
+        // Git prints this one as a normal answer, not as an error.
+        assert!(refused_commit(&sandbox).contains("nothing to commit"));
+        sandbox.write("file", "content\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        sandbox.hook("pre-commit", "echo on one side; echo on the other >&2; exit 1");
+        let reason = refused_commit(&sandbox);
+        assert!(reason.contains("on one side") && reason.contains("on the other"), "{reason}");
+    });
+}
+
+/// Git does not store content that it finds in the other place, and this commit would be broken without that place.
+#[test]
+fn a_commit_is_complete_even_if_git_was_told_of_another_store() {
+    isolated("", &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", "other/.git/objects")], |sandbox| {
+        sandbox.git(&["init", "--quiet", "other"]);
+        sandbox.git_with_input(&["-C", "other", "hash-object", "-w", "--stdin"], b"content\n");
+        sandbox.write("file", "content\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        commit(&sandbox, "message");
+        sandbox.git(&["fsck", "--full"]);
+    });
+}
+
+#[test]
+fn a_hook_sees_git_as_the_user_does() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("file.txt", "content\n");
+        sandbox.apply_file("file.txt", Side::Unstaged);
+        // Many hooks look for the staged files of one language like this.
+        sandbox.hook("pre-commit", "git diff --cached --name-only -- '*.txt' >&2; exit 1");
+        assert_eq!(refused_commit(&sandbox), "file.txt");
+    });
+}
+
+#[test]
+fn a_long_message_and_a_talkative_hook_do_not_block_each_other() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("file", "content\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        // Both are far larger than a pipe holds. Git runs the hook first, and only then reads the message.
+        sandbox.hook("pre-commit", "head -c 1000000 /dev/zero >&2");
+        let message = "long line\n".repeat(100_000);
+        commit(&sandbox, &message);
+        assert!(sandbox.git(&["show", "--no-patch", "--format=%B", "HEAD"]) == format!("{message}\n").as_bytes());
+    });
+}
+
+#[test]
+fn a_question_on_the_terminal_becomes_a_failure() {
+    isolated("", &[("GPG_TTY", "/dev/tty")], |sandbox| {
+        sandbox.write("file", "content\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        // A hook that needs a password from Git, as one that uses a private repository does.
+        sandbox.hook("pre-commit", "printf 'protocol=https\\nhost=example.invalid\\n\\n' | git credential fill");
+        assert!(refused_commit(&sandbox).contains("terminal prompts disabled"));
+        // GPG asks on the terminal that this variable names.
+        sandbox.hook("pre-commit", "echo \"GPG would ask on '$GPG_TTY'\"; exit 1");
+        assert!(refused_commit(&sandbox).contains("GPG would ask on ''"));
+    });
+}
+
+/// SSH has its own way to ask in a window, and must use that even if there is a terminal.
+#[cfg(unix)]
+#[test]
+fn a_locked_signing_key_is_unlocked_in_a_window_or_the_commit_fails() {
+    isolated("[gpg]\nformat = ssh\n[commit]\ngpgSign = true", &[("SSH_ASKPASS", "./ask")], |sandbox| {
+        let key = sandbox.path(".git/key");
+        let made = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "correct password", "-f", &key])
+            .status()
+            .unwrap();
+        assert!(made.success());
+        sandbox.git(&["config", "user.signingKey", &key]);
+        sandbox.write("file", "content\n");
+        sandbox.apply_file("file", Side::Unstaged);
+
+        sandbox.script("ask", "echo wrong password");
+        assert!(refused_commit(&sandbox).contains("incorrect passphrase"));
+        sandbox.script("ask", "echo correct password");
+        commit(&sandbox, "signed");
+        let content = String::from_utf8(sandbox.git(&["cat-file", "commit", "HEAD"])).unwrap();
+        assert!(content.contains("BEGIN SSH SIGNATURE"));
+    });
+}

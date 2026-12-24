@@ -44,6 +44,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "git"
+version = "0.1.0"
+dependencies = [
+ "protocol",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -189,6 +196,7 @@ checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
 name = "superedit-fuzz"
 version = "0.0.0"
 dependencies = [
+ "git",
  "libfuzzer-sys",
  "protocol",
  "text",

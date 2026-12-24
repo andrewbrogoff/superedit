@@ -15,6 +15,7 @@ unsafe_code = "forbid"
 missing_docs = "deny"
 
 [workspace.dependencies]
+protocol = { path = "crates/protocol" }
 text = { path = "crates/text" }
 ui = { path = "crates/ui" }
 ropey = { version = "1.6.1", default-features = false, features = ["cr_lines", "simd"] }
