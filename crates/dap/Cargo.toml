@@ -1,0 +1,27 @@
+[package]
+name = "dap"
+description = "Runs a program under a debugger: breakpoints, steps, stack and variables"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+proptest = "1"
+
+# A pretend debugger for the tests. It is a program of its own because a debugger is one.
+[[bin]]
+name = "fake_adapter"
+path = "tests/support/fake_adapter.rs"
+test = false
+doc = false

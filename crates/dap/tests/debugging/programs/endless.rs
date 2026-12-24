@@ -1,0 +1,16 @@
+//! Runs until the debugger ends it. The connection to the test shows when that happens.
+use std::io::{Read, Write};
+use std::{env, net::TcpStream, time::Duration};
+
+fn main() {
+    let port: u16 = env::args().nth(1).unwrap().parse().unwrap();
+    let mut connection = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    writeln!(connection, "{}", env::current_dir().unwrap().display()).unwrap();
+    connection.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
+    let mut turn = 0;
+    // If the test fails to end the program, it ends with the test, because the connection closes.
+    while connection.read(&mut [0]).is_err_and(|error| error.kind() != std::io::ErrorKind::ConnectionReset) {
+        turn += 1;
+        std::hint::black_box(&turn);
+    }
+}

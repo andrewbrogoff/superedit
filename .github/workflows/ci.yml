@@ -47,6 +47,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: Install Rust
         run: rustup toolchain install
+      - name: Install debuggers
+        run: ci/install-debuggers.sh "$RUNNER_TEMP/debuggers"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
@@ -60,10 +62,11 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         # Linux machines in CI have no screen, so the window opens on a virtual one.
+        # Some tests kill a program, which can leave a broken file of measurements. `--failure-mode all` leaves out only that file.
         # GitHub's Intel Mac cannot open windows: macOS asks its icon service about each one, and there it never answers.
         run: |
           ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} \
-          cargo llvm-cov --workspace --locked --lcov --output-path coverage-${{ matrix.os }}.lcov \
+          cargo llvm-cov --workspace --locked --failure-mode all --lcov --output-path coverage-${{ matrix.os }}.lcov \
           ${{ matrix.os == 'macos-26-intel' && '-- --skip a_real_window' || '' }}
       # Makes up for the test skipped above. ARM Macs can run Intel programs.
       - name: Test the Intel version's window on an ARM Mac
@@ -107,6 +110,7 @@ jobs:
           fetch-depth: 0
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - run: rustup toolchain install
+      - run: ci/install-debuggers.sh "$RUNNER_TEMP/debuggers"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:

@@ -1,0 +1,24 @@
+//! An adapter that never answers. This takes as long as the session's patience, so it runs after the other tests.
+
+use dap::{Adapter, Session};
+use protocol::{DebugRequest, Failure, Launch, Response, ToUi, ToolCommand};
+use std::sync::mpsc::sync_channel;
+use std::time::Duration;
+
+#[test]
+fn a_request_without_an_answer_fails_after_a_while_and_the_next_one_works() {
+    let program = env!("CARGO_BIN_EXE_fake_adapter").into();
+    let adapter = Adapter::Lldb(ToolCommand { program, args: vec!["stackTrace:ignore".into()] });
+    let launch = Launch { program: "/program".into(), args: vec![], cwd: "/".into(), breakpoints: vec![] };
+    let (send, received) = sync_channel(100);
+    let session = Session::launch(adapter, launch, send).ok().unwrap();
+    session.request(1, DebugRequest::Stack { thread: 7 });
+    session.request(2, DebugRequest::Breakpoints { path: "/a".into(), lines: vec![] });
+    let messages = std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(60)).ok());
+    let answers = messages.filter_map(|message| match message {
+        ToUi::Response { id, result } => Some((id, result)),
+        ToUi::Event(_) => None,
+    });
+    let silence = Failure::Failed("the debugger did not answer within 20 seconds".into());
+    assert_eq!(answers.take(2).collect::<Vec<_>>(), [(1, Err(silence)), (2, Ok(Response::Done))]);
+}

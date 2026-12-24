@@ -1,0 +1,290 @@
+//! The three real debuggers, with programs in all six languages.
+//!
+//! These tests need the tools that `ci/install-debuggers.sh` installs, and fail without them.
+
+use crate::fake::{accept, expect_end};
+use crate::user::{User, last_event_is_the_end};
+use dap::Adapter;
+use protocol::{DebugRequest, Event, Failure, Frame, Launch, Response, Step, ToolCommand, Variable};
+use std::io::{BufRead, BufReader};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{env, fs};
+
+fn tool(program: &str, args: &[&str]) -> ToolCommand {
+    ToolCommand { program: program.into(), args: args.iter().map(ToString::to_string).collect() }
+}
+
+fn debugpy() -> Adapter {
+    // Many start an editor in the folder of their program. This one has a `json.py`, which debugpy must not use.
+    env::set_current_dir(source("json.py").parent().unwrap()).unwrap();
+    Adapter::Debugpy(tool("python", &["-P", "-m", "debugpy.adapter"]))
+}
+
+fn js_debug() -> Adapter {
+    let script = env::var("SUPEREDIT_JS_DEBUG").expect("SUPEREDIT_JS_DEBUG names js-debug's dapDebugServer.js");
+    Adapter::JsDebug(tool("node", &[&script]))
+}
+
+fn lldb() -> Adapter {
+    Adapter::Lldb(tool("lldb-dap", &[]))
+}
+
+/// A folder for what the tests build. Unlike the system's temporary folder, its path has no links in it.
+fn folder() -> &'static Path {
+    Path::new(env!("CARGO_TARGET_TMPDIR"))
+}
+
+fn source(name: &str) -> PathBuf {
+    let programs: PathBuf = [env!("CARGO_MANIFEST_DIR"), "tests", "debugging", "programs", name].iter().collect();
+    assert!(programs.exists(), "{programs:?}");
+    programs
+}
+
+/// Builds a program for lldb-dap to run. Returns the program's path.
+fn build(source: &Path) -> String {
+    let name = source.file_name().unwrap().to_str().unwrap();
+    let program = folder().join(format!("{}{}", name.replace('.', "-"), env::consts::EXE_SUFFIX));
+    let mut command = match name.rsplit('.').next().unwrap() {
+        "rs" => Command::new("rustc"),
+        "c" => Command::new("clang"),
+        "cpp" => Command::new("clang++"),
+        "zig" => Command::new("zig"),
+        other => panic!("no compiler for {other}"),
+    };
+    if name.ends_with("zig") {
+        // Zig's own code generator writes no variables that lldb can read.
+        command.args(["build-exe", "-fllvm"]).arg(format!("-femit-bin={}", program.display()));
+    } else {
+        command.arg("-g").arg("-o").arg(&program);
+    }
+    let output = command.arg(source).current_dir(folder()).output().expect("the compiler is installed");
+    assert!(output.status.success(), "{output:?}");
+    program.to_str().unwrap().into()
+}
+
+/// The number of the first line that contains `text`, from zero.
+fn line_of(source: &Path, text: &str) -> u32 {
+    fs::read_to_string(source).unwrap().lines().position(|line| line.contains(text)).unwrap() as u32
+}
+
+fn launch(adapter: Adapter, program: &str, args: &[&str], breakpoints: Vec<(String, Vec<u32>)>) -> User {
+    let args = args.iter().map(ToString::to_string).collect();
+    let launch = Launch { program: program.into(), args, cwd: folder().to_str().unwrap().into(), breakpoints };
+    User::launch(adapter, launch).unwrap_or_else(|failure| panic!("{failure:?}"))
+}
+
+fn assert_at(frame: &Frame, source: &Path, line: u32) {
+    let (path, found) = frame.place.as_ref().unwrap();
+    // Debuggers may write the same path in another way, for example with a small drive letter.
+    assert_eq!(fs::canonicalize(path).unwrap(), fs::canonicalize(source).unwrap());
+    assert_eq!(*found, line, "{frame:?}");
+}
+
+fn variable<'a>(variables: &'a [Variable], name: &str) -> &'a Variable {
+    let found = variables.iter().find(|variable| variable.name == name);
+    found.unwrap_or_else(|| panic!("no {name} in {variables:?}"))
+}
+
+/// Stops at a breakpoint, steps in, over and out, moves the breakpoint, reads variables and runs to the end.
+fn story(adapter: Adapter, source: &Path, program: &str) {
+    let knows_pid_and_exit = !matches!(adapter, Adapter::JsDebug(_));
+    let path = source.to_str().unwrap().to_string();
+    let call = line_of(source, "= add(40, 2)");
+    let comment = line_of(source, "cannot hold a breakpoint");
+    // debugpy moves such a breakpoint up, the others down. This also says how many steps later `second` has its value.
+    let (moved, steps) = if matches!(adapter, Adapter::Debugpy(_)) { (comment - 1, 2) } else { (comment + 1, 1) };
+    let mut user = launch(adapter, program, &["hello"], vec![(path.clone(), vec![call, call + 1])]);
+
+    let pid = user.wait_for(|event| if let Event::DebugStarted { pid } = event { Some(*pid) } else { None });
+    assert_eq!(pid.is_some(), knows_pid_and_exit);
+    let (thread, reason) = user.wait_for_stop();
+    assert_eq!(reason, "breakpoint");
+    assert_at(&user.stack(thread)[0], source, call);
+    user.wait_for_breakpoints(&path, &[Some(call), Some(call + 1)]);
+
+    user.step(thread, Step::Into);
+    let frames = user.stack(thread);
+    assert!(frames[0].name.contains("add"), "{frames:?}");
+    assert_at(&frames[1], source, call);
+
+    let lines = vec![comment];
+    assert_eq!(user.ask(DebugRequest::Breakpoints { path: path.clone(), lines }), Ok(Response::Done));
+    user.wait_for_breakpoints(&path, &[Some(moved)]);
+    user.step(thread, Step::Continue);
+    assert_at(&user.stack(thread)[0], source, moved);
+    let locals = user.locals(thread);
+    assert_eq!(["a", "b", "first"].map(|name| variable(&locals, name).value.as_str()), ["40", "2", "42"]);
+
+    for _ in 0..steps {
+        user.step(thread, Step::Over);
+    }
+    assert_eq!(variable(&user.locals(thread), "second").value, "43");
+    user.step(thread, Step::Out);
+    let frame = &user.stack(thread)[0];
+    assert!(!frame.name.contains("add"), "{frame:?}");
+
+    assert_eq!(user.ask(DebugRequest::Breakpoints { path, lines: vec![] }), Ok(Response::Done));
+    assert_eq!(user.ask(DebugRequest::Step { thread, step: Step::Continue }), Ok(Response::Done));
+    assert_eq!(user.wait_for_end(), knows_pid_and_exit.then_some(3));
+    assert_eq!(user.ask(DebugRequest::Stack { thread }), Err(Failure::Failed("the program has ended".into())));
+    assert!(user.output().contains("hello 43"), "{:?}", user.output());
+}
+
+#[test]
+fn python() {
+    let source = source("story.py");
+    story(debugpy(), &source, source.to_str().unwrap());
+}
+
+#[test]
+fn javascript() {
+    let source = source("story.js");
+    story(js_debug(), &source, source.to_str().unwrap());
+}
+
+#[test]
+fn rust() {
+    let source = source("story.rs");
+    story(lldb(), &source, &build(&source));
+}
+
+#[test]
+fn c() {
+    let source = source("story.c");
+    story(lldb(), &source, &build(&source));
+}
+
+#[test]
+fn cpp() {
+    let source = source("story.cpp");
+    story(lldb(), &source, &build(&source));
+}
+
+#[test]
+fn zig() {
+    let source = source("story.zig");
+    story(lldb(), &source, &build(&source));
+}
+
+/// Sets a breakpoint while the program runs, then stops the program while it is paused, and once more while it runs.
+fn endless(adapter: Adapter, source: &Path, program: &str) {
+    let path = source.to_str().unwrap().to_string();
+    let line = line_of(source, "turn += 1");
+    for pause in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        let mut user = launch(adapter.clone(), program, &[&port], vec![]);
+        let mut program = BufReader::new(accept(&listener));
+        let mut directory = String::new();
+        program.read_line(&mut directory).unwrap();
+        assert_eq!(fs::canonicalize(directory.trim_end()).unwrap(), fs::canonicalize(folder()).unwrap());
+        if pause {
+            let request = DebugRequest::Breakpoints { path: path.clone(), lines: vec![line] };
+            assert_eq!(user.ask(request), Ok(Response::Done));
+            let (thread, _) = user.wait_for_stop();
+            assert_at(&user.stack(thread)[0], source, line);
+            user.wait_for_breakpoints(&path, &[Some(line)]);
+        }
+        last_event_is_the_end(&user.stop().1);
+        expect_end(program.into_inner());
+    }
+}
+
+#[test]
+fn a_running_python_program_can_be_paused_and_stopped() {
+    let source = source("endless.py");
+    endless(debugpy(), &source, source.to_str().unwrap());
+}
+
+#[test]
+fn a_running_javascript_program_can_be_paused_and_stopped() {
+    let source = source("endless.js");
+    endless(js_debug(), &source, source.to_str().unwrap());
+}
+
+#[test]
+fn a_running_compiled_program_can_be_paused_and_stopped() {
+    let source = source("endless.rs");
+    endless(lldb(), &source, &build(&source));
+}
+
+/// Left to themselves, both debuggers make the program wait forever for its first child.
+#[test]
+fn programs_that_start_others_run_to_their_end() {
+    for (adapter, name) in [(debugpy(), "children.py"), (js_debug(), "children.js")] {
+        let mut user = launch(adapter, source(name).to_str().unwrap(), &[], vec![]);
+        user.wait_for_end();
+        assert!(user.output().contains("the child has ended"), "{name}: {:?}", user.output());
+    }
+}
+
+/// js-debug says that something ended when the program shuts it out, and again when the program itself ends.
+#[test]
+fn a_javascript_program_that_shuts_the_debugger_out_runs_to_its_end() {
+    let mut user = launch(js_debug(), source("detached.js").to_str().unwrap(), &[], vec![]);
+    user.wait_for_end();
+    assert!(user.output().contains("still here"), "{:?}", user.output());
+}
+
+/// Asked for everything at once, both debuggers need so long that the session seems frozen.
+#[test]
+fn a_large_array_shows_its_first_elements() {
+    let (js, c) = (source("large.js"), source("large.c"));
+    let (js_line, c_line) = (line_of(&js, "console.log"), line_of(&c, "return add(pair)"));
+    let c_program = build(&c);
+    for (adapter, source, program, line, length, first) in
+        [(js_debug(), &js, js.to_str().unwrap(), js_line, 100_000, "0"), (lldb(), &c, &c_program, c_line, 20_000, "5")]
+    {
+        let mut user = launch(adapter, program, &[], vec![(source.to_str().unwrap().into(), vec![line])]);
+        let (thread, _) = user.wait_for_stop();
+        let locals = user.locals(thread);
+        let is_whole = |elements: &[Variable]| elements.iter().all(|element| element.name != "…");
+        let hundred = user.variables(variable(&locals, "hundred").reference);
+        let elements = hundred.iter().filter(|element| element.name.trim_matches(['[', ']']).parse::<u32>().is_ok());
+        assert!(is_whole(&hundred) && elements.count() == 100, "{hundred:?}");
+        let elements = user.variables(variable(&locals, "large").reference);
+        assert_eq!(elements[0].value, first);
+        assert!((100..=102).contains(&elements.len()), "{}", elements.len());
+        assert_eq!(elements.last().unwrap().value, format!("only the first 100 of {length} are shown"));
+        // lldb-dap gives this the number that the large array had.
+        user.step(thread, Step::Into);
+        let locals = user.locals(thread);
+        let small = user.variables(variable(&locals, "small").reference);
+        assert!(is_whole(&small), "{small:?}");
+        assert_eq!(["first", "second"].map(|name| variable(&small, name).value.as_str()), ["1", "2"]);
+    }
+}
+
+/// The stack has far more functions than can be listed in one answer.
+#[test]
+fn a_crash_deep_in_a_recursion_shows_the_newest_functions() {
+    let source = source("recursion.c");
+    let mut user = launch(lldb(), &build(&source), &[], vec![]);
+    let (thread, _) = user.wait_for_stop();
+    let frames = user.stack(thread);
+    assert_eq!(frames.len(), 1000);
+    let others: Vec<_> = frames.iter().filter(|frame| !frame.name.contains("deeper")).collect();
+    assert!(others.is_empty(), "{} others: {:?}", others.len(), &others[..others.len().min(5)]);
+}
+
+#[test]
+fn a_debugger_that_cannot_start_says_why() {
+    let reason = |adapter, program: &str| {
+        let launch = Launch { program: program.into(), args: vec![], cwd: ".".into(), breakpoints: vec![] };
+        match User::launch(adapter, launch).err().unwrap() {
+            (Failure::Failed(reason), events) => {
+                assert_eq!(events, []);
+                reason
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let missing = reason(Adapter::Debugpy(tool("python", &["-m", "no_such_debugger"])), "a.py");
+    assert!(missing.contains("No module named no_such_debugger"), "{missing}");
+    let missing = reason(Adapter::JsDebug(tool("node", &["no-such-debugger.js"])), "a.js");
+    assert!(missing.contains("Cannot find module"), "{missing}");
+    let missing = reason(lldb(), "/no/such/program");
+    assert!(missing.contains("does not exist"), "{missing}");
+}
