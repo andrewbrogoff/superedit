@@ -1,0 +1,94 @@
+# Product spec (owner's brief, 2026-12-23)
+
+An open source (GPL 3.0) alternative to the JetBrains suite, in Rust. Editor shell first; Linux, macOS and Windows from day one.
+Languages: Python, JavaScript, HTML, CSS, Rust; plus strong mistake-catching for C, C++, Zig and unsafe Rust.
+The project's own work is the editor and the layer joining existing tools: cross-language links, and one findings list from every checker.
+
+## Reuse
+LSP first; embed an analyzer only if LSP is not deep enough.
+Python: ty + Ruff. JavaScript: Oxc + TypeScript's language server. HTML/CSS: tree-sitter, then lightningcss.
+Rust: rust-analyzer. C/C++: clangd + clang-tidy. Zig: ZLS (version must match Zig). UI: GPUI 0.3.0.
+Zed GPL code may be reused if copyright and license notices are kept and provenance is recorded.
+
+## Build path
+1. Editor shell  2. Safety checks into one findings list  3. Project search, terminal
+4. Shared index  5. Python to JS types and cross-language rename  6. Wider linking
+
+### Step 1 milestones (all pass on Linux, macOS and Windows)
+| Milestone | Build | Done when |
+| --- | --- | --- |
+| 1 Foundation | Cargo workspace, empty GPUI window, automated builds | Every commit builds and opens a window on all three systems |
+| 2 Text core | Buffer, undo, selections, multiple cursors | Thousands of random edits then undo always restore the original |
+| 3 Editor view | Rendering, scrolling, tabs, file tree, saving | A 100,000-line file opens and scrolls without visible lag |
+| 4 Separate backend | Interface and backend as two processes, file watching | Killing the backend loses no unsaved text |
+| 5 Language servers | Completion, errors, go to definition, rename | The same scripted test passes with ty, rust-analyzer, TypeScript, clangd and ZLS |
+| 6 Git | Diff view, staging, commits | Part of a file can be staged and committed |
+| 7 Debugger | Breakpoints, stepping, variables via debug adapters | A breakpoint stops in Python, JS, Rust, C, C++ and Zig |
+
+### Step 2 findings
+Merge duplicate reports from different tools. Confidence: confirmed when a bug happened in a real run, likely when only static analysis found it.
+Explain where memory was created, freed and misused. New-code focus: old findings stay visible, only new ones block a commit.
+Sources: clangd, clang-tidy, Clang lifetime analysis, ASan/UBSan/TSan, Clippy, Miri, Zig checked builds. Windows: only ASan natively; TSan through WSL.
+
+## Crates
+app (start, wiring), ui (GPUI views), text (buffer, undo, selections; no interface code), protocol (interface/backend messages),
+backend (files, projects, background work), lsp, dap, git, findings (step 2), index (step 4).
+
+## Working rules
+One crate, a short spec and a passing test per task. Text and protocol tests first. AGENTS.md holds crate rules, commands and style.
+`unsafe` is banned in every crate by default; exceptions reviewed by hand. Protocol changes get extra review. Record borrowed Zed code.
+
+## Prototype before step 4
+A Rust command line tool that reads a FastAPI app and works out each response shape, reads the JS calling those endpoints,
+and reports fields the JS uses that the API does not return. Go ahead with the index only if it finds real mismatches with few false alarms.
+
+## This delivery (owner's instructions)
+- MVP but production ready.
+- Council: gpt-6.3-astra, claude-opus-5.6, claude-fable-5.2. They agree on the design before anything is built.
+  Open questions are debated; what debate cannot settle goes to the owner.
+- The design and every PR score 9.9/10 or greater from each council member.
+- No bloat: fewest crates, dependencies, types and lines that meet the milestones. A reviewer asking for more must name the
+  milestone or data-loss, security or correctness failure it prevents. Needless code lowers the score.
+- Code is very readable and well documented: plain names, short functions, module docs that say what and why, a doc comment
+  on every public item, and comments for reasons rather than restating code.
+- Type and memory safe wherever possible. Core invariants formalized in Lean, as a development check only; users never need it.
+- Syntax highlighting is required in the MVP.
+
+### Owner decisions (2026-12-23)
+- If the backend is force-killed while debugging, the debugged program is ended too, by its process ID.
+- Unstaging uses a diff that Git itself reverses, so staging and unstaging share one code path.
+- The repo is public. Every push to a PR and to main is tested on Linux, macOS and Windows.
+- macOS means macOS 26 and Ubuntu means 26.04, each tested on both ARM and Intel processors.
+- When a language server cannot see the whole project, a rename still runs, with a clear warning that other files were not checked and how to fix that.
+- clangd's stale index after a header's type alias changes is an accepted, documented limit. The index is not rebuilt for it.
+- Code is cheap. Any code in this repo may be rewritten or replaced freely, as long as the result is properly validated.
+- Every crate has at least 95% line coverage, from real tests and fuzzers. Coverage is a floor, not the goal.
+
+### Test rules
+- A test checks behaviour a user or a calling crate relies on, and must fail when that behaviour breaks.
+- Prefer, in this order: a property over random input, a comparison with the real tool (Git, language servers, debuggers) or the
+  Lean model, a scripted run of the real program, a small example for a known trap.
+- Not accepted: tests that restate the code, only check that something does not crash or is not null, assert on a mock's own answer,
+  test derives or constructors, or exist to reach a line. A line that no honest test reaches is deleted, or its exclusion is explained in the PR.
+- Mutation testing checks the tests: a tool breaks the changed code on purpose, and the tests must notice. Each surviving
+  break is fixed with a better test or explained in the PR.
+- Everything that reads outside data has a fuzzer: message frames, LSP and DAP replies, Git diffs, journals, file addresses and
+  random editing sequences. Fuzzers run briefly on every PR and for longer each night. Every crash found becomes a permanent test.
+
+### Review rules
+- Reviewers validate each finding before reporting it, by running it where possible, and give the evidence. An unverified worry is labelled as one and does not affect the score.
+- The lead reproduces or traces each finding before acting on it, and records the result.
+- Reviewers and the lead push back on anything that adds bloat. The smallest fix that removes the real failure wins; deleting code beats adding it.
+- CodeRabbit reviews every PR, set up by `.coderabbit.yaml` in the first PR. Wait for it to finish on the latest commit before merging.
+  Verify each finding, then fix it or reply with the reason it is declined. Its findings follow the same evidence and bloat rules.
+
+### Readability rules
+The owner must be able to follow what the program does without asking its authors.
+- Every file opens with a short plain-English note: what it is for, why it exists, and where it sits in the program.
+- Names are whole words that say what a thing is. A function does one thing and reads top to bottom.
+- Comments give the reason, the trap being avoided, or a small example. They never repeat the code.
+- Prefer the plain version over the clever one. Avoid macros, deep generics and dense chains when a simple loop reads better.
+- `docs/tour.md` follows real actions through the code, such as a keystroke, a save and a backend crash, with links to each step. A PR that changes a path updates it.
+- Every PR description explains in plain words what changed, why, and where to start reading.
+- Each reviewer names the hardest part to understand. If a newcomer could not follow it, it is rewritten simply, not covered with more comments.
+- If a workaround needs a long explanation (about fifty words), the code is wrong. Fix the cause or change the design so that no workaround is needed.

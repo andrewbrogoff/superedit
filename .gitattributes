@@ -1,0 +1,2 @@
+# Every checkout gets the same bytes, so tests and formatting behave alike on Windows.
+* text=auto eol=lf

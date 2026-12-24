@@ -1,0 +1,407 @@
+# superedit MVP design
+
+Status: approved. In round 7 all three council members scored it 9.9.
+The [spec](spec.md) says what to build. This document says how, and why where the choice was contested.
+
+## 1. Scope
+
+In: milestones 1 to 7 of the spec, each at its smallest honest size.
+
+| Area | Included |
+| --- | --- |
+| Editor | One window, one folder, lazy file tree, new file, tabs, mouse and keyboard editing, multiple cursors, clipboard, input methods, atomic save, syntax highlighting |
+| Backend | Second process for files, watching and tools; restart without losing text |
+| Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig |
+| Git | Changed files, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
+| Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
+
+Out: findings and index (steps 2 and 4, so those crates are not created), the FastAPI prototype (it gates step 4),
+terminal, search, colour themes beyond one built in, colours for code embedded in HTML, settings screen, soft wrap, split panes,
+line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
+
+Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
+Lines are drawn up to 10,000 characters, then marked as cut off; their text is still complete and editable.
+
+## 2. Measured facts
+
+| Fact | Evidence |
+| --- | --- |
+| A GPUI window draws a second frame on all three systems | GitHub's hosted Windows 2025, macOS 15, Ubuntu 24.04 and Ubuntu 26.04 runners; macOS 26 and ARM are tested by the first PR |
+| GPUI 0.3.0 needs Rust 1.100.0 | 1.99.1 fails on `trim_prefix`; upstream pins 1.100.0 |
+| One `lldb-dap` 23.1.8 stops and shows variables for C, C++, Rust and Zig | Scripted sessions. Zig needs a `-fllvm` build; its own backend shows no variables |
+| js-debug works with one child session over TCP | A 50-line client read `sum = 42` |
+| Highlighting is fast enough and needs no `unsafe` of ours | 8 grammars under `forbid(unsafe_code)`. 100,000 lines: first parse 154 ms, reparse 7 ms, visible page 0.2 ms |
+| Whole snapshots are cheap | 8 MiB: 3.8 ms to encode, 8.2 ms to decode. All five language servers accept a change with no range |
+| Journal appends are cheap | 99% under 0.015 ms, worst 0.23 ms, during constant `fsync` |
+| ty, TypeScript and rust-analyzer stay correct when told what changed on disk | New files must be announced as created: ty and TypeScript ignore "changed" for them |
+| clangd and ZLS lose track of files; a fresh start fixes them | clangd ignores those notices. ZLS ignores new files and forgets a file whose tab was closed. After 200 of 400 C++ files changed, a restarted clangd was right in 1.5 s. With 10 unsaved tabs, it found 2 of 22 uses until it had reported on every tab, then all 22, 0.4 s after starting |
+| Some projects hide files from their server | Without `jsconfig.json`, TypeScript renamed 1 of 2 files. Without `compile_commands.json`, clangd renamed 1 of 62 |
+| A server asked to rename too early answers wrongly, without an error | clangd 0 of 200 files, ZLS 1 of 61, rust-analyzer 0 of 200. ZLS says when it is ready: under heavy load, all 147 runs it reported as "Success" were right and all 15 it reported as "Failed" were wrong |
+| clangd refuses renames over 50 files unless told otherwise | `--rename-file-limit=0` lifts it |
+| Cargo marks the build folder it creates | `target/CACHEDIR.TAG` was there as soon as the folder was |
+| Closing a tool's input, waiting two seconds, then killing leaves nothing running | Frozen lldb-dap and debugpy, each with a program that ignores polite signals; rust-analyzer during a long `cargo check`, which it runs in a group of its own |
+| Git's reversed diff can split hunks differently from the forward one | 13 of 500 random repetitive files |
+| TypeScript 7's own server, `tsc --lsp --stdio`, does rename and definition | It reports errors only when asked. The older separate wrapper fails with TypeScript 7 |
+
+## 3. Processes and text safety
+
+One binary. `superedit` runs the interface and starts `superedit --backend`, talking over stdin and stdout.
+
+**The interface process owns every buffer, its undo history and its selections. The backend never holds the only copy of anything.**
+
+| Failure | Why no text is lost |
+| --- | --- |
+| Backend dies | Buffers are untouched. The interface restarts it, reopens the folder and resends current text. Unanswered requests fail visibly, except saves, which are retried |
+| Interface dies | Each accepted edit is appended to that document's journal before it is drawn. Text seen on screen is already in the kernel |
+| Power loss | A thread calls `fsync` on changed journals about once a second. This is a target, not a promise: a slow disk can take longer |
+
+**Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
+after a restart sends the same thing. Saving is idempotent. File-change events for that document wait for the answer,
+so our own save is never mistaken for an outside change.
+
+**Journal.** One file per dirty document: a header (open folder, path, base stamp, base text), then one JSON line per `Change`, holding all its edits.
+- A line is written with `write_all`, ending in a newline. Recovery replays complete lines and stops at the first incomplete one.
+- After `Saved`, the journal is deleted only if the buffer is clean. Otherwise it is atomically replaced by one based on the current text and new stamp.
+- If an append fails, appending stops and a lasting warning says recovery is off, until a complete new journal has been written.
+- Journals are private to the user (0600 on Unix) and locked with `File::try_lock`, so a second window cannot take a live one. Typing never waits for a sync.
+- Opening a folder opens its unlocked journals as unsaved tabs, including files outside it that were edited while it was open. The base stamp still guards the next save.
+
+**Whole snapshots, not patches.** The interface sends a document's full text 50 ms after the last edit, and always before a
+request that depends on it. There is no mirrored buffer, resync or patch translation. Messages wait in an `Outbox`,
+where a new snapshot replaces the last unsent one of the same document, unless a request was queued in between and may need it. A writer thread sends them. A stuck backend cannot block typing or pile up copies.
+
+**Trust.** Language servers, Git configuration and debuggers can run code from the folder. A new folder asks once.
+Until trusted, the backend refuses every language, Git and debug request.
+
+## 4. Crates and API
+
+`text` ← `protocol` ← `lsp`, `dap`, `git` ← `backend`. `ui` uses `text` and `protocol`. `app` uses `ui` and `backend`.
+`unsafe_code = "forbid"` and `missing_docs = "deny"` apply to the workspace. Line counts are estimates without tests; a PR explains a large overrun.
+
+### text (600 lines): pure, no I/O
+
+Offsets are UTF-8 bytes. `Point` is the LSP position: zero-based line and UTF-16 column. Every line number in the program is zero-based.
+`text` derives serde for the types that cross the pipe or enter the journal.
+
+```rust
+pub const MAX_BYTES: usize = 8 << 20;
+pub struct Point { pub line: u32, pub utf16: u32 }
+pub struct Edit { pub range: Range<usize>, pub insert: String }      // offsets before the edit
+pub struct Selection { pub anchor: usize, pub head: usize }
+pub struct Change { pub before: u64, pub after: u64, pub edits: Vec<Edit>, pub removed: Vec<String> } // sorted; one removed text per edit
+pub enum Group { New, Join }                                         // the caller decides, so no clock here
+pub enum EditError { OutOfBounds, NotCharBoundary, Overlap, TooLarge }
+pub enum Motion { Left, Right, Up, Down, WordLeft, WordRight, LineStart, LineEnd, PageUp(u32), PageDown(u32), Start, End }
+
+impl Buffer {
+    pub fn new(text: &str) -> Result<Self, EditError>;
+    pub fn version(&self) -> u64;                    // rises on every edit, undo and redo
+    pub fn len(&self) -> usize;
+    pub fn line_count(&self) -> usize;
+    pub fn line(&self, index: usize) -> Option<String>;          // without its ending
+    pub fn text(&self) -> String;
+    pub fn slice(&self, range: Range<usize>) -> Option<String>;
+    pub fn point(&self, offset: usize) -> Option<Point>;
+    pub fn offset(&self, point: Point) -> Option<usize>;         // clamps past line end; None inside a surrogate pair
+    pub fn offset_to_utf16(&self, offset: usize) -> Option<usize>; // whole-document, for input methods
+    pub fn utf16_to_offset(&self, utf16: usize) -> Option<usize>;
+    pub fn selections(&self) -> &[Selection];                    // sorted, disjoint, never empty
+    pub fn set_selections(&mut self, selections: Vec<Selection>) -> Result<(), EditError>;
+    pub fn move_selections(&mut self, motion: Motion, extend: bool);
+    pub fn edit(&mut self, edits: Vec<Edit>, group: Group) -> Result<Change, EditError>;
+    pub fn insert(&mut self, text: &str, group: Group) -> Result<Change, EditError>; // at every selection
+    pub fn delete(&mut self, motion: Motion, group: Group) -> Change; // selections, or one motion from each caret
+    pub fn undo(&mut self) -> Option<Change>;
+    pub fn redo(&mut self) -> Option<Change>;
+    pub fn mark_saved(&mut self, version: u64);      // an older version than the current one leaves the buffer dirty
+    pub fn is_dirty(&self) -> bool;                  // by history position, so undoing to the saved state is clean
+}
+```
+
+The resulting size is checked before any text is copied. `removed` is what undo restores, and gives tree-sitter the old end position.
+
+### protocol (450 lines): messages and framing
+
+Paths are absolute UTF-8 strings. A frame is a little-endian `u32` length then JSON, at most 64 MiB
+(8 MiB of text escapes to at most 48 MiB). Both ends are the same binary, so there is no version handshake.
+
+```rust
+pub struct Stamp(u64);                               // FNV-1a of the content; detects change, not attackers
+impl Stamp { pub fn of(bytes: &[u8]) -> Self; }
+pub struct Snapshot { pub path: String, pub version: u64, pub text: String }
+pub enum ToBackend { Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request } }
+pub enum Request {
+    OpenFolder { path: String, trusted: bool },
+    ReadDir { path: String }, ReadFile { path: String },
+    Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
+    Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest),
+}
+pub struct Place { pub path: String, pub version: u64, pub point: Point }
+pub enum LanguageAsk { Complete, Definition, Rename { name: String } }
+pub enum GitRequest {
+    Status, Diff { path: String, side: Side }, Commit { message: String },
+    ApplyHunks { path: String, side: Side, diff: Stamp, hunks: Vec<usize> }, // stages Unstaged hunks, unstages Staged ones
+    ApplyFile { path: String, side: Side },
+}
+pub enum Side { Unstaged, Staged }
+pub enum DebugRequest {
+    Launch(Launch), Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
+    Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
+}
+pub enum Step { Continue, Over, Into, Out }
+pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String, pub breakpoints: Vec<(String, Vec<u32>)> }
+
+pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
+pub enum Response {
+    Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Completions(Vec<Completion>), Locations(Vec<Location>),
+    Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
+    Status(Vec<FileStatus>), Diff { stamp: Stamp, hunks: Vec<Hunk> }, Committed { id: String },
+    Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
+}
+pub enum Event {
+    FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
+    Diagnostics { path: String, items: Vec<Diagnostic> },        // replaces the file's list
+    Tool { name: String, state: ToolState },
+    DebugStarted { pid: Option<u32> },                           // None when the debugger does not say, as js-debug does not
+    Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
+    Stopped { thread: i64, reason: String }, Output { text: String }, DebugEnded { exit: Option<i32> },
+}
+pub enum Failure { Untrusted, Stale, Conflict, TooLarge, Unsupported(String), Failed(String) }
+
+pub struct Entry { pub name: String, pub is_dir: bool }
+pub struct TextEdit { pub start: Point, pub end: Point, pub insert: String }
+pub struct Completion { pub label: String, pub detail: Option<String>, pub edits: Vec<TextEdit> } // includes added imports
+pub struct Location { pub path: String, pub start: Point, pub end: Point }
+pub struct FileEdits { pub path: String, pub base: Base, pub edits: Vec<TextEdit> }
+pub enum Base { Version(u64), Disk(Stamp) }          // the text the edits are for: an open document, or an unopened file
+pub struct Diagnostic { pub start: Point, pub end: Point, pub severity: Severity, pub message: String, pub source: String }
+pub enum Severity { Error, Warning, Info, Hint }
+pub enum ToolState { Starting, Ready, Missing { hint: String }, Stopped { last_error: String } }
+pub struct FileStatus { pub path: String, pub staged: Option<ChangeKind>, pub unstaged: Option<ChangeKind> }
+pub enum ChangeKind { Added, Modified, Deleted, Untracked, Conflicted }
+pub struct Hunk { pub old_start: u32, pub new_start: u32, pub lines: Vec<HunkLine> }
+pub struct HunkLine { pub kind: LineKind, pub text: String }     // bytes that are not UTF-8 are shown as replacement marks
+pub enum LineKind { Context, Added, Removed }
+pub struct Frame { pub id: i64, pub name: String, pub place: Option<(String, u32)> }
+pub struct Variable { pub name: String, pub value: String, pub reference: i64 } // 0: nothing inside
+
+pub struct ToolCommand { pub program: String, pub args: Vec<String> }  // reusable, unlike std's Command
+pub fn write_frame(out: &mut impl Write, message: &impl Serialize) -> io::Result<()>;
+pub fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<Option<T>>;   // None at a clean end
+pub struct Outbox { /* a queue and a wake-up */ }    // sits in front of the writer thread
+impl Outbox {
+    pub fn new() -> Self;
+    pub fn push(&self, message: ToBackend);          // drops an older unsent Sync of the same path, but never one from before a Request or Close
+    pub fn next(&self) -> Option<ToBackend>;         // waits; None once closed
+    pub fn close(&self);
+}
+pub mod content_length { /* the same two functions for LSP and DAP framing, with header and size caps */ }
+```
+
+### lsp (650), dap (500), git (350): one tool family each
+
+Each converts an outside tool's output into `protocol` types. Each request gets exactly one answer.
+
+```rust
+// lsp
+impl Client {
+    pub fn start(command: &ToolCommand, root: &Path, send: SyncSender<ToUi>) -> Result<Client, Failure>;
+    pub fn sync(&self, snapshot: &Snapshot);         // opens on first sight, then full-text change
+    pub fn saved(&self, path: &str);
+    pub fn changed_on_disk(&self, paths: &[String]);
+    pub fn close(&self, path: &str);
+    pub fn request(&self, id: u64, at: Place, ask: LanguageAsk);
+    pub fn stop(self);                               // shutdown, exit, wait 2 s, kill
+}
+// dap
+impl Session {
+    pub fn launch(adapter: Adapter, launch: Launch, send: SyncSender<ToUi>) -> Result<Session, Failure>;
+    pub fn request(&self, id: u64, request: DebugRequest);
+    pub fn stop(self);                               // terminate the program, then the adapter
+}
+pub enum Adapter { Debugpy(ToolCommand), JsDebug(ToolCommand), Lldb(ToolCommand) }
+// git: blocking, run on a worker thread
+impl Repo {
+    pub fn find(folder: &Path) -> Result<Option<Repo>, Failure>;
+    pub fn run(&self, request: GitRequest) -> Result<Response, Failure>;
+}
+```
+
+- **LSP types are a dozen small serde structs.** `lsp-types` has had no release since 2024, and server output needs tolerant parsing.
+- **Diagnostics:** pull from a server that offers it, accept pushes from any. The client joins both lists before sending.
+- **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
+  "changed" for a file they have not seen, so `lsp` sends only "deleted" if the path is gone and "created" otherwise.
+- **clangd and ZLS are restarted before every rename** (section 2 shows why). They are asked to stop first, so they clean up after themselves.
+  The backend keeps the latest snapshot of each open document and sends them again, so unsaved text counts.
+- **A rename waits up to 30 seconds for the server to finish loading**, or it would silently miss files. After that it
+  fails and says the server is still loading. If the project's configuration is missing or broken, the rename does not wait for the project,
+  and a warning says which files it may have missed and how to fix the setup. If the server refuses, its own reason is shown.
+
+  | Server | It is ready when | It warns when |
+  | --- | --- | --- |
+  | ty | It has started | |
+  | TypeScript | It has started | Its `custom/projectInfo` names no config file: add a `jsconfig.json`, or `allowJs` to your `tsconfig.json` |
+  | rust-analyzer | Its status notice says it is quiet | That notice reports a problem, such as no `Cargo.toml` |
+  | clangd | It has sent diagnostics, even an empty list, for every open document. With a usable `compile_commands.json`, its index progress has also ended | It can find no `compile_commands.json`, or only an empty or unreadable one |
+  | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. Without one: at once | It reports "Failed" |
+
+- **Known clangd limit, accepted by the owner:** after a type alias changes in a header, files that include it keep their old meaning in clangd's index,
+  so a rename can pick the wrong callers. If the new class also has the new name, nothing reports an error. Edited files open as unsaved tabs, so the user can check them first. This goes in the user documentation.
+- **A rename applies only to the text it was made for.** `lsp` stamps each unopened file when the answer arrives. The interface compares that with what it
+  reads, and one mismatch rejects the whole rename as `Stale`. So does a change notice for any named file while the request runs.
+- **Staging uses `git apply --cached`, as `git add -p` does.** Git applies its own filters, so CRLF settings just work.
+- **To unstage, we ask Git for the diff that would undo what is staged** (`git diff --cached -R`). The panel shows that same diff with added
+  and removed swapped, so hunk 2 on screen is hunk 2 in the patch. From there staging and unstaging are the same: one pure function drops the hunks
+  the user did not choose, then corrects the start lines of the rest, because the dropped hunks no longer move them.
+  The diff is recomputed first and must match the stamp the user saw.
+- **The user's Git settings must not change what is staged.** Always run at the top of the work tree with `--literal-pathspecs`,
+  `-c diff.suppressBlankEmpty=false diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --src-prefix=a/ --dst-prefix=b/ -U3` and `apply --cached --whitespace=nowarn`.
+  `status --no-renames --untracked-files=all` shows a rename as a deletion and an addition, each staged on its own.
+  File-mode changes are left out of a hunk patch, and a file that became a link is staged only whole. Whole-file staging uses `git add` and `git reset`, which also covers new and binary files.
+- **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
+- **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
+
+### backend (500): `pub fn run(input: impl Read + Send + 'static, output: impl Write + Send + 'static) -> io::Result<()>`
+
+One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
+One file each for language, Git and debug requests; until its panel PR lands, each answers `Unsupported`.
+It watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
+file that Cargo puts there. If the watcher reports lost events, the language servers are restarted.
+If the system's watch limit is reached, a lasting warning says outside changes may be missed.
+Tools are found on `PATH` (including `.cmd` files on Windows), or through an optional `tools.json` in the user's own settings folder,
+never the opened folder. macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
+
+### ui (3,000) and app (300)
+
+```rust
+// ui
+pub struct Link { pub outbox: Arc<Outbox>, pub receive: futures::channel::mpsc::Receiver<ToUi> } // ends when the backend does
+pub struct Options { pub folder: Option<PathBuf>, pub state_dir: PathBuf, pub smoke: bool }
+pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options); // calls connect again after an end, at most 5 times a minute, then offers a Restart button
+```
+
+`ui`: editor element (rendering, input, mouse), highlighting, tabs and tree, problems and completion, Git panel, debug panel,
+document and journal. Views hold no logic that can live in `text`. `app`: arguments, and `connect`, which starts a backend and its two pipe threads.
+
+**Highlighting** is one `ui` module using tree-sitter and each grammar's own query (C++ also uses C's). Every `Change` moves the old
+syntax tree at once, so colours follow the text. One reparse per document runs in the background. If the text changed meanwhile, the result
+is dropped and a new parse starts. A result for a closed tab has nowhere to go. Only visible lines are queried. A crash in a C grammar
+would end the interface; the journal means no text is lost.
+
+**Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
+After two seconds we kill whatever is left: first the debugged program's group, if it is still running (`DebugStarted` without `DebugEnded`),
+then the backend's own group, which holds the tools. If the backend died, `app` does this and then starts a new one. It collects the dead backend's exit
+status only afterwards, so the group's number cannot be reused by a stranger. If the interface died, the backend does it as its last act.
+On Windows a kill-on-close job holds every descendant, so ending the job is enough.
+
+## 5. Dependencies
+
+| Need | Choice |
+| --- | --- |
+| Interface | `gpui` and `gpui_platform` =0.3.0, `futures` (already in GPUI's tree) |
+| Text | `ropey` 1.6.1 without default features, plus `cr_lines` and `simd`, so its lines are exactly LSP's |
+| Cursor movement | `unicode-segmentation` 1 |
+| Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
+| Messages | `serde` 1, `serde_json` 1 |
+| File addresses | `url` 2 |
+| Watching | `notify` 8 (9.0 is four days old) |
+| Windows job | `process-wrap` 11, on Windows only; the standard library has no jobs |
+| Tests only | `proptest` 1 |
+
+Development only, never shipped: Lean, `cargo-llvm-cov`, `cargo-mutants`, `cargo-fuzz`.
+Standard library for the rest: atomic save, locks, threads, channels, state folder, hashing, errors.
+
+## 6. Traps, each pinned by a test
+
+- **Positions:** accents, emoji, combining marks, byte order mark, all three line endings. Never panic, never split a character.
+- **Line endings:** bytes outside an edit never change. Enter uses the file's own ending. The caret never sits between CR and LF.
+- **Many cursors:** selections stay sorted and disjoint. One keystroke with many cursors is one undo step, and so is one input-method composition.
+- **Size:** paste into many cursors, rename and recovery at exactly 8 MiB and one byte over.
+- **Typing during a save:** the older save is confirmed, then the interface is killed: the newer text comes back. The same with the backend killed before it answers.
+- **Journal:** including edits with many cursors, cut at every byte, recovery gives a text that was once on screen, or nothing if the header is cut.
+- **Queued messages:** snapshot, rename, snapshot with a blocked pipe still gives the rename the first snapshot.
+- **Stale answers:** a completion, definition or rename for an old version, or for a closed tab, is dropped. Diagnostics may be old; they only decorate.
+- **Rename:** real servers, including Rust's shorthand fields, `r#type` and Zig's `@"odd name"`. Files changed, created or deleted on disk just before are treated as they now are, for all five servers. So is a rename straight after opening a large project. A file changed between the answer and reading it rejects the rename. A file whose tab was opened, edited, saved and closed is still renamed. Unsaved uses in ten other open tabs are renamed too, for all five servers. A JavaScript folder without a config file, a C folder whose `compile_commands.json` is missing, empty or unreadable (also with ten unsaved tabs), and one with a broken `build.zig` get an answer with a warning, not a wait. `build/compile_commands.json` and a `build.zig` below the opened folder count as found. All files change or none. Unopened files open as unsaved tabs, so nothing is written silently. Links are resolved before checking that a file is inside the folder. File creation and deletion are refused.
+- **Save:** resolve links, write a temporary file beside it, copy permissions, sync, check the stamp again, rename, sync the folder on Unix. Retry briefly on Windows sharing violations. If the disk already holds the text, report success. Hard links are broken by the rename, and a small race with other writers remains; both are documented.
+- **Outside changes:** a clean buffer reloads as an undoable edit. A changed one shows a conflict and is never overwritten without a choice.
+- **Staging, both directions:** repeated identical blocks with an earlier hunk left out, missing final newline, CRLF, spaces, leading dashes, wildcard characters in names, mode changes, added and deleted files, renamed files, and hostile user Git settings. The diff must be one whose forward and reversed hunks differ.
+- **Windows addresses:** drive-letter case, `%3A`, network paths, spaces, `#`.
+- **Hostile tool output:** size caps on headers and bodies. Bad JSON, bad ranges or duplicate answers stop that tool, not the backend. Unknown server requests get `MethodNotFound`.
+- **Highlighting:** after random edits, an incremental reparse gives the same colours as a fresh parse.
+- **Cleanup:** after killing either process, no server, grandchild, adapter or debugged program survives five seconds. Cases: a frozen debugger whose program ignores polite signals, and a backend killed during a long `cargo check`.
+
+## 7. Lean
+
+Lean is a development tool. It checks our algorithms while we build and in CI. It is not shipped, not linked, and not needed to
+compile, install or use superedit.
+
+Core Lean 4.37.1, no Mathlib. Text and files are lists; definitions are executable. Only algorithms where a mistake loses or corrupts work.
+`State` holds text, undo and redo stacks and a version. An invalid edit leaves it unchanged. `Covered` includes both ends, so carets count.
+`Before` is strict, so equal carets must merge.
+
+```lean
+theorem undo_exact (h : Valid t es) : apply (apply t es) (invert t es) = t
+theorem undo_all (ops : List Op) : (undoAll (run (start t) ops)).text = t                 -- milestone 2
+theorem normalize_disjoint (ss : List Sel) : (normalize ss).Pairwise Before
+theorem normalize_covers (ss : List Sel) (p : Nat) : Covered (normalize ss) p ↔ Covered ss p
+theorem recover_exact (ops : List Op) : replay (journal t ops) = (run (start t) ops).text
+theorem stage_exact (h : Hunks old hs) : gitApply old (select keep hs) = rebuild old keep hs -- milestone 6
+```
+
+`gitApply` puts each hunk at its new start line, as Git does, so a wrong shift breaks the proof. `rebuild` is written separately:
+it walks the old file and swaps in exactly the chosen hunks. `Hunks` requires ordered, separate ranges whose old lines match the file,
+and each new start equal to its old start plus the net lines added by the hunks before it.
+One theorem serves both directions because Git reverses the diff.
+
+**Tie to Rust:** `lake exe oracle` runs the same definitions the theorems describe. On Linux CI a property test sends 10,000 random cases
+through both and requires equal answers. CI fails on `sorry` or a new axiom. Before merging, a planted off-by-one must be caught.
+
+**Not covered:** that Rust equals the model beyond those samples, ropey, UTF-16 conversion, JSON, disk behaviour, threads, GPUI, Git's
+fallback search when a hunk does not fit, and the tools.
+
+## 8. Tests and review
+
+The [spec](spec.md) sets the rules. This is how they are met.
+
+| Check | Runs | Passes when |
+| --- | --- | --- |
+| Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel) | All pass |
+| Coverage | Every push, results of all systems merged | At least 95% of lines in each crate; each exclusion is explained in the PR |
+| Mutation testing | Every push, only on changed code, Linux | Every deliberate break is caught or explained |
+| Fuzzing | Two minutes per target on every PR, one hour each night, Linux | No crash, hang or broken property |
+| Lean | Every push, Linux | Proofs build and 10,000 cases agree |
+| CodeRabbit | Every PR | Finished on the latest commit, each finding fixed or answered |
+| Council | Every PR | 9.9 or higher from each member |
+
+Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), LSP and DAP replies (every range is valid
+or refused), Git diffs (a parsed diff prints back the same raw bytes), journals (recovery gives a text that existed), file addresses (round trip), and editing
+sequences (same result as a plain `String`, and undo returns to the start). The interface is tested through GPUI's own test window with real
+keystrokes and mouse events, and the assembled program by scripts that start it.
+
+## 9. Pull requests
+
+Every test runs on Windows 2025, and on Ubuntu 26.04 and macOS 26, both on ARM and Intel, unless it says otherwise.
+
+| PR | Needs | Passes when |
+| --- | --- | --- |
+| 1 Foundation: workspace, all of `protocol`, the data types of `text`, CI with every check above except Lean, `.coderabbit.yaml`, AGENTS.md, `docs/tour.md`, licence | | A real window draws a second frame; damaged and oversized frames return errors |
+| 2 text | 1 | 10,000 random edits undo to the original and redo to the end |
+| 3 git | 1 | Random files and hunk choices match real Git in both directions; part of a file is committed |
+| 4 lsp | 1 | A hostile fake server, then one script against all five real servers |
+| 5 dap | 1 | A fake adapter, then a breakpoint with variables in all six languages |
+| 6 backend | 1 | Save, watch, conflict and trust over in-memory pipes; killed mid-save leaves the old or new file |
+| 7 editor | 2 | Typing, input methods, mouse, colours. 100,000 lines: 95% of our layout and paint times under 16 ms, measured on Linux in release |
+| 8 Lean (Linux) | 2, 3 | Proofs build, oracle agrees, planted bug caught |
+| 9 app | 6, 7 | Kill either process while typing and while saving: the text is all there, nothing is left running |
+| 10 language, 11 Git and 12 debugger panels | 4, 3, 5 and 9 | Milestones 5, 6 and 7 through the real program |
+| 13 release | 10, 11, 12 | Packaged builds pass PR 9's test |
+
+Two to six run in parallel, as do ten to twelve. A panel PR is two tasks, one per crate: one file in `backend` and one in `ui`.
+PR 6 and PR 7 create those files as stubs and register them, so panel PRs share no file.
+
+## 10. Likeliest failures
+
+1. **Works on Linux, broken elsewhere.** Every PR runs on all three systems and uploads a screenshot. CI cannot judge feel or input methods, so the owner should try real macOS and Windows machines before release.
+2. **Crates pass alone and fail together.** The protocol lands first. The kill test lands before any panel, and every later PR must pass it.
+3. **The editor is underestimated.** It starts as soon as `text` merges and builds on GPUI's Apache-2.0 input example, with notices kept.

@@ -1,0 +1,4 @@
+# GPUI 0.3.0 needs exactly this version or newer. Everyone, CI included, builds with it.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt", "llvm-tools"]

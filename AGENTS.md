@@ -1,0 +1,56 @@
+# Working on superedit
+
+superedit is a code editor in Rust. [docs/tour.md](docs/tour.md) shows how it works, [docs/spec.md](docs/spec.md) says what it must do,
+and [docs/design.md](docs/design.md) says how each part is built and in which order.
+
+## Crates
+
+| Crate | Job | May use |
+| --- | --- | --- |
+| `text` | The text being edited: positions, selections, edits. No files, windows or clocks | |
+| `protocol` | Messages between the interface and the backend, and how they are put on a pipe | `text` |
+| `ui` | The window and everything in it. It owns the user's text | `text`, `protocol` |
+| `app` | The `superedit` program: arguments and startup | `ui` |
+
+## Setup
+
+rustup installs the right Rust by itself. On Ubuntu, install the packages that `LINUX_PACKAGES` lists in
+[ci.yml](.github/workflows/ci.yml). macOS needs Xcode, and Windows needs the Visual Studio C++ build tools.
+
+## Commands
+
+```sh
+cargo run                                                   # open the editor
+cargo test --workspace                                      # opens a real window for a moment
+cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
+cargo llvm-cov --workspace --lcov --output-path all.lcov && python3 ci/coverage.py all.lcov
+git diff main... > changes.diff && cargo mutants --in-diff changes.diff
+RUSTC_BOOTSTRAP=1 cargo fuzz run frame -- -max_total_time=120
+```
+
+The last three need `cargo install cargo-llvm-cov cargo-mutants cargo-fuzz`. Fuzzing works on Linux and macOS.
+
+## Rules for code
+
+- Write the least code that does the job. Use the standard library first, then a dependency we already have.
+- `unsafe` is forbidden in every crate.
+- Every file opens with a short note: what it is for, why it exists and where it fits.
+- Names are whole words. A function does one thing and reads from top to bottom.
+- Comments give a reason, a trap or a small example. They never repeat the code.
+- If a workaround needs a long explanation, fix the cause instead.
+- Code taken from another project keeps its copyright notice, and the file's opening note says where it came from.
+
+## Rules for tests
+
+- A test checks behaviour that a user or another crate relies on, and fails when that breaks.
+- Best first: a property over random input, a comparison with the real tool, a run of the real program, a small example of a known trap.
+- Tests live in each crate's `tests` folder and use only what the crate makes public.
+- Every crate keeps at least 95% of its lines covered. A line that no honest test reaches is deleted, or the pull request says why it stays.
+- Everything that reads outside data has a fuzz target. A crash it finds becomes a normal test too.
+
+## Pull requests
+
+- Change one crate at a time where possible, and update `docs/tour.md` when a path through the code changes.
+- Say in plain words what changed, why, and where to start reading.
+- Check a review finding by running or tracing it before acting on it. Fix it, or answer with the reason it is declined. This includes CodeRabbit's.
+- Merge once every check passes and CodeRabbit has finished with the latest commit.

@@ -1,0 +1,4 @@
+# Settings for mutation testing, which breaks the code on purpose to check that the tests notice.
+
+# Run the tests of every crate each time: the program in `app` is what tests the window in `ui`.
+test_workspace = true

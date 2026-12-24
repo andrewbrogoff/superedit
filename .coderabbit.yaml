@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews every pull request. AGENTS.md says how its findings are handled.
+reviews:
+  # Report real problems, not matters of taste.
+  profile: chill
+  high_level_summary: false
+  # Every new push is reviewed too, because a merge needs a finished review of the latest commit.
+  auto_review:
+    auto_pause_after_reviewed_commits: 0
+  path_filters:
+    - "!**/Cargo.lock"
+    - "!LICENSE"
+  path_instructions:
+    - path: "**"
+      instructions: |
+        This project values small, plain code. Before reporting a problem, trace it through the code and name the input or
+        event that causes it and what goes wrong for the user. Do not suggest extra options, layers, dependencies or checks
+        for cases that cannot happen. If a simpler version does the same job, suggest that.
+        docs/spec.md and docs/design.md record decisions that are already made.
+    - path: "crates/protocol/**"
+      instructions: |
+        Everything read here may come from a broken or hostile program. Look for unlimited memory use, waits that never end,
+        panics, and messages that are lost, repeated or read wrongly.
+    - path: "crates/*/tests/**"
+      instructions: |
+        A test must fail when behaviour that a user or another crate relies on breaks.
+        Point out tests that only restate the code or cannot fail.

@@ -1,0 +1,43 @@
+//! What the two superedit processes say to each other, and how it is put on the pipe.
+//!
+//! The interface process owns all text. It sends [`ToBackend`] messages to the backend process, which works with files,
+//! language servers, Git and debuggers, and sends [`ToUi`] messages back.
+//!
+//! - [`frame`] writes and reads one message on the pipe between the two processes.
+//! - [`content_length`] does the same for language servers and debug adapters, which use a different format.
+//! - [`Outbox`] holds messages waiting to be sent, and drops text that has already been replaced by newer text.
+//!
+//! Both processes are the same program file, so they always agree on these types and need no version check.
+//!
+//! Paths are absolute and must be valid Unicode. Lines and columns start at zero; see [`text::Point`].
+
+pub mod content_length;
+pub mod frame;
+mod messages;
+mod outbox;
+mod stamp;
+
+pub use messages::*;
+pub use outbox::Outbox;
+pub use stamp::Stamp;
+
+use std::io;
+
+/// The largest message either format accepts, in bytes (64 MiB).
+///
+/// The largest document is 8 MiB. JSON writes some characters as six bytes, so its text needs at most 48 MiB.
+pub const MAX_MESSAGE_BYTES: usize = 64 << 20;
+
+/// How to start an outside tool. Unlike [`std::process::Command`], it can be kept and used again for a restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolCommand {
+    /// The program's name or path.
+    pub program: String,
+    /// Its arguments.
+    pub args: Vec<String>,
+}
+
+/// The error for a message that breaks the format. The pipe cannot be trusted after one of these.
+fn invalid(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
