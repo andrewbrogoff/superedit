@@ -4,12 +4,13 @@
 
 use gpui::{
     AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun,
-    GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas, PlatformHeadlessRenderer,
-    PlatformTextSystem, Point, Quad, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene, ShapedGlyph, ShapedRun,
-    Size, TextRenderingMode, TextStyle, TileId, point, px, rgba,
+    FontWeight, GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas,
+    PlatformHeadlessRenderer, PlatformTextSystem, Point, Quad, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene,
+    ShapedGlyph, ShapedRun, Size, TextRenderingMode, TextStyle, TileId, point, px, rgba,
 };
 use image::RgbaImage;
 use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
+use ui::{Choice, Mode, ThemeName};
 
 /// The test window has this many real pixels for each of ours.
 const SCALE: f32 = 2.0;
@@ -27,7 +28,11 @@ pub struct Glyph {
     pub colour: Option<Hsla>,
     /// The colour of everything below it.
     pub behind: Rgba,
+    pub is_bold: bool,
 }
+
+/// Marks the number of a bold glyph. All others are below this one.
+const BOLD: u32 = 1 << 24;
 
 /// A program whose windows can be asked for a [`Picture`].
 pub struct Studio {
@@ -62,6 +67,12 @@ impl Studio {
     }
 }
 
+/// Each theme, dark and light.
+pub fn all_themes() -> impl Iterator<Item = Choice> {
+    let themes = [ThemeName::Slate, ThemeName::Paper, ThemeName::Dusk];
+    themes.into_iter().flat_map(|theme| [Mode::Dark, Mode::Light].map(|mode| Choice { theme, mode }))
+}
+
 /// How well one colour can be read on another, as the accessibility guidelines compute it (WCAG 2). Level AA asks for 4.5.
 pub fn contrast(one: impl Into<Rgba>, other: impl Into<Rgba>) -> f32 {
     let brightness = |Rgba { r, g, b, .. }| {
@@ -89,7 +100,8 @@ impl PlatformHeadlessRenderer for Recorder {
         let mut write_down = |tile: &AtlasTile, bounds: &Bounds<ScaledPixels>, order, colour| {
             let below = scene.quads.iter().filter(|quad| quad.order <= order && covers(quad, bounds.center()));
             glyphs.push(Glyph {
-                character: char::from_u32(tile.tile_id.0).unwrap(),
+                character: char::from_u32(tile.tile_id.0 % BOLD).unwrap(),
+                is_bold: tile.tile_id.0 >= BOLD,
                 place: in_our_pixels(bounds.origin),
                 colour,
                 behind: below.fold(rgba(0), |behind, quad| {
@@ -114,6 +126,7 @@ impl PlatformHeadlessRenderer for Recorder {
             let mut opaque = below.filter_map(|quad| quad.background.as_solid()).filter(|colour| colour.a == 1.0);
             glyphs.push(Glyph {
                 character: ICON,
+                is_bold: false,
                 place: in_our_pixels(icon.bounds.center()),
                 colour: icon.color.as_solid(),
                 behind: opaque.next_back().unwrap().into(),
@@ -152,7 +165,7 @@ impl PlatformTextSystem for Letters {
         for run in &mut layout.runs {
             let letter = |glyph: &ShapedGlyph| GlyphId(text[glyph.index..].chars().next().unwrap() as u32);
             let glyphs = run.glyphs.iter().map(|glyph| ShapedGlyph { id: letter(glyph), ..glyph.clone() }).collect();
-            *run = ShapedRun { font_id: run.font_id, glyphs };
+            *run = ShapedRun { font_id: runs[0].font_id, glyphs }; // No line here has two fonts.
         }
         layout
     }
@@ -180,7 +193,7 @@ impl PlatformTextSystem for Letters {
     /// Fails for other fonts than that of the window and the one for code.
     fn font_id(&self, font: &Font) -> Result<FontId> {
         assert!([TextStyle::default().font_family, "Geist Mono".into()].contains(&font.family), "{font:?}");
-        NoopTextSystem.font_id(font)
+        Ok(FontId((font.weight > FontWeight::NORMAL).into()))
     }
 
     fn font_metrics(&self, font: FontId) -> FontMetrics {
@@ -212,7 +225,8 @@ impl PlatformAtlas for Letters {
     ) -> Result<Option<AtlasTile>> {
         let texture_id = AtlasTextureId { index: 0, kind: key.texture_kind() };
         let AtlasKey::Glyph(glyph) = key else { panic!("only text is painted") };
-        Ok(Some(AtlasTile { texture_id, tile_id: TileId(glyph.glyph_id.0), padding: 0, bounds: ONE_PIXEL }))
+        let tile_id = TileId(glyph.glyph_id.0 + if glyph.font_id == FontId(1) { BOLD } else { 0 });
+        Ok(Some(AtlasTile { texture_id, tile_id, padding: 0, bounds: ONE_PIXEL }))
     }
 
     fn remove(&self, _: &AtlasKey) {}

@@ -4,11 +4,12 @@ use crate::button::{button, choosable, sign_button};
 use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, CloseTab, FilesPanel, NextButton, NextTab, PreviousButton, PreviousTab};
-use crate::theme::theme;
+use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{
-    App, ClickEvent, Context, Entity, Focusable, Pixels, Render, Role, Stateful, Window, div, prelude::*, px, rgb,
+    App, ClickEvent, Context, Entity, Focusable, FontWeight, Pixels, Render, Role, Stateful, Window, div, prelude::*,
+    px, rgb,
 };
 use std::path::Path;
 
@@ -20,6 +21,8 @@ pub(crate) struct TabsInView {
     window_width: Pixels,
     /// It takes room from the tabs.
     panel_width: Option<Pixels>,
+    /// A bold title is wider.
+    shape: TabInFront,
     /// The title and the mark of each tab.
     labels: Vec<(String, &'static str)>,
 }
@@ -108,6 +111,7 @@ impl Workspace {
             needed,
             window_width: window.viewport_size().width,
             panel_width: self.panel_width(window),
+            shape: theme(cx).tab_in_front,
             labels: labels.collect(),
         };
         if self.tabs_in_view != now {
@@ -123,8 +127,13 @@ impl Workspace {
         if let Some(editor) = self.editor() {
             let tabs = self.editors.iter().enumerate();
             let tabs: Vec<_> = tabs.map(|(index, editor)| self.render_tab(index, editor, cx)).collect();
-            let bar = div().id("tabs").role(Role::TabList).h(px(36.0)).px(px(6.0)).flex().flex_none().items_center();
-            let bar = bar.gap_1().overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
+            let bar = div().id("tabs").role(Role::TabList).h(px(36.0)).flex().flex_none().items_center();
+            let bar = match theme.tab_in_front {
+                TabInFront::Rounded => bar.px(px(6.0)).gap_1(),
+                TabInFront::Bold => bar.border_b_1().border_color(rgb(theme.border)),
+                TabInFront::Joined => bar.items_end().bg(rgb(theme.panel)),
+            };
+            let bar = bar.overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
             return column.child(bar).child(div().flex_1().min_h_0().pt(px(6.0)).child(editor.clone()));
         }
         let is_open = self.store.is_some();
@@ -156,7 +165,17 @@ impl Workspace {
                 cx.stop_propagation(); // Or the click would show the tab first.
                 workspace.close_tab(&closing, window, cx);
             }));
-        choosable(div().id(("tab", editor.entity_id())), is_active, cx)
+        let shape = div().id(("tab", editor.entity_id()));
+        let shape = match theme.tab_in_front {
+            TabInFront::Joined => shape.h(px(31.0)).rounded_t_lg(),
+            _ => shape.h(px(26.0)).rounded_md(),
+        };
+        let shape = match theme.tab_in_front {
+            TabInFront::Bold if is_active => shape.font_weight(FontWeight::SEMIBOLD),
+            TabInFront::Joined if is_active => shape.bg(rgb(theme.background)),
+            _ => choosable(shape, is_active, cx),
+        };
+        shape
             .debug_selector(|| format!("tab:{title}"))
             .role(Role::Tab)
             .aria_label(format!("{title} {mark}"))
@@ -166,10 +185,8 @@ impl Workspace {
             .max_w_full()
             .items_center()
             .gap_2()
-            .h(px(26.0))
             .pl(px(12.0))
             .pr(px(4.0))
-            .rounded_md()
             .cursor_pointer()
             .text_color(rgb(if is_active { theme.text } else { theme.faint_text }))
             .child(

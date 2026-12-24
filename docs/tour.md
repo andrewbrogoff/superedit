@@ -128,8 +128,9 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 
 1. The system says at the start and after each change whether it wants a dark or a light window. A Linux desktop may say it a moment later, or never.
    Until then the window is light.
-2. The `Workspace` passes that on to `set_appearance` in [`theme`](../crates/ui/src/theme.rs), which chooses one of the two themes and has the window drawn again.
-3. All colours are in that file. Whatever is drawn calls `theme` for them each time and keeps none, so no old colour can stay on the screen.
+2. The `Workspace` passes that on to `set_appearance` in [`theme`](../crates/ui/src/theme.rs), which notes it and has the window drawn again.
+3. `theme` in the same file picks one of six sets of colours: three themes, each dark and light. If the user chose `Dark` or `Light`, it does not
+   matter what the system wants. Whatever is drawn calls `theme` each time and keeps no colour, so no old colour can stay on the screen.
 
 ## Getting unsaved text back after a crash
 

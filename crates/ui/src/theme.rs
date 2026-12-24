@@ -1,12 +1,25 @@
-//! All colours of the window: a dark theme and a light one.
+//! All colours of the window: three themes, each dark and light.
 //!
-//! The system says which of the two it wants, also while the program runs. Whatever is drawn asks [`theme`] for its colours each time
-//! and keeps none, so a change is seen at once. Colours are written as `0xRRGGBB`.
+//! The user chooses one, and whether it is dark, light, or what the system wants. Whatever is drawn asks [`theme`] for its colours each
+//! time and keeps none, so a change is seen at once. Colours are written as `0xRRGGBB`.
 
 use crate::highlight::Syntax;
 use gpui::{App, Global, WindowAppearance};
 
+/// How the tab in front differs from the others.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum TabInFront {
+    /// It has a rounded shape behind it.
+    #[default]
+    Rounded,
+    /// Its title is bold. On Linux, GPUI 0.3.0 shows that only if the font `IBM Plex Sans` is installed: what it takes instead is never bold.
+    Bold,
+    /// It has the colour of the document and touches it.
+    Joined,
+}
+
 pub(crate) struct Theme {
+    pub tab_in_front: TabInFront,
     /// Behind the document.
     pub background: u32,
     /// Behind everything around the document.
@@ -41,6 +54,7 @@ pub(crate) struct Theme {
 
 /// Slate: cool grey with an indigo accent.
 const SLATE_DARK: Theme = Theme {
+    tab_in_front: TabInFront::Rounded,
     background: 0x1b1c21,
     panel: 0x16171b,
     border: 0x2a2c34,
@@ -64,6 +78,7 @@ const SLATE_DARK: Theme = Theme {
 };
 
 const SLATE_LIGHT: Theme = Theme {
+    tab_in_front: TabInFront::Rounded,
     background: 0xffffff,
     panel: 0xf7f7f9,
     border: 0xe4e5ea,
@@ -86,6 +101,104 @@ const SLATE_LIGHT: Theme = Theme {
     types: 0xa3306b,
 };
 
+/// Paper: black, white and thin lines. Only code has colours, and quiet ones.
+const PAPER_DARK: Theme = Theme {
+    tab_in_front: TabInFront::Bold,
+    background: 0x151515,
+    panel: 0x151515,
+    border: 0x2b2b2b,
+    hover: 0x222222,
+    chosen: 0x262626,
+    button: 0x303030,
+    accent: 0xededed,
+    notice: 0x3b3421,
+    text: 0xededed,
+    faint_text: 0x9c9c9c,
+    caret_line: 0x1c1c1c,
+    line_number: 0x8a8a8a,
+    caret: 0xffffff,
+    selection: 0x323232,
+    comment: 0x9a9a9a,
+    function: 0xffffff,
+    keyword: 0x9fbbe0,
+    number: 0xdca78f,
+    string: 0xa9c99b,
+    types: 0xd9c99f,
+};
+
+const PAPER_LIGHT: Theme = Theme {
+    tab_in_front: TabInFront::Bold,
+    background: 0xffffff,
+    panel: 0xffffff,
+    border: 0xe5e5e5,
+    hover: 0xf4f4f4,
+    chosen: 0xefefef,
+    button: 0xe8e8e8,
+    accent: 0x171717,
+    notice: 0xfdf3d6,
+    text: 0x171717,
+    faint_text: 0x636363,
+    caret_line: 0xf7f7f7,
+    line_number: 0x6b6b6b,
+    caret: 0x000000,
+    selection: 0xdcdcdc,
+    comment: 0x5f5f5f,
+    function: 0x000000,
+    keyword: 0x355c91,
+    number: 0x98452a,
+    string: 0x44682f,
+    types: 0x77590f,
+};
+
+/// Dusk: blue with a coral accent.
+const DUSK_DARK: Theme = Theme {
+    tab_in_front: TabInFront::Joined,
+    background: 0x1c2231,
+    panel: 0x141925,
+    border: 0x2a3346,
+    hover: 0x1d2434,
+    chosen: 0x283149,
+    button: 0x2b3550,
+    accent: 0xffa488,
+    notice: 0x43372a,
+    text: 0xdee4f1,
+    faint_text: 0x97a3bb,
+    caret_line: 0x222a3b,
+    line_number: 0x8c99b3,
+    caret: 0xffffff,
+    selection: 0x2e3a54,
+    comment: 0x99a6bc,
+    function: 0x90ccff,
+    keyword: 0xff9fb3,
+    number: 0xffcf8a,
+    string: 0x90dfc8,
+    types: 0xc9b8ff,
+};
+
+const DUSK_LIGHT: Theme = Theme {
+    tab_in_front: TabInFront::Joined,
+    background: 0xffffff,
+    panel: 0xedf0f6,
+    border: 0xd5dbe7,
+    hover: 0xe3e8f2,
+    chosen: 0xdce3f1,
+    button: 0xd8dfec,
+    accent: 0xaa3517,
+    notice: 0xfdeed3,
+    text: 0x1a2233,
+    faint_text: 0x55607a,
+    caret_line: 0xf5f7fb,
+    line_number: 0x5f6a82,
+    caret: 0x000000,
+    selection: 0xd7dff3,
+    comment: 0x545e77,
+    function: 0x1a5dac,
+    keyword: 0xb0255a,
+    number: 0x965000,
+    string: 0x0a6c58,
+    types: 0x6540b4,
+};
+
 impl Theme {
     pub fn code(&self, syntax: Syntax) -> u32 {
         match syntax {
@@ -100,20 +213,80 @@ impl Theme {
     }
 }
 
-struct Current(&'static Theme);
+/// The themes to choose from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum ThemeName {
+    /// Cool grey with an indigo accent.
+    #[default]
+    Slate,
+    /// Black, white and thin lines.
+    Paper,
+    /// Blue with a coral accent.
+    Dusk,
+}
+
+/// Whether a theme is dark or light.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Mode {
+    /// As the system wants it, also when it changes its mind.
+    #[default]
+    System,
+    /// Always light.
+    Light,
+    /// Always dark.
+    Dark,
+}
+
+/// What the user chose.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Choice {
+    /// Its colours and the shape of its tabs.
+    pub theme: ThemeName,
+    /// Dark or light.
+    pub mode: Mode,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Current {
+    choice: Choice,
+    system_is_dark: bool,
+}
 
 impl Global for Current {}
 
-/// The theme to draw with. It is light until the system says something else.
+/// The theme to draw with.
 pub(crate) fn theme(cx: &App) -> &'static Theme {
-    cx.try_global().map_or(&SLATE_LIGHT, |Current(theme)| theme)
+    let Current { choice, system_is_dark } = cx.try_global().copied().unwrap_or_default();
+    let is_dark = match choice.mode {
+        Mode::System => system_is_dark,
+        Mode::Light => false,
+        Mode::Dark => true,
+    };
+    match (choice.theme, is_dark) {
+        (ThemeName::Slate, true) => &SLATE_DARK,
+        (ThemeName::Slate, false) => &SLATE_LIGHT,
+        (ThemeName::Paper, true) => &PAPER_DARK,
+        (ThemeName::Paper, false) => &PAPER_LIGHT,
+        (ThemeName::Dusk, true) => &DUSK_DARK,
+        (ThemeName::Dusk, false) => &DUSK_LIGHT,
+    }
 }
 
-/// Draws all windows with the theme that fits what the system wants.
+/// Draws all windows as the user wants them.
+pub fn choose(choice: Choice, cx: &mut App) {
+    cx.default_global::<Current>().choice = choice;
+    // This is for the title bar on a Mac. Other systems have nothing like it.
+    cx.set_window_appearance(match choice.mode {
+        Mode::System => None,
+        Mode::Light => Some(WindowAppearance::Light),
+        Mode::Dark => Some(WindowAppearance::Dark),
+    });
+    cx.refresh_windows();
+}
+
+/// Takes note of what the system wants. It is light until the system says something else.
 pub fn set_appearance(appearance: WindowAppearance, cx: &mut App) {
-    cx.set_global(Current(match appearance {
-        WindowAppearance::Dark | WindowAppearance::VibrantDark => &SLATE_DARK,
-        WindowAppearance::Light | WindowAppearance::VibrantLight => &SLATE_LIGHT,
-    }));
+    cx.default_global::<Current>().system_is_dark =
+        matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark);
     cx.refresh_windows();
 }

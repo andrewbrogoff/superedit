@@ -1,15 +1,15 @@
-//! Dark and light: that the window follows the system, and that everything in it can be read.
+//! The themes: that the window follows the user and the system, and that everything in it can be read.
 
 use crate::fake::{FOLDER, Fake, NOT_TEXT};
-use crate::picture::{ICON, Picture, Studio, contrast};
+use crate::picture::{Glyph, ICON, Picture, Studio, all_themes, contrast};
 use crate::screen::{Screen, empty_folder};
 use gpui::{
-    AnyWindowHandle, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point, ScrollDelta,
-    ScrollEvent, Size, VisualContext, WindowAppearance, point, px, size,
+    AnyWindowHandle, Corners, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance, point, px, size,
 };
 use std::path::Path;
 use std::time::Duration;
-use ui::Workspace;
+use ui::{Choice, Mode, ThemeName, Workspace};
 
 const WINDOW: Size<Pixels> = size(px(1200.0), px(600.0));
 
@@ -21,7 +21,7 @@ struct Window {
 
 impl Window {
     /// Opens a folder in which everything there is to see is a few keys away. The question about trust is open.
-    fn open(appearance: WindowAppearance) -> Self {
+    fn open(choice: Choice) -> Self {
         let fake = Fake::with_files(&[
             ("src/lib.rs", ""),
             ("a.rs", "// note\nfn area(r: Shape) { let s = \"\\n\"; r.x + 1 }\n"),
@@ -38,10 +38,15 @@ impl Window {
             })
         });
         let mut window = Self { studio, fake, handle: window.unwrap().into() };
-        window.want(appearance);
+        window.choose(choice);
         window
     }
 
+    fn choose(&mut self, choice: Choice) {
+        self.studio.cx.update(|cx| ui::choose(choice, cx));
+    }
+
+    /// Changes what the system wants.
     fn want(&mut self, appearance: WindowAppearance) {
         self.studio.cx.update(|cx| ui::set_appearance(appearance, cx));
     }
@@ -50,6 +55,7 @@ impl Window {
         for key in keys.split(' ') {
             let key = match key {
                 "alt-1" if cfg!(target_os = "macos") => "cmd-1",
+                "alt-insert" if cfg!(target_os = "macos") => "cmd-n",
                 "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
                 _ => key,
             };
@@ -97,10 +103,9 @@ impl Window {
 }
 
 /// The contrast that the accessibility guidelines ask for.
-#[test]
-fn everything_in_the_window_is_easy_to_read_in_both_themes() {
-    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
-        let mut window = Window::open(appearance);
+fn everything_in_the_window_is_easy_to_read(theme: ThemeName) {
+    for choice in all_themes().filter(|choice| choice.theme == theme) {
+        let mut window = Window::open(choice);
         window.is_easy_to_read(&["Do you trust", "If you do not trust it", "Do not trust"]);
         window.press("escape");
         window.is_easy_to_read(&[
@@ -123,7 +128,7 @@ fn everything_in_the_window_is_easy_to_read_in_both_themes() {
 #[test]
 fn a_long_path_keeps_the_name_of_the_file() {
     let name = format!("{}/the_name.rs", "folder".repeat(40));
-    let mut window = Window::open(WindowAppearance::Dark);
+    let mut window = Window::open(Choice::default());
     window.fake.write(&name, Some(""));
     window.fake.work_with(|| window.studio.cx.run_until_parked());
     window.press("escape down right down enter");
@@ -134,11 +139,27 @@ fn a_long_path_keeps_the_name_of_the_file() {
     assert!(!text.contains("project"), "{text}");
 }
 
+// Three tests, because they are slow and can run at the same time.
+#[test]
+fn slate_is_easy_to_read() {
+    everything_in_the_window_is_easy_to_read(ThemeName::Slate);
+}
+
+#[test]
+fn paper_is_easy_to_read() {
+    everything_in_the_window_is_easy_to_read(ThemeName::Paper);
+}
+
+#[test]
+fn dusk_is_easy_to_read() {
+    everything_in_the_window_is_easy_to_read(ThemeName::Dusk);
+}
+
 /// The guidelines ask for 3 for what is not text.
 #[test]
-fn the_ring_around_the_button_with_the_keyboard_is_easy_to_see_in_both_themes() {
-    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
-        let mut window = Window::open(appearance);
+fn the_ring_around_the_button_with_the_keyboard_is_easy_to_see_in_every_theme() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
         window.press("escape");
         let before = window.picture().boxes;
         window.press("tab");
@@ -150,10 +171,11 @@ fn the_ring_around_the_button_with_the_keyboard_is_easy_to_see_in_both_themes() 
     }
 }
 
-/// Every single colour differs between the two themes, so this fails if anything on the screen keeps an old one.
+/// Every single colour of a theme differs between dark and light, so this fails if anything on the screen keeps an old one.
 #[test]
 fn everything_follows_the_system_from_dark_to_light_and_back() {
-    let mut window = Window::open(WindowAppearance::Dark);
+    let mut window = Window::open(Choice::default());
+    window.want(WindowAppearance::Dark);
     let follows = |window: &mut Window| {
         let dark = window.picture();
         window.want(WindowAppearance::Light);
@@ -177,6 +199,67 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
     follows(&mut window);
 }
 
+#[test]
+fn the_system_is_followed_only_if_the_user_wants_it() {
+    let mut window = Window::open(Choice::default());
+    let mut look = |mode, system| {
+        window.want(system);
+        window.choose(Choice { theme: ThemeName::Slate, mode });
+        window.picture()
+    };
+    let light = look(Mode::System, WindowAppearance::Light);
+    let dark = look(Mode::System, WindowAppearance::Dark);
+    assert_ne!(dark, light);
+    for system in [WindowAppearance::Light, WindowAppearance::Dark] {
+        assert_eq!(look(Mode::Light, system), light);
+        assert_eq!(look(Mode::Dark, system), dark);
+    }
+    assert_eq!(look(Mode::System, WindowAppearance::VibrantDark), dark);
+}
+
+#[test]
+fn the_tab_in_front_has_the_shape_of_its_theme() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
+        window.press("escape");
+        window.fill();
+        window.press("alt-insert enter"); // Its title is `Untitled`, and `a.rs` is behind it.
+        let glyphs = window.picture().glyphs;
+        let first = |character| {
+            let beside_the_panel = |glyph: &&Glyph| glyph.place.x > px(220.0) && glyph.character == character;
+            glyphs.iter().find(beside_the_panel).unwrap()
+        };
+        let (front, other, text) = (first('U'), first('a'), first('1'));
+        let is_like_text = [front.behind == text.behind, other.behind == text.behind];
+        let expected = match choice.theme {
+            ThemeName::Slate => ([false, true], false),
+            ThemeName::Paper => ([true, true], true),
+            ThemeName::Dusk => ([true, false], false),
+        };
+        assert_eq!((is_like_text, front.is_bold), expected, "{choice:?}");
+        assert!(!other.is_bold);
+    }
+}
+
+/// In Dusk it is one shape with the text below it: no gap, and no round corners there.
+#[test]
+fn a_joined_tab_runs_into_the_text() {
+    let fake = Fake::with_files(&[("a", "a")]);
+    let mut screen = fake.open(&empty_folder("themes"));
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    screen.cx.update(|_, cx| ui::choose(Choice { theme: ThemeName::Dusk, mode: Mode::Dark }, cx));
+    screen.cx.run_until_parked();
+    let tab = screen.cx.debug_bounds("tab:a").unwrap();
+    assert_eq!(tab.bottom(), px(36.0), "the height of the row of tabs");
+    let corners = screen.cx.update(|window, _| {
+        // The last one, because GPUI first paints the inside of a box with round corners, as a box without them.
+        let is_tab = |quad: &gpui::Quad| quad.bounds == tab.scale(window.scale_factor());
+        window.painted_quads().into_iter().rfind(is_tab).unwrap().corner_radii.map(|radius| radius.as_f32() > 0.0)
+    });
+    assert_eq!(corners, Corners { top_left: true, top_right: true, bottom_right: false, bottom_left: false });
+}
+
 /// GPUI's test window is always light, and nobody can tell it to change. But it can say that something has changed.
 #[test]
 fn the_window_asks_the_system_again_when_that_has_changed() {
@@ -194,7 +277,7 @@ fn the_window_asks_the_system_again_when_that_has_changed() {
 /// An icon must not be painted beside its button.
 #[test]
 fn icons_are_painted_on_their_buttons() {
-    let mut window = Window::open(WindowAppearance::Light);
+    let mut window = Window::open(Choice::default());
     window.press("escape");
     let glyphs = window.picture().glyphs;
     let mut icons: Vec<_> = glyphs.iter().filter(|glyph| glyph.character == ICON).map(|glyph| glyph.place).collect();
@@ -214,8 +297,8 @@ fn icons_are_painted_on_their_buttons() {
 /// Hovering says what a click would choose. On what is chosen already, it would only hide that.
 #[test]
 fn what_is_chosen_looks_chosen_under_the_mouse_too() {
-    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
-        let mut window = Window::open(appearance);
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
         window.press("escape down down enter");
         let picture = window.picture();
         let find = |character, x: std::ops::Range<f32>, y: std::ops::Range<f32>| {
@@ -226,12 +309,12 @@ fn what_is_chosen_looks_chosen_under_the_mouse_too() {
         let row = find('a', 44.0..220.0, 36.0..200.0);
         let tab = find('a', 220.0..500.0, 0.0..36.0);
         let other_row = find('s', 44.0..220.0, 36.0..66.0);
-        let chosen = picture.glyphs[icon].behind;
-        assert_ne!(chosen, picture.glyphs[other_row].behind);
+        let chosen = [icon, row, tab].map(|index| picture.glyphs[index].behind);
+        assert!(chosen[0] == chosen[1] && chosen[0] != picture.glyphs[other_row].behind);
         for mouse in [other_row, icon, row, tab] {
             window.point_at(picture.glyphs[mouse].place);
             let now = window.picture().glyphs;
-            assert_eq!([icon, row, tab].map(|index| now[index].behind), [chosen; 3], "{:?}", picture.glyphs[mouse]);
+            assert_eq!([icon, row, tab].map(|index| now[index].behind), chosen, "{:?}", picture.glyphs[mouse]);
         }
     }
 }
@@ -239,7 +322,7 @@ fn what_is_chosen_looks_chosen_under_the_mouse_too() {
 /// The first line in view can be partly scrolled out. Neither its number nor the background of the caret's line may cover the tabs.
 #[test]
 fn nothing_of_the_text_is_painted_over_the_tabs() {
-    let mut window = Window::open(WindowAppearance::Dark);
+    let mut window = Window::open(Choice::default());
     window.fake.write("a.rs", Some(&"line\n".repeat(100)));
     window.press("escape down down enter");
     let mut above_the_text = || {
