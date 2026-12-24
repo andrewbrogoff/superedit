@@ -103,6 +103,7 @@ impl Server {
         }
 
         let changed = match &mut self.files {
+            // Not for each key, because this copies the list while a rename is under way.
             Some(files) if !news.changed.is_empty() => Arc::make_mut(files).update(&news.changed),
             _ => Vec::new(),
         };
@@ -143,11 +144,9 @@ impl Server {
             (Some(files), Some(folder)) => Arc::make_mut(files).look(folder),
             _ => Vec::new(),
         };
-        let is_new = self.start_if_needed();
+        self.start_if_needed();
         if let (Some(Running { client, health, .. }), Some(files)) = (&self.running, &self.files) {
-            if !is_new && !changed.is_empty() {
-                client.changed_on_disk(&changed);
-            }
+            client.changed_on_disk(&changed);
             health.renames.lock().expect(NEVER_POISONED).insert(id, Arc::clone(files));
         }
     }
@@ -167,28 +166,26 @@ impl Server {
     }
 
     /// Starts the server if there is something to do for it and it does not run, unless it has ended too often.
-    /// Returns whether it was started.
-    fn start_if_needed(&mut self) -> bool {
+    fn start_if_needed(&mut self) {
         if let Some(running) = &self.running {
             if self.alive().is_some() {
-                return false;
+                return;
             }
             if self.failures < MOST_FAILURES && !running.health.has_answered.load(Relaxed) {
                 self.failures += 1;
             }
             if self.failures == MOST_FAILURES {
-                return false;
+                return;
             }
             self.stop();
         }
         let has_work = !self.documents.is_empty() && !self.inbox.is_over();
-        let Some(folder) = self.folder.clone().filter(|_| has_work) else { return false };
+        let Some(folder) = self.folder.clone().filter(|_| has_work) else { return };
         match self.start(&folder) {
             Ok(running) => {
                 self.documents.values().for_each(|snapshot| running.client.sync(snapshot));
                 self.running = Some(running);
                 self.missing = None;
-                true
             }
             Err(mut failure) => {
                 let state = match &mut failure {
@@ -204,7 +201,6 @@ impl Server {
                     self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));
                     self.missing = Some(failure);
                 }
-                false
             }
         }
     }

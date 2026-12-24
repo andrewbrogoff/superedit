@@ -604,3 +604,28 @@ fn how_to_install_a_server_is_only_said_if_that_would_help() {
     let reason = failure_text(editor.ask("a.py", LanguageAsk::Complete));
     assert!(reason.ends_with("is not a folder that can be opened."), "{reason}");
 }
+
+/// A server that is started for the text would have to be replaced at once for the rename.
+#[test]
+fn a_rename_that_comes_with_the_first_text_starts_one_server() {
+    let mut editor = Editor::trusted("together", &["clangd"]);
+    editor.sync("a.c", 1, "text");
+    let mut first = editor.server("clangd");
+    first.expect("textDocument/didOpen");
+    editor.close("a.c");
+    first.expect("textDocument/didClose");
+    editor.interface.request(Request::OpenFolder { path: text_of(&editor.folder), trusted: true });
+    // While it is being stopped, nobody takes the next two out of the inbox.
+    first.expect("shutdown");
+    editor.sync("a.c", 1, "text");
+    let id = editor.request("a.c", rename());
+    editor.interface.ask(Request::ReadDir { path: text_of(&editor.folder) }).unwrap();
+    drop(first);
+
+    let mut second = editor.server("clangd");
+    second.expect("textDocument/didOpen");
+    finish_rename(&mut second, &[editor.path("a.c")]);
+    assert!(editor.interface.answer(id).is_ok());
+    drop(second);
+    assert_eq!(editor.end().len(), 2);
+}
