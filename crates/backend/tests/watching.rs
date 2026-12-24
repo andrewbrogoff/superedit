@@ -194,7 +194,7 @@ fn a_deleted_file_is_reported_as_gone_even_if_a_file_took_the_place_of_its_folde
     interface.wait_for(|event| match event {
         Event::FileChanged { path, stamp: None } if Path::new(path) == file => true,
         // macOS may forget what was in a folder that is gone by the time it reports the changes.
-        Event::FileChanged { path, .. } => cfg!(target_os = "macos") && file.starts_with(path),
+        Event::FileChanged { path, .. } => cfg!(target_os = "macos") && file.parent() == Some(Path::new(path)),
         _ => false,
     });
 }
