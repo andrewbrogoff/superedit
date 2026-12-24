@@ -69,8 +69,12 @@ pub fn typist() {
         pass_time(&mut screen);
     }
     // A question that is still to come would stop the closing. After a save that worked, none can come.
+    save(&mut screen);
     until(&mut screen, |screen| {
-        save(screen);
+        // Not every time, because superedit does not ask while one save follows the other.
+        if screen.sees("button:Choose") {
+            save(screen);
+        }
         !["●", "changed on disk"].iter().any(|mark| screen.sees(&format!("{mark}:{FILE}")))
     });
     type_one(&mut screen);
