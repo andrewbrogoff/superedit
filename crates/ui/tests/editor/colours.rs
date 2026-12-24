@@ -8,6 +8,9 @@ use proptest::prelude::*;
 use text::Buffer;
 use ui::{Language, Syntax};
 
+/// `paint_after` has the keys of the system that runs the tests.
+const SELECT_ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
+
 const PYTHON: &str = "# note\ndef area(r):\n    return 3.14 * r ** 2 if r else f\"{r}\\n\"\nLIMIT = 'é'\n";
 const JAVASCRIPT: &str = "// note\nconst area = (r) => `${r} é`;\nclass Shape { size() { return 42; } }\n";
 const HTML: &str = "<!-- note -->\n<p class=\"é\">text</p>\n";
@@ -59,7 +62,7 @@ fn a_selection_can_be_seen_on_the_line_of_the_caret() {
             let painted = paint_after(keys, appearance, "word", None, 800.0);
             painted.iter().find(|painted| painted.character == 'w').unwrap().behind
         };
-        let contrast = contrast(behind("ctrl-a"), behind(""));
+        let contrast = contrast(behind(SELECT_ALL), behind(""));
         assert!(contrast > 1.2, "{contrast} in {appearance:?}");
     }
 }
@@ -236,7 +239,7 @@ fn everything_is_easy_to_read_in_both_themes_also_when_selected() {
     for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
         for (language, text) in SAMPLES {
             let plain = paint_after("", appearance, text, Some(*language), 800.0);
-            let selected = paint_after("ctrl-a", appearance, text, Some(*language), 800.0);
+            let selected = paint_after(SELECT_ALL, appearance, text, Some(*language), 800.0);
             for painted in plain.iter().chain(&selected) {
                 let contrast = contrast(painted.colour.unwrap(), painted.behind);
                 assert!(contrast >= 4.5, "{contrast} for {painted:?} in {language:?}, {appearance:?}");
