@@ -41,10 +41,14 @@ fn text_from_another_program_is_spread_if_it_has_a_line_for_each_caret() {
     screen.cx.write_to_clipboard(ClipboardItem::new_string("three\n".into()));
     screen.press("ctrl-v").shows("oneone\r\ntwothree\r\n|.\r\ntwo.");
 
-    // Old programs for the Mac end lines like this.
-    let mut screen = Screen::open("|.\n|.");
-    screen.cx.write_to_clipboard(ClipboardItem::new_string("one\rtwo".into()));
-    screen.press("ctrl-v").shows("one|.\ntwo|.");
+    // Old programs for the Mac end lines with "\r".
+    for ending in ["\n", "\r\n", "\r"] {
+        for copied in ["\n", "\r\n", "\r"] {
+            let mut screen = Screen::open(&format!("|.{ending}|."));
+            screen.cx.write_to_clipboard(ClipboardItem::new_string(format!("one{copied}two")));
+            screen.press("ctrl-v").shows(&format!("one|.{ending}two|."));
+        }
+    }
 }
 
 #[test]

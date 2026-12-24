@@ -355,6 +355,7 @@ impl Editor {
     fn paste(&mut self, _: &keys::Paste, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
         let Some(text) = item.text().map(|text| self.buffer.with_line_endings(&text)) else { return };
+        let ending = self.buffer.with_line_endings("\n");
         let copied: Option<Copied> = item.metadata().and_then(|copied| serde_json::from_str(copied).ok());
         let selections = self.buffer.selections();
         let result = match copied {
@@ -363,8 +364,8 @@ impl Editor {
             }
             Some(Copied { pieces, .. }) if pieces.len() == selections.len() => self.paste_pieces(pieces),
             // Text from another program is cut into lines.
-            None if selections.len() > 1 && text.lines().count() == selections.len() => {
-                self.paste_pieces(text.lines().map(String::from).collect())
+            None if selections.len() > 1 && text.split_terminator(&ending).count() == selections.len() => {
+                self.paste_pieces(text.split_terminator(&ending).map(String::from).collect())
             }
             _ => self.buffer.insert(&text, Group::New),
         };
