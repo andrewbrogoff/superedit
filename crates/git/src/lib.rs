@@ -16,6 +16,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{fs, mem, thread};
+use text::MAX_BYTES;
 
 /// Settings that Git passes to programs it starts, such as an editor, and that would point us at another repository,
 /// refuse our [`LITERAL`], or overrule our `-U3`.
@@ -169,8 +170,8 @@ impl Repo {
 
     fn changed_lines(&self, path: &str) -> Result<Vec<LineChange>, Failure> {
         // With a link, the user sees the text of the file that it leads to, but Git compares where it leads. And reading a pipe
-        // could wait for ever.
-        if !fs::symlink_metadata(path).is_ok_and(|file| file.is_file()) {
+        // could wait for ever. A file that has grown too large for the editor, such as a log, could take all memory.
+        if !fs::symlink_metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_BYTES as u64) {
             return Ok(Vec::new());
         }
         // For the editor, a carriage return alone ends a line too. For Git it does not, so its numbers would name other lines.

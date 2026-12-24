@@ -7,6 +7,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use protocol::{ChangeKind, Failure, GitRequest, LineChange};
 use std::fs;
+use text::MAX_BYTES;
 
 fn change(start: u32, added: u32, removed: u32) -> LineChange {
     LineChange { start, added, removed }
@@ -188,6 +189,17 @@ fn a_link_has_no_marks() {
         std::os::unix::fs::symlink("folder/file", sandbox.root.join("link")).unwrap();
         sandbox.git(&["add", "link"]);
         assert_eq!(sandbox.changed_lines("link"), []);
+    });
+}
+
+#[test]
+fn a_file_that_is_too_large_for_the_editor_has_no_marks() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "a\n");
+        for (size, marks) in [(MAX_BYTES, 1), (MAX_BYTES + 1, 0)] {
+            sandbox.write("file", "b".repeat(size));
+            assert_eq!(sandbox.changed_lines("file").len(), marks, "{size}");
+        }
     });
 }
 

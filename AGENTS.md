@@ -11,7 +11,7 @@ and [docs/plan.md](docs/plan.md) says what comes before the release and which pr
 | `text` | The text being edited: positions, selections, cursor movement, edits and undo. No files, windows or clocks | |
 | `journal` | A copy on disk of unsaved text, and getting it back after a crash | `text` |
 | `protocol` | Messages between the interface and the backend, and how they are put on a pipe | `text` |
-| `git` | The branch, changed files and lines, staging and commits, through the user's own `git` program | `protocol` |
+| `git` | The branch, changed files and lines, staging and commits, through the user's own `git` program | `text`, `protocol` |
 | `dap` | Runs a program under a debugger: debugpy, js-debug or lldb-dap | `text`, `protocol` |
 | `backend` | The second process: reads, saves and watches files, and passes work to outside tools. It never holds the only copy of anything | `text`, `protocol`, `git`, `lsp` |
 | `lsp` | Runs one language server: tells it about the open documents, asks it questions and checks its answers | `text`, `protocol` |
