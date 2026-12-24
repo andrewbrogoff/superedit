@@ -84,6 +84,7 @@ impl Workspace {
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        window.set_window_title("superedit"); // Until a folder is open.
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.may_close(window, cx)).unwrap_or(true)

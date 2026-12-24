@@ -36,19 +36,31 @@ fn finish(mut child: Child) -> Output {
     child.wait_with_output().unwrap()
 }
 
-#[test]
-fn a_real_window_shows_code_in_colour_and_closing_it_ends_the_program() {
+/// Starts superedit with some code to show, and waits until it is there in colour. The window closes when the input ends.
+fn show_code() -> Child {
     let mut child = superedit().arg("--smoke").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-    let input = child.stdin.take();
     let output = BufReader::new(child.stdout.take().unwrap());
     let (send, lines) = mpsc::channel();
     // Reads to the end, because the program would fail if nobody read what it prints.
     thread::spawn(move || output.lines().for_each(|line| drop(send.send(line.unwrap()))));
-    while lines.recv_timeout(LIMIT).expect("the program shows colours") != "in colour" {}
+    loop {
+        match lines.recv_timeout(LIMIT) {
+            Ok(line) if line == "in colour" => return child,
+            Ok(_) => {}
+            Err(error) => {
+                child.kill().unwrap();
+                panic!("superedit showed no colours: {error}, {}", child.wait().unwrap());
+            }
+        }
+    }
+}
 
+#[test]
+fn a_real_window_shows_code_in_colour_and_closing_it_ends_the_program() {
+    let mut child = show_code();
     thread::sleep(Duration::from_millis(500));
     assert_eq!(child.try_wait().unwrap(), None, "the window closed by itself");
-    drop(input); // This closes the window.
+    drop(child.stdin.take()); // This closes the window.
     let status = finish(child).status;
     assert!(status.success(), "{status}");
 }
@@ -124,4 +136,33 @@ fn without_graphics_drivers_the_program_gives_the_reason_and_ends() {
         run(superedit().env("VK_DRIVER_FILES", nowhere).env("__EGL_VENDOR_LIBRARY_FILENAMES", nowhere).arg("--smoke"));
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8(output.stderr).unwrap().contains("surface"));
+}
+
+/// Explorer has no console either, so what it starts would get one of its own, and a terminal would open for that.
+#[cfg(windows)]
+#[test]
+fn no_terminal_opens_when_the_program_that_starts_superedit_has_none() {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x8;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CHILD: &str = "SUPEREDIT_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let mut detached = Command::new(std::env::current_exe().unwrap());
+        detached.args(["--exact", "no_terminal_opens_when_the_program_that_starts_superedit_has_none", "--nocapture"]);
+        // It has its own limits, and only it can stop the superedit that it starts.
+        assert!(detached.env(CHILD, "").creation_flags(DETACHED_PROCESS).status().unwrap().success());
+        return;
+    }
+    let mut child = show_code();
+    // Each console belongs to a program with this name, which is a child of the first one that uses the console.
+    let query = format!(
+        "@(Get-CimInstance Win32_Process -ErrorAction Stop -Filter \"Name='conhost.exe' and ParentProcessId={}\").Count",
+        child.id()
+    );
+    let consoles =
+        run(Command::new("powershell").args(["-NoProfile", "-Command", &query]).creation_flags(CREATE_NO_WINDOW));
+    drop(child.stdin.take()); // This closes the window.
+    assert!(finish(child).status.success());
+    assert!(consoles.status.success(), "{consoles:?}");
+    assert_eq!(String::from_utf8(consoles.stdout).unwrap().trim(), "0");
 }
