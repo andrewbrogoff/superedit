@@ -15,8 +15,10 @@ use std::path::Path;
 /// Everything that decides which tabs can be seen, as long as the user does not scroll them.
 #[derive(Default, PartialEq)]
 pub(crate) struct TabsInView {
-    /// The tab that must be seen.
-    needed: usize,
+    /// The tab in front.
+    front: usize,
+    /// The tab that Enter would close, because the sign for that has the keyboard.
+    closing: Option<usize>,
     window_width: Pixels,
     /// It takes room from the tabs.
     panel_width: Option<Pixels>,
@@ -99,19 +101,19 @@ impl Render for Workspace {
 }
 
 impl Workspace {
-    /// Brings the tab in front into view, or the one that Enter would close, whenever a tab or the room for them has changed.
+    /// Brings the tab in front into view, or the one that Enter would close, whenever any of this has changed.
     fn keep_tab_in_view(&mut self, window: &Window, cx: &App) {
         let has_keyboard = |editor: &Entity<Editor>| editor.read(cx).close_focus.is_focused(window);
-        let needed = self.editors.iter().position(has_keyboard).unwrap_or(self.active);
         let labels = self.editors.iter().map(|editor| (self.title(editor, cx), mark(&editor.read(cx).document)));
         let now = TabsInView {
-            needed,
+            front: self.active,
+            closing: self.editors.iter().position(has_keyboard),
             window_width: window.viewport_size().width,
             panel_width: self.panel_width(window),
             labels: labels.collect(),
         };
         if self.tabs_in_view != now {
-            self.tabs_scroll.scroll_to_item(needed);
+            self.tabs_scroll.scroll_to_item(now.closing.unwrap_or(now.front));
             self.tabs_in_view = now;
         }
     }
@@ -121,8 +123,7 @@ impl Workspace {
         let theme = theme(cx);
         let column = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(theme.background));
         if let Some(editor) = self.editor() {
-            let tabs = self.editors.iter().enumerate();
-            let tabs: Vec<_> = tabs.map(|(index, editor)| self.render_tab(index, editor, cx)).collect();
+            let tabs: Vec<_> = (0..self.editors.len()).map(|index| self.render_tab(index, cx)).collect();
             let bar = div().id("tabs").role(Role::TabList).h(px(36.0)).px(px(6.0)).flex().flex_none().items_center();
             let bar = bar.gap_1().overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
             return column.child(bar).child(div().flex_1().min_h_0().pt(px(6.0)).child(editor.clone()));
@@ -140,10 +141,10 @@ impl Workspace {
         column.items_center().justify_center().gap_3().child(hint).when(!is_open, |column| column.child(open))
     }
 
-    fn render_tab(&self, index: usize, editor: &Entity<Editor>, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    fn render_tab(&self, index: usize, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let theme = theme(cx);
-        let title = self.title(editor, cx);
-        let mark = mark(&editor.read(cx).document);
+        let editor = &self.editors[index];
+        let (title, mark) = &self.tabs_in_view.labels[index];
         let is_active = index == self.active;
         let (tab, closing) = (editor.clone(), editor.clone());
         let close = sign_button("close", "Close", Some(&CloseTab), "×", false, cx)
@@ -180,11 +181,12 @@ impl Workspace {
                     .child(title.clone()),
             )
             .when(!mark.is_empty(), |tab| {
-                let part = div().debug_selector(|| format!("{mark}:{title}")).child(mark);
-                tab.child(match mark {
+                let part = div().debug_selector(|| format!("{mark}:{title}")).child(*mark);
+                tab.child(match *mark {
                     UNSAVED => part.flex_none().text_size(px(8.0)),
-                    // A line at the bottom of the window says the same. So these words make room before the name does.
-                    _ => part.min_w_0().truncate().flex_shrink(1000.0),
+                    // A line at the bottom of the window says the same. So these words make room before the name does, except for
+                    // their first letters.
+                    _ => part.min_w(px(24.0)).truncate().flex_shrink(1000.0),
                 })
             })
             .child(close)
