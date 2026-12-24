@@ -1,0 +1,281 @@
+//! Lets a test play both the interface and the language servers, with a real backend between them.
+
+use crate::support::{Interface, PATIENCE, empty_folder, text_of};
+use lsp::address::{HERE, from_path};
+use protocol::{Event, Failure, LanguageAsk, Place, Request, Response, Snapshot, ToBackend, ToolState, content_length};
+use serde_json::{Value, json};
+use std::env::consts::EXE_SUFFIX;
+use std::io::{BufReader, ErrorKind};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::{fs, thread};
+use text::Point;
+
+/// Tells a server what changed on disk.
+pub const NEWS: &str = "workspace/didChangeWatchedFiles";
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_backend-or-fake-server");
+
+/// Starts a backend that finds programs only in `path`, or where it always does.
+pub fn start_backend(path: Option<&Path>, change: impl FnOnce(&mut Command)) -> (Child, Interface) {
+    let mut command = Command::new(PROGRAM);
+    if let Some(path) = path {
+        // A home without settings, so that those of the user do not count.
+        command.env("PATH", path).env("HOME", path).env("USERPROFILE", path);
+    }
+    change(&mut command);
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let interface = Interface::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    (child, interface)
+}
+
+/// The interface, and what is around it.
+pub struct Editor {
+    pub interface: Interface,
+    pub backend: Child,
+    /// An empty folder for the test.
+    pub place: PathBuf,
+    /// The open folder.
+    pub folder: PathBuf,
+    /// The only folder where the backend looks for language servers.
+    programs: PathBuf,
+    /// Where the servers connect to.
+    address: SocketAddr,
+    connections: Receiver<Fake>,
+    /// The names of all servers that were started.
+    pub started: Vec<String>,
+}
+
+impl Editor {
+    /// Starts a backend that can find these language servers. No folder is open yet.
+    pub fn start(test: &str, servers: &[&str]) -> Self {
+        let place = empty_folder(test);
+        let [folder, programs] = ["project", "programs"].map(|name| place.join(name));
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&programs).unwrap();
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, connections) = channel();
+        thread::spawn(move || {
+            for connection in listener.incoming() {
+                let _ = sender.send(Fake::new(connection.unwrap()));
+            }
+        });
+        let (backend, interface) = start_backend(Some(&programs), |command| {
+            command.env("FAKE_SERVER_PORT", address.port().to_string());
+        });
+        let editor = Self { interface, backend, place, folder, programs, address, connections, started: Vec::new() };
+        servers.iter().for_each(|name| editor.install(name));
+        editor
+    }
+
+    /// The same, with the folder open and trusted.
+    pub fn trusted(test: &str, servers: &[&str]) -> Self {
+        let mut editor = Self::start(test, servers);
+        editor.interface.open(&editor.folder.clone(), true);
+        editor
+    }
+
+    pub fn install(&self, name: &str) {
+        fs::hard_link(PROGRAM, self.program(name)).unwrap();
+    }
+
+    pub fn program(&self, name: &str) -> PathBuf {
+        self.programs.join(format!("{name}{EXE_SUFFIX}"))
+    }
+
+    /// Waits for the next server to be started. It has not said anything yet.
+    #[track_caller]
+    pub fn silent_server(&mut self) -> Fake {
+        let fake = self.connections.recv_timeout(PATIENCE).expect("no server was started");
+        self.started.push(fake.name.clone());
+        fake
+    }
+
+    /// Waits for the next server to be started, which must be this one, and makes it ready.
+    #[track_caller]
+    pub fn server(&mut self, name: &str) -> Fake {
+        let mut fake = self.silent_server();
+        assert_eq!(fake.name, name);
+        fake.begin();
+        fake
+    }
+
+    pub fn path(&self, name: &str) -> String {
+        text_of(&self.folder.join(name))
+    }
+
+    pub fn write(&self, name: &str, text: &str) {
+        let path = self.folder.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Opens a document or changes its text.
+    pub fn sync(&mut self, name: &str, version: u64, text: &str) {
+        let path = self.path(name);
+        self.interface.send(&ToBackend::Sync(Snapshot { path, version, text: text.into() }));
+    }
+
+    pub fn close(&mut self, name: &str) {
+        let path = self.path(name);
+        self.interface.send(&ToBackend::Close { path });
+    }
+
+    /// Asks about the start of version 1 of a document.
+    pub fn request(&mut self, name: &str, ask: LanguageAsk) -> u64 {
+        let at = Place { path: self.path(name), version: 1, point: Point { line: 0, utf16: 0 } };
+        self.interface.request(Request::Language { at, ask })
+    }
+
+    pub fn ask(&mut self, name: &str, ask: LanguageAsk) -> Result<Response, Failure> {
+        let id = self.request(name, ask);
+        self.interface.answer(id)
+    }
+
+    /// Freezes the backend with `-STOP`, or lets it go on with `-CONT`.
+    #[cfg(target_os = "linux")]
+    pub fn signal(&self, name: &str) {
+        let backend = self.backend.id().to_string();
+        assert!(Command::new("kill").args([name, &backend]).status().unwrap().success());
+        // The signal is only sent by now. Each thread stops a little later, and its state is then `T`.
+        let is_frozen = |thread: fs::DirEntry| {
+            fs::read_to_string(thread.path().join("stat")).is_ok_and(|text| text.contains(") T "))
+        };
+        let threads = || fs::read_dir(format!("/proc/{backend}/task")).unwrap().flatten();
+        while name == "-STOP" && !threads().all(is_frozen) {}
+    }
+
+    /// Waits until the interface hears that a server ended by itself.
+    pub fn wait_for_end_of(&mut self, server: &str) {
+        self.interface.wait_for(
+            |event| matches!(event, Event::Tool { name, state: ToolState::Stopped { .. } } if name == server),
+        );
+    }
+
+    /// Ends the backend. Returns the names of all servers that were ever started.
+    pub fn end(mut self) -> Vec<String> {
+        self.interface.close();
+        assert!(self.backend.wait().unwrap().success());
+        // Connections arrive in order, so all servers have arrived once this one has.
+        let hello = ("nobody", Vec::<String>::new(), "");
+        content_length::write_frame(&mut TcpStream::connect(self.address).unwrap(), &hello).unwrap();
+        let names = std::iter::from_fn(|| Some(self.connections.recv().expect("a server said nothing").name));
+        self.started.extend(names.take_while(|name| name != "nobody"));
+        self.started
+    }
+}
+
+/// A language server that was started, played by the test. Dropping it ends the program.
+pub struct Fake {
+    pub name: String,
+    pub args: Vec<String>,
+    /// The folder it was started in.
+    pub folder: PathBuf,
+    input: BufReader<TcpStream>,
+    output: TcpStream,
+}
+
+impl Fake {
+    fn new(output: TcpStream) -> Self {
+        output.set_read_timeout(Some(PATIENCE)).unwrap();
+        let mut input = BufReader::new(output.try_clone().unwrap());
+        let (name, args, folder) = content_length::read_frame(&mut input).unwrap().unwrap();
+        Self { name, args, folder, input, output }
+    }
+
+    pub fn begin(&mut self) {
+        let hello = self.expect("initialize");
+        self.reply(&hello, json!({ "capabilities": {} }));
+        self.expect("initialized");
+    }
+
+    /// The next message for the server.
+    #[track_caller]
+    pub fn next(&mut self) -> Value {
+        content_length::read_frame(&mut self.input).unwrap().expect("the server was killed")
+    }
+
+    /// The next message for the server, which must be this one. News of the disk can come in between at any time.
+    #[track_caller]
+    pub fn expect(&mut self, method: &str) -> Value {
+        let mut message = self.next();
+        while message["method"] == NEWS && method != NEWS {
+            message = self.next();
+        }
+        assert_eq!(message["method"], method, "{message}");
+        message
+    }
+
+    /// The next message, which must open or change a document. Returns the name of the file and its text.
+    #[track_caller]
+    pub fn expect_text(&mut self, method: &str) -> (String, String) {
+        let params = self.expect(method)["params"].take();
+        let text = params["textDocument"]["text"].as_str().or(params["contentChanges"][0]["text"].as_str());
+        let address = params["textDocument"]["uri"].as_str().unwrap();
+        (address.rsplit('/').next().unwrap().into(), text.unwrap().into())
+    }
+
+    /// The next two messages, which must open documents. A new server hears of them in any order. This returns them sorted.
+    #[track_caller]
+    pub fn expect_two_documents(&mut self) -> [(String, String); 2] {
+        let mut documents = [self.expect_text("textDocument/didOpen"), self.expect_text("textDocument/didOpen")];
+        documents.sort();
+        documents
+    }
+
+    fn write(&mut self, message: Value) {
+        content_length::write_frame(&mut self.output, &message).unwrap();
+    }
+
+    pub fn reply(&mut self, question: &Value, result: Value) {
+        self.write(json!({ "id": question["id"], "result": result }));
+    }
+
+    /// Answers a rename: only the first letter of the document has to change.
+    pub fn reply_with_edit(&mut self, question: &Value) {
+        self.reply_with_edit_of(question, question["params"]["textDocument"]["uri"].as_str().unwrap());
+    }
+
+    /// The same for the file with this address.
+    pub fn reply_with_edit_of(&mut self, question: &Value, address: &str) {
+        let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
+        self.reply(question, json!({ "changes": { address: [{ "range": range, "newText": "new" }] } }));
+    }
+
+    pub fn notify(&mut self, method: &str, params: Value) {
+        self.write(json!({ "method": method, "params": params }));
+    }
+
+    /// Whether the program runs and has nothing new to read.
+    pub fn is_waiting(&self) -> bool {
+        self.output.set_nonblocking(true).unwrap();
+        let result = self.output.peek(&mut [0]);
+        self.output.set_nonblocking(false).unwrap();
+        result.is_err_and(|error| error.kind() == ErrorKind::WouldBlock)
+    }
+
+    /// Reads until the program is gone. It does not go by itself, so it must be killed.
+    pub fn wait_until_killed(mut self) {
+        loop {
+            match content_length::read_frame::<Value>(&mut self.input) {
+                Ok(Some(_)) => {}
+                Ok(None) => return,
+                // It was killed in the middle of a message. Windows has its own way to say that a program is gone.
+                Err(error) if matches!(error.kind(), ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset) => return,
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+}
+
+pub fn rename() -> LanguageAsk {
+    LanguageAsk::Rename { name: "new".into() }
+}
+
+pub fn address(path: &str) -> String {
+    from_path(path, HERE).unwrap()
+}
