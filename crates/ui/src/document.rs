@@ -152,8 +152,7 @@ impl Document {
 
     /// Whether text would be lost if there were no journal.
     pub(crate) fn is_unsaved(&self) -> bool {
-        // While a save is on its way, going back to the text that was on disk is a change too.
-        self.buffer.is_dirty() || self.saving.is_some() || self.conflict.is_some()
+        self.buffer.is_dirty() || self.conflict.is_some()
     }
 
     /// Whether the last save that the user asked for is under way and has exactly this text.
@@ -276,25 +275,32 @@ impl Document {
             saving.next = (snapshot.version != saving.snapshot.version).then_some(snapshot);
             return None;
         }
-        Some(self.saving.insert(Saving { snapshot, expected: self.base, next: None }).request())
+        Some(self.send(snapshot))
+    }
+
+    /// Until the save is answered, nobody knows what the file holds. So no version counts as saved, not even one that Undo
+    /// brings back. If the save fails, it stays like that until the file is saved or read.
+    fn send(&mut self, snapshot: Snapshot) -> Request {
+        self.buffer.mark_saved(NEVER);
+        self.saving.insert(Saving { snapshot, expected: self.base, next: None }).request()
     }
 
     /// The backend has answered the save. `saved` is the version and the stamp of the file, if it worked.
     /// If it did, the text that the user asked to save in the meantime is next, and this returns what to send.
     pub(crate) fn end_save(&mut self, saved: Option<(u64, Stamp)>) -> Option<Request> {
         let next = self.saving.take().and_then(|saving| saving.next);
-        if let Some((version, stamp)) = saved {
-            self.saving = next.map(|snapshot| Saving { snapshot, expected: Some(stamp), next: None });
+        let request = saved.and_then(|(version, stamp)| {
             self.is_new = false;
             self.base = Some(stamp);
             self.buffer.mark_saved(version);
-        }
+            next.map(|snapshot| self.send(snapshot))
+        });
         if !self.is_unsaved() {
             self.discard();
         } else if saved.is_some() {
             self.restart_journal(); // The text was edited since. It is now based on another file than the journal says.
         }
-        self.saving.as_ref().map(Saving::request)
+        request
     }
 
     /// Lets the text be replaced by what is in the file, as soon as that was read. Text that is typed until then is kept.

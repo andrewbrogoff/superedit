@@ -1,7 +1,7 @@
 //! Anything in any order: typing, saving, other programs that write the same files, late answers, and either process dying.
 //!
-//! Five promises are checked. Unsaved text changes only when the user changes it, and comes back if the window dies. Only a
-//! text that was on the screen when the user asked to save is written. What another program wrote is never overwritten before
+//! Five promises are checked. Text changes only when the user changes it, or if it was saved and another program wrote the file.
+//! Unsaved text comes back if the window dies. Only a text that the user asked to save is written. What another program wrote is never overwritten before
 //! the user has seen it or has chosen so. The window closes only if the user still wants it to. And once all is quiet, a tab
 //! without a mark shows what its file holds.
 
@@ -9,6 +9,7 @@ use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::EntityId;
 use proptest::prelude::*;
+use protocol::Failure;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -29,9 +30,13 @@ enum Step {
     Delete(&'static str),
     /// The backend does one thing. If the chosen part of it has nothing to do, the next part does something.
     Backend(usize),
+    /// From now on, saves fail or work again.
+    SavesFail(bool),
     Wait,
     CloseWindow,
     BackendDies,
+    /// It does all it was asked for, but dies before it says so. For the next one, saves fail.
+    BackendDiesUnheard,
     WindowDies,
 }
 
@@ -40,12 +45,13 @@ const PARTS: [fn(&Fake) -> bool; 5] =
 
 fn step() -> impl Strategy<Value = Step> {
     let file = || prop::sample::select(&FILES[..]);
-    let keys = vec!["ctrl-z", "ctrl-y", "backspace", "ctrl-a ctrl-x", "ctrl-v", "ctrl-n", "ctrl-w"];
+    let keys = vec!["ctrl-y", "backspace", "ctrl-a ctrl-x", "ctrl-v", "ctrl-n", "ctrl-w"];
     let answers = [&["Save", "Save mine"][..], &["Discard", "Use theirs", "Close the tab"], &["Cancel"]];
     prop_oneof![
         6 => Just(Step::Type),
         6 => Just(Step::Press("ctrl-s")),
         3 => Just(Step::Press("ctrl-tab")),
+        3 => Just(Step::Press("ctrl-z")),
         3 => prop::sample::select(keys).prop_map(Step::Press),
         2 => prop::sample::select(&["tree:one.txt", "tree:two.txt"][..]).prop_map(Step::Open),
         8 => prop::sample::select(answers.to_vec()).prop_map(Step::Answer),
@@ -53,9 +59,12 @@ fn step() -> impl Strategy<Value = Step> {
         1 => file().prop_map(Step::WriteOld),
         1 => file().prop_map(Step::Delete),
         25 => (0..PARTS.len()).prop_map(Step::Backend),
+        1 => Just(Step::SavesFail(true)),
+        3 => Just(Step::SavesFail(false)),
         1 => Just(Step::Wait),
         4 => Just(Step::CloseWindow),
         1 => Just(Step::BackendDies),
+        2 => Just(Step::BackendDiesUnheard),
         1 => Just(Step::WindowDies),
     ]
 }
@@ -72,8 +81,10 @@ struct World {
     texts: usize,
     /// What the user has seen of the files, written into them, or agreed to overwrite: paths and texts.
     known: BTreeSet<(String, String)>,
-    /// What was on the screen whenever the user asked to save.
+    /// What the user asked to save.
     to_save: BTreeSet<String>,
+    /// What was in the files at first, or was written by another program.
+    others: BTreeSet<String>,
     /// The texts that the user may have given up for the one in the file.
     given_up: BTreeSet<String>,
     /// Whether the user has asked to close the window, and has not done anything since that says otherwise.
@@ -90,16 +101,17 @@ impl World {
             fake.work(&mut screen);
         }
         let known = fake.state().disk.clone().into_iter().collect();
+        let others = fake.state().disk.values().cloned().collect();
         let (to_save, given_up) = Default::default();
-        Self { fake, screen, state_dir, texts: 0, known, to_save, given_up, wants_to_quit: false }
+        Self { fake, screen, state_dir, texts: 0, known, to_save, others, given_up, wants_to_quit: false }
     }
 
     fn take(&mut self, step: Step) {
         self.texts += 1;
         let new = format!("t{} ", self.texts);
         let before = self.tabs();
-        if matches!(step, Step::Press("ctrl-s") | Step::Answer(&["Save", ..])) {
-            self.to_save.extend(self.screen.texts());
+        if matches!(step, Step::Press("ctrl-s")) && !before.is_empty() {
+            self.to_save.insert(self.screen.text());
         }
         match step {
             Step::Type => drop(self.screen.type_text(&new)),
@@ -110,15 +122,26 @@ impl World {
             Step::WindowDies => self.window_dies(),
             _ => {
                 match step {
-                    Step::Write(file) => self.fake.write(file, Some(&new)),
+                    Step::Write(file) => {
+                        self.others.insert(new.clone());
+                        self.fake.write(file, Some(&new));
+                    }
                     Step::WriteOld(file) => self.fake.write(file, Some("first one")),
                     Step::Delete(file) => self.fake.write(file, None),
                     Step::Backend(part) => drop((part..part + 5).any(|part| PARTS[part % 5](&self.fake))),
+                    Step::SavesFail(fail) => {
+                        self.fake.state().save_failure = fail.then(|| Failure::Failed("no access".into()));
+                    }
                     Step::Wait => drop(self.screen.wait(60)),
+                    Step::BackendDiesUnheard => {
+                        while self.fake.take_messages() | self.fake.do_file_work() {}
+                        self.fake.state().save_failure = Some(Failure::Failed("no access".into()));
+                        self.fake.end(&mut self.screen);
+                    }
                     _ => self.fake.end(&mut self.screen),
                 }
                 self.screen.cx.run_until_parked();
-                self.check_unsaved(&before);
+                self.check_texts(&before);
             }
         }
         if matches!(step, Step::Type | Step::Press(_)) && self.has_new_draft(&before) {
@@ -140,12 +163,33 @@ impl World {
         is_there
     }
 
+    /// The texts that the question on the screen is about. If it does not name the tab in front, it can be about any of them.
+    fn texts_in_question(&mut self) -> Vec<String> {
+        let is_about = |name: &str| {
+            [
+                format!("Save the changes in {name}?"),
+                format!("There is already a file {name}"),
+                format!("Another program changed {name}"),
+                format!("The file of {name} cannot be read"),
+            ]
+        };
+        for name in FILES.map(|file| file.rsplit('/').next().unwrap()) {
+            let mut questions = is_about(name).into_iter().map(|question| format!("question:{question}"));
+            if self.screen.sees(&format!("front:{name}")) && questions.any(|question| self.screen.sees(&question)) {
+                return vec![self.screen.text()];
+            }
+        }
+        self.screen.texts()
+    }
+
     fn answer(&mut self, answers: &[&str]) {
-        let texts = self.screen.texts();
+        let texts = self.texts_in_question();
         let Some(answer) = answers.iter().find(|answer| self.click(&format!("button:{answer}"))) else { return };
         self.wants_to_quit &= ["Save", "Save mine", "Discard"].contains(answer);
-        if *answer == "Use theirs" {
-            self.given_up.extend(texts); // The question may be about a tab behind the one in front.
+        match *answer {
+            "Use theirs" => self.given_up.extend(texts),
+            "Save" | "Save mine" => self.to_save.extend(texts),
+            _ => {}
         }
         if *answer == "Save mine" {
             self.known.extend(self.fake.state().told.clone());
@@ -196,13 +240,18 @@ impl World {
         );
     }
 
-    /// Nothing but the user may change unsaved text. If its tab is gone, that was because it was saved.
-    fn check_unsaved(&mut self, before: &Tabs) {
+    /// Nothing but the user may change unsaved text, and saved text follows only other programs. If the tab of an unsaved text is
+    /// gone, that was because it was saved.
+    fn check_texts(&mut self, before: &Tabs) {
         let after = self.tabs();
-        for (id, (text, _)) in before.iter().filter(|(_, (_, is_unsaved))| *is_unsaved) {
+        for (id, (text, is_unsaved)) in before {
             match after.get(id) {
                 Some((new, _)) if new == text => {}
-                Some((new, _)) => assert!(self.given_up.contains(text), "{text:?} became {new:?}"),
+                Some((new, _)) => assert!(
+                    self.given_up.contains(text) || !is_unsaved && self.others.contains(new),
+                    "{text:?} became {new:?}"
+                ),
+                None if !is_unsaved => {}
                 None => assert!(self.fake.saves().iter().any(|(saved, _)| saved.text == *text), "{text:?} is gone"),
             }
         }
@@ -228,15 +277,26 @@ impl World {
         })
     }
 
+    fn finish_work(&mut self) {
+        self.screen.cx.run_until_parked();
+        let mut before = self.tabs();
+        while PARTS.iter().any(|part| part(&self.fake)) {
+            self.screen.cx.run_until_parked();
+            self.check_texts(&before);
+            self.check_overwritten();
+            self.check_closed();
+            before = self.tabs();
+        }
+    }
+
     /// Lets everything come to rest, and compares the tabs with the disk.
     fn rest(&mut self) {
         self.screen.press("escape");
+        self.fake.state().save_failure = None;
         self.click("button:Restart");
-        self.fake.work(&mut self.screen);
-        self.check_overwritten();
-        self.check_closed();
+        self.finish_work();
         self.screen.press("escape"); // A question that came only now.
-        self.fake.work(&mut self.screen);
+        self.finish_work();
         for file in FILES {
             let name = file.rsplit('/').next().unwrap();
             let marks = ["●", "changed on disk", "name taken", "not on disk"];

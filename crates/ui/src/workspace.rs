@@ -551,10 +551,11 @@ impl Workspace {
         }
         self.stop_closing(); // A save that ends now must not close the tab under the question.
         let question = format!("Save the changes in {}?", name_of(document.path()));
+        let is_saving = document.saving.is_some();
         let editor = editor.clone();
         self.ask_user(
             &question,
-            LOST,
+            what_is_lost(is_saving),
             SAVE_OR_DISCARD,
             window,
             cx,
@@ -615,7 +616,8 @@ impl Workspace {
             [only] => format!("Save the changes in {}?", name_of(only.read(cx).document.path())),
             _ => format!("Save the changes in {} files?", unsaved.len()),
         };
-        self.ask_user(&question, LOST, SAVE_OR_DISCARD, window, cx, |workspace, answer, window, cx| match answer {
+        let detail = what_is_lost(unsaved.iter().any(|editor| editor.read(cx).document.saving.is_some()));
+        self.ask_user(&question, detail, SAVE_OR_DISCARD, window, cx, |workspace, answer, window, cx| match answer {
             Some(0) => {
                 workspace.quitting = true;
                 workspace.save_and_quit(window, cx);
@@ -657,8 +659,16 @@ impl Workspace {
     }
 }
 
-const LOST: &str = "Otherwise they are lost.";
 const SAVE_OR_DISCARD: &[&str] = &["Save", "Discard", "Cancel"];
+
+/// What happens if the user discards the changes. After that, nobody looks at the answer to a save, or sends the next one.
+fn what_is_lost(is_saving: bool) -> &'static str {
+    if is_saving {
+        "Otherwise they are lost. A save is still under way, and its text may be lost too."
+    } else {
+        "Otherwise they are lost."
+    }
+}
 
 /// Asking the user.
 impl Workspace {

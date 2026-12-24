@@ -201,7 +201,8 @@ The backend will call this crate when the user starts the debugger. It already w
    change it meanwhile.
 7. The interface notes in `Document::end_save` which version is on disk. If more was typed since, the document stays unsaved and its journal starts again
    from the new file. Otherwise the journal is deleted. If another text was to be saved meanwhile, that is sent now, and there is a journal until
-   it is answered too. If the first save did not work, the other text is not sent, and what is on the screen stays unsaved unless the file holds it.
+   it is answered too. If the first save did not work, the other text is not sent.
+   From the moment a save is sent until the file is saved or read, no version counts as saved, because nobody knows what the file holds.
 8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts. "Save mine" is a new save that expects
    what the file holds now, so a third version is not overwritten either.
 9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure, any other answer

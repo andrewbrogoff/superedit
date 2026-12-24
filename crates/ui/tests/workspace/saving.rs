@@ -113,6 +113,17 @@ fn between_two_saves_the_text_is_still_safe() {
     assert!(fake.open(&state_dir).shows("1old").sees("changed on disk:a.txt"));
 }
 
+/// A second save of the same text would find the file changed, and ask about a text that was saved long ago.
+#[test]
+fn saving_the_same_text_twice_is_one_save() {
+    let (fake, mut screen) = open_file();
+    screen.type_text("1").press("ctrl-s ctrl-s");
+    answer_one_save(&fake, &mut screen);
+    fake.write("a.txt", Some("theirs"));
+    fake.work(&mut screen);
+    assert!(!screen.shows("theirs").sees("changed on disk:a.txt"));
+}
+
 #[test]
 fn a_new_backend_does_both_saves() {
     for answered in 0..=1 {
@@ -125,6 +136,63 @@ fn a_new_backend_does_both_saves() {
         fake.work(&mut screen);
         assert_eq!(fake.read("a.txt").unwrap(), "1old2");
         assert!(screen.shows("").sees("●:a.txt"));
+    }
+}
+
+/// The backend writes the file, but dies before it says so. The new one cannot save, but it can read.
+fn write_without_an_answer(fake: &Fake, screen: &mut Screen) {
+    fake.take_messages();
+    assert!(fake.do_file_work());
+    fake.state().save_failure = Some(Failure::Failed("permission denied".into()));
+    fake.end(screen);
+    fake.work(screen);
+}
+
+/// Before the save, the file held the text that Undo brings back. Now nobody knows that it holds another one.
+#[test]
+fn undo_is_no_way_back_to_what_the_file_held_before_a_save() {
+    let state_dir = empty_folder("saving");
+    let fake = Fake::with_files(&[("a.txt", "old")]);
+    let mut screen = fake.open(&state_dir);
+    screen.click("tree:a.txt");
+    fake.work(&mut screen);
+    screen.press("ctrl-a backspace ctrl-s ctrl-z ctrl-s");
+    write_without_an_answer(&fake, &mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "");
+    assert!(screen.shows("old").sees("changed on disk:a.txt"));
+    screen.kill();
+    assert!(fake.open(&state_dir).shows("old").sees("changed on disk:a.txt"));
+}
+
+#[test]
+fn undo_is_no_way_back_to_the_first_of_two_saves_either() {
+    let state_dir = empty_folder("saving");
+    let (fake, mut screen) = save_twice(&state_dir);
+    answer_one_save(&fake, &mut screen);
+    screen.press("ctrl-z");
+    write_without_an_answer(&fake, &mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old2");
+    assert!(screen.shows("1old").sees("changed on disk:a.txt"));
+    screen.kill();
+    assert!(fake.open(&state_dir).shows("1old").sees("changed on disk:a.txt"));
+}
+
+#[test]
+fn after_a_failed_save_the_old_text_is_unsaved_until_it_is_saved_or_read() {
+    for save_again in [true, false] {
+        let (fake, mut screen) = open_file();
+        fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+        screen.type_text("1").press("ctrl-s ctrl-z");
+        fake.work(&mut screen);
+        assert!(screen.shows("old").sees("●:a.txt"));
+        fake.state().save_failure = None;
+        if save_again {
+            screen.press("ctrl-s");
+        } else {
+            fake.end(&mut screen); // The new backend reads everything again.
+        }
+        fake.work(&mut screen);
+        assert!(!screen.shows("old").sees("●:a.txt"));
     }
 }
 

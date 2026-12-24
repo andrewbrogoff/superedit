@@ -152,7 +152,9 @@ impl Render for Question {
             }))
         });
         let answers = div().flex().justify_end().gap_2().pt_2().children(answers.collect::<Vec<_>>());
-        let detail = self.detail.clone().map(|detail| div().text_color(rgb(theme::FAINT_TEXT)).child(detail));
+        let detail = self.detail.clone().map(|detail| {
+            div().debug_selector(|| format!("detail:{detail}")).text_color(rgb(theme::FAINT_TEXT)).child(detail)
+        });
         let question = div()
             .id("question")
             .debug_selector(|| format!("question:{}", self.text))

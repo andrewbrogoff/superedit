@@ -100,6 +100,30 @@ fn a_tab_that_waits_for_two_saves_closes_after_the_second() {
     assert_eq!((screen.texts(), fake.read("b").unwrap()), (vec!["1a".into()], "12b".into()));
 }
 
+/// Someone who discards the last letters must know that the text of an earlier Ctrl+S is not safe yet either.
+#[test]
+fn the_question_says_whether_a_save_is_still_under_way() {
+    const LOST: &str = "detail:Otherwise they are lost.";
+    const SAVE_TOO: &str = "detail:Otherwise they are lost. A save is still under way, and its text may be lost too.";
+    let (fake, mut screen, _) = edit_two();
+    screen.press("ctrl-s").type_text("2").press("ctrl-w");
+    assert!(screen.sees(SAVE_TOO) && !screen.sees(LOST));
+    screen.click("button:Cancel");
+    assert!(!screen.cx.simulate_close());
+    assert!(screen.sees(SAVE_TOO) && !screen.sees(LOST));
+    // The other tab has nothing to do with that save.
+    screen.click("button:Cancel").click("tab:a").press("ctrl-w");
+    assert!(screen.sees(LOST) && !screen.sees(SAVE_TOO));
+    screen.click("button:Cancel");
+
+    fake.work(&mut screen);
+    screen.click("tab:b").press("ctrl-w");
+    assert!(screen.sees(LOST) && !screen.sees(SAVE_TOO));
+    screen.click("button:Cancel");
+    assert!(!screen.cx.simulate_close());
+    assert!(screen.sees(LOST) && !screen.sees(SAVE_TOO));
+}
+
 #[test]
 fn a_window_without_unsaved_text_just_closes() {
     let fake = Fake::with_files(&[]);

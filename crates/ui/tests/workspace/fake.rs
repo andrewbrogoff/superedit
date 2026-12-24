@@ -243,6 +243,9 @@ impl State {
 
     fn save(&mut self, snapshot: Snapshot, expected: Option<Stamp>) -> Result<Response, Failure> {
         let Snapshot { path, version, text } = snapshot;
+        if let Some(failure) = &self.save_failure {
+            return Err(failure.clone());
+        }
         let old = self.disk.get(&path).cloned();
         let saved = Ok(Response::Saved { version, stamp: stamp(&text) });
         if old.as_ref() == Some(&text) {
@@ -250,9 +253,6 @@ impl State {
         }
         if old.as_deref().map(stamp) != expected {
             return Err(Failure::Conflict);
-        }
-        if let Some(failure) = &self.save_failure {
-            return Err(failure.clone());
         }
         self.overwritten.extend(old.map(|old| (path.clone(), old)));
         // The watcher also sees the temporary file come and go.
