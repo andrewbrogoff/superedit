@@ -122,6 +122,8 @@ struct Question {
     clock: u64,
     /// Whether it can be asked only once the server has loaded the project.
     needs_project: bool,
+    /// How often the server had loaded the project when this was asked. See [`Loading::times`].
+    loaded_times: u64,
     /// Whether the server must first be asked something else. See [`Session::prepare`].
     needs_preparation: bool,
     /// See [`Server::project`].
@@ -327,6 +329,7 @@ impl Session {
             since: Instant::now(),
             clock: self.clock,
             needs_project: false,
+            loaded_times: 0,
             needs_preparation: false,
             project: None,
         };
@@ -487,6 +490,7 @@ impl Session {
                 question.needs_preparation = false;
                 self.prepare(question);
             } else if ready {
+                question.loaded_times = self.loading.times;
                 let (method, params) = question.for_server();
                 self.call(method, params, Purpose::Answer(question));
             } else {
@@ -551,10 +555,12 @@ impl Session {
             self.waiting.push(question);
             return Ok(());
         }
+        // The answer can also be from before, and come only after the news that the project is loaded.
+        let was_loaded = self.loading.finished && self.loading.times == question.loaded_times;
         match self.read_answer(&question, answer) {
             // rust-analyzer finds nothing until it has loaded the project, and does not say that this is why.
             Ok(Response::Locations(found))
-                if found.is_empty() && self.server == Server::RustAnalyzer && !self.loading.finished =>
+                if found.is_empty() && self.server == Server::RustAnalyzer && !was_loaded =>
             {
                 question.needs_project = true;
                 self.waiting.push(question);
