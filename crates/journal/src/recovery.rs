@@ -35,7 +35,7 @@ impl Journals {
                 Ok(found) => recovery.documents.extend(found),
                 // Another window has it open.
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-                // Another window deleted it just now, which starts with the lock.
+                // Another window deleted it after we opened the lock.
                 Err(_) if matches!(fs::exists(journal.join("lock")), Ok(false)) => {}
                 Err(_) => recovery.damaged.push(journal),
             }
@@ -50,7 +50,11 @@ impl Journals {
         folder: &str,
         damaged: &mut Vec<PathBuf>,
     ) -> io::Result<Option<(Document<Stamp>, Journal)>> {
-        let lock = File::options().write(true).open(journal.join("lock"))?;
+        let lock = match File::options().write(true).open(journal.join("lock")) {
+            // Another window is just creating or deleting this journal.
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            lock => lock?,
+        };
         lock.try_lock()?;
         let numbers = file_numbers(journal)?;
         let Some(newest) = numbers.last() else { return Ok(None) };
