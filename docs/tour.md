@@ -10,7 +10,7 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The backend uses language servers, but the window does not ask them anything yet. Git and debuggers are still missing. The crates for them are ready.
+The backend uses language servers and Git, but the window does not ask them anything yet. The backend cannot use debuggers yet. The crate for them is ready.
 
 ## Starting the program
 
@@ -181,9 +181,10 @@ Language servers and debuggers use a slightly different format, in [`content_len
 
 ## Staging part of a file
 
-The Git panel does not exist yet. This is what the `git` crate will do for it, once the backend uses it.
+The window has no Git panel yet, but the backend already answers it.
 
-1. [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out one request at a time by
+1. A thread of the backend does one Git request after the other, in [`git::run`](../crates/backend/src/git.rs). So a slow commit hook holds up only Git.
+   [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out the request by
    starting the user's own `git`.
 2. For `Diff`, it runs `git diff` with options that keep the user's settings from changing its format. [`Patch::parse`](../crates/git/src/patch.rs) takes the
    output apart into hunks. The interface gets them together with a stamp of the exact output.
@@ -193,6 +194,12 @@ The Git panel does not exist yet. This is what the `git` crate will do for it, o
 6. `git apply --cached` puts the result into what is staged. The file in the folder is not touched.
 
 Unstaging takes the same steps. It only starts from another diff: the one that would take the staged changes back, which Git makes with `-R`.
+
+The marks beside changed lines come from `Repo::changed_lines`, which compares the file on disk with the last commit. It asks the repository that the file is in,
+which can be a submodule.
+
+When Git is used elsewhere, such as in a terminal, `take_git_news` in [`watch.rs`](../crates/backend/src/watch.rs) sees that Git wrote one of its own files,
+and the interface hears `GitChanged`. The panel for Git, which comes later, will then ask again for what it shows.
 
 ## Debugging a program
 

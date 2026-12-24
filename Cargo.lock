@@ -532,6 +532,7 @@ dependencies = [
 name = "backend"
 version = "0.1.0"
 dependencies = [
+ "git",
  "lsp",
  "notify",
  "proptest",
@@ -1878,6 +1879,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "protocol",
+ "text",
 ]
 
 [[package]]
