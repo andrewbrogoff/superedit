@@ -67,7 +67,7 @@ impl Repo {
         command.args(["rev-parse", "--show-toplevel"]).env("LC_ALL", "C");
         let top = match output(command, b"") {
             Err(Failure::Failed(reason)) if reason.contains("not a git repository (or any") => return Ok(None),
-            answer => PathBuf::from(first_line(&answer?)),
+            answer => PathBuf::from(first_line(&answer?)?),
         };
         // Git resolves links in its answer, but the interface knows its files by the path the user opened. So look for
         // the same folder there. It is not there if the user opened a link that leads to somewhere inside the repository.
@@ -89,7 +89,7 @@ impl Repo {
             &request
             && path.contains(char::REPLACEMENT_CHARACTER)
         {
-            return Err(Failure::Unsupported(format!("{path}: a name that is not valid Unicode cannot be used")));
+            return Err(Failure::Unsupported(format!("{path}: a name that may not be valid Unicode cannot be used")));
         }
         match request {
             GitRequest::Status => self.status().map(Response::Status),
@@ -116,7 +116,7 @@ impl Repo {
                 let commit = ["-c", "i18n.commitEncoding=UTF-8", "commit", "--cleanup=whitespace", "--file=-"];
                 self.git(&commit, message.as_bytes())?;
                 let id = self.git(&["rev-parse", "HEAD"], b"")?;
-                Ok(Response::Committed { id: first_line(&id) })
+                Ok(Response::Committed { id: first_line(&id)? })
             }
         }
     }
@@ -237,9 +237,11 @@ fn failed(reason: impl ToString) -> Failure {
 }
 
 /// The answer of a Git command that prints one line.
-fn first_line(printed: &[u8]) -> String {
+fn first_line(printed: &[u8]) -> Result<String, Failure> {
     // Only the last line end is Git's. A folder's name can end in one too.
-    String::from_utf8_lossy(printed.strip_suffix(b"\n").unwrap_or(printed)).into_owned()
+    let line = printed.strip_suffix(b"\n").unwrap_or(printed);
+    let refused = |_| Failure::Unsupported("a folder whose name is not valid Unicode cannot be used".into());
+    str::from_utf8(line).map(String::from).map_err(refused)
 }
 
 fn change_kind(letter: u8) -> Option<ChangeKind> {

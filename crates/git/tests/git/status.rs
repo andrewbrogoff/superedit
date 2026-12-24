@@ -213,3 +213,20 @@ mod links {
         });
     }
 }
+
+/// Git names the folder that the link leads to, and with replacement marks that would be the name of the other one.
+/// Only Linux allows such a name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_whose_name_is_not_unicode_is_never_mistaken_for_another() {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink};
+    isolated("", &[], |sandbox| {
+        for name in [b"repo\xff".as_slice(), "repo\u{FFFD}".as_bytes()] {
+            let folder = sandbox.home.join(std::ffi::OsStr::from_bytes(name));
+            sandbox.git(&["init", "--quiet", "new"]);
+            fs::rename(sandbox.root.join("new"), folder).unwrap();
+        }
+        symlink(std::ffi::OsStr::from_bytes(b"repo\xff"), sandbox.home.join("link")).unwrap();
+        assert!(matches!(Repo::find(&sandbox.home.join("link")), Err(Failure::Unsupported(_))));
+    });
+}
