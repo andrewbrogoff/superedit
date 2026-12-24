@@ -11,6 +11,7 @@ mod button;
 mod document;
 mod drawing;
 mod editor;
+mod font;
 mod highlight;
 mod input;
 mod keys;
@@ -26,6 +27,7 @@ mod workspace;
 
 pub use document::{Document, Store};
 pub use editor::Editor;
+pub use font::load_font;
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
 pub use theme::set_appearance;
@@ -70,6 +72,7 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
         // By default a Mac program stays open without windows. This one has a single window, so closing it is quitting.
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         bind_keys(cx);
+        load_font(cx);
         let window = cx.open_window(WindowOptions::default(), move |window, cx| {
             cx.new(|cx| {
                 let mut workspace = Workspace::new(connect, options.state_dir, window, cx);

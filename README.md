@@ -11,3 +11,4 @@ To build it, install [Rust](https://rustup.rs) and run `cargo run`. [AGENTS.md](
 [docs/tour.md](docs/tour.md) explains how the program works.
 
 superedit is free software under the [GNU General Public License](LICENSE), version 3 or, at your option, any later version.
+The font for code, [Geist Mono](crates/ui/fonts), is part of the program under the [SIL Open Font License](crates/ui/fonts/OFL.txt), version 1.1.

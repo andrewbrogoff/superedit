@@ -196,7 +196,7 @@ fn the_wheel_scrolls_sideways_too() {
         let expected = (3.0 * LINE / COLUMN).round() as usize;
         assert_eq!(screen.marked().find('|'), Some(expected));
         wheel(&mut screen, ScrollDelta::Lines(delta * 1000.0), modifiers);
-        let end = screen.place(0, 90.0);
+        let end = screen.place(0, 98.0);
         screen.click(end, Modifiers::none()).shows(&format!("{text}|"));
     }
 }

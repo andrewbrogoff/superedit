@@ -8,8 +8,8 @@ use crate::highlight::Syntax;
 use crate::line::{Line, Look, column_width};
 use crate::theme::{Theme, theme};
 use gpui::{
-    App, Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, Font, FontFeatures, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, fill, font, point, prelude::*, px, rgb, size,
+    Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, MouseButton, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Window, canvas, fill, point, prelude::*, px, rgb, size,
 };
 use std::ops::Range;
 use text::Selection;
@@ -110,19 +110,6 @@ pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<()> {
         move |_, (), window, cx| painted.update(cx, |editor, cx| editor.paint(window, cx)),
     )
     .size_full()
-}
-
-/// Picks a font in which all characters have the same width, from those that are installed.
-pub(crate) fn code_font(cx: &App) -> Font {
-    // The first two come with every Mac and every Windows. Linux systems differ.
-    let wanted =
-        ["Menlo", "Consolas", "DejaVu Sans Mono", "Adwaita Mono", "Ubuntu Mono", "Liberation Mono", "Noto Sans Mono"];
-    let installed = cx.text_system().all_font_names();
-    let found = wanted.into_iter().find(|name| installed.iter().any(|other| other == name));
-    let mut font = font(found.unwrap_or(wanted[0]));
-    // A ligature draws several characters as one sign, and then the caret has no place between them.
-    font.features = FontFeatures::disable_ligatures();
-    font
 }
 
 impl Editor {

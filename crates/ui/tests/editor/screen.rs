@@ -3,7 +3,7 @@
 //! In such a text, `|` is a caret, and a selection goes from its `[` or `]` to its caret: `one [two|` was selected from left to right,
 //! and `one |two]` from right to left.
 //!
-//! In the test window every character is 8.4 pixels wide, an emoji twice that, and a line is 20 pixels high.
+//! In the test window every character is 7.8 pixels wide, an emoji twice that, and a line is 22 pixels high.
 
 use gpui::{
     App, Context, Entity, Focusable, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
@@ -14,8 +14,8 @@ use std::{fs, path::PathBuf, rc::Rc, sync::OnceLock, time::Duration};
 use text::{Buffer, Selection};
 use ui::{Document, Editor, Language, Store};
 
-pub const COLUMN: f32 = 8.4;
-pub const LINE: f32 = 20.0;
+pub const COLUMN: f32 = 7.8;
+pub const LINE: f32 = 22.0;
 /// The width of a caret.
 pub const CARET: f32 = 2.0;
 

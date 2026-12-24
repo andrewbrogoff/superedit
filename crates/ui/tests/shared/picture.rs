@@ -3,10 +3,10 @@
 //! GPUI hands its painting to a renderer, which normally turns it into pixels. This one writes down what it was asked to paint.
 
 use gpui::{
-    AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Font, FontFeatures, FontId,
-    FontMetrics, FontRun, GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas,
-    PlatformHeadlessRenderer, PlatformTextSystem, Point, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene,
-    ShapedGlyph, ShapedRun, Size, TextRenderingMode, TextStyle, TileId, point, px, rgba,
+    AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun,
+    GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas, PlatformHeadlessRenderer,
+    PlatformTextSystem, Point, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene, ShapedGlyph, ShapedRun, Size,
+    TextRenderingMode, TextStyle, TileId, point, px, rgba,
 };
 use image::RgbaImage;
 use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
@@ -150,15 +150,15 @@ impl PlatformTextSystem for Letters {
     }
 
     fn all_font_names(&self) -> Vec<String> {
-        vec!["Arial".into(), "DejaVu Sans Mono".into(), "Ubuntu Mono".into()]
+        NoopTextSystem.all_font_names()
     }
 
-    /// Fails for other fonts than that of the window and the one the editor should pick.
+    /// Fails for other fonts than that of the window and the one for code.
     fn font_id(&self, font: &Font) -> Result<FontId> {
         if *font == TextStyle::default().font() {
             return NoopTextSystem.font_id(font);
         }
-        assert_eq!(*font, Font { features: FontFeatures::disable_ligatures(), ..gpui::font("DejaVu Sans Mono") });
+        assert_eq!(font.family, "Geist Mono");
         NoopTextSystem.font_id(font)
     }
 

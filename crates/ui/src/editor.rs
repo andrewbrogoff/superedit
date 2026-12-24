@@ -8,13 +8,14 @@
 
 use crate::document::Document;
 use crate::drawing::{self, Screen};
+use crate::font::code_font;
 use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
 use crate::mouse::Drag;
 use crate::theme::theme;
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Font, KeyContext,
-    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, Window, div, prelude::*, px, rgb,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyContext, ModifiersChangedEvent,
+    MouseButton, Pixels, PromptLevel, Render, Subscription, Window, div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
@@ -57,7 +58,6 @@ pub struct Editor {
     /// What was drawn last. The mouse needs it to know what it points at.
     pub(crate) screen: Screen,
     pub(crate) drag: Option<Drag>,
-    font: Font,
 }
 
 /// Tells the workspace that the text of an editor has changed.
@@ -98,7 +98,6 @@ impl Editor {
             reveal: false,
             screen: Screen::default(),
             drag: None,
-            font: drawing::code_font(cx),
         };
         editor.parse(cx);
         editor
@@ -498,9 +497,9 @@ impl Render for Editor {
         div()
             .size_full()
             .bg(rgb(theme(cx).background))
-            .font(self.font.clone())
-            .text_size(px(14.0))
-            .line_height(px(20.0))
+            .font(code_font())
+            .text_size(px(13.0))
+            .line_height(px(22.0))
             .cursor(CursorStyle::IBeam)
             .key_context(context)
             .track_focus(&self.focus)
