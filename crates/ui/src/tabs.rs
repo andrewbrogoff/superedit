@@ -23,7 +23,7 @@ pub(crate) struct TabsInView {
     window_width: Pixels,
     /// It takes room from the tabs.
     panel_width: Option<Pixels>,
-    /// A bold title is wider.
+    /// Its title may be bold, and the room between the tabs differs.
     shape: TabInFront,
     /// The title and the mark of each tab.
     labels: Vec<(String, &'static str)>,

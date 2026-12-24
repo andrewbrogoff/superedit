@@ -308,7 +308,8 @@ pub(crate) fn theme(cx: &App) -> &'static Theme {
 /// Draws all windows as the user wants them.
 pub fn choose(choice: Choice, cx: &mut App) {
     cx.default_global::<Current>().choice = choice;
-    // This is for the title bar on a Mac. Other systems have nothing like it.
+    // This is for the title bar on a Mac. Other systems have nothing like it. While it is set, a Mac window reports this instead of what
+    // the system wants. `None` makes it report the system again.
     cx.set_window_appearance(match choice.mode {
         Mode::System => None,
         Mode::Light => Some(WindowAppearance::Light),

@@ -61,9 +61,19 @@ fn choice_button(
         .rounded_md()
         .on_click(cx.listener(move |workspace, _, _, cx| {
             // Not known before the click, because a quick second one comes before the button is drawn again.
-            let next = next(choice(cx));
+            let before = choice(cx);
+            let next = next(before);
             choose(next, cx);
-            if let Err(error) = state_file::change(&workspace.state_dir, FILE, |kept| *kept = next) {
+            // Another window may have changed the other one.
+            let keep = |kept: &mut Choice| {
+                if next.theme != before.theme {
+                    kept.theme = next.theme;
+                }
+                if next.mode != before.mode {
+                    kept.mode = next.mode;
+                }
+            };
+            if let Err(error) = state_file::change(&workspace.state_dir, FILE, keep) {
                 workspace.tell(
                     format!("The next start will not know your choice, because it could not be kept: {error}"),
                     cx,

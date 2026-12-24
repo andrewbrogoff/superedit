@@ -215,19 +215,21 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
 #[test]
 fn the_system_is_followed_only_if_the_user_wants_it() {
     let mut window = Window::open(Choice::default());
-    let mut background = |mode, system| {
-        window.want(system);
-        window.choose(Choice { theme: ThemeName::Slate, mode });
-        window.picture().boxes[0]
-    };
-    let light = background(Mode::System, WindowAppearance::Light);
-    let dark = background(Mode::System, WindowAppearance::Dark);
-    assert_ne!(dark, light);
-    for system in [WindowAppearance::Light, WindowAppearance::Dark] {
-        assert_eq!(background(Mode::Light, system), light);
-        assert_eq!(background(Mode::Dark, system), dark);
+    for theme in [ThemeName::Slate, ThemeName::Paper, ThemeName::Dusk] {
+        let mut background = |mode, system| {
+            window.want(system);
+            window.choose(Choice { theme, mode });
+            window.picture().boxes[0]
+        };
+        let light = background(Mode::System, WindowAppearance::Light);
+        let dark = background(Mode::System, WindowAppearance::Dark);
+        assert!(light.l > 0.9 && dark.l < 0.2, "{theme:?}: {light:?} and {dark:?}");
+        for system in [WindowAppearance::Light, WindowAppearance::Dark] {
+            assert_eq!(background(Mode::Light, system), light);
+            assert_eq!(background(Mode::Dark, system), dark);
+        }
+        assert_eq!(background(Mode::System, WindowAppearance::VibrantDark), dark);
     }
-    assert_eq!(background(Mode::System, WindowAppearance::VibrantDark), dark);
 }
 
 /// All colours of the dark themes differ, except for the white caret. So this fails if a click leaves anything as it was.
@@ -272,10 +274,14 @@ fn two_clicks_before_the_window_is_drawn_again_go_two_steps() {
 #[test]
 fn a_button_stays_under_the_mouse() {
     let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("themes"));
-    screen.double_click("button:Mode: System").double_click("button:Theme: Slate");
-    assert!(screen.sees("button:Mode: Dark") && screen.sees("button:Theme: Dusk"));
-    screen.click("button:Mode: Dark").click("button:Theme: Dusk");
-    assert!(screen.sees("button:Mode: System") && screen.sees("button:Theme: Slate"));
+    let mut places = |theme: &'static str, mode: &'static str| {
+        let places = [theme, mode].map(|name| screen.cx.debug_bounds(name).unwrap());
+        screen.click(theme).click(mode);
+        places
+    };
+    let first = places("button:Theme: Slate", "button:Mode: System");
+    assert_eq!(places("button:Theme: Paper", "button:Mode: Light"), first);
+    assert_eq!(places("button:Theme: Dusk", "button:Mode: Dark"), first);
 }
 
 #[test]
@@ -307,6 +313,18 @@ fn the_choice_is_there_after_a_restart_unless_its_file_is_damaged() {
         screen.kill();
         assert!(open().sees("button:Theme: Paper"), "a click repairs {damaged}");
     }
+}
+
+#[test]
+fn a_click_keeps_what_was_chosen_in_another_window() {
+    let state_dir = empty_folder("themes");
+    let open = || Screen::empty(Fake::default().connect(), &state_dir);
+    let (mut first, mut second) = (open(), open());
+    first.click("button:Theme: Slate");
+    second.click("button:Mode: System");
+    first.click("button:Theme: Paper");
+    let mut next = open();
+    assert!(next.sees("button:Theme: Dusk") && next.sees("button:Mode: Light"));
 }
 
 #[test]

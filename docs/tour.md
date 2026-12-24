@@ -19,7 +19,7 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
    On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. That needs Windows 11 24H2
    or newer. After a start from Explorer nobody would see the reason, so `tell_without_window` opens a terminal for it.
 2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. `window_options` puts it
-   in the middle of the main screen, unless the system names none, as on Wayland.
+   in the middle of the main screen, unless the system names none, as on Wayland. Then GPUI chooses the place.
    If there is no screen or no graphics driver, it prints the reason and ends.
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
