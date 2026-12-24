@@ -70,6 +70,24 @@ fn only_one_save_is_under_way_and_the_last_one_wins() {
     assert!(!screen.sees("●:a.txt"));
 }
 
+/// It does not matter whether the save before it was answered already.
+#[test]
+fn undo_stops_at_each_text_that_was_saved() {
+    for is_slow in [true, false] {
+        let (fake, mut screen) = open_file();
+        for letter in ["1", "2"] {
+            screen.type_text(letter).press("ctrl-s");
+            if !is_slow {
+                fake.work(&mut screen);
+            }
+        }
+        screen.type_text("3");
+        fake.work(&mut screen);
+        assert_eq!(fake.read("a.txt").unwrap(), "12old");
+        screen.press("ctrl-z").shows("12old").press("ctrl-z").shows("1old");
+    }
+}
+
 /// Opens `a.txt`, which holds `old`. The first save, of `1old`, is not answered yet when `1old2` is to be saved too.
 fn save_twice(state_dir: &Path) -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a.txt", "old")]);

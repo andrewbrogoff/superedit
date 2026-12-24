@@ -273,6 +273,7 @@ impl Document {
         let snapshot = Snapshot { path: self.path.clone()?, version: self.buffer.version(), text: self.buffer.text() };
         if let Some(saving) = &mut self.saving {
             saving.next = (snapshot.version != saving.snapshot.version).then_some(snapshot);
+            self.buffer.mark_saved(NEVER); // So Undo stops at this text too, as at that of the first save.
             return None;
         }
         Some(self.send(snapshot))
