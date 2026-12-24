@@ -236,6 +236,19 @@ fn a_journal_damaged_twice_leaves_two_copies() {
     assert_eq!(copies.filter(|path| path.extension().is_some_and(|extension| extension == "damaged")).count(), 2);
 }
 
+/// The program must not stop at such a journal when it starts.
+#[test]
+fn a_long_session_in_a_large_document_is_recovered() {
+    let journals = Journals::new(&state("long")).unwrap();
+    let mut journal = journals.create(&document("x".repeat(MAX_BYTES / 2))).unwrap();
+    for _ in 0..20_000 {
+        journal.append(&typed("y")).unwrap();
+    }
+    drop(journal);
+    let text = &recover(&journals, "/project")[0].text;
+    assert!(text.len() == MAX_BYTES / 2 + 20_000 && text.starts_with("y") && text.ends_with("x"));
+}
+
 /// Without its folder, a file can be written but not synced: the names in the folder are part of it.
 #[cfg(unix)]
 #[test]

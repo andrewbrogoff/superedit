@@ -1,4 +1,4 @@
-//! Journals of a real process that dies while the user types, and of one whose disk is full.
+//! Journals of a real process that dies while the user types, of one whose disk is full, and of one that must not use much memory.
 //!
 //! Each test starts the test program again, for one test alone, to be that process.
 
@@ -172,4 +172,43 @@ fn an_edit_that_cannot_be_written_stops_the_journal_until_it_is_replaced() {
         "{said}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// Recovers a small document into which the user pasted 2 MiB and took it back, 25 times.
+#[cfg(target_os = "linux")]
+fn recover_a_long_journal(state: &Path) {
+    let journals = Journals::new(state).unwrap();
+    let mut journal = journals.create(&document("text".into())).unwrap();
+    let huge = "x".repeat(2 << 20);
+    let change = |range, insert: &str, removed: &str| text::Change {
+        before: 0,
+        after: 1,
+        edits: vec![text::Edit { range, insert: insert.into() }],
+        removed: vec![removed.into()],
+    };
+    for _ in 0..25 {
+        journal.append(&change(0..0, &huge, "")).unwrap();
+        journal.append(&change(0..huge.len(), "", &huge)).unwrap();
+    }
+    drop(journal);
+    assert_eq!(journals.recover::<u64>("/project").unwrap().documents[0].0.text, "text");
+    println!("{}", fs::read_to_string("/proc/self/status").unwrap());
+}
+
+/// If it needed more memory than there is, the text could never be recovered.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_long_journal_does_not_need_as_much_memory_as_it_is_long() {
+    if let Some(state) = env::var_os(STATE) {
+        return recover_a_long_journal(Path::new(&state));
+    }
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "a_long_journal_does_not_need_as_much_memory_as_it_is_long", "--nocapture"])
+        .env(STATE, empty_folder("long"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    let most =
+        said.lines().find_map(|line| line.strip_prefix("VmHWM:")?.trim().strip_suffix(" kB")?.parse::<u32>().ok());
+    assert!(most.expect(&said) < 60 * 1024, "{most:?} kB for a journal of 100 MiB");
 }

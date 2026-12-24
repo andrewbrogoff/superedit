@@ -133,6 +133,8 @@ impl Journal {
     }
 
     /// Removes the journal, because the document is saved or the user gave up its changes.
+    ///
+    /// This does not wait for the disk. After a power cut in the next seconds, the document may be offered once more.
     pub fn delete(self) -> io::Result<()> {
         // Recovery skips a folder without a lock file, so a crash after this line cannot bring back an old text.
         fs::remove_file(self.folder.join("lock"))?;
@@ -197,12 +199,16 @@ fn sync_written(written: &mpsc::Receiver<Written>) {
     }
 }
 
-/// Puts a file on the disk, and then the names in its folder: on btrfs, a power cut could otherwise take away the lock file.
+/// Puts a file on the disk, and then the names that lead to it: those in its folder and in the two folders above.
+///
+/// Without that, a power cut could take away the lock file or the whole folder, and then recovery would not find the file.
 fn sync(folder: &Path, file: &File) -> io::Result<()> {
     file.sync_data()?;
     // Windows does not let us open a folder.
     if cfg!(unix) {
-        File::open(folder)?.sync_all()?;
+        for folder in folder.ancestors().take(3) {
+            File::open(folder)?.sync_all()?;
+        }
     }
     Ok(())
 }

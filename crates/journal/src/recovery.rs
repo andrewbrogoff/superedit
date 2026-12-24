@@ -1,12 +1,12 @@
 //! Finds the journals that a crashed window left behind, and turns each back into a document.
 
-use crate::{Document, Journal, Journals, file_numbers, random_name};
+use crate::{Document, Journal, Journals, file_numbers, random_name, sync};
 use serde::de::DeserializeOwned;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use text::{Buffer, Change, Group};
+use text::{Buffer, Change, Group, MAX_BYTES};
 
 /// What was found for one folder.
 pub struct Recovery<Stamp> {
@@ -74,6 +74,8 @@ impl Journals {
             }
             if replayed.damaged {
                 fs::copy(&path, &kept)?;
+                // The copy must be on the disk before the original is cut below.
+                sync(&self.folder, &File::options().write(true).open(&kept)?)?;
                 damaged.push(kept);
             }
             // The next change must follow the last good line.
@@ -107,7 +109,13 @@ fn replay<Stamp: DeserializeOwned>(lines: &mut impl BufRead) -> io::Result<Optio
     let mut good_bytes = lines.read_until(b'\n', &mut line)?;
     let Some(mut document) = parse::<Document<Stamp>>(&line) else { return Ok(None) };
     let Ok(mut buffer) = Buffer::new(&document.text) else { return Ok(None) };
+    let mut fresh_at = good_bytes;
     loop {
+        // The buffer keeps every change for undo. A fresh one forgets them, or a long journal could need more memory than there is.
+        if good_bytes - fresh_at > MAX_BYTES {
+            buffer = Buffer::new(&buffer.text()).expect("no edit makes a buffer too large");
+            fresh_at = good_bytes;
+        }
         line.clear();
         let bytes = lines.read_until(b'\n', &mut line)?;
         let applied = parse::<Change>(&line).is_some_and(|change| buffer.edit(change.edits, Group::New).is_ok());
