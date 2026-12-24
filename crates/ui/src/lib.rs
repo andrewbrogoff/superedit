@@ -18,6 +18,7 @@ mod mouse;
 mod notice;
 mod tabs;
 mod theme;
+mod title_bar;
 mod tree;
 mod trust;
 mod workspace;

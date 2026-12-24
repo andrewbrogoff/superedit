@@ -22,6 +22,8 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
    [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front, and the lines of [`notice`](../crates/ui/src/notice.rs).
+   Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
+   except in full screen.
 5. Closing the window ends the program, but first the user is asked about unsaved text. Then `finish_cleanup` closes the outbox of each backend, which
    asks it to end, and waits until it has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 

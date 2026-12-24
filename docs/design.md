@@ -460,5 +460,6 @@ PR 6 and PR 7 create those files as stubs and register them, so panel PRs share 
 ## 10. Likeliest failures
 
 1. **Works on Linux, broken elsewhere.** Every PR runs on all three systems, and from PR 7, when there is something to see, uploads a screenshot. CI cannot judge feel or input methods, so someone should try a real Windows machine before release. Nobody on the project has a Mac: the release notes say that no person has tried the macOS version yet, and ask for reports.
+   Nor has anyone tried GNOME on Wayland, which leaves the title bar to us. Ours was tried in KWin with its own decorations turned off: moving, resizing at every edge and corner, and all buttons.
 2. **Crates pass alone and fail together.** The protocol lands first. The kill test lands before any panel, and every later PR must pass it.
 3. **The editor is underestimated.** It starts as soon as `text` merges and builds on GPUI's Apache-2.0 input example, with notices kept.

@@ -15,4 +15,6 @@ exclude_re = [
     'Workspace::is_complete',
     # The test windows of GPUI cannot make the dialog for a new file fail.
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
+    # Nor can they be moved or maximised.
+    'delete match arm 2 in Workspace::render_title_bar$',
 ]

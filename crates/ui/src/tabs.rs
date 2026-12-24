@@ -5,6 +5,7 @@ use crate::editor::Editor;
 use crate::keys::{self, NextButton, NextTab, PreviousButton, PreviousTab};
 use crate::notice::button;
 use crate::theme;
+use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{App, ClickEvent, Context, Entity, Focusable, Render, Role, Stateful, Window, div, prelude::*, px, rgb};
 use std::path::Path;
@@ -47,7 +48,7 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .flex()
@@ -66,6 +67,7 @@ impl Render for Workspace {
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // Otherwise a click beside the document would take the keyboard away from it.
             .when(self.editor().is_none() && !self.tree.is_shown, |window| window.track_focus(&self.focus))
+            .children(self.render_title_bar(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -75,6 +77,7 @@ impl Render for Workspace {
                     .child(self.render_documents(cx)),
             )
             .child(self.render_notices(cx))
+            .children(resize_edges(window))
     }
 }
 
