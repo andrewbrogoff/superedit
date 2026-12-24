@@ -4,10 +4,10 @@ use crate::fake::{FOLDER, Fake, NOT_TEXT, path};
 use crate::picture::{ICON, Picture, Studio, contrast};
 use crate::screen::{Screen, empty_folder};
 use gpui::{
-    AnyWindowHandle, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point, VisualContext,
-    WindowAppearance, px, size,
+    AnyWindowHandle, Decorations, InputEvent, KeyUpEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point,
+    VisualContext, WindowAppearance, px, size,
 };
-use protocol::{Diagnostic, Event, Severity};
+use protocol::{Completion, Diagnostic, Event, Response, Severity, TextEdit};
 use std::path::Path;
 use std::time::Duration;
 use ui::Workspace;
@@ -73,13 +73,33 @@ impl Window {
         self.press("alt-6");
     }
 
+    /// Trusts the folder, opens a file and shows what could be typed there.
+    fn find_suggestions(&mut self) {
+        self.press("tab enter");
+        let keystroke = Keystroke::parse("enter").unwrap();
+        self.send(KeyUpEvent { keystroke });
+        self.fake.work_with(|| self.studio.cx.run_until_parked());
+        self.press("down down enter ctrl-space");
+        let start = text::Point { line: 0, utf16: 0 };
+        let suggestion = |label: &str| Completion {
+            label: label.into(),
+            detail: Some("fn(Shape)".into()),
+            edits: vec![TextEdit { start, end: start, insert: label.into() }],
+        };
+        self.fake.send_answer(Ok(Response::Completions(vec![suggestion("measure"), suggestion("scale")])));
+        self.studio.cx.run_until_parked();
+    }
+
     /// Goes from the question to a window with a coloured, unsaved document, a chosen file in the tree, and lines at the bottom.
     fn fill(&mut self) {
         self.press("escape down down enter x alt-1 down enter down");
     }
 
     fn point_at(&mut self, position: Point<Pixels>) {
-        let event = MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::none() };
+        self.send(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::none() });
+    }
+
+    fn send(&mut self, event: impl InputEvent) {
         let event = event.to_platform_input();
         self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
     }
@@ -129,6 +149,10 @@ fn everything_in_the_window_is_easy_to_read_in_both_themes() {
         window.point_at(sign);
         window.studio.cx.advance_clock(Duration::from_secs(1));
         window.is_easy_to_read(&["Close ("]);
+
+        let mut window = Window::open(appearance);
+        window.find_suggestions();
+        window.is_easy_to_read(&["measure", "scale", "fn(Shape)"]);
     }
 }
 
@@ -174,6 +198,9 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
     window.press("escape ctrl-a");
     follows(&mut window);
     window.find_problems();
+    follows(&mut window);
+    let mut window = Window::open(WindowAppearance::Dark);
+    window.find_suggestions();
     follows(&mut window);
 }
 

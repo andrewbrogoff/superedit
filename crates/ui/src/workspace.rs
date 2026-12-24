@@ -8,12 +8,14 @@
 //! So news may be late, repeated or wrong for a moment, and nothing on the screen flickers.
 
 use crate::backend::{Asked, Backend};
+use crate::completion::Wishes;
 use crate::document::{Conflict, Document, Store, explain, name_of};
-use crate::editor::{Edited, Editor};
+use crate::editor::{Edited, Editor, Typed};
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
 use crate::panel::FIRST_HEIGHT;
+use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::theme::set_appearance;
 use crate::tree::Tree;
@@ -51,6 +53,9 @@ pub struct Workspace {
     /// The tab in front, as an index into `editors`. It means nothing while there are none.
     pub(crate) active: usize,
     pub(crate) tabs_scroll: ScrollHandle,
+    /// The small window at the caret.
+    pub(crate) popup: Option<Popup>,
+    pub(crate) wishes: Wishes,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     /// What outside tools cannot do at the moment, by the name of the tool.
@@ -102,6 +107,8 @@ impl Workspace {
             editors: Vec::new(),
             active: 0,
             tabs_scroll: ScrollHandle::new(),
+            popup: None,
+            wishes: Wishes::default(),
             messages: Vec::new(),
             tool_problems: BTreeMap::new(),
             sync: Task::ready(()),
@@ -272,6 +279,10 @@ impl Workspace {
             }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);
+        })
+        .detach();
+        cx.subscribe_in(&editor, window, |workspace, editor, typed: &Typed, window, cx| {
+            workspace.typed(editor, *typed, window, cx);
         })
         .detach();
         self.mark_problems(&editor, None, cx);

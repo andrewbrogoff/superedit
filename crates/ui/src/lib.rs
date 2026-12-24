@@ -8,6 +8,7 @@
 
 mod backend;
 mod button;
+mod completion;
 mod document;
 mod drawing;
 mod editor;
@@ -20,6 +21,7 @@ mod line;
 mod mouse;
 mod notice;
 mod panel;
+mod popup;
 mod problems;
 mod status;
 mod tabs;

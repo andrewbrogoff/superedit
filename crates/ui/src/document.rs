@@ -7,7 +7,7 @@
 //! nothing is overwritten before the user has chosen. This file never talks to the backend. `workspace` does, and reports here.
 
 use journal::{Journal, Journals, Recovery};
-use protocol::{Failure, Request, Snapshot, Stamp};
+use protocol::{Failure, Request, Snapshot, Stamp, TextEdit};
 use std::{cell::OnceCell, io, ops::Deref, path::Path, path::PathBuf, rc::Rc};
 use text::{Buffer, Change, Edit, EditError, Group, Motion, Point, Selection};
 
@@ -176,6 +176,11 @@ impl Document {
             Conflict::Changed(_) => format!("Another program changed {name}"),
             Conflict::Unreadable(_) => format!("The file of {name} cannot be read"),
         }
+    }
+
+    /// Turns an edit of a language server into one of our own. Returns `None` if the text has no such place.
+    pub(crate) fn edit_of(&self, edit: TextEdit) -> Option<Edit> {
+        Some(Edit { range: self.offset(edit.start)?..self.offset(edit.end)?, insert: edit.insert })
     }
 
     /// Why a crash would lose text at the moment.

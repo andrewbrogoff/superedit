@@ -1,0 +1,333 @@
+//! The list of suggestions: when it appears, what it shows, and what choosing from it does to the text.
+
+use crate::fake::{Fake, path};
+use crate::screen::{Screen, empty_folder};
+use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
+use protocol::{Completion, Failure, LanguageAsk, Response, TextEdit};
+use text::Point;
+
+/// Opens a window with one file in front, and puts the caret at its end.
+fn open(text: &str) -> (Fake, Screen) {
+    open_file("a.py", text)
+}
+
+fn open_file(name: &str, text: &str) -> (Fake, Screen) {
+    let fake = Fake::with_files(&[(name, text)]);
+    let mut screen = fake.open(&empty_folder("completion"));
+    screen.double_click(&format!("tree:{name}"));
+    fake.work(&mut screen);
+    screen.press("ctrl-end");
+    (fake, screen)
+}
+
+fn edit(line: u32, columns: (u32, u32), insert: &str) -> TextEdit {
+    let place = |utf16| Point { line, utf16 };
+    TextEdit { start: place(columns.0), end: place(columns.1), insert: insert.into() }
+}
+
+/// A suggestion that writes its label over these columns.
+fn suggestion(line: u32, columns: (u32, u32), label: &str) -> Completion {
+    Completion { label: label.into(), detail: None, edits: vec![edit(line, columns, label)] }
+}
+
+/// Suggestions that write their labels over these columns of the first line.
+fn suggest(columns: (u32, u32), labels: &[&str]) -> Result<Response, Failure> {
+    Ok(Response::Completions(labels.iter().map(|label| suggestion(0, columns, label)).collect()))
+}
+
+/// Whether the list has these lines, and no others beside the ones that are listed here. The first is the chosen one.
+#[track_caller]
+fn lists(screen: &mut Screen, labels: &[&str]) {
+    for (index, label) in labels.iter().enumerate() {
+        let name = if index == 0 { "chosen" } else { "choice" };
+        assert!(screen.sees(&format!("{name}:{label}:")), "{label} is not there as {name}");
+    }
+    assert_eq!(screen.sees("popup"), !labels.is_empty());
+}
+
+#[test]
+fn a_name_is_completed_while_it_is_typed() {
+    let (fake, mut screen) = open("");
+    screen.type_text("p");
+    let (at, ask) = fake.questions().remove(0);
+    assert_eq!((at.path, at.point, ask), (path("a.py"), Point { line: 0, utf16: 1 }, LanguageAsk::Complete));
+    let texts = fake.state().received.clone();
+    let text_of = |message: &protocol::ToBackend| match message {
+        protocol::ToBackend::Sync(snapshot) if snapshot.version == at.version => Some(snapshot.text.clone()),
+        _ => None,
+    };
+    assert_eq!(texts.iter().find_map(text_of).as_deref(), Some("p"), "the backend must know the text first");
+
+    fake.answer(suggest((0, 1), &["print", "pass", "Path"]), &mut screen);
+    lists(&mut screen, &["print", "pass", "Path"]);
+    screen.press("down enter").shows("pass");
+    lists(&mut screen, &[]);
+    screen.type_text("1").shows("pass1").press("ctrl-z").shows("pass").press("ctrl-z").shows("p");
+}
+
+#[test]
+fn it_appears_where_a_name_is_written_and_nowhere_else() {
+    let cases = [
+        ("", "x", true),
+        ("", "_", true),
+        ("x = é", "a", true),
+        ("name", ".", true),
+        ("f()", ".", true),
+        ("Vec:", ":", true),
+        ("pointer-", ">", true),
+        ("x1", ".", true),
+        ("", " ", false),
+        ("1", ".", false),
+        ("0.", ".", false),
+        ("", "7", false),
+        ("0x", "f", false),
+        ("a", ":", false),
+        ("a", ">", false),
+        ("a.b", "\n", false),
+    ];
+    for (text, typed, is_asked) in cases {
+        let (fake, mut screen) = open(text);
+        if typed == "\n" {
+            screen.press("enter");
+        } else {
+            screen.type_text(typed);
+        }
+        assert_eq!(!fake.questions().is_empty(), is_asked, "{typed:?} after {text:?}");
+    }
+    // Nobody can complete a plain text.
+    let (fake, mut screen) = open_file("notes.txt", "");
+    screen.type_text("x");
+    assert!(fake.questions().is_empty());
+}
+
+#[test]
+fn moving_deleting_and_pasting_do_not_ask() {
+    let (fake, mut screen) = open("name = other");
+    screen.press("left right backspace shift-home ctrl-c ctrl-v ctrl-z");
+    assert!(fake.questions().is_empty());
+}
+
+#[test]
+fn typing_on_filters_the_list_and_asks_for_a_new_one() {
+    let (fake, mut screen) = open("");
+    screen.type_text("p");
+    fake.answer(suggest((0, 1), &["Path", "print", "•printer", "parent_int"]), &mut screen);
+    screen.type_text("r");
+    // Those that only have the letters come last.
+    lists(&mut screen, &["print", "•printer", "parent_int"]);
+    assert!(!screen.sees("choice:Path:"));
+    screen.type_text("int");
+    lists(&mut screen, &["print", "•printer", "parent_int"]);
+    screen.press("backspace backspace backspace");
+    lists(&mut screen, &["print", "•printer", "parent_int"]);
+    // The question about "pr" is answered late, when the text is another one again. So it is asked once more.
+    screen.type_text("i");
+    fake.answer(suggest((0, 2), &["wrong"]), &mut screen);
+    lists(&mut screen, &["print", "•printer", "parent_int"]);
+    let questions = fake.questions();
+    assert_eq!((questions.len(), questions[0].0.point.utf16), (1, 3), "only the newest text matters");
+    fake.answer(suggest((0, 3), &["prison", "print"]), &mut screen);
+    lists(&mut screen, &["prison", "print"]);
+    screen.type_text("x");
+    lists(&mut screen, &[]);
+}
+
+#[test]
+fn what_was_typed_since_the_answer_is_replaced_too() {
+    let (fake, mut screen) = open("x = 1\ny = a.\nz");
+    screen.press("up end").type_text("b");
+    let import = edit(0, (0, 0), "import q\n");
+    let edits = vec![import, edit(1, (6, 7), "bottom")];
+    let bottom = Completion { label: "bottom".into(), detail: Some("int".into()), edits };
+    fake.answer(Ok(Response::Completions(vec![bottom])), &mut screen);
+    assert!(screen.sees("chosen:bottom:int"));
+    screen.type_text("ot").press("tab").shows("import q\nx = 1\ny = a.bottom\nz");
+    screen.press("ctrl-z").shows("x = 1\ny = a.bot\nz");
+}
+
+/// Choosing would change nothing, so the key does what it does without a list.
+#[test]
+fn enter_starts_a_new_line_after_a_whole_name() {
+    let (fake, mut screen) = open("");
+    screen.type_text("pass");
+    fake.answer(suggest((0, 4), &["passed", "pass"]), &mut screen);
+    lists(&mut screen, &["pass", "passed"]);
+    screen.press("enter").shows("pass\n");
+}
+
+#[test]
+fn the_keyboard_and_the_mouse_choose() {
+    let (fake, mut screen) = open("");
+    let many: Vec<_> = (0..30).map(|number| format!("name{number:02}")).collect();
+    let many: Vec<_> = many.iter().map(String::as_str).collect();
+    screen.type_text("n");
+    fake.answer(suggest((0, 1), &many), &mut screen);
+    screen.press("up");
+    assert!(screen.sees("chosen:name00:") && !screen.sees("choice:name20:"));
+    screen.press(&["down"; 20].join(" "));
+    assert!(screen.sees("chosen:name20:") && !screen.sees("choice:name00:"));
+    screen.press(&["down"; 20].join(" "));
+    assert!(screen.sees("chosen:name29:"));
+    screen.click("choice:name25:").shows("name25").type_text("!").shows("name25!");
+
+    screen.press("ctrl-space");
+    fake.answer(suggest((0, 7), &["one"]), &mut screen);
+    lists(&mut screen, &["one"]);
+    screen.press("escape");
+    lists(&mut screen, &[]);
+    screen.press("enter").shows("name25!\n");
+}
+
+/// The same line stays chosen when the list for the next letter comes.
+#[test]
+fn a_new_list_keeps_the_choice() {
+    let (fake, mut screen) = open("");
+    screen.type_text("na");
+    fake.answer(suggest((0, 2), &["name", "nap", "nation"]), &mut screen);
+    screen.press("ctrl-space down");
+    fake.answer(suggest((0, 2), &["nation", "name", "nap"]), &mut screen);
+    assert!(screen.sees("chosen:nap:"));
+    screen.press("ctrl-space");
+    fake.answer(suggest((0, 2), &["nation", "name"]), &mut screen);
+    assert!(screen.sees("chosen:nation:"));
+}
+
+#[test]
+fn an_answer_about_an_older_text_or_another_place_shows_nothing() {
+    for gone_on in ["left", "enter", "ctrl-z", "alt-1", "alt-insert"] {
+        let (fake, mut screen) = open("some");
+        screen.type_text("x").press(gone_on);
+        fake.answer(suggest((0, 5), &["somex"]), &mut screen);
+        lists(&mut screen, &[]);
+        assert!(fake.questions().is_empty(), "{gone_on}");
+    }
+}
+
+#[test]
+fn the_list_closes_when_the_user_or_the_text_goes_on() {
+    for gone_on in ["left", "ctrl-z", "alt-1", "alt-insert", "backspace", "shift-left", "delete"] {
+        let (fake, mut screen) = open("some  ");
+        screen.press("left").type_text("x");
+        fake.answer(suggest((5, 6), &["xylophone"]), &mut screen);
+        lists(&mut screen, &["xylophone"]);
+        screen.press(gone_on);
+        lists(&mut screen, &[]);
+    }
+    // Another program writes the file, so the edits of the suggestions belong to other places.
+    let (fake, mut screen) = open("a\nb");
+    screen.press("ctrl-space");
+    fake.answer(Ok(Response::Completions(vec![suggestion(1, (0, 1), "bee")])), &mut screen);
+    lists(&mut screen, &["bee"]);
+    fake.write("a.py", Some("new\na\nb"));
+    fake.work(&mut screen);
+    screen.shows("new\na\nb").type_text("e");
+    lists(&mut screen, &[]);
+}
+
+#[test]
+fn every_caret_with_the_same_name_gets_the_choice() {
+    let (fake, mut screen) = open("pr\nxpr\nab\npr");
+    // Four carets, each at the end of its line.
+    screen.press("ctrl ctrl-up ctrl-up ctrl-up").type_text("i");
+    screen.shows("pri\nxpir\nabi\npri");
+    fake.answer(Ok(Response::Completions(vec![])), &mut screen);
+    screen.press("ctrl-space");
+    let import = edit(0, (0, 0), "import q\n");
+    let print = Completion { edits: vec![import, edit(0, (0, 3), "print()")], ..suggestion(0, (0, 3), "print") };
+    fake.answer(Ok(Response::Completions(vec![print])), &mut screen);
+    screen.press("enter").shows("import q\nprint()\nxpir\nabi\nprint()");
+    screen.type_text("!").shows("import q\nprint()!\nxpi!r\nabi!\nprint()!");
+    screen.press("ctrl-z ctrl-z").shows("pri\nxpir\nabi\npri");
+}
+
+#[test]
+fn only_the_command_says_that_there_is_nothing() {
+    let (fake, mut screen) = open("");
+    screen.type_text("x");
+    fake.answer(Err(Failure::Failed("the server is asleep".into())), &mut screen);
+    screen.type_text("y");
+    fake.answer(suggest((0, 2), &[]), &mut screen);
+    lists(&mut screen, &[]);
+    screen.press("ctrl-space");
+    fake.answer(suggest((0, 2), &["nothing like it"]), &mut screen);
+    assert!(screen.sees("note:Nothing fits here."));
+    screen.press("ctrl-space");
+    fake.answer(Err(Failure::Failed("the server is asleep".into())), &mut screen);
+    assert!(screen.sees("note:the server is asleep"));
+    // The keys work as if it were not there.
+    screen.press("enter").shows("xy\n");
+    lists(&mut screen, &[]);
+    screen.press("ctrl-space");
+    fake.end(&mut screen);
+    assert!(screen.sees("note:the backend ended"));
+    screen.press("up").type_text("z").shows("zxy\n");
+    fake.answer(suggest((0, 1), &["zebra"]), &mut screen);
+    lists(&mut screen, &["zebra"]);
+}
+
+#[test]
+fn nothing_is_asked_in_a_folder_that_is_not_trusted() {
+    let fake = Fake::with_files(&[("a.py", "")]);
+    let mut screen = Screen::open(fake.connect(), &empty_folder("completion"), crate::fake::FOLDER);
+    screen.click("button:Do not trust");
+    fake.work(&mut screen);
+    screen.double_click("tree:a.py");
+    fake.work(&mut screen);
+    screen.type_text("x").press("ctrl-space");
+    assert!(fake.questions().is_empty() && !screen.sees("popup"));
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    screen.press("alt-insert").type_text("x").press("ctrl-space");
+    assert!(fake.questions().is_empty());
+}
+
+#[test]
+fn the_list_stays_beside_its_line_and_inside_the_window() {
+    let labels: Vec<_> = (0..20).map(|number| format!("name{number}")).collect();
+    let labels: Vec<_> = labels.iter().map(String::as_str).collect();
+    for (width, height) in [(900.0, 600.0), (420.0, 400.0), (420.0, 230.0)] {
+        for (lines, columns) in [(0, 0), (8, 30), (30, 60)] {
+            let (fake, mut screen) = open("");
+            screen.press("alt-1 alt-1").cx.simulate_resize(size(px(width), px(height)));
+            screen.press("ctrl-v").type_text(&"\n".repeat(lines)).type_text(&" ".repeat(columns)).type_text("n");
+            let here = (columns as u32, columns as u32 + 1);
+            let found = labels.iter().map(|label| suggestion(lines as u32, here, label)).collect();
+            fake.answer(Ok(Response::Completions(found)), &mut screen);
+            let what = format!("{lines} lines and {columns} columns in {width} x {height}");
+            let list = screen.cx.debug_bounds("popup").expect("there is room for a list");
+            assert!(list.left() >= px(0.0) && list.right() <= px(width), "{what}: {list:?}");
+            assert!(list.top() >= px(0.0) && list.bottom() <= px(height), "{what}: {list:?}");
+            // The line of the caret can still be read.
+            let text = screen.cx.debug_bounds("text").unwrap();
+            let in_view = (lines as f32).min(((text.size.height / px(22.0)) - 1.0).max(0.0));
+            let line = text.top() + px(22.0) * in_view;
+            assert!(list.top() >= line + px(21.0) || list.bottom() <= line + px(1.0), "{what}: {list:?}, {line:?}");
+        }
+    }
+}
+
+#[test]
+fn the_list_closes_when_its_line_is_scrolled_away() {
+    let (fake, mut screen) = open(&"\n".repeat(100));
+    screen.type_text("x");
+    fake.answer(Ok(Response::Completions(vec![suggestion(100, (0, 1), "xylophone")])), &mut screen);
+    let position = screen.place("text").unwrap();
+    let delta = ScrollDelta::Lines(point(0.0, 50.0));
+    screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+    lists(&mut screen, &[]);
+    screen.press("enter");
+    assert!(screen.text().ends_with("x\n"));
+}
+
+/// A click on the small window is not a click on the text behind it.
+#[test]
+fn the_text_behind_the_list_gets_no_clicks() {
+    let (fake, mut screen) = open("a\nb\nc\nd");
+    screen.press("ctrl-space");
+    fake.answer(Err(Failure::Failed("a note\nof\nmany\nlines".into())), &mut screen);
+    screen.press("up up up ctrl-space");
+    fake.answer(Err(Failure::Failed("a note\nof\nmany\nlines".into())), &mut screen);
+    let note = screen.cx.debug_bounds("popup").unwrap();
+    screen.cx.simulate_click(note.origin + point(px(3.0), px(30.0)), Modifiers::none());
+    screen.type_text("x").shows("ax\nb\nc\nd");
+}

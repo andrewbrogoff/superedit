@@ -49,6 +49,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.close_old_popup(window, cx);
         let theme = theme(cx);
         div()
             .size_full()
@@ -67,6 +68,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::problems_panel))
             .on_action(cx.listener(Self::next_problem))
             .on_action(cx.listener(Self::previous_problem))
+            .on_action(cx.listener(Self::complete))
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // Otherwise a click beside the document would take the keyboard away from it.
@@ -110,7 +112,8 @@ impl Workspace {
             let tabs: Vec<_> = tabs.map(|(index, editor)| self.render_tab(index, editor, cx)).collect();
             let bar = div().id("tabs").role(Role::TabList).h(px(36.0)).px(px(6.0)).flex().flex_none().items_center();
             let bar = bar.gap_1().overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
-            return column.child(bar).child(div().flex_1().min_h_0().pt(px(6.0)).child(editor.clone()));
+            let text = div().flex_1().min_h_0().pt(px(6.0)).child(editor.clone());
+            return column.child(bar).child(self.with_popup(text, cx));
         }
         let is_open = self.store.is_some();
         let hint = match (is_open, self.tree.is_shown) {

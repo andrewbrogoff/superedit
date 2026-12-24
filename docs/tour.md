@@ -127,6 +127,20 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 4. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
 5. When the backend ends, all problems are forgotten. The new backend finds them again.
 
+## Completing a name
+
+1. `Editor::type_text` tells the `Workspace` that the user typed. `typed` in [`completion`](../crates/ui/src/completion.rs) asks `is_worth_asking`
+   whether suggestions are wanted here. Ctrl+Space always wants them.
+2. The wish is noted with its [`Spot`](../crates/ui/src/popup.rs): the document, the version of its text, and the caret. If no answer is awaited,
+   `ask_language` sends the newest text and then the question. Otherwise that happens after the answer, if the user is still at that spot.
+3. The answer arrives through `Workspace::request`. If the user is not at the spot of the question any more, it is dropped.
+   Otherwise its edits become [`Suggestions`](../crates/ui/src/completion.rs), and those that fit the name are shown.
+4. `popup_canvas` in [`popup`](../crates/ui/src/popup.rs) puts the list below the name, or above it if there is no room.
+   The document keeps the keyboard. While the list is there, a few keys have another meaning, which [`keys`](../crates/ui/src/keys.rs) lists.
+5. With each further letter, `follow_name` filters the list at once, and a new question is asked. After anything else, `close_old_popup` closes it.
+6. Enter calls `Editor::complete`. It moves the edits by what was typed since the question, repeats the one at the caret at other
+   carets behind the same name, and makes all of them as one step for Undo.
+
 ## Colouring code
 
 1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.

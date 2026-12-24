@@ -6,7 +6,7 @@
 use crate::Link;
 use crate::document::explain;
 use crate::workspace::Workspace;
-use futures::StreamExt;
+use futures::{StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
 use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi, ToolState};
 use std::{
@@ -69,6 +69,8 @@ pub(crate) enum Asked {
         path: String,
     },
     Save(EntityId),
+    /// Something that a single task waits for.
+    Once(oneshot::Sender<Result<Response, Failure>>),
 }
 
 impl Workspace {
@@ -79,6 +81,17 @@ impl Workspace {
         let id = self.backend.last_id;
         self.backend.asked.insert(id, asked);
         outbox.push(ToBackend::Request { id, body });
+    }
+
+    /// Sends a request, and returns its answer once it is there. This is for whoever can go on with nothing else before that.
+    pub(crate) fn request(
+        &mut self,
+        body: Request,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = Result<Response, Failure>> + use<> {
+        let (send, receive) = oneshot::channel();
+        self.ask(body, Asked::Once(send), cx);
+        async { receive.await.unwrap_or_else(|_| Err(Failure::Failed("the backend ended".into()))) }
     }
 
     /// Starts a backend and tells it all it needs to know.
@@ -160,7 +173,7 @@ impl Workspace {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
-            Asked::OpenFolder | Asked::List { .. } | Asked::Save(_) => {}
+            Asked::OpenFolder | Asked::List { .. } | Asked::Save(_) | Asked::Once(_) => {}
         }
     }
 
@@ -217,6 +230,7 @@ impl Workspace {
                     self.save_was_answered(&editor, result, window, cx);
                 }
             }
+            Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
         }
     }
 

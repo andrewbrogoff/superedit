@@ -71,6 +71,15 @@ pub(crate) struct Edited;
 
 impl EventEmitter<Edited> for Editor {}
 
+/// Tells the workspace that the user has edited at the carets with a key. This comes after [`Edited`].
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Typed {
+    Text,
+    Deletion,
+}
+
+impl EventEmitter<Typed> for Editor {}
+
 /// Edits that are done many times in a row.
 #[derive(Clone, Copy, PartialEq)]
 enum Burst {
@@ -179,6 +188,11 @@ impl Editor {
         self.parse(cx);
         self.document.set_path(path);
         cx.notify();
+    }
+
+    /// Whether the document is in a programming language that we know.
+    pub(crate) fn is_code(&self) -> bool {
+        self.highlighter.is_some()
     }
 
     /// Whether everything that can have a colour has it.
@@ -336,6 +350,7 @@ impl Editor {
         let group = self.group(Burst::Typing, cx);
         let change = self.document.edit(|buffer| buffer.insert(text, group).ok());
         self.finish_edit(change, window, cx);
+        cx.emit(Typed::Text);
     }
 
     fn enter(&mut self, _: &keys::Enter, window: &mut Window, cx: &mut Context<Self>) {
@@ -353,6 +368,7 @@ impl Editor {
             self.burst = None;
         }
         self.changed(&change, cx);
+        cx.emit(Typed::Deletion);
     }
 
     fn undo(&mut self, _: &keys::Undo, _: &mut Window, cx: &mut Context<Self>) {

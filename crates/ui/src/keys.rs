@@ -14,10 +14,13 @@ pub(crate) const EDITOR: &str = "Editor";
 pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
 pub(crate) const PROBLEMS: &str = "Problems";
+// Around the document while there is a small window at the caret. The document still has the focus then.
+pub(crate) const POPUP: &str = "Popup";
 pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
+actions!(language, [Complete]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
@@ -88,6 +91,14 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(panel, "escape", LeavePanel, cx);
         bind_in(panel, "shift-escape", HidePanel, cx);
     }
+    // These come after the keys of the editor, so they win. The small window lets those through that it does not need.
+    let in_popup = format!("{POPUP} > {EDITOR}");
+    bind_in(&in_popup, "up", SelectAbove, cx);
+    bind_in(&in_popup, "down", SelectBelow, cx);
+    bind_in(&in_popup, "enter", OpenSelected, cx);
+    bind_in(&in_popup, "tab", OpenSelected, cx);
+    bind_in(&in_popup, "escape", LeavePanel, cx);
+
     bind_in(TREE, "right", OpenFolder, cx);
     bind_in(TREE, "left", CloseFolder, cx);
 
@@ -128,6 +139,7 @@ fn bind_editor_keys(cx: &mut App) {
     bind("secondary-x", Cut, cx);
     bind("secondary-v", Paste, cx);
     bind("escape", KeepOneCaret, cx);
+    bind("ctrl-space", Complete, cx);
 }
 
 fn bind_workspace_keys(cx: &mut App) {
@@ -172,7 +184,7 @@ fn bind(key: &str, action: impl Action, cx: &mut App) {
 }
 
 fn bind_in(context: &str, key: &str, action: impl Action, cx: &mut App) {
-    let context = gpui::KeyBindingContextPredicate::parse(context).expect("a plain name");
+    let context = gpui::KeyBindingContextPredicate::parse(context).expect("the tables hold only valid names");
     let binding = KeyBinding::load(key, Box::new(action), Some(context.into()), false, None, cx);
     cx.bind_keys([binding.expect("the tables hold only valid keys")]);
 }
