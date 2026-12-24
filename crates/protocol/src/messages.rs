@@ -123,8 +123,13 @@ pub enum Response {
         /// Why other files may have been missed, and how to fix that. `None` if the server saw the whole project.
         warning: Option<String>,
     },
-    /// The files Git sees as changed.
-    Status(Vec<FileStatus>),
+    /// What Git says about the repository.
+    Status {
+        /// The name of the branch, also before its first commit. If no branch is checked out, the short hash of the commit.
+        branch: String,
+        /// The files Git sees as changed.
+        files: Vec<FileStatus>,
+    },
     /// The changes in one file.
     Diff {
         /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`].
@@ -132,6 +137,8 @@ pub enum Response {
         /// The changed parts, from top to bottom.
         hunks: Vec<Hunk>,
     },
+    /// Where one file on disk differs from the last commit, from top to bottom.
+    ChangedLines(Vec<LineChange>),
     /// A commit was made.
     Committed {
         /// The new commit's hash.
@@ -163,8 +170,14 @@ pub enum Event {
         /// The folder's path.
         path: String,
     },
-    /// The problems found in one file. They replace all earlier ones for that file.
+    /// The branch, the last commit or what is staged may be another one now, whoever did it. Earlier answers about Git may be out of date.
+    /// It is only sent for a trusted folder. Commits inside a submodule, or another repository below the open folder, are not told,
+    /// so the marks of the open files must be asked for again when the window gets the focus.
+    GitChanged,
+    /// The problems that one tool found in one file. They replace those that the same tool found there before, and no others.
     Diagnostics {
+        /// The tool's name, as in [`Event::Tool`].
+        tool: String,
         /// The file's path.
         path: String,
         /// The problems.
@@ -368,7 +381,8 @@ pub enum Severity {
 /// Something to do with Git.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GitRequest {
-    /// Which files changed? Answered with `Status`.
+    /// Which files changed? Answered with `Status`. If the open folder is in no repository, that is `Unsupported`. In a bare
+    /// repository, or in a folder `.git`, it is `Failed`.
     Status,
     /// What changed in one file? Answered with `Diff`.
     Diff {
@@ -376,6 +390,13 @@ pub enum GitRequest {
         path: String,
         /// Which of its changes.
         side: Side,
+    },
+    /// Which lines of one file are not as in the last commit, staged or not? Answered with `ChangedLines`.
+    /// There are none if Git does not track the file, or cannot compare its lines. A failure, whatever the reason, also means no
+    /// marks, and is not worth a message.
+    ChangedLines {
+        /// The file's path.
+        path: String,
     },
     /// Move some hunks to the other side. Answered with `Done`.
     ApplyHunks {
@@ -435,6 +456,17 @@ pub enum ChangeKind {
     Untracked,
     /// A merge left it for the user to sort out.
     Conflicted,
+}
+
+/// Some lines of a file that were added, changed or removed since the last commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineChange {
+    /// The first of the new lines. If there are none, the old ones were right above this line, which can be one past the end.
+    pub start: u32,
+    /// How many lines the file has here now.
+    pub added: u32,
+    /// How many lines the commit had here.
+    pub removed: u32,
 }
 
 /// One changed part of a file, with a few unchanged lines around it.

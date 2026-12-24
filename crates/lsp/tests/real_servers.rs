@@ -24,6 +24,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// Does what the backend will do: it keeps the open documents, and starts a new server before a rename if it must.
 struct Editor {
     folder: Folder,
+    name: String,
     command: ToolCommand,
     client: Option<Client>,
     open: BTreeMap<String, Snapshot>,
@@ -35,7 +36,8 @@ struct Editor {
 impl Editor {
     fn start(command: &str, files: &[(&str, &str)]) -> Self {
         let mut words = command.split(' ').map(str::to_owned);
-        let mut program = words.next().unwrap();
+        let name = words.next().unwrap();
+        let mut program = name.clone();
         // npm installs a script there, not a program.
         if cfg!(windows) && program == "tsc" {
             program = "tsc.cmd".into();
@@ -43,8 +45,8 @@ impl Editor {
         let command = ToolCommand { program, args: words.collect() };
         let folder = Folder::with(files);
         let (send, news) = sync_channel(1000);
-        let client = Some(start(&command, &folder, &send));
-        Self { folder, command, client, open: BTreeMap::new(), send, news, last_request: 0 }
+        let client = Some(start(&name, &command, &folder, &send));
+        Self { folder, name, command, client, open: BTreeMap::new(), send, news, last_request: 0 }
     }
 
     fn client(&self) -> &Client {
@@ -86,7 +88,7 @@ impl Editor {
     fn ask(&mut self, name: &str, word: &str, ask: LanguageAsk) -> Result<Response, Failure> {
         if matches!(ask, LanguageAsk::Rename { .. }) && self.client().must_restart_before_rename() {
             self.client.take().unwrap().stop();
-            let client = start(&self.command, &self.folder, &self.send);
+            let client = start(&self.name, &self.command, &self.folder, &self.send);
             self.open.values().for_each(|snapshot| client.sync(snapshot));
             self.client = Some(client);
         }
@@ -154,7 +156,7 @@ impl Editor {
         let wanted = self.folder.path(name);
         loop {
             let news = self.news.recv_timeout(LIMIT);
-            if let ToUi::Event(Event::Diagnostics { path, items }) = news.expect("there should be other problems")
+            if let ToUi::Event(Event::Diagnostics { path, items, .. }) = news.expect("there should be other problems")
                 && path == wanted
                 && are_right(&items)
             {
@@ -164,8 +166,8 @@ impl Editor {
     }
 }
 
-fn start(command: &ToolCommand, folder: &Folder, send: &SyncSender<ToUi>) -> Client {
-    Client::start(command, folder.root(), send.clone())
+fn start(name: &str, command: &ToolCommand, folder: &Folder, send: &SyncSender<ToUi>) -> Client {
+    Client::start(name, command, folder.root(), send.clone())
         .unwrap_or_else(|failure| panic!("{failure:?}. ci/install-language-servers.sh installs the servers."))
 }
 
@@ -404,6 +406,16 @@ fn changes_on_disk(language: &Language) {
     editor.close(&user(0));
     editor.client().changed_on_disk(&[editor.folder.path(&user(0))]);
     language.rename_changes(&mut editor, "bar", 0..3);
+}
+
+/// ty ignores a file it has never seen if it is told only that the file changed. The files above were there when it started.
+#[test]
+fn a_python_file_that_never_existed_before_is_renamed_too() {
+    let mut editor = PYTHON.start(1);
+    editor.open(&[PYTHON.definition]);
+    PYTHON.rename_changes(&mut editor, "bar", 0..1);
+    editor.change_on_disk(&(PYTHON.user)(1), Some(&(PYTHON.user_text)(1, true)));
+    PYTHON.rename_changes(&mut editor, "bar", 0..2);
 }
 
 /// Another program writes thousands of files, such as a formatter, and only the last two really change.

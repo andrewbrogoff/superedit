@@ -120,6 +120,12 @@ impl Interface {
         end.recv_timeout(PATIENCE).expect("the backend did not end").unwrap();
     }
 
+    /// Whether a request has been answered already, without waiting for that.
+    pub fn is_answered(&mut self, id: u64) -> bool {
+        self.has_news();
+        self.answered.contains(&id)
+    }
+
     /// Whether more news is here already, without waiting for any.
     pub fn has_news(&mut self) -> bool {
         while let Ok(message) = self.received.try_recv() {

@@ -342,7 +342,7 @@ fn problem(line: u32, message: &str) -> Value {
     json!({ "range": range(line, 0, 1), "severity": 2, "message": message, "source": "test" })
 }
 
-fn shown(path: &str, messages: &[&str]) -> ToUi {
+fn shown(tool: &str, path: &str, messages: &[&str]) -> ToUi {
     let item = |message: &&str| Diagnostic {
         start: Point { line: 0, utf16: 0 },
         end: Point { line: 0, utf16: 1 },
@@ -350,7 +350,7 @@ fn shown(path: &str, messages: &[&str]) -> ToUi {
         message: message.to_string(),
         source: "test".into(),
     };
-    ToUi::Event(Event::Diagnostics { path: path.into(), items: messages.iter().map(item).collect() })
+    ToUi::Event(Event::Diagnostics { tool: tool.into(), path: path.into(), items: messages.iter().map(item).collect() })
 }
 
 #[test]
@@ -362,19 +362,19 @@ fn problems_that_were_sent_and_asked_for_are_shown_together() {
     let question = fake.expect("textDocument/diagnostic");
     assert_eq!(question["params"], json!({ "textDocument": { "uri": address } }));
     fake.reply(&question, json!({ "kind": "full", "items": [problem(0, "asked")] }));
-    assert_eq!(fake.next_news(), shown(&path, &["asked"]));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["asked"]));
 
     let publish = |problems: Value| json!({ "uri": address.replace("a.rs", "%61.rs"), "diagnostics": problems });
     fake.notify("textDocument/publishDiagnostics", publish(json!([problem(0, "sent")])));
-    assert_eq!(fake.next_news(), shown(&path, &["sent", "asked"]));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["sent", "asked"]));
     // The same problems again are no news.
     fake.notify("textDocument/publishDiagnostics", publish(json!([problem(0, "sent")])));
 
     // What was asked for goes away with the tab. What was sent is about the file, and stays until the server says otherwise.
     fake.client().close(&path);
-    assert_eq!(fake.next_news(), shown(&path, &["sent"]));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["sent"]));
     fake.notify("textDocument/publishDiagnostics", publish(json!([])));
-    assert_eq!(fake.next_news(), shown(&path, &[]));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &[]));
 }
 
 /// The server that takes its place does not know what was on the screen.
@@ -387,10 +387,10 @@ fn problems_go_away_with_the_server_that_found_them() {
         fake.open(&path, 1, "text");
         let question = fake.expect("textDocument/diagnostic");
         fake.reply(&question, json!({ "kind": "full", "items": [problem(0, "asked")] }));
-        assert_eq!(fake.next_news(), shown(&path, &["asked"]));
+        assert_eq!(fake.next_news(), shown("tsc", &path, &["asked"]));
         let sent = json!({ "uri": folder.address("b.js"), "diagnostics": [problem(0, "sent")] });
         fake.notify("textDocument/publishDiagnostics", sent);
-        assert_eq!(fake.next_news(), shown(&other, &["sent"]));
+        assert_eq!(fake.next_news(), shown("tsc", &other, &["sent"]));
 
         let news = std::mem::replace(&mut fake.news, std::sync::mpsc::sync_channel(1).1);
         if is_stopped {
@@ -400,7 +400,7 @@ fn problems_go_away_with_the_server_that_found_them() {
         }
         let mut gone = [news.recv_timeout(LIMIT).unwrap(), news.recv_timeout(LIMIT).unwrap()];
         gone.sort_by_key(|news| format!("{news:?}"));
-        assert_eq!(gone, [shown(&path, &[]), shown(&other, &[])]);
+        assert_eq!(gone, [shown("tsc", &path, &[]), shown("tsc", &other, &[])]);
     }
 }
 
@@ -413,8 +413,8 @@ fn how_bad_a_problem_is_and_who_found_it_are_kept() {
     let problems =
         json!([with(json!(1)), with(json!(2)), with(json!(3)), with(json!(4)), with(Value::Null), backwards]);
     fake.notify("textDocument/publishDiagnostics", json!({ "uri": folder.address("a.c"), "diagnostics": problems }));
-    let ToUi::Event(Event::Diagnostics { path, items }) = fake.next_news() else { panic!("no problems") };
-    assert_eq!(path, folder.path("a.c"));
+    let ToUi::Event(Event::Diagnostics { tool, path, items }) = fake.next_news() else { panic!("no problems") };
+    assert_eq!((tool, path), ("clangd".into(), folder.path("a.c")));
     assert!(items.iter().all(|item| item.source == "clangd"));
     let severities: Vec<_> = items.iter().map(|item| item.severity).collect();
     assert_eq!(severities, [Severity::Error, Severity::Warning, Severity::Info, Severity::Hint, Severity::Error]);

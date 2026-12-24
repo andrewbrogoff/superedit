@@ -8,7 +8,7 @@
 //!
 //! - one reads and saves files, in the order asked (`files.rs` and `save.rs`);
 //! - one watches the open folder (`watch.rs`);
-//! - one each serves language servers, Git and the debugger (`language.rs`, `git.rs`, `debug.rs`);
+//! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger (`debug.rs`);
 //! - one writes all answers and news to the interface.
 
 mod debug;
@@ -104,7 +104,7 @@ impl Dispatcher {
             files: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
             debug,
-            language: Language::start(send.clone()),
+            language: Arc::new(Language::start(&send)),
             watch: None,
             trusted_folder: None,
             send,
@@ -114,7 +114,8 @@ impl Dispatcher {
     fn handle(&mut self, message: ToBackend) {
         match message {
             // Only language servers care about text that is not saved.
-            ToBackend::Sync(_) | ToBackend::Close { .. } => self.language.give(message),
+            ToBackend::Sync(snapshot) => self.language.sync(snapshot),
+            ToBackend::Close { path } => self.language.close(path),
             ToBackend::Request { id, body } => self.request(id, body),
         }
     }
@@ -137,12 +138,12 @@ impl Dispatcher {
     }
 
     fn open_folder(&mut self, id: u64, path: String, trusted: bool) {
-        let folder = PathBuf::from(&path);
+        let folder = PathBuf::from(path);
         self.trusted_folder = trusted.then(|| folder.clone());
-        self.language.give(ToBackend::Request { id, body: Request::OpenFolder { path, trusted } });
+        self.language.open_folder(&folder, trusted);
         // The old watching ends first. Only news that is being sent at this moment can still arrive after the answer.
         self.watch = None;
-        self.watch = Some(watch::start(id, folder, self.send.clone(), Arc::clone(&self.language)));
+        self.watch = Some(watch::start(id, folder, trusted, self.send.clone(), Arc::clone(&self.language)));
     }
 
     /// Passes on a request that can make a tool run code from the folder, but only if the user trusts the folder.
@@ -154,7 +155,12 @@ impl Dispatcher {
         match body {
             Request::Git(request) => self.git.run(id, move || git::run(&folder, request)),
             Request::Debug(request) => self.debug.send((id, request)).expect(WORKER_CRASHED),
-            _ => self.language.give(ToBackend::Request { id, body }),
+            Request::Language { at, ask } => {
+                if let Err(failure) = self.language.ask(id, at, ask) {
+                    self.files.run(id, || Err(failure));
+                }
+            }
+            _ => unreachable!("`request` passes on only these three"),
         }
     }
 

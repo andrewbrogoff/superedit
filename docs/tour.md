@@ -10,7 +10,7 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The backend cannot use language servers, Git or debuggers yet. The crates for them are ready.
+The backend uses language servers and Git, but the window does not ask them anything yet. The backend cannot use debuggers yet. The crate for them is ready.
 
 ## Starting the program
 
@@ -186,9 +186,10 @@ Language servers and debuggers use a slightly different format, in [`content_len
 
 ## Staging part of a file
 
-The Git panel does not exist yet. This is what the `git` crate will do for it, once the backend uses it.
+The window has no Git panel yet, but the backend already answers it.
 
-1. [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out one request at a time by
+1. A thread of the backend does one Git request after the other, in [`git::run`](../crates/backend/src/git.rs). So a slow commit hook holds up only Git.
+   [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out the request by
    starting the user's own `git`.
 2. For `Diff`, it runs `git diff` with options that keep the user's settings from changing its format. [`Patch::parse`](../crates/git/src/patch.rs) takes the
    output apart into hunks. The interface gets them together with a stamp of the exact output.
@@ -198,6 +199,12 @@ The Git panel does not exist yet. This is what the `git` crate will do for it, o
 6. `git apply --cached` puts the result into what is staged. The file in the folder is not touched.
 
 Unstaging takes the same steps. It only starts from another diff: the one that would take the staged changes back, which Git makes with `-R`.
+
+The marks beside changed lines come from `Repo::changed_lines`, which compares the file on disk with the last commit. It asks the repository that the file is in,
+which can be a submodule.
+
+When Git is used elsewhere, such as in a terminal, `take_git_news` in [`watch.rs`](../crates/backend/src/watch.rs) sees that Git wrote one of its own files,
+and the interface hears `GitChanged`. The panel for Git, which comes later, will then ask again for what it shows.
 
 ## Debugging a program
 
@@ -265,19 +272,31 @@ The backend will call this crate when the user starts the debugger. It already w
 
 ## Asking a language server
 
-A language server is a separate program that knows one programming language. The backend will run a `Client` for each language in use.
+A language server is a separate program that knows one programming language. The backend runs one for each language in use.
 As an example, someone renames a function in a Rust file.
 
-1. [`Client::start`](../crates/lsp/src/lib.rs) runs `rust-analyzer` and starts a thread for its [`Session`](../crates/lsp/src/session.rs).
-   Everything below happens in that thread. [`Process`](../crates/lsp/src/process.rs) moves the bytes, on threads of its own.
-2. `Client::sync` passes on each document's newest text, and `Client::request` the question: this place, this new name.
-3. The session puts the question in `waiting`. A server that is asked for a rename too early misses files without a word, so
+1. The interface sends each text it opens or changes as `Sync`. [`Language`](../crates/backend/src/language.rs) sees by the ending of the name
+   that the file is Rust, and puts the text into the `Inbox` for Rust. If older text of the same document is still there, this replaces it.
+2. Each language has a thread, which runs [`Server`](../crates/backend/src/language/server.rs). It takes everything out of its inbox at once.
+   The first text in a folder that the user trusts makes it look for `rust-analyzer` and call [`Client::start`](../crates/lsp/src/lib.rs).
+   If the program is not there, the user is told once how to install it.
+3. The question arrives as `Request::Language`. If the server has ended meanwhile, `start_if_needed` starts another one first, unless three in a row ended
+   without answering anything. Before a rename, `prepare_rename` looks through the whole folder and tells the server what changed on disk,
+   because the watcher needs a moment for that. C, C++ and Zig also get a new server, because theirs lose track of files.
+   Then `Client::request` passes on the question: this place, this new name.
+4. The rest happens in the thread of a [`Session`](../crates/lsp/src/session.rs). [`Process`](../crates/lsp/src/process.rs) moves the bytes, on threads of its own.
+   The session puts the question in `waiting`. A server that is asked for a rename too early misses files without a word, so
    [`Server`](../crates/lsp/src/server.rs) decides when this one is ready. That is the part where the five servers differ most.
-4. When it is time, the question moves to `calls` and goes to the server. Whatever happens now, it gets exactly one answer:
+5. When it is time, the question moves to `calls` and goes to the server. Whatever happens now, it gets exactly one answer:
    the server's, or the reason why there is none.
-5. The server answers with a list of places. [`answer::read`](../crates/lsp/src/answer.rs) checks that each exists in the current text of its file,
+6. The server answers with a list of places. [`answer::read`](../crates/lsp/src/answer.rs) checks that each exists in the current text of its file,
    and refuses the whole answer otherwise. The session also refuses it if one of those files has changed since the question.
-6. The interface gets the edits of each file, together with the version of the text they belong to. If the server could not see the whole
-   project, a warning says so.
+7. `pass_on` in `Server` sends the answer to the interface: the edits of each file, together with the version of the text they belong to.
+   If one of the files is no longer as it was when `prepare_rename` looked, the answer is `Stale` instead.
+   If the server could not see the whole project, a warning says so. The note that other parts of the open folder may have been missed
+   comes only the first time.
+
+The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
+only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
