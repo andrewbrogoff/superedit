@@ -28,6 +28,7 @@ impl Editor {
             return self.start_drag(event, cx);
         }
         // The text was edited since the last drawing. GPUI draws first if a key is pressed, but not if the mouse is.
+        // GPUI cannot draw while it calls a mouse listener. This runs right after it, and before the next event.
         let (editor, event) = (cx.entity(), event.clone());
         window.defer(cx, move |window, cx| {
             window.draw(cx).clear(cx);

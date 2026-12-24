@@ -354,14 +354,14 @@ impl Model {
         self.moves.clear();
     }
 
-    /// After typing, there is a caret behind each edit and nothing is selected. Edits that touch share the last one's caret.
+    /// After typing, there is a caret behind each edit and nothing is selected. An insertion takes along a caret at its place.
     fn expect_carets(&self, buffer: &Buffer, change: &Change) {
         assert!(buffer.selections().iter().all(|caret| caret.anchor == caret.head));
         let (mut added, mut removed) = (0, 0);
         for (index, edit) in change.edits.iter().enumerate() {
             added += edit.insert.len();
             removed += edit.range.len();
-            if change.edits.get(index + 1).is_some_and(|next| next.range.start == edit.range.end) {
+            if change.edits.get(index + 1).is_some_and(|next| next.range.end == edit.range.end) {
                 continue;
             }
             let mut caret = edit.range.start + added + edit.range.len() - removed;

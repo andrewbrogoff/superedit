@@ -335,15 +335,18 @@ impl Editor {
             places = places.iter().map(|caret| self.whole_line(self.line_of(caret.start))).collect();
             places.dedup();
         }
+        // With a single kind of line ending, a CR of one piece and an LF after it cannot become one line ending.
+        let ending = self.buffer.with_line_endings("\n");
         let mut pieces = Vec::new();
         for place in &places {
-            let mut piece = self.buffer.slice(place.clone()).expect("selections are inside the document");
-            if whole_lines && !piece.ends_with(['\r', '\n']) {
-                piece.push('\n'); // The last line of the document has no ending of its own.
+            let piece = self.buffer.slice(place.clone()).expect("selections are inside the document");
+            let mut piece = self.buffer.with_line_endings(&piece);
+            if whole_lines && !piece.ends_with(&ending) {
+                piece += &ending; // The last line of the document has no ending of its own.
             }
             pieces.push(piece);
         }
-        let text = pieces.join(if whole_lines { "" } else { "\n" });
+        let text = pieces.join(if whole_lines { "" } else { &ending });
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, Copied { pieces, whole_lines }));
         places
     }

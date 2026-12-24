@@ -242,7 +242,7 @@ fn a_click_right_after_a_committed_dead_key_goes_where_the_new_text_is() {
 
 #[test]
 fn what_is_under_the_mouse_is_unknown_until_the_new_text_is_drawn() {
-    let mut screen = Screen::open("x|жжжж");
+    let mut screen = Screen::open("x|abcd");
     let place = screen.place(0, 3.0);
     screen.at_once(|screen, now| {
         now.key(screen, "backspace");

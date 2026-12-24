@@ -200,7 +200,7 @@ impl Buffer {
     }
 
     /// Like [`Buffer::edit`], but puts a caret behind each edit, as typing does. Redo brings these carets back.
-    /// Edits that touch each other get one caret, behind the last of them.
+    /// Insertions at the same place get one caret, behind the last of them.
     pub fn replace(&mut self, edits: Vec<Edit>, group: Group) -> Result<Change, EditError> {
         let edits = self.check_edits(edits)?;
         let carets = carets_behind(&edits);
@@ -279,7 +279,8 @@ impl Buffer {
 
     /// Takes back the last undo step and forgets it, as if it had never been made. `None` if there is nothing to undo.
     ///
-    /// This is for text that an input method wrote and then gave up.
+    /// This is for text that an input method wrote and then gave up. What was undone before that text stays forgotten, as
+    /// after any other edit.
     pub fn cancel(&mut self) -> Option<Change> {
         let change = self.undo()?;
         self.redo.clear();

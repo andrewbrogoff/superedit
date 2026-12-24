@@ -129,6 +129,19 @@ fn pasted_text_gets_the_line_endings_of_the_document() {
     }
 }
 
+/// A CR and an LF that meet in the copied text would be read as a single line ending.
+#[test]
+fn copied_text_keeps_every_line_whatever_the_line_endings() {
+    for (from, expected) in
+        [("a|\r|", "a\n\n|"), ("a|\nb|\r|", "a\nb\n\n|"), ("[a\r|x[b|", "a\n\nb|"), ("x\n[a\r|x[b|", "a\n\nb|")]
+    {
+        let copied = Screen::open(from).press("ctrl-c").cx.read_from_clipboard().unwrap();
+        let mut screen = Screen::open("|");
+        screen.cx.write_to_clipboard(copied);
+        screen.press("ctrl-v").shows(expected);
+    }
+}
+
 #[test]
 fn typing_after_a_paste_is_another_undo_step() {
     let mut screen = Screen::open("[a|");
