@@ -251,9 +251,25 @@ fn colours(picture: &Picture) -> Vec<Rgba> {
     glyphs.chain(boxes).collect()
 }
 
-/// The second click comes before the window is drawn again, and the names on the buttons are not equally long.
+/// The test window draws after each update, but in a real one the second click can come first.
 #[test]
-fn two_quick_clicks_go_two_steps() {
+fn two_clicks_before_the_window_is_drawn_again_go_two_steps() {
+    let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("themes"));
+    let (position, button, modifiers) =
+        (screen.place("button:Theme: Slate").unwrap(), MouseButton::Left, Modifiers::none());
+    screen.cx.update(|window, cx| {
+        for click_count in [1, 2] {
+            let down = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+            window.dispatch_event(down.to_platform_input(), cx);
+            window.dispatch_event(MouseUpEvent { position, button, modifiers, click_count }.to_platform_input(), cx);
+        }
+    });
+    assert!(screen.sees("button:Theme: Dusk"));
+}
+
+/// The names on the buttons are not equally long.
+#[test]
+fn a_button_stays_under_the_mouse() {
     let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("themes"));
     screen.double_click("button:Mode: System").double_click("button:Theme: Slate");
     assert!(screen.sees("button:Mode: Dark") && screen.sees("button:Theme: Dusk"));
