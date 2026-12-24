@@ -52,8 +52,6 @@ pub struct Workspace {
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
     quitting: bool,
-    /// How many questions the user was asked. Only the last one can be on the screen.
-    questions: usize,
 }
 
 /// Opening.
@@ -89,7 +87,6 @@ impl Workspace {
             repair: None,
             closing: Vec::new(),
             quitting: false,
-            questions: 0,
         }
     }
 
@@ -170,8 +167,8 @@ impl Workspace {
             If you do not trust it, they stay off. You can still read, edit and save files.";
         self.ask_user(question, detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
             let trusted = match answer {
-                Some(0) => false,
-                Some(1) => true,
+                0 => false,
+                1 => true,
                 _ => return,
             };
             if let Err(error) = trust::remember(&workspace.state_dir, &workspace.tree.root, trusted) {
@@ -480,17 +477,17 @@ impl Workspace {
             window,
             cx,
             move |workspace, answer, window, cx| {
-                if answer == Some(2) {
+                if answer == 2 {
                     editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
                     return workspace.save(&editor, window, cx);
                 }
                 workspace.stop_closing();
                 match (answer, &conflict) {
-                    (Some(1), Conflict::Changed(_)) => {
+                    (1, Conflict::Changed(_)) => {
                         editor.update(cx, |editor, _| editor.document.give_up());
                         workspace.look(&editor, cx);
                     }
-                    (Some(1), Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
+                    (1, Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
                     _ => workspace.forget_place(&editor, cx),
                 }
             },
@@ -575,11 +572,11 @@ impl Workspace {
             window,
             cx,
             move |workspace, answer, window, cx| match answer {
-                Some(0) => {
+                0 => {
                     workspace.closing.push(id);
                     workspace.save(&editor, window, cx);
                 }
-                Some(1) => {
+                1 => {
                     workspace.stop_closing();
                     workspace.close(&editor, window, cx);
                 }
@@ -633,11 +630,11 @@ impl Workspace {
         };
         let detail = what_is_lost(unsaved.iter().any(|editor| editor.read(cx).document.saving.is_some()));
         self.ask_user(&question, detail, SAVE_OR_DISCARD, window, cx, |workspace, answer, window, cx| match answer {
-            Some(0) => {
+            0 => {
                 workspace.quitting = true;
                 workspace.save_and_quit(window, cx);
             }
-            Some(1) => {
+            1 => {
                 for editor in workspace.unsaved(cx) {
                     editor.update(cx, |editor, _| editor.document.discard());
                 }
@@ -687,8 +684,8 @@ fn what_is_lost(is_saving: bool) -> &'static str {
 
 /// Asking the user.
 impl Workspace {
-    /// Shows a question above everything else. `then` gets the position of the chosen answer, or `None` if the user chose none.
-    /// If another question takes its place before that, `then` is never called, because the user has not decided anything.
+    /// Shows a question above everything else. `then` gets the position of the chosen answer, or a position that no answer has if the
+    /// user chose none. If another question takes its place, `then` is never called, because the user has not decided anything.
     pub(crate) fn ask_user(
         &mut self,
         question: &str,
@@ -696,18 +693,14 @@ impl Workspace {
         answers: &[&str],
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, Option<usize>, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        self.questions += 1;
-        let number = self.questions;
         let answer = window.prompt(PromptLevel::Info, question, Some(detail), answers, cx);
         cx.spawn_in(window, async move |workspace, cx| {
-            let answer = answer.await.ok();
-            let _ = workspace.update_in(cx, |workspace, window, cx| {
-                if answer.is_some() || workspace.questions == number {
-                    then(workspace, answer, window, cx);
-                }
-            });
+            // It fails if another question has taken its place.
+            if let Ok(answer) = answer.await {
+                let _ = workspace.update_in(cx, |workspace, window, cx| then(workspace, answer, window, cx));
+            }
         })
         .detach();
     }
