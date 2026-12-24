@@ -257,10 +257,14 @@ impl Repo {
   and removed swapped, so hunk 2 on screen is hunk 2 in the patch. From there staging and unstaging are the same: one pure function drops the hunks
   the user did not choose, then corrects the start lines of the rest, because the dropped hunks no longer move them.
   The diff is recomputed first and must match the stamp the user saw.
-- **The user's Git settings must not change what is staged.** Always run at the top of the work tree with `--literal-pathspecs`,
-  `-c diff.suppressBlankEmpty=false diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --src-prefix=a/ --dst-prefix=b/ -U3` and `apply --cached --whitespace=nowarn`.
+- **The user's Git settings must not change what is staged.** Always run at the top of the work tree, with
+  `--literal-pathspecs -c diff.suppressBlankEmpty=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --submodule=short --src-prefix=a/ --dst-prefix=b/ -U3`
+  and `apply --cached --whitespace=nowarn`. `GIT_DIFF_OPTS` is removed from the environment, because it overrules `-U3`.
+  Commits run without `--literal-pathspecs`: Git passes it on to hooks, where a pattern such as `'*.py'` would then find nothing.
+  A diff must not lock the repository, and `GIT_OPTIONAL_LOCKS=0` alone does not stop that; `diff.autoRefreshIndex=false` does.
   `status --no-renames --untracked-files=all` shows a rename as a deletion and an addition, each staged on its own.
-  File-mode changes are left out of a hunk patch, and a file that became a link is staged only whole. Whole-file staging uses `git add` and `git reset`, which also covers new and binary files.
+  File-mode changes are left out of a hunk patch, and a file that became a link is staged only whole. Whole files, also new and binary ones, are staged with
+  `git update-index --add --remove --replace` and unstaged with `git --literal-pathspecs reset`. `git add` would also stage a folder that took the place of a deleted file.
 - **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
 

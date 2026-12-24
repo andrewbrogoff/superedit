@@ -21,7 +21,7 @@ const PLAIN: &str = "
     auto = false
 ";
 
-/// Settings that a user may have and that would each break us if we did not overrule them.
+/// Settings that a user may have. Most of them would break us if we did not overrule them.
 pub const HOSTILE: &str = "
 [core]
     attributesFile = ~/attributes
@@ -78,6 +78,8 @@ pub fn isolated<Test: Fn(Sandbox)>(settings: &str, environment: &[(&str, &str)],
         .args(["--exact", name, "--nocapture"])
         .env(HOME, &home)
         .env("HOME", &home)
+        // Some tests read what Git says, so it must not speak the language of whoever runs them.
+        .env("LC_ALL", "C")
         .env("XDG_CONFIG_HOME", &home)
         .env("GIT_CONFIG_GLOBAL", home.join("settings"))
         .env("GIT_CONFIG_NOSYSTEM", "1")

@@ -17,16 +17,13 @@ use std::{fs, mem, thread};
 
 /// Settings that Git passes to programs it starts, such as an editor, and that would point us at another repository,
 /// refuse our [`LITERAL`], or overrule our `-U3`.
-const INHERITED: [&str; 11] = [
+const INHERITED: [&str; 8] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
     "GIT_COMMON_DIR",
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_GLOB_PATHSPECS",
-    "GIT_NOGLOB_PATHSPECS",
     "GIT_ICASE_PATHSPECS",
     "GIT_DIFF_OPTS",
 ];
@@ -79,7 +76,8 @@ impl Repo {
         Ok(Some(Self { root }))
     }
 
-    /// Carries out one request and waits for it. A commit waits for the user's hooks, so it can take long.
+    /// Carries out one request and waits for it. A commit waits for the user's hooks, so it can take long. It also waits for
+    /// programs that a hook leaves running, unless the hook sends their output elsewhere.
     /// Git and signing never ask on a terminal. A hook that opens the terminal itself still can, unless the caller's process has none.
     ///
     /// A diff without hunks means that the file has no changes, or that they can only be staged as a whole:
@@ -96,8 +94,9 @@ impl Repo {
             GitRequest::ApplyHunks { path, side, diff, hunks } => self.apply_hunks(&path, side, diff, &hunks),
             GitRequest::ApplyFile { path, side } => {
                 let action: &[&str] = match side {
-                    Side::Unstaged => &[LITERAL, "add"],
-                    Side::Staged => &[LITERAL, "reset", "--quiet"],
+                    // Not `git add`: if a folder took the place of a deleted file, that would also stage what is in the folder.
+                    Side::Unstaged => &["update-index", "--add", "--remove", "--replace"],
+                    Side::Staged => &[LITERAL, "reset"],
                 };
                 self.git(&[action, &["--", &path]].concat(), b"")?;
                 Ok(Response::Done)
@@ -142,6 +141,7 @@ impl Repo {
         };
         let diff = self.git(&[&DIFF, direction, &["--", path]].concat(), b"")?;
         // Git knows the link and not the files behind it. For those it prints nothing, as if they had no changes.
+        // If it does print something, a folder of the repository became a link, and this is one of its deleted files.
         let mut folders = Path::new(path).ancestors().skip(1).take_while(|folder| *folder != self.root);
         match folders.find(|folder| folder.is_symlink()) {
             Some(link) if diff.is_empty() => Err(Failure::Unsupported(format!(
@@ -223,7 +223,8 @@ fn failed(reason: impl ToString) -> Failure {
 
 /// The answer of a Git command that prints one line.
 fn first_line(printed: &[u8]) -> String {
-    String::from_utf8_lossy(printed).trim_end_matches(['\r', '\n']).to_owned()
+    // Only the last line end is Git's. A folder's name can end in one too.
+    String::from_utf8_lossy(printed.strip_suffix(b"\n").unwrap_or(printed)).into_owned()
 }
 
 fn change_kind(letter: u8) -> Option<ChangeKind> {

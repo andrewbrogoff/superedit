@@ -239,8 +239,10 @@ fn unusual_names_mean_only_themselves() {
             sandbox.commit(name, &old);
         }
         sandbox.write("a", &new);
+        sandbox.apply_file("a", Side::Unstaged);
+        sandbox.write("a", "new\n");
         let others = sandbox.status();
-        assert_eq!(others, [(sandbox.path("a"), None, Some(ChangeKind::Modified))]);
+        assert_eq!(others, [(sandbox.path("a"), Some(ChangeKind::Modified), Some(ChangeKind::Modified))]);
 
         for name in names {
             let status = |staged, unstaged| {
@@ -322,6 +324,26 @@ fn new_deleted_and_renamed_files_can_be_moved_both_ways() {
         assert_eq!(sandbox.status(), half);
         sandbox.apply_file("before", Side::Staged);
         assert_eq!(sandbox.status(), start);
+    });
+}
+
+#[test]
+fn a_file_and_the_folder_that_took_its_place_are_staged_separately() {
+    isolated("", &[], |sandbox| {
+        let deleted = |staged, unstaged| (sandbox.path("name"), staged, unstaged);
+        let child = |staged, unstaged| (sandbox.path("name/child"), staged, unstaged);
+        sandbox.commit("name", "content\n");
+        std::fs::remove_file(sandbox.root.join("name")).unwrap();
+        sandbox.write("name/child", "content\n");
+
+        sandbox.apply_file("name", Side::Unstaged);
+        let half = [deleted(Some(ChangeKind::Deleted), None), child(None, Some(ChangeKind::Untracked))];
+        assert_eq!(sandbox.status(), half);
+        sandbox.apply_file("name", Side::Staged);
+        // Git cannot keep both names at once, so staging the new file stages the deletion too.
+        sandbox.apply_file("name/child", Side::Unstaged);
+        let both = [deleted(Some(ChangeKind::Deleted), None), child(Some(ChangeKind::Added), None)];
+        assert_eq!(sandbox.status(), both);
     });
 }
 

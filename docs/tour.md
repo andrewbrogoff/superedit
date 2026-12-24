@@ -39,7 +39,7 @@ The backend and the Git panel do not exist yet. This is what the `git` crate wil
 
 1. [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out one request at a time by
    starting the user's own `git`.
-2. For `Diff`, it runs `git diff` with settings that make the output the same for everyone. [`Patch::parse`](../crates/git/src/patch.rs) takes the
+2. For `Diff`, it runs `git diff` with options that keep the user's settings from changing its format. [`Patch::parse`](../crates/git/src/patch.rs) takes the
    output apart into hunks. The interface gets them together with a stamp of the exact output.
 3. The user picks some hunks, and the interface sends `ApplyHunks` with their positions and that stamp.
 4. `Repo` makes the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.

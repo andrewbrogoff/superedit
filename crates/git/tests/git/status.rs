@@ -39,22 +39,9 @@ fn a_missing_git_program_is_explained() {
 /// The program that started the editor may have been started by Git, which tells it about another repository.
 #[test]
 fn variables_for_another_repository_are_ignored() {
-    let elsewhere = [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    ];
+    let elsewhere = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY"];
     let mut environment: Vec<_> = elsewhere.iter().map(|name| (*name, "/elsewhere")).collect();
-    environment.extend([
-        ("GIT_IMPLICIT_WORK_TREE", "0"),
-        ("GIT_GLOB_PATHSPECS", "1"),
-        ("GIT_NOGLOB_PATHSPECS", "1"),
-        ("GIT_ICASE_PATHSPECS", "1"),
-        ("GIT_DIFF_OPTS", "--unified=0"),
-    ]);
+    environment.extend([("GIT_GLOB_PATHSPECS", "1"), ("GIT_ICASE_PATHSPECS", "1"), ("GIT_DIFF_OPTS", "--unified=0")]);
     isolated("", &environment, |sandbox| {
         sandbox.commit("file", "a\nb\nc\n");
         sandbox.write("file", "a\nB\nc\n");
@@ -115,6 +102,20 @@ fn looking_at_changes_leaves_the_repository_alone() {
         assert_eq!(sandbox.status(), []);
         assert_eq!(sandbox.diff("file", Side::Unstaged).1, []);
         assert!(index() == before);
+    });
+}
+
+/// Windows has no such names.
+#[cfg(unix)]
+#[test]
+fn a_folder_whose_name_ends_in_a_new_line_is_not_mistaken_for_another() {
+    isolated("", &[], |sandbox| {
+        let root = sandbox.home.join("work\n");
+        fs::create_dir(&root).unwrap();
+        let sandbox = Sandbox { opened: root.clone(), root, ..sandbox };
+        sandbox.git(&["init", "--quiet"]);
+        sandbox.write("file", "content\n");
+        assert_eq!(sandbox.status(), [(sandbox.path("file"), None, Some(ChangeKind::Untracked))]);
     });
 }
 
