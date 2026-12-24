@@ -10,6 +10,7 @@ if (process.argv.length === 3) {
   spawn(process.execPath, [...process.argv.slice(1), "child"], { stdio: "inherit" });
 } else {
   connection.write("child-of-debugged-program\n");
+  connection.pipe(connection);
 }
 // If the test fails to end the program, it ends with the test.
 connection.on("close", () => process.exit());

@@ -25,15 +25,16 @@ pub(crate) const GRACE: Duration = Duration::from_secs(2);
 
 /// What Python needs for debugging, and how to get it.
 ///
-/// Debian and Ubuntu refuse `pip install` outside of a virtual environment, so this shows how to make one.
+/// Debian and Ubuntu refuse `pip install` outside of a virtual environment, so this shows how to make one. It also has the libraries
+/// of the system, because a program without an environment of its own runs in it.
 pub const PYTHON_HINT: &str = if cfg!(windows) {
     "Debugging Python needs Python 3.11 or newer with debugpy, which `python -m pip install debugpy` installs. \
     To use another Python, write the whole command into .config\\superedit\\tools.json in your home folder: \
     { \"python\": [\"C:\\\\path\\\\to\\\\python.exe\", \"-P\", \"-m\", \"debugpy.adapter\"] }"
 } else {
     "Debugging Python needs Python 3.11 or newer with debugpy, which `python3 -m pip install debugpy` installs. \
-    If pip refuses, give debugpy a place of its own: `python3 -m venv ~/.config/superedit/python && \
-    ~/.config/superedit/python/bin/pip install debugpy`. Then write the whole command, with the name of your home folder, into \
+    If pip refuses, give debugpy a place of its own: `python3 -m venv --system-site-packages \
+    ~/.config/superedit/python && ~/.config/superedit/python/bin/pip install debugpy`. Then write the whole command, with the name of your home folder, into \
     ~/.config/superedit/tools.json: \
     { \"python3\": [\"/home/you/.config/superedit/python/bin/python\", \"-P\", \"-m\", \"debugpy.adapter\"] }"
 };
@@ -158,7 +159,8 @@ impl Process {
 
     /// Ends the adapter and explains why it is of no use, in its own words if it left any.
     pub(crate) fn last_words(&mut self) -> String {
-        self.kill();
+        // Without waiting for its end. That would free its number, and the kill in `drop` could hit a stranger.
+        let _ = self.child.inner_mut().start_kill();
         // Something that the adapter has started can hold its error output open for ever.
         let deadline = Instant::now() + GRACE;
         let next = || self.complaint.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok();
@@ -176,17 +178,13 @@ impl Process {
             kill_program(pid);
         }
     }
-
-    /// Ends only the adapter. What a JavaScript program leaves running when it ends by itself goes on, as in a terminal.
-    fn kill(&mut self) {
-        // It fails only if the adapter has already ended, which is what we want.
-        let _ = self.child.inner_mut().kill();
-    }
 }
 
 impl Drop for Process {
+    /// Ends only the adapter. What a JavaScript program leaves running when it ends by itself goes on, as in a terminal.
     fn drop(&mut self) {
-        self.kill();
+        // It fails only if the adapter has already ended, which is what we want.
+        let _ = self.child.inner_mut().kill();
     }
 }
 

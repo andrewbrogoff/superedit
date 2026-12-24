@@ -318,6 +318,8 @@ impl Repo {
 - **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
 - **js-debug shares a process group, or a job on Windows, with its program,** and its own number stands for both, because it never says which
   process it started. So the program ends even if js-debug has crashed or is frozen. For the other two, the program has a group of its own.
+- **Known js-debug limits:** it leaves an empty folder in the temporary folder at each start, and its socket too if it is killed by force. The path of that
+  socket must fit into about 100 characters, so JavaScript cannot be debugged with a very long `TMPDIR`.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
 
 ### backend (500): `pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()>`
@@ -336,8 +338,9 @@ and on Linux `.git` in the open folder, where a repository may be in the making.
 a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.
 Tools are found on `PATH` (including `.cmd` files on Windows), or through an optional `tools.json` in the user's own settings folder,
-never the opened folder. That is also so for debugpy, but the Python program itself runs in the nearest
-`.venv` between its folder and the open one, unless `VIRTUAL_ENV` is set. If that Python is broken, the user is told, and no other one is used.
+never the opened folder. That is also so for debugpy, but the Python program itself runs in the environment in which
+superedit was started (`VIRTUAL_ENV`), or else in the nearest `.venv` between its folder and the open one. If that has lost its Python, the user is told,
+and no other one is used.
 macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
 
 ### ui (3,000) and app (300)

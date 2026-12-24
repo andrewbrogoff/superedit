@@ -280,30 +280,51 @@ pub fn python_environments() {
     interface.open(&deep, true);
     assert_ne!(nearest(&mut interface, &deep), environment(&project));
 
-    // As after an update that took the old Python away.
+    // As after an update that took the old Python away. The first is what remains on Windows.
     interface.open(&project, true);
-    let python = own.join(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" });
-    fs::remove_file(&python).unwrap();
-    let mut refusal = || {
+    let broken = own.join(".venv");
+    let python = broken.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
+    let refuses = |interface: &mut Interface| {
         let answer = interface.ask(launch(&text_of(&own.join("where.py"))));
-        let Err(Failure::Failed(reason)) = answer else { panic!("{answer:?}") };
-        assert!(reason.starts_with(&format!("{} cannot be started", text_of(&python))), "{reason}");
-        reason
+        let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
+        assert!(reason.starts_with(&format!("The environment {} has lost its Python", text_of(&broken))), "{reason}");
     };
-    refusal();
+    let settings = fs::read_to_string(broken.join("pyvenv.cfg")).unwrap();
+    fs::write(broken.join("pyvenv.cfg"), format!("home = {}\n", text_of(&project.join("gone")))).unwrap();
+    refuses(&mut interface);
+    fs::write(broken.join("pyvenv.cfg"), settings).unwrap();
+    assert_eq!(nearest(&mut interface, &own), environment(&own));
+    fs::remove_file(&python).unwrap();
+    refuses(&mut interface);
     #[cfg(unix)]
     {
-        fs::write(&python, "#!/bin/sh\necho 'No Python here' >&2\nexit 1\n").unwrap();
+        // The user can stop the start of a Python that hangs.
+        fs::write(&python, "#!/bin/sh\nwhile [ -e \"$0.hangs\" ]; do sleep 0.1; done\n").unwrap();
         fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        assert!(refusal().ends_with("No Python here"));
+        let hangs = python.with_added_extension("hangs");
+        fs::write(&hangs, "").unwrap();
+        let id = interface.request(launch(&text_of(&own.join("where.py"))));
+        assert_eq!(interface.ask(stop()), Ok(Response::Done));
+        assert_eq!(interface.answer(id), failed("the program was stopped"));
+        fs::remove_file(&hangs).unwrap();
+
+        fs::remove_dir_all(&broken).unwrap();
+        std::os::unix::fs::symlink("gone", &broken).unwrap();
+        refuses(&mut interface);
+        fs::remove_file(&broken).unwrap();
+        // This is not an environment.
+        fs::write(&broken, "").unwrap();
+        assert_eq!(nearest(&mut interface, &own), environment(&project));
     }
     end(child, interface);
 
-    // The user has chosen another one before the start.
+    // The environment in which the user started superedit comes first.
     let mut program = Home(project.parent().unwrap().into()).command();
     let (child, mut interface) = start(program.env("VIRTUAL_ENV", project.join(".venv")));
-    interface.open(&project, true);
-    assert_ne!(nearest(&mut interface, &project), environment(&project));
+    interface.open(&deep, true);
+    assert_eq!(nearest(&mut interface, &deep), environment(&project));
+    make(&deep);
+    assert_eq!(nearest(&mut interface, &deep), environment(&project));
     end(child, interface);
 }
 

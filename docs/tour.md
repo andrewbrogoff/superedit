@@ -206,7 +206,7 @@ and the interface hears `GitChanged`. It then asks again for what it shows.
 1. The interface sends `Launch` with the program and its breakpoints. The debugger's thread in the backend runs
    [`debug`](../crates/backend/src/debug.rs). `find_adapter` sees by the ending of the name which debug adapter is needed. That is a separate
    program that does the real debugging: debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. If it is not there, the answer
-   says how to get it. A Python program has its libraries in its project's `.venv`, and `find_python` finds the Python in there for it.
+   says how to get it. A Python program has its libraries in an environment, mostly its project's `.venv`, and `find_python` finds the Python in there.
    If another program is being debugged, the answer is a refusal.
 2. [`Session::launch`](../crates/dap/src/session.rs) starts a thread that owns everything about this program, and returns at once. So `Stop`, or
    another folder, can end a slow start. [`Process`](../crates/dap/src/adapter.rs) starts the adapter and connects to it.

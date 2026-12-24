@@ -97,9 +97,11 @@ impl Session {
         let own_inputs = inputs.clone();
         let thread = Some(thread::spawn(move || {
             let result = debugger.launch(launch, own_inputs);
-            if let Err(Failure::Failed(reason)) = &result {
-                // Requests that already wait get this reason too.
-                debugger.finish(reason);
+            if let Err(failure) = &result {
+                // Requests that already wait get the reason too.
+                if let Failure::Failed(reason) = failure {
+                    debugger.finish(reason);
+                }
                 debugger.shut_down();
             }
             let _ = debugger.send.send(ToUi::Response { id, result: result.map(|()| Response::Done) });

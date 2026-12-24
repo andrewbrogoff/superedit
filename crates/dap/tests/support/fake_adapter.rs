@@ -4,7 +4,7 @@
 //! Each argument `COMMAND:TRICK` makes it misbehave whenever it is sent that command. `program:ADDRESS` gives it a real
 //! program to debug. The adapter and then the program connect to that address, so that a test can see when each is gone.
 //! `pid:NUMBER` makes it report that number instead.
-//! `helper:ADDRESS` starts another program in its own process group, of which it says nothing.
+//! `helper:ADDRESS` starts another program in the adapter's process group, and says nothing of it.
 //! `configurationDone:late` refuses the launch, and starts the program all the same.
 //! `startDebugging:accept` means that this request, which only js-debug may make, will not be refused.
 //!
