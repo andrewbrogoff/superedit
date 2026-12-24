@@ -350,9 +350,10 @@ fn waits_for_the_index(folder: &Folder) -> bool {
 #[test]
 fn zls_is_first_asked_something_that_makes_it_load_the_project() {
     for (outcome, warns) in [("Success", false), ("Failed", true)] {
-        let folder = Folder::with(&[("project/build.zig", "")]);
-        let (path, address) = (folder.path("project/src/a.zig"), folder.address("project/src/a.zig"));
-        folder.write("project/src/a.zig", "old");
+        // Of two projects, ZLS takes the outer one.
+        let folder = Folder::with(&[("project/build.zig", ""), ("project/inner/build.zig", "")]);
+        let (path, address) = (folder.path("project/inner/a.zig"), folder.address("project/inner/a.zig"));
+        folder.write("project/inner/a.zig", "old");
         let mut fake = Fake::start("zls", &folder);
         fake.open(&path, 1, "old");
         fake.ask(1, &path, (0, 2), rename());

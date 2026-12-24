@@ -273,7 +273,7 @@ impl Repo {
   | ZLS | With a `build.zig` in the file's folder or above: it reports "Success". It loads only when asked something, so we ask for references first. If Zig crashed, we make it load again, up to 19 times. Without one: at once | It reports "Failed", or that it cannot find `zig`. Also if `build.zig` has several modules, as `zig init` makes it: ZLS searches only one module of the file, not those that import it |
 
   If the project covers only a part of the open folder, such as `lib` next to `app` with a `tsconfig.json` each, all but ty and rust-analyzer look no further.
-  A warning then names that part.
+  A warning then names that part. It also comes where nothing is missed, such as with `references` between the two.
 - **Known limits of a rename, found by the council:** a server also misses some files without a warning, mostly those that the project's own settings
   leave out: tests outside `include` in `tsconfig.json`, sources missing from `compile_commands.json`, code in an inactive `#ifdef`, a crate in `exclude`.
   Every editor with these servers has the same limits. Naming all files that still contain the old name was measured and rejected: in our own code, 94% of
