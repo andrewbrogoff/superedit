@@ -419,7 +419,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 
 | Check | Runs | Passes when |
 | --- | --- | --- |
-| Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel) | All pass |
+| Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel). The Macs are paused until shortly before the release | All pass |
 | Coverage | Every push, results of all systems merged | At least 95% of lines in each crate; each exclusion is explained in the PR |
 | Mutation testing | Every push to a PR, only on changed code, Linux | Every deliberate break is caught or explained |
 | Fuzzing | Two minutes per target on every PR, one hour each night, Linux | No crash, hang or broken property |
@@ -436,6 +436,7 @@ keystrokes and mouse events, and the assembled program by scripts that start it.
 
 Every test runs on Windows 2025, and on Ubuntu 26.04 and macOS 26, both on ARM and Intel, unless it says otherwise.
 One exception: GitHub's Intel Mac cannot open a window, so the ARM Mac opens the window of the Intel version.
+The Macs are paused since 2026-12-24, because GitHub often has none free. They come back, and must pass, before the release.
 
 | PR | Needs | Passes when |
 | --- | --- | --- |
