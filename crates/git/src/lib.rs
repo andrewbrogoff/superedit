@@ -1,0 +1,278 @@
+//! Git for the editor: which files changed, their diffs, staging whole files or single hunks, and committing.
+//!
+//! The backend calls [`Repo::find`] for the opened folder, then [`Repo::run`] for each request of the interface.
+//! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
+//! Using the real program means that hooks, signing, filters and settings work as the user set them up.
+//!
+//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks.
+
+pub mod patch;
+
+use patch::{Patch, RawHunk, select_hunks};
+use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineKind, Response, Side, Stamp};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::{fs, mem, thread};
+
+/// Settings that Git passes to programs it starts, such as an editor, and that would point us at another repository,
+/// refuse our [`LITERAL`], or overrule our `-U3`.
+const INHERITED: [&str; 11] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+    "GIT_DIFF_OPTS",
+];
+
+/// File names are names, even with a `*` in them. Not for commits, because Git passes this on to the user's hooks.
+const LITERAL: &str = "--literal-pathspecs";
+
+/// Makes every diff look the same, whatever the user's settings say, so that it can be read here and applied by Git.
+/// Without `autoRefreshIndex=false`, a diff would lock the repository, even with `GIT_OPTIONAL_LOCKS` below.
+const DIFF: [&str; 15] = [
+    LITERAL,
+    "-c",
+    "diff.suppressBlankEmpty=false",
+    "-c",
+    "diff.autoRefreshIndex=false",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--no-renames",
+    "--no-relative",
+    "--submodule=short",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "-U3",
+];
+
+/// One Git repository with its files.
+#[derive(Debug)]
+pub struct Repo {
+    /// The top folder, spelled the way the user opened it.
+    root: PathBuf,
+}
+
+impl Repo {
+    /// Finds the repository that `folder` is in. Returns `None` if it is in none.
+    pub fn find(folder: &Path) -> Result<Option<Self>, Failure> {
+        let mut command = git(folder);
+        // The answer is recognised by its English text.
+        command.args(["rev-parse", "--show-toplevel"]).env("LC_ALL", "C");
+        let top = match output(command, b"") {
+            Err(Failure::Failed(reason)) if reason.contains("not a git repository (or any") => return Ok(None),
+            answer => PathBuf::from(first_line(&answer?)),
+        };
+        // Git resolves links in its answer, but the interface knows its files by the path the user opened. So look for
+        // the same folder there. It is not there if the user opened a link that leads to somewhere inside the repository.
+        let real_top = fs::canonicalize(&top).map_err(failed)?;
+        let is_top = |folder: &&Path| fs::canonicalize(folder).is_ok_and(|real| real == real_top);
+        let root = folder.ancestors().find(is_top).unwrap_or(&top).to_path_buf();
+        Ok(Some(Self { root }))
+    }
+
+    /// Carries out one request and waits for it. A commit waits for the user's hooks, so it can take long.
+    /// Git and signing never ask on a terminal. A hook that opens the terminal itself still can, unless the caller's process has none.
+    ///
+    /// A diff without hunks means that the file has no changes, or that they can only be staged as a whole:
+    /// a new file that Git does not follow yet, a binary file, a changed file mode, a file that became a link, or a conflict.
+    pub fn run(&self, request: GitRequest) -> Result<Response, Failure> {
+        match request {
+            GitRequest::Status => self.status().map(Response::Status),
+            GitRequest::Diff { path, side } => {
+                let diff = self.diff(&path, side)?;
+                let hunks = Patch::parse(&diff).unwrap_or_default().hunks;
+                let hunks = hunks.iter().map(|hunk| shown(hunk, side)).collect();
+                Ok(Response::Diff { stamp: Stamp::of(&diff), hunks })
+            }
+            GitRequest::ApplyHunks { path, side, diff, hunks } => self.apply_hunks(&path, side, diff, &hunks),
+            GitRequest::ApplyFile { path, side } => {
+                let action: &[&str] = match side {
+                    Side::Unstaged => &[LITERAL, "add"],
+                    Side::Staged => &[LITERAL, "reset", "--quiet"],
+                };
+                self.git(&[action, &["--", &path]].concat(), b"")?;
+                Ok(Response::Done)
+            }
+            GitRequest::Commit { message } => {
+                // Without `--cleanup`, a user setting could remove lines that start with `#`.
+                let commit = ["-c", "i18n.commitEncoding=UTF-8", "commit", "--cleanup=whitespace", "--file=-"];
+                self.git(&commit, message.as_bytes())?;
+                let id = self.git(&["rev-parse", "HEAD"], b"")?;
+                Ok(Response::Committed { id: first_line(&id) })
+            }
+        }
+    }
+
+    fn status(&self) -> Result<Vec<FileStatus>, Failure> {
+        let listing = self.git(&["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], b"")?;
+        // Each entry is the staged change, the unstaged change, a space, the path and a zero byte: `M  src/main.rs\0`.
+        let entries = listing.split(|byte| *byte == 0).filter(|entry| !entry.is_empty());
+        Ok(entries
+            .map(|entry| {
+                let (staged, unstaged) = match (entry[0], entry[1]) {
+                    (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => (None, Some(ChangeKind::Conflicted)),
+                    (b'?', _) => (None, Some(ChangeKind::Untracked)),
+                    (staged, unstaged) => (change_kind(staged), change_kind(unstaged)),
+                };
+                // Going through the components gives Windows its own separators; Git always prints `/`.
+                let path = self.root.join(&*String::from_utf8_lossy(&entry[3..]));
+                let path = path.components().collect::<PathBuf>().to_string_lossy().into_owned();
+                FileStatus { path, staged, unstaged }
+            })
+            .collect())
+    }
+
+    /// Returns the diff that, when applied to what is staged, moves the file's changes to the other side.
+    ///
+    /// For staged changes that is the diff that takes them back. Git makes it itself, because it can divide the changes
+    /// into other hunks than the forward diff does.
+    fn diff(&self, path: &str, side: Side) -> Result<Vec<u8>, Failure> {
+        let direction: &[&str] = match side {
+            Side::Unstaged => &[],
+            Side::Staged => &["--cached", "-R"],
+        };
+        let diff = self.git(&[&DIFF, direction, &["--", path]].concat(), b"")?;
+        // Git knows the link and not the files behind it. For those it prints nothing, as if they had no changes.
+        let mut folders = Path::new(path).ancestors().skip(1).take_while(|folder| *folder != self.root);
+        match folders.find(|folder| folder.is_symlink()) {
+            Some(link) if diff.is_empty() => Err(Failure::Unsupported(format!(
+                "{path} is behind the link {}. Open it in its real folder to see its changes.",
+                link.display()
+            ))),
+            _ => Ok(diff),
+        }
+    }
+
+    fn apply_hunks(&self, path: &str, side: Side, seen: Stamp, chosen: &[usize]) -> Result<Response, Failure> {
+        let diff = self.diff(path, side)?;
+        if Stamp::of(&diff) != seen {
+            return Err(Failure::Stale);
+        }
+        let mut patch = Patch::parse(&diff).unwrap_or_default();
+        patch.hunks = select_hunks(&patch.hunks, chosen);
+        // Without hunks, Git would still act on the header, and stage a new file as an empty one.
+        if patch.hunks.is_empty() {
+            return Ok(Response::Done);
+        }
+        // The user chose lines. A changed file mode was not on the screen.
+        patch.header.retain(|line| !line.starts_with(b"old mode ") && !line.starts_with(b"new mode "));
+        self.git(&["apply", "--cached", "--whitespace=nowarn"], &patch.to_bytes())?;
+        Ok(Response::Done)
+    }
+
+    fn git(&self, arguments: &[&str], input: &[u8]) -> Result<Vec<u8>, Failure> {
+        let mut command = git(&self.root);
+        command.args(arguments);
+        output(command, input)
+    }
+}
+
+/// Prepares Git to run in `folder`, whatever program started us and without ever asking something on a terminal.
+fn git(folder: &Path) -> Command {
+    let mut command = Command::new("git");
+    for name in INHERITED {
+        command.env_remove(name);
+    }
+    command
+        .arg("-C")
+        .arg(folder)
+        // Looking at changes must not lock the repository while the user runs Git elsewhere.
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        // Git, SSH keys and GPG keys can each ask for a password. A window may ask; a terminal nobody looks at may not.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env_remove("GPG_TTY");
+    command
+}
+
+/// Runs a command to its end. Returns what it printed, or everything it said if it failed.
+fn output(mut command: Command, input: &[u8]) -> Result<Vec<u8>, Failure> {
+    let child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut child = child.map_err(|error| match error.kind() {
+        ErrorKind::NotFound => Failure::Unsupported("Git is not installed, or not on the PATH.".into()),
+        _ => failed(error),
+    })?;
+    let stdin = child.stdin.take();
+    let output = thread::scope(|scope| {
+        // On its own thread, because a hook may print so much that Git waits for us to read before it reads this.
+        // A failed write means that Git ended early, and its exit code says why.
+        scope.spawn(move || stdin.map(|mut stdin| stdin.write_all(input)));
+        child.wait_with_output()
+    });
+    let output = output.map_err(failed)?;
+    if output.status.success() {
+        return Ok(output.stdout);
+    }
+    // Both, because hooks use either, and Git itself prints "nothing to commit" as a normal answer.
+    let said = [output.stdout, output.stderr].concat();
+    Err(failed(String::from_utf8_lossy(&said).trim()))
+}
+
+fn failed(reason: impl ToString) -> Failure {
+    Failure::Failed(reason.to_string())
+}
+
+/// The answer of a Git command that prints one line.
+fn first_line(printed: &[u8]) -> String {
+    String::from_utf8_lossy(printed).trim_end_matches(['\r', '\n']).to_owned()
+}
+
+fn change_kind(letter: u8) -> Option<ChangeKind> {
+    match letter {
+        b' ' => None,
+        b'A' => Some(ChangeKind::Added),
+        b'D' => Some(ChangeKind::Deleted),
+        // The others are `M`, and `T` for a file that became a link or the reverse.
+        _ => Some(ChangeKind::Modified),
+    }
+}
+
+/// Turns a hunk into what the interface shows.
+fn shown(hunk: &RawHunk<'_>, side: Side) -> Hunk {
+    let mut kind = LineKind::Context;
+    let mut lines = Vec::new();
+    for line in &hunk.lines {
+        kind = match line[0] {
+            b' ' => LineKind::Context,
+            b'+' => LineKind::Added,
+            b'-' => LineKind::Removed,
+            // "\ No newline at end of file" is about the line above it, so it is shown as part of that.
+            _ => kind,
+        };
+        let text = line.strip_suffix(b"\n").unwrap_or(line);
+        let text = if text[0] == b'\\' { text } else { &text[1..] };
+        lines.push(HunkLine { kind, text: String::from_utf8_lossy(text).into_owned() });
+    }
+    // Git counts lines from 1, and we count from 0. An empty file already starts at 0.
+    let mut shown =
+        Hunk { old_start: hunk.old.start.saturating_sub(1), new_start: hunk.new.start.saturating_sub(1), lines };
+    if side == Side::Staged {
+        turn_around(&mut shown);
+    }
+    shown
+}
+
+/// Turns the diff that would take a change back into the diff of the change itself.
+fn turn_around(hunk: &mut Hunk) {
+    mem::swap(&mut hunk.old_start, &mut hunk.new_start);
+    for line in &mut hunk.lines {
+        line.kind = match line.kind {
+            LineKind::Context => LineKind::Context,
+            LineKind::Added => LineKind::Removed,
+            LineKind::Removed => LineKind::Added,
+        };
+    }
+    // Now each change lists its added lines first. People expect the removed ones there.
+    for change in hunk.lines.chunk_by_mut(|a, b| a.kind != LineKind::Context && b.kind != LineKind::Context) {
+        change.sort_by_key(|line| line.kind == LineKind::Added);
+    }
+}

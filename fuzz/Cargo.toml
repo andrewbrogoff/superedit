@@ -8,6 +8,7 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+git = { path = "../crates/git" }
 libfuzzer-sys = "0.4"
 protocol = { path = "../crates/protocol" }
 
@@ -20,6 +21,12 @@ doc = false
 [[bin]]
 name = "content_length"
 path = "fuzz_targets/content_length.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "git_diff"
+path = "fuzz_targets/git_diff.rs"
 test = false
 doc = false
 

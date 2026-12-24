@@ -1,0 +1,184 @@
+//! Finding the repository, listing what changed, and which files belong to it.
+
+use crate::sandbox::{Sandbox, isolated};
+use git::Repo;
+use protocol::{ChangeKind, Failure, GitRequest, Side};
+use std::fs;
+use std::time::SystemTime;
+
+#[test]
+fn a_repository_is_found_from_any_folder_in_it() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("deep/er/file", "content\n");
+        let sandbox = Sandbox { opened: sandbox.root.join("deep/er"), ..sandbox };
+        assert_eq!(sandbox.status(), [(sandbox.path("deep/er/file"), None, Some(ChangeKind::Untracked))]);
+        sandbox.apply_file("deep/er/file", Side::Unstaged);
+        assert_eq!(sandbox.staged("deep/er/file"), b"content\n");
+    });
+}
+
+#[test]
+fn a_folder_without_a_repository_is_not_a_failure_but_a_broken_repository_is() {
+    isolated("", &[], |sandbox| {
+        assert!(Repo::find(&sandbox.home).unwrap().is_none());
+        assert!(matches!(Repo::find(&sandbox.home.join("missing")), Err(Failure::Failed(_))));
+        fs::create_dir(sandbox.home.join("broken")).unwrap();
+        fs::write(sandbox.home.join("broken/.git"), "gitdir: /gone").unwrap();
+        assert!(matches!(Repo::find(&sandbox.home.join("broken")), Err(Failure::Failed(_))));
+    });
+}
+
+#[test]
+fn a_missing_git_program_is_explained() {
+    isolated("", &[("PATH", "/nowhere")], |sandbox| {
+        let reason = sandbox.failure(GitRequest::Status);
+        assert!(reason.contains("not installed"), "{reason}");
+    });
+}
+
+/// The program that started the editor may have been started by Git, which tells it about another repository.
+#[test]
+fn variables_for_another_repository_are_ignored() {
+    let elsewhere = [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ];
+    let mut environment: Vec<_> = elsewhere.iter().map(|name| (*name, "/elsewhere")).collect();
+    environment.extend([
+        ("GIT_IMPLICIT_WORK_TREE", "0"),
+        ("GIT_GLOB_PATHSPECS", "1"),
+        ("GIT_NOGLOB_PATHSPECS", "1"),
+        ("GIT_ICASE_PATHSPECS", "1"),
+        ("GIT_DIFF_OPTS", "--unified=0"),
+    ]);
+    isolated("", &environment, |sandbox| {
+        sandbox.commit("file", "a\nb\nc\n");
+        sandbox.write("file", "a\nB\nc\n");
+        assert_eq!(sandbox.diff("file", Side::Unstaged).1[0].lines.len(), 4);
+        sandbox.apply_hunks("file", Side::Unstaged, &[0]);
+        assert_eq!(sandbox.staged("file"), b"a\nB\nc\n");
+    });
+}
+
+#[test]
+fn every_kind_of_conflict_is_reported_and_staging_the_file_ends_it() {
+    isolated("", &[], |sandbox| {
+        let blob = String::from_utf8(sandbox.git_with_input(&["hash-object", "-w", "--stdin"], b"text\n")).unwrap();
+        sandbox.commit("other", "text\n");
+        // Git keeps up to three versions of a file in conflict: 1 is the common one, 2 is ours and 3 is theirs.
+        for versions in ["1", "2", "3", "12", "13", "23", "123"] {
+            sandbox.write("file", "text\n");
+            let entries: String =
+                versions.chars().map(|version| format!("100644 {} {version}\tfile\n", blob.trim())).collect();
+            sandbox.git_with_input(&["update-index", "--index-info"], entries.as_bytes());
+            assert_eq!(sandbox.status(), [(sandbox.path("file"), None, Some(ChangeKind::Conflicted))], "{versions}");
+            assert_eq!(sandbox.diff("file", Side::Unstaged).1, []);
+            assert_eq!(sandbox.diff("file", Side::Staged).1, []);
+
+            sandbox.apply_file("file", Side::Unstaged);
+            assert_eq!(sandbox.status(), [(sandbox.path("file"), Some(ChangeKind::Added), None)]);
+            sandbox.apply_file("file", Side::Staged);
+        }
+    });
+}
+
+#[test]
+fn a_file_outside_the_repository_is_refused() {
+    isolated("", &[], |sandbox| {
+        let path = sandbox.path("../plain");
+        for request in [
+            GitRequest::Diff { path: path.clone(), side: Side::Unstaged },
+            GitRequest::ApplyFile { path: path.clone(), side: Side::Unstaged },
+        ] {
+            assert!(sandbox.failure(request).contains("outside repository"));
+        }
+    });
+}
+
+#[test]
+fn looking_at_changes_leaves_the_repository_alone() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "content\n");
+        let index = || fs::read(sandbox.root.join(".git/index")).unwrap();
+        let before = index();
+        // Git would note the new time, and lock out a commit in the user's terminal for that moment.
+        fs::File::options()
+            .write(true)
+            .open(sandbox.root.join("file"))
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(sandbox.status(), []);
+        assert_eq!(sandbox.diff("file", Side::Unstaged).1, []);
+        assert!(index() == before);
+    });
+}
+
+#[cfg(unix)]
+mod links {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_folder_opened_through_a_link_keeps_the_paths_the_user_knows() {
+        isolated("", &[], |sandbox| {
+            sandbox.write("folder/file", "content\n");
+            symlink(&sandbox.root, sandbox.home.join("link")).unwrap();
+            let root = sandbox.home.join("link");
+            let sandbox = Sandbox { opened: root.join("folder"), root, ..sandbox };
+            assert_eq!(sandbox.status(), [(sandbox.path("folder/file"), None, Some(ChangeKind::Untracked))]);
+            sandbox.apply_file("folder/file", Side::Unstaged);
+            assert_eq!(sandbox.diff("folder/file", Side::Staged).1.len(), 1);
+        });
+    }
+
+    #[test]
+    fn a_link_into_the_repository_gives_the_real_paths() {
+        isolated("", &[], |sandbox| {
+            sandbox.write("folder/file", "content\n");
+            symlink(sandbox.root.join("folder"), sandbox.home.join("link")).unwrap();
+            let real = fs::canonicalize(&sandbox.root).unwrap();
+            let sandbox = Sandbox { opened: sandbox.home.join("link"), root: real, ..sandbox };
+            assert_eq!(sandbox.status(), [(sandbox.path("folder/file"), None, Some(ChangeKind::Untracked))]);
+        });
+    }
+
+    #[test]
+    fn a_link_is_staged_as_a_link_and_files_behind_it_are_refused() {
+        isolated("", &[], |sandbox| {
+            sandbox.commit("folder/file", "content\n");
+            sandbox.write("folder/file", "new\n");
+            symlink("folder", sandbox.root.join("link")).unwrap();
+            for request in [
+                GitRequest::Diff { path: sandbox.path("link/file"), side: Side::Unstaged },
+                GitRequest::ApplyFile { path: sandbox.path("link/file"), side: Side::Unstaged },
+            ] {
+                assert!(sandbox.failure(request).contains("link"));
+            }
+            sandbox.apply_file("link", Side::Unstaged);
+            assert_eq!(sandbox.staged("link"), b"folder");
+            // A link to another place is a changed line, and is staged like one.
+            fs::remove_file(sandbox.root.join("link")).unwrap();
+            symlink("elsewhere", sandbox.root.join("link")).unwrap();
+            sandbox.apply_hunks("link", Side::Unstaged, &[0]);
+            assert_eq!(sandbox.staged("link"), b"elsewhere");
+        });
+    }
+
+    #[test]
+    fn a_folder_replaced_by_a_link_still_shows_its_deleted_files() {
+        isolated("", &[], |sandbox| {
+            sandbox.commit("folder/file", "content\n");
+            fs::remove_dir_all(sandbox.root.join("folder")).unwrap();
+            symlink("/", sandbox.root.join("folder")).unwrap();
+            assert_eq!(sandbox.diff("folder/file", Side::Unstaged).1.len(), 1);
+            sandbox.apply_file("folder", Side::Unstaged);
+            let staged = [("folder", ChangeKind::Added), ("folder/file", ChangeKind::Deleted)];
+            assert_eq!(sandbox.status(), staged.map(|(name, kind)| (sandbox.path(name), Some(kind), None)));
+        });
+    }
+}
