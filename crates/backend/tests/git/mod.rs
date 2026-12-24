@@ -62,8 +62,15 @@ impl Home {
             .env("LC_ALL", "C")
     }
 
+    /// A backend that is not started yet.
+    pub fn command(&self) -> Command {
+        let mut command = this_program();
+        self.isolate(command.arg("backend"));
+        command
+    }
+
     pub fn backend(&self) -> (Child, Interface) {
-        start(self.isolate(this_program().arg("backend")))
+        start(&mut self.command())
     }
 
     /// Runs Git as the user would in a terminal.
@@ -225,9 +232,20 @@ fn news_of_every_kind_of_repository() {
         scope.spawn(|| listen(&newer, &reftable));
         scope.spawn(|| listen(&elsewhere, &apart));
     });
-    // Without its folder it is no repository any more.
+    // Nothing leads to Git's folder for a while. What happens there meanwhile is no news.
     let (child, mut interface) = elsewhere.backend();
     interface.open(&apart, true);
+    let (pointer, kept) = (apart.join(".git"), elsewhere.0.join("pointer"));
+    fs::rename(&pointer, &kept).unwrap();
+    assert!(settle(&mut interface, &apart, "without a pointer"));
+    fs::write(elsewhere.0.join("store/new"), "").unwrap();
+    // Twice, because news that comes together is sorted by its path.
+    settle(&mut interface, &apart, "after the change");
+    settle(&mut interface, &apart, "after its news");
+    fs::rename(&kept, &pointer).unwrap();
+    assert!(settle(&mut interface, &apart, "with the pointer"));
+
+    // Without its folder it is no repository any more.
     fs::remove_dir_all(elsewhere.0.join("store")).unwrap();
     assert!(settle(&mut interface, &apart, "without a store"));
     end(child, interface);
@@ -274,25 +292,40 @@ fn new_repository() {
     end(child, interface);
 }
 
-/// With many templates, `git init` fills `.git` for a while. Until it is done, Git does not take it for a repository.
+/// With many templates, `git init` fills `.git` for a while. Until it is done, Git does not take it for a repository, and may
+/// find another one around it.
 fn slowly_made_repository() {
     let home = Home::new("git-slow", "");
-    let made = home.repository("made").join(".git");
-    let folder = home.0.join("folder");
-    fs::create_dir(&folder).unwrap();
-    let (child, mut interface) = home.backend();
-    interface.open(&folder, true);
-    fs::create_dir(folder.join(".git")).unwrap();
-    // Now the backend has looked, and found no repository.
-    interface.wait_for(|event| *event == Event::DirChanged { path: text_of(&folder) });
-    let mut names = names_in(&made);
-    names.sort_by_key(|name| name == "HEAD");
-    for name in names {
-        fs::rename(made.join(&name), folder.join(".git").join(&name)).unwrap();
+    let around = home.repository("around");
+    for place in [&home.0, &around] {
+        let made = home.repository("made");
+        home.git(&made, &["switch", "--quiet", "--create", "made"]);
+        let folder = place.join("folder");
+        fs::create_dir(&folder).unwrap();
+        let (child, mut interface) = home.backend();
+        interface.open(&folder, true);
+        fs::create_dir(folder.join(".git")).unwrap();
+        // Now the backend has looked, and did not find this one.
+        interface.wait_for(|event| *event == Event::DirChanged { path: text_of(&folder) });
+        let mut names = names_in(&made.join(".git"));
+        names.sort_by_key(|name| name == "HEAD");
+        for name in names {
+            fs::rename(made.join(".git").join(&name), folder.join(".git").join(&name)).unwrap();
+        }
+        loop {
+            interface.wait_for(|event| *event == Event::GitChanged);
+            let answer = interface.ask(Request::Git(GitRequest::Status));
+            if matches!(answer, Ok(Response::Status { branch, .. }) if branch == "made") {
+                break;
+            }
+        }
+        // From now on its news is heard.
+        settle(&mut interface, &folder, "before the switch");
+        home.git(&folder, &["switch", "--quiet", "--create", "other"]);
+        interface.wait_for(|event| *event == Event::GitChanged);
+        end(child, interface);
+        fs::remove_dir_all(&made).unwrap();
     }
-    interface.wait_for(|event| *event == Event::GitChanged);
-    assert_eq!(status(&mut interface).0, "main");
-    end(child, interface);
 }
 
 fn untrusted_repository() {
@@ -341,7 +374,7 @@ fn slow_hook() {
 fn missing_git() {
     let home = Home::new("git-missing", "");
     let folder = home.repository("project");
-    let (child, mut interface) = start(home.isolate(this_program().arg("backend")).env("PATH", "/nowhere"));
+    let (child, mut interface) = start(home.command().env("PATH", "/nowhere"));
     interface.open(&folder, true);
     let answer = interface.ask(Request::Git(GitRequest::Status));
     assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("git-scm.com")), "{answer:?}");

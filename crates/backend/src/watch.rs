@@ -109,7 +109,7 @@ impl Watch {
             if changes_were_lost {
                 self.start_again();
             }
-            let git_changed = self.take_git_news(&mut places) || changes_were_lost && self.git_folder.is_some();
+            let git_changed = self.take_git_news(&mut places) || changes_were_lost && self.trusted;
             if git_changed {
                 self.tell(Event::GitChanged);
             }
@@ -124,23 +124,28 @@ impl Watch {
         }
     }
 
-    /// Takes out what is only about Git, and returns whether something changed there.
+    /// Returns whether something changed for Git, and takes out everything outside the open folder.
     fn take_git_news(&mut self, places: &mut BTreeMap<PathBuf, bool>) -> bool {
         let own = self.folder.join(".git");
         let old = self.git_folder.clone();
         let inside = old.iter().flat_map(|folder| GIT_FOLDERS.map(|name| folder.join(name)));
         let is_new = inside.chain([own.clone()]).any(|folder| places.get(&folder) == Some(&true));
-        // If Git is still busy with making a repository, the next news finds it.
-        let look_again = is_new || old.is_none() && own.exists();
+        let own_changed = places.keys().any(|path| *path != own && path.starts_with(&own));
+        // Git can still be busy with making a repository here. Until it is done, it finds none, or the one around this folder.
+        let is_unfinished = match &old {
+            Some(old) => own_changed && fs::canonicalize(old).ok() != fs::canonicalize(&own).ok(),
+            None => own.exists(),
+        };
+        let look_again = is_new || is_unfinished;
         if look_again {
             self.watch_git();
         }
-        let mut changed = false;
-        for git_folder in old.iter().chain(&self.git_folder) {
-            changed |= look_again || GIT_FILES.iter().any(|file| places.contains_key(&git_folder.join(file)));
-            // The user can have put Git's folder anywhere, and what is outside the open folder is not told.
-            places.retain(|path, _| path.starts_with(&self.folder) || !path.starts_with(git_folder));
-        }
+        let changed = old
+            .iter()
+            .chain(&self.git_folder)
+            .any(|folder| look_again || GIT_FILES.iter().any(|file| places.contains_key(&folder.join(file))));
+        // The user can have put Git's folder anywhere, and it is still watched when it no longer belongs to the open folder.
+        places.retain(|path, _| path.starts_with(&self.folder));
         changed
     }
 

@@ -325,7 +325,8 @@ One dispatcher thread, one worker for Git, one per tool. At end of input it stop
 One file each for language, Git and debug requests; until its panel PR lands, debug answers `Unsupported`.
 Each language has a thread of its own. A language server that ended is started again for the next text or question, but not after three in a row that answered nothing.
 It watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
-file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are, and tells
+file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are,
+and on Linux `.git` in the open folder, where a repository may be in the making. It tells
 `GitChanged` when `HEAD`, `index`, `logs/HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:
 a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.
