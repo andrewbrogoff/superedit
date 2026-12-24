@@ -362,6 +362,28 @@ fn a_long_message_is_shown_in_full() {
     assert!(long > 3 && lines(&mut screen, "problem:Error:short:ty:a:1") <= 2, "in the panel, {long} lines");
 }
 
+/// Some tools write pages. The rest can be scrolled to.
+#[test]
+fn a_very_long_message_leaves_half_of_the_window_free() {
+    let (fake, mut screen) = open(&[("a", "one")]);
+    report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 3), &"line\n".repeat(200))]);
+    rest_on(&mut screen, 0, 1);
+    assert_eq!(screen.cx.debug_bounds("hint").unwrap().size.height, px(300.0));
+}
+
+/// While the user looks through the panel, tools go on reporting.
+#[test]
+fn the_panel_stays_where_it_is_when_a_problem_goes() {
+    let (fake, mut screen) = open(&[("a", &"x\n".repeat(50))]);
+    let problems = |count| (0..count).map(|line| error(line, (0, 1), &format!("number {line}"))).collect();
+    report(&fake, &mut screen, "ty", "a", problems(50));
+    screen.press("alt-6").press(&"down ".repeat(30));
+    let place = screen.place("message:number 29");
+    assert!(place.is_some() && !screen.sees("message:number 1"));
+    report(&fake, &mut screen, "ty", "a", problems(49));
+    assert_eq!(screen.place("message:number 29"), place);
+}
+
 /// What follows the place is in view too.
 #[test]
 fn a_jump_far_away_shows_what_is_around_the_place() {

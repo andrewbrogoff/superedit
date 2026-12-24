@@ -253,6 +253,7 @@ impl Render for Hint {
         let room = window.viewport_size();
         floating(cx)
             .id("hint")
+            .debug_selector(|| "hint".into())
             .max_w(px(560.0).min(room.width))
             .max_h(room.height / 2.0)
             .overflow_y_scroll()
