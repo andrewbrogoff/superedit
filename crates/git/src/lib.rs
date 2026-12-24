@@ -169,13 +169,20 @@ impl Repo {
 
     fn changed_lines(&self, path: &str) -> Result<Vec<LineChange>, Failure> {
         // The user sees the text of the file that the link leads to, but Git compares where it leads.
-        if Path::new(path).is_symlink() {
+        // For the editor, a carriage return alone ends a line too. For Git it does not, so its numbers would name other lines.
+        let ends_at_return =
+            |text: &[u8]| text.split(|byte| *byte == b'\r').skip(1).any(|rest| !rest.starts_with(b"\n"));
+        if Path::new(path).is_symlink() || fs::read(path).is_ok_and(|text| ends_at_return(&text)) {
             return Ok(Vec::new());
         }
         let last_commit = match self.git(&["rev-parse", "--verify", "--quiet", "HEAD"], b"") {
             Ok(_) => "HEAD".into(),
             // Before the first commit everything is new, as if compared with an empty folder. This is Git's name for one.
-            Err(_) => first_line(&self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?)?,
+            Err(_) => {
+                // If the branch is damaged, this fails too, and then there is nothing to compare with.
+                self.git(&["symbolic-ref", "--quiet", "HEAD"], b"")?;
+                first_line(&self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?)?
+            }
         };
         let diff = self.compare(path, &["-U0", &last_commit])?;
         let patch = Patch::parse(&diff).unwrap_or_default();

@@ -5,7 +5,7 @@ use crate::staging::any_change;
 use git::Repo;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
-use protocol::{ChangeKind, GitRequest, LineChange};
+use protocol::{ChangeKind, Failure, GitRequest, LineChange};
 use std::fs;
 
 fn change(start: u32, added: u32, removed: u32) -> LineChange {
@@ -51,8 +51,14 @@ fn everything_that_is_not_marked_is_as_in_the_last_commit() {
             if stage {
                 sandbox.git(&["add", "file.hostile"]);
             }
+            let changes = sandbox.changed_lines("file.hostile");
+            // The editor counts other lines than Git where a carriage return stands alone.
+            if new.iter().any(|line| line.strip_suffix(b"\r\n").unwrap_or(line).contains(&b'\r')) {
+                prop_assert_eq!(changes, []);
+                return Ok(());
+            }
             let (mut old_rest, mut new_rest) = (&old[..], &new[..]);
-            for (index, change) in sandbox.changed_lines("file.hostile").into_iter().enumerate() {
+            for (index, change) in changes.into_iter().enumerate() {
                 let same = change.start as usize - (new.len() - new_rest.len());
                 prop_assert!(index == 0 || same > 0, "two marks that should be one");
                 prop_assert_eq!(&old_rest[..same], &new_rest[..same]);
@@ -182,5 +188,30 @@ fn a_link_has_no_marks() {
         std::os::unix::fs::symlink("folder/file", sandbox.root.join("link")).unwrap();
         sandbox.git(&["add", "link"]);
         assert_eq!(sandbox.changed_lines("link"), []);
+    });
+}
+
+/// Such as text from old Macs, where a carriage return alone ends a line.
+#[test]
+fn a_file_with_other_lines_for_git_has_no_marks() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "a\nb\n");
+        for text in ["a\rb\n", "a\nb\r", "a\r\r\nb\n"] {
+            sandbox.write("file", text);
+            assert_eq!(sandbox.changed_lines("file"), [], "{text:?}");
+        }
+        sandbox.write("file", "a\r\nb\n");
+        assert_eq!(sandbox.changed_lines("file"), [change(0, 1, 1)]);
+    });
+}
+
+/// A power failure can leave the file of the branch empty. Then not everything is new, but nothing is known.
+#[test]
+fn a_damaged_branch_gives_no_marks() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "a\n");
+        sandbox.write(".git/refs/heads/main", "");
+        let answer = sandbox.run(GitRequest::ChangedLines { path: sandbox.path("file") });
+        assert!(matches!(answer, Err(Failure::Failed(_))), "{answer:?}");
     });
 }

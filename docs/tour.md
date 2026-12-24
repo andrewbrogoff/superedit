@@ -199,7 +199,7 @@ The marks beside changed lines come from `Repo::changed_lines`, which compares t
 which can be a submodule.
 
 When Git is used elsewhere, such as in a terminal, `take_git_news` in [`watch.rs`](../crates/backend/src/watch.rs) sees that Git wrote one of its own files,
-and the interface hears `GitChanged`. It then asks again for what it shows.
+and the interface hears `GitChanged`. The panel for Git, which comes later, will then ask again for what it shows.
 
 ## Debugging a program
 
