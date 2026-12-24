@@ -539,7 +539,7 @@ impl Workspace {
                         editor.update(cx, |editor, _| editor.document.give_up());
                         workspace.look(&editor, cx);
                     }
-                    (1, Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
+                    (1, Conflict::Unreadable(_)) => workspace.close(&editor, cx),
                     _ => workspace.forget_place(&editor, cx),
                 }
             },
@@ -607,7 +607,7 @@ impl Workspace {
         let document = &editor.read(cx).document;
         let id = editor.entity_id();
         if !document.is_unsaved() {
-            return self.close(editor, window, cx);
+            return self.close(editor, cx);
         }
         // Someone who saves and closes right away must not be asked. If it takes long, closing a second time asks.
         if self.is_being_saved(editor, cx) && !self.closing.contains(&id) {
@@ -630,7 +630,7 @@ impl Workspace {
                 }
                 1 => {
                     workspace.stop_closing();
-                    workspace.close(&editor, window, cx);
+                    workspace.close(&editor, cx);
                 }
                 _ => workspace.stop_closing(),
             },
@@ -638,7 +638,10 @@ impl Workspace {
     }
 
     /// Closes a tab for good.
-    fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// This can happen long after the user has asked for it, when a save has ended. So the keyboard moves only if it was in the tab,
+    /// and then `on_focus_lost` in [`Workspace::new`] gives it to the next one.
+    fn close(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
         self.editors.remove(index);
         let path = editor.update(cx, |editor, _| {
@@ -649,7 +652,7 @@ impl Workspace {
         if index < self.active || self.active == self.editors.len() {
             self.active = self.active.saturating_sub(1);
         }
-        self.activate(self.active, window, cx);
+        cx.notify();
     }
 
     /// Lets the backend forget a document, if it has a path.
@@ -708,7 +711,7 @@ impl Workspace {
     /// Closes what was waiting for a document to be saved, which it is now.
     fn go_on_closing(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         if self.closing.contains(&editor.entity_id()) {
-            self.close(editor, window, cx);
+            self.close(editor, cx);
         }
         if self.quitting {
             self.save_and_quit(window, cx);

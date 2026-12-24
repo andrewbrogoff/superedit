@@ -1,10 +1,11 @@
-//! Files that arrive only after the user has gone on. What is typed then must not go into them.
+//! Answers that come only after the user has gone on. The keyboard must stay where the user has put it, or typing changes the wrong file.
 //!
-//! In each test, a file is asked for, something else happens, and only then does the backend answer.
+//! In most tests, a file is asked for, something else happens, and only then does the backend answer. The last ones are about tabs
+//! that close late, and about questions.
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{EntityInputHandler, Pixels, Point, ScrollDelta, ScrollEvent, point, px};
+use gpui::{EntityInputHandler, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, point, px};
 use proptest::prelude::*;
 
 const FILES: &[(&str, &str)] = &[("a", "a"), ("b", "b"), ("front", "front"), ("other", "other")];
@@ -56,8 +57,11 @@ fn looking_around_is_still_waiting() {
 
 /// A place in the text of the document in front, behind its last character.
 fn in_the_text(screen: &mut Screen) -> Point<Pixels> {
-    let tab = screen.place("front:front").unwrap();
-    tab + point(px(300.0), px(40.0))
+    in_the_text_below(screen, "front:front")
+}
+
+fn in_the_text_below(screen: &mut Screen, tab: &str) -> Point<Pixels> {
+    screen.place(tab).unwrap() + point(px(300.0), px(40.0))
 }
 
 #[test]
@@ -293,5 +297,127 @@ proptest! {
         }
         fake.work(&mut screen);
         prop_assert!(screen.sees(&format!("front:{front}")), "{front} should be in front");
+    }
+}
+
+/// Opens the two files, with a letter typed into each. The keyboard is in the second one.
+fn open_changed(fake: &Fake) -> Screen {
+    let mut screen = open(fake);
+    screen.click("tab:other").press("ctrl-end").type_text("1").click("tab:front").type_text("1");
+    screen
+}
+
+/// A save can take long too, and the tab closes when it ends. Until then, the user may have gone to the tree or to another tab.
+#[test]
+fn a_tab_that_closes_late_leaves_the_keyboard_where_it_is() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = open_changed(&fake);
+    screen.press("ctrl-s ctrl-f4 alt-1 down");
+    assert!(is_in_tree(&mut screen, "other"));
+    fake.work(&mut screen);
+    assert!(is_in_tree(&mut screen, "other") && screen.sees("front:other"));
+    assert_eq!(screen.texts(), ["other1"]);
+
+    // The last tab closes too, and then the tree has more than one reason to have the keyboard.
+    screen.press("ctrl-s ctrl-f4 up");
+    fake.work(&mut screen);
+    assert!(is_in_tree(&mut screen, "front") && screen.texts().is_empty());
+}
+
+/// If the tab still has the keyboard when it closes, the next one gets it. The sign that closes a tab belongs to the tab.
+#[test]
+fn a_tab_that_closes_late_hands_its_keyboard_on() {
+    for keys in ["ctrl-s ctrl-f4", "ctrl-s ctrl-f4 alt-1 tab tab"] {
+        let fake = Fake::with_files(FILES);
+        let mut screen = open_changed(&fake);
+        screen.press(keys);
+        fake.work(&mut screen);
+        screen.type_text("x").shows("other1x");
+    }
+}
+
+/// The tab in front stays in front when one before it goes away, also if there are more behind it.
+#[test]
+fn a_tab_that_closes_late_leaves_the_front_as_it_is() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = open_changed(&fake);
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    screen.click("tab:other").press("ctrl-s ctrl-f4").click("tab:front");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:front") && screen.sees("behind:a") && !screen.sees("tab:other"));
+}
+
+/// Selecting with the mouse goes on although a tab behind goes away.
+#[test]
+fn a_tab_that_closes_late_does_not_end_a_drag() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = open_changed(&fake);
+    screen.press("ctrl-s ctrl-f4").click("tab:other");
+    let end = in_the_text_below(&mut screen, "front:other");
+    let start = end - point(px(290.0), px(0.0));
+    let none = gpui::Modifiers::none();
+    screen.cx.simulate_mouse_down(end, MouseButton::Left, none);
+    fake.work(&mut screen);
+    screen.cx.simulate_mouse_move(start, MouseButton::Left, none);
+    screen.cx.simulate_mouse_up(start, MouseButton::Left, none);
+    screen.type_text("x").shows("x");
+}
+
+/// A document without a place has to be given one first. The system asks for it in a window of its own, so this one can be used.
+#[test]
+fn a_new_document_that_closes_late_leaves_the_keyboard_where_it_is() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = open(&fake);
+    screen.press("alt-insert").type_text("mine").press("ctrl-f4").click("button:Save").press("alt-1 up");
+    screen.cx.simulate_new_path_selection(|_| Some(path("c").into()));
+    fake.work(&mut screen);
+    assert_eq!(fake.read("c").as_deref(), Some("mine"));
+    assert_eq!(screen.texts(), ["other", "front"]);
+    assert!(is_in_tree(&mut screen, "b"));
+}
+
+/// Every question gives the keyboard back, also if a second one has taken its place.
+#[test]
+fn a_question_gives_the_keyboard_back() {
+    type Asking = fn(&mut Screen);
+    let askings: &[(&str, Asking, &str)] = &[
+        ("trust", |screen| _ = screen.click("button:Trust…"), "Trust"),
+        ("a conflict", |screen| _ = screen.click("button:Choose"), "Cancel"),
+        ("a conflict, with their text", |screen| _ = screen.click("button:Choose"), "Use theirs"),
+        ("the window closes", |screen| assert!(!screen.cx.simulate_close()), "Cancel"),
+        (
+            "the window closes twice",
+            |screen| {
+                screen.cx.simulate_close();
+                screen.cx.run_until_parked();
+                screen.cx.simulate_close();
+            },
+            "Cancel",
+        ),
+    ];
+    for (name, asking, answer) in askings {
+        for in_tree in [true, false] {
+            let fake = Fake::with_files(FILES);
+            let mut screen = Screen::open(fake.connect(), &empty_folder("late"), crate::fake::FOLDER);
+            screen.click("button:Do not trust");
+            fake.work(&mut screen);
+            screen.double_click("tree:front");
+            fake.work(&mut screen);
+            screen.type_text("1");
+            fake.write("front", Some("theirs"));
+            fake.work(&mut screen);
+            if in_tree {
+                screen.press("alt-1");
+            }
+            asking(&mut screen);
+            screen.cx.run_until_parked();
+            screen.click(&format!("button:{answer}"));
+            fake.work(&mut screen);
+            assert_eq!(is_in_tree(&mut screen, "front"), in_tree, "{name}");
+            let before = screen.text();
+            screen.type_text("x");
+            assert_eq!(screen.text() == before, in_tree, "{name}");
+        }
     }
 }

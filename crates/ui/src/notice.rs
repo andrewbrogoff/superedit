@@ -14,6 +14,7 @@ use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role, Stateful, Window,
     div, prelude::*, px, rgb, rgba,
 };
+use std::cell::RefCell;
 
 /// The lines at the bottom.
 impl Workspace {
@@ -85,7 +86,14 @@ pub(crate) struct Question {
 
 /// Makes every question of the window look and work like [`Question`].
 pub(crate) fn show_questions(cx: &mut App) {
-    cx.set_prompt_builder(|_, text, detail, answers, handle, window, cx| {
+    let keyboard = RefCell::new(None);
+    cx.set_prompt_builder(move |_, text, detail, answers, handle, window, cx| {
+        // GPUI gives the keyboard back to what has it now. If that is a question which this one replaces, it will be gone by then.
+        if window.has_active_prompt() {
+            keyboard.borrow().iter().for_each(|before| window.focus(before, cx));
+        } else {
+            keyboard.replace(window.focused(cx));
+        }
         let question = cx.new(|cx| Question {
             text: text.into(),
             detail: detail.map(String::from),
