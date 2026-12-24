@@ -7,6 +7,7 @@ mod changes;
 mod closing;
 mod fake;
 mod keys;
+mod late;
 mod panel;
 #[path = "../shared/picture.rs"]
 mod picture;
