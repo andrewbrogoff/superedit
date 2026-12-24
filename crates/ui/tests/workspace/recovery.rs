@@ -2,6 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
+use gpui::Keystroke;
 use protocol::ToBackend;
 use std::fs;
 
@@ -249,6 +250,29 @@ fn a_second_text_of_the_same_file_becomes_a_new_document() {
     fake.take_messages();
     let closed = |message: &ToBackend| matches!(message, ToBackend::Close { .. });
     assert!(!fake.state().received.iter().any(closed));
+}
+
+/// The document is still being read as Rust when its new name says that it is Python.
+#[test]
+fn a_new_language_does_not_get_the_colours_of_the_old_one() {
+    const CODE: &str = "def f(): return None";
+    let state_dir = empty_folder("recovery");
+    edit_twice(&state_dir);
+    let fake = Fake::with_files(&[("a.rs", "fn"), ("right.py", CODE)]);
+    let mut screen = fake.open(&state_dir);
+    screen.click("tab:Untitled").press("ctrl-a backspace").type_text(CODE.strip_suffix('e').unwrap()).press("ctrl-s");
+    // The last key and the answer of the dialog arrive at the same moment.
+    screen.cx.simulate_new_path_selection(|_| Some(path("new.py").into()));
+    let key = Keystroke::parse("e").unwrap().with_simulated_ime();
+    screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+    fake.work(&mut screen);
+    let colours = |screen: &Screen| {
+        screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).colours(0..CODE.len()))
+    };
+    let new = colours(screen.shows(CODE));
+    screen.click("tree:right.py");
+    fake.work(&mut screen);
+    assert_eq!(new, colours(screen.shows(CODE)));
 }
 
 #[test]

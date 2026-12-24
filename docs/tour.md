@@ -104,7 +104,7 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::colours` asks only for the lines in view.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. Then the changed parts are
    read again as in step 1.
-4. If the text changed while the other thread was reading, its tree is thrown away and the newest text is read.
+4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
 
 ## Getting unsaved text back after a crash
 

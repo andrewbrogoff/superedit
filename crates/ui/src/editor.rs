@@ -191,11 +191,13 @@ impl Editor {
             let _ = editor.update(cx, |editor, cx| {
                 editor.parsing = false;
                 let mut unneeded = Some(tree);
-                if editor.document.version() != version {
-                    editor.parse(cx);
-                } else if let Some(highlighter) = &mut editor.highlighter {
-                    std::mem::swap(&mut highlighter.tree, &mut unneeded);
-                    cx.notify();
+                let is_same_text = editor.document.version() == version;
+                match &mut editor.highlighter {
+                    Some(highlighter) if is_same_text && highlighter.language == language => {
+                        std::mem::swap(&mut highlighter.tree, &mut unneeded);
+                        cx.notify();
+                    }
+                    _ => editor.parse(cx),
                 }
                 // Taking a large tree apart can take longer than a frame.
                 cx.background_spawn(async move { drop(unneeded) }).detach();
