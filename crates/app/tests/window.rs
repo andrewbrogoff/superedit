@@ -1,6 +1,9 @@
 //! Runs the real program, as a user would.
 
-use std::io::{BufRead, BufReader};
+use journal::{Document, Journals};
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -48,6 +51,42 @@ fn a_real_window_shows_code_in_colour_and_closing_it_ends_the_program() {
     drop(input); // This closes the window.
     let status = finish(child).status;
     assert!(status.success(), "{status}");
+}
+
+/// The unsaved text belongs to the folder that the program is started with, and its last line makes no sense. So we can see from
+/// outside that it was found: superedit then keeps a copy for the user.
+#[test]
+fn a_real_window_opens_its_folder_and_finds_the_text_that_a_crash_left_there() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crash");
+    let _ = fs::remove_dir_all(&home);
+    let project = home.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let below = if cfg!(target_os = "macos") { "Library/Application Support" } else { "" };
+    let state = home.join(below).join("superedit");
+    let folder = project.to_str().unwrap().into();
+    let document = Document::<()> { folder, path: None, stamp: None, text: "unsaved".into() };
+    drop(Journals::new(&state).unwrap().create(&document).unwrap());
+    let entries = |folder: &Path| fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+    let journals = state.join("journals");
+    let journal = entries(&journals).into_iter().find(|path| path.is_dir()).unwrap();
+    let text = entries(&journal).into_iter().find(|path| !path.ends_with("lock")).unwrap();
+    File::options().append(true).open(text).unwrap().write_all(b"nonsense\n").unwrap();
+
+    let mut command = superedit();
+    command.arg(&project).stdin(Stdio::null());
+    for variable in ["HOME", "XDG_STATE_HOME", "LOCALAPPDATA"] {
+        command.env(variable, &home);
+    }
+    let mut child = command.spawn().unwrap();
+    let start = Instant::now();
+    let is_found = || entries(&journals).iter().any(|path| path.extension().is_some());
+    while !is_found() && child.try_wait().unwrap().is_none() && start.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let end = child.try_wait().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(is_found() && end.is_none(), "the text was not found, or the window closed: {end:?}");
 }
 
 #[test]

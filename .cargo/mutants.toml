@@ -14,8 +14,6 @@ exclude_re = [
     'replace Workspace::is_complete -> bool with true$',
     'replace && with \|\| in Workspace::is_complete$',
     'replace && with \|\| in show_code$',
-    # Without `--smoke` the program would show that same code. No test starts it that way, because such a window says nothing.
-    'replace match guard options\.smoke with true in run$',
     # The test windows of GPUI cannot make the dialog for a new file fail.
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
 ]
