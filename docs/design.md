@@ -1,7 +1,8 @@
-# superedit MVP design
+# superedit design
 
 Status: approved. In round 7 all three council members scored it 9.9.
 The [spec](spec.md) says what to build. This document says how, and why where the choice was contested.
+It describes the first build. [plan.md](plan.md) says what else comes before the release, and wins where the two differ.
 
 ## 1. Scope
 
@@ -240,7 +241,7 @@ Each converts an outside tool's output into `protocol` types. Each request gets 
 ```rust
 // lsp
 impl Client {
-    pub fn start(command: &ToolCommand, root: &Path, send: SyncSender<ToUi>) -> Result<Client, Failure>;
+    pub fn start(name: &str, command: &ToolCommand, root: &Path, send: SyncSender<ToUi>) -> Result<Client, Failure>;
     pub fn sync(&self, snapshot: &Snapshot);         // opens on first sight, then full-text change
     pub fn saved(&self, path: &str);
     pub fn changed_on_disk(&self, paths: &[String]);

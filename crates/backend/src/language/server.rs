@@ -213,7 +213,7 @@ impl Server {
             return Err(Failure::Stale);
         }
         let (send, messages) = sync_channel(WAITING_MESSAGES);
-        let client = Client::start(&command, folder, send)?;
+        let client = Client::start(self.tool.name, &command, folder, send)?;
         let health = Arc::new(Health::default());
         let messages = thread::spawn({
             let (send, health) = (self.send.clone(), Arc::clone(&health));

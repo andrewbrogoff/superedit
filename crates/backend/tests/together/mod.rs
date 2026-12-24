@@ -50,11 +50,11 @@ fn open_document(interface: &mut Interface, servers: &Receiver<Fake>, folder: &P
 fn busy(name: &str) -> Busy {
     let home = Home::new(name, "");
     let project = home.repository("project");
-    let (port, servers) = fake_servers();
+    let (address, servers) = fake_servers();
     let (listener, mut tools) = fake_with_program("stackTrace:freeze");
     tools["ty"] = json!([Fake::install(&home.0, "ty")]);
     home.set_tools(&tools);
-    let (child, mut interface) = crate::start(home.command().env("FAKE_SERVER_PORT", port));
+    let (child, mut interface) = crate::start(home.command().env("FAKE_SERVER_PORT", address.port().to_string()));
     interface.open(&project, true);
 
     let mut ty = open_document(&mut interface, &servers, &project);

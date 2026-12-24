@@ -16,6 +16,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{fs, mem, thread};
+use text::MAX_BYTES;
 
 /// Settings that Git passes to programs it starts, such as an editor, and that would point us at another repository,
 /// refuse our [`LITERAL`], or overrule our `-U3`.
@@ -168,18 +169,28 @@ impl Repo {
     }
 
     fn changed_lines(&self, path: &str) -> Result<Vec<LineChange>, Failure> {
-        // The user sees the text of the file that the link leads to, but Git compares where it leads.
-        if Path::new(path).is_symlink() {
+        // With a link, the user sees the text of the file that it leads to, but Git compares where it leads. And reading a pipe
+        // could wait for ever. A file that has grown too large for the editor, such as a log, could take all memory.
+        if !fs::symlink_metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_BYTES as u64) {
+            return Ok(Vec::new());
+        }
+        // For the editor, a carriage return alone ends a line too. For Git it does not, so its numbers would name other lines.
+        let text = fs::read(path).map_err(failed)?;
+        if text.split(|byte| *byte == b'\r').skip(1).any(|rest| !rest.starts_with(b"\n")) {
             return Ok(Vec::new());
         }
         let last_commit = match self.git(&["rev-parse", "--verify", "--quiet", "HEAD"], b"") {
             Ok(_) => "HEAD".into(),
             // Before the first commit everything is new, as if compared with an empty folder. This is Git's name for one.
-            Err(_) => first_line(&self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?)?,
+            Err(_) => {
+                // If the branch is damaged, this fails too, and then there is nothing to compare with.
+                self.git(&["symbolic-ref", "--quiet", "HEAD"], b"")?;
+                first_line(&self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?)?
+            }
         };
         let diff = self.compare(path, &["-U0", &last_commit])?;
         let patch = Patch::parse(&diff).unwrap_or_default();
-        // The file is gone, or the user told Git to forget it. In both cases there are no lines to mark.
+        // The user told Git to forget the file, or it has gone by now. In both cases there are no lines to mark.
         if patch.header.iter().any(|line| line.starts_with(b"deleted file mode ")) {
             return Ok(Vec::new());
         }

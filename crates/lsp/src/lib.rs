@@ -22,7 +22,7 @@
 //!    ```ignore
 //!    if client.must_restart_before_rename() {
 //!        client.stop();
-//!        client = Client::start(&command, &folder, send.clone())?;
+//!        client = Client::start("clangd", &command, &folder, send.clone())?;
 //!        for snapshot in open_documents.values() {
 //!            client.sync(snapshot);
 //!        }
@@ -67,13 +67,15 @@ pub struct Client {
 }
 
 impl Client {
-    /// Starts the server for the folder `root`. Its answers and news go to `send`.
+    /// Starts the server `name` for the folder `root`. Its answers and news go to `send`.
+    ///
+    /// The name is given, because the program can be another one that only starts the server, as in `uv run ty server`.
     ///
     /// The failure is `Unsupported` if the program itself is at fault, so that it may help to install it again.
-    pub fn start(command: &ToolCommand, root: &Path, send: SyncSender<ToUi>) -> Result<Self, Failure> {
+    pub fn start(name: &str, command: &ToolCommand, root: &Path, send: SyncSender<ToUi>) -> Result<Self, Failure> {
         let program = &command.program;
-        let server = Server::from_program(program)
-            .ok_or_else(|| Failure::Failed(format!("superedit does not know the language server {program}.")))?;
+        let server = Server::from_name(name)
+            .ok_or_else(|| Failure::Failed(format!("superedit does not know the language server {name}.")))?;
         let not_a_folder = || Failure::Failed(format!("{} is not a folder that can be opened.", root.display()));
         let address =
             root.to_str().and_then(|root| address::from_path(root, address::HERE)).ok_or_else(not_a_folder)?;

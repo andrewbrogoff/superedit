@@ -5,7 +5,7 @@
 A fast, open source code editor for Linux, macOS and Windows, written in Rust. The goal is an alternative to the JetBrains tools
 that joins the best existing checkers, language servers and debuggers in one place.
 
-**It is not usable yet.** The foundation is in place, and the editor comes next. [docs/design.md](docs/design.md) lists the steps.
+**It is not finished yet.** You can edit files in colour, but language servers, Git and the debugger are still on their way into the window. [docs/plan.md](docs/plan.md) lists what comes before the first release.
 
 To build it, install [Rust](https://rustup.rs) and run `cargo run`. [AGENTS.md](AGENTS.md) lists what else each system needs.
 [docs/tour.md](docs/tour.md) explains how the program works.

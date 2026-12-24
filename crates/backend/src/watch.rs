@@ -129,7 +129,9 @@ impl Watch {
         let own = self.folder.join(".git");
         let old = self.git_folder.clone();
         let inside = old.iter().flat_map(|folder| GIT_FOLDERS.map(|name| folder.join(name)));
-        let is_new = inside.chain([own.clone()]).any(|folder| places.get(&folder) == Some(&true));
+        // A linked work tree has a file here that names Git's folder. `git worktree repair` writes another name into it.
+        let is_other = own.is_file() && places.contains_key(&own);
+        let is_new = is_other || inside.chain([own.clone()]).any(|folder| places.get(&folder) == Some(&true));
         let own_changed = places.keys().any(|path| *path != own && path.starts_with(&own));
         // Git can still be busy with making a repository here. Until it is done, it finds none, or the one around this folder.
         let is_unfinished = match &old {
@@ -193,12 +195,17 @@ impl Watch {
         }
         self.git_folder = Repo::find(&self.folder).ok().flatten().and_then(|repo| repo.git_folder().ok());
         if let Some(git_folder) = self.git_folder.clone()
-            && (WATCH_EACH_FOLDER || !git_folder.starts_with(&self.folder))
+            && !self.is_watched_already(&git_folder)
         {
             for name in GIT_FOLDERS {
                 self.watch(&git_folder.join(name), RecursiveMode::NonRecursive);
             }
         }
+    }
+
+    /// Whether the one watch on the open folder and everything below it covers this folder too.
+    fn is_watched_already(&self, folder: &Path) -> bool {
+        !WATCH_EACH_FOLDER && folder.starts_with(&self.folder)
     }
 
     fn watch(&mut self, folder: &Path, mode: RecursiveMode) {

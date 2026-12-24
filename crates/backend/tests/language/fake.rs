@@ -6,7 +6,7 @@ use protocol::{Event, Failure, LanguageAsk, Place, Request, Response, Snapshot, 
 use serde_json::{Value, json};
 use std::env::consts::EXE_SUFFIX;
 use std::io::{BufReader, ErrorKind};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -31,17 +31,17 @@ pub fn start_backend(path: Option<&Path>, change: impl FnOnce(&mut Command)) -> 
     (child, interface)
 }
 
-/// Waits for language servers to be started. They find the test by the number, which `FAKE_SERVER_PORT` must tell them.
-pub fn fake_servers() -> (String, Receiver<Fake>) {
+/// Waits for language servers to be started. They find the test by the port of this address, which `FAKE_SERVER_PORT` must tell them.
+pub fn fake_servers() -> (SocketAddr, Receiver<Fake>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let port = listener.local_addr().unwrap().port().to_string();
+    let address = listener.local_addr().unwrap();
     let (sender, connections) = channel();
     thread::spawn(move || {
         for connection in listener.incoming() {
             let _ = sender.send(Fake::new(connection.unwrap()));
         }
     });
-    (port, connections)
+    (address, connections)
 }
 
 /// The interface, and what is around it.
@@ -54,6 +54,8 @@ pub struct Editor {
     pub folder: PathBuf,
     /// The only folder where the backend looks for language servers.
     programs: PathBuf,
+    /// Where the servers connect to.
+    address: SocketAddr,
     connections: Receiver<Fake>,
     /// The names of all servers that were started.
     pub started: Vec<String>,
@@ -67,11 +69,11 @@ impl Editor {
         fs::create_dir(&folder).unwrap();
         fs::create_dir(&programs).unwrap();
 
-        let (port, connections) = fake_servers();
+        let (address, connections) = fake_servers();
         let (backend, interface) = start_backend(Some(&programs), |command| {
-            command.env("FAKE_SERVER_PORT", port);
+            command.env("FAKE_SERVER_PORT", address.port().to_string());
         });
-        let editor = Self { interface, backend, place, folder, programs, connections, started: Vec::new() };
+        let editor = Self { interface, backend, place, folder, programs, address, connections, started: Vec::new() };
         servers.iter().for_each(|name| editor.install(name));
         editor
     }
@@ -143,7 +145,14 @@ impl Editor {
     /// Freezes the backend with `-STOP`, or lets it go on with `-CONT`.
     #[cfg(target_os = "linux")]
     pub fn signal(&self, name: &str) {
-        assert!(Command::new("kill").args([name, &self.backend.id().to_string()]).status().unwrap().success());
+        let backend = self.backend.id().to_string();
+        assert!(Command::new("kill").args([name, &backend]).status().unwrap().success());
+        // The signal is only sent by now. Each thread stops a little later, and its state is then `T`.
+        let is_frozen = |thread: fs::DirEntry| {
+            fs::read_to_string(thread.path().join("stat")).is_ok_and(|text| text.contains(") T "))
+        };
+        let threads = || fs::read_dir(format!("/proc/{backend}/task")).unwrap().flatten();
+        while name == "-STOP" && !threads().all(is_frozen) {}
     }
 
     /// Waits until the interface hears that a server ended by itself.
@@ -157,7 +166,11 @@ impl Editor {
     pub fn end(mut self) -> Vec<String> {
         self.interface.close();
         assert!(self.backend.wait().unwrap().success());
-        self.started.extend(self.connections.try_iter().map(|fake| fake.name));
+        // Connections arrive in order, so all servers have arrived once this one has.
+        let hello = ("nobody", Vec::<String>::new(), "");
+        content_length::write_frame(&mut TcpStream::connect(self.address).unwrap(), &hello).unwrap();
+        let names = std::iter::from_fn(|| Some(self.connections.recv().expect("a server said nothing").name));
+        self.started.extend(names.take_while(|name| name != "nobody"));
         self.started
     }
 }
