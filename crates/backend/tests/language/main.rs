@@ -631,9 +631,15 @@ fn a_rename_tells_the_server_of_a_file_that_changed_and_changed_back() {
     editor.write("b.py", "other");
     editor.write("b.py", "known");
     editor.request("a.py", rename());
-    let news = ty.next();
-    assert_eq!(news["method"], NEWS);
-    assert_eq!(files_in(&news), BTreeMap::from([(address(&editor.path("b.py")), true)]));
+    // On a slow computer there can be late news of the second file too.
+    let mut news = BTreeMap::new();
+    let mut message = ty.next();
+    while message["method"] == NEWS {
+        news.extend(files_in(&message));
+        message = ty.next();
+    }
+    assert_eq!(message["method"], "textDocument/rename");
+    assert_eq!(news.get(&address(&editor.path("b.py"))), Some(&true));
 }
 
 #[test]
@@ -649,23 +655,30 @@ fn no_server_is_started_once_the_backend_is_told_to_end() {
 }
 
 /// The end comes while the backend looks through a large folder, before it starts the first server.
+///
+/// Only Linux shows from outside which folders a program has open, and so when the backend has begun to look through this one.
+#[cfg(target_os = "linux")]
 #[test]
 fn no_server_is_started_if_the_end_comes_while_the_folder_is_listed() {
-    let start = |round: u32| {
-        let editor = Editor::start(&format!("listed-{round}"), &["ty"]);
-        (0..3000).for_each(|number| editor.write(&format!("{number}.py"), ""));
-        editor
+    use std::time::Instant;
+    use support::PATIENCE;
+
+    let mut editor = Editor::start("listed", &["ty"]);
+    (0..20_000).for_each(|number| editor.write(&format!("{number}.py"), ""));
+    let folder = editor.folder.canonicalize().unwrap();
+    let open_files = PathBuf::from(format!("/proc/{}/fd", editor.backend.id()));
+    let is_listed = || {
+        let mut files = fs::read_dir(&open_files).unwrap().flatten();
+        files.any(|file| fs::read_link(file.path()).is_ok_and(|path| path == folder))
     };
-    // On a busy computer the end can come too late. That cannot happen every time.
-    let was_in_time = (0..10).any(|round| {
-        let mut editor = start(round);
-        editor.interface.request(Request::OpenFolder { path: text_of(&editor.folder), trusted: true });
-        editor.sync("a.py", 1, "text");
-        // After this answer the listing has begun.
-        editor.interface.ask(Request::ReadDir { path: text_of(&editor.place) }).unwrap();
-        editor.end().is_empty()
-    });
-    assert!(was_in_time);
+    // After the answer to this, the watcher has looked through the folder and does not do it again.
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("a.py", 1, "text");
+    let start = Instant::now();
+    while !is_listed() {
+        assert!(start.elapsed() < PATIENCE, "the folder was not listed");
+    }
+    assert!(editor.end().is_empty());
 }
 
 #[test]
