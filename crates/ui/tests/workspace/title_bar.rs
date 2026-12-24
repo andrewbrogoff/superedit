@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Bounds, Decorations, Modifiers, Pixels, Tiling, VisualContext, point, px, size};
+use gpui::{Bounds, Decorations, Modifiers, MouseButton, Pixels, Tiling, VisualContext, point, px, size};
 
 const TITLE: &str = "title:project - superedit";
 const CLOSE: &str = "window:Close";
@@ -94,6 +94,22 @@ fn a_question_does_not_cover_the_row() {
     assert!(screen.sees("button:Do not trust"));
     screen.click(CLOSE);
     assert!(!screen.is_open());
+}
+
+#[test]
+fn a_press_on_the_row_leaves_the_keyboard_to_the_question() {
+    let mut screen = Screen::open(Fake::default().connect(), &empty_folder("title-bar"), FOLDER);
+    decorate(&mut screen, FREE);
+    // Without the files and a document, the whole window takes the keyboard when it is clicked.
+    screen.press("escape shift-escape");
+    for name in [CLOSE, "edge:Top"] {
+        screen.click("button:Trust…");
+        // Without letting go, because that would close the window.
+        let (place, _) = bounds(&mut screen, name);
+        screen.cx.simulate_mouse_down(place.center(), MouseButton::Left, Modifiers::none());
+        screen.press("escape");
+        assert!(!screen.sees("button:Do not trust"), "Escape answers the question after a press on {name}");
+    }
 }
 
 /// Without a row there is no gap above the question through which a click could reach a tab.

@@ -32,9 +32,13 @@ fn it_shows_where_the_newest_caret_is() {
     assert!(screen.sees("caret:2:4"), "a column is a character, not a byte");
     screen.press("home").type_text("😀");
     assert!(screen.sees("caret:2:2"), "not half a character either");
-    let first_line = screen.place("tab:a").unwrap() + point(px(60.0), px(40.0));
-    screen.cx.simulate_click(first_line, Modifiers::alt());
-    assert!(screen.sees("caret:1:4"), "the newest is above the older one");
+    for (line, place) in [(1, "caret:1:4"), (2, "caret:2:6")] {
+        // The other caret is below the newest one, and then above it.
+        screen.press("escape ctrl-home").press(if line == 1 { "down" } else { "home" });
+        let behind_the_line = screen.place("tab:a").unwrap() + point(px(120.0), px(18.0 + 22.0 * line as f32));
+        screen.cx.simulate_click(behind_the_line, Modifiers::alt());
+        assert!(screen.sees(place), "the newest is in line {line}");
+    }
 }
 
 #[test]
@@ -123,9 +127,9 @@ fn the_tab_in_front_stays_in_view() {
         assert!(screen.sees(&format!("changed on disk:{name}")));
         can_be_closed(&mut screen, name);
     }
-    let (_, mut screen) = open_all(&["main.rs", "count.rs"], 1000.0);
-    screen.cx.simulate_resize(size(px(380.0), px(400.0)));
-    can_be_closed(&mut screen, "count.rs");
+    let (_, mut screen) = open_all(&["first.rs", "second.rs", "third.rs"], 1000.0);
+    screen.cx.simulate_resize(size(px(450.0), px(400.0)));
+    can_be_closed(&mut screen, "third.rs");
     let (_, mut screen) = open_all(&["main.rs", "count.rs"], 420.0);
     screen.press("alt-1 alt-1");
     screen.cx.simulate_resize(size(px(260.0), px(400.0)));
@@ -158,6 +162,20 @@ fn a_tab_comes_into_view_when_the_keyboard_gets_to_the_sign_that_closes_it() {
     screen.press_button().press("escape");
     assert!(!screen.sees("tab:first.rs") && screen.sees("tab:second.rs"));
     can_be_closed(&mut screen, "third.rs");
+
+    // Also if it is the tab in front, which the user has scrolled away.
+    let (_, mut screen) = open_all(&["first.rs", "second.rs", "third.rs"], 420.0);
+    screen.press("ctrl-tab").press("alt-1");
+    scroll_tabs(&mut screen, -500.0);
+    assert!(screen.cx.debug_bounds("close:first.rs").unwrap().right() < px(220.0));
+    screen.press("tab");
+    can_be_closed(&mut screen, "first.rs");
+}
+
+/// Moves the tabs to the right, or to the left if the number is negative.
+fn scroll_tabs(screen: &mut Screen, by: f32) {
+    let (position, delta) = (point(px(300.0), px(18.0)), ScrollDelta::Pixels(point(px(by), px(0.0))));
+    screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
 }
 
 #[test]
@@ -165,12 +183,7 @@ fn the_user_can_look_at_other_tabs_and_come_back() {
     let (_, mut screen) = open_all(&["first.rs", "second.rs", "third.rs"], 420.0);
     let left = |screen: &mut Screen, name| screen.cx.debug_bounds(name).unwrap().left();
     let before = left(&mut screen, "tab:first.rs");
-    let event = ScrollEvent {
-        position: point(px(300.0), px(18.0)),
-        delta: ScrollDelta::Pixels(point(px(500.0), px(0.0))),
-        ..Default::default()
-    };
-    screen.cx.simulate_event(event);
+    scroll_tabs(&mut screen, 500.0);
     let after = left(&mut screen, "tab:first.rs");
     assert!(before < px(220.0) && after > px(220.0), "from {before} to {after}");
     screen.double_click("tree:third.rs");
@@ -190,6 +203,19 @@ fn words_about_a_conflict_are_cut_before_the_name() {
     assert!(screen.sees("changed on disk:count.rs"));
     assert_eq!(width(&mut screen), wide);
     can_be_closed(&mut screen, "count.rs");
+}
+
+/// Two letters and three dots are enough to see that there is something.
+#[test]
+fn a_long_name_leaves_a_little_of_the_words_about_a_conflict() {
+    let name = "long".repeat(30);
+    let (fake, mut screen) = open_all(&[&name], 420.0);
+    screen.type_text("1");
+    fake.write(&name, Some("theirs"));
+    fake.work(&mut screen);
+    let words = screen.cx.debug_bounds(format!("changed on disk:{name}").leak()).unwrap();
+    assert!(words.size.width >= px(24.0), "{words:?}");
+    can_be_closed(&mut screen, &name);
 }
 
 #[test]
