@@ -245,6 +245,7 @@ impl Workspace {
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
+                workspace.tabs_scroll.scroll_to_item(workspace.active); // The mark for unsaved text makes the tab wider.
             }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);

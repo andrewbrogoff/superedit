@@ -3,14 +3,12 @@
 use crate::painted::{Painted, paint, rows};
 use crate::picture::contrast;
 use crate::screen::{LINE, Screen};
-use gpui::{px, size};
+use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use ui::Language;
 #[cfg(target_os = "linux")]
 use {
     crate::screen::{CARET, document},
-    gpui::{
-        Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, point, prelude::*,
-    },
+    gpui::{Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, prelude::*},
     proptest::prelude::*,
     std::sync::Arc,
     text::{Buffer, Selection},
@@ -181,6 +179,20 @@ fn the_number_of_the_line_with_the_caret_stands_out() {
     let behind = painted[0].behind;
     assert_eq!(colours[1], colours[2]);
     assert!(contrast(colours[0], behind) > contrast(colours[1], behind));
+}
+
+#[test]
+fn the_line_with_the_newest_caret_has_a_background() {
+    let mut screen = Screen::with("|a\nb\nc\nd", None, size(px(400.0), px(3.0 * LINE)));
+    assert_eq!(screen.caret_lines(), [0]);
+    let place = screen.place(1, 0.0);
+    screen.click(place, Modifiers { alt: true, shift: true, ..Default::default() });
+    assert_eq!((screen.carets().len(), screen.caret_lines()), (2, vec![1]));
+    screen.press("escape ctrl-end");
+    assert_eq!(screen.caret_lines(), [2], "the last line is at the bottom");
+    let delta = ScrollDelta::Pixels(point(px(0.0), px(LINE)));
+    screen.send(ScrollEvent { position: place, delta, ..Default::default() });
+    assert_eq!(screen.caret_lines(), [0; 0], "out of view");
 }
 
 #[cfg(target_os = "linux")]

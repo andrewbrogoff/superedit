@@ -21,7 +21,8 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
-   [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front, and the lines of [`notice`](../crates/ui/src/notice.rs).
+   [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
+   the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
    All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top.
 5. Closing the window ends the program, but first the user is asked about unsaved text. Then `finish_cleanup` closes the outbox of each backend, which
@@ -111,7 +112,7 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    The font is part of the program: [`font`](../crates/ui/src/font.rs) loads it at the start.
-3. The result is a `Screen`. `paint` draws it: line numbers, selections, text, and then the carets.
+3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
 

@@ -143,6 +143,7 @@ impl Render for Question {
             .role(Role::AlertDialog)
             .aria_label(self.text.clone())
             .w(px(460.0))
+            .max_w_full()
             .p_4()
             .flex()
             .flex_col()

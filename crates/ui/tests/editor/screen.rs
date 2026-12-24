@@ -205,24 +205,30 @@ impl Screen {
 impl Screen {
     /// The line and column of each caret.
     pub fn carets(&mut self) -> Vec<(i32, i32)> {
-        let carets = self.boxes(|width| width == CARET);
+        let carets = self.boxes(|_, width| width == CARET);
         carets.into_iter().map(|(line, column, _)| (line, column)).collect()
     }
 
     /// The line, column and width of each stretch of selected text.
     pub fn selections(&mut self) -> Vec<(i32, i32, i32)> {
-        self.boxes(|width| width != CARET)
+        self.boxes(|x, width| x != 0.0 && width != CARET)
     }
 
-    /// The boxes of a wanted width that are painted on the text area, without the one behind everything.
-    fn boxes(&mut self, wanted: impl Fn(f32) -> bool) -> Vec<(i32, i32, i32)> {
+    /// The lines with a background of their own, from the left side of the window to the right.
+    pub fn caret_lines(&mut self) -> Vec<i32> {
+        let whole = f32::from(self.cx.update(|window, _| window.viewport_size().width));
+        self.boxes(|x, width| x == 0.0 && width == whole).into_iter().map(|(line, ..)| line).collect()
+    }
+
+    /// The boxes with a wanted left side and width that are painted on the window, without the one behind everything.
+    fn boxes(&mut self, wanted: impl Fn(f32, f32) -> bool) -> Vec<(i32, i32, i32)> {
         let left = f32::from(self.place(0, 0.0).x);
         let (quads, scale) = self.cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
         let mut boxes = Vec::new();
         for quad in &quads[1..] {
             let (x, y) = (quad.bounds.origin.x.as_f32() / scale, quad.bounds.origin.y.as_f32() / scale);
             let width = quad.bounds.size.width.as_f32() / scale;
-            if wanted(width) {
+            if wanted(x, width) {
                 let columns = |pixels: f32| (pixels / COLUMN).round() as i32;
                 boxes.push(((y / LINE).round() as i32, columns(x - left), columns(width)));
             }

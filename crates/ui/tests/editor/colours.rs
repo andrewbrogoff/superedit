@@ -228,7 +228,8 @@ fn everything_is_easy_to_read_in_both_themes_also_when_selected() {
                 let contrast = contrast(painted.colour.unwrap(), painted.behind);
                 assert!(contrast >= 4.5, "{contrast} for {painted:?} in {language:?}, {appearance:?}");
             }
-            let behind_text = |all: &[Painted]| all.iter().find(|painted| painted.column == 4).unwrap().behind;
+            // Not in the first line, because that has the caret and so another background.
+            let behind_text = |all: &[Painted]| all.iter().rfind(|painted| painted.column == 4).unwrap().behind;
             assert!(
                 contrast(behind_text(&plain), behind_text(&selected)) > 1.3,
                 "a selection must be easy to see: {appearance:?}"

@@ -15,7 +15,7 @@ pub(crate) struct Theme {
     pub border: u32,
     /// Behind what the mouse points at.
     pub hover: u32,
-    /// Behind what is chosen, such as a line of the tree.
+    /// Behind what is chosen, such as a line of the tree or the tab in front.
     pub chosen: u32,
     pub button: u32,
     /// Around the button that the keyboard would press.
@@ -25,6 +25,8 @@ pub(crate) struct Theme {
     pub text: u32,
     /// For what matters less.
     pub faint_text: u32,
+    /// Behind the line that has the caret.
+    pub caret_line: u32,
     pub line_number: u32,
     pub caret: u32,
     /// Behind selected text.
@@ -49,6 +51,7 @@ const SLATE_DARK: Theme = Theme {
     notice: 0x3d3520,
     text: 0xe4e5eb,
     faint_text: 0x9da0ae,
+    caret_line: 0x212228,
     line_number: 0x8b8e9c,
     caret: 0xffffff,
     selection: 0x2e3354,
@@ -71,6 +74,7 @@ const SLATE_LIGHT: Theme = Theme {
     notice: 0xfdf1d0,
     text: 0x1d1e24,
     faint_text: 0x60626e,
+    caret_line: 0xf6f7fb,
     line_number: 0x686b77,
     caret: 0x000000,
     selection: 0xdddffa,

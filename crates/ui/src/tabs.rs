@@ -79,6 +79,7 @@ impl Render for Workspace {
                     .child(self.render_documents(cx)),
             )
             .child(self.render_notices(cx))
+            .child(self.render_status(cx))
             .children(resize_edges(window))
     }
 }
@@ -90,9 +91,9 @@ impl Workspace {
         if let Some(editor) = self.editor() {
             let tabs = self.editors.iter().enumerate();
             let tabs: Vec<_> = tabs.map(|(index, editor)| self.render_tab(index, editor, cx)).collect();
-            let bar = div().id("tabs").role(Role::TabList).flex().flex_none().overflow_x_scroll();
-            let bar = bar.track_scroll(&self.tabs_scroll).bg(rgb(theme.panel)).children(tabs);
-            return column.child(bar).child(div().flex_1().min_h_0().child(editor.clone()));
+            let bar = div().id("tabs").role(Role::TabList).h(px(36.0)).px(px(6.0)).flex().flex_none().items_center();
+            let bar = bar.gap_1().overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
+            return column.child(bar).child(div().flex_1().min_h_0().pt(px(6.0)).child(editor.clone()));
         }
         let is_open = self.store.is_some();
         let hint = match (is_open, self.tree.is_shown) {
@@ -118,6 +119,7 @@ impl Workspace {
             None if document.is_unsaved() => "●",
             None => "",
         };
+        let mark_size = px(if mark == "●" { 8.0 } else { 13.0 });
         let is_active = index == self.active;
         let (tab, closing) = (editor.clone(), editor.clone());
         let close = sign_button("close", "Close", Some(&CloseTab), "×", cx)
@@ -137,21 +139,27 @@ impl Workspace {
             .aria_selected(is_active)
             .flex()
             .flex_none()
+            .max_w_full()
             .items_center()
             .gap_2()
-            .h(px(32.0))
-            .px_3()
-            .border_r_1()
-            .border_color(rgb(theme.border))
+            .h(px(26.0))
+            .pl(px(12.0))
+            .pr(px(4.0))
+            .rounded_md()
             .cursor_pointer()
             .text_color(rgb(if is_active { theme.text } else { theme.faint_text }))
-            .when(is_active, |tab| tab.bg(rgb(theme.background)))
+            .hover(|tab| tab.bg(rgb(theme.hover)))
+            .when(is_active, |tab| tab.bg(rgb(theme.chosen)))
             .child(
                 div()
                     .debug_selector(|| format!("{}:{title}", if is_active { "front" } else { "behind" }))
+                    .max_w(px(240.0))
+                    .truncate()
                     .child(title.clone()),
             )
-            .when(!mark.is_empty(), |tab| tab.child(div().debug_selector(|| format!("{mark}:{title}")).child(mark)))
+            .when(!mark.is_empty(), |tab| {
+                tab.child(div().debug_selector(|| format!("{mark}:{title}")).text_size(mark_size).child(mark))
+            })
             .child(close)
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 if let Some(index) = workspace.editors.iter().position(|editor| *editor == tab) {

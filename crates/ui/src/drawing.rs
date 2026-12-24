@@ -107,7 +107,7 @@ pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<()> {
     let painted = editor.clone();
     canvas(
         move |bounds, window, cx| editor.update(cx, |editor, cx| editor.lay_out(bounds, window, theme(cx))),
-        move |_, (), window, cx| painted.update(cx, |editor, cx| editor.paint(window, cx)),
+        move |bounds, (), window, cx| painted.update(cx, |editor, cx| editor.paint(bounds, window, cx)),
     )
     .size_full()
 }
@@ -194,13 +194,18 @@ impl Editor {
         Row { number, start, line: Line::new(text, &looks, window), end, top }
     }
 
-    fn paint(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let input = ElementInputHandler::new(self.screen.area, cx.entity());
         window.handle_input(&self.focus, input, cx);
         self.listen_for_mouse(window, cx);
 
         let theme = theme(cx);
-        self.paint_line_numbers(theme, window, cx);
+        let current = self.line_of(self.lead().head);
+        if let Some(row) = self.screen.rows.iter().find(|row| row.number == current) {
+            let whole_width = size(bounds.size.width, self.screen.line_height);
+            window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(theme.caret_line)));
+        }
+        self.paint_line_numbers(current, theme, window, cx);
         window.with_content_mask(Some(ContentMask { bounds: self.screen.area }), |window| {
             self.paint_selections(theme, window);
             for row in &self.screen.rows {
@@ -231,8 +236,7 @@ impl Editor {
         });
     }
 
-    fn paint_line_numbers(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.line_of(self.lead().head);
+    fn paint_line_numbers(&self, current: u32, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) {
         let right = self.screen.area.left() - column_width(window) * 2.0;
         for row in &self.screen.rows {
             let colour = if row.number == current { theme.text } else { theme.line_number };

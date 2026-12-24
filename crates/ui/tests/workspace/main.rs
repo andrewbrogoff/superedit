@@ -17,6 +17,7 @@ mod recovery;
 mod saving;
 mod screen;
 mod speed;
+mod status;
 mod themes;
 mod title_bar;
 mod tree;
