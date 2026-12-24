@@ -19,8 +19,10 @@ type Last = Arc<Mutex<Option<Arc<Outbox>>>>;
 fn connect(last: Last) -> impl Fn() -> io::Result<Link> {
     move || {
         let (backend_input, mut to_backend) = io::pipe()?;
-        let (mut from_backend, backend_output) = io::pipe()?;
-        thread::spawn(move || backend::run(backend_input, backend_output));
+        let (mut from_backend, mut backend_output) = io::pipe()?;
+        thread::spawn(move || {
+            backend::run(backend_input, move |message| frame::write_frame(&mut backend_output, message))
+        });
         let outbox = Arc::new(Outbox::new());
         let queue = outbox.clone();
         thread::spawn(move || {

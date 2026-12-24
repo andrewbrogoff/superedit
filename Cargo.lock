@@ -5817,6 +5817,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "journal",
  "proptest",
  "protocol",
  "serde",
