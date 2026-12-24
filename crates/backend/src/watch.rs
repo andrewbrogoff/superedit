@@ -32,7 +32,8 @@ type News = notify::Result<notify::Event>;
 /// Keeps the watching going. Dropping it ends the thread, because nobody else holds the sender for longer than one report.
 pub type Handle = Arc<Sender<News>>;
 
-/// Starts to watch `folder`, on a thread of its own. Then it answers request `id`: from that moment on, changes are reported.
+/// Starts to watch `folder`, on a thread of its own. It tells the state of the "file watcher", and then it
+/// answers request `id`. If the state is `Ready`, changes are reported from that moment on.
 pub fn start(id: u64, folder: PathBuf, send: SyncSender<ToUi>, language: Arc<Language>) -> Handle {
     let (sender, news) = mpsc::channel();
     let handle = Arc::new(sender);

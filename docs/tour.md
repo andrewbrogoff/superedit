@@ -124,8 +124,8 @@ The backend will call this crate when the user starts the debugger. It already w
 
 ## Noticing changes by other programs
 
-1. `OpenFolder` starts [`watch`](../crates/backend/src/watch.rs) on a thread of its own. The answer `Done` means that changes are reported
-   from now on.
+1. `OpenFolder` starts [`watch`](../crates/backend/src/watch.rs) on a thread of its own. A `Tool` event for the "file watcher"
+   says whether changes will be noticed, and then the answer `Done` means that the start is over.
 2. The system only says where something happened. After a short pause, `look_at` finds out what is there now. Everything inside a new
    folder counts as new.
 3. The interface gets `DirChanged` for each folder with other entries, and `FileChanged` with a new stamp, or with none if the path is gone.
