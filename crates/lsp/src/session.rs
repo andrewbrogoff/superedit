@@ -120,6 +120,8 @@ struct Question {
     since: Instant,
     /// The same, by the count of changes.
     clock: u64,
+    /// Whether it can be asked only once the server has loaded the project.
+    needs_project: bool,
     /// Whether the server must first be asked something else. See [`Session::prepare`].
     needs_preparation: bool,
     /// See [`Server::project`].
@@ -328,10 +330,12 @@ impl Session {
             ask,
             since: Instant::now(),
             clock: self.clock,
+            needs_project: false,
             needs_preparation: false,
             project: None,
         };
         if question.is_rename() {
+            question.needs_project = true;
             question.project = self.server.project(Path::new(&question.at.path), &self.root);
             question.needs_preparation = match self.server {
                 Server::TypeScript | Server::RustAnalyzer => true,
@@ -489,7 +493,7 @@ impl Session {
         let all_checked = self.documents.values().all(|document| document.checked);
         for mut question in std::mem::take(&mut self.waiting) {
             let ready =
-                !question.is_rename() || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
+                !question.needs_project || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
             // Only the preparation makes ZLS load.
             if question.needs_preparation && (ready || self.server == Server::Zls) {
                 question.needs_preparation = false;
@@ -550,7 +554,7 @@ impl Session {
     }
 
     /// Passes the server's answer on. An error means that the server broke the protocol.
-    fn finish(&mut self, question: Question, answer: Result<Value, ServerError>) -> Result<(), String> {
+    fn finish(&mut self, mut question: Question, answer: Result<Value, ServerError>) -> Result<(), String> {
         // rust-analyzer says this while it loads the project or takes in a change on disk. The user did nothing wrong, so it is asked again.
         // If the user has typed in the meantime, the question is about a place that may be gone.
         let was_interrupted = answer.as_ref().is_err_and(ServerError::is_content_modified);
@@ -560,6 +564,13 @@ impl Session {
             return Ok(());
         }
         match self.read_answer(&question, answer) {
+            // rust-analyzer finds nothing until it has loaded the project, and does not say that this is why.
+            Ok(Response::Locations(found))
+                if found.is_empty() && self.server == Server::RustAnalyzer && self.loading.finished != Some(true) =>
+            {
+                question.needs_project = true;
+                self.waiting.push(question);
+            }
             Ok(response) => self.answer(question.id, Ok(response)),
             Err(Refusal::Failed(failure)) => self.answer(question.id, Err(failure)),
             Err(Refusal::Broken(reason)) => {
@@ -798,6 +809,8 @@ impl Session {
         let deadline = match &purpose {
             Purpose::Shutdown => Instant::now() + PATIENCE_AT_END,
             Purpose::Prepare(question) => question.deadline(),
+            // It may have been asked before. Only a rename has waited for the project first.
+            Purpose::Answer(question) if !question.is_rename() => question.deadline(),
             _ => Instant::now() + PATIENCE,
         };
         self.calls.insert(self.last_call, Call { purpose, deadline });

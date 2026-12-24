@@ -470,6 +470,17 @@ macro_rules! for_all_servers {
 }
 for_all_servers!(script changes_on_disk many_changes_at_once unsaved_tabs large_project);
 
+/// The user need not know that rust-analyzer is still loading the project.
+#[test]
+fn a_rust_definition_is_found_right_after_the_start() {
+    let mut editor = RUST.start(1);
+    let user = (RUST.user)(0);
+    editor.open(&[&user]);
+    let answer = editor.ask(&user, "foo()", LanguageAsk::Definition);
+    let Ok(Response::Locations(found)) = &answer else { panic!("{answer:?}") };
+    assert_eq!(found.iter().map(|found| &found.path).collect::<Vec<_>>(), [&editor.folder.path(RUST.definition)]);
+}
+
 #[test]
 fn rust_names_with_special_spelling_are_renamed() {
     let a = "pub struct P { pub r#type: u8, pub len: u8 }\n";

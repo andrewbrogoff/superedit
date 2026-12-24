@@ -90,9 +90,10 @@ fn a_server_that_breaks_is_given_up_and_every_question_is_answered_once() {
 fn an_answer_that_comes_twice_ends_the_server() {
     let folder = Folder::with(&[]);
     let (mut fake, question) = with_open_questions(&folder, "");
-    fake.reply(&question, Value::Null);
-    assert_eq!(fake.answer_to(2), Ok(Response::Locations(vec![])));
-    fake.reply(&question, Value::Null);
+    let place = json!({ "uri": folder.address("a.rs"), "range": range(0, 0, 0) });
+    fake.reply(&question, place.clone());
+    assert!(matches!(fake.answer_to(2), Ok(Response::Locations(_))));
+    fake.reply(&question, place);
     fake.hang_up();
     // The other questions fail now. The second is not answered again.
     let mut failed = [fake.next_news(), fake.next_news(), fake.next_news()].map(|news| match news {
@@ -150,6 +151,19 @@ fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
             fake.sync(&path, 2, "new");
             fake.expect("textDocument/didChange");
             fake.expect("textDocument/diagnostic");
+        });
+        scope.spawn(|| {
+            // Asking again after an interruption does not start the wait again.
+            let mut fake = Fake::start("rust-analyzer", &folder);
+            fake.open(&path, 1, "old");
+            let start = Instant::now();
+            fake.ask(1, &path, (0, 0), LanguageAsk::Complete);
+            let question = fake.expect("textDocument/completion");
+            thread::sleep(Duration::from_secs(10));
+            fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
+            fake.expect("textDocument/completion");
+            assert!(failure_text(fake.answer_to(1)).contains("did not answer in time"));
+            assert!(start.elapsed() < Duration::from_secs(38), "{:?}", start.elapsed());
         });
         // These answer at once, but never get ahead. One never takes in what changed on disk, for the other it changes for ever.
         for (gone, reason) in [(false, "still loading"), (true, "Stale")] {
