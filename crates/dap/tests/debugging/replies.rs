@@ -1,0 +1,38 @@
+//! The adapters' messages, turned into our types.
+
+use dap::replies::{self, Breakpoint};
+use proptest::prelude::*;
+use protocol::Failure;
+use serde_json::json;
+
+proptest! {
+    /// Any line survives the way to the adapter and back. What no file can have, such as line 0 of an adapter, is no place.
+    #[test]
+    fn lines_are_shifted_by_one_both_ways(line in any::<u32>(), nonsense in prop_oneof![i64::MIN..1, 1 << 33..i64::MAX]) {
+        let place = |line: serde_json::Value| {
+            let frame = json!({ "id": 1, "name": "f", "line": line, "source": { "path": "/a", "sourceReference": 0 } });
+            replies::frames(json!({ "stackFrames": [frame] })).unwrap().remove(0).place
+        };
+        prop_assert_eq!(replies::to_adapter(line), u64::from(line) + 1);
+        prop_assert_eq!(place(json!(replies::to_adapter(line))), Some(("/a".into(), line)));
+        prop_assert_eq!(place(json!(nonsense)), None);
+    }
+}
+
+#[test]
+fn a_breakpoint_that_is_not_verified_has_no_place() {
+    let body = json!({ "breakpoints": [
+        { "id": 4, "verified": true, "line": 9 }, { "verified": false, "line": 9 }, { "id": 5, "verified": true },
+    ]});
+    let expected = [(Some(4), Some(8)), (None, None), (Some(5), None)].map(|(id, line)| Breakpoint { id, line });
+    assert_eq!(replies::breakpoints(body).unwrap(), expected);
+}
+
+#[test]
+fn the_longest_reason_for_a_refusal_is_shown() {
+    let long = json!({ "error": { "format": "'/no/program' does not exist" } });
+    let reason = |text: &str| Failure::Failed(text.into());
+    assert_eq!(replies::refusal(Some("cancelled".into()), &long), reason("'/no/program' does not exist"));
+    assert_eq!(replies::refusal(Some("notStopped".into()), &json!(null)), reason("notStopped"));
+    assert_eq!(replies::refusal(None, &json!({})), reason("the debugger refused, without a reason"));
+}

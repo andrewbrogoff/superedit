@@ -47,6 +47,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - name: Install Rust
         run: rustup toolchain install
+      - name: Install debuggers
+        run: ci/install-debuggers.sh "$RUNNER_TEMP/debuggers"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
@@ -107,6 +109,7 @@ jobs:
           fetch-depth: 0
       - run: sudo apt-get update && sudo apt-get install -y $LINUX_PACKAGES
       - run: rustup toolchain install
+      - run: ci/install-debuggers.sh "$RUNNER_TEMP/debuggers"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:

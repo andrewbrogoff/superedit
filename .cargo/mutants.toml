@@ -2,3 +2,6 @@
 
 # Run the tests of every crate each time: the program in `app` is what tests the window in `ui`.
 test_workspace = true
+
+# Programs that only help the tests are not worth breaking.
+exclude_globs = ["crates/*/tests/**"]

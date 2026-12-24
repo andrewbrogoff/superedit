@@ -85,3 +85,17 @@ The backend and the Git panel do not exist yet. This is what the `git` crate wil
 6. `git apply --cached` puts the result into what is staged. The file in the folder is not touched.
 
 Unstaging takes the same steps. It only starts from another diff: the one that would take the staged changes back, which Git makes with `-R`.
+
+## Debugging a program
+
+The backend will call this crate when the user starts the debugger. It already works on its own.
+
+1. [`Session::launch`](../crates/dap/src/session.rs) starts a debug adapter, which is a separate program that does the real debugging:
+   debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. [`Process`](../crates/dap/src/adapter.rs) starts it and connects to it.
+2. `Debugger::start` introduces us, asks for the launch, sends the breakpoints and lets the program run. js-debug needs a second
+   connection for the program itself, so there this happens twice. `launch` returns once the program runs, or gives the reason why it cannot.
+3. From then on a thread owns everything and carries out one request at a time in `Debugger::carry_out`: it asks the adapter and waits.
+   [`replies`](../crates/dap/src/replies.rs) turns the answer into our own types, and lines counted from one into lines counted from zero.
+4. When the program reaches a breakpoint, the adapter sends an event, and `Debugger::handle_event` passes it on as `Event::Stopped`. The interface then
+   asks for the stack, the scopes of a frame, and the variables in them.
+5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.

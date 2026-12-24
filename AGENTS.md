@@ -11,6 +11,7 @@ and [docs/design.md](docs/design.md) says how each part is built and in which or
 | `journal` | A copy on disk of unsaved text, and getting it back after a crash | `text` |
 | `protocol` | Messages between the interface and the backend, and how they are put on a pipe | `text` |
 | `git` | Changed files, staging and commits, through the user's own `git` program | `protocol` |
+| `dap` | Runs a program under a debugger: debugpy, js-debug or lldb-dap | `text`, `protocol` |
 | `ui` | The window and everything in it. It owns the user's text | `text`, `journal`, `protocol` |
 | `app` | The `superedit` program: arguments and startup | `ui` |
 
@@ -18,6 +19,7 @@ and [docs/design.md](docs/design.md) says how each part is built and in which or
 
 rustup installs the right Rust by itself. On Ubuntu, install the packages that `LINUX_PACKAGES` lists in
 [ci.yml](.github/workflows/ci.yml). macOS needs Xcode, and Windows needs the Visual Studio C++ build tools.
+The tests of `dap` run real debuggers, which `ci/install-debuggers.sh FOLDER` downloads. It prints what to set so the tests find them.
 
 ## Commands
 

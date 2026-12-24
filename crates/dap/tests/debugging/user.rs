@@ -1,0 +1,163 @@
+//! Uses a session as the backend does: sends requests, and receives answers and events.
+
+use dap::{Adapter, Session};
+use protocol::{DebugRequest, Event, Failure, Frame, Launch, Response, Step, ToUi, Variable};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::thread;
+use std::time::Duration;
+
+/// Longer than the session itself waits for an adapter, so reaching it means that something never comes.
+pub const FOREVER: Duration = Duration::from_secs(30);
+
+/// The number of a request, and its answer.
+pub type Answer = (u64, Result<Response, Failure>);
+
+pub struct User {
+    session: Option<Session>,
+    received: Receiver<ToUi>,
+    requests: u64,
+    /// Every event so far.
+    pub events: Vec<Event>,
+    /// How many of them [`User::wait_for`] has looked at.
+    seen: usize,
+}
+
+impl User {
+    /// Launches a program. If that fails, gives the reason and the events sent before it.
+    pub fn launch(adapter: Adapter, launch: Launch) -> Result<User, (Failure, Vec<Event>)> {
+        // Room for everything a test's program can say while nobody listens.
+        let (send, received) = sync_channel(1000);
+        match Session::launch(adapter, launch, send) {
+            Ok(session) => Ok(User { session: Some(session), received, requests: 0, events: Vec::new(), seen: 0 }),
+            Err(failure) => Err((
+                failure,
+                received
+                    .iter()
+                    .map(|message| match message {
+                        ToUi::Event(event) => event,
+                        ToUi::Response { .. } => panic!("nothing was asked, but got {message:?}"),
+                    })
+                    .collect(),
+            )),
+        }
+    }
+
+    /// Sends a request without waiting. Returns its number.
+    pub fn send(&mut self, request: DebugRequest) -> u64 {
+        self.requests += 1;
+        self.session.as_ref().unwrap().request(self.requests, request);
+        self.requests
+    }
+
+    /// Sends a request and waits for its answer.
+    pub fn ask(&mut self, request: DebugRequest) -> Result<Response, Failure> {
+        let number = self.send(request);
+        loop {
+            match self.received.recv_timeout(FOREVER).expect("an answer") {
+                ToUi::Response { id, result } if id == number => return result,
+                ToUi::Event(event) => self.events.push(event),
+                other => panic!("answered twice: {other:?}"),
+            }
+        }
+    }
+
+    /// Waits for an event that `wanted` accepts, and skips the others.
+    pub fn wait_for<T>(&mut self, wanted: impl Fn(&Event) -> Option<T>) -> T {
+        loop {
+            while let Some(event) = self.events.get(self.seen) {
+                self.seen += 1;
+                if let Some(found) = wanted(event) {
+                    return found;
+                }
+            }
+            match self.received.recv_timeout(FOREVER) {
+                Ok(ToUi::Event(event)) => self.events.push(event),
+                other => panic!("no such event, but {other:?} after {:#?}", self.events),
+            }
+        }
+    }
+
+    /// Waits until a file's breakpoints are on these lines. js-debug says so only after the program has loaded the file.
+    pub fn wait_for_breakpoints(&mut self, wanted: &str, places: &[Option<u32>]) {
+        let is_wanted =
+            |event: &Event| matches!(event, Event::Breakpoints { path, lines } if path == wanted && lines == places);
+        if !self.events.iter().any(is_wanted) {
+            self.wait_for(|event| is_wanted(event).then_some(()));
+        }
+    }
+
+    /// Waits until the program pauses. Returns the thread and the reason.
+    pub fn wait_for_stop(&mut self) -> (i64, String) {
+        self.wait_for(|event| match event {
+            Event::Stopped { thread, reason } => Some((*thread, reason.clone())),
+            Event::DebugEnded { .. } => panic!("the program ended instead of stopping"),
+            _ => None,
+        })
+    }
+
+    pub fn wait_for_end(&mut self) -> Option<i32> {
+        self.wait_for(|event| match event {
+            Event::DebugEnded { exit } => Some(*exit),
+            _ => None,
+        })
+    }
+
+    /// Takes a step and waits until the program pauses again.
+    pub fn step(&mut self, thread: i64, step: Step) {
+        assert_eq!(self.ask(DebugRequest::Step { thread, step }), Ok(Response::Done));
+        self.wait_for_stop();
+    }
+
+    pub fn stack(&mut self, thread: i64) -> Vec<Frame> {
+        match self.ask(DebugRequest::Stack { thread }) {
+            Ok(Response::Frames(frames)) => frames,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn variables(&mut self, reference: i64) -> Vec<Variable> {
+        match self.ask(DebugRequest::Variables { reference }) {
+            Ok(Response::Variables(variables)) => variables,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The variables of the function the thread is in.
+    pub fn locals(&mut self, thread: i64) -> Vec<Variable> {
+        let frame = self.stack(thread)[0].id;
+        match self.ask(DebugRequest::Scopes { frame }) {
+            Ok(Response::Variables(scopes)) => self.variables(scopes[0].reference),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Ends the session. Returns the answers not received yet, and every event since the launch.
+    pub fn stop(mut self) -> (Vec<Answer>, Vec<Event>) {
+        // The program may still print a lot, so receive while it is being stopped.
+        let session = self.session.take().unwrap();
+        thread::spawn(|| session.stop());
+        let mut answers = Vec::new();
+        loop {
+            match self.received.recv_timeout(FOREVER) {
+                Ok(ToUi::Response { id, result }) => answers.push((id, result)),
+                Ok(ToUi::Event(event)) => self.events.push(event),
+                Err(RecvTimeoutError::Disconnected) => return (answers, self.events),
+                Err(RecvTimeoutError::Timeout) => panic!("the session still holds on to its sender"),
+            }
+        }
+    }
+
+    /// Everything the program printed so far.
+    pub fn output(&self) -> String {
+        let text = self.events.iter().filter_map(|event| match event {
+            Event::Output { text } => Some(text.as_str()),
+            _ => None,
+        });
+        text.collect()
+    }
+}
+
+pub fn last_event_is_the_end(events: &[Event]) {
+    let ends = events.iter().filter(|event| matches!(event, Event::DebugEnded { .. })).count();
+    assert!(ends == 1 && matches!(events.last(), Some(Event::DebugEnded { .. })), "{events:#?}");
+}
