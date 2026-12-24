@@ -203,10 +203,13 @@ fn a_server_that_does_not_stop_is_killed() {
     assert_eq!(fake.next_news(), tool("ty", ToolState::Ready));
 
     let start = Instant::now();
-    fake.client.take().unwrap().stop();
+    let client = fake.client.take().unwrap();
+    let stopping = thread::spawn(move || client.stop());
+    // Windows throws away what was not read before a program is killed.
+    fake.expect("shutdown");
+    stopping.join().unwrap();
     assert!(start.elapsed() < Duration::from_secs(20), "it should take two seconds");
     assert!(failure_text(fake.answer_to(1)).contains("was stopped"));
-    fake.expect("shutdown");
     // Only the end of the program closes this connection. How it looks from here differs between systems.
     let end = std::io::copy(&mut fake.input, &mut std::io::sink());
     let still_open = [ErrorKind::WouldBlock, ErrorKind::TimedOut];
