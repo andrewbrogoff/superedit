@@ -7,8 +7,9 @@ use protocol::{Entry, Event, Request, Response, Stamp, ToolState};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use std::{array, fs, thread};
-use support::{Interface, empty_folder, stamp, text_of};
+use support::{Interface, PATIENCE, empty_folder, stamp, text_of};
 
 /// What an interface knows about a folder if it only listens to the news: which entries each folder has, and each file's stamp.
 #[derive(Default)]
@@ -159,13 +160,15 @@ fn files_made_while_the_backend_looks_at_their_new_folder_are_noticed() {
     picture.list(&mut interface, text_of(&folder));
 
     let backend_has_looked = AtomicBool::new(false);
+    let start = Instant::now();
     thread::scope(|scope| {
         scope.spawn(|| {
             let folders: [_; 20] = array::from_fn(|number| folder.join(number.to_string()));
             folders.iter().for_each(|new| fs::create_dir(new).unwrap());
             for number in 0.. {
                 folders.iter().for_each(|new| fs::write(new.join(number.to_string()), "").unwrap());
-                if backend_has_looked.load(Ordering::Relaxed) {
+                // If the wait below fails, nobody sets this.
+                if backend_has_looked.load(Ordering::Relaxed) || start.elapsed() > PATIENCE {
                     break;
                 }
             }

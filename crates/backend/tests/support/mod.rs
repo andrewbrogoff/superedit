@@ -2,7 +2,7 @@
 #![allow(dead_code, reason = "each test file uses its own part of this")]
 
 use protocol::{Event, Failure, Request, Response, Snapshot, Stamp, ToBackend, ToUi, frame};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -20,6 +20,8 @@ pub struct Interface {
     /// News that arrived while waiting for something else.
     pub news: VecDeque<Event>,
     answers: Vec<(u64, Result<Response, Failure>)>,
+    /// Every request that was answered, also if the test has taken the answer already.
+    answered: HashSet<u64>,
     last_id: u64,
 }
 
@@ -42,7 +44,14 @@ impl Interface {
                 let _ = sender.send(message);
             }
         });
-        Self { output: Some(Box::new(to_backend)), received, news: VecDeque::new(), answers: Vec::new(), last_id: 0 }
+        Self {
+            output: Some(Box::new(to_backend)),
+            received,
+            news: VecDeque::new(),
+            answers: Vec::new(),
+            answered: HashSet::new(),
+            last_id: 0,
+        }
     }
 
     pub fn send(&mut self, message: &ToBackend) {
@@ -124,7 +133,7 @@ impl Interface {
             ToUi::Event(event) => self.news.push_back(event),
             ToUi::Response { id, result } => {
                 assert!((1..=self.last_id).contains(&id), "an answer to a request that was never made: {id}");
-                assert!(self.answers.iter().all(|(answered, _)| *answered != id), "two answers to request {id}");
+                assert!(self.answered.insert(id), "two answers to request {id}");
                 self.answers.push((id, result));
             }
         }
