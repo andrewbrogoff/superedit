@@ -408,6 +408,20 @@ fn a_repository_inside_the_repository_is_one_line() {
     });
 }
 
+/// Git sees a folder with a damaged repository in it as a folder.
+#[test]
+fn a_folder_with_a_damaged_repository_is_not_staged_with_the_file_it_replaced() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("name", "file\n");
+        std::fs::remove_file(sandbox.root.join("name")).unwrap();
+        std::fs::create_dir_all(sandbox.root.join("name/.git")).unwrap();
+        sandbox.write("name/child", "child\n");
+        sandbox.apply_file("name", Side::Unstaged);
+        let deleted = (sandbox.path("name"), Some(ChangeKind::Deleted), None);
+        assert_eq!(sandbox.status(), [deleted, (sandbox.path("name/child"), None, Some(ChangeKind::Untracked))]);
+    });
+}
+
 #[test]
 fn a_repository_that_took_the_place_of_a_file_is_staged_in_one_step() {
     isolated("", &[], |sandbox| {
@@ -432,6 +446,9 @@ fn a_file_that_git_was_told_to_leave_alone_is_not_staged() {
         sandbox.commit("file", "content\n");
         sandbox.write("file", "new\n");
         sandbox.git(&["update-index", "--skip-worktree", "file"]);
+        refuses("file");
+        std::fs::remove_file(sandbox.root.join("file")).unwrap();
+        sandbox.write("file/child", "child\n");
         refuses("file");
 
         // Files of a repository inside this one belong to that one.

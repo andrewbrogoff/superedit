@@ -102,9 +102,8 @@ impl Repo {
             GitRequest::ApplyHunks { path, side, diff, hunks } => self.apply_hunks(&path, side, diff, &hunks),
             GitRequest::ApplyFile { path, side } => {
                 let action: &[&str] = match side {
-                    // The folder took the place of a deleted file. `git add` would also stage what is in the folder.
-                    // This command takes names and not patterns, so it needs no `LITERAL`.
-                    Side::Unstaged if is_plain_folder(Path::new(&path)) => &["update-index", "--remove"],
+                    // The folder took the place of a deleted file. Without `-u`, Git would also stage what is in the folder.
+                    Side::Unstaged if self.is_plain_folder(Path::new(&path)) => &[LITERAL, "add", "-u"],
                     Side::Unstaged => &[LITERAL, "add"],
                     Side::Staged => &[LITERAL, "reset"],
                 };
@@ -179,6 +178,14 @@ impl Repo {
         Ok(Response::Done)
     }
 
+    /// Whether this is a folder that Git sees as one, and not as a link or as a repository of its own.
+    fn is_plain_folder(&self, path: &Path) -> bool {
+        let own = path.join(".git");
+        path.is_dir()
+            && !path.is_symlink()
+            && self.git(&["rev-parse", "--resolve-git-dir", &own.to_string_lossy()], b"").is_err()
+    }
+
     fn git(&self, arguments: &[&str], input: &[u8]) -> Result<Vec<u8>, Failure> {
         let mut command = git(&self.root);
         command.args(arguments);
@@ -225,11 +232,6 @@ fn output(mut command: Command, input: &[u8]) -> Result<Vec<u8>, Failure> {
     // Both, because hooks use either, and Git itself prints "nothing to commit" as a normal answer.
     let said = [output.stdout, output.stderr].concat();
     Err(failed(String::from_utf8_lossy(&said).trim()))
-}
-
-/// Whether this is a folder that Git sees as one, and not as a link or as a repository of its own.
-fn is_plain_folder(path: &Path) -> bool {
-    path.is_dir() && !path.is_symlink() && !path.join(".git").exists()
 }
 
 fn failed(reason: impl ToString) -> Failure {

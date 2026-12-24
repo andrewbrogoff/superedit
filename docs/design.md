@@ -265,7 +265,7 @@ impl Repo {
   `status --no-renames --untracked-files=all` shows a rename as a deletion and an addition, each staged on its own.
   File-mode changes are left out of a hunk patch, and a file that became a link is staged only whole. Whole files, also new and binary ones, are staged with
   `git --literal-pathspecs add` and unstaged with `git --literal-pathspecs reset`. If a folder took the place of a deleted file, `git add` would also stage
-  what is in the folder, so that deletion alone is staged with `git update-index --remove`.
+  what is in the folder, so there it gets `-u`, which stages only what Git already follows.
 - **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
 
