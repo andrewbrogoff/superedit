@@ -85,11 +85,33 @@ fn no_edit_reaches_into_a_character() {
 }
 
 #[test]
-fn a_wrong_place_is_the_servers_fault_only_if_it_had_the_same_text() {
-    let answer = || json!({ "changes": { address(): [{ "range": range(point(9, 0), point(9, 0)), "newText": "x" }] } });
-    assert!(matches!(rename_with(answer(), "a", OPEN), Err(Refusal::Broken(_))));
-    let on_disk = Base::Disk(Stamp::of(b"a"));
-    assert_eq!(rename_with(answer(), "a", on_disk), Err(Refusal::Failed(Failure::Stale)));
+fn a_place_outside_the_text_means_that_the_server_knew_another_text() {
+    let nowhere = range(point(9, 0), point(9, 0));
+    let edit = json!({ "range": nowhere, "newText": "x" });
+    for base in [OPEN, Base::Disk(Stamp::of(b"a"))] {
+        for (ask, answer) in [
+            (LanguageAsk::Complete, json!([{ "label": "x", "textEdit": edit }])),
+            (LanguageAsk::Definition, json!({ "uri": address(), "range": nowhere })),
+            (LanguageAsk::Rename { name: "new".into() }, json!({ "changes": { address(): [edit] } })),
+        ] {
+            assert_eq!(read_with(&ask, point(0, 0), answer, "a", base), Err(Refusal::Failed(Failure::Stale)));
+        }
+    }
+}
+
+#[test]
+fn edits_for_another_version_of_a_document_are_stale() {
+    let edits = json!([{ "range": range(point(0, 0), point(0, 1)), "newText": "x" }]);
+    let on_disk = Base::Disk(Stamp::of(b"abc"));
+    for (version, base, fits) in
+        [(json!(1), OPEN, true), (Value::Null, OPEN, true), (json!(2), OPEN, false), (json!(1), on_disk, false)]
+    {
+        let document = json!({ "uri": address(), "version": version });
+        let answer = json!({ "documentChanges": [{ "textDocument": document, "edits": edits }] });
+        let answer = rename_with(answer, "abc", base);
+        assert_eq!(answer.is_ok(), fits, "{version}");
+        assert!(fits || answer == Err(Refusal::Failed(Failure::Stale)));
+    }
 }
 
 #[test]
@@ -156,10 +178,6 @@ fn a_backwards_or_unreadable_answer_breaks_the_protocol() {
         (LanguageAsk::Definition, backwards),
         (LanguageAsk::Definition, json!("a.py")),
         (LanguageAsk::Complete, json!([{ "name": "label is missing" }])),
-        (
-            LanguageAsk::Complete,
-            json!([{ "label": "x", "textEdit": { "range": range(point(7, 0), point(7, 0)), "newText": "" } }]),
-        ),
         (LanguageAsk::Rename { name: "new".into() }, json!({ "changes": [] })),
     ] {
         let refused = read_with(&ask, point(0, 0), answer.clone(), "abc", OPEN);

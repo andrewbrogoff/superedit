@@ -184,7 +184,7 @@ impl Fake {
         };
         // Until it has answered, a server may still ask something and wait for the reply.
         self.write(json!({ "id": "late", "method": "workspace/diagnostic/refresh" }));
-        assert_eq!(self.read()["id"], "late");
+        while self.read()["id"] != "late" {}
         self.reply(&shutdown, Value::Null);
         self.expect("exit");
         self.hang_up();

@@ -105,7 +105,7 @@ impl Server {
             // Zig 0.17.1 now and then crashes while it loads a project that is fine, so a second try can help.
             Self::Zls => trouble.map(|_| {
                 "Other files may have been missed, because zls could not load build.zig. \
-                 Try again. If that does not help, run `zig build` to see why."
+                 Try again. If that does not help, check that `zig` is on your PATH, and run `zig build` to see why."
                     .into()
             }),
         }
@@ -126,6 +126,14 @@ impl Loading {
                 self.finished = progress.kind == "end";
                 // ZLS ends with "Success" or "Failed". clangd ends without a word.
                 self.trouble = progress.message.filter(|message| message == "Failed");
+            }
+            // Without Zig, ZLS loads no project and reports no progress. This is all it says, before it answers anything.
+            (Server::Zls, "window/showMessage") => {
+                const NO_ZIG: [&str; 2] =
+                    ["zig executable could not be found", "zig standard library directory could not be resolved"];
+                if let Some(message) = params["message"].as_str().filter(|message| NO_ZIG.contains(message)) {
+                    *self = Self { finished: true, trouble: Some(message.into()) };
+                }
             }
             _ => {}
         }

@@ -4,7 +4,7 @@
 //! This module does no work of its own on files: the caller hands it the text of each file the answer names.
 
 use crate::address::{HERE, to_path};
-use crate::message::{CompletionItem, Completions, DocumentChange, Edit, Locations, WorkspaceEdit};
+use crate::message::{CompletionItem, Completions, DocumentChange, Edit, Locations, TextDocument, WorkspaceEdit};
 use protocol::{Base, Completion, Failure, FileEdits, LanguageAsk, Location, Place, Response, TextEdit};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -61,7 +61,7 @@ fn completions(answer: Value, caret: Point, source: &Source) -> Result<Response,
 
     let word = Point { utf16: word_start(&source.text, caret), ..caret };
     let completions = items.into_iter().map(|item| completion(item, word, caret)).collect::<Result<Vec<_>, _>>()?;
-    check_points(source, completions.iter().flat_map(|completion| &completion.edits).flat_map(both_ends))?;
+    check_points(&source.text, completions.iter().flat_map(|completion| &completion.edits).flat_map(both_ends))?;
     Ok(Response::Completions(completions))
 }
 
@@ -112,7 +112,7 @@ fn locations(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> R
         let source = find(&path)?;
         let (start, end) = (location.range.start.into(), location.range.end.into());
         check_order(start, end)?;
-        check_points(&source, [start, end])?;
+        check_points(&source.text, [start, end])?;
         found.push(Location { path: source.path, start, end });
     }
     Ok(Response::Locations(found))
@@ -120,11 +120,12 @@ fn locations(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> R
 
 fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Result<Response, Refusal> {
     let answer: WorkspaceEdit = parse(answer)?.unwrap_or_default();
-    let mut edits_by_address = answer.changes;
+    let mut edits_by_document: BTreeMap<_, Vec<Edit>> =
+        answer.changes.into_iter().map(|(address, edits)| ((address, None), edits)).collect();
     for change in answer.document_changes {
         match change {
-            DocumentChange::Edits { text_document, edits } => {
-                edits_by_address.entry(text_document.uri).or_default().extend(edits);
+            DocumentChange::Edits { text_document: TextDocument { uri, version }, edits } => {
+                edits_by_document.entry((uri, version)).or_default().extend(edits);
             }
             DocumentChange::File { kind } => {
                 return Err(failed(format!("This rename would also {kind} a file, which superedit does not do.")));
@@ -133,11 +134,14 @@ fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Resu
     }
 
     let mut files: BTreeMap<String, FileEdits> = BTreeMap::new();
-    for (address, edits) in edits_by_address {
+    for ((address, version), edits) in edits_by_document {
         let path = to_path(&address, HERE).ok_or_else(|| failed(format!("This rename would change {address}.")))?;
         let source = find(&path)?;
+        if version.is_some_and(|version| source.base != Base::Version(version)) {
+            return Err(Failure::Stale.into());
+        }
         let edits = in_order(edits.into_iter().map(text_edit).collect())?;
-        check_points(&source, edits.iter().flat_map(both_ends))?;
+        check_points(&source.text, edits.iter().flat_map(both_ends))?;
         let file = FileEdits { path: source.path, base: source.base, edits };
         if let Some(twice) = files.insert(file.path.clone(), file) {
             return Err(Refusal::Broken(format!("it listed {} twice", twice.path)));
@@ -192,16 +196,10 @@ fn check_order(start: Point, end: Point) -> Result<(), Refusal> {
 
 /// Refuses points that are not in the text.
 ///
-/// Open files are exactly as we sent them, so a wrong point there is the server's fault.
-/// A file on disk may have changed after the server read it.
-fn check_points(source: &Source, points: impl IntoIterator<Item = Point>) -> Result<(), Refusal> {
-    match (all_exist(&source.text, points.into_iter().collect()), source.base) {
-        (true, _) => Ok(()),
-        (false, Base::Disk(_)) => Err(Refusal::Failed(Failure::Stale)),
-        (false, Base::Version(_)) => {
-            Err(Refusal::Broken(format!("it sent a place outside the text of {}", source.path)))
-        }
-    }
+/// The server need not be broken. It may have read a file before that changed on disk,
+/// and clangd answers from an index that can be older than the text of an open file.
+fn check_points(text: &str, points: impl IntoIterator<Item = Point>) -> Result<(), Failure> {
+    if all_exist(text, points.into_iter().collect()) { Ok(()) } else { Err(Failure::Stale) }
 }
 
 /// Whether every point is a place in the text: its line exists, and it is not in the middle of a character.

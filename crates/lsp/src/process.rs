@@ -5,6 +5,7 @@
 //!
 //! Messages that the server has not taken yet wait in a list here, where newer text replaces older text of the same document.
 //! Otherwise typing while a server is stuck would fill the memory, because each message holds a whole document.
+//! The number of messages has a limit too, because a server can ask for ever without taking our replies.
 
 use crate::message::Message;
 use crate::session::Input;
@@ -18,7 +19,8 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// How many messages may wait for a server that does not read them.
+/// How many messages may wait before we call a server stuck. A healthy one can be behind by two for each file
+/// when a rename opens many at once.
 const MAX_UNSENT: usize = 10_000;
 
 /// A running server.
@@ -105,15 +107,22 @@ impl Process {
     }
 }
 
-/// Finds the unsent text that `message` makes useless. It is never one from before some other message,
-/// because that may be a question about the older text.
+/// Finds the unsent text that `message` makes useless.
+///
+/// A question may wait behind that text and then meet the newer one. This does no harm, because the session drops
+/// its answer if it names a document that has changed. But text from before a tab was closed must stay there.
 fn replaceable<'a>(unsent: &'a mut VecDeque<Value>, message: &Value) -> Option<&'a mut Value> {
     let is_change = |message: &Value| message["method"] == "textDocument/didChange";
+    let is_close = |message: &Value| message["method"] == "textDocument/didClose";
     let document = |message: &Value| message["params"]["textDocument"]["uri"].clone();
     if !is_change(message) {
         return None;
     }
-    unsent.iter_mut().rev().take_while(|older| is_change(older)).find(|older| document(older) == document(message))
+    let last = unsent
+        .iter_mut()
+        .rev()
+        .find(|older| (is_change(older) || is_close(older)) && document(older) == document(message));
+    last.filter(|older| is_change(older))
 }
 
 fn write_all(mut input: ChildStdin, messages: &Receiver<Value>, inputs: &SyncSender<Input>) {

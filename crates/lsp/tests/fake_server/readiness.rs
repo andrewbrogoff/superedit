@@ -95,11 +95,13 @@ fn rust_analyzer_is_asked_once_it_is_quiet() {
     fake.catch_up(&address);
     assert_eq!(finish_rename(&mut fake, 1, &address), None);
 
-    status(&mut fake, true, "error", "no Cargo.toml".into());
-    fake.ask(2, &path, (0, 0), rename());
-    fake.catch_up(&address);
-    let warning = finish_rename(&mut fake, 2, &address).unwrap();
-    assert!(warning.contains("no Cargo.toml"), "{warning}");
+    for health in ["warning", "error"] {
+        status(&mut fake, true, health, "no Cargo.toml".into());
+        fake.ask(2, &path, (0, 0), rename());
+        fake.catch_up(&address);
+        let warning = finish_rename(&mut fake, 2, &address).unwrap();
+        assert!(warning.contains("no Cargo.toml"), "{warning}");
+    }
 
     // If it refuses, that problem is the likely reason.
     fake.ask(3, &path, (0, 0), rename());
@@ -213,6 +215,27 @@ fn zls_is_first_asked_something_that_makes_it_load_the_project() {
         progress(&mut fake, "end", outcome.into());
         let warning = finish_rename(&mut fake, 1, &address);
         assert_eq!(warning.is_some_and(|warning| warning.contains("build.zig")), warns);
+    }
+}
+
+#[test]
+fn zls_without_zig_never_loads_a_project_so_the_rename_comes_with_a_warning() {
+    for reason in ["zig executable could not be found", "zig standard library directory could not be resolved"] {
+        let folder = Folder::with(&[("build.zig", ""), ("a.zig", "old")]);
+        let (path, address) = (folder.path("a.zig"), folder.address("a.zig"));
+        let mut fake = Fake::start("zls", &folder);
+        let say = |fake: &mut Fake, message| {
+            fake.notify("window/showMessage", json!({ "type": 2, "message": message }));
+        };
+        say(&mut fake, "something else");
+        fake.open(&path, 1, "old");
+        fake.ask(1, &path, (0, 0), rename());
+        let (_, question) = fake.expect_made_up_file("textDocument/references", &address);
+        fake.reply(&question, json!([]));
+        assert!(is_silent(&mut fake));
+        say(&mut fake, reason);
+        let warning = finish_rename(&mut fake, 1, &address).unwrap();
+        assert!(warning.contains("`zig` is on your PATH"), "{warning}");
     }
 }
 

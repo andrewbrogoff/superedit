@@ -1,6 +1,6 @@
 //! What superedit says to a server that behaves, and what it makes of the replies. The test plays the server.
 
-use crate::fake::{Fake, edit, range, rename, tool};
+use crate::fake::{Fake, LIMIT, edit, range, rename, tool};
 use crate::folder::Folder;
 use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Response, Severity, Stamp, ToUi, ToolState};
 use serde_json::{Value, json};
@@ -218,19 +218,39 @@ fn a_rename_stays_inside_the_open_folder() {
 #[test]
 fn links_are_followed_before_a_rename_is_trusted() {
     let outside = Folder::with(&[("library.py", "old")]);
-    let folder = Folder::with(&[("a.py", "old")]);
+    let folder = Folder::with(&[("a.py", "old"), ("b.py", "old")]);
     std::os::unix::fs::symlink(outside.path("library.py"), folder.path("out.py")).unwrap();
-    std::os::unix::fs::symlink(folder.path("a.py"), folder.path("same.py")).unwrap();
+    std::os::unix::fs::symlink(folder.path("a.py"), folder.path("same as a.py")).unwrap();
+    std::os::unix::fs::symlink(folder.path("b.py"), folder.path("same as b.py")).unwrap();
     let path = folder.path("a.py");
     let mut fake = Fake::start("ty", &folder);
     fake.open(&path, 1, "old");
-    for (id, name, reason) in [(1, "out.py", "outside the open folder"), (2, "same.py", "twice")] {
+    // The last one names an open document, whose unsaved text must not be passed over.
+    for (id, names, reason) in [
+        (1, ["a.py", "out.py"], "outside the open folder"),
+        (2, ["b.py", "same as b.py"], "another name"),
+        (3, ["b.py", "same as a.py"], "another name"),
+    ] {
         fake.ask(id, &path, (0, 0), rename());
         let question = fake.expect("textDocument/rename");
-        let changes = json!({ folder.address("a.py"): [edit(0, 0, 3)], folder.address(name): [edit(0, 0, 3)] });
-        fake.reply(&question, json!({ "changes": changes }));
+        let changes = names.map(|name| (folder.address(name), json!([edit(0, 0, 3)])));
+        fake.reply(&question, json!({ "changes": serde_json::Map::from_iter(changes) }));
         assert!(failure_text(fake.answer_to(id)).contains(reason));
     }
+}
+
+/// There, upper and lower case are the same name, so a server can name an open document in another spelling.
+#[cfg(windows)]
+#[test]
+fn a_document_that_is_open_in_another_spelling_is_not_read_from_disk() {
+    let folder = Folder::with(&[("a.py", "old")]);
+    let path = folder.path("a.py");
+    let mut fake = Fake::start("ty", &folder);
+    fake.open(&path, 1, "old, but not saved");
+    fake.ask(1, &path, (0, 0), rename());
+    let question = fake.expect("textDocument/rename");
+    fake.reply(&question, json!({ "changes": { folder.address("A.PY"): [edit(0, 0, 3)] } }));
+    assert!(failure_text(fake.answer_to(1)).contains("another name"));
 }
 
 #[test]
@@ -323,6 +343,33 @@ fn problems_that_were_sent_and_asked_for_are_shown_together() {
     assert_eq!(fake.next_news(), shown(&path, &["sent"]));
     fake.notify("textDocument/publishDiagnostics", publish(json!([])));
     assert_eq!(fake.next_news(), shown(&path, &[]));
+}
+
+/// The server that takes its place does not know what was on the screen.
+#[test]
+fn problems_go_away_with_the_server_that_found_them() {
+    for is_stopped in [true, false] {
+        let folder = Folder::with(&[]);
+        let (path, other) = (folder.path("a.js"), folder.path("b.js"));
+        let mut fake = Fake::start_with("tsc", &folder, json!({ "diagnosticProvider": {} }));
+        fake.open(&path, 1, "text");
+        let question = fake.expect("textDocument/diagnostic");
+        fake.reply(&question, json!({ "kind": "full", "items": [problem(0, "asked")] }));
+        assert_eq!(fake.next_news(), shown(&path, &["asked"]));
+        let sent = json!({ "uri": folder.address("b.js"), "diagnostics": [problem(0, "sent")] });
+        fake.notify("textDocument/publishDiagnostics", sent);
+        assert_eq!(fake.next_news(), shown(&other, &["sent"]));
+
+        let news = std::mem::replace(&mut fake.news, std::sync::mpsc::sync_channel(1).1);
+        if is_stopped {
+            fake.stop();
+        } else {
+            fake.hang_up();
+        }
+        let mut gone = [news.recv_timeout(LIMIT).unwrap(), news.recv_timeout(LIMIT).unwrap()];
+        gone.sort_by_key(|news| format!("{news:?}"));
+        assert_eq!(gone, [shown(&path, &[]), shown(&other, &[])]);
+    }
 }
 
 #[test]

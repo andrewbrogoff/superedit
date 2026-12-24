@@ -206,9 +206,6 @@ impl Session {
             }
             return Ok(());
         };
-        if process.is_stuck() {
-            return Err("it stopped reading what we send".into());
-        }
         match input {
             Input::Sync(snapshot) => self.sync(snapshot),
             Input::Saved(path) => self.saved(&path),
@@ -216,11 +213,14 @@ impl Session {
             Input::Close(path) => self.close(&path),
             Input::Request { id, at, ask } => self.request(id, at, ask),
             Input::Written => process.written(),
-            Input::Message(message) => return self.receive(message),
+            Input::Message(message) => self.receive(message)?,
             Input::Ended(reason) => return Err(reason),
             Input::Stop => {}
         }
-        Ok(())
+        match &self.process {
+            Ok(process) if process.is_stuck() => Err("it stopped reading what we send".into()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -329,9 +329,12 @@ impl Session {
         }
         if self.process.is_ok() && self.initialized {
             self.call("shutdown", Value::Null, Purpose::Shutdown);
-            // Other messages may still come before the answer.
-            while !self.calls.is_empty() && self.next_input().is_some_and(|input| self.handle(input).is_ok()) {}
+            // Other messages may still come before the answer, and can make us ask more. Only this answer counts.
+            while self.calls.values().any(|call| matches!(call.purpose, Purpose::Shutdown))
+                && self.next_input().is_some_and(|input| self.handle(input).is_ok())
+            {}
         }
+        self.clear_problems();
         if let Ok(process) = self.process {
             process.end(deadline);
         }
@@ -478,9 +481,12 @@ impl Session {
 
     /// Takes in the answer to [`Self::prepare`].
     fn prepared(&mut self, mut question: Question, answer: Result<Value, ServerError>) {
-        if self.server == Server::RustAnalyzer
-            && answer.as_ref().map_or_else(ServerError::is_content_modified, |_| true)
-        {
+        let still_knows_made_up_file = match &answer {
+            // This is the file's text.
+            Ok(_) => true,
+            Err(error) => error.is_content_modified(),
+        };
+        if self.server == Server::RustAnalyzer && still_knows_made_up_file {
             let params = json!({ "uri": question.made_up_file() });
             return self.call(VIEW_FILE, params, Purpose::Prepare(question));
         }
@@ -495,7 +501,8 @@ impl Session {
     fn finish(&mut self, question: Question, answer: Result<Value, ServerError>) -> Result<(), String> {
         // rust-analyzer says this while it takes in a change on disk. Once it has finished, it can be asked again.
         let must_ask_again = answer.as_ref().is_err_and(ServerError::is_content_modified);
-        if question.is_rename() && must_ask_again {
+        let in_time = question.deadline().checked_duration_since(Instant::now()).is_some();
+        if question.is_rename() && must_ask_again && in_time {
             self.waiting.push(question);
             return Ok(());
         }
@@ -554,18 +561,22 @@ impl Session {
         self.changed.get(address).is_some_and(|changed| *changed > clock)
     }
 
-    /// Refuses a rename that reaches outside the open folder, such as into a library.
+    /// Refuses a rename that reaches outside the open folder, such as into a library, or names a file by a link.
     fn check_files(&self, files: &[FileEdits]) -> Result<(), Failure> {
+        let open: HashSet<_> =
+            self.documents.values().filter_map(|document| resolve(Path::new(&document.path))).collect();
         let mut seen = HashSet::new();
-        for FileEdits { path, .. } in files {
+        for FileEdits { path, base, .. } in files {
             let Some(real) = resolve(Path::new(path)).filter(|real| real.starts_with(&self.root)) else {
                 return Err(Failure::Failed(format!(
                     "This rename would change {path}, which is outside the open folder."
                 )));
             };
-            if !seen.insert(real) {
+            // The text on disk is not what the user sees if the file is open under its other name.
+            let is_open_elsewhere = matches!(base, Base::Disk(_)) && open.contains(&real);
+            if is_open_elsewhere || !seen.insert(real) {
                 return Err(Failure::Failed(format!(
-                    "This rename would change {path} twice, because a link leads to it."
+                    "This rename would change {path}, which also has another name, because a link leads to it."
                 )));
             }
         }
@@ -628,6 +639,7 @@ impl Session {
         for question in self.take_questions() {
             self.refuse(question.id);
         }
+        self.clear_problems();
         self.show_state(ToolState::Stopped { last_error: reason });
     }
 
@@ -683,6 +695,13 @@ impl Session {
             source: diagnostic.source.unwrap_or_else(|| self.server.name().into()),
         };
         diagnostics.into_iter().map(readable).filter(|diagnostic| diagnostic.start <= diagnostic.end).collect()
+    }
+
+    /// Takes all problems off the screen. The next server does not know of them, so it would never say that one is solved.
+    fn clear_problems(&mut self) {
+        for address in self.problems.keys().cloned().collect::<Vec<_>>() {
+            self.change_problems(&address, |problems| *problems = Problems::default());
+        }
     }
 
     /// Changes the problems of one file, and tells the interface if that made a difference.

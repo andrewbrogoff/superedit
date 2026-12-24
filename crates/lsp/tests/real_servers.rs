@@ -565,6 +565,17 @@ fn zig_with_a_broken_build_file_warns() {
     rename_with_warning(&mut editor, "a.zig", "build.zig", &["a.zig"]);
 }
 
+#[test]
+fn zig_that_is_not_installed_warns() {
+    // ZLS looks at the program that this names and finds that it is not Zig, as if there were none.
+    let settings = serde_json::json!({ "zig_exe_path": env!("CARGO_BIN_EXE_fake-language-server") }).to_string();
+    let b = (ZIG.user_text)(0, true);
+    let files = [ZIG.project[0], ("zls.json", &settings), ("a.zig", ZIG.definition_text), ("b.zig", &b)];
+    let mut editor = Editor::start("zls --config-path zls.json", &files);
+    editor.open(&["a.zig"]);
+    rename_with_warning(&mut editor, "a.zig", "`zig` is on your PATH", &["a.zig"]);
+}
+
 /// ZLS follows the modules that `build.zig` names. It needs them only for public names, but must not keep the others waiting.
 #[test]
 fn every_kind_of_zig_name_is_renamed() {

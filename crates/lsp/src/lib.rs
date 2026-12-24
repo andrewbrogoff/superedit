@@ -13,7 +13,8 @@
 //! 1. **Give paths without links**, for the folder and for each file. Some servers answer with the real path,
 //!    and then an open document would be taken for a different file.
 //! 2. **Start servers with the right arguments:** `ty server`, `tsc --lsp --stdio`, `rust-analyzer`,
-//!    `clangd --background-index --rename-file-limit=0` and `zls`. Without the last option, clangd refuses renames in many files.
+//!    `clangd --background-index --rename-file-limit=0` and `zls`. Without `--rename-file-limit=0`, clangd refuses renames
+//!    in many files. ZLS needs `zig` on the PATH. Without it, a rename may miss files and comes with a warning.
 //! 3. **Report changes on disk at once** with [`Client::changed_on_disk`], including new and deleted files.
 //! 4. **Before each rename, ask [`Client::must_restart_before_rename`].** clangd and ZLS lose track of changed and closed files,
 //!    but a new server reads them all. The backend keeps the newest snapshot of each open document for this:
@@ -31,6 +32,8 @@
 //!
 //! 5. **Replace a client whose server ended**, if it should run again. `Tool` with `Stopped` announces the end,
 //!    and the old client answers every question with the reason.
+//! 6. **Always keep reading what comes through the channel**, also during [`Client::stop`]. If it is full, the session waits,
+//!    and then so do `sync`, `stop` and all other calls.
 
 pub mod address;
 pub mod answer;
@@ -52,7 +55,7 @@ const QUEUE: usize = 64;
 
 /// A running language server.
 ///
-/// No call waits for the server. Dropping the client stops the server, just like [`stop`](Self::stop).
+/// No call waits for the server, except [`stop`](Self::stop). Dropping the client does the same as `stop`.
 pub struct Client {
     server: Server,
     inputs: SyncSender<Input>,
@@ -107,7 +110,8 @@ impl Client {
         self.pass_on(Input::Request { id, at, ask });
     }
 
-    /// Stops the server and waits until it is gone, which takes two seconds if it does not cooperate.
+    /// Stops the server and waits until it is gone. That takes two seconds if the server does not cooperate,
+    /// and for ever if nobody reads the channel meanwhile.
     pub fn stop(self) {}
 
     fn pass_on(&self, input: Input) {
