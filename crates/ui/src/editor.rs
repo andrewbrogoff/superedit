@@ -116,7 +116,6 @@ impl Editor {
                 highlighter.follow(change);
             }
             self.parse(cx);
-            self.drag = None; // Its offsets are from before the change.
         }
         self.moved(cx);
     }
@@ -124,6 +123,7 @@ impl Editor {
     /// Must be called whenever the carets were moved, unless the view should stay where it is.
     pub(crate) fn moved(&mut self, cx: &mut Context<Self>) {
         self.composing.clear();
+        self.drag = None; // Its offsets can be from before a change, and it would move the carets back to the mouse.
         self.reveal = true;
         cx.notify();
     }
@@ -185,6 +185,7 @@ impl Editor {
 
     fn select_all(&mut self, _: &keys::SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.select(vec![Selection { anchor: 0, head: self.buffer.len() }]);
+        self.drag = None;
         cx.notify(); // Without scrolling to the end, so that the user still sees the same text.
     }
 
@@ -353,7 +354,7 @@ impl Editor {
 
     fn paste(&mut self, _: &keys::Paste, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
-        let Some(text) = item.text() else { return };
+        let Some(text) = item.text().map(|text| self.buffer.with_line_endings(&text)) else { return };
         let copied: Option<Copied> = item.metadata().and_then(|copied| serde_json::from_str(copied).ok());
         let selections = self.buffer.selections();
         let result = match copied {
@@ -385,7 +386,7 @@ impl Editor {
         starts.dedup();
         if pieces.len() != starts.len() {
             // Checked before the text is copied for each place, which could need more memory than there is.
-            if self.buffer.with_line_endings(text).len().saturating_mul(starts.len()) > MAX_BYTES {
+            if text.len().saturating_mul(starts.len()) > MAX_BYTES {
                 return Err(EditError::TooLarge);
             }
             pieces = vec![text.into(); starts.len()];

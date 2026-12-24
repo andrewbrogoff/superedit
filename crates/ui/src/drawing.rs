@@ -227,7 +227,7 @@ impl Editor {
         let editor = cx.entity();
         window.on_mouse_event(move |event: &MouseUpEvent, _, _, cx| {
             if event.button == MouseButton::Left {
-                editor.update(cx, |editor, _| editor.drag = None);
+                editor.update(cx, |editor, cx| editor.mouse_released(event, cx));
             }
         });
     }

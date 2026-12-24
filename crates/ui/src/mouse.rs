@@ -2,7 +2,7 @@
 
 use crate::drawing::Row;
 use crate::editor::{Editor, caret, range_of};
-use gpui::{Context, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, Task, Window, px};
+use gpui::{Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Task, Window, px};
 use std::{ops::Range, time::Duration};
 use text::{Motion, Selection};
 
@@ -64,6 +64,11 @@ impl Editor {
             self.drag = None; // The button may have been released where this window could not see it.
         }
         self.drag_to(event.position, cx);
+    }
+
+    pub(crate) fn mouse_released(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        self.drag_to(event.position, cx); // The text can have scrolled since the mouse moved.
+        self.drag = None;
     }
 
     /// Makes the selection reach to the mouse.

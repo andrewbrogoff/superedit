@@ -83,7 +83,7 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         let named = range.and_then(|units| self.bytes(units));
-        if text.is_empty() {
+        if text.is_empty() && named.as_ref().is_none_or(|range| self.composing.contains(range)) {
             self.cancel_composition(cx);
         } else if self.composing.is_empty() && named.is_none() {
             self.type_text(text, window, cx);

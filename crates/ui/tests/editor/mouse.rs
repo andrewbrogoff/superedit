@@ -139,6 +139,18 @@ fn holding_the_mouse_below_the_window_scrolls_and_selects() {
     screen.mouse_up(above).press("ctrl-end").wait(Duration::from_secs(1)).shows(&format!("{}|", lines(100)));
 }
 
+/// The text can scroll once more after the last time that the mouse moved.
+#[test]
+fn a_selection_ends_where_the_button_is_released() {
+    let text = lines(100);
+    let mut screen = Screen::open(&text);
+    let (start, below) = (screen.place(0, 0.0), screen.place(11, 0.0));
+    screen.mouse_down(start, 1, Modifiers::none()).drag(below).wait(Duration::from_millis(40)).mouse_up(below);
+    // The window has room for ten lines, and it scrolled by one and a half.
+    let (selected, rest) = text.split_at(text.find("011").unwrap());
+    screen.shows(&format!("[{selected}|{rest}"));
+}
+
 #[test]
 fn holding_the_mouse_beside_the_window_scrolls_sideways() {
     let text = "x".repeat(500);
@@ -206,6 +218,16 @@ fn an_edit_ends_a_drag() {
         let edited = screen.marked();
         assert_ne!(screen.text(), "abcdef", "{key}");
         screen.drag(end).drag(start).drag(end).mouse_up(end).shows(&edited);
+    }
+}
+
+#[test]
+fn moving_the_caret_with_a_key_ends_a_drag() {
+    for (key, expected) in [("home", "|abcdef"), ("ctrl-a", "[abcdef|")] {
+        let mut screen = Screen::open("|abcdef");
+        let (start, end) = (screen.place(0, 1.0), screen.place(0, 4.0));
+        screen.mouse_down(start, 1, Modifiers::none()).drag(end).shows("a[bcd|ef").press(key).shows(expected);
+        screen.mouse_up(end).shows(expected);
     }
 }
 

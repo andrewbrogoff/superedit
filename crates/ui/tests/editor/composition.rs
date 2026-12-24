@@ -191,6 +191,8 @@ fn the_system_can_name_the_text_to_replace() {
     screen.shows("😀é|");
     screen.system(|system| system.replace_and_mark_text_in_range(Some(0..2), "x", None));
     screen.shows("x|é").commit("y").shows("y|é");
+    screen.system(|system| system.replace_text_in_range(Some(0..1), ""));
+    screen.shows("|é");
 }
 
 #[test]

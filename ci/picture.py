@@ -32,4 +32,6 @@ with subprocess.Popen([os.path.abspath(program), "--smoke"], stdin=subprocess.PI
             time.sleep(1)  # The program is done with the drawing, but the system may not have shown it yet.
             subprocess.run(COMMANDS[platform.system()], check=True)
             superedit.stdin.close()  # This closes the window.
+    if not superedit.stdin.closed:
+        sys.exit("superedit ended without showing any colours, so there is no picture")
 sys.exit(superedit.returncode)

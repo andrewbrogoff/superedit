@@ -100,11 +100,11 @@ fn escape_keeps_the_caret_that_was_added_last() {
 
 #[test]
 fn the_view_follows_the_caret_that_was_added_last() {
-    let mut screen = Screen::with("|a\nb\nc\nd\ne", None, size(px(800.0), px(3.0 * LINE)));
+    let mut screen = Screen::with("ab|\nc\nd\ne\nf", None, size(px(800.0), px(3.0 * LINE)));
     screen.press("ctrl-alt-down ctrl-alt-down ctrl-alt-down");
-    assert_eq!(screen.carets(), [(0, 0), (1, 0), (2, 0)], "lines 2 to 4 are in view");
+    assert_eq!(screen.carets(), [(0, 1), (1, 1), (2, 1)], "lines 2 to 4 are in view");
     screen.type_text("x");
-    assert_eq!(screen.carets(), [(0, 1), (1, 1), (2, 1)]);
+    assert_eq!(screen.carets(), [(0, 2), (1, 2), (2, 2)]);
 }
 
 #[test]
