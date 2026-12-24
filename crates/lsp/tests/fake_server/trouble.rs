@@ -100,7 +100,8 @@ fn an_answer_that_comes_twice_ends_the_server() {
     });
     failed.sort_unstable();
     assert_eq!(failed, [1, 3, 4]);
-    assert!(matches!(fake.next_news(), ToUi::Event(_)));
+    let end = fake.next_news();
+    assert!(format!("{end:?}").contains("did not ask"), "{end:?}");
 }
 
 #[test]

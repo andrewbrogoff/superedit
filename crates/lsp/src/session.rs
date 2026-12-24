@@ -15,8 +15,8 @@ use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Place};
 use protocol::{Response, Snapshot, Stamp, ToUi, ToolState};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::Read;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
@@ -838,10 +838,13 @@ fn hello(folder_address: &str) -> Value {
 
 /// Reads a file that is not open.
 fn read_file(path: &str) -> Result<Source, Failure> {
+    let refused = |reason: io::Error| Failure::Failed(format!("{path} cannot be read: {reason}"));
+    // Opening a pipe would wait until another program writes to it.
+    if !fs::metadata(path).map_err(refused)?.is_file() {
+        return Err(refused(io::Error::other("it is not a normal file")));
+    }
     let mut bytes = vec![];
-    File::open(path)
-        .and_then(|file| file.take(text::MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
-        .map_err(|error| Failure::Failed(format!("{path} cannot be read: {error}")))?;
+    File::open(path).and_then(|file| file.take(text::MAX_BYTES as u64 + 1).read_to_end(&mut bytes)).map_err(refused)?;
     if bytes.len() > text::MAX_BYTES {
         return Err(Failure::TooLarge);
     }

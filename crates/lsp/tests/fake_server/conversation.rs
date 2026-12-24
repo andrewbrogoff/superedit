@@ -299,6 +299,12 @@ fn a_rename_in_a_file_we_could_not_open_is_refused() {
     assert!(failure_text(rename_in(2, "missing.py")).contains("cannot be read"));
     assert_eq!(rename_in(3, "large.py"), Err(Failure::TooLarge));
     assert_eq!(renamed(rename_in(4, "largest.py")).len(), 1);
+    // Opening it would never end.
+    #[cfg(unix)]
+    {
+        assert!(std::process::Command::new("mkfifo").arg(folder.path("pipe.py")).status().unwrap().success());
+        assert!(failure_text(rename_in(5, "pipe.py")).contains("not a normal file"));
+    }
 }
 
 #[test]
