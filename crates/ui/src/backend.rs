@@ -15,6 +15,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+use text::Point;
 
 /// A backend that ends is started again, but at most `MOST_RESTARTS` times within `RESTART_PERIOD`.
 const MOST_RESTARTS: usize = 5;
@@ -57,9 +58,10 @@ pub(crate) enum Asked {
     List {
         path: String,
     },
-    /// A file for a new tab.
+    /// A file for a new tab, and where to put the caret.
     Open {
         path: String,
+        place: Option<Point>,
     },
     /// The file of an open document, because it may have changed.
     Look {
@@ -91,6 +93,7 @@ impl Workspace {
         self.backend.start_error = None;
         self.backend.outbox = Some(outbox);
         self.tool_problems.clear();
+        self.forget_problems(cx); // The tools that found them ended too, and the new ones do not know what to take back.
         self.backend.listening = cx.spawn_in(window, async move |workspace, cx| {
             while let Some(message) = receive.next().await {
                 if workspace.update_in(cx, |workspace, window, cx| workspace.receive(message, window, cx)).is_err() {
@@ -151,7 +154,7 @@ impl Workspace {
     /// There is no backend to answer. Everything but the opening of a file is asked again when there is one.
     fn has_no_answer(&mut self, asked: Asked, cx: &mut Context<Self>) {
         match asked {
-            Asked::Open { path } => self.tell(format!("{path} was not opened, because the backend ended"), cx),
+            Asked::Open { path, .. } => self.tell(format!("{path} was not opened, because the backend ended"), cx),
             Asked::Look { id, .. } => {
                 if let Some(editor) = self.find(id) {
                     editor.update(cx, |editor, _| editor.document.reading = false);
@@ -171,7 +174,8 @@ impl Workspace {
             ToUi::Event(Event::FileChanged { path, stamp }) => self.file_changed(&path, stamp, cx),
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
-            // The panels for languages and the debugger will use the others.
+            ToUi::Event(Event::Diagnostics { tool, path, items }) => self.problems_were_found(tool, path, items, cx),
+            // The debugger's panel will use the others.
             ToUi::Event(_) => {}
         }
     }
@@ -192,8 +196,8 @@ impl Workspace {
                 self.look_at_everything(cx);
             }
             Asked::List { path } => self.folder_was_listed(path, result, cx),
-            Asked::Open { path } => match result {
-                Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, window, cx),
+            Asked::Open { path, place } => match result {
+                Ok(Response::File { text, stamp }) => self.show_file(path, place, &text, stamp, window, cx),
                 Err(failure) => self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx),
                 Ok(_) => {}
             },

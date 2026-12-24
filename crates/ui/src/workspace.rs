@@ -13,15 +13,18 @@ use crate::editor::{Edited, Editor};
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
+use crate::panel::FIRST_HEIGHT;
+use crate::problems::Problems;
 use crate::theme::set_appearance;
 use crate::tree::Tree;
 use crate::{Link, trust};
 use gpui::{
-    App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, PromptLevel, ScrollHandle, Task, Window, prelude::*,
+    App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Task, Window,
+    prelude::*,
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc, time::Duration};
-use text::Buffer;
+use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
 const SYNC_DELAY: Duration = Duration::from_millis(50);
@@ -40,6 +43,9 @@ pub struct Workspace {
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
     pub(crate) tree: Tree,
+    pub(crate) problems: Problems,
+    /// How high the user wants the place for panels below the text. In a small window it is lower.
+    pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
     pub(crate) editors: Vec<Entity<Editor>>,
     /// The tab in front, as an index into `editors`. It means nothing while there are none.
@@ -91,6 +97,8 @@ impl Workspace {
             store: None,
             trusted: None,
             tree: Tree::new(cx),
+            problems: Problems::new(cx),
+            lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
             tabs_scroll: ScrollHandle::new(),
@@ -193,11 +201,24 @@ impl Workspace {
         });
     }
 
-    /// Shows the document of a file, and opens it if needed.
-    pub(crate) fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        match self.position(&path, cx) {
-            Some(index) => self.activate(index, window, cx),
-            None => self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx),
+    /// Shows the document of a file, and opens it if needed. The caret goes to `place`, or stays where it is.
+    pub(crate) fn open_file(
+        &mut self,
+        path: String,
+        place: Option<Point>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.position(&path, cx) else {
+            return self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path, place }, cx);
+        };
+        self.activate(index, window, cx);
+        if let Some(place) = place {
+            self.editors[index].update(cx, |editor, cx| {
+                // Whoever named the place may know an older text, where there was more.
+                let offset = editor.document.offset(place).unwrap_or(editor.document.len());
+                editor.go_to(offset, cx);
+            });
         }
     }
 
@@ -205,19 +226,21 @@ impl Workspace {
     pub(crate) fn show_file(
         &mut self,
         path: String,
+        place: Option<Point>,
         text: &str,
         stamp: Stamp,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.position(&path, cx).is_some() {
-            return self.open_file(path, window, cx); // It was asked for twice.
+        // If it was asked for twice, there is a tab by now.
+        if self.position(&path, cx).is_none() {
+            let Some(store) = self.store.clone() else { return };
+            self.add(Document::opened(path.clone(), text, stamp, store), None, window, cx);
+            self.sync_now(cx);
+            // News of a change since then may have come before the tab was there.
+            self.look(&self.editors[self.active].clone(), cx);
         }
-        let Some(store) = self.store.clone() else { return };
-        self.add(Document::opened(path, text, stamp, store), None, window, cx);
-        self.sync_now(cx);
-        // News of a change since then may have come before the tab was there.
-        self.look(&self.editors[self.active].clone(), cx);
+        self.open_file(path, place, window, cx);
     }
 
     pub(crate) fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -251,6 +274,7 @@ impl Workspace {
             workspace.watch_journals(cx);
         })
         .detach();
+        self.mark_problems(&editor, None, cx);
         self.editors.push(editor);
         self.activate(self.editors.len() - 1, window, cx);
     }
@@ -287,7 +311,7 @@ impl Workspace {
     }
 
     /// The tab of a file, if it is open.
-    fn position(&self, path: &str, cx: &App) -> Option<usize> {
+    pub(crate) fn position(&self, path: &str, cx: &App) -> Option<usize> {
         self.editors.iter().position(|editor| editor.read(cx).document.path() == Some(path))
     }
 
@@ -421,7 +445,13 @@ impl Workspace {
 
     /// If a document is not in its place yet, that did not work, and the next save asks for another one.
     fn forget_place(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let path = editor.update(cx, |editor, _| editor.document.forget_place());
+        let path = editor.update(cx, |editor, _| {
+            let path = editor.document.forget_place();
+            if path.is_some() {
+                editor.marks.clear(); // They belong to the place.
+            }
+            path
+        });
         self.tell_closed(path);
         self.watch_journals(cx);
         cx.notify();

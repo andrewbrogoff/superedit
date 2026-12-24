@@ -161,6 +161,7 @@ fn on_mac(key: &str) -> String {
         "ctrl-f4" => "cmd-w".into(),
         "alt-insert" => "cmd-n".into(),
         "alt-1" => "cmd-1".into(),
+        "alt-6" => "cmd-6".into(),
         "ctrl-end" => "cmd-down".into(),
         "ctrl-right" => "alt-right".into(),
         "shift-ctrl-right" => "shift-alt-right".into(),

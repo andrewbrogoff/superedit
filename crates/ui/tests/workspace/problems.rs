@@ -1,0 +1,352 @@
+//! What tools find in the code: the wavy lines, the panel below the text, and the way from one problem to the next.
+
+use crate::fake::{Fake, path};
+use crate::screen::{Screen, empty_folder};
+use gpui::{Hsla, Modifiers, MouseButton, OperatingSystem, Pixels, point, px, size};
+use proptest::prelude::*;
+use protocol::{Diagnostic, Event, Severity};
+use text::Point;
+
+/// Opens a window with one file in front.
+fn open(files: &[(&str, &str)]) -> (Fake, Screen) {
+    let fake = Fake::with_files(files);
+    let mut screen = fake.open(&empty_folder("problems"));
+    screen.double_click(&format!("tree:{}", files[0].0));
+    fake.work(&mut screen);
+    (fake, screen)
+}
+
+/// A problem in one line, from one column to another. Its message is `message`, and `severity` decides how bad it is.
+fn problem(severity: Severity, line: u32, columns: (u32, u32), message: &str) -> Diagnostic {
+    let place = |utf16| Point { line, utf16 };
+    let (start, end) = (place(columns.0), place(columns.1));
+    Diagnostic { start, end, severity, message: message.into(), source: "ty".into() }
+}
+
+fn error(line: u32, columns: (u32, u32), message: &str) -> Diagnostic {
+    problem(Severity::Error, line, columns, message)
+}
+
+fn report(fake: &Fake, screen: &mut Screen, tool: &str, file: &str, items: Vec<Diagnostic>) {
+    fake.say(Event::Diagnostics { tool: tool.into(), path: path(file), items }, screen);
+}
+
+/// The wavy lines, each with its line, its first column and its width in columns.
+fn waves(screen: &mut Screen) -> Vec<(i32, i32, i32)> {
+    let area = screen.cx.debug_bounds("text").unwrap();
+    screen.cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let mut waves = Vec::new();
+        for line in window.painted_underlines() {
+            // Four columns belong to the line number: it has one digit.
+            let x = line.bounds.origin.x.as_f32() / scale - f32::from(area.left()) - 4.0 * 7.8;
+            let y = line.bounds.origin.y.as_f32() / scale - f32::from(area.top());
+            let width = line.bounds.size.width.as_f32() / scale;
+            waves.push(((y / 22.0) as i32, (x / 7.8).round() as i32, (width / 7.8).round() as i32));
+        }
+        waves.sort();
+        waves
+    })
+}
+
+#[test]
+fn each_problem_has_a_wavy_line_under_its_text() {
+    let (fake, mut screen) = open(&[("a", "one two\nthree\n\nfour")]);
+    let across = Diagnostic { end: Point { line: 1, utf16: 2 }, ..error(0, (4, 0), "two lines") };
+    let items = vec![across, error(2, (0, 0), "missing"), error(3, (4, 4), "missing"), error(3, (1, 3), "in four")];
+    report(&fake, &mut screen, "ty", "a", items);
+    // Where something is missing, there is no text. It is one column wide then.
+    assert_eq!(waves(&mut screen), [(0, 4, 3), (1, 0, 2), (2, 0, 1), (3, 1, 2), (3, 4, 1)]);
+    report(&fake, &mut screen, "ty", "a", vec![]);
+    assert!(waves(&mut screen).is_empty());
+}
+
+#[test]
+fn an_error_looks_worse_than_a_warning_and_a_warning_worse_than_a_hint() {
+    let (fake, mut screen) = open(&[("a", "abcdef")]);
+    let severities = [Severity::Error, Severity::Warning, Severity::Info, Severity::Hint];
+    let items = severities.into_iter().zip(0..).map(|(severity, at)| problem(severity, 0, (at, at + 1), "x")).collect();
+    report(&fake, &mut screen, "ty", "a", items);
+    let mut waves = screen.cx.update(|window, _| window.painted_underlines());
+    waves.sort_by(|a, b| a.bounds.origin.x.as_f32().total_cmp(&b.bounds.origin.x.as_f32()));
+    let [error, warning, info, hint]: [Hsla; 4] =
+        waves.iter().map(|wave| wave.color).collect::<Vec<_>>().try_into().unwrap();
+    assert!(error.s > warning.s * 0.5 && error != warning && warning != info && info == hint);
+    assert!(waves.iter().all(|wave| wave.wavy == true.into()));
+    screen.press("alt-6");
+    for (name, message) in [("Error", 1), ("Warning", 2), ("Info", 3), ("Hint", 4)] {
+        assert!(screen.sees(&format!("problem:{name}:x:ty:a:1")), "{name}, number {message}");
+    }
+}
+
+/// The tool knows an older text, and the user types on.
+#[test]
+fn a_problem_moves_with_its_text() {
+    let (fake, mut screen) = open(&[("a", "one\ntwo\nsix")]);
+    report(&fake, &mut screen, "ty", "a", vec![error(1, (0, 3), "bad")]);
+    screen.press("alt-6 escape enter").type_text("12");
+    assert!(screen.sees("problem:Error:bad:ty:a:3") && waves(&mut screen) == [(2, 0, 3)]);
+    // In front of it, inside it, and behind it.
+    screen.press("down home").type_text("ab").press("right").type_text("c").press("end").type_text("d");
+    assert_eq!((screen.text().as_str(), waves(&mut screen)), ("\n12one\nabtcwod\nsix", vec![(2, 2, 4)]));
+}
+
+/// If it was deleted letter by letter, it may come back beside its place, but in its line.
+#[test]
+fn a_deleted_problem_is_gone_until_undo_brings_it_back() {
+    let deletions: [(&str, &str); 4] = [
+        ("the whole text", "ctrl-a backspace"),
+        ("letter by letter", "ctrl-end backspace backspace backspace backspace"),
+        ("typed over", "ctrl-a x y z"),
+        ("typed over a part", "ctrl-end shift-home x y"),
+    ];
+    for (what, keys) in deletions {
+        let (fake, mut screen) = open(&[("a", "one\n two")]);
+        report(&fake, &mut screen, "ty", "a", vec![error(1, (1, 4), "bad")]);
+        screen.press("alt-6 escape").press(keys);
+        assert!(waves(&mut screen).is_empty() && screen.sees("problems:0"), "{what}");
+        screen.press("ctrl-z").shows("one\n two");
+        let waves = waves(&mut screen);
+        assert!(matches!(waves[..], [(1, 0 | 1, _)]) && screen.sees("problem:Error:bad:ty:a:2"), "{what}: {waves:?}");
+    }
+}
+
+/// A problem whose text was replaced says nothing about the new text, however that gets edited.
+#[test]
+fn a_problem_does_not_come_back_with_another_text() {
+    let (fake, mut screen) = open(&[("a", "one\n two")]);
+    report(&fake, &mut screen, "ty", "a", vec![error(1, (1, 4), "bad")]);
+    screen.press("ctrl-a").type_text("12").press("ctrl-a").type_text("one three four");
+    assert!(waves(&mut screen).is_empty());
+}
+
+/// Undo puts another line at the place where the problem was.
+#[test]
+fn a_problem_does_not_come_back_with_a_line_that_was_deleted_after_it() {
+    let (fake, mut screen) = open(&[("a", "one\nthree\nfour")]);
+    report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 3), "bad")]);
+    screen.press("ctrl-x ctrl-x").shows("four").press("ctrl-z").shows("three\nfour");
+    assert!(waves(&mut screen).is_empty());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 40, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Each problem is about one word, and no edit types a word. So wherever such a word is, its problem must be, or be gone.
+    #[test]
+    fn a_problem_is_never_shown_in_a_wrong_line(
+        keys in prop::collection::vec(
+            prop::sample::select(vec![
+                "x", "enter", "backspace", "delete", "down", "ctrl-right", "shift-down", "shift-ctrl-right", "home",
+                "ctrl-a", "ctrl-x", "ctrl-z", "ctrl-z", "ctrl-shift-z", "ctrl ctrl-down",
+            ]),
+            1..40,
+        ),
+    ) {
+        let words = ["one", "two", "three", "four", "five"];
+        let (fake, mut screen) = open(&[("a", " one a\ntwo b\n\nc three\n four\nfive")]);
+        let at = [(0, 1), (1, 0), (3, 2), (4, 1), (5, 0)];
+        let problems = words.iter().zip(at);
+        let problems = problems.map(|(word, (line, start))| error(line, (start, start + word.len() as u32), word));
+        report(&fake, &mut screen, "ty", "a", problems.collect());
+        screen.press("alt-6 escape");
+        for key in &keys {
+            screen.press(key);
+            let text = screen.text();
+            for word in words {
+                let Some(place) = text.find(word).filter(|_| text.matches(word).count() == 1) else { continue };
+                let line = text[..place].matches('\n').count() + 1;
+                for other in (1..=text.matches('\n').count() + 1).filter(|other| *other != line) {
+                    prop_assert!(
+                        !screen.sees(&format!("problem:Error:{word}:ty:a:{other}")),
+                        "{word} is in line {line} and not in {other} of {text:?}, after {key}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_place_that_the_text_does_not_have_is_not_shown() {
+    let (fake, mut screen) = open(&[("a", "😀\nx"), ("b", "")]);
+    let too_long = Diagnostic { end: Point { line: 9, utf16: 0 }, ..error(1, (0, 0), "to the end") };
+    let items =
+        vec![error(7, (0, 1), "below"), error(0, (1, 2), "half an emoji"), too_long, error(0, (5, 9), "behind")];
+    report(&fake, &mut screen, "ty", "a", items);
+    screen.press("alt-6");
+    assert!(screen.sees("problems:2") && screen.sees("problem:Error:to the end:ty:a:2"));
+    assert_eq!(waves(&mut screen), [(0, 2, 1), (1, 0, 1)]);
+}
+
+/// There is one list for each tool and file.
+#[test]
+fn two_tools_report_on_one_file() {
+    let (fake, mut screen) = open(&[("a", "one\ntwo"), ("b", "")]);
+    report(&fake, &mut screen, "ty", "a", vec![error(1, (0, 3), "from ty")]);
+    screen.press("alt-6 escape enter"); // The place of the first one is no longer what ty said.
+    report(&fake, &mut screen, "ruff", "a", vec![error(0, (0, 0), "from ruff")]);
+    report(&fake, &mut screen, "ty", "b", vec![error(4, (0, 0), "elsewhere")]);
+    let all = ["problem:Error:from ty:ty:a:3", "problem:Error:from ruff:ty:a:1", "problem:Error:elsewhere:ty:b:5"];
+    assert!(all.iter().all(|problem| screen.sees(problem)));
+    report(&fake, &mut screen, "ruff", "a", vec![]);
+    assert!(screen.sees(all[0]) && !screen.sees(all[1]) && screen.sees(all[2]) && screen.sees("problems:2"));
+}
+
+#[test]
+fn a_file_that_is_opened_shows_the_problems_that_are_known() {
+    let (fake, mut screen) = open(&[("a", ""), ("b", "1\n2\n3")]);
+    report(&fake, &mut screen, "ty", "b", vec![error(2, (0, 1), "later"), error(1, (0, 1), "first")]);
+    screen.press("alt-6 down enter");
+    fake.work(&mut screen);
+    assert_eq!(waves(&mut screen), [(1, 0, 1), (2, 0, 1)]);
+    screen.type_text("!").shows("1\n2\n!3");
+}
+
+/// The lines are in the order of the files and of the text, whatever the order in which they came.
+#[test]
+fn the_keyboard_and_the_mouse_choose_a_problem_and_go_there() {
+    let (fake, mut screen) = open(&[("a", "1\n2\n3"), ("b", "1\n2")]);
+    report(&fake, &mut screen, "ty", "b", vec![error(1, (0, 1), "b2")]);
+    report(&fake, &mut screen, "ty", "a", vec![error(2, (0, 1), "a3"), error(0, (0, 1), "a1"), error(1, (0, 1), "a2")]);
+    screen.press("alt-6 down enter").type_text("!").shows("1\n!2\n3");
+    screen.press("alt-6 down enter").type_text("!").shows("1\n!2\n!3");
+    screen.press("alt-6 up up up enter").type_text("!").shows("!1\n!2\n!3");
+    screen.press("alt-6 down down down down down enter");
+    fake.work(&mut screen);
+    screen.type_text("!").shows("1\n!2");
+    screen.click("problem:Error:a2:ty:a:2").type_text("?").shows("!1\n!?2\n!3");
+    // The keyboard goes on from the line that was clicked.
+    screen.press("alt-6 down enter").type_text("?").shows("!1\n!?2\n!?3");
+}
+
+#[test]
+fn a_problem_that_is_solved_makes_room_for_the_next() {
+    let (fake, mut screen) = open(&[("a", "1\n2\n3")]);
+    report(&fake, &mut screen, "ty", "a", (0..3).map(|line| error(line, (0, 1), "x")).collect());
+    screen.press("alt-6 down down enter");
+    report(&fake, &mut screen, "ty", "a", (0..2).map(|line| error(line, (0, 1), "x")).collect());
+    screen.press("alt-6 enter").type_text("!").shows("1\n!2\n3");
+    report(&fake, &mut screen, "ty", "a", vec![]);
+    screen.press("alt-6 up down enter escape").type_text("?").shows("1\n!?2\n3");
+}
+
+#[test]
+fn f2_goes_around_the_problems_of_the_file() {
+    let (fake, mut screen) = open(&[("a", "one two\nthree"), ("b", "")]);
+    screen.press("f2 shift-f2").type_text("!").shows("!one two\nthree");
+    screen.press("backspace");
+    report(&fake, &mut screen, "ty", "a", vec![error(1, (2, 3), "third"), error(0, (4, 7), "second")]);
+    report(&fake, &mut screen, "ruff", "a", vec![error(0, (1, 2), "first")]);
+    report(&fake, &mut screen, "ty", "b", vec![error(0, (0, 0), "other file")]);
+    for (keys, caret) in [
+        ("f2", "caret:1:2"),
+        ("f2", "caret:1:5"),
+        ("f2", "caret:2:3"),
+        ("f2", "caret:1:2"),
+        ("shift-f2", "caret:2:3"),
+        ("shift-f2", "caret:1:5"),
+        ("right f2", "caret:2:3"),
+        ("right shift-f2", "caret:2:3"),
+    ] {
+        screen.press(keys);
+        assert!(screen.sees(caret), "{keys} goes to {caret}");
+    }
+    screen.press("alt-1 f2").type_text("!").shows("o!ne two\nthree");
+}
+
+/// What follows the place is in view too.
+#[test]
+fn a_jump_far_away_shows_what_is_around_the_place() {
+    let text = "x\n".repeat(500);
+    let (fake, mut screen) = open(&[("a", &text)]);
+    report(&fake, &mut screen, "ty", "a", (240..260).map(|line| error(line, (0, 1), "x")).collect());
+    screen.press("f2");
+    assert_eq!(waves_in_view(&mut screen), 6..=23, "the first problem is the seventh line in view");
+    screen.press("f2");
+    assert_eq!(waves_in_view(&mut screen), 6..=23, "the next one was in view already");
+}
+
+/// The lines in view that have a problem, counted from the upper end.
+fn waves_in_view(screen: &mut Screen) -> std::ops::RangeInclusive<i32> {
+    let waves = waves(screen);
+    waves[0].0..=waves[waves.len() - 1].0
+}
+
+#[test]
+fn the_panel_opens_and_closes_like_the_files() {
+    let (_, mut screen) = open(&[("a", "a")]);
+    assert!(!screen.sees("lower panel"));
+    screen.press("alt-6");
+    assert!(screen.sees("lower panel") && screen.sees("problems:0"));
+    screen.type_text("1").shows("a").press("escape").type_text("1").shows("1a");
+    assert!(screen.sees("lower panel"));
+    screen.press("alt-6 shift-escape").type_text("2").shows("12a");
+    assert!(!screen.sees("lower panel"));
+    screen.click("button:Problems").type_text("3").shows("12a").click("button:Problems").type_text("3").shows("123a");
+    assert!(!screen.sees("lower panel"));
+}
+
+#[test]
+fn without_a_folder_there_is_no_panel() {
+    let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("problems"));
+    screen.press("alt-6");
+    assert!(!screen.sees("lower panel") && !screen.sees("button:Problems"));
+}
+
+#[test]
+fn the_shortcuts_on_a_mac() {
+    let fake = Fake::with_files(&[("a", "a")]);
+    let mut screen = Screen::on(OperatingSystem::Mac, fake.connect(), &empty_folder("problems"));
+    screen.open_folder(crate::fake::FOLDER);
+    screen.cx.simulate_keystrokes("escape cmd-6");
+    assert!(screen.sees("lower panel"));
+}
+
+fn height(screen: &mut Screen) -> Pixels {
+    screen.cx.debug_bounds("lower panel").unwrap().size.height
+}
+
+/// The window is 600 high, and the status bar 30. The text and the bars keep 160.
+#[test]
+fn the_edge_can_be_dragged_within_limits() {
+    let (_, mut screen) = open(&[("a", "a")]);
+    screen.press("alt-6 escape");
+    assert_eq!(height(&mut screen), px(170.0));
+    for (mouse, expected) in [(270.0, 300.0), (1.0, 440.0), (599.0, 80.0), (370.0, 200.0)] {
+        let start = screen.place("edge of the lower panel").unwrap();
+        screen.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        for y in [f32::from(start.y) + 5.0, mouse] {
+            screen.cx.simulate_mouse_move(point(start.x, px(y)), MouseButton::Left, Modifiers::none());
+        }
+        screen.cx.simulate_mouse_up(point(start.x, px(mouse)), MouseButton::Left, Modifiers::none());
+        assert_eq!(height(&mut screen), px(expected), "dragged to {mouse}");
+    }
+    screen.type_text("1").shows("1a");
+    screen.cx.simulate_resize(size(px(400.0), px(300.0)));
+    assert_eq!(height(&mut screen), px(140.0));
+    screen.cx.simulate_resize(size(px(400.0), px(600.0)));
+    assert_eq!(height(&mut screen), px(200.0), "a small window only borrows from it");
+}
+
+/// The tools of the old backend are gone, and nobody will ever say that their problems are solved.
+#[test]
+fn a_new_backend_finds_the_problems_anew() {
+    let (fake, mut screen) = open(&[("a", "a"), ("b", "")]);
+    report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 1), "x")]);
+    report(&fake, &mut screen, "ty", "b", vec![error(0, (0, 1), "x")]);
+    screen.press("alt-6");
+    assert!(screen.sees("problems:2"));
+    fake.end(&mut screen);
+    assert!(screen.sees("problems:0") && waves(&mut screen).is_empty());
+}
+
+#[test]
+fn a_long_message_leaves_room_for_its_place() {
+    let (fake, mut screen) = open(&[("a", "a")]);
+    let message = "word\n".repeat(200);
+    report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 1), &message)]);
+    screen.press("alt-6").cx.simulate_resize(size(px(420.0), px(400.0)));
+    let place = screen.cx.debug_bounds("place of a problem").unwrap();
+    assert!(place.right() <= px(420.0) && place.left() > px(200.0), "{place:?}");
+}

@@ -22,7 +22,7 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
    [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
-   the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
+   the list of [`problems`](../crates/ui/src/problems.rs) below them, the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
    All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top.
 5. Closing the window ends the program, but first the user is asked about unsaved text. Then `finish_cleanup` closes the outbox of each backend, which
@@ -115,6 +115,17 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
+
+## Showing the problems in the code
+
+1. A tool of the backend reports all problems of a file, with a `Diagnostics` event. `problems_were_found` in [`problems`](../crates/ui/src/problems.rs)
+   keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem.
+2. The problem is about the text that the tool knew, so `Mark::follow` moves its mark along with every edit. If its text is deleted, it is
+   hidden, and shown again if Undo brings that text back.
+3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
+   For a file without a tab it takes the places from the list.
+4. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
+5. When the backend ends, all problems are forgotten. The new backend finds them again.
 
 ## Colouring code
 

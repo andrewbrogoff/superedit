@@ -12,6 +12,7 @@ use crate::font::code_font;
 use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
 use crate::mouse::Drag;
+use crate::problems::Mark;
 use crate::theme::theme;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyContext, ModifiersChangedEvent,
@@ -24,6 +25,9 @@ use std::{
     time::{Duration, Instant},
 };
 use text::{Buffer, Change, Edit, Group, MAX_BYTES, Motion, Point, Selection};
+
+/// A place out of view that the caret jumps to is shown below this many other lines, so that what follows it can be read too.
+const LINES_ABOVE: f64 = 6.0;
 
 /// Typing goes into one undo step until there is a pause this long.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -58,6 +62,8 @@ pub struct Editor {
     /// What was drawn last. The mouse needs it to know what it points at.
     pub(crate) screen: Screen,
     pub(crate) drag: Option<Drag>,
+    /// The problems of this document.
+    pub(crate) marks: Vec<Mark>,
 }
 
 /// Tells the workspace that the text of an editor has changed.
@@ -98,6 +104,7 @@ impl Editor {
             reveal: false,
             screen: Screen::default(),
             drag: None,
+            marks: Vec::new(),
         };
         editor.parse(cx);
         editor
@@ -125,6 +132,7 @@ impl Editor {
             if let Some(highlighter) = &mut self.highlighter {
                 highlighter.follow(change);
             }
+            self.marks.retain_mut(|mark| mark.follow(change));
             self.parse(cx);
             cx.emit(Edited);
         }
@@ -223,6 +231,15 @@ impl Editor {
     pub(crate) fn select(&mut self, selections: Vec<Selection>) {
         self.composing.clear();
         self.document.set_selections(selections).expect("the places come from the document itself");
+    }
+
+    /// Puts the caret at a place that is far from where the user was.
+    pub(crate) fn go_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.select(vec![caret(offset)]);
+        if self.screen.place_of(offset).is_none() {
+            self.top = f64::from(self.line_of(offset)) - LINES_ABOVE;
+        }
+        self.moved(cx);
     }
 
     fn move_carets(&mut self, action: &Move, _: &mut Window, cx: &mut Context<Self>) {
@@ -495,6 +512,7 @@ impl Render for Editor {
             context.add(keys::ADDING_CARETS);
         }
         div()
+            .debug_selector(|| "text".into())
             .size_full()
             .bg(rgb(theme(cx).background))
             .font(code_font())

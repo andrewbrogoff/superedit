@@ -10,6 +10,7 @@ mod keys;
 mod panel;
 #[path = "../shared/picture.rs"]
 mod picture;
+mod problems;
 mod questions;
 mod random;
 mod real;

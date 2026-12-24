@@ -197,8 +197,13 @@ impl Fake {
 
     /// Sends news as it is, true or not.
     pub fn say(&self, event: Event, screen: &mut Screen) {
-        self.state().running.as_mut().unwrap().send.try_send(ToUi::Event(event)).unwrap();
+        self.send(event);
         screen.cx.run_until_parked();
+    }
+
+    /// The same, for a window that is not a [`Screen`].
+    pub fn send(&self, event: Event) {
+        self.state().running.as_mut().unwrap().send.try_send(ToUi::Event(event)).unwrap();
     }
 
     /// Another program writes a file, or deletes it.

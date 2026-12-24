@@ -56,7 +56,7 @@ fn a_screen_reader_hears_the_name_of_every_button() {
     names.sort();
     assert_eq!(
         names,
-        ["Close", "Close", "Close", "Files", "Maximise or restore", "Minimise", "New file", "Trust…"],
+        ["Close", "Close", "Close", "Files", "Maximise or restore", "Minimise", "New file", "Problems", "Trust…"],
         "the window and two tabs can be closed"
     );
 }

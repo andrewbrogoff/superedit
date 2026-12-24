@@ -13,12 +13,15 @@ pub(crate) const EDITOR: &str = "Editor";
 // The editor has this name too while the user holds the key that adds carets.
 pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
+pub(crate) const PROBLEMS: &str = "Problems";
 pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
-actions!(tree, [SelectAbove, SelectBelow, OpenSelected, OpenFolder, CloseFolder, LeavePanel, HidePanel]);
+actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
+actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
+actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
 /// Moves every caret.
@@ -78,13 +81,15 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    bind_in(TREE, "up", SelectAbove, cx);
-    bind_in(TREE, "down", SelectBelow, cx);
+    for panel in [TREE, PROBLEMS] {
+        bind_in(panel, "up", SelectAbove, cx);
+        bind_in(panel, "down", SelectBelow, cx);
+        bind_in(panel, "enter", OpenSelected, cx);
+        bind_in(panel, "escape", LeavePanel, cx);
+        bind_in(panel, "shift-escape", HidePanel, cx);
+    }
     bind_in(TREE, "right", OpenFolder, cx);
     bind_in(TREE, "left", CloseFolder, cx);
-    bind_in(TREE, "enter", OpenSelected, cx);
-    bind_in(TREE, "escape", LeavePanel, cx);
-    bind_in(TREE, "shift-escape", HidePanel, cx);
 
     for (key, back_key) in [("tab", "shift-tab"), ("right", "left"), ("down", "up")] {
         bind_in(QUESTION, key, NextAnswer, cx);
@@ -132,6 +137,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-}", NextTab, cx);
         bind_in(WORKSPACE, "cmd-{", PreviousTab, cx);
         bind_in(WORKSPACE, "cmd-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
     } else {
         bind_in(WORKSPACE, "ctrl-f4", CloseTab, cx);
@@ -140,9 +146,12 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-right", NextTab, cx);
         bind_in(WORKSPACE, "alt-left", PreviousTab, cx);
         bind_in(WORKSPACE, "alt-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
     }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
+    bind_in(WORKSPACE, "f2", NextProblem, cx);
+    bind_in(WORKSPACE, "shift-f2", PreviousProblem, cx);
     bind_in(WORKSPACE, "ctrl-tab", NextTab, cx);
     bind_in(WORKSPACE, "ctrl-shift-tab", PreviousTab, cx);
     bind_in(WORKSPACE, "tab", NextButton, cx);

@@ -1,11 +1,14 @@
-//! The stripe at the left edge of the window, with an icon for each panel, and the panel beside it.
+//! The stripe at the left edge of the window, with an icon for each panel, the panel beside it, and the place for panels below the text.
 
 use crate::button::sign_button;
-use crate::icon::{FOLDER, PLUS, icon};
-use crate::keys::{FilesPanel, NewFile};
+use crate::icon::{FOLDER, Icon, PLUS, WARNING, icon};
+use crate::keys::{FilesPanel, NewFile, ProblemsPanel};
 use crate::theme::theme;
 use crate::workspace::Workspace;
-use gpui::{Context, CursorStyle, DragMoveEvent, Empty, FontWeight, Pixels, Toggled, Window, div, prelude::*, px, rgb};
+use gpui::{
+    Action, App, Context, CursorStyle, Div, DragMoveEvent, Empty, FontWeight, Pixels, Stateful, Toggled, Window, div,
+    prelude::*, px, rgb,
+};
 
 const STRIPE: Pixels = px(44.0);
 const ICON: Pixels = px(16.0);
@@ -16,27 +19,53 @@ const LEAST_WIDTH: Pixels = px(120.0);
 /// What a wide panel leaves for the text.
 const LEAST_TEXT: Pixels = px(200.0);
 
+/// The height of the place below the text until the user drags its edge.
+pub(crate) const FIRST_HEIGHT: Pixels = px(170.0);
+const LEAST_HEIGHT: Pixels = px(80.0);
+/// What a high panel leaves for the text and the bars.
+const LEAST_ABOVE: Pixels = px(160.0);
+
 /// What the user drags to make the panel wider or narrower.
 struct Edge;
+
+/// What the user drags to make the place below the text higher or lower.
+struct UpperEdge;
 
 /// The width that a panel can have in this window. It is never less than the least, also in a very small window.
 fn within_limits(width: Pixels, window: &Window) -> Pixels {
     width.min(window.viewport_size().width - STRIPE - LEAST_TEXT).max(LEAST_WIDTH)
 }
 
+fn height_within_limits(height: Pixels, window: &Window) -> Pixels {
+    height.min(window.viewport_size().height - LEAST_ABOVE).max(LEAST_HEIGHT)
+}
+
+/// An icon of the stripe. It shows whether its panel is open.
+fn stripe_button(
+    id: &'static str,
+    name: &'static str,
+    shortcut: &dyn Action,
+    lines: Icon,
+    is_shown: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = theme(cx);
+    let colour = if is_shown { theme.accent } else { theme.faint_text };
+    sign_button(id, name, Some(shortcut), icon(lines, ICON, colour), cx)
+        .size(px(32.0))
+        .rounded_lg()
+        .aria_toggled(if is_shown { Toggled::True } else { Toggled::False })
+        .when(is_shown, |button| button.bg(rgb(theme.chosen)))
+}
+
 impl Workspace {
     pub(crate) fn render_stripe(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
-        let is_shown = self.tree.is_shown;
-        let colour = if is_shown { theme.accent } else { theme.faint_text };
-        let files = sign_button("files", "Files", Some(&FilesPanel), icon(FOLDER, ICON, colour), cx)
-            .size(px(32.0))
-            .rounded_lg()
-            .aria_toggled(if is_shown { Toggled::True } else { Toggled::False })
-            .when(is_shown, |button| button.bg(rgb(theme.chosen)))
+        let files = stripe_button("files", "Files", &FilesPanel, FOLDER, self.tree.is_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.files_panel(&FilesPanel, window, cx)));
-        let stripe = div().w(STRIPE).flex_none().flex().flex_col().items_center().py(px(6.0));
-        stripe.border_r_1().border_color(rgb(theme.border)).child(files)
+        let problems = stripe_button("problems", "Problems", &ProblemsPanel, WARNING, self.problems.is_shown, cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.problems_panel(&ProblemsPanel, window, cx)));
+        let stripe = div().w(STRIPE).flex_none().flex().flex_col().justify_between().items_center().py(px(6.0));
+        stripe.border_r_1().border_color(rgb(theme(cx).border)).child(files).child(problems)
     }
 
     pub(crate) fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -73,6 +102,43 @@ impl Workspace {
             .border_color(rgb(theme.border))
             .child(head.child(title).child(new_file))
             .child(self.render_tree(cx))
+            .child(edge)
+    }
+
+    /// Puts a panel in the place below the text, with an edge to drag.
+    pub(crate) fn render_lower_panel(
+        &self,
+        title: impl IntoElement,
+        content: impl IntoElement,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let edge = div()
+            .id("upper edge")
+            .debug_selector(|| "edge of the lower panel".into())
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(px(5.0))
+            .occlude() // Or a click would give the keyboard to the panel.
+            .cursor(CursorStyle::ResizeRow)
+            .on_drag(UpperEdge, |_, _, _, cx| cx.new(|_| Empty));
+        div()
+            .debug_selector(|| "lower panel".into())
+            .relative()
+            .h(height_within_limits(self.lower_height, window))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(rgb(theme(cx).border))
+            .on_drag_move(cx.listener(|workspace, event: &DragMoveEvent<UpperEdge>, window, cx| {
+                workspace.lower_height = height_within_limits(event.bounds.bottom() - event.event.position.y, window);
+                cx.notify();
+            }))
+            .child(div().h(px(36.0)).flex_none().flex().items_center().gap_2().pl(px(18.0)).child(title))
+            .child(content)
             .child(edge)
     }
 }

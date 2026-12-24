@@ -5,6 +5,7 @@
 
 use crate::highlight::Syntax;
 use gpui::{App, Global, WindowAppearance};
+use protocol::Severity;
 
 pub(crate) struct Theme {
     /// Behind the document.
@@ -22,6 +23,9 @@ pub(crate) struct Theme {
     pub accent: u32,
     /// Behind what the user has to know.
     pub notice: u32,
+    /// For a problem in the code that is surely one, and for one that may be.
+    pub error: u32,
+    pub warning: u32,
     pub text: u32,
     /// For what matters less.
     pub faint_text: u32,
@@ -49,6 +53,8 @@ const SLATE_DARK: Theme = Theme {
     button: 0x2e313b,
     accent: 0xa3adff,
     notice: 0x3d3520,
+    error: 0xff8b8b,
+    warning: 0xf2b37e,
     text: 0xe4e5eb,
     faint_text: 0x9da0ae,
     caret_line: 0x212228,
@@ -72,6 +78,8 @@ const SLATE_LIGHT: Theme = Theme {
     button: 0xe4e6ec,
     accent: 0x4a54d4,
     notice: 0xfdf1d0,
+    error: 0xc02832,
+    warning: 0xa0480a,
     text: 0x1d1e24,
     faint_text: 0x60626e,
     caret_line: 0xf6f7fb,
@@ -87,6 +95,14 @@ const SLATE_LIGHT: Theme = Theme {
 };
 
 impl Theme {
+    pub fn severity(&self, severity: Severity) -> u32 {
+        match severity {
+            Severity::Error => self.error,
+            Severity::Warning => self.warning,
+            Severity::Info | Severity::Hint => self.faint_text,
+        }
+    }
+
     pub fn code(&self, syntax: Syntax) -> u32 {
         match syntax {
             Syntax::Plain => self.text,

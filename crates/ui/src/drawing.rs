@@ -9,7 +9,7 @@ use crate::line::{Line, Look, column_width};
 use crate::theme::{Theme, theme};
 use gpui::{
     Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, MouseButton, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Window, canvas, fill, point, prelude::*, px, rgb, size,
+    Pixels, Point, UnderlineStyle, Window, canvas, fill, point, prelude::*, px, rgb, size,
 };
 use std::ops::Range;
 use text::Selection;
@@ -28,6 +28,9 @@ const CUT_OFF: &str = " … this line is too long to show in full";
 
 /// The columns beside the line numbers: one before them and two behind.
 const GUTTER_COLUMNS: usize = 3;
+
+/// How far above the lower end of a line the wavy line under a problem starts.
+const WAVE: Pixels = px(4.0);
 
 const CARET_WIDTH: Pixels = px(2.0);
 
@@ -214,6 +217,7 @@ impl Editor {
                 let end = point(origin.x + row.line.width(), row.top);
                 plain_line(row.mark(), theme.line_number, window).paint(end, window, cx);
             }
+            self.paint_marks(theme, window);
             if self.focus.is_focused(window) {
                 self.paint_carets(theme, window);
             }
@@ -260,6 +264,30 @@ impl Editor {
                 let origin = point(self.screen.text_left() + left, row.top);
                 let selected = Bounds::new(origin, size(right - left, self.screen.line_height));
                 window.paint_quad(fill(selected, rgb(theme.selection)));
+            }
+        }
+    }
+
+    /// Draws a wavy line under each problem.
+    fn paint_marks(&self, theme: &Theme, window: &mut Window) {
+        for mark in self.marks.iter().filter(|mark| mark.is_visible()) {
+            let style = UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(rgb(theme.severity(mark.found.severity)).into()),
+                wavy: true,
+            };
+            for row in &self.screen.rows {
+                if mark.range.start > row.end || mark.range.end < row.start {
+                    continue;
+                }
+                let part = clip(&mark.range, row.start..row.start + row.line.len());
+                let left = row.line.x(part.start);
+                let mut width = row.line.x(part.end) - left;
+                if mark.range.is_empty() {
+                    width = column_width(window); // Such as where something is missing.
+                }
+                let origin = point(self.screen.text_left() + left, row.top + self.screen.line_height - WAVE);
+                window.paint_underline(origin, width, &style);
             }
         }
     }

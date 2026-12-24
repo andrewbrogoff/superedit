@@ -1,12 +1,13 @@
 //! Dark and light: that the window follows the system, and that everything in it can be read.
 
-use crate::fake::{FOLDER, Fake, NOT_TEXT};
+use crate::fake::{FOLDER, Fake, NOT_TEXT, path};
 use crate::picture::{ICON, Picture, Studio, contrast};
 use crate::screen::{Screen, empty_folder};
 use gpui::{
     AnyWindowHandle, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point, VisualContext,
     WindowAppearance, px, size,
 };
+use protocol::{Diagnostic, Event, Severity};
 use std::path::Path;
 use std::time::Duration;
 use ui::Workspace;
@@ -48,6 +49,7 @@ impl Window {
         for key in keys.split(' ') {
             let key = match key {
                 "alt-1" if cfg!(target_os = "macos") => "cmd-1",
+                "alt-6" if cfg!(target_os = "macos") => "cmd-6",
                 "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
                 _ => key,
             };
@@ -56,6 +58,19 @@ impl Window {
             self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
             self.fake.work_with(|| self.studio.cx.run_until_parked());
         }
+    }
+
+    /// Shows the panel with one problem of each kind.
+    fn find_problems(&mut self) {
+        let place = |utf16| text::Point { line: 1, utf16 };
+        let severities = [Severity::Error, Severity::Warning, Severity::Info, Severity::Hint];
+        let items = severities.map(|severity| {
+            let message = "it is wrong".into();
+            Diagnostic { start: place(0), end: place(2), severity, message, source: "rustc".into() }
+        });
+        let found = Event::Diagnostics { tool: "rust-analyzer".into(), path: path("a.rs"), items: items.into() };
+        self.fake.send(found);
+        self.press("alt-6");
     }
 
     /// Goes from the question to a window with a coloured, unsaved document, a chosen file in the tree, and lines at the bottom.
@@ -107,6 +122,9 @@ fn everything_in_the_window_is_easy_to_read_in_both_themes() {
         ]);
         window.fill();
         window.is_easy_to_read(&["●", "×", "only text can be opened", "Dismiss", "fn area"]);
+        window.find_problems();
+        window.is_easy_to_read(&["Problems", "Error", "Warning", "Hint", "it is wrong", "a.rs:2"]);
+        window.press("alt-6");
         let sign = window.picture().glyphs.iter().find(|glyph| glyph.character == '×').unwrap().place;
         window.point_at(sign);
         window.studio.cx.advance_clock(Duration::from_secs(1));
@@ -155,6 +173,8 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
     follows(&mut window);
     window.press("escape ctrl-a");
     follows(&mut window);
+    window.find_problems();
+    follows(&mut window);
 }
 
 /// GPUI's test window is always light, and nobody can tell it to change. But it can say that something has changed.
@@ -180,7 +200,12 @@ fn icons_are_painted_on_their_buttons() {
     let corners = glyphs.iter().filter(|glyph| glyph.character == ICON).map(|glyph| glyph.place);
     let mut corners: Vec<_> = corners.map(|place| (f32::from(place.x), f32::from(place.y))).collect();
     corners.sort_by(|one, other| one.0.total_cmp(&other.0));
-    let expected = [("the folder", 16.0, 17.0), ("the arrow of src", 62.5, 50.0), ("the plus", 194.5, 13.5)];
+    let expected = [
+        ("the triangle", 14.4, 501.2),
+        ("the folder", 16.0, 17.0),
+        ("the arrow of src", 62.5, 50.0),
+        ("the plus", 194.5, 13.5),
+    ];
     assert_eq!(corners.len(), expected.len());
     for ((x, y), (name, expected_x, expected_y)) in corners.into_iter().zip(expected) {
         assert!((x - expected_x).abs() < 1.5 && (y - expected_y).abs() < 1.5, "{name} is at {x}, {y}");

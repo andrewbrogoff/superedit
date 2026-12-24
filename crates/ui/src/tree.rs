@@ -222,7 +222,7 @@ impl Workspace {
         let Some(Row { path, is_dir, .. }) = self.tree.rows.get(index) else { return };
         let path = path.clone();
         if !is_dir {
-            self.open_file(path, window, cx);
+            self.open_file(path, None, window, cx);
         } else if self.tree.open.remove(&path).is_none() {
             self.tree.open.insert(path.clone(), None);
             self.folder_changed(path, cx);

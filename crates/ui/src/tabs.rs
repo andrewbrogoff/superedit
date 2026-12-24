@@ -64,6 +64,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::files_panel))
+            .on_action(cx.listener(Self::problems_panel))
+            .on_action(cx.listener(Self::next_problem))
+            .on_action(cx.listener(Self::previous_problem))
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // Otherwise a click beside the document would take the keyboard away from it.
@@ -75,8 +78,22 @@ impl Render for Workspace {
                     .min_h_0()
                     .flex()
                     .when(self.store.is_some(), |row| row.child(self.render_stripe(cx)))
-                    .when(self.tree.is_shown, |row| row.child(self.render_panel(window, cx)))
-                    .child(self.render_documents(cx)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .when(self.tree.is_shown, |row| row.child(self.render_panel(window, cx)))
+                                    .child(self.render_documents(cx)),
+                            )
+                            .when(self.problems.is_shown, |column| column.child(self.render_problems(window, cx))),
+                    ),
             )
             .child(self.render_notices(cx))
             .child(self.render_status(cx))
