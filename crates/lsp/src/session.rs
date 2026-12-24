@@ -558,8 +558,10 @@ impl Session {
         if is_outdated_rename || self.changed_since(&question.at.path, question.clock) {
             return Err(Failure::Stale.into());
         }
-        let warning =
-            if question.is_rename() { self.server.warning(&self.loading, question.finds_project) } else { None };
+        let warning = question
+            .is_rename()
+            .then(|| self.server.warning(&self.loading, Path::new(&question.at.path), question.finds_project))
+            .flatten();
         let answer = answer.map_err(|error| match (error.is_content_modified(), &warning) {
             (true, _) => Failure::Stale,
             (false, None) => Failure::Failed(error.message),

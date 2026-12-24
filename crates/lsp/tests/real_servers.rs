@@ -595,6 +595,21 @@ fn every_kind_of_zig_name_is_renamed() {
     editor.rename_everywhere("a.zig", "local", "bar", &["a.zig"]);
 }
 
+/// `zig init` makes such a project. ZLS searches only the module of the file itself, so it misses who uses that module.
+#[test]
+fn zig_with_several_modules_warns() {
+    let build = "pub fn build(b: *@import(\"std\").Build) void {\n\
+                 const lib = b.createModule(.{ .root_source_file = b.path(\"lib.zig\"), .target = b.graph.host });\n\
+                 const main = b.createModule(.{ .root_source_file = b.path(\"main.zig\"), .target = b.graph.host });\n\
+                 main.addImport(\"lib\", lib);\n\
+                 b.installArtifact(b.addExecutable(.{ .name = \"program\", .root_module = main }));\n}\n";
+    let main = "const lib = @import(\"lib\");\npub fn main() void { lib.foo(); }\n";
+    let files = [("build.zig", build), ("main.zig", main), ("lib.zig", ZIG.definition_text)];
+    let mut editor = Editor::start(ZIG.command, &files);
+    editor.open(&["lib.zig"]);
+    rename_with_warning(&mut editor, "lib.zig", "other modules", &["lib.zig"]);
+}
+
 #[test]
 fn a_zig_project_below_the_open_folder_counts() {
     let b = (ZIG.user_text)(0, true);

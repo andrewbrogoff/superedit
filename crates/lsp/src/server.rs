@@ -92,7 +92,7 @@ impl Server {
     }
 
     /// Why a rename may have missed files, and how to fix that.
-    pub fn warning(self, loading: &Loading, finds_project: bool) -> Option<String> {
+    pub fn warning(self, loading: &Loading, file: &Path, finds_project: bool) -> Option<String> {
         let trouble = loading.trouble.as_ref();
         match self {
             Self::Ty => None,
@@ -109,9 +109,15 @@ impl Server {
                  Your build tool can write one. With CMake, use -DCMAKE_EXPORT_COMPILE_COMMANDS=ON."
                     .into()
             }),
-            Self::Zls => trouble.filter(|_| finds_project).map(|_| {
+            Self::Zls if !finds_project => None,
+            Self::Zls if trouble.is_some() => Some(
                 "Other files may have been missed, because zls could not load build.zig. \
                  Try again. If that does not help, check that `zig` is on your PATH, and run `zig build` to see why."
+                    .into(),
+            ),
+            Self::Zls => has_several_modules(file).then(|| {
+                "Files in other modules may have been missed, because zls does not look for them. \
+                 Run `zig build` to see whether anything still uses the old name."
                     .into()
             }),
         }
@@ -161,6 +167,14 @@ impl Loading {
     pub fn must_start_again(&mut self) -> bool {
         self.finished && mem::take(&mut self.crashed) && self.crashes < TOO_MANY_CRASHES
     }
+}
+
+/// Whether the project has more than one module. ZLS searches the one that a file belongs to, but not those that import it.
+fn has_several_modules(file: &Path) -> bool {
+    let builds = file.ancestors().skip(1).map(|folder| folder.join("build.zig")).filter(|build| build.is_file());
+    let texts = builds.filter_map(|build| std::fs::read_to_string(build).ok());
+    // Every module names its first file this way.
+    texts.map(|text| text.matches("root_source_file").count()).sum::<usize>() > 1
 }
 
 /// How a source file is compiled. clangd refuses the whole list if one entry has anything else in it.
