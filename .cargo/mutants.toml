@@ -1,19 +1,18 @@
 # Settings for mutation testing, which breaks the code on purpose to check that the tests notice.
-
-# Run the tests of every crate each time: the program in `app` is what tests the window in `ui`.
-test_workspace = true
+#
+# Each break faces the tests of its own crate, which is the default. Do not set `test_workspace`: it runs the tests of all
+# crates, but in a time limit measured with those of one. Then breaks run out of time, and that counts as noticed.
 
 # Programs that only help the tests are not worth breaking.
 exclude_globs = ["crates/*/tests/**"]
 
 exclude_re = [
-    # `--smoke` says when everything can be seen. If it never does, the window test of `app` fails.
-    # If it does too early, that only shows in the picture that CI takes, which a person looks at.
-    'replace Editor::is_coloured -> bool with true$',
-    'replace Tree::is_listed -> bool with true$',
-    'replace Workspace::is_complete -> bool with true$',
-    'replace && with \|\| in Workspace::is_complete$',
-    'replace && with \|\| in show_code$',
+    # The program in `app` tests that the window opens, and `--smoke`, which says when everything can be seen. If it says so
+    # too early, that only shows in the picture that CI takes, which a person looks at.
+    'crates/ui/src/lib\.rs.*(replace run with|in run$|show_code)',
+    'Editor::is_coloured',
+    'Tree::is_listed',
+    'Workspace::is_complete',
     # The test windows of GPUI cannot make the dialog for a new file fail.
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
 ]
