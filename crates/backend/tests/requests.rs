@@ -39,7 +39,9 @@ fn tools_are_refused_until_the_open_folder_is_trusted() {
     assert!(matches!(interface.ask(Request::ReadFile { path }), Ok(Response::File { .. })));
 
     interface.open(&trusted, true);
-    for answer in answers(&mut interface) {
+    let [language, others @ ..] = answers(&mut interface);
+    assert_eq!(language, Err(Failure::Stale), "the document is not open");
+    for answer in others {
         assert!(matches!(answer, Err(Failure::Unsupported(_))), "{answer:?}");
     }
     // Trust belongs to one folder. It does not carry over to the next.
