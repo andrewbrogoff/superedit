@@ -1,0 +1,59 @@
+//! Finds the outside programs superedit works with, such as language servers.
+//!
+//! Most are found on `PATH`. The user can name others in `.config/superedit/tools.json` in their home folder, on every system:
+//!
+//! ```json
+//! { "js-debug": ["node", "/opt/js-debug/src/dapDebugServer.js"] }
+//! ```
+//!
+//! That is needed for tools that are not on `PATH`, and on macOS, where apps do not get the `PATH` of the terminal.
+//! The opened folder is never searched, because a stranger's project could bring its own program.
+
+use protocol::ToolCommand;
+use std::collections::HashMap;
+use std::env;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::Path;
+
+/// Finds out how to start a tool: the user's own setting for `name`, or else the program `name` on `PATH` with `args`.
+///
+/// The error tells the user what is wrong.
+pub fn find_tool(name: &str, args: &[&str]) -> Result<ToolCommand, String> {
+    let usual_command = || [&[name], args].concat().into_iter().map(String::from).collect();
+    let command = users_command(name)?.unwrap_or_else(usual_command);
+    let (program, args) = command.split_first().ok_or(format!("tools.json gives no program for {name}"))?;
+    let program = if Path::new(program).is_absolute() {
+        program.clone()
+    } else {
+        find_on_path(program).ok_or(format!("{program} was not found on PATH"))?
+    };
+    Ok(ToolCommand { program, args: args.to_vec() })
+}
+
+/// Reads the user's setting for one tool: the program and its arguments.
+fn users_command(name: &str) -> Result<Option<Vec<String>>, String> {
+    let Some(home) = env::home_dir() else { return Ok(None) };
+    let file = home.join(".config/superedit/tools.json");
+    let read = || -> io::Result<HashMap<String, Vec<String>>> { Ok(serde_json::from_slice(&fs::read(&file)?)?) };
+    match read() {
+        Ok(mut commands) => Ok(commands.remove(name)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", file.display())),
+    }
+}
+
+fn find_on_path(program: &str) -> Option<String> {
+    let path = env::var_os("PATH")?;
+    // On Windows, tools can also be `.cmd` files, as npm makes them, or `.bat` files. The user's setting may name the ending.
+    let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };
+    env::split_paths(&path)
+        // An entry like "." would mean a different folder each time, perhaps the opened one.
+        .filter(|folder| folder.is_absolute())
+        .flat_map(|folder| endings.iter().map(move |ending| folder.join(format!("{program}{ending}"))))
+        // Windows cannot start a file without an ending. pyenv has a `python` for other shells beside its `python.bat`.
+        .find(|file| file.is_file() && (cfg!(unix) || file.extension().is_some()))?
+        .into_os_string()
+        .into_string()
+        .ok()
+}

@@ -1,0 +1,249 @@
+//! What can only be shown with a backend in a process of its own: being killed, frozen, or started with other settings.
+//!
+//! Cargo runs this file as a plain program. With an argument it is the backend, and without one it is the test.
+
+mod support;
+
+use protocol::{Event, Failure, Request, ToolState};
+use std::hash::{BuildHasher, RandomState};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+use std::{env, fs, io, thread};
+use support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of, wait_for_writing};
+
+fn main() {
+    let arguments: Vec<_> = env::args().skip(1).collect();
+    match &arguments[..] {
+        [role] if role == "backend" => backend::run(io::stdin(), io::stdout()).unwrap(),
+        [role, name] if role == "find" => println!("{:?}", backend::find_tool(name, &["--stdio"])),
+        _ => run_tests(),
+    }
+}
+
+fn run_tests() {
+    let mut tests: Vec<(&str, fn())> = vec![
+        ("a_backend_killed_while_saving_leaves_the_old_file_or_the_new_one", killed_while_saving),
+        ("tools_are_found_on_path_or_in_the_users_settings", finding_tools),
+    ];
+    if cfg!(unix) {
+        tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
+    }
+    if cfg!(target_os = "linux") {
+        tests.push(("the_user_hears_that_changes_were_lost", lost_changes));
+    }
+    #[cfg(target_os = "linux")]
+    tests.push(("a_file_whose_group_cannot_be_kept_opens_to_nobody_new", foreign_group));
+    // All at once. A failure ends the program with an error when the scope ends.
+    thread::scope(|scope| {
+        for (name, test) in tests {
+            thread::Builder::new().name(name.into()).spawn_scoped(scope, test).unwrap();
+        }
+    });
+}
+
+fn this_program() -> Command {
+    Command::new(env::current_exe().unwrap())
+}
+
+fn start_backend() -> (Child, Interface) {
+    start(this_program().arg("backend"))
+}
+
+fn start(program: &mut Command) -> (Child, Interface) {
+    let mut child = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let interface = Interface::new(child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    (child, interface)
+}
+
+fn end(mut child: Child, mut interface: Interface) {
+    interface.close();
+    assert!(child.wait().unwrap().success());
+}
+
+/// Kills the backend at a random moment of a save, many times. Then a new one gets the same save again, as after a real crash.
+fn killed_while_saving() {
+    let folder = empty_folder("killed");
+    let file = folder.join("file.txt");
+    // Large, so that writing takes a while. Each text has its own letter, so a mix would show.
+    let text = |round: u8| char::from(b'a' + round % 26).to_string().repeat(1 << 20);
+    let mut old = text(0);
+
+    let (child, mut interface) = start_backend();
+    let id = interface.request(save_request(&file, &old, None));
+    let begin = Instant::now();
+    assert!(interface.answer(id) == saved(&old));
+    let time_of_a_save = begin.elapsed();
+    end(child, interface);
+
+    for round in 1..=40 {
+        let new = text(round);
+        let save = save_request(&file, &new, Some(stamp(&old)));
+        let (mut child, mut interface) = start_backend();
+        // The first answer shows that the backend runs, so that the kill does not hit its start.
+        interface.ask(Request::ReadDir { path: text_of(&folder) }).unwrap();
+        interface.request(save.clone());
+        let part = RandomState::new().hash_one(round) % 1000;
+        let kill_at = Instant::now() + time_of_a_save * part as u32 / 1000;
+        // Look all the time, because a mix that exists for a moment is one that a kill can leave behind.
+        while Instant::now() < kill_at {
+            check_is_whole(&file, &old, &new);
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        check_is_whole(&file, &old, &new);
+
+        let (child, mut interface) = start_backend();
+        assert!(interface.ask(save) == saved(&new), "round {round}: the repeated save failed");
+        end(child, interface);
+        assert!(fs::read_to_string(&file).unwrap() == new);
+        old = new;
+    }
+}
+
+fn check_is_whole(file: &Path, old: &str, new: &str) {
+    let disk = fs::read_to_string(file).unwrap();
+    assert!(disk == old || disk == new, "a mix of {} bytes", disk.len());
+}
+
+fn finding_tools() {
+    let folder = empty_folder("tools");
+    let [first, second, home] = ["first", "second", "home"].map(|name| folder.join(name));
+    let settings = home.join(".config/superedit");
+    for new in [&first, &second, &settings] {
+        fs::create_dir_all(new).unwrap();
+    }
+    let windows = cfg!(windows);
+    let on_both = if windows { "both.exe" } else { "both" };
+    fs::write(first.join(on_both), "").unwrap();
+    fs::write(second.join(on_both), "").unwrap();
+    // How npm installs a tool on Windows: the file without an ending is for other systems and cannot be started there.
+    let from_npm = if windows { "from-npm.cmd" } else { "from-npm" };
+    fs::write(second.join("from-npm"), "").unwrap();
+    fs::write(second.join(from_npm), "").unwrap();
+    fs::create_dir(first.join("from-npm.exe")).unwrap();
+    // pyenv does the same with a `.bat` file.
+    let from_pyenv = if windows { "from-pyenv.bat" } else { "from-pyenv" };
+    fs::write(second.join(from_pyenv), "").unwrap();
+    if windows {
+        fs::write(first.join("from-pyenv"), "").unwrap();
+    }
+
+    let find = |name: &str| {
+        let output = this_program()
+            .args(["find", name])
+            .env("PATH", env::join_paths([Path::new("."), &first, &second]).unwrap())
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            // With "." on PATH, this would find a program that came with a project.
+            .current_dir(&settings)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim_end().to_string()
+    };
+    let command = |program: &str, args: &[&str]| format!("Ok(ToolCommand {{ program: {program:?}, args: {args:?} }})");
+
+    for name in ["both", on_both] {
+        assert_eq!(find(name), command(&text_of(&first.join(on_both)), &["--stdio"]));
+    }
+    assert_eq!(find("from-npm"), command(&text_of(&second.join(from_npm)), &["--stdio"]));
+    assert_eq!(find("from-pyenv"), command(&text_of(&second.join(from_pyenv)), &["--stdio"]));
+    fs::write(settings.join("planted"), "").unwrap();
+    assert!(find("planted").contains("planted was not found on PATH"));
+
+    let absolute = text_of(&folder.join("not on path"));
+    let json = serde_json::json!({ "own": [absolute, "a b"], "both": ["from-npm"], "empty": [] }).to_string();
+    fs::write(settings.join("tools.json"), json).unwrap();
+    assert_eq!(find("own"), command(&absolute, &["a b"]));
+    assert_eq!(find("both"), command(&text_of(&second.join(from_npm)), &[]));
+    assert!(find("empty").contains("no program for empty"));
+
+    // A mistake in the settings is explained. Quietly using another program would confuse the user.
+    fs::write(settings.join("tools.json"), "{").unwrap();
+    assert!(find("both").contains("tools.json"));
+}
+
+/// Waits for bad news about the file watcher, and returns the reason it gives.
+fn watcher_problem(interface: &mut Interface) -> String {
+    let bad = |event: &Event| matches!(event, Event::Tool { state: ToolState::Stopped { .. }, .. });
+    match interface.wait_for(bad) {
+        Event::Tool { name, state: ToolState::Stopped { last_error } } if name == "file watcher" => last_error,
+        other => panic!("unexpected news: {other:?}"),
+    }
+}
+
+fn signal(child: &Child, name: &str) {
+    assert!(Command::new("kill").args([name, &child.id().to_string()]).status().unwrap().success());
+}
+
+/// Freezes the backend while it writes the text, until it is too late for another try.
+fn changed_while_saving() {
+    let folder = empty_folder("slow");
+    let file = folder.join("file.txt");
+    let ours = "x".repeat(text::MAX_BYTES);
+    let (child, mut interface) = start_backend();
+    for (change, right) in [("theirs", Err(Failure::Conflict)), (&ours, saved(&ours))] {
+        // Sometimes the save is over before it freezes. That cannot happen every time.
+        let was_right = (0..100).any(|_| {
+            fs::write(&file, "old").unwrap();
+            let id = interface.request(save_request(&file, &ours, Some(stamp("old"))));
+            wait_for_writing(&file, 3);
+            signal(&child, "-STOP");
+            let is_frozen = names_in(&folder).len() == 2;
+            if is_frozen {
+                fs::write(&file, change).unwrap();
+                thread::sleep(Duration::from_secs(1));
+            }
+            signal(&child, "-CONT");
+            let answer = interface.answer(id);
+            assert!(!matches!(answer, Err(Failure::Failed(_))), "{answer:?}");
+            is_frozen && answer == right
+        });
+        assert!(was_right);
+        assert!(fs::read_to_string(&file).unwrap() == change);
+        assert_eq!(names_in(&folder), ["file.txt"]);
+    }
+    end(child, interface);
+}
+
+/// Freezes the backend, so that more changes pile up in the system than it keeps for a program.
+fn lost_changes() {
+    let folder = empty_folder("lost");
+    let (child, mut interface) = start_backend();
+    interface.open(&folder, false);
+    let limit: usize = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap().trim().parse().unwrap();
+
+    signal(&child, "-STOP");
+    // Two files in turn, because the system counts equal changes in a row as one.
+    for _ in 0..=limit {
+        fs::write(folder.join("a"), "").unwrap();
+        fs::write(folder.join("b"), "").unwrap();
+    }
+    // The news of this one is certainly lost. The backend must find the folder by itself.
+    fs::create_dir(folder.join("made-meanwhile")).unwrap();
+    signal(&child, "-CONT");
+
+    let reason = watcher_problem(&mut interface);
+    assert!(reason.contains("missed"), "{reason}");
+    let path = text_of(&folder.join("made-meanwhile/file"));
+    fs::write(&path, "text").unwrap();
+    interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: Some(stamp("text")) });
+    end(child, interface);
+}
+
+/// Runs the backend where the system knows no groups, so none can be kept. For a user outside a file's group it is the same.
+#[cfg(target_os = "linux")]
+fn foreign_group() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = empty_folder("foreign-group");
+    let (child, mut interface) =
+        start(Command::new("unshare").arg("--user").arg(env::current_exe().unwrap()).arg("backend"));
+    for (before, after) in [(0o660, 0o600), (0o775, 0o755), (0o600, 0o600), (0o604, 0o600)] {
+        let file = folder.join(format!("{before:o}"));
+        fs::write(&file, "old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(before)).unwrap();
+        assert_eq!(interface.save(&file, "new", Some(stamp("old"))), saved("new"));
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o7777, after);
+    }
+    end(child, interface);
+}

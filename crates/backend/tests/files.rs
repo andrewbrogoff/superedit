@@ -1,0 +1,494 @@
+//! Reading and saving files, through the same messages the interface sends.
+
+mod support;
+
+use proptest::prelude::*;
+use protocol::{Entry, Failure, Request, Response};
+use std::path::Path;
+use std::time::{Duration, Instant};
+use std::{fs, thread};
+use support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
+
+fn read(interface: &mut Interface, path: &Path) -> Result<Response, Failure> {
+    interface.ask(Request::ReadFile { path: text_of(path) })
+}
+
+fn is_failure_about(answer: &Result<Response, Failure>, words: &str) -> bool {
+    matches!(answer, Err(Failure::Failed(reason) | Failure::Unsupported(reason)) if reason.contains(words))
+}
+
+/// Saves "b" over "a" in a file that is blocked for a moment, as a virus scanner on Windows does it.
+///
+/// `block` prepares the file, and `end_block` gets what that returned.
+fn save_while_blocked<B>(file: &Path, block: impl Fn() -> B, end_block: impl Fn(B)) -> Result<Response, Failure> {
+    let (mut interface, _end) = Interface::with_backend();
+    // A save may give up after a second. If this machine is so slow that it did, the test starts again.
+    for _ in 0..10 {
+        fs::write(file, "a").unwrap();
+        let blocker = block();
+        let start = Instant::now();
+        let id = interface.request(save_request(file, "b", Some(stamp("a"))));
+        // Time for a few tries to fail. A slow machine may get to none, which hides a mistake but fails no test.
+        thread::sleep(Duration::from_millis(300));
+        end_block(blocker);
+        let answer = interface.answer(id);
+        if !matches!(answer, Err(Failure::Failed(_))) || start.elapsed() < Duration::from_secs(1) {
+            return answer;
+        }
+    }
+    panic!("the save failed even after the block had ended");
+}
+
+/// One step in the life of a file that both the user and another program change.
+#[derive(Clone, Debug)]
+enum Step {
+    OtherProgramWrites(String),
+    OtherProgramDeletes,
+    Save { text: String, expected: Expected },
+    RepeatLastSave,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Expected {
+    WhatIsThere,
+    Nothing,
+    SomethingElse,
+}
+
+fn any_step() -> impl Strategy<Value = Step> {
+    // Few different texts, so that the disk often already holds the text to save.
+    let text = || prop::sample::select(vec!["", "a", "b\r\n", "é\n"]).prop_map(String::from);
+    let expected = prop::sample::select(vec![Expected::WhatIsThere, Expected::Nothing, Expected::SomethingElse]);
+    prop_oneof![
+        2 => text().prop_map(Step::OtherProgramWrites),
+        1 => Just(Step::OtherProgramDeletes),
+        4 => (text(), expected).prop_map(|(text, expected)| Step::Save { text, expected }),
+        2 => Just(Step::RepeatLastSave),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(50))]
+
+    /// A save never overwrites something the interface has not seen, and saying it twice changes nothing.
+    #[test]
+    fn a_save_writes_only_over_the_expected_content(steps in prop::collection::vec(any_step(), 1..12)) {
+        let folder = empty_folder("save-model");
+        let file = folder.join("file.txt");
+        let (mut interface, end) = Interface::with_backend();
+        let mut disk: Option<String> = None;
+        let mut last_save = None;
+
+        for step in steps {
+            let (text, expected) = match step {
+                Step::OtherProgramWrites(text) => {
+                    fs::write(&file, &text).unwrap();
+                    disk = Some(text);
+                    continue;
+                }
+                Step::OtherProgramDeletes => {
+                    let _ = fs::remove_file(&file);
+                    disk = None;
+                    continue;
+                }
+                Step::Save { text, expected } => {
+                    let expected = match expected {
+                        Expected::WhatIsThere => disk.as_deref().map(stamp),
+                        Expected::Nothing => None,
+                        Expected::SomethingElse => Some(stamp("something else")),
+                    };
+                    (text, expected)
+                }
+                Step::RepeatLastSave => match last_save.clone() {
+                    Some(save) => save,
+                    None => continue,
+                },
+            };
+            let allowed = disk.as_ref() == Some(&text) || disk.as_deref().map(stamp) == expected;
+            let answer = interface.save(&file, &text, expected);
+            if allowed {
+                prop_assert_eq!(answer, saved(&text));
+                disk = Some(text.clone());
+            } else {
+                prop_assert_eq!(answer, Err(Failure::Conflict));
+            }
+            prop_assert_eq!(fs::read_to_string(&file).ok(), disk.clone());
+            prop_assert!(names_in(&folder).len() <= 1, "left behind: {:?}", names_in(&folder));
+            last_save = Some((text, expected));
+        }
+        interface.end(end);
+    }
+}
+
+#[test]
+fn a_file_is_read_with_the_stamp_that_a_save_needs() {
+    let file = empty_folder("read").join("file.txt");
+    let text = "\u{feff}one\r\ntwo\rthree\n😀";
+    fs::write(&file, text).unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    assert_eq!(read(&mut interface, &file), Ok(Response::File { text: text.into(), stamp: stamp(text) }));
+}
+
+#[test]
+fn the_size_limit_is_the_same_for_reading_and_saving() {
+    let file = empty_folder("size").join("file.txt");
+    let largest = "x".repeat(text::MAX_BYTES);
+    let too_large = "x".repeat(text::MAX_BYTES + 1);
+    let (mut interface, _end) = Interface::with_backend();
+
+    assert!(interface.save(&file, &largest, None) == saved(&largest));
+    assert!(read(&mut interface, &file) == Ok(Response::File { text: largest.clone(), stamp: stamp(&largest) }));
+
+    assert_eq!(interface.save(&file, &too_large, Some(stamp(&largest))), Err(Failure::TooLarge));
+    assert!(fs::read_to_string(&file).unwrap() == largest);
+    assert_eq!(interface.save(&file, "small", Some(stamp(&largest))), saved("small"));
+
+    fs::write(&file, &too_large).unwrap();
+    assert_eq!(read(&mut interface, &file), Err(Failure::TooLarge));
+    // Its stamp says nothing about what comes after the start, so not even the right one allows to replace it.
+    let answer = interface.save(&file, "small", Some(stamp(&too_large)));
+    assert!(is_failure_about(&answer, "has grown past the size"), "{answer:?}");
+    assert!(fs::read_to_string(&file).unwrap() == too_large);
+}
+
+#[test]
+fn a_file_that_is_not_text_is_refused_with_a_reason() {
+    let folder = empty_folder("not-text");
+    fs::write(folder.join("image"), b"\x89PNG").unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    let answer = read(&mut interface, &folder.join("image"));
+    assert!(is_failure_about(&answer, "UTF-8"), "{answer:?}");
+    let answer = read(&mut interface, &folder);
+    assert!(is_failure_about(&answer, "not a normal file"), "{answer:?}");
+    let answer = interface.save(&folder, "text", None);
+    assert!(is_failure_about(&answer, "not a normal file"), "{answer:?}");
+}
+
+#[test]
+fn a_folder_lists_folders_first_and_then_files() {
+    let folder = empty_folder("list");
+    for name in ["b", "d"] {
+        fs::create_dir(folder.join(name)).unwrap();
+    }
+    for name in ["a", "c", ".hidden"] {
+        fs::write(folder.join(name), "").unwrap();
+    }
+    let (mut interface, _end) = Interface::with_backend();
+    let entry = |name: &str, is_dir| Entry { name: name.into(), is_dir };
+    let expected = [entry("b", true), entry("d", true), entry(".hidden", false), entry("a", false), entry("c", false)];
+    assert_eq!(interface.ask(Request::ReadDir { path: text_of(&folder) }), Ok(Response::Entries(expected.into())));
+
+    let missing = text_of(&folder.join("missing"));
+    let answer = interface.ask(Request::ReadDir { path: missing.clone() });
+    assert!(is_failure_about(&answer, &missing), "{answer:?}");
+}
+
+#[test]
+fn a_read_only_file_is_not_overwritten() {
+    let folder = empty_folder("read-only");
+    let file = folder.join("file.txt");
+    fs::write(&file, "old").unwrap();
+    let writable = fs::metadata(&file).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&file, read_only).unwrap();
+
+    let (mut interface, _end) = Interface::with_backend();
+    let answer = interface.save(&file, "new", Some(stamp("old")));
+    let same_text = interface.save(&file, "old", Some(stamp("old")));
+    // Before any check can fail, so that the folder can be deleted on Windows.
+    fs::set_permissions(&file, writable).unwrap();
+
+    assert!(is_failure_about(&answer, "file.txt"), "{answer:?}");
+    assert_eq!((fs::read_to_string(&file).unwrap(), names_in(&folder)), ("old".into(), vec!["file.txt".into()]));
+    assert_eq!(same_text, saved("old"), "there was nothing to write");
+}
+
+#[test]
+fn a_save_into_a_missing_folder_fails_and_creates_nothing() {
+    let folder = empty_folder("missing-folder");
+    let (mut interface, _end) = Interface::with_backend();
+    let answer = interface.save(&folder.join("missing/file.txt"), "text", None);
+    assert!(is_failure_about(&answer, "file.txt"), "{answer:?}");
+    assert!(names_in(&folder).is_empty());
+}
+
+#[test]
+fn a_file_with_the_longest_possible_name_can_be_saved() {
+    let file = empty_folder("long").join("n".repeat(255));
+    let (mut interface, _end) = Interface::with_backend();
+    assert_eq!(interface.save(&file, "text", None), saved("text"));
+}
+
+/// A killed save leaves its temporary file behind, and another superedit may be using one at this moment.
+#[test]
+fn a_save_works_beside_temporary_files_of_others_and_leaves_them_alone() {
+    let folder = empty_folder("temporary-files");
+    let file = folder.join("a.txt");
+    fs::write(&file, "old").unwrap();
+    let others = [".a.txt.superedit-0", ".a.txt.superedit-1"].map(|name| folder.join(name));
+    for other in &others {
+        fs::write(other, "not ours").unwrap();
+    }
+    let (mut interface, _end) = Interface::with_backend();
+    assert_eq!(interface.save(&file, "new", None), Err(Failure::Conflict));
+    assert_eq!(interface.save(&file, "new", Some(stamp("old"))), saved("new"));
+    assert_eq!(names_in(&folder).len(), 3, "{:?}", names_in(&folder));
+    for other in &others {
+        assert_eq!(fs::read_to_string(other).unwrap(), "not ours");
+    }
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::fs::File;
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
+    use std::process::Command;
+
+    fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn saving_through_links_changes_the_file_and_keeps_the_links() {
+        let folder = empty_folder("links");
+        fs::create_dir(folder.join("real")).unwrap();
+        fs::write(folder.join("real/file.txt"), "old").unwrap();
+        symlink("real", folder.join("linked-folder")).unwrap();
+        symlink("linked-folder/file.txt", folder.join("link")).unwrap();
+        let (mut interface, _end) = Interface::with_backend();
+
+        assert_eq!(interface.save(&folder.join("link"), "new", Some(stamp("old"))), saved("new"));
+        assert_eq!(fs::read_to_string(folder.join("real/file.txt")).unwrap(), "new");
+        assert!(folder.join("link").is_symlink() && folder.join("linked-folder").is_symlink());
+
+        assert_eq!(interface.save(&folder.join("linked-folder/more.txt"), "more", None), saved("more"));
+        assert_eq!(names_in(&folder.join("real")), ["file.txt", "more.txt"]);
+
+        let entry = |name: &str, is_dir| Entry { name: name.into(), is_dir };
+        let expected = [entry("linked-folder", true), entry("real", true), entry("link", false)];
+        assert_eq!(interface.ask(Request::ReadDir { path: text_of(&folder) }), Ok(Response::Entries(expected.into())));
+    }
+
+    #[test]
+    fn a_link_to_a_missing_file_is_not_replaced() {
+        let folder = empty_folder("broken-link");
+        symlink("missing", folder.join("link")).unwrap();
+        let (mut interface, _end) = Interface::with_backend();
+        let answer = interface.save(&folder.join("link"), "text", None);
+        assert!(is_failure_about(&answer, "link"), "{answer:?}");
+        assert!(folder.join("link").is_symlink());
+    }
+
+    #[test]
+    fn a_script_stays_executable_and_a_secret_stays_private() {
+        let folder = empty_folder("permissions");
+        let (mut interface, _end) = Interface::with_backend();
+        for mode in [0o755, 0o600] {
+            let file = folder.join(format!("{mode:o}"));
+            fs::write(&file, "old").unwrap();
+            set_mode(&file, mode);
+            assert_eq!(interface.save(&file, "new", Some(stamp("old"))), saved("new"));
+            assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, mode);
+        }
+    }
+
+    #[test]
+    fn a_file_shared_with_a_group_stays_shared_with_that_group() {
+        let file = empty_folder("group").join("file.txt");
+        fs::write(&file, "old").unwrap();
+        let usual_group = fs::metadata(&file).unwrap().gid();
+        let groups = Command::new("id").arg("-G").output().unwrap().stdout;
+        let groups = String::from_utf8(groups).unwrap();
+        // Someone in one group only has no other group to share with.
+        let Some(group) = groups.split_whitespace().map(|id| id.parse().unwrap()).find(|id| *id != usual_group) else {
+            return;
+        };
+        chown(&file, None, Some(group)).unwrap();
+        set_mode(&file, 0o640);
+
+        let (mut interface, _end) = Interface::with_backend();
+        assert_eq!(interface.save(&file, "new", Some(stamp("old"))), saved("new"));
+        let found = fs::metadata(&file).unwrap();
+        assert_eq!((found.gid(), found.mode() & 0o777), (group, 0o640));
+    }
+
+    /// Saves `file` while the folder it is in takes no new files, and changes something before that ends.
+    ///
+    /// The save may look at any moment, so a change that takes two steps can be seen half done.
+    fn save_while_closed(file: &Path, change: impl Fn()) -> Result<Response, Failure> {
+        let folder = file.parent().unwrap();
+        let open_folder = |()| {
+            change();
+            set_mode(folder, 0o755);
+        };
+        save_while_blocked(file, || set_mode(folder, 0o555), open_folder)
+    }
+
+    /// The program that keeps us from replacing a file is often the one that is writing to it.
+    #[test]
+    fn a_text_written_while_the_file_is_blocked_is_not_lost() {
+        let file = empty_folder("blocked").join("file.txt");
+        fs::write(&file, "").unwrap();
+        assert_eq!(save_while_closed(&file, || fs::write(&file, "theirs").unwrap()), Err(Failure::Conflict));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+        assert_eq!(
+            save_while_closed(&file, || File::options().write(true).open(&file).unwrap().write_all(b"b").unwrap()),
+            saved("b")
+        );
+    }
+
+    #[test]
+    fn a_file_made_private_while_it_is_blocked_stays_private() {
+        let file = empty_folder("blocked-private").join("file.txt");
+        fs::write(&file, "").unwrap();
+        assert_eq!(save_while_closed(&file, || set_mode(&file, 0o600)), saved("b"));
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_link_that_leads_elsewhere_after_a_block_is_followed_there() {
+        let folder = empty_folder("blocked-link");
+        let [first, second] = ["first", "second"].map(|name| folder.join(name));
+        for place in [&first, &second] {
+            fs::create_dir(place).unwrap();
+            fs::write(place.join("file.txt"), "a").unwrap();
+        }
+        let link = folder.join("link");
+        let lead_to = |target: &str| {
+            symlink(target, folder.join("new-link")).unwrap();
+            fs::rename(folder.join("new-link"), &link).unwrap();
+        };
+        lead_to("first/file.txt");
+        let block = || {
+            lead_to("first/file.txt");
+            set_mode(&first, 0o555);
+        };
+        let answer = save_while_blocked(&link, block, |()| lead_to("second/file.txt"));
+        // Not before: a try that began before the link changed may still end at the first file.
+        set_mode(&first, 0o755);
+        assert_eq!(answer, saved("b"));
+        let texts = [first, second].map(|place| fs::read_to_string(place.join("file.txt")).unwrap());
+        assert_eq!(texts, ["a", "b"]);
+    }
+
+    /// Writing a large text takes time, in which another program can save too.
+    #[test]
+    fn a_text_written_during_a_save_is_not_lost() {
+        let folder = empty_folder("meanwhile");
+        let file = folder.join("file.txt");
+        let ours = "x".repeat(1 << 20);
+        let (mut interface, _end) = Interface::with_backend();
+        // Their text can also arrive just after the last look. That cannot happen every time.
+        let was_noticed = (0..200).any(|_| {
+            fs::write(&file, "old").unwrap();
+            let id = interface.request(save_request(&file, &ours, Some(stamp("old"))));
+            support::wait_for_writing(&file, 3);
+            fs::write(&file, "theirs").unwrap();
+            interface.answer(id) == Err(Failure::Conflict)
+        });
+        assert!(was_noticed);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+        assert_eq!(names_in(&folder), ["file.txt"]);
+    }
+
+    /// Whoever opens the temporary file while everyone may do so can read the text that is written into it afterwards.
+    #[test]
+    fn the_temporary_file_of_a_private_file_is_never_open_to_others() {
+        let folder = empty_folder("private");
+        let file = folder.join("file.txt");
+        fs::write(&file, "0").unwrap();
+        set_mode(&file, 0o600);
+        let temporary = folder.join(".file.txt.superedit-0");
+        thread::scope(|scope| {
+            let saves = scope.spawn(|| {
+                let (mut interface, _end) = Interface::with_backend();
+                for round in 0..300 {
+                    let new = (round + 1).to_string();
+                    assert_eq!(interface.save(&file, &new, Some(stamp(&round.to_string()))), saved(&new));
+                }
+            });
+            while !saves.is_finished() {
+                if let Ok(found) = fs::metadata(&temporary) {
+                    assert_eq!(found.mode() & 0o077, 0);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_new_file_gets_the_usual_rights() {
+        let folder = empty_folder("new-file");
+        let [ours, usual] = ["ours", "usual"].map(|name| folder.join(name));
+        fs::write(&usual, "").unwrap();
+        let (mut interface, _end) = Interface::with_backend();
+        assert_eq!(interface.save(&ours, "text", None), saved("text"));
+        assert_eq!(fs::metadata(ours).unwrap().mode(), fs::metadata(usual).unwrap().mode());
+    }
+
+    /// The text of a deleted private file must not appear in a file that everyone may read, not even for a moment.
+    #[test]
+    fn a_deleted_file_is_a_conflict_before_anything_is_created() {
+        let folder = empty_folder("deleted");
+        // Creating something here would be an error, and not a conflict.
+        set_mode(&folder, 0o555);
+        let (mut interface, _end) = Interface::with_backend();
+        let answer = interface.save(&folder.join("file.txt"), "new", Some(stamp("old")));
+        // Or `cargo clean` could not delete it.
+        set_mode(&folder, 0o755);
+        assert_eq!(answer, Err(Failure::Conflict));
+    }
+
+    #[test]
+    fn a_folder_that_takes_no_new_files_is_an_error() {
+        let folder = empty_folder("no-new-files");
+        let file = folder.join("file.txt");
+        fs::write(&file, "old").unwrap();
+        set_mode(&folder, 0o555);
+        let (mut interface, _end) = Interface::with_backend();
+        let answer = interface.save(&file, "new", Some(stamp("old")));
+        // Or `cargo clean` could not delete it.
+        set_mode(&folder, 0o755);
+        assert!(matches!(answer, Err(Failure::Failed(_))), "{answer:?}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "old");
+    }
+
+    /// Opening a pipe waits until another program opens its other end, which would block every later save.
+    #[test]
+    fn a_pipe_in_the_project_does_not_block_the_backend() {
+        let pipe = empty_folder("pipe").join("pipe");
+        assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        let (mut interface, _end) = Interface::with_backend();
+        for answer in [read(&mut interface, &pipe), interface.save(&pipe, "text", None)] {
+            assert!(is_failure_about(&answer, "not a normal file"), "{answer:?}");
+        }
+    }
+}
+
+/// Other systems do not allow such a name in the first place.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_whose_name_is_not_unicode_is_shown_and_opening_it_explains_why_not() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let folder = empty_folder("not-unicode");
+    fs::write(folder.join(OsStr::from_bytes(b"caf\xe9.txt")), "").unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    let name = "caf\u{fffd}.txt".to_string();
+    let entries = vec![Entry { name: name.clone(), is_dir: false }];
+    assert_eq!(interface.ask(Request::ReadDir { path: text_of(&folder) }), Ok(Response::Entries(entries)));
+    let answer = read(&mut interface, &folder.join(name));
+    assert!(is_failure_about(&answer, "not valid Unicode"), "{answer:?}");
+}
+
+/// Python, for one, opens files in a way that stops others from replacing them.
+#[cfg(windows)]
+#[test]
+fn a_save_waits_for_a_program_that_has_the_file_open_for_a_moment() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = empty_folder("open-elsewhere").join("file.txt");
+    // 1 and 2 let others read and write. Leaving out 4 means that nobody may delete or replace the file.
+    let block = || fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&file).unwrap();
+    assert_eq!(save_while_blocked(&file, block, drop), saved("b"));
+}

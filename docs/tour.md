@@ -9,8 +9,8 @@ superedit is one program that will run as two processes:
 - **The interface** draws the window and owns the text you type.
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
-They talk through a pipe. The interface exists today, as an empty window. The document it will show, and the messages and pipe format for the
-backend, are ready.
+They talk through a pipe. The interface exists today, as an empty window. The document it will show is ready. So is the backend, but the
+program does not start it yet.
 
 ## Starting the program
 
@@ -59,7 +59,7 @@ The interface does not do this yet. The `journal` crate is ready for it.
 
 ## Sending a message to the backend
 
-The backend does not exist yet. This is how the parts that are ready will be used.
+The interface does not do this yet. This is how the parts that are ready will be used.
 
 1. The interface makes a [`ToBackend`](../crates/protocol/src/messages.rs) message, for example `Sync` with a document's newest text.
 2. It puts the message in the [`Outbox`](../crates/protocol/src/outbox.rs) and carries on at once. If older text of the same document is still
@@ -73,7 +73,7 @@ Language servers and debuggers use a slightly different format, in [`content_len
 
 ## Staging part of a file
 
-The backend and the Git panel do not exist yet. This is what the `git` crate will do for them.
+The Git panel does not exist yet. This is what the `git` crate will do for it, once the backend uses it.
 
 1. [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out one request at a time by
    starting the user's own `git`.
@@ -100,3 +100,35 @@ The backend will call this crate when the user starts the debugger. It already w
    asks for the stack, the scopes of a frame, and the variables in them.
 5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.
    There is one gap: js-debug never says which process it started, so if js-debug itself hangs, that program can live on.
+
+## Inside the backend
+
+1. [`run`](../crates/backend/src/lib.rs) reads one message after the other. The `Dispatcher` gives each to the thread that does that kind
+   of work and never waits for it. So the backend always notices when the interface goes away.
+2. Requests to language servers, Git and the debugger can run code from the opened folder. The dispatcher refuses them until the user trusts it.
+3. All answers go through one queue to the writer thread, which puts them on the pipe.
+4. When the pipe from the interface ends, every thread finishes its work. After three seconds the backend stops waiting for them.
+
+## Saving a file
+
+1. The interface sends `Save` with the whole text and the stamp of the file as it last saw it.
+2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
+   when the interface repeats a save because the backend died before it answered.
+3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
+   A file that has grown too large to open is an error, because its stamp covers only the start.
+4. Otherwise it writes the text to a temporary file beside the real one, with the same group and permissions.
+5. It looks at the file once more, as in steps 2 and 3. Then the temporary file takes the real one's name in one step. Whoever looks sees the old file or the
+   new one, never a mix.
+6. If anything goes wrong, all of this is repeated from step 2 for about a second. Another program may block a file for a moment, and may
+   change it meanwhile.
+
+## Noticing changes by other programs
+
+1. `OpenFolder` starts [`watch`](../crates/backend/src/watch.rs) on a thread of its own. A `Tool` event for the "file watcher"
+   says whether changes will be noticed, and then the answer `Done` means that the start is over.
+2. The system only says where something happened. After a short pause, `look_at` finds out what is there now. Everything inside a new
+   folder counts as new.
+3. The interface gets `DirChanged` for each folder with other entries, and `FileChanged` with a new stamp, or with none if the path is gone.
+   If a whole folder is gone, or something else took its place, only the folder may be named. What is there now is reported after that.
+4. If changes were missed, or cannot be seen, a `Tool` event for the "file watcher" says so. The same happens when the open folder is gone.
+   If it comes back, it is watched only after the interface opens it again.
