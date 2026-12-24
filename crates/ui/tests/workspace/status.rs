@@ -30,6 +30,8 @@ fn it_shows_where_the_newest_caret_is() {
     assert!(screen.sees("caret:2:3"));
     screen.type_text("é");
     assert!(screen.sees("caret:2:4"), "a column is a character, not a byte");
+    screen.press("home").type_text("😀");
+    assert!(screen.sees("caret:2:2"), "not half a character either");
     let first_line = screen.place("tab:a").unwrap() + point(px(60.0), px(40.0));
     screen.cx.simulate_click(first_line, Modifiers::alt());
     assert!(screen.sees("caret:1:4"), "the newest is above the older one");

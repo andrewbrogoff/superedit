@@ -6,6 +6,7 @@ use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Context, Div, div, prelude::*, px, rgb};
 use std::path::Path;
+use text::Point;
 
 impl Workspace {
     pub(crate) fn render_status(&self, cx: &mut Context<Self>) -> Div {
@@ -37,8 +38,11 @@ impl Workspace {
 impl Editor {
     /// The line and the column of the newest caret, such as `9:28`. Both count from one, as in the messages of compilers.
     fn caret_position(&self) -> String {
-        let point = self.document.point(self.lead().head).expect("carets are in the document");
-        format!("{}:{}", point.line + 1, point.utf16 + 1)
+        let caret = self.lead().head;
+        let line = self.document.point(caret).expect("carets are in the document").line;
+        let start = self.document.offset(Point { line, utf16: 0 }).expect("the line of the caret exists");
+        let before = self.document.slice(start..caret).expect("both ends are between characters");
+        format!("{}:{}", line + 1, before.chars().count() + 1)
     }
 
     /// What Enter puts at the end of a line.

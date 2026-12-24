@@ -304,7 +304,8 @@ impl Workspace {
             .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                 window.focus(&workspace.tree.focus, cx);
                 workspace.tree.choose(index);
-                if event.click_count() == 2 {
+                // The system counts on, so the fourth of some quick clicks ends a second double click.
+                if event.click_count().is_multiple_of(2) {
                     workspace.use_row(index, window, cx);
                 }
                 cx.notify();
