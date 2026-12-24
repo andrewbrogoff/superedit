@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Bounds, Decorations, Modifiers, MouseButton, Pixels, Tiling, VisualContext, point, px, size};
+use gpui::{Bounds, Decorations, Modifiers, MouseButton, Pixels, Tiling, VisualContext, WindowBounds, point, px, size};
 
 const TITLE: &str = "title:project - superedit";
 const CLOSE: &str = "window:Close";
@@ -66,7 +66,9 @@ fn the_window_starts_inside_the_part_of_the_screen_that_no_taskbar_covers() {
         [(0.0, 0.0, 1706.7, 920.0), (62.0, 0.0, 1304.0, 768.0), (-3840.0, 25.0, 3840.0, 2135.0)]
     {
         let visible = Bounds { origin: point(px(x), px(y)), size: size(px(width), px(height)) };
-        let place = ui::first_place(visible);
+        let options = ui::window_options(Some(visible));
+        assert_eq!(options.window_min_size, Some(ui::LEAST_SIZE));
+        let Some(WindowBounds::Windowed(place)) = options.window_bounds else { panic!("no place for {visible:?}") };
         let with_borders = place.dilate(px(20.0));
         assert_eq!(visible.intersect(&with_borders), with_borders, "{visible:?}");
         assert_eq!(place.center(), visible.center());

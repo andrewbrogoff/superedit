@@ -73,9 +73,15 @@ const BORDER: Pixels = px(32.0);
 /// Where the window starts: in the middle of `visible`, which is the part of the screen that no taskbar covers.
 ///
 /// GPUI's own choice can be as large as the whole screen. The title bar is then above its upper edge.
-pub fn first_place(visible: Bounds<Pixels>) -> Bounds<Pixels> {
+fn first_place(visible: Bounds<Pixels>) -> Bounds<Pixels> {
     let room = visible.inset(BORDER).size;
     Bounds::centered_at(visible.center(), DEFAULT_WINDOW_SIZE.min(&room))
+}
+
+/// What the system must know before it opens the window. Wayland names no screen, and places windows by itself.
+pub fn window_options(visible: Option<Bounds<Pixels>>) -> WindowOptions {
+    let window_bounds = visible.map(|visible| WindowBounds::Windowed(first_place(visible)));
+    WindowOptions { window_bounds, window_min_size: Some(LEAST_SIZE), ..Default::default() }
 }
 
 /// Opens the window and stays here until it is closed.
@@ -93,11 +99,8 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         bind_keys(cx);
         load_font(cx);
-        // Wayland names no screen, and places windows by itself.
-        let place = cx.primary_display().map(|display| WindowBounds::Windowed(first_place(display.visible_bounds())));
-        let options_of_window =
-            WindowOptions { window_bounds: place, window_min_size: Some(LEAST_SIZE), ..Default::default() };
-        let window = cx.open_window(options_of_window, move |window, cx| {
+        let visible = cx.primary_display().map(|display| display.visible_bounds());
+        let window = cx.open_window(window_options(visible), move |window, cx| {
             cx.new(|cx| {
                 let mut workspace = Workspace::new(connect, options.state_dir, window, cx);
                 match options.folder {
