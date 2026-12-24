@@ -73,6 +73,7 @@ impl Render for Workspace {
             .text_size(px(13.0))
             .key_context(keys::WORKSPACE)
             .capture_key_down(|_, _, cx| cx.propagate()) // For Alt codes, see `keys.rs`.
+            .on_modifiers_changed(keys::end_alt_code)
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::close_active))

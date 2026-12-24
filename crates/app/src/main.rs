@@ -1,9 +1,9 @@
 //! The superedit program. It reads the command line and starts the interface, or the backend if the interface asks for that.
 
+use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
-use std::{env, panic};
 use superedit::{connect, finish_cleanup, folder_to_open, run_backend, state_folder};
 use ui::tell_without_window;
 
@@ -30,8 +30,8 @@ fn main() -> ExitCode {
     };
     match options(folder, smoke) {
         Ok(options) => {
-            // On Windows, GPUI panics if there is no graphics driver.
-            panic::set_hook(Box::new(|panic| tell_without_window(panic)));
+            #[cfg(windows)]
+            show_first_panic();
             ui::run(connect, options);
             finish_cleanup();
             ExitCode::SUCCESS
@@ -41,6 +41,19 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// On Windows, GPUI panics if there is no graphics driver. Without a terminal, nobody would see why the program ended.
+///
+/// Only the first panic counts, because the others are often caused by it.
+#[cfg(windows)]
+fn show_first_panic() {
+    let print = std::panic::take_hook();
+    let first = std::sync::Once::new();
+    std::panic::set_hook(Box::new(move |panic| {
+        print(panic);
+        first.call_once(|| ui::show_if_there_is_no_terminal(&panic.to_string()));
+    }));
 }
 
 fn options(folder: Option<&OsString>, smoke: bool) -> Result<ui::Options, String> {

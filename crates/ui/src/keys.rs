@@ -5,7 +5,7 @@
 //!
 //! An element inside another one comes first. So Tab types spaces in the editor, and moves to the next button everywhere else.
 
-use gpui::{Action, App, KeyBinding, Modifiers, OperatingSystem, actions};
+use gpui::{Action, App, Global, KeyBinding, Modifiers, ModifiersChangedEvent, OperatingSystem, Window, actions};
 use text::Motion;
 
 // Where keys work: an element with this name must have the focus, or something inside it.
@@ -100,27 +100,41 @@ pub fn bind_keys(cx: &mut App) {
     }
 }
 
+/// Whether the keys pressed since Alt went down are those of an Alt code.
+struct InAltCode(bool);
+
+impl Global for InAltCode {}
+
 /// On Windows, holding Alt and pressing 1 3 0 on the number pad types `é`. None of these keys may be a shortcut, such as Alt+1.
 ///
 /// Stopping a key here only skips the shortcuts. The [`Workspace`](crate::Workspace) lets it go on to Windows, which makes the character.
 fn leave_alt_codes_to_windows(cx: &mut App) {
-    let mut in_code = false;
-    cx.intercept_keystrokes(move |event, _, cx| {
+    cx.set_global(InAltCode(false));
+    cx.intercept_keystrokes(|event, _, cx| {
         let key = &event.keystroke;
         let is_on_pad = match key.key.as_str() {
             // Without Num Lock, the digits of the pad are these. Alt has no shortcut with the first six.
             "home" | "up" | "pageup" | "end" | "down" | "pagedown" => true,
             // It has with 4, 6 and 0, and GPUI does not say whether they are on the pad. So a code that starts with one of them fails.
-            "left" | "right" | "insert" => in_code,
+            // One that starts with 5 fails too if they follow, because GPUI tells nothing about that key.
+            "left" | "right" | "insert" => cx.global::<InAltCode>().0,
             digit => digit.parse::<u8>().is_ok(),
         };
         // Only the digits above the letters have a character while Alt is held.
-        in_code = is_on_pad && key.modifiers == Modifiers::alt() && key.key_char.is_none();
+        let in_code = is_on_pad && key.modifiers == Modifiers::alt() && key.key_char.is_none();
+        cx.set_global(InAltCode(in_code));
         if in_code {
             cx.stop_propagation();
         }
     })
     .detach();
+}
+
+/// Letting go of Alt ends the code, so Alt+Insert is a shortcut again.
+pub(crate) fn end_alt_code(event: &ModifiersChangedEvent, _: &mut Window, cx: &mut App) {
+    if !event.modifiers.alt {
+        cx.set_global(InAltCode(false));
+    }
 }
 
 fn bind_editor_keys(cx: &mut App) {

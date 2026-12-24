@@ -69,6 +69,7 @@ fn the_window_starts_inside_the_part_of_the_screen_that_no_taskbar_covers() {
         let place = ui::first_place(visible);
         let with_borders = place.dilate(px(20.0));
         assert_eq!(visible.intersect(&with_borders), with_borders, "{visible:?}");
+        assert_eq!(place.center(), visible.center());
         assert_eq!(
             place.size,
             size(px(1536.0_f32.min(width - 64.0)), px(1095.0_f32.min(height - 64.0))),

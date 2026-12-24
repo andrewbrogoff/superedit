@@ -16,8 +16,8 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
 
 1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) checks the folder and
    finds the place for unsaved text. If something is wrong with them, the reason is printed and no window opens. Then `main` calls `ui::run`.
-   On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. If there is none to print to,
-   `tell_without_window` opens one for the reason.
+   On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. That needs Windows 11 24H2
+   or newer. If there is no terminal to print to, `tell_without_window` opens one for the reason.
 2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window, at the `first_place`.
    If there is no screen or no graphics driver, it prints the reason and ends.
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a

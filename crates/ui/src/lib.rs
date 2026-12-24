@@ -125,15 +125,19 @@ fn give_up(reason: impl Display) -> ! {
 }
 
 /// Prints something that the user must know although there is no window.
-///
-/// If superedit was started from Explorer, there is no terminal either. Then this opens one that waits for a key.
 pub fn tell_without_window(message: impl Display) {
     eprintln!("{message}");
     #[cfg(windows)]
+    show_if_there_is_no_terminal(&message.to_string());
+}
+
+/// If superedit was started from Explorer, it has nowhere to print. Then this opens a terminal that waits for a key.
+#[cfg(windows)]
+pub fn show_if_there_is_no_terminal(message: &str) {
     if std::os::windows::io::AsRawHandle::as_raw_handle(&io::stderr()).is_null() {
-        // Like this, `cmd` takes no sign in the message for a command.
+        // Like this, `cmd` takes no sign in the message for a command. With `/d` it runs nothing that others have set up for it.
         let mut terminal = std::process::Command::new("cmd");
-        let _ = terminal.args(["/v:on", "/c", "echo !MESSAGE!& pause"]).env("MESSAGE", message.to_string()).spawn();
+        let _ = terminal.args(["/d", "/v:on", "/c", "echo !MESSAGE!& pause"]).env("MESSAGE", message).spawn();
     }
 }
 

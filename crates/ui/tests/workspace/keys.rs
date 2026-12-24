@@ -92,14 +92,18 @@ fn an_alt_code_is_left_to_windows() {
     };
     for code in [["alt-1", "alt-3", "alt-0"], ["alt-end", "alt-pagedown", "alt-insert"]] {
         let mut screen = open_three(OperatingSystem::Windows);
-        for key in code {
-            assert!(go_on(&mut screen, key), "{key} does not get to Windows");
-        }
+        let type_code = |screen: &mut Screen| {
+            screen.cx.simulate_modifiers_change(Modifiers::alt());
+            for key in code {
+                assert!(go_on(screen, key), "{key} does not get to Windows");
+            }
+            screen.cx.simulate_modifiers_change(Modifiers::none());
+        };
+        type_code(&mut screen);
         assert_eq!(describe(&mut screen), BEFORE, "{code:?}");
-        // The shortcuts still work after it, and Windows does not get those.
-        assert!(
-            !go_on(&mut screen, "ctrl-tab") && !go_on(&mut screen, "alt-insert") && !go_on(&mut screen, "alt-1->1")
-        );
+        // Right after a code, the shortcuts work again, and Windows does not get those.
+        type_code(&mut screen);
+        assert!(!go_on(&mut screen, "alt-insert") && !go_on(&mut screen, "alt-1->1"));
         assert_eq!(describe(&mut screen), "tree, a b c [Untitled]: ");
     }
 }
