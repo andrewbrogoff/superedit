@@ -66,13 +66,15 @@ impl Workspace {
             }
         }));
         let row = div().flex().flex_none().h(HEIGHT).border_b_1().border_color(rgb(theme.border)).child(title);
+        // A question may be open below. It keeps the keyboard.
+        let row = row.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         let row = row.when(supported.minimize, |row| row.child(minimise));
         Some(row.when(supported.maximize, |row| row.child(zoom)).child(close))
     }
 }
 
 fn button(name: &'static str, sign: Div, cx: &App) -> Stateful<Div> {
-    sign_button(name, name, None, sign, cx).debug_selector(|| format!("window:{name}")).w(px(40.0)).h_full()
+    sign_button(name, name, None, sign, false, cx).debug_selector(|| format!("window:{name}")).w(px(40.0)).h_full()
 }
 
 /// What the mouse can take hold of to resize the window, at each side that touches nothing.

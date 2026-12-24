@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, NOT_TEXT};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Modifiers, OperatingSystem};
+use gpui::{InputEvent, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, OperatingSystem, PlatformInput};
 use protocol::{Event, ToolState};
 
 /// The window before each shortcut, as [`describe`] puts it: the tree, three tabs with the second in front, and its three lines.
@@ -82,6 +82,32 @@ fn each_shortcut_does_on_each_system_what_it_says() {
     }
 }
 
+/// The keys of `é` as GPUI reports them from the number pad, with Num Lock and without. Windows makes the character if it gets all three.
+#[test]
+fn an_alt_code_is_left_to_windows() {
+    let go_on = |screen: &mut Screen, key: &str| {
+        let keystroke = Keystroke::parse_with_os(key, OperatingSystem::Windows).unwrap();
+        let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+        screen.cx.update(|window, cx| window.dispatch_event(PlatformInput::KeyDown(event), cx).propagate)
+    };
+    for code in [["alt-1", "alt-3", "alt-0"], ["alt-end", "alt-pagedown", "alt-insert"]] {
+        let mut screen = open_three(OperatingSystem::Windows);
+        let type_code = |screen: &mut Screen| {
+            screen.cx.simulate_modifiers_change(Modifiers::alt());
+            for key in code {
+                assert!(go_on(screen, key), "{key} does not get to Windows");
+            }
+            screen.cx.simulate_modifiers_change(Modifiers::none());
+        };
+        type_code(&mut screen);
+        assert_eq!(describe(&mut screen), BEFORE, "{code:?}");
+        // Right after a code, the shortcuts work again, and Windows does not get those.
+        type_code(&mut screen);
+        assert!(!go_on(&mut screen, "alt-insert") && !go_on(&mut screen, "alt-1->1"));
+        assert_eq!(describe(&mut screen), "tree, a b c [Untitled]: ");
+    }
+}
+
 /// Opens the window that [`BEFORE`] describes. There is something to redo in it.
 fn open_three(os: OperatingSystem) -> Screen {
     let fake = Fake::with_files(&[("a", "a"), ("b", "1\n2\n3"), ("c", "c")]);
@@ -106,7 +132,7 @@ fn press(screen: &mut Screen, keys: &str) {
             "+ctrl" => screen.cx.simulate_modifiers_change(Modifiers::control()),
             "+alt" => screen.cx.simulate_modifiers_change(Modifiers::alt()),
             "-ctrl" | "-alt" => screen.cx.simulate_modifiers_change(Modifiers::none()),
-            _ => screen.cx.simulate_keystrokes(key),
+            _ => screen.press_exactly(key),
         }
     }
 }
@@ -228,6 +254,27 @@ fn a_button_that_goes_away_gives_the_keyboard_back() {
     screen.press("alt-1 tab tab").press_button(); // The first one is on the button that closes the tab.
     assert!(!screen.sees("button:Dismiss"));
     screen.type_text("!").shows("!a");
+}
+
+/// The test window draws after each update, but in a real one a key can come first.
+#[test]
+fn a_key_pressed_before_the_window_is_drawn_again_reaches_the_document() {
+    let fake = Fake::with_files(&[("a", "a"), ("photo", NOT_TEXT)]);
+    let mut screen = fake.open(&empty_folder("focus"));
+    for name in ["tree:photo", "tree:a"] {
+        screen.double_click(name);
+        fake.work(&mut screen);
+    }
+    screen.press("alt-1 tab tab");
+    screen.cx.update(|window, cx| {
+        let enter = Keystroke::parse("enter").unwrap();
+        window.dispatch_keystroke(enter.clone(), cx);
+        window.dispatch_event(KeyUpEvent { keystroke: enter }.to_platform_input(), cx);
+        window.refresh();
+        window.dispatch_keystroke(Keystroke::parse("right").unwrap(), cx);
+    });
+    assert!(!screen.sees("button:Dismiss"));
+    screen.type_text("!").shows("a!");
 }
 
 /// It was asked for before the question came.

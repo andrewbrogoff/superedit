@@ -2,6 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
 use protocol::{Request, ToBackend};
 use std::path::PathBuf;
 
@@ -140,6 +141,22 @@ fn the_tree_can_be_used_with_the_keyboard() {
     screen.shows("a");
     screen.press("alt-1 down enter").type_text("!").shows("a");
     screen.press("escape").type_text("!").shows("!a");
+}
+
+/// The system counts on: the fourth quick click is no second double click for it, but for the user it is.
+#[test]
+fn four_quick_clicks_open_a_folder_and_close_it() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = fake.open(&empty_folder("tree"));
+    let position = screen.place("tree:src").unwrap();
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    for (click_count, is_open) in [(1, false), (2, true), (3, true), (4, false)] {
+        let first_mouse = false;
+        screen.cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse });
+        screen.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
+        fake.work(&mut screen);
+        assert_eq!(screen.sees("tree:parts"), is_open, "after click {click_count}");
+    }
 }
 
 #[test]

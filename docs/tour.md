@@ -16,15 +16,19 @@ The backend uses language servers, but the window does not ask them anything yet
 
 1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) checks the folder and
    finds the place for unsaved text. If something is wrong with them, the reason is printed and no window opens. Then `main` calls `ui::run`.
-2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. If there is no screen or no
-   graphics driver, it prints the reason and ends.
+   On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. That needs Windows 11 24H2
+   or newer. After a start from Explorer nobody would see the reason, so `tell_without_window` opens a terminal for it.
+2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. `window_options` puts it
+   in the middle of the main screen, unless the system names none, as on Wayland. Then GPUI chooses the size, and Wayland the place.
+   If there is no screen or no graphics driver, it prints the reason and ends.
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
    [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
    the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
    All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
-   Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top.
+   Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
+   except in full screen.
 5. Closing the window ends the program, but first the user is asked about unsaved text. Then `finish_cleanup` closes the outbox of each backend, which
    asks it to end, and waits until it has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
@@ -75,8 +79,9 @@ includes itself. On Windows the system does this when it closes the job of the d
 3. Alt+1, or Cmd+1 on a Mac, calls `files_panel` in [`tree`](../crates/ui/src/tree.rs). It shows the tree and gives it the keyboard. If the tree has that already,
    it is hidden, and `focus_document` decides who is next.
 4. To add carets, the user presses Ctrl, or Option on a Mac, presses it again and holds it, and then presses Up or Down. GPUI knows such rows of keys: `ctrl ctrl-up`
-   leads to `add_caret_above` in [`editor`](../crates/ui/src/editor.rs). From then on the editor also has the name `AddingCarets`, for which Ctrl+Up alone
-   does the same. `stop_adding_carets` takes the name away when the key is let go, or when the editor or the window loses the keyboard.
+   leads to `add_caret_above` in [`editor`](../crates/ui/src/editor.rs). From then on the editor also has the name `AddingCarets`, for which Ctrl+Up
+   (Option+Up on a Mac) does the same, as long as that key is held. `stop_adding_carets` takes the name away when the key is let go, or when
+   the editor or the window loses the keyboard.
 
 ## Typing a character
 
@@ -124,12 +129,15 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
 
-## Changing between dark and light
+## Choosing a theme, dark or light
 
 1. The system says at the start and after each change whether it wants a dark or a light window. A Linux desktop may say it a moment later, or never.
    Until then the window is light.
-2. The `Workspace` passes that on to `set_appearance` in [`theme`](../crates/ui/src/theme.rs), which chooses one of the two themes and has the window drawn again.
-3. All colours are in that file. Whatever is drawn calls `theme` for them each time and keeps none, so no old colour can stay on the screen.
+2. The `Workspace` passes that on to `set_appearance` in [`theme`](../crates/ui/src/theme.rs), which notes it and has the window drawn again.
+3. `theme` in the same file picks one of six sets of colours: three themes, each dark and light. If the user chose `Dark` or `Light`, it does not
+   matter what the system wants. Whatever is drawn calls `theme` each time and keeps no colour, so no old colour can stay on the screen.
+4. A click on one of the two buttons in the [`status`](../crates/ui/src/status.rs) bar calls `choose` in `theme` with the next choice.
+   [`state_file`](../crates/ui/src/state_file.rs) then keeps it in a small file, which `Workspace::new` reads at the next start.
 
 ## Getting unsaved text back after a crash
 
@@ -141,8 +149,9 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    text, and `watch_journals` starts the journal again every two seconds until that works.
 3. When the document is saved, `Journal::delete` removes all this. If the user typed on during the save, `Journal::replace` starts a second
    file from the current text instead. The thread deletes the first file once the second is on the disk.
-4. After a crash the system frees the lock. The next window that opens the same folder calls [`Journals::recover`](../crates/journal/src/recovery.rs),
-   which looks for journals that nobody has locked.
+4. After a crash the system frees the lock. A window that opens the same folder after that calls [`Journals::recover`](../crates/journal/src/recovery.rs),
+   which looks for journals that nobody has locked. The lock can stay for a moment, while the disk still takes what the thread gave it.
+   A window that opens just then does not show the text, but one that opens later does.
 5. `replay` takes the text in the first line and makes each change again. It stops at a line that is cut off, which is an edit that never reached the screen.
 6. If a complete line makes no sense, the file is damaged. A copy is kept, and `recover` says where, so that the interface can tell the user.
    Damage that still reads as a valid change is not noticed.
@@ -214,8 +223,8 @@ The backend will call this crate when the user starts the debugger. It already w
 
 1. `Workspace::save` sends `Save` with the whole text and the stamp of the file as it last saw it. If a save of this document is under way,
    `Document::start_save` keeps the text as it is now, to be sent after that one's answer. A new document first gets a place, which the user
-   chooses. While that dialog is open, no second one opens for the same document. If the text does not get there, `forget_place` takes the place
-   back, and the next save asks again.
+   chooses in the dialog that `ask_for_path` in [`workspace`](../crates/ui/src/workspace.rs) opens. While that is open, no second one opens for the
+   same document. If the text does not get there, `forget_place` in the same file takes the place back, and the next save asks again.
 2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
    when the interface repeats a save because the backend died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
