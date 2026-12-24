@@ -3,7 +3,9 @@ struct pair {
   int first, second;
 };
 
-static int add(struct pair small) { return small.first + small.second; }
+static int add(struct pair small) {
+  return small.first + small.second;
+}
 
 int main(void) {
   int large[20000] = {5};

@@ -2,7 +2,7 @@
 //!
 //! These tests need the tools that `ci/install-debuggers.sh` installs, and fail without them.
 
-use crate::fake::expect_end;
+use crate::fake::{accept, expect_end};
 use crate::user::{User, last_event_is_the_end};
 use dap::Adapter;
 use protocol::{DebugRequest, Event, Failure, Frame, Launch, Response, Step, ToolCommand, Variable};
@@ -176,7 +176,7 @@ fn endless(adapter: Adapter, source: &Path, program: &str) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port().to_string();
         let mut user = launch(adapter.clone(), program, &[&port], vec![]);
-        let mut program = BufReader::new(listener.accept().unwrap().0);
+        let mut program = BufReader::new(accept(&listener));
         let mut directory = String::new();
         program.read_line(&mut directory).unwrap();
         assert_eq!(fs::canonicalize(directory.trim_end()).unwrap(), fs::canonicalize(folder()).unwrap());

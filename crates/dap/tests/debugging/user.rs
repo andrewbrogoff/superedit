@@ -104,7 +104,9 @@ impl User {
             Event::DebugEnded { .. } => Some(None),
             _ => None,
         });
-        stop.unwrap_or_else(|| panic!("the program ended instead of stopping: {:#?}", self.events))
+        // Not in a closure, or the message would not name the line of the test.
+        let Some(stop) = stop else { panic!("the program ended instead of stopping: {:#?}", self.events) };
+        stop
     }
 
     pub fn wait_for_end(&mut self) -> Option<i32> {

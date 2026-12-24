@@ -6,7 +6,9 @@ use proptest::prelude::*;
 use proptest::sample::select;
 use protocol::{DebugRequest, Event, Failure, Launch, Response, Step, ToolCommand};
 use std::io::Read;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::sync_channel;
+use std::thread;
 
 fn tool(tricks: &[&str]) -> ToolCommand {
     let args = tricks.iter().map(ToString::to_string).collect();
@@ -198,12 +200,12 @@ fn an_adapter_that_dies_takes_its_program_along() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("program:{}", listener.local_addr().unwrap());
     let mut user = launch(&[&address, "stackTrace:die"]);
-    let _adapter = listener.accept().unwrap().0;
-    let mut program = listener.accept().unwrap().0;
+    let _adapter = accept(&listener);
+    let mut program = accept(&listener);
     let reason = failed("the debugger stopped working\nI feel unwell");
     assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), reason);
-    // This returns once the program is gone.
-    let _ = program.read_to_end(&mut Vec::new());
+    program.read_exact(&mut [0; 4]).unwrap();
+    expect_end(program);
 }
 
 /// The debugger holds the program, so neither ends by itself.
@@ -212,8 +214,8 @@ fn stopping_a_frozen_adapter_ends_it_and_its_program() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("program:{}", listener.local_addr().unwrap());
     let mut user = launch(&[&address, "stackTrace:freeze"]);
-    let adapter = listener.accept().unwrap().0;
-    let mut program = listener.accept().unwrap().0;
+    let adapter = accept(&listener);
+    let mut program = accept(&listener);
     program.read_exact(&mut [0; 4]).unwrap();
     let pid = user.wait_for(|event| if let Event::DebugStarted { pid } = event { Some(*pid) } else { None });
     assert!(pid.is_some());
@@ -237,9 +239,18 @@ fn a_program_that_prints_without_end_can_be_stopped() {
     assert_eq!(user.stop().1.last(), Some(&Event::DebugEnded { exit: None }));
 }
 
-/// Waits until the program at the other end is gone. Windows reports a killed program as an error instead of the end.
-pub fn expect_end(mut program: std::net::TcpStream) {
+/// Waits until a program connects to the test. Neither this nor a later read waits longer than [`FOREVER`].
+pub fn accept(listener: &TcpListener) -> TcpStream {
+    let listener = listener.try_clone().unwrap();
+    let (send, connected) = sync_channel(1);
+    thread::spawn(move || send.send(listener.accept()));
+    let (program, _) = connected.recv_timeout(FOREVER).expect("a program connects").unwrap();
     program.set_read_timeout(Some(FOREVER)).unwrap();
+    program
+}
+
+/// Waits until the program at the other end is gone. Windows reports a killed program as an error instead of the end.
+pub fn expect_end(mut program: TcpStream) {
     let gone = match program.read(&mut [0]) {
         Ok(bytes) => bytes == 0,
         Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
