@@ -1,10 +1,12 @@
-//! The status bar at the bottom of the window. It only informs: what the user has to act on is a line above it, see `notice`.
+//! The status bar at the bottom of the window. It only informs, except for the two buttons that choose the theme. What the user has to
+//! act on is a line above it, see `notice`.
 
+use crate::button::sign_button;
 use crate::document::name_of;
 use crate::editor::Editor;
-use crate::theme::theme;
+use crate::theme::{Choice, choice, choose, theme};
 use crate::workspace::Workspace;
-use gpui::{Context, Div, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 use std::path::Path;
 use text::Point;
 
@@ -13,8 +15,16 @@ impl Workspace {
         let theme = theme(cx);
         let bar = div().h(px(30.0)).flex_none().flex().items_center().gap(px(18.0)).px_4().border_t_1();
         let bar = bar.border_color(rgb(theme.border)).text_color(rgb(theme.faint_text)).text_size(px(12.0));
-        let Some(editor) = self.editor() else { return bar };
-        let editor = editor.read(cx);
+        let bar = match self.editor() {
+            Some(editor) => self.render_position(bar, editor.read(cx)),
+            None => bar.child(div().flex_1()),
+        };
+        let Choice { theme, mode } = choice(cx);
+        bar.child(choice_button("theme", "Theme", format!("{theme:?}"), Choice::with_next_theme, cx))
+            .child(choice_button("mode", "Mode", format!("{mode:?}"), Choice::with_next_mode, cx))
+    }
+
+    fn render_position(&self, bar: Div, editor: &Editor) -> Div {
         let part = |name, text: String| div().debug_selector(|| format!("{name}:{text}")).child(text).flex_none();
         // If there is little room, the start of the path is cut, because the name of the file is at its end.
         let path = part("path", self.path_to_show(editor)).flex_1().min_w_0();
@@ -33,6 +43,23 @@ impl Workspace {
         let names = inside.iter().map(|name| name.to_string_lossy());
         std::iter::once(name_of(Some(root)).into()).chain(names).collect::<Vec<_>>().join(" / ")
     }
+}
+
+/// A button that shows what is chosen, and goes on to the next one.
+fn choice_button(
+    id: &'static str,
+    what: &str,
+    chosen: String,
+    next: fn(Choice) -> Choice,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    sign_button(id, format!("{what}: {chosen}"), None, chosen, false, cx)
+        // All names fit into this, so the button does not move away from the mouse when it shows another one.
+        .min_w(px(56.0))
+        .h(px(22.0))
+        .rounded_md()
+        // What is chosen now is not known before the click: a quick second one comes before the button is drawn again.
+        .on_click(cx.listener(move |_, _, _, cx| choose(next(choice(cx)), cx)))
 }
 
 impl Editor {

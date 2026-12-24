@@ -53,9 +53,10 @@ fn it_shows_the_line_ending_that_enter_would_write() {
 }
 
 #[test]
-fn without_a_document_it_is_empty() {
+fn without_a_document_it_has_only_the_buttons() {
     let mut screen = Fake::with_files(&[("a", "a")]).open(&empty_folder("status"));
     assert!(!screen.sees("caret:1:1") && !screen.sees("ending:LF"));
+    assert!(screen.sees("button:Theme: Slate") && screen.sees("button:Mode: System"));
 }
 
 /// A name as long as a file system allows pushes nothing out of a small window.
@@ -66,9 +67,15 @@ fn long_names_leave_room_for_everything_else() {
     screen.type_text("2");
     let window = size(px(420.0), px(260.0));
     screen.cx.simulate_resize(window);
-    for part in
-        [&format!("path:project / {name} / {name}"), "caret:1:2", "ending:LF", "button:Files", "button:New file"]
-    {
+    for part in [
+        &format!("path:project / {name} / {name}"),
+        "caret:1:2",
+        "ending:LF",
+        "button:Theme: Slate",
+        "button:Mode: System",
+        "button:Files",
+        "button:New file",
+    ] {
         let bounds = screen.cx.debug_bounds(part.to_string().leak()).unwrap();
         assert!(bounds.left() >= px(0.0) && bounds.right() <= window.width, "{part} is at {bounds:?}");
         assert!(bounds.bottom() <= window.height, "{part} is at {bounds:?}");

@@ -213,7 +213,7 @@ impl Theme {
     }
 }
 
-/// The themes to choose from.
+/// The themes to choose from. The user reads these names, and those of [`Mode`], on the buttons.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum ThemeName {
     /// Cool grey with an indigo accent.
@@ -246,6 +246,26 @@ pub struct Choice {
     pub mode: Mode,
 }
 
+impl Choice {
+    pub(crate) fn with_next_theme(self) -> Self {
+        let theme = match self.theme {
+            ThemeName::Slate => ThemeName::Paper,
+            ThemeName::Paper => ThemeName::Dusk,
+            ThemeName::Dusk => ThemeName::Slate,
+        };
+        Self { theme, ..self }
+    }
+
+    pub(crate) fn with_next_mode(self) -> Self {
+        let mode = match self.mode {
+            Mode::System => Mode::Light,
+            Mode::Light => Mode::Dark,
+            Mode::Dark => Mode::System,
+        };
+        Self { mode, ..self }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Current {
     choice: Choice,
@@ -254,9 +274,17 @@ struct Current {
 
 impl Global for Current {}
 
+fn current(cx: &App) -> Current {
+    cx.try_global().copied().unwrap_or_default()
+}
+
+pub(crate) fn choice(cx: &App) -> Choice {
+    current(cx).choice
+}
+
 /// The theme to draw with.
 pub(crate) fn theme(cx: &App) -> &'static Theme {
-    let Current { choice, system_is_dark } = cx.try_global().copied().unwrap_or_default();
+    let Current { choice, system_is_dark } = current(cx);
     let is_dark = match choice.mode {
         Mode::System => system_is_dark,
         Mode::Light => false,

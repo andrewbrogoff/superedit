@@ -4,8 +4,9 @@ use crate::fake::{FOLDER, Fake, NOT_TEXT};
 use crate::picture::{Glyph, ICON, Picture, Studio, all_themes, contrast};
 use crate::screen::{Screen, empty_folder};
 use gpui::{
-    AnyWindowHandle, Corners, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point,
-    ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance, point, px, size,
+    AnyWindowHandle, Corners, Decorations, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
+    point, px, rgb, size,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -78,6 +79,16 @@ impl Window {
     fn send(&mut self, event: impl InputEvent) {
         let event = event.to_platform_input();
         self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+    }
+
+    /// Clicks on the last place where a word can be read.
+    fn click(&mut self, word: &str) {
+        let glyphs = self.picture().glyphs;
+        let is_here = |glyphs: &&[Glyph]| glyphs.iter().map(|glyph| glyph.character).eq(word.chars());
+        let position = glyphs.windows(word.len()).rfind(is_here).unwrap()[0].place;
+        let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+        self.send(MouseDownEvent { position, button, modifiers, click_count, first_mouse: false });
+        self.send(MouseUpEvent { position, button, modifiers, click_count });
     }
 
     fn picture(&mut self) -> Picture {
@@ -202,19 +213,65 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
 #[test]
 fn the_system_is_followed_only_if_the_user_wants_it() {
     let mut window = Window::open(Choice::default());
-    let mut look = |mode, system| {
+    let mut background = |mode, system| {
         window.want(system);
         window.choose(Choice { theme: ThemeName::Slate, mode });
-        window.picture()
+        window.picture().boxes[0]
     };
-    let light = look(Mode::System, WindowAppearance::Light);
-    let dark = look(Mode::System, WindowAppearance::Dark);
+    let light = background(Mode::System, WindowAppearance::Light);
+    let dark = background(Mode::System, WindowAppearance::Dark);
     assert_ne!(dark, light);
     for system in [WindowAppearance::Light, WindowAppearance::Dark] {
-        assert_eq!(look(Mode::Light, system), light);
-        assert_eq!(look(Mode::Dark, system), dark);
+        assert_eq!(background(Mode::Light, system), light);
+        assert_eq!(background(Mode::Dark, system), dark);
     }
-    assert_eq!(look(Mode::System, WindowAppearance::VibrantDark), dark);
+    assert_eq!(background(Mode::System, WindowAppearance::VibrantDark), dark);
+}
+
+/// All colours of the dark themes differ, except for the white caret. So this fails if a click leaves anything as it was.
+#[test]
+fn each_click_changes_the_whole_window_to_the_next_theme() {
+    let mut window = Window::open(Choice { theme: ThemeName::Slate, mode: Mode::Dark });
+    window.press("escape");
+    window.fill();
+    let mut before = colours(&window.picture());
+    for name in ["Slate", "Paper", "Dusk"] {
+        window.click(name);
+        let after = colours(&window.picture());
+        let same: Vec<_> = after.iter().filter(|colour| before.contains(colour)).collect();
+        assert!(same.is_empty(), "{same:?} stays after a click on {name}");
+        before = after;
+    }
+}
+
+fn colours(picture: &Picture) -> Vec<Rgba> {
+    let glyphs = picture.glyphs.iter().flat_map(|glyph| [glyph.colour.unwrap().into(), glyph.behind]);
+    let boxes = picture.boxes.iter().map(|colour| Rgba::from(*colour)).filter(|colour| *colour != rgb(0xffffff));
+    glyphs.chain(boxes).collect()
+}
+
+/// The second click comes before the window is drawn again, and the names on the buttons are not equally long.
+#[test]
+fn two_quick_clicks_go_two_steps() {
+    let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("themes"));
+    screen.double_click("button:Mode: System").double_click("button:Theme: Slate");
+    assert!(screen.sees("button:Mode: Dark") && screen.sees("button:Theme: Dusk"));
+    screen.click("button:Mode: Dark").click("button:Theme: Dusk");
+    assert!(screen.sees("button:Mode: System") && screen.sees("button:Theme: Slate"));
+}
+
+#[test]
+fn the_buttons_leave_the_keyboard_where_it_is() {
+    let fake = Fake::with_files(&[("a", "a")]);
+    let mut screen = fake.open(&empty_folder("themes"));
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    screen.click("button:Theme: Slate").click("button:Mode: System").type_text("1").shows("1a");
+    // From the tree over the button that closes the tab.
+    screen.press("alt-1 tab tab").press_button().press_button();
+    assert!(screen.sees("button:Theme: Slate"), "the button keeps the keyboard when it shows another name");
+    screen.press("tab").press_button().press_button();
+    assert!(screen.sees("button:Mode: System"));
 }
 
 #[test]
