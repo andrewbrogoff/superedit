@@ -242,7 +242,8 @@ fn a_large_array_shows_its_first_elements() {
         let locals = user.locals(thread);
         let is_whole = |elements: &[Variable]| elements.iter().all(|element| element.name != "…");
         let hundred = user.variables(variable(&locals, "hundred").reference);
-        assert!(is_whole(&hundred) && hundred.len() >= 100, "{hundred:?}");
+        let elements = hundred.iter().filter(|element| element.name.trim_matches(['[', ']']).parse::<u32>().is_ok());
+        assert!(is_whole(&hundred) && elements.count() == 100, "{hundred:?}");
         let elements = user.variables(variable(&locals, "large").reference);
         assert_eq!(elements[0].value, first);
         assert!((100..=102).contains(&elements.len()), "{}", elements.len());
