@@ -45,6 +45,8 @@ pub struct Workspace {
     pub(crate) editors: Vec<Entity<Editor>>,
     /// The tab in front, as an index into `editors`. It means nothing while there are none.
     pub(crate) active: usize,
+    /// The file that the user asked for last, as long as they have done nothing else since. See [`Workspace::open_file`].
+    pub(crate) wanted: Option<String>,
     pub(crate) tabs_scroll: ScrollHandle,
     pub(crate) tabs_in_view: TabsInView,
     /// What went wrong and was not dismissed yet.
@@ -70,13 +72,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        show_questions(cx);
+        show_questions(cx.weak_entity(), cx);
         // Such as after the Enter key on a button that then goes away. GPUI calls this at the end of a drawing, and plans no other
         // one if the focus changes right here. What is typed would then go nowhere, so this asks for another one. The focus itself
         // cannot wait for that, because GPUI may be drawing just now to find out where to send a key.
         cx.on_focus_lost(window, |workspace, window, cx| {
             workspace.focus_document(window, cx);
             cx.defer_in(window, |_, window, _| window.refresh());
+        })
+        .detach();
+        // This comes before the key does anything. So Enter in the tree first ends the old wish, and then makes a new one.
+        let workspace = cx.weak_entity();
+        cx.intercept_keystrokes(move |event, _, cx| {
+            if event.keystroke.is_modifier_key() {
+                return; // Such as Ctrl, held for a click and then let go.
+            }
+            let _ = workspace.update(cx, |workspace, _| workspace.wanted = None);
         })
         .detach();
         choose(state_file::read(&state_dir, theme::FILE), cx);
@@ -99,6 +110,7 @@ impl Workspace {
             tree: Tree::new(cx),
             editors: Vec::new(),
             active: 0,
+            wanted: None,
             tabs_scroll: ScrollHandle::new(),
             tabs_in_view: TabsInView::default(),
             messages: Vec::new(),
@@ -201,14 +213,29 @@ impl Workspace {
     }
 
     /// Shows the document of a file, and opens it if needed.
+    ///
+    /// The user may go on before the file is there. What they type then must not go into it. So it gets the front and the keyboard
+    /// only if there was no key, no click, no typed text, no question and no other call of this function since. Dragging the edge of
+    /// the panel or of the window is not a click here. Otherwise the file gets a tab behind the others, and nothing else changes.
+    ///
+    /// Everything that opens a file for the user must call this, and needs no check of its own for the time after the call. But if
+    /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits.
     pub(crate) fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.wanted = Some(path.clone());
         match self.position(&path, cx) {
-            Some(index) => self.activate(index, window, cx),
+            Some(index) => {
+                // It may still wait for a save to end before it closes, but the user wants it again.
+                let id = self.editors[index].entity_id();
+                self.closing.retain(|closing| *closing != id);
+                self.activate(index, window, cx);
+            }
+            // A second answer could come after the user has closed the tab again, and bring it back.
+            None if self.backend.is_opening(&path) => {}
             None => self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx),
         }
     }
 
-    /// Opens a tab for a file that was just read.
+    /// Opens a tab for a file that was just read, and shows it if the user still waits for it.
     pub(crate) fn show_file(
         &mut self,
         path: String,
@@ -217,14 +244,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.position(&path, cx).is_some() {
-            return self.open_file(path, window, cx); // It was asked for twice.
+        // A new document that was saved there has a tab already.
+        if self.position(&path, cx).is_none() {
+            let Some(store) = self.store.clone() else { return };
+            let editor = self.add_behind(Document::opened(path.clone(), text, stamp, store), None, cx);
+            self.sync_now(cx);
+            // News of a change since then may have come before the tab was there.
+            self.look(&editor, cx);
         }
-        let Some(store) = self.store.clone() else { return };
-        self.add(Document::opened(path, text, stamp, store), None, window, cx);
-        self.sync_now(cx);
-        // News of a change since then may have come before the tab was there.
-        self.look(&self.editors[self.active].clone(), cx);
+        if self.wanted.as_ref() == Some(&path) {
+            self.open_file(path, window, cx);
+        }
     }
 
     pub(crate) fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -246,19 +276,27 @@ impl Workspace {
 
     /// Adds a tab and shows it. The language is that of the file, unless there is none.
     fn add(&mut self, document: Document, language: Option<Language>, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_behind(document, language, cx);
+        self.activate(self.editors.len() - 1, window, cx);
+    }
+
+    /// Adds a tab, and leaves the front and the keyboard as they are. Only the first tab is in front at once.
+    fn add_behind(&mut self, document: Document, language: Option<Language>, cx: &mut Context<Self>) -> Entity<Editor> {
         let language = document.path().map_or(language, Language::of);
         let editor = cx.new(|cx| Editor::new(document, language, cx));
         cx.subscribe(&editor, |workspace, editor, _: &Edited, cx| {
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
+                workspace.wanted = None; // Input methods write without a key.
             }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);
         })
         .detach();
-        self.editors.push(editor);
-        self.activate(self.editors.len() - 1, window, cx);
+        self.editors.push(editor.clone());
+        cx.notify();
+        editor
     }
 
     /// Returns a path as text, or tells the user why that is not possible.
@@ -610,9 +648,14 @@ impl Workspace {
     }
 
     /// Closes a tab for good.
+    ///
+    /// This can happen long after the user has asked for it, when a save has ended. So the keyboard moves only if it was in the tab.
+    /// Then it moves at once, because the next key can come before the next drawing.
     fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
         self.editors.remove(index);
+        let had_keyboard =
+            [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         let path = editor.update(cx, |editor, _| {
             editor.document.discard();
             editor.document.path().map(String::from)
@@ -621,7 +664,10 @@ impl Workspace {
         if index < self.active || self.active == self.editors.len() {
             self.active = self.active.saturating_sub(1);
         }
-        self.activate(self.active, window, cx);
+        if had_keyboard {
+            self.focus_document(window, cx);
+        }
+        cx.notify();
     }
 
     /// Lets the backend forget a document, if it has a path.
