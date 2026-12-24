@@ -2,7 +2,7 @@
 
 use crate::fake::Fake;
 use crate::screen::{Screen, empty_folder};
-use gpui::{px, size};
+use gpui::{Modifiers, point, px, size};
 
 fn open(name: &str, text: &str) -> (Fake, Screen) {
     let fake = Fake::with_files(&[(name, text)]);
@@ -30,6 +30,9 @@ fn it_shows_where_the_newest_caret_is() {
     assert!(screen.sees("caret:2:3"));
     screen.type_text("é");
     assert!(screen.sees("caret:2:4"), "a column is a character, not a byte");
+    let first_line = screen.place("tab:a").unwrap() + point(px(60.0), px(40.0));
+    screen.cx.simulate_click(first_line, Modifiers::alt());
+    assert!(screen.sees("caret:1:4"), "the newest is above the older one");
 }
 
 #[test]

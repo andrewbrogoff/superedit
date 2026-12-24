@@ -4,12 +4,14 @@ use crate::fake::{FOLDER, Fake, NOT_TEXT};
 use crate::picture::{ICON, Picture, Studio, contrast};
 use crate::screen::{Screen, empty_folder};
 use gpui::{
-    AnyWindowHandle, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point, VisualContext,
+    AnyWindowHandle, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point, Size, VisualContext,
     WindowAppearance, px, size,
 };
 use std::path::Path;
 use std::time::Duration;
 use ui::Workspace;
+
+const WINDOW: Size<Pixels> = size(px(1200.0), px(600.0));
 
 struct Window {
     studio: Studio,
@@ -28,7 +30,7 @@ impl Window {
         let mut studio = Studio::new();
         studio.cx.update(ui::bind_keys);
         let (connect, state_dir) = (fake.connect(), empty_folder("themes"));
-        let window = studio.cx.open_window(size(px(1200.0), px(600.0)), |window, cx| {
+        let window = studio.cx.open_window(WINDOW, |window, cx| {
             gpui::AppContext::new(cx, |cx| {
                 let mut workspace = Workspace::new(connect, state_dir, window, cx);
                 workspace.open_folder(Path::new(FOLDER), window, cx);
@@ -64,7 +66,10 @@ impl Window {
     }
 
     fn point_at(&mut self, position: Point<Pixels>) {
-        let event = MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::none() };
+        self.send(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::none() });
+    }
+
+    fn send(&mut self, event: impl InputEvent) {
         let event = event.to_platform_input();
         self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
     }
@@ -112,6 +117,21 @@ fn everything_in_the_window_is_easy_to_read_in_both_themes() {
         window.studio.cx.advance_clock(Duration::from_secs(1));
         window.is_easy_to_read(&["Close ("]);
     }
+}
+
+/// Three dots stand for the folders that have no room.
+#[test]
+fn a_long_path_keeps_the_name_of_the_file() {
+    let name = format!("{}/the_name.rs", "folder".repeat(40));
+    let mut window = Window::open(WindowAppearance::Dark);
+    window.fake.write(&name, Some(""));
+    window.fake.work_with(|| window.studio.cx.run_until_parked());
+    window.press("escape down right down enter");
+    let picture = window.picture();
+    let bar = picture.glyphs.iter().filter(|glyph| glyph.place.y > WINDOW.height - px(30.0));
+    let text: String = bar.map(|glyph| glyph.character).collect();
+    assert!(text.contains('…') && text.contains("the_name.rs"), "{text}");
+    assert!(!text.contains("project"), "{text}");
 }
 
 /// The guidelines ask for 3 for what is not text.
@@ -171,18 +191,22 @@ fn the_window_asks_the_system_again_when_that_has_changed() {
     assert_eq!(background(&mut screen), light);
 }
 
-/// An icon must not be painted beside its button. The numbers follow from the sizes of the stripe, the panel and the buttons.
+/// An icon must not be painted beside its button.
 #[test]
 fn icons_are_painted_on_their_buttons() {
     let mut window = Window::open(WindowAppearance::Light);
     window.press("escape");
     let glyphs = window.picture().glyphs;
-    let corners = glyphs.iter().filter(|glyph| glyph.character == ICON).map(|glyph| glyph.place);
-    let mut corners: Vec<_> = corners.map(|place| (f32::from(place.x), f32::from(place.y))).collect();
-    corners.sort_by(|one, other| one.0.total_cmp(&other.0));
-    let expected = [("the folder", 16.0, 17.0), ("the arrow of src", 62.5, 50.0), ("the plus", 194.5, 13.5)];
-    assert_eq!(corners.len(), expected.len());
-    for ((x, y), (name, expected_x, expected_y)) in corners.into_iter().zip(expected) {
-        assert!((x - expected_x).abs() < 1.5 && (y - expected_y).abs() < 1.5, "{name} is at {x}, {y}");
+    let mut icons: Vec<_> = glyphs.iter().filter(|glyph| glyph.character == ICON).map(|glyph| glyph.place).collect();
+    icons.sort_by(|one, other| f32::from(one.x).total_cmp(&other.x.into()));
+    // Only GPUI's other test window tells where the buttons are.
+    let mut screen = window.fake.open(&empty_folder("themes"));
+    screen.cx.simulate_resize(WINDOW);
+    let buttons = ["button:Files", "arrow:src", "button:New file"];
+    assert_eq!(icons.len(), buttons.len());
+    for (icon, name) in icons.into_iter().zip(buttons) {
+        let button = screen.cx.debug_bounds(name).unwrap();
+        // The arrow is at the left end of its room, so that it is near the name when it is small.
+        assert!((icon - button.center()).magnitude() < 4.0, "{name}: {icon:?} on {button:?}");
     }
 }

@@ -5,8 +5,8 @@
 use gpui::{
     AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun,
     GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas, PlatformHeadlessRenderer,
-    PlatformTextSystem, Point, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene, ShapedGlyph, ShapedRun, Size,
-    TextRenderingMode, TextStyle, TileId, point, px, rgba,
+    PlatformTextSystem, Point, Quad, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene, ShapedGlyph, ShapedRun,
+    Size, TextRenderingMode, TextStyle, TileId, point, px, rgba,
 };
 use image::RgbaImage;
 use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
@@ -21,7 +21,7 @@ pub const ICON: char = '\u{fffc}';
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glyph {
     pub character: char,
-    /// Its upper left corner.
+    /// Its upper left corner, or the middle of an icon.
     pub place: Point<Pixels>,
     /// `None` for an emoji, which has its own colours.
     pub colour: Option<Hsla>,
@@ -76,16 +76,18 @@ fn in_our_pixels(place: Point<ScaledPixels>) -> Point<Pixels> {
     point(px(place.x.as_f32() / SCALE), px(place.y.as_f32() / SCALE))
 }
 
+/// Whether the part of a box that is not cut off is at this place.
+fn covers(quad: &Quad, place: Point<ScaledPixels>) -> bool {
+    quad.bounds.intersect(&quad.content_mask.bounds).contains(&place)
+}
+
 struct Recorder(Rc<RefCell<Picture>>);
 
 impl PlatformHeadlessRenderer for Recorder {
     fn render_scene_to_image(&mut self, scene: &Scene, _: Size<DevicePixels>) -> Result<RgbaImage> {
         let mut glyphs = Vec::new();
         let mut write_down = |tile: &AtlasTile, bounds: &Bounds<ScaledPixels>, order, colour| {
-            let below = scene.quads.iter().filter(|quad| {
-                let visible = quad.bounds.intersect(&quad.content_mask.bounds);
-                quad.order <= order && visible.contains(&bounds.center())
-            });
+            let below = scene.quads.iter().filter(|quad| quad.order <= order && covers(quad, bounds.center()));
             glyphs.push(Glyph {
                 character: char::from_u32(tile.tile_id.0).unwrap(),
                 place: in_our_pixels(bounds.origin),
@@ -108,11 +110,11 @@ impl PlatformHeadlessRenderer for Recorder {
         }
         for icon in &icons {
             // GPUI does not say what is above an icon. So this leaves out what is transparent, like the shade behind a question.
-            let below = scene.quads.iter().filter(|quad| quad.bounds.contains(&icon.bounds.center()));
+            let below = scene.quads.iter().filter(|quad| covers(quad, icon.bounds.center()));
             let mut opaque = below.filter_map(|quad| quad.background.as_solid()).filter(|colour| colour.a == 1.0);
             glyphs.push(Glyph {
                 character: ICON,
-                place: in_our_pixels(icon.bounds.origin),
+                place: in_our_pixels(icon.bounds.center()),
                 colour: icon.color.as_solid(),
                 behind: opaque.next_back().unwrap().into(),
             });

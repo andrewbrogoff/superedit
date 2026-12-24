@@ -51,14 +51,29 @@ fn a_screen_reader_hears_the_name_of_every_button() {
     let nodes = screen.cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
     let nodes: serde_json::Value = serde_json::from_str(&nodes).unwrap();
     let nodes = nodes["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
-    let buttons = nodes.filter(|aria| aria["role"] == "Button");
-    let mut names: Vec<_> = buttons.map(|aria| aria["label"].as_str().unwrap()).collect();
+    let buttons: Vec<_> = nodes.filter(|aria| aria["role"] == "Button").collect();
+    let mut names: Vec<_> = buttons.iter().map(|aria| aria["label"].as_str().unwrap()).collect();
     names.sort();
     assert_eq!(
         names,
         ["Close", "Close", "Close", "Files", "Maximise or restore", "Minimise", "New file", "Trust…"],
         "the window and two tabs can be closed"
     );
+}
+
+/// The icon looks different while the panel is open, which not everybody sees.
+#[test]
+fn a_screen_reader_hears_whether_the_panel_is_open() {
+    let (_, mut screen) = open_two(OperatingSystem::Linux);
+    screen.cx.simulate_accessibility_activation();
+    for is_open in ["True", "False"] {
+        let nodes = screen.cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+        let nodes: serde_json::Value = serde_json::from_str(&nodes).unwrap();
+        let mut nodes = nodes["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
+        let button = nodes.find(|aria| aria["role"] == "Button" && aria["label"] == "Files").unwrap();
+        assert_eq!(button["toggled"], is_open);
+        screen.press("alt-1 alt-1");
+    }
 }
 
 #[test]

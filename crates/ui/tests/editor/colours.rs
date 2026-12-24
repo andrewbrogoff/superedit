@@ -51,6 +51,19 @@ impl Screen {
     }
 }
 
+/// Both have a background of their own, and the selection is on top.
+#[test]
+fn a_selection_can_be_seen_on_the_line_of_the_caret() {
+    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
+        let behind = |keys| {
+            let painted = paint_after(keys, appearance, "word", None, 800.0);
+            painted.iter().find(|painted| painted.character == 'w').unwrap().behind
+        };
+        let contrast = contrast(behind("ctrl-a"), behind(""));
+        assert!(contrast > 1.2, "{contrast} in {appearance:?}");
+    }
+}
+
 #[test]
 fn every_language_has_its_colours() {
     let expected: &[(Language, &[(&str, Syntax)])] = &[
