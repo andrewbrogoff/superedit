@@ -496,6 +496,7 @@ impl Render for Editor {
         }
         div()
             .size_full()
+            .overflow_hidden() // The first line can be partly scrolled out, and would then cover the tabs.
             .bg(rgb(theme(cx).background))
             .font(code_font())
             .text_size(px(13.0))

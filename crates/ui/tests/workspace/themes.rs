@@ -4,8 +4,8 @@ use crate::fake::{FOLDER, Fake, NOT_TEXT};
 use crate::picture::{ICON, Picture, Studio, contrast};
 use crate::screen::{Screen, empty_folder};
 use gpui::{
-    AnyWindowHandle, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point, Size, VisualContext,
-    WindowAppearance, px, size,
+    AnyWindowHandle, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point, ScrollDelta,
+    ScrollEvent, Size, VisualContext, WindowAppearance, point, px, size,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -208,5 +208,28 @@ fn icons_are_painted_on_their_buttons() {
         let button = screen.cx.debug_bounds(name).unwrap();
         // The arrow is at the left end of its room, so that it is near the name when it is small.
         assert!((icon - button.center()).magnitude() < 4.0, "{name}: {icon:?} on {button:?}");
+    }
+}
+
+/// The first line in view can be partly scrolled out. Neither its number nor the background of the caret's line may cover the tabs.
+#[test]
+fn nothing_of_the_text_is_painted_over_the_tabs() {
+    let mut window = Window::open(WindowAppearance::Dark);
+    window.fake.write("a.rs", Some(&"line\n".repeat(100)));
+    window.press("escape down down enter");
+    let mut above_the_text = || {
+        let mut glyphs = window.picture().glyphs;
+        glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y < px(42.0));
+        let quads = window.studio.cx.update_window(window.handle, |_, window, _| window.painted_quads()).unwrap();
+        let boxes = quads.into_iter().map(|quad| (quad.bounds.intersect(&quad.content_mask.bounds), quad.background));
+        // The window has two real pixels for each of ours.
+        let boxes: Vec<_> = boxes.filter(|(visible, _)| visible.top().as_f32() < 84.0).collect();
+        let (position, delta) = (point(px(600.0), px(300.0)), ScrollDelta::Pixels(point(px(0.0), px(-5.0))));
+        window.send(ScrollEvent { position, delta, ..Default::default() });
+        (glyphs, boxes)
+    };
+    let before = above_the_text();
+    for scrolled in [5, 10, 15, 20] {
+        assert!(above_the_text() == before, "scrolled by {scrolled}");
     }
 }
