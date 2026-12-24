@@ -84,6 +84,8 @@ fn a_real_window_opens_its_folder_and_finds_the_text_that_a_crash_left_there() {
     while !is_found() && child.try_wait().unwrap().is_none() && start.elapsed() < LIMIT {
         thread::sleep(Duration::from_millis(20));
     }
+    // Showing the text comes after finding it, and must not end the program.
+    thread::sleep(Duration::from_millis(500));
     let end = child.try_wait().unwrap();
     child.kill().unwrap();
     child.wait().unwrap();

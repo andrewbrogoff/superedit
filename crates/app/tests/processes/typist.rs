@@ -58,11 +58,11 @@ pub fn typist() {
         screen.press("ctrl-end").type_text(&digit(typed));
         typed += 1;
         assert_eq!(count(&screen.text()), typed);
-        writeln!(test, "{typed}").unwrap();
         typed
     };
     while !is_done.load(Ordering::Relaxed) {
         let typed = type_one(&mut screen);
+        writeln!(test, "{typed}").unwrap();
         if typed.is_multiple_of(3) {
             save(&mut screen);
         }
@@ -77,15 +77,16 @@ pub fn typist() {
         }
         !["●", "changed on disk"].iter().any(|mark| screen.sees(&format!("{mark}:{FILE}")))
     });
-    type_one(&mut screen);
+    let typed = type_one(&mut screen);
     screen.press("ctrl-s");
     // The window closes at once, or by itself after the save.
     if screen.cx.simulate_close() {
         screen.cx.update(|window, _| window.remove_window());
     }
     until(&mut screen, |screen| !screen.is_open());
-    writeln!(test, "{typed}").unwrap();
     superedit::finish_cleanup();
+    // Only now, so the test also fails if something above went wrong after the save.
+    writeln!(test, "{typed}").unwrap();
 }
 
 /// If the last window died before it heard that its save had worked, superedit asks which text is right.
