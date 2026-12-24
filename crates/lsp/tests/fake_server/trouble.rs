@@ -347,17 +347,15 @@ fn a_definition_that_names_countless_places_does_not_block_anything() {
 #[test]
 fn what_cannot_be_started_says_why() {
     let folder = Folder::with(&[]);
-    let start = |program: &str, root: &str| {
-        let command = ToolCommand { program: program.into(), args: vec![] };
-        Client::start(&command, root.as_ref(), sync_channel(1).0).err()
+    let start = |name: &str, root: &str| {
+        let command = ToolCommand { program: folder.path("missing-program"), args: vec![] };
+        Client::start(name, &command, root.as_ref(), sync_channel(1).0).err()
     };
     let root = folder.root().to_str().unwrap();
     let unknown = start("emacs", root);
     assert!(matches!(&unknown, Some(Failure::Failed(reason)) if reason.contains("emacs")), "{unknown:?}");
-    // Names only count as a whole, with an optional version.
-    assert!(matches!(start("typescript", root), Some(Failure::Failed(_))));
     // Only here it helps to install the program.
-    let broken = start(&folder.path("clangd-23"), root);
+    let broken = start("clangd", root);
     assert!(matches!(&broken, Some(Failure::Unsupported(text)) if text.contains("could not be started")), "{broken:?}");
     for root in [&*folder.path("missing"), "relative"] {
         let failure = start("ty", root);

@@ -33,7 +33,7 @@ fn a_folder_without_a_repository_is_not_a_failure_but_a_broken_repository_is() {
 fn a_missing_git_program_is_explained() {
     isolated("", &[("PATH", "/nowhere")], |sandbox| {
         let reason = sandbox.failure(GitRequest::Status);
-        assert!(reason.contains("not installed"), "{reason}");
+        assert!(reason.contains("not installed") && reason.contains("https://git-scm.com/"), "{reason}");
     });
 }
 

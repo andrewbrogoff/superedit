@@ -143,7 +143,7 @@ impl Dispatcher {
         self.language.open_folder(&folder, trusted);
         // The old watching ends first. Only news that is being sent at this moment can still arrive after the answer.
         self.watch = None;
-        self.watch = Some(watch::start(id, folder, self.send.clone(), Arc::clone(&self.language)));
+        self.watch = Some(watch::start(id, folder, trusted, self.send.clone(), Arc::clone(&self.language)));
     }
 
     /// Passes on a request that can make a tool run code from the folder, but only if the user trusts the folder.

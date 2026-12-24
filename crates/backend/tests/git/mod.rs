@@ -1,0 +1,419 @@
+//! What the interface can rely on with Git, tried with the real program. The backend runs in a process of its own, so that it and Git
+//! neither see nor touch the settings of the person who runs the tests.
+
+use crate::support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
+use crate::{end, start, this_program};
+use protocol::{ChangeKind, Event, Failure, FileStatus, GitRequest, LineChange, Request, Response, Side};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::{env, fs, process, thread};
+
+pub const TESTS: [(&str, fn()); 8] = [
+    ("git_answers_for_the_open_folder_and_for_the_repository_of_each_file", places),
+    ("the_interface_hears_what_git_does_elsewhere", news_of_every_kind_of_repository),
+    ("a_folder_can_become_a_repository_while_it_is_open", new_repository),
+    ("a_repository_that_git_makes_slowly_is_noticed", slowly_made_repository),
+    ("git_does_not_run_in_a_folder_that_is_not_trusted", untrusted_repository),
+    ("a_slow_hook_holds_up_only_git", slow_hook),
+    ("a_missing_git_is_explained", missing_git),
+    ("a_repository_behind_a_link_is_not_trusted", link_to_a_stranger),
+];
+
+const SETTINGS: &str = "
+[user]
+    name = Test
+    email = test@example.invalid
+[init]
+    defaultBranch = main
+[maintenance]
+    auto = false
+[protocol \"file\"]
+    allow = always
+[core]
+    excludesFile = ~/ignored
+";
+
+/// A folder for one test, with settings for Git.
+pub struct Home(PathBuf);
+
+impl Home {
+    pub fn new(name: &str, settings: &str) -> Self {
+        Self::at(empty_folder(name), settings)
+    }
+
+    fn at(home: PathBuf, settings: &str) -> Self {
+        fs::write(home.join("ignored"), "note\n").unwrap();
+        fs::write(home.join("settings"), format!("{SETTINGS}{settings}")).unwrap();
+        Self(home)
+    }
+
+    /// Lets a program see only this folder's settings. The tests are inside superedit's own repository, which must not be found.
+    fn isolate<'a>(&self, command: &'a mut Command) -> &'a mut Command {
+        // Git sets some for its hooks. If the tests are started by one, these would lead them into the user's repository.
+        for (name, _) in env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) {
+            command.env_remove(name);
+        }
+        command
+            .env("HOME", &self.0)
+            .env("XDG_CONFIG_HOME", &self.0)
+            .env("GIT_CONFIG_GLOBAL", self.0.join("settings"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", &self.0)
+            .env("LC_ALL", "C")
+    }
+
+    /// A backend that is not started yet.
+    pub fn command(&self) -> Command {
+        let mut command = this_program();
+        self.isolate(command.arg("backend"));
+        command
+    }
+
+    pub fn backend(&self) -> (Child, Interface) {
+        start(&mut self.command())
+    }
+
+    /// Runs Git as the user would in a terminal.
+    pub fn git(&self, folder: &Path, arguments: &[&str]) {
+        let status = self.isolate(Command::new("git").current_dir(folder).args(arguments)).status().unwrap();
+        assert!(status.success(), "git {arguments:?} failed");
+    }
+
+    /// Makes a repository with one commit, in which `file` has the lines a, b and c.
+    pub fn repository(&self, name: &str) -> PathBuf {
+        let folder = self.0.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        self.git(&folder, &["init", "--quiet"]);
+        fs::write(folder.join("file"), "a\nb\nc\n").unwrap();
+        self.git(&folder, &["add", "."]);
+        self.git(&folder, &["commit", "--quiet", "--message=first"]);
+        folder
+    }
+}
+
+fn status(interface: &mut Interface) -> (String, Vec<FileStatus>) {
+    match interface.ask(Request::Git(GitRequest::Status)) {
+        Ok(Response::Status { branch, files }) => (branch, files),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn changed_lines(interface: &mut Interface, file: &Path) -> Result<Response, Failure> {
+    interface.ask(Request::Git(GitRequest::ChangedLines { path: text_of(file) }))
+}
+
+fn marks(changes: &[(u32, u32, u32)]) -> Result<Response, Failure> {
+    let change = |&(start, added, removed): &(u32, u32, u32)| LineChange { start, added, removed };
+    Ok(Response::ChangedLines(changes.iter().map(change).collect()))
+}
+
+fn modified(file: &Path) -> FileStatus {
+    FileStatus { path: text_of(file), staged: None, unstaged: Some(ChangeKind::Modified) }
+}
+
+fn places() {
+    let home = Home::new("git-places", "");
+    let project = home.repository("projects/one");
+    let library = home.repository("library");
+    home.git(&project, &["submodule", "--quiet", "add", &text_of(&library), "library"]);
+    home.git(&project, &["commit", "--quiet", "--message=submodule"]);
+    home.git(&project, &["worktree", "add", "--quiet", "../linked"]);
+    fs::create_dir(project.join("deep")).unwrap();
+    let linked = home.0.join("projects/linked");
+    let submodule = project.join("library");
+    for folder in [&project, &submodule, &linked] {
+        fs::write(folder.join("file"), "a\nB\nc\nd\n").unwrap();
+    }
+    let changed = marks(&[(1, 1, 1), (3, 1, 0)]);
+    let (child, mut interface) = home.backend();
+
+    // The projects are in a folder that is no repository itself.
+    interface.open(&home.0.join("projects"), true);
+    let answer = interface.ask(Request::Git(GitRequest::Status));
+    assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("not in a Git repository")), "{answer:?}");
+    for file in [project.join("file"), submodule.join("file"), linked.join("file")] {
+        assert_eq!(changed_lines(&mut interface, &file), changed, "{}", file.display());
+    }
+    fs::write(home.0.join("projects/note"), "text\n").unwrap();
+    assert_eq!(changed_lines(&mut interface, &home.0.join("projects/note")), marks(&[]));
+
+    interface.open(&project, true);
+    let (branch, files) = status(&mut interface);
+    assert_eq!((branch.as_str(), files), ("main", vec![modified(&project.join("file")), modified(&submodule)]));
+    assert_eq!(changed_lines(&mut interface, &submodule.join("file")), changed);
+
+    // The whole repository counts, not only the part that is open.
+    interface.open(&project.join("deep"), true);
+    assert_eq!(status(&mut interface).0, "main");
+    assert_eq!(changed_lines(&mut interface, &project.join("file")), changed);
+
+    interface.open(&linked, true);
+    assert_eq!(status(&mut interface), ("linked".into(), vec![modified(&linked.join("file"))]));
+    interface.open(&submodule, true);
+    assert_eq!(status(&mut interface), ("main".into(), vec![modified(&submodule.join("file"))]));
+    end(child, interface);
+}
+
+/// Waits until everything that happened before is told, because news keeps its order. Returns whether some of it was about Git.
+fn settle(interface: &mut Interface, folder: &Path, round: &str) -> bool {
+    let note = folder.join("note");
+    fs::write(&note, round).unwrap();
+    let told = Event::FileChanged { path: text_of(&note), stamp: Some(stamp(round)) };
+    let mut about_git = false;
+    interface.wait_for(|event| {
+        if let Event::FileChanged { path, .. } | Event::DirChanged { path } = event {
+            assert!(Path::new(path).starts_with(folder), "news from outside the open folder: {path}");
+        }
+        about_git |= *event == Event::GitChanged;
+        *event == told
+    });
+    about_git
+}
+
+/// Changes one thing at a time in a terminal. Each must be heard, and then the status must be the new one.
+fn listen(home: &Home, folder: &Path) {
+    let (child, mut interface) = home.backend();
+    interface.open(folder, true);
+    let (first, _) = status(&mut interface);
+    let added = || FileStatus { path: text_of(&folder.join("new")), staged: Some(ChangeKind::Added), unstaged: None };
+    fs::write(folder.join("new"), "text\n").unwrap();
+    let steps: [(&[&str], &str, Vec<FileStatus>); 6] = [
+        (&["add", "new"], &first, vec![added()]),
+        (&["commit", "--quiet", "--message=second"], &first, vec![]),
+        (&["switch", "--quiet", "--create", "other"], "other", vec![]),
+        (&["reset", "--quiet", "--soft", "HEAD~"], "other", vec![added()]),
+        (&["commit", "--quiet", "--message=third"], "other", vec![]),
+        (&["branch", "--move", "renamed"], "renamed", vec![]),
+    ];
+    for (command, branch, files) in steps {
+        settle(&mut interface, folder, &format!("before {command:?}"));
+        // If our own questions caused news, the interface would ask again for ever.
+        status(&mut interface);
+        changed_lines(&mut interface, &folder.join("new")).unwrap();
+        assert!(!settle(&mut interface, folder, &format!("asked before {command:?}")));
+
+        home.git(folder, command);
+        let expected = (branch.to_string(), files);
+        loop {
+            interface.wait_for(|event| *event == Event::GitChanged);
+            if status(&mut interface) == expected {
+                break;
+            }
+        }
+    }
+    end(child, interface);
+}
+
+fn news_of_every_kind_of_repository() {
+    let home = Home::new("git-news", "");
+    let plain = home.repository("plain");
+    let deep = home.repository("above").join("deep");
+    fs::create_dir(&deep).unwrap();
+    home.git(&home.repository("main"), &["worktree", "add", "--quiet", "../linked"]);
+    let outer = home.repository("outer");
+    home.git(&outer, &["submodule", "--quiet", "add", &text_of(&plain), "inner"]);
+    // Git's folder does not have to be called `.git`. This one is not inside Cargo's `target`, or the watcher would leave it out anyway.
+    let elsewhere = env::temp_dir().join(format!("superedit-git-{}", process::id()));
+    fs::create_dir_all(&elsewhere).unwrap();
+    // macOS reaches its temporary folder through a link. Windows adds a prefix to paths without links.
+    let real = text_of(&elsewhere.canonicalize().unwrap()).trim_start_matches(r"\\?\").to_owned();
+    let elsewhere = Home::at(real.into(), "");
+    let apart = elsewhere.repository("apart");
+    elsewhere.git(&apart, &["init", "--quiet", "--separate-git-dir=../store"]);
+    // Git before 2.45 does not know this setting, and then this is one more plain repository.
+    let newer = Home::new("git-news-reftable", "[init]\n    defaultRefFormat = reftable\n");
+    let reftable = newer.repository("reftable");
+    let linked = home.0.join("linked");
+    thread::scope(|scope| {
+        for folder in [plain, deep, linked, outer.join("inner")] {
+            let home = &home;
+            scope.spawn(move || listen(home, &folder));
+        }
+        scope.spawn(|| listen(&newer, &reftable));
+        scope.spawn(|| listen(&elsewhere, &apart));
+    });
+    // Nothing leads to Git's folder for a while. What happens there meanwhile is no news.
+    let (child, mut interface) = elsewhere.backend();
+    interface.open(&apart, true);
+    let (pointer, kept) = (apart.join(".git"), elsewhere.0.join("pointer"));
+    fs::rename(&pointer, &kept).unwrap();
+    assert!(settle(&mut interface, &apart, "without a pointer"));
+    fs::write(elsewhere.0.join("store/new"), "").unwrap();
+    // Twice, because news that comes together is sorted by its path.
+    settle(&mut interface, &apart, "after the change");
+    settle(&mut interface, &apart, "after its news");
+    fs::rename(&kept, &pointer).unwrap();
+    assert!(settle(&mut interface, &apart, "with the pointer"));
+    let other = elsewhere.repository("other");
+    fs::write(&pointer, "gitdir: ../other/.git").unwrap();
+    assert!(settle(&mut interface, &apart, "with another store"));
+    elsewhere.git(&other, &["commit", "--quiet", "--allow-empty", "--message=there"]);
+    assert!(settle(&mut interface, &apart, "after a commit there"));
+
+    // Without its folder it is no repository any more.
+    fs::remove_dir_all(other.join(".git")).unwrap();
+    assert!(settle(&mut interface, &apart, "without a store"));
+    end(child, interface);
+    fs::remove_dir_all(elsewhere.0).unwrap();
+}
+
+fn new_repository() {
+    let home = Home::new("git-new", "");
+    let folder = home.0.join("folder");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("note"), "").unwrap();
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    // Twice, because a repository can also be deleted and made again.
+    for round in ["first", "second"] {
+        assert!(matches!(interface.ask(Request::Git(GitRequest::Status)), Err(Failure::Unsupported(_))));
+        home.git(&folder, &["init", "--quiet"]);
+        // The open folder also has a new entry now.
+        let mut wanted = vec![Event::GitChanged, Event::DirChanged { path: text_of(&folder) }];
+        interface.wait_for(|event| {
+            wanted.retain(|still| still != event);
+            wanted.is_empty()
+        });
+        assert_eq!(status(&mut interface), ("main".into(), vec![]));
+        home.git(&folder, &["switch", "--quiet", "--create", round]);
+        while status(&mut interface).0 != round {
+            interface.wait_for(|event| *event == Event::GitChanged);
+        }
+        // Only the log of `HEAD` changes with such a commit, and there was none before the first one.
+        for commit in ["one", "two"] {
+            settle(&mut interface, &folder, &format!("{round} before {commit}"));
+            home.git(&folder, &["commit", "--quiet", "--allow-empty", "--message", commit]);
+            interface.wait_for(|event| *event == Event::GitChanged);
+        }
+        settle(&mut interface, &folder, &format!("{round} before its end"));
+        // Moved away, it is gone at once. Otherwise the news of its files could come before.
+        fs::rename(folder.join(".git"), home.0.join(round)).unwrap();
+        assert!(
+            settle(&mut interface, &folder, &format!("{round} is gone")),
+            "nobody told that the repository is gone"
+        );
+    }
+    assert!(matches!(interface.ask(Request::Git(GitRequest::Status)), Err(Failure::Unsupported(_))));
+    end(child, interface);
+}
+
+/// With many templates, `git init` fills `.git` for a while. Until it is done, Git does not take it for a repository, and may
+/// find another one around it.
+fn slowly_made_repository() {
+    let home = Home::new("git-slow", "");
+    let around = home.repository("around");
+    for place in [&home.0, &around] {
+        let made = home.repository("made");
+        home.git(&made, &["switch", "--quiet", "--create", "made"]);
+        let folder = place.join("folder");
+        fs::create_dir(&folder).unwrap();
+        let (child, mut interface) = home.backend();
+        interface.open(&folder, true);
+        fs::create_dir(folder.join(".git")).unwrap();
+        // Now the backend has looked, and did not find this one.
+        interface.wait_for(|event| *event == Event::DirChanged { path: text_of(&folder) });
+        let mut names = names_in(&made.join(".git"));
+        names.sort_by_key(|name| name == "HEAD");
+        for name in names {
+            fs::rename(made.join(".git").join(&name), folder.join(".git").join(&name)).unwrap();
+        }
+        loop {
+            interface.wait_for(|event| *event == Event::GitChanged);
+            let answer = interface.ask(Request::Git(GitRequest::Status));
+            if matches!(answer, Ok(Response::Status { branch, .. }) if branch == "made") {
+                break;
+            }
+        }
+        // From now on its news is heard.
+        settle(&mut interface, &folder, "before the switch");
+        home.git(&folder, &["switch", "--quiet", "--create", "other"]);
+        interface.wait_for(|event| *event == Event::GitChanged);
+        end(child, interface);
+        fs::remove_dir_all(&made).unwrap();
+    }
+}
+
+fn untrusted_repository() {
+    let home = Home::new("git-untrusted", "");
+    let folder = home.repository("project");
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, false);
+    home.git(&folder, &["commit", "--quiet", "--allow-empty", "--message=second"]);
+    assert!(!settle(&mut interface, &folder, "after the commit"));
+    end(child, interface);
+}
+
+fn slow_hook() {
+    let home = Home::new("git-hook", "");
+    let folder = home.repository("project");
+    // It waits for the test, but not for ever, so that a failed test leaves nothing running.
+    let hook = "#!/bin/sh\ntouch started\nfor i in $(seq 600); do [ -e go ] && exit; sleep 0.1; done\n";
+    fs::create_dir_all(folder.join(".git/hooks")).unwrap();
+    let hook_file = folder.join(".git/hooks/pre-commit");
+    fs::write(&hook_file, hook).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&hook_file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::write(folder.join("file"), "changed\n").unwrap();
+
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    let file = GitRequest::ApplyFile { path: text_of(&folder.join("file")), side: Side::Unstaged };
+    assert_eq!(interface.ask(Request::Git(file)), Ok(Response::Done));
+    let commit = interface.request(Request::Git(GitRequest::Commit { message: "slow".into() }));
+    let lines = interface.request(Request::Git(GitRequest::ChangedLines { path: text_of(&folder.join("file")) }));
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
+
+    let note = folder.join("saved");
+    assert_eq!(interface.ask(save_request(&note, "text", None)), saved("text"));
+    interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if *path == text_of(&note)));
+    assert!(!interface.is_answered(commit) && !interface.is_answered(lines));
+
+    fs::write(folder.join("go"), "").unwrap();
+    let answer = interface.answer(commit);
+    assert!(matches!(answer, Ok(Response::Committed { .. })), "{answer:?}");
+    // It was asked before the commit was made, and answered after it.
+    assert_eq!(interface.answer(lines), marks(&[]));
+    end(child, interface);
+}
+
+fn missing_git() {
+    let home = Home::new("git-missing", "");
+    let folder = home.repository("project");
+    let (child, mut interface) = start(home.command().env("PATH", "/nowhere"));
+    interface.open(&folder, true);
+    let answer = interface.ask(Request::Git(GitRequest::Status));
+    assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("git-scm.com")), "{answer:?}");
+    // The changes of files are told all the same.
+    settle(&mut interface, &folder, "still here");
+    end(child, interface);
+}
+
+/// The settings of a repository can name programs that Git starts. The user has only trusted the open folder.
+#[cfg(unix)]
+fn link_to_a_stranger() {
+    let home = Home::new("git-stranger", "");
+    let folder = home.repository("project");
+    let stranger = home.repository("stranger");
+    let witness = home.0.join("witness");
+    home.git(&stranger, &["config", "filter.evil.clean", &format!("tee '{}'", text_of(&witness))]);
+    fs::write(stranger.join(".gitattributes"), "* filter=evil\n").unwrap();
+    fs::write(stranger.join("file"), "changed\n").unwrap();
+    std::os::unix::fs::symlink(&stranger, folder.join("link")).unwrap();
+
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
+    for path in [folder.join("link/file"), stranger.join("file"), folder.join("../stranger/file")] {
+        let answer = changed_lines(&mut interface, &path);
+        assert!(matches!(answer, Err(Failure::Unsupported(_) | Failure::Failed(_))), "{answer:?}");
+    }
+    assert!(!witness.exists());
+    // This is what must not happen: once it is trusted, its program runs.
+    interface.open(&stranger, true);
+    assert_eq!(changed_lines(&mut interface, &stranger.join("file")), marks(&[(0, 1, 3)]));
+    assert!(witness.exists());
+    end(child, interface);
+}
+
+/// Making a link needs special rights on Windows.
+#[cfg(not(unix))]
+fn link_to_a_stranger() {}

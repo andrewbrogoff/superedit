@@ -15,6 +15,8 @@ exclude_re = [
     'Editor::is_coloured',
     'Tree::is_listed',
     'Workspace::is_complete',
+    # On Linux, where the breaks are tried, this is always so.
+    'replace Watch::is_watched_already -> bool with false$',
     # The test windows of GPUI cannot make the dialog for a new file fail.
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
     # Nor can they be moved or maximised.

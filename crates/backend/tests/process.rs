@@ -2,15 +2,19 @@
 //!
 //! Cargo runs this file as a plain program. With an argument it is the backend, and without one it is the test.
 
+mod git;
 mod support;
 
-use protocol::{Event, Failure, Request, ToolState};
+use protocol::{
+    DebugRequest, Event, Failure, GitRequest, LanguageAsk, Place, Request, Response, ToBackend, ToolState, frame,
+};
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, io, thread};
 use support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of, wait_for_writing};
+use text::Point;
 
 fn main() {
     let arguments: Vec<_> = env::args().skip(1).collect();
@@ -25,7 +29,10 @@ fn run_tests() {
     let mut tests: Vec<(&str, fn())> = vec![
         ("a_backend_killed_while_saving_leaves_the_old_file_or_the_new_one", killed_while_saving),
         ("tools_are_found_on_path_or_in_the_users_settings", finding_tools),
+        ("tools_are_refused_until_the_open_folder_is_trusted", tools_need_trust),
+        ("the_backend_ends_within_five_seconds_even_if_its_workers_are_stuck", stuck_workers),
     ];
+    tests.extend(git::TESTS);
     if cfg!(unix) {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }
@@ -59,6 +66,66 @@ fn start(program: &mut Command) -> (Child, Interface) {
 fn end(mut child: Child, mut interface: Interface) {
     interface.close();
     assert!(child.wait().unwrap().success());
+}
+
+/// One request for each kind of tool that could run code from the opened folder.
+fn tool_requests() -> [Request; 3] {
+    let at = Place { path: "/a.py".into(), version: 1, point: Point { line: 0, utf16: 0 } };
+    [
+        Request::Language { at, ask: LanguageAsk::Complete },
+        Request::Git(GitRequest::Status),
+        Request::Debug(DebugRequest::Stop),
+    ]
+}
+
+fn tools_need_trust() {
+    let home = git::Home::new("trust", "");
+    let trusted = home.repository("trusted");
+    let stranger = home.repository("stranger");
+    let (child, mut interface) = home.backend();
+    let answers = |interface: &mut Interface| tool_requests().map(|request| interface.ask(request));
+    let refused = [Err(Failure::Untrusted), Err(Failure::Untrusted), Err(Failure::Untrusted)];
+
+    assert_eq!(answers(&mut interface), refused, "no folder is open");
+    interface.open(&stranger, false);
+    assert_eq!(answers(&mut interface), refused);
+    // Looking at the files of a stranger is safe.
+    let path = text_of(&stranger.join("file"));
+    assert!(matches!(interface.ask(Request::ReadFile { path }), Ok(Response::File { .. })));
+
+    interface.open(&trusted, true);
+    let [language, git, debug] = answers(&mut interface);
+    assert_eq!(language, Err(Failure::Stale), "the document is not open");
+    assert_eq!(git, Ok(Response::Status { branch: "main".into(), files: vec![] }));
+    assert!(matches!(debug, Err(Failure::Unsupported(_))), "{debug:?}");
+    // Trust belongs to one folder. It does not carry over to the next.
+    interface.open(&stranger, false);
+    assert_eq!(answers(&mut interface), refused);
+    end(child, interface);
+}
+
+/// Nobody reads the output, and there are so many requests that every worker has to wait for it.
+fn stuck_workers() {
+    let home = git::Home::new("stuck", "");
+    let folder = home.repository("project");
+    let mut requests = vec![Request::OpenFolder { path: text_of(&folder), trusted: true }];
+    for _ in 0..100 {
+        requests.extend(tool_requests());
+        // The answers repeat the path, so together they are more than a pipe holds.
+        requests.push(Request::ReadFile { path: format!("/missing/{}", "x".repeat(2000)) });
+    }
+    let mut child = home.command().stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for (body, id) in requests.into_iter().zip(1..) {
+        frame::write_frame(&mut input, &ToBackend::Request { id, body }).unwrap();
+    }
+    drop(input);
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    assert!(child.wait().unwrap().success(), "it did not end in time");
 }
 
 /// Kills the backend at a random moment of a save, many times. Then a new one gets the same save again, as after a real crash.
@@ -208,9 +275,10 @@ fn changed_while_saving() {
 
 /// Freezes the backend, so that more changes pile up in the system than it keeps for a program.
 fn lost_changes() {
-    let folder = empty_folder("lost");
-    let (child, mut interface) = start_backend();
-    interface.open(&folder, false);
+    let home = git::Home::new("lost", "");
+    let folder = home.repository("project");
+    let (child, mut interface) = home.backend();
+    interface.open(&folder, true);
     let limit: usize = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap().trim().parse().unwrap();
 
     signal(&child, "-STOP");
@@ -221,8 +289,11 @@ fn lost_changes() {
     }
     // The news of this one is certainly lost. The backend must find the folder by itself.
     fs::create_dir(folder.join("made-meanwhile")).unwrap();
+    // Nor does anybody say that this is no repository any more.
+    fs::rename(folder.join(".git"), folder.with_file_name("gone")).unwrap();
     signal(&child, "-CONT");
 
+    interface.wait_for(|event| *event == Event::GitChanged);
     let reason = watcher_problem(&mut interface);
     assert!(reason.contains("missed"), "{reason}");
     let path = text_of(&folder.join("made-meanwhile/file"));

@@ -37,12 +37,8 @@ pub(crate) struct Loading {
 }
 
 impl Server {
-    /// Recognises a server by its program, such as `/usr/bin/clangd-23` or `tsc.cmd`.
-    pub fn from_program(program: &str) -> Option<Self> {
-        let program = Path::new(program).file_stem()?.to_str()?;
-        ALL.into_iter().find(|server| {
-            program.strip_prefix(server.name()).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-        })
+    pub fn from_name(name: &str) -> Option<Self> {
+        ALL.into_iter().find(|server| server.name() == name)
     }
 
     pub fn name(self) -> &'static str {

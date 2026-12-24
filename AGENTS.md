@@ -1,7 +1,8 @@
 # Working on superedit
 
 superedit is a code editor in Rust. [docs/tour.md](docs/tour.md) shows how it works, [docs/spec.md](docs/spec.md) says what it must do,
-[docs/design.md](docs/design.md) says how each part is built and in which order, and [docs/look.md](docs/look.md) says how it looks and which key does what.
+[docs/design.md](docs/design.md) says how each part is built and in which order, [docs/look.md](docs/look.md) says how it looks and which key does what,
+and [docs/plan.md](docs/plan.md) says what comes before the release and which promises on speed and memory hold.
 
 ## Crates
 
@@ -10,9 +11,9 @@ superedit is a code editor in Rust. [docs/tour.md](docs/tour.md) shows how it wo
 | `text` | The text being edited: positions, selections, cursor movement, edits and undo. No files, windows or clocks | |
 | `journal` | A copy on disk of unsaved text, and getting it back after a crash | `text` |
 | `protocol` | Messages between the interface and the backend, and how they are put on a pipe | `text` |
-| `git` | Changed files, staging and commits, through the user's own `git` program | `protocol` |
+| `git` | The branch, changed files and lines, staging and commits, through the user's own `git` program | `text`, `protocol` |
 | `dap` | Runs a program under a debugger: debugpy, js-debug or lldb-dap | `text`, `protocol` |
-| `backend` | The second process: reads, saves and watches files, and passes work to outside tools. It never holds the only copy of anything | `text`, `protocol`, `lsp` |
+| `backend` | The second process: reads, saves and watches files, and passes work to outside tools. It never holds the only copy of anything | `text`, `protocol`, `git`, `lsp` |
 | `lsp` | Runs one language server: tells it about the open documents, asks it questions and checks its answers | `text`, `protocol` |
 | `ui` | The window and everything in it. It owns the user's text | `text`, `journal`, `protocol` |
 | `app` | The `superedit` program: startup, the second process, and cleaning up after both | `ui`, `backend`, `protocol` |
