@@ -180,7 +180,7 @@ fn nothing_changes_if_any_text_is_another_one() {
         assert_eq!(screen.texts(), [B, A], "file {index}");
     }
 
-    // The user opens or closes a tab.
+    // The user opens or closes the tab of a file that the answer names.
     for keys in ["alt-1 down down enter", "ctrl-tab ctrl-f4"] {
         let (fake, mut screen) = open();
         ask(&fake, &mut screen, "size");
@@ -190,6 +190,53 @@ fn nothing_changes_if_any_text_is_another_one() {
         fake.work(&mut screen);
         nothing_was_changed(&fake, &mut screen, reason);
         assert!(screen.texts().iter().all(|text| [A, B, C].contains(&&**text)), "{keys}");
+    }
+}
+
+#[test]
+fn opening_and_closing_other_tabs_does_not_matter() {
+    const RENAMED: &str = "def size(): pass\nsize()\n";
+    let cases: [(&str, &[&str]); 4] = [
+        ("ctrl-tab ctrl-f4", &[RENAMED]),
+        ("alt-1 down down enter", &[B, RENAMED, C]),
+        ("alt-insert", &[B, RENAMED, ""]),
+        ("alt-1", &[B, RENAMED]),
+    ];
+    for (keys, texts) in cases {
+        let (fake, mut screen) = open();
+        ask(&fake, &mut screen, "size");
+        screen.press(keys);
+        fake.work(&mut screen);
+        fake.answer(renamed(vec![all_files("size").remove(0)]), &mut screen);
+        fake.work(&mut screen);
+        assert_eq!(screen.texts(), texts, "{keys}");
+    }
+}
+
+/// The server knew what was typed there, and that text is gone now or is another one.
+#[test]
+fn closing_a_tab_that_was_edited_changes_nothing() {
+    for is_discarded in [true, false] {
+        let (fake, mut screen) = open();
+        if is_discarded {
+            screen.press("ctrl-tab").type_text("+").press("ctrl-tab");
+        }
+        ask(&fake, &mut screen, "size");
+        screen.press("ctrl-tab");
+        if is_discarded {
+            screen.press("ctrl-f4").click("button:Discard");
+        } else {
+            screen.type_text("+").press("ctrl-s");
+            fake.work(&mut screen);
+            screen.press("ctrl-f4");
+        }
+        assert_eq!(screen.texts(), [A], "the tab is closed");
+        fake.answer(renamed(vec![all_files("size").remove(0)]), &mut screen);
+        fake.work(&mut screen);
+        assert_eq!(screen.texts(), [A], "discarded: {is_discarded}");
+        assert!(
+            screen.sees("notice:area was not renamed, and nothing was changed: a text was changed in the meantime")
+        );
     }
 }
 

@@ -271,6 +271,82 @@ fn f2_goes_around_the_problems_of_the_file() {
     screen.press("alt-1 f2").type_text("!").shows("o!ne two\nthree");
 }
 
+/// The middle of a column in the text. Four columns belong to the line number.
+fn at(screen: &mut Screen, line: u32, column: u32) -> gpui::Point<Pixels> {
+    let area = screen.cx.debug_bounds("text").unwrap();
+    area.origin + point(px(7.8) * (column as f32 + 4.5), px(22.0) * (line as f32 + 0.5))
+}
+
+fn rest_on(screen: &mut Screen, line: u32, column: u32) {
+    let place = at(screen, line, column);
+    screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+    screen.wait(600);
+}
+
+const FIRST: &str = "message at its place:first";
+const SECOND: &str = "message at its place:second";
+
+#[test]
+fn the_mouse_rests_on_a_problem_and_its_message_appears() {
+    let (fake, mut screen) = open(&[("a", "one two\nthree")]);
+    let items = vec![error(0, (0, 5), "first"), error(0, (4, 7), "second"), error(1, (0, 2), "other line")];
+    report(&fake, &mut screen, "ty", "a", items);
+    let place = at(&mut screen, 0, 1);
+    screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+    screen.wait(400);
+    assert!(!screen.sees(FIRST), "a mouse that only passes by shows nothing");
+    screen.wait(200);
+    assert!(screen.sees(FIRST) && !screen.sees("message at its place:other line"));
+    // Beside a problem there is nothing to say.
+    for (line, column) in [(0, 9), (1, 3)] {
+        rest_on(&mut screen, line, column);
+        assert!(!screen.sees(FIRST) && !screen.sees(SECOND), "{line}:{column}");
+    }
+    rest_on(&mut screen, 0, 6);
+    assert!(screen.sees(SECOND), "the second problem says more than its part of the first one");
+    // The text below still gets the clicks.
+    let place = at(&mut screen, 0, 6);
+    screen.cx.simulate_click(place, Modifiers::none());
+    screen.type_text("!").shows("one tw!o\nthree");
+}
+
+#[test]
+fn a_key_shows_the_messages_at_the_caret() {
+    let (fake, mut screen) = open(&[("a", "one two\nthree")]);
+    report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 3), "first"), error(0, (3, 7), "second")]);
+    screen.press("ctrl-f1");
+    assert!(screen.sees(FIRST) && !screen.sees(SECOND));
+    screen.press("right");
+    assert!(!screen.sees(FIRST), "it goes when the caret does");
+    screen.press("right right ctrl-f1");
+    assert!(screen.sees(FIRST) && screen.sees(SECOND), "the caret touches both");
+    screen.press("escape").type_text("!").shows("one! two\nthree");
+    assert!(!screen.sees(FIRST));
+    screen.press("ctrl-f1 enter").shows("one!\n two\nthree");
+    screen.press("ctrl-end ctrl-f1");
+    assert!(screen.sees("note:There is no problem here."));
+}
+
+/// Compilers write several lines. The last one often says what to do.
+#[test]
+fn a_long_message_is_shown_in_full() {
+    let (fake, mut screen) = open(&[("a", "one two")]);
+    let message = format!("first line\n{}\nlast line", "a long line ".repeat(20));
+    report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 3), &message), error(0, (4, 7), "short")]);
+    let shown = format!("message at its place:{message}");
+    let lines = |screen: &mut Screen, name: &str| {
+        let bounds = screen.cx.debug_bounds(name.to_owned().leak()).unwrap();
+        (f32::from(bounds.size.height) / 13.0 / 1.3) as i32
+    };
+    rest_on(&mut screen, 0, 1);
+    assert!(lines(&mut screen, &shown) > 5, "at the mouse");
+    screen.press("ctrl-f1");
+    assert!(lines(&mut screen, &shown) > 5, "at the caret");
+    screen.press("escape alt-6");
+    let long = lines(&mut screen, &format!("problem:Error:{message}:ty:a:1"));
+    assert!(long > 3 && lines(&mut screen, "problem:Error:short:ty:a:1") <= 2, "in the panel, {long} lines");
+}
+
 /// What follows the place is in view too.
 #[test]
 fn a_jump_far_away_shows_what_is_around_the_place() {
@@ -317,6 +393,11 @@ fn the_shortcuts_on_a_mac() {
     screen.open_folder(crate::fake::FOLDER);
     screen.cx.simulate_keystrokes("escape cmd-6");
     assert!(screen.sees("lower panel"));
+    fake.work(&mut screen);
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    screen.cx.simulate_keystrokes("cmd-f1");
+    assert!(screen.sees("note:There is no problem here."));
 }
 
 fn height(screen: &mut Screen) -> Pixels {
@@ -360,7 +441,7 @@ fn a_new_backend_finds_the_problems_anew() {
 #[test]
 fn a_long_message_leaves_room_for_its_place() {
     let (fake, mut screen) = open(&[("a", "a")]);
-    let message = "word\n".repeat(200);
+    let message = "word ".repeat(200);
     report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 1), &message)]);
     screen.press("alt-6").cx.simulate_resize(size(px(420.0), px(400.0)));
     let place = screen.cx.debug_bounds("place of a problem").unwrap();

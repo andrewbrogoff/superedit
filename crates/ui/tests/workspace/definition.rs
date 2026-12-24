@@ -56,6 +56,38 @@ fn going_back_opens_a_closed_file_again() {
     assert!(screen.sees("front:a.py") && screen.sees("caret:2:1"));
 }
 
+/// The user goes to the definition because they want to change something there.
+#[test]
+fn the_way_back_follows_the_text() {
+    let (fake, mut screen) = open();
+    screen.press("down right ctrl-b"); // In "three", behind the t.
+    fake.answer(places(&[("a.py", 0, 4)]), &mut screen);
+    screen.type_text("new ").press("home enter ctrl-alt-left").type_text("!").shows("\none new two\nt!hree");
+    // An edit behind it does not matter, and neither does one in another file.
+    screen.press("left ctrl-b");
+    fake.answer(places(&[("a.py", 2, 5)]), &mut screen);
+    screen.type_text("+").press("ctrl-b");
+    fake.answer(places(&[("src/b.py", 0, 0)]), &mut screen);
+    fake.work(&mut screen);
+    screen.press("enter ctrl-alt-left ctrl-alt-left").type_text("?").shows("\none new two\nt?!hre+e");
+}
+
+/// The file has become shorter, or has another letter there.
+#[test]
+fn going_back_to_a_place_that_is_gone_leads_to_the_end() {
+    for text in ["one", "one two\n\u{1F600}"] {
+        let (fake, mut screen) = open();
+        screen.press("down right right ctrl-b");
+        fake.answer(places(&[("src/b.py", 0, 0)]), &mut screen);
+        fake.work(&mut screen);
+        screen.press("ctrl-tab ctrl-f4");
+        fake.write("a.py", Some(text));
+        screen.press("ctrl-alt-left");
+        fake.work(&mut screen);
+        screen.type_text("!").shows(&format!("{text}!"));
+    }
+}
+
 #[test]
 fn a_click_with_the_command_key_goes_there() {
     let (fake, mut screen) = open();

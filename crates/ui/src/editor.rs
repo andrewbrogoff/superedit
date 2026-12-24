@@ -12,7 +12,7 @@ use crate::font::code_font;
 use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
 use crate::mouse::Drag;
-use crate::problems::Mark;
+use crate::problems::{Mark, hints};
 use crate::theme::theme;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyContext, ModifiersChangedEvent,
@@ -68,8 +68,8 @@ pub struct Editor {
     pub(crate) marks: Vec<Mark>,
 }
 
-/// Tells the workspace that the text of an editor has changed.
-pub(crate) struct Edited;
+/// Tells the workspace that the text of an editor has changed, and how.
+pub(crate) struct Edited(pub Vec<Edit>);
 
 impl EventEmitter<Edited> for Editor {}
 
@@ -146,7 +146,7 @@ impl Editor {
             }
             self.marks.iter_mut().for_each(|mark| mark.follow(change));
             self.parse(cx);
-            cx.emit(Edited);
+            cx.emit(Edited(change.edits.clone()));
         }
         self.moved(cx);
     }
@@ -557,6 +557,8 @@ impl Render for Editor {
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(Self::scroll))
+            .relative()
             .child(drawing::text_area(cx.entity()))
+            .child(hints(cx.entity()))
     }
 }

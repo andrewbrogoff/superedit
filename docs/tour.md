@@ -129,8 +129,9 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    hidden, and shown again if Undo brings that text back.
 3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
    For a file without a tab it takes the places from the list.
-4. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
-5. When the backend ends, all problems are forgotten. The new backend finds them again.
+4. When the mouse rests on a mark, one of the `hints` that lie over the text shows the message. Ctrl+F1 calls `show_problem`, which shows it at the caret.
+5. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
+6. When the backend ends, all problems are forgotten. The new backend finds them again.
 
 ## Completing a name
 
@@ -147,7 +148,8 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    carets behind the same name, and makes all of them as one step for Undo.
 
 Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks in the same way. If there is one place, `go_to` notes the way back and
-calls `open_file`, which also opens a file without a tab. If there are several, the small window lists them.
+calls `open_file`, which also opens a file without a tab. If there are several, the small window lists them. Each edit moves the places on the way
+back along with their text, in `keep_way_back`.
 
 ## Renaming something
 
@@ -157,9 +159,9 @@ calls `open_file`, which also opens a file without a tab. If there are several, 
    "Asking a language server" below says what happens there.
 3. The answer has the edits of each file, and names the exact text that they were made for. If the server warns that it may have missed files,
    `change_files` asks the user first. Then it has each file without a tab read, and compares the stamp of what was read.
-4. `make_edits` does the rest in one go, so nothing can come between. If any open text is not as it was in `before`, or any edit does not work in
-   a copy of its text, it ends here and nothing was changed.
-5. Now all texts change, each as one step for Undo. A file without a tab gets one. Its text is unsaved, has a journal, and knows the stamp of the file.
+4. `make_edits` does the rest in one go, so nothing can come between. If any text is not as it was in `before`, or any edit does not work in
+   a copy of its text, it ends here and nothing was changed. The user may have opened and closed other tabs.
+5. Now all texts change, each as one step for Undo. A file without a tab gets one behind the others. Its text is unsaved, has a journal, and knows the stamp of the file.
 6. A line in the window offers to save all of them. That is the normal save, so a file that another program changed since is a conflict as always.
 
 ## Colouring code

@@ -3,21 +3,22 @@
 //! The backend needs time to answer, and the user goes on working. So each question remembers its [`Spot`]. An answer counts only if
 //! the user is still there, and the small window closes as soon as they are not.
 
-use crate::button::choosable;
+use crate::button::{choosable, floating};
 use crate::completion::Suggestions;
 use crate::definition::Definition;
 use crate::document::explain;
 use crate::editor::Editor;
 use crate::font::code_font;
 use crate::keys::{self, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
+use crate::problems::messages;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, AvailableSpace, Canvas, Context, Div, Entity, EntityId, MouseButton, Pixels, Role, ScrollStrategy,
     Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size, uniform_list,
 };
-use protocol::{Failure, LanguageAsk, Place, Request, Response};
-use std::ops::Range;
+use protocol::{Diagnostic, Failure, LanguageAsk, Place, Request, Response};
+use std::{ops::Range, rc::Rc};
 
 /// The size of a list, if there is enough room for it.
 const WIDTH: Pixels = px(460.0);
@@ -47,6 +48,8 @@ pub(crate) struct Popup {
 pub(crate) enum Content {
     /// Says why there is nothing to show.
     Note(String),
+    /// What is wrong at the caret.
+    Problems(Vec<Rc<Diagnostic>>),
     Suggestions(Suggestions),
     /// The user has to say which one is meant.
     Definitions(Vec<Definition>),
@@ -65,7 +68,7 @@ impl Popup {
     /// The number of lines to choose from.
     fn count(&self) -> usize {
         match &self.content {
-            Content::Note(_) | Content::NewName { .. } => 0,
+            Content::Note(_) | Content::Problems(_) | Content::NewName { .. } => 0,
             Content::Suggestions(suggestions) => suggestions.count(),
             Content::Definitions(definitions) => definitions.len(),
         }
@@ -74,7 +77,7 @@ impl Popup {
     /// The text of a line, and more about it.
     pub fn row(&self, index: usize) -> Option<(&str, &str)> {
         match &self.content {
-            Content::Note(_) | Content::NewName { .. } => None,
+            Content::Note(_) | Content::Problems(_) | Content::NewName { .. } => None,
             Content::Suggestions(suggestions) => suggestions.row(index),
             Content::Definitions(definitions) => Some((&definitions.get(index)?.label, "")),
         }
@@ -195,7 +198,7 @@ impl Workspace {
         let Some(Popup { content, chosen, .. }) = self.popup.take() else { return cx.propagate() };
         cx.notify();
         match content {
-            Content::Note(_) => cx.propagate(),
+            Content::Note(_) | Content::Problems(_) => cx.propagate(),
             Content::NewName { old, field } => self.name_was_given(old, &field, window, cx),
             Content::Suggestions(suggestions) => self.take_suggestion(&suggestions, chosen, window, cx),
             Content::Definitions(mut definitions) => self.go_to(definitions.swap_remove(chosen), window, cx),
@@ -204,28 +207,23 @@ impl Workspace {
 
     /// Makes what the small window shows. `room` is the height that it can have.
     fn render_popup(&self, popup: &Popup, room: Pixels, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = theme(cx);
-        let frame = div()
+        let frame = floating(cx)
             .debug_selector(|| "popup".into())
             .occlude() // The text behind it gets no clicks.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()) // The keyboard stays in the text.
             .max_w(WIDTH.min(window.viewport_size().width))
-            .p_1()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.panel))
-            .shadow_md()
-            .text_color(rgb(theme.text))
-            .text_size(px(13.0));
+            .shadow_md();
         if let Content::Note(text) = &popup.content {
             let note = div().debug_selector(|| format!("note:{text}")).child(text.clone());
-            return frame.px_2().child(note).into_any_element();
+            return frame.child(note).into_any_element();
+        }
+        if let Content::Problems(found) = &popup.content {
+            return frame.id("messages").max_h(room).overflow_y_scroll().child(messages(found, cx)).into_any_element();
         }
         if let Content::NewName { field, .. } = &popup.content {
-            let label = div().text_color(rgb(theme.faint_text)).child("New name");
+            let label = div().text_color(rgb(theme(cx).faint_text)).child("New name");
             let field = div().debug_selector(|| "new name".into()).w(px(240.0)).h(px(22.0)).child(field.clone());
-            return frame.px_2().flex().items_center().gap_3().child(label).child(field).into_any_element();
+            return frame.flex().items_center().gap_3().child(label).child(field).into_any_element();
         }
         let rows = cx.processor(|workspace, range: Range<usize>, _, cx| {
             range.filter_map(|index| workspace.render_popup_row(index, cx)).collect()
@@ -234,6 +232,7 @@ impl Workspace {
         frame
             .id("choices")
             .role(Role::ListBox)
+            .px_1()
             .w(WIDTH)
             .h((ROW * count.min(MOST_ROWS) as f32 + px(10.0)).min(room))
             .font(code_font())

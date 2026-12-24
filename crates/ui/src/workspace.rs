@@ -61,7 +61,7 @@ pub struct Workspace {
     pub(crate) popup: Option<Popup>,
     pub(crate) wishes: Wishes,
     /// The files and places from which the user went to a definition. The last one is the newest.
-    pub(crate) way_back: Vec<(String, Point)>,
+    pub(crate) way_back: Vec<(String, usize)>,
     /// The name that is being changed, while the answer is awaited.
     pub(crate) renaming: Option<String>,
     /// The documents that the last rename changed, until they are saved.
@@ -77,6 +77,13 @@ pub struct Workspace {
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
     quitting: bool,
+}
+
+/// Where to go in a document. Whoever names the place may know another text, so it may not be there.
+#[derive(Clone, Copy)]
+pub(crate) enum Goal {
+    Point(Point),
+    Offset(usize),
 }
 
 /// Opening.
@@ -226,22 +233,19 @@ impl Workspace {
     }
 
     /// Shows the document of a file, and opens it if needed. The caret goes to `place`, or stays where it is.
-    pub(crate) fn open_file(
-        &mut self,
-        path: String,
-        place: Option<Point>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_file(&mut self, path: String, place: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.position(&path, cx) else {
             return self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path, place }, cx);
         };
         self.activate(index, window, cx);
         if let Some(place) = place {
             self.editors[index].update(cx, |editor, cx| {
-                // Whoever named the place may know an older text, where there was more.
-                let offset = editor.document.offset(place).unwrap_or(editor.document.len());
-                editor.go_to(offset, cx);
+                let document = &editor.document;
+                let offset = match place {
+                    Goal::Point(point) => document.offset(point),
+                    Goal::Offset(offset) => document.point(offset).map(|_| offset),
+                };
+                editor.go_to(offset.unwrap_or(document.len()), cx);
             });
         }
     }
@@ -250,7 +254,7 @@ impl Workspace {
     pub(crate) fn show_file(
         &mut self,
         path: String,
-        place: Option<Point>,
+        place: Option<Goal>,
         text: &str,
         stamp: Stamp,
         window: &mut Window,
@@ -264,7 +268,7 @@ impl Workspace {
         self.open_file(path, place, window, cx);
     }
 
-    /// Adds a tab for a file that was just read.
+    /// Adds a tab for a file that was just read, behind the others.
     pub(crate) fn add_file(
         &mut self,
         path: String,
@@ -274,7 +278,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<Editor> {
         let store = self.store.clone().expect("files are read only in an open folder");
-        let editor = self.add(Document::opened(path, text, stamp, store), None, window, cx);
+        let editor = self.add_behind(Document::opened(path, text, stamp, store), None, window, cx);
         // News of a change since then may have come before the tab was there.
         self.look(&editor, cx);
         editor
@@ -298,7 +302,13 @@ impl Workspace {
     }
 
     /// Adds a tab and shows it. The language is that of the file, unless there is none.
-    fn add(
+    fn add(&mut self, document: Document, language: Option<Language>, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_behind(document, language, window, cx);
+        self.activate(self.editors.len() - 1, window, cx);
+    }
+
+    /// Adds a tab, and leaves the front and the keyboard as they are. Only the first tab is in front at once.
+    fn add_behind(
         &mut self,
         document: Document,
         language: Option<Language>,
@@ -307,7 +317,8 @@ impl Workspace {
     ) -> Entity<Editor> {
         let language = document.path().map_or(language, Language::of);
         let editor = cx.new(|cx| Editor::new(document, language, cx));
-        cx.subscribe(&editor, |workspace, editor, _: &Edited, cx| {
+        cx.subscribe(&editor, |workspace, editor, Edited(edits), cx| {
+            workspace.keep_way_back(editor.read(cx), edits);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
@@ -322,7 +333,7 @@ impl Workspace {
         .detach();
         self.mark_problems(&editor, None, cx);
         self.editors.push(editor.clone());
-        self.activate(self.editors.len() - 1, window, cx);
+        cx.notify();
         editor
     }
 

@@ -1,8 +1,8 @@
 //! Renaming something everywhere it is used.
 //!
 //! The language server says what would have to change, and in which text. The answer can take half a minute, and the user can go on
-//! meanwhile. But if any of those texts is another one by then, nothing at all is changed. So everything is checked first, and then
-//! all texts change in one go, while nothing else can happen.
+//! meanwhile. But if any text of the project is another one by then, nothing at all is changed. So everything is checked first, and
+//! then all texts change in one go, while nothing else can happen.
 //!
 //! Nothing is written to disk here. Files without a tab get one, with unsaved text that knows which file it was made for. So the
 //! user can look at everything first, and saving is the normal save, which never overwrites the work of another program.
@@ -13,15 +13,13 @@ use crate::editor::Editor;
 use crate::keys::Rename;
 use crate::popup::{Content, Popup};
 use crate::workspace::Workspace;
-use gpui::{
-    App, AsyncWindowContext, Context, Entity, EntityId, Focusable, PromptLevel, WeakEntity, Window, prelude::*,
-};
+use gpui::{App, AsyncWindowContext, Context, Entity, Focusable, PromptLevel, WeakEntity, Window, prelude::*};
 use protocol::{Base, Failure, FileEdits, LanguageAsk, Request, Response, Stamp, TextEdit};
 use std::{collections::HashMap, ops::Range};
 use text::{Buffer, Edit, Group, Selection};
 
-/// Every open document, with the version of its text.
-type OpenTexts = Vec<(EntityId, u64)>;
+/// Every open document, with the version of its text. One that is closed meanwhile is kept here, so that it can still be compared.
+type OpenTexts = Vec<(Entity<Editor>, u64)>;
 
 /// The text and the stamp of each file without a tab, by its path.
 type ReadFiles = HashMap<String, (String, Stamp)>;
@@ -87,7 +85,19 @@ impl Workspace {
     }
 
     fn open_texts(&self, cx: &App) -> OpenTexts {
-        self.editors.iter().map(|editor| (editor.entity_id(), editor.read(cx).document.version())).collect()
+        self.editors.iter().map(|editor| (editor.clone(), editor.read(cx).document.version())).collect()
+    }
+
+    /// Whether any text that the server could know is another one than `before`. Opening a tab changes no text, and closing one does
+    /// only if the text was not saved.
+    fn is_any_text_new(&self, before: &OpenTexts, cx: &App) -> bool {
+        let is_new = |editor: &Entity<Editor>, version| {
+            let document = &editor.read(cx).document;
+            document.version() != version || document.is_unsaved() && !self.editors.contains(editor)
+        };
+        let is_opened_since = |editor: &&Entity<Editor>| before.iter().all(|(known, _)| known != *editor);
+        before.iter().any(|(editor, version)| is_new(editor, *version))
+            || self.editors.iter().filter(is_opened_since).any(|editor| is_new(editor, 0))
     }
 }
 
@@ -149,7 +159,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<(), Failure> {
         // Also if the document is not named, because its new text may use the name too.
-        if self.open_texts(cx) != *before {
+        if self.is_any_text_new(before, cx) {
             return Err(Failure::Stale);
         }
         // Everything that can go wrong does so here, before the first change.
@@ -166,7 +176,6 @@ impl Workspace {
             checked.push((path, open, edits));
         }
 
-        let (in_front, focus) = (self.active, window.focused(cx));
         self.renamed.clear();
         for (path, open, edits) in checked {
             let editor = match (open, read.remove(&path)) {
@@ -182,11 +191,7 @@ impl Workspace {
             });
             self.renamed.push(editor.entity_id());
         }
-        self.activate(in_front, window, cx);
-        if let Some(focus) = focus {
-            window.focus(&focus, cx); // The user may be in the tree by now, and the keys they press there are not for the text.
-        }
-        if self.renamed == [self.editors[in_front].entity_id()] {
+        if self.editor().is_some_and(|editor| self.renamed == [editor.entity_id()]) {
             self.renamed.clear(); // The user sees that this text is not saved.
         }
         self.sync_now(cx);

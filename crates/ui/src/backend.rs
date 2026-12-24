@@ -5,7 +5,7 @@
 
 use crate::Link;
 use crate::document::explain;
-use crate::workspace::Workspace;
+use crate::workspace::{Goal, Workspace};
 use futures::{StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
 use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi};
@@ -15,7 +15,6 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use text::Point;
 
 /// A backend that ends is started again, but at most `MOST_RESTARTS` times within `RESTART_PERIOD`.
 const MOST_RESTARTS: usize = 5;
@@ -61,7 +60,7 @@ pub(crate) enum Asked {
     /// A file for a new tab, and where to put the caret.
     Open {
         path: String,
-        place: Option<Point>,
+        place: Option<Goal>,
     },
     /// The file of an open document, because it may have changed.
     Look {

@@ -90,6 +90,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::problems_panel))
             .on_action(cx.listener(Self::next_problem))
             .on_action(cx.listener(Self::previous_problem))
+            .on_action(cx.listener(Self::show_problem))
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::go_back))

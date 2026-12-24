@@ -1,19 +1,21 @@
-//! The problems that tools find in the code: a wavy line under the text, and a panel with all of them.
+//! The problems that tools find in the code: a wavy line under the text, the message at that place, and a panel with all of them.
 //!
 //! A tool says which problems a file has, as places in the text that it knows. By then the user may have typed on. So an open
 //! document has a [`Mark`] for each of its problems, which moves along with every edit until the tool reports again. `drawing` draws
 //! the marks. What the tools said last is kept too, because a file without a tab has no marks.
 
-use crate::button::choosable;
+use crate::button::{choosable, floating};
 use crate::editor::Editor;
 use crate::keys::{
     self, HidePanel, LeavePanel, NextProblem, OpenSelected, PreviousProblem, ProblemsPanel, SelectAbove, SelectBelow,
+    ShowProblem,
 };
+use crate::popup::{Content, Popup};
 use crate::theme::theme;
-use crate::workspace::Workspace;
+use crate::workspace::{Goal, Workspace};
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, Role, ScrollStrategy, Stateful,
-    UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
+    AnyElement, App, Bounds, Canvas, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment,
+    ListState, Pixels, Render, Role, Stateful, Window, canvas, div, list, prelude::*, px, rgb, transparent_black,
 };
 use protocol::{Diagnostic, Severity};
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
@@ -26,7 +28,9 @@ pub(crate) struct Problems {
     /// The line of the panel that the keyboard works on. After a problem is solved, that is the next one.
     chosen: usize,
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
+    /// The lines that were drawn last. How high each one is depends on its message.
+    rows: Rc<Vec<Row>>,
+    scroll: ListState,
 }
 
 impl Problems {
@@ -36,7 +40,9 @@ impl Problems {
             found: BTreeMap::new(),
             chosen: 0,
             focus: cx.focus_handle().tab_stop(true),
-            scroll: UniformListScrollHandle::new(),
+            rows: Rc::default(),
+            // Enough beyond the edge that the next line is known when the keyboard goes there.
+            scroll: ListState::new(0, ListAlignment::Top, px(100.0)),
         }
     }
 }
@@ -97,7 +103,7 @@ impl Mark {
 }
 
 /// Where a place is after some edits, which are sorted. What is inserted right there is before it only if it `goes_behind`.
-fn moved(place: usize, edits: &[Edit], goes_behind: bool) -> usize {
+pub(crate) fn moved(place: usize, edits: &[Edit], goes_behind: bool) -> usize {
     let (mut added, mut removed) = (0, 0);
     for Edit { range, insert } in edits.iter().take_while(|edit| edit.range.start <= place) {
         let is_at_start = range.start == place;
@@ -115,6 +121,7 @@ fn moved(place: usize, edits: &[Edit], goes_behind: bool) -> usize {
 }
 
 /// A line of the panel.
+#[derive(PartialEq)]
 struct Row {
     path: Rc<str>,
     place: Point,
@@ -216,6 +223,84 @@ impl Workspace {
     }
 }
 
+fn how_bad(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => "Error",
+        Severity::Warning => "Warning",
+        Severity::Info => "Info",
+        Severity::Hint => "Hint",
+    }
+}
+
+/// Some problems, one below the other, each with everything that the tool says about it.
+pub(crate) fn messages(found: &[Rc<Diagnostic>], cx: &App) -> Div {
+    let theme = theme(cx);
+    let message = |found: &Rc<Diagnostic>| {
+        let Diagnostic { severity, message, source, .. } = &**found;
+        let kind = div().text_color(rgb(theme.severity(*severity))).child(how_bad(*severity));
+        let kind =
+            div().flex().gap_2().child(kind).child(div().text_color(rgb(theme.faint_text)).child(source.clone()));
+        div().debug_selector(|| format!("message at its place:{message}")).child(kind).child(message.clone())
+    };
+    div().flex().flex_col().gap_2().children(found.iter().map(message))
+}
+
+/// The messages at the place of the mouse.
+struct Hint(Vec<Rc<Diagnostic>>);
+
+impl Render for Hint {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let room = window.viewport_size();
+        floating(cx)
+            .id("hint")
+            .max_w(px(560.0).min(room.width))
+            .max_h(room.height / 2.0)
+            .overflow_y_scroll()
+            .child(messages(&self.0, cx))
+    }
+}
+
+/// Lies over the text and shows the messages where the mouse rests. This must come after the text, which knows the places only once
+/// it was laid out.
+pub(crate) fn hints(editor: Entity<Editor>) -> Canvas<AnyElement> {
+    let prepare = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        let editor = editor.read(cx);
+        let places = editor.marks_in_view(window).into_iter().enumerate().map(|(index, (mark, place))| {
+            let found = editor.problems_at(&mark.range);
+            let origin = place.origin - bounds.origin;
+            let area = div().id(index).absolute().left(origin.x).top(origin.y).w(place.size.width).h(place.size.height);
+            // The mouse can go into it, because a very long message must be scrolled.
+            area.hoverable_tooltip(move |_, cx| cx.new(|_| Hint(found.clone())).into())
+        });
+        let mut places = div().size_full().relative().children(places).into_any_element();
+        places.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+        places
+    };
+    canvas(prepare, |_, mut places, window, cx| places.paint(window, cx)).absolute().size_full()
+}
+
+impl Editor {
+    /// All problems that touch a part of the text.
+    fn problems_at(&self, part: &Range<usize>) -> Vec<Rc<Diagnostic>> {
+        let touches = |mark: &&Mark| mark.is_visible() && mark.range.start <= part.end && part.start <= mark.range.end;
+        self.marks.iter().filter(touches).map(|mark| mark.found.clone()).collect()
+    }
+}
+
+impl Workspace {
+    /// Shows the messages at the caret.
+    pub(crate) fn show_problem(&mut self, _: &ShowProblem, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(spot) = self.spot(cx).filter(|spot| self.is_at(*spot, window, cx)) else { return };
+        let Some(editor) = self.editor() else { return };
+        let found = editor.read(cx).problems_at(&(spot.caret..spot.caret));
+        if found.is_empty() {
+            return self.note(spot, "There is no problem here.".into(), cx);
+        }
+        self.popup = Some(Popup::new(spot, spot.caret, Content::Problems(found)));
+        cx.notify();
+    }
+}
+
 /// The panel.
 impl Workspace {
     /// Shows the panel and gives it the keyboard, or hides it if it has that already.
@@ -250,7 +335,7 @@ impl Workspace {
 
     fn choose_problem(&mut self, index: usize, cx: &mut Context<Self>) {
         self.problems.chosen = index;
-        self.problems.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        self.problems.scroll.scroll_to_reveal_item(index);
         cx.notify();
     }
 
@@ -258,20 +343,27 @@ impl Workspace {
         let rows = self.problem_rows(cx);
         // The list may have become shorter since the last drawing.
         if let Some(Row { path, place, .. }) = rows.get(self.problems.chosen).or(rows.last()) {
-            self.open_file(path.to_string(), Some(*place), window, cx);
+            self.open_file(path.to_string(), Some(Goal::Point(*place)), window, cx);
         }
     }
 
     pub(crate) fn render_problems(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let rows = self.problem_rows(cx);
-        let count = rows.len();
+        let (count, scroll) = (rows.len(), &self.problems.scroll);
+        if rows != *self.problems.rows {
+            let top = scroll.logical_scroll_top();
+            scroll.splice(0..scroll.item_count(), count);
+            scroll.scroll_to(top);
+            self.problems.rows = Rc::new(rows);
+        }
         self.problems.chosen = self.problems.chosen.min(count.saturating_sub(1));
         let title = div().font_weight(FontWeight::SEMIBOLD).child("Problems");
         let number = div().debug_selector(|| format!("problems:{count}")).text_color(rgb(theme(cx).faint_text));
-        let lines = cx.processor(move |workspace, range: Range<usize>, window, cx| {
-            range.map(|index| workspace.render_problem(index, &rows[index], window, cx)).collect()
+        let rows = self.problems.rows.clone();
+        let line = cx.processor(move |workspace, index: usize, window, cx| {
+            workspace.render_problem(index, &rows[index], window, cx).into_any_element()
         });
-        let list = div()
+        let lines = div()
             .id("problems list")
             .role(Role::ListBox)
             .aria_label("Problems")
@@ -286,21 +378,15 @@ impl Workspace {
             .min_h_0()
             .px_2()
             .pb_1()
-            .child(uniform_list("problem rows", count, lines).size_full().track_scroll(&self.problems.scroll));
+            .child(list(self.problems.scroll.clone(), line).size_full());
         let title = div().flex().gap_2().child(title).child(number.child(count.to_string()));
-        self.render_lower_panel(title, list, window, cx)
+        self.render_lower_panel(title, lines, window, cx)
     }
 
     fn render_problem(&self, index: usize, row: &Row, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = theme(cx);
         let Diagnostic { severity, message, source, .. } = &*row.found;
-        let how_bad = match severity {
-            Severity::Error => "Error",
-            Severity::Warning => "Warning",
-            Severity::Info => "Info",
-            Severity::Hint => "Hint",
-        };
-        let message = message.split_whitespace().collect::<Vec<_>>().join(" "); // It has only one line here.
+        let how_bad = how_bad(*severity);
         let place = format!("{}:{}", self.path_inside(&row.path), row.place.line + 1);
         let is_chosen = index == self.problems.chosen;
         let has_keyboard = is_chosen && self.problems.focus.is_focused(window);
@@ -310,10 +396,9 @@ impl Workspace {
             .aria_label(format!("{how_bad}: {message}, {source}, {place}"))
             .aria_selected(is_chosen)
             .w_full()
-            .h(px(26.0))
             .px_2()
+            .py(px(3.0))
             .flex()
-            .items_center()
             .gap_3()
             .rounded_md()
             .border_1()
@@ -325,8 +410,7 @@ impl Workspace {
                 div()
                     .debug_selector(|| format!("{}:{message}", if has_keyboard { "keyboard" } else { "message" }))
                     .min_w_0()
-                    .truncate()
-                    .child(message),
+                    .child(message.clone()),
             )
             .child(
                 div()

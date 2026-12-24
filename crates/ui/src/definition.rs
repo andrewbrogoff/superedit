@@ -1,12 +1,14 @@
 //! Going to the place where a name is defined, and back.
 
+use crate::editor::Editor;
 use crate::keys::{GoBack, GoToDefinition};
 use crate::popup::{Content, Popup, Spot};
-use crate::workspace::Workspace;
+use crate::problems::moved;
+use crate::workspace::{Goal, Workspace};
 use gpui::{App, Context, Window};
 use protocol::{Failure, LanguageAsk, Location, Response};
 use std::{collections::BTreeSet, path::Path};
-use text::Point;
+use text::{Edit, Point};
 
 /// One of several definitions, as a line of the list.
 pub(crate) struct Definition {
@@ -64,7 +66,7 @@ impl Workspace {
     /// Goes to a definition, and notes the way back.
     pub(crate) fn go_to(&mut self, definition: Definition, window: &mut Window, cx: &mut Context<Self>) {
         self.way_back.extend(self.here(cx));
-        self.open_file(definition.path, Some(definition.place), window, cx);
+        self.open_file(definition.path, Some(Goal::Point(definition.place)), window, cx);
         cx.notify();
     }
 
@@ -73,7 +75,7 @@ impl Workspace {
         while let Some((path, place)) = self.way_back.pop() {
             // The definition may have been right here, or its file could not be opened.
             if here.as_ref() != Some(&(path.clone(), place)) {
-                self.open_file(path, Some(place), window, cx);
+                self.open_file(path, Some(Goal::Offset(place)), window, cx);
                 break;
             }
         }
@@ -81,10 +83,18 @@ impl Workspace {
     }
 
     /// The file and the place of the caret, if the document in front has a file.
-    fn here(&self, cx: &App) -> Option<(String, Point)> {
+    fn here(&self, cx: &App) -> Option<(String, usize)> {
         let editor = self.editor()?.read(cx);
-        let place = editor.document.point(editor.lead().head).expect("carets are in the document");
-        Some((editor.document.path()?.into(), place))
+        Some((editor.document.path()?.into(), editor.lead().head))
+    }
+
+    /// Moves the places to go back to along with their text.
+    pub(crate) fn keep_way_back(&mut self, editor: &Editor, edits: &[Edit]) {
+        for (path, place) in &mut self.way_back {
+            if editor.document.path() == Some(path) {
+                *place = moved(*place, edits, true);
+            }
+        }
     }
 
     /// The path of a file from the open folder on. In another folder, it is the whole path.

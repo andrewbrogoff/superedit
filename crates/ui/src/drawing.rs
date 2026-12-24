@@ -6,6 +6,7 @@
 use crate::editor::{Editor, clip, range_of};
 use crate::highlight::Syntax;
 use crate::line::{Line, Look, column_width};
+use crate::problems::Mark;
 use crate::theme::{Theme, theme};
 use gpui::{
     Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, MouseButton, MouseMoveEvent, MouseUpEvent,
@@ -272,14 +273,10 @@ impl Editor {
         }
     }
 
-    /// Draws a wavy line under each problem.
-    fn paint_marks(&self, theme: &Theme, window: &mut Window) {
+    /// The problems in view, each with its place in one line.
+    pub(crate) fn marks_in_view(&self, window: &Window) -> Vec<(&Mark, Bounds<Pixels>)> {
+        let mut places = Vec::new();
         for mark in self.marks.iter().filter(|mark| mark.is_visible()) {
-            let style = UnderlineStyle {
-                thickness: px(1.0),
-                color: Some(rgb(theme.severity(mark.found.severity)).into()),
-                wavy: true,
-            };
             for row in &self.screen.rows {
                 if mark.range.start > row.end || mark.range.end < row.start {
                     continue;
@@ -290,9 +287,19 @@ impl Editor {
                 if mark.range.is_empty() {
                     width = column_width(window); // Such as where something is missing.
                 }
-                let origin = point(self.screen.text_left() + left, row.top + self.screen.line_height - WAVE);
-                window.paint_underline(origin, width, &style);
+                let origin = point(self.screen.text_left() + left, row.top);
+                places.push((mark, Bounds::new(origin, size(width, self.screen.line_height))));
             }
+        }
+        places
+    }
+
+    /// Draws a wavy line under each problem.
+    fn paint_marks(&self, theme: &Theme, window: &mut Window) {
+        for (mark, place) in self.marks_in_view(window) {
+            let color = Some(rgb(theme.severity(mark.found.severity)).into());
+            let style = UnderlineStyle { thickness: px(1.0), color, wavy: true };
+            window.paint_underline(point(place.left(), place.bottom() - WAVE), place.size.width, &style);
         }
     }
 
