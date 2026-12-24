@@ -32,7 +32,7 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 | js-debug works with one child session over TCP | A 50-line client read `sum = 42` |
 | Highlighting is fast enough and needs no `unsafe` of ours | 8 grammars under `forbid(unsafe_code)`. 100,000 lines: first parse 154 ms, reparse 7 ms, visible page 0.2 ms |
 | Whole snapshots are cheap | 8 MiB: 3.8 ms to encode, 8.2 ms to decode. All five language servers accept a change with no range |
-| Journal appends are cheap | 99% under 0.015 ms, worst 0.23 ms, during constant `fsync` |
+| Journal appends are cheap, except now and then on btrfs | An 8 MiB document, 30 edits a second, a sync every second, a disk busy with other builds: 99% under 0.03 ms. But 20 of 5,381 took over 1 ms, the worst 0.3 s, because btrfs does not let anyone write to a part of a file that is on its way to the disk. In memory: worst 0.03 ms |
 | ty, TypeScript and rust-analyzer stay correct when told what changed on disk | New files must be announced as created: ty and TypeScript ignore "changed" for them |
 | clangd and ZLS lose track of files; a fresh start fixes them | clangd ignores those notices. ZLS ignores new files and forgets a file whose tab was closed. After 200 of 400 C++ files changed, a restarted clangd was right in 1.5 s. With 10 unsaved tabs, it found 2 of 22 uses until it had reported on every tab, then all 22, 0.4 s after starting |
 | Some projects hide files from their server | Without `jsconfig.json`, TypeScript renamed 1 of 2 files. Without `compile_commands.json`, clangd renamed 1 of 62 |
@@ -60,10 +60,14 @@ after a restart sends the same thing. Saving is idempotent. File-change events f
 so our own save is never mistaken for an outside change.
 
 **Journal.** One file per dirty document: a header (open folder, path, base stamp, base text), then one JSON line per `Change`, holding all its edits.
+It is a small crate of its own, so that its tests and its fuzz target need not build the interface.
+- Each document has a folder with a random name, which holds its files and a separate lock file. So its path does not matter, and the lock stays while files come and go.
 - A line is written with `write_all`, ending in a newline. Recovery replays complete lines and stops at the first incomplete one.
-- After `Saved`, the journal is deleted only if the buffer is clean. Otherwise it is atomically replaced by one based on the current text and new stamp.
+- After `Saved`, the journal is deleted only if the buffer is clean. Otherwise it is atomically replaced by one based on the current text and new stamp:
+  a second file is written beside the first, and counts as soon as its header is complete. The first is deleted once the second is synced, so a power cut finds one of them whole.
 - If an append fails, appending stops and a lasting warning says recovery is off, until a complete new journal has been written.
-- Journals are private to the user (0600 on Unix) and locked with `File::try_lock`, so a second window cannot take a live one. Typing never waits for a sync.
+- Journals are private to the user (0600 on Unix) and locked with `File::try_lock`, so a second window cannot take a live one. Typing never asks for a sync. On btrfs it can still have to wait for one, see section 2.
+- A damaged journal is kept under another name, and the user is told where it is.
 - Opening a folder opens its unlocked journals as unsaved tabs, including files outside it that were edited while it was open. The base stamp still guards the next save.
 
 **Whole snapshots, not patches.** The interface sends a document's full text 50 ms after the last edit, and always before a
@@ -75,7 +79,7 @@ Until trusted, the backend refuses every language, Git and debug request.
 
 ## 4. Crates and API
 
-`text` ← `protocol` ← `lsp`, `dap`, `git` ← `backend`. `ui` uses `text` and `protocol`. `app` uses `ui` and `backend`.
+`text` ← `protocol` ← `lsp`, `dap`, `git` ← `backend`. `journal` uses `text`. `ui` uses `text`, `journal` and `protocol`. `app` uses `ui` and `backend`.
 `unsafe_code = "forbid"` and `missing_docs = "deny"` apply to the workspace. Line counts are estimates without tests; a PR explains a large overrun.
 
 ### text (600 lines): pure, no I/O
@@ -201,6 +205,25 @@ impl Outbox {
 pub mod content_length { /* the same two functions for LSP and DAP framing, with header and size caps */ }
 ```
 
+### journal (300): unsaved text on disk
+
+```rust
+pub struct Document<Stamp> { pub folder: String, pub path: Option<String>, pub stamp: Option<Stamp>, pub text: String }
+impl Journals {
+    pub fn new(state_folder: &Path) -> io::Result<Self>;           // starts the sync thread
+    pub fn create(&self, document: &Document<Stamp>) -> io::Result<Journal>;
+    pub fn recover(&self, folder: &str) -> io::Result<Recovery<Stamp>>;
+}
+pub struct Recovery<Stamp> { pub documents: Vec<(Document<Stamp>, Journal)>, pub damaged: Vec<PathBuf> }
+impl Journal {
+    pub fn append(&mut self, change: &Change) -> io::Result<()>;   // after an error, does nothing until `replace` succeeds
+    pub fn replace(&mut self, document: &Document<Stamp>) -> io::Result<()>;
+    pub fn delete(self) -> io::Result<()>;
+}
+```
+
+`Stamp` is a type parameter, so that the crate needs nothing from `protocol`. The interface uses `protocol::Stamp`.
+
 ### lsp (650), dap (500), git (350): one tool family each
 
 Each converts an outside tool's output into `protocol` types. Each request gets exactly one answer.
@@ -288,8 +311,8 @@ pub struct Options { pub folder: Option<PathBuf>, pub state_dir: PathBuf, pub sm
 pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options); // calls connect again after an end, at most 5 times a minute, then offers a Restart button
 ```
 
-`ui`: editor element (rendering, input, mouse), highlighting, tabs and tree, problems and completion, Git panel, debug panel,
-document and journal. Views hold no logic that can live in `text`. `app`: arguments, and `connect`, which starts a backend and its two pipe threads.
+`ui`: editor element (rendering, input, mouse), highlighting, tabs and tree, problems and completion, Git panel, debug panel
+and document. Views hold no logic that can live in `text`. `app`: arguments, and `connect`, which starts a backend and its two pipe threads.
 
 **Highlighting** is one `ui` module using tree-sitter and each grammar's own query (C++ also uses C's). Every `Change` moves the old
 syntax tree at once, so colours follow the text. One reparse per document runs in the background. If the text changed meanwhile, the result

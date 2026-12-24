@@ -1,0 +1,230 @@
+//! What recovery gives back, after a crash at any moment and with files that are damaged.
+
+mod damage;
+mod session;
+
+use damage::Crashed;
+use journal::{Document, Journals};
+use proptest::prelude::*;
+use session::document;
+use std::path::{Path, PathBuf};
+use std::{fs, thread, time::Duration};
+use text::{Change, Edit, MAX_BYTES};
+
+/// An empty state folder for one test.
+fn state(test: &str) -> PathBuf {
+    let state = Path::new(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = fs::remove_dir_all(&state);
+    state
+}
+
+/// The folder of the only journal.
+fn only_journal(state: &Path) -> PathBuf {
+    let entries = fs::read_dir(state.join("journals")).unwrap().map(|entry| entry.unwrap().path());
+    let folders: Vec<PathBuf> = entries.filter(|path| path.is_dir()).collect();
+    assert_eq!(folders.len(), 1);
+    folders[0].clone()
+}
+
+fn recover(journals: &Journals, folder: &str) -> Vec<Document<u64>> {
+    let recovery = journals.recover(folder).unwrap();
+    assert_eq!(recovery.damaged, Vec::<PathBuf>::new());
+    recovery.documents.into_iter().map(|(document, _)| document).collect()
+}
+
+/// A change that adds `insert` at the start of a text.
+fn typed(insert: &str) -> Change {
+    let edits = vec![Edit { range: 0..0, insert: insert.into() }];
+    Change { before: 0, after: 1, edits, removed: vec![String::new()] }
+}
+
+proptest! {
+    // These are few, because each tries every byte of a file. The fuzz target `journal` tries far more sessions.
+    #![proptest_config(ProptestConfig { cases: 8, failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_journal_cut_at_any_byte_gives_a_text_that_was_on_screen(actions in prop::collection::vec(any::<u8>(), 0..30)) {
+        let crashed = Crashed::new(&state("cut"), &actions);
+        for length in 0..=crashed.bytes.len() {
+            crashed.check_cut(length);
+        }
+    }
+
+    #[test]
+    fn damage_is_reported_and_kept(
+        actions in prop::collection::vec(any::<u8>(), 0..30),
+        garbage in prop::collection::vec(prop_oneof![Just(0), Just(b'\n'), Just(b'1'), any::<u8>()], 1..5),
+        places in prop::collection::vec(any::<prop::sample::Index>(), 20),
+    ) {
+        let crashed = Crashed::new(&state("overwritten"), &actions);
+        for place in places {
+            crashed.check_overwritten(place.index(crashed.bytes.len()), &garbage);
+        }
+    }
+}
+
+#[test]
+fn a_crash_while_a_journal_is_replaced_loses_nothing() {
+    let first = state("replaced");
+    let journals = Journals::new(&first).unwrap();
+    let mut journal = journals.create(&document("old".into())).unwrap();
+    journal.append(&typed("still ")).unwrap();
+    let folder = only_journal(&first);
+    let old_bytes = fs::read(folder.join("0")).unwrap();
+    let newer = Document { path: Some("/project/new name".into()), stamp: Some(8), ..document("new".into()) };
+    journal.replace(&newer).unwrap();
+    let new_bytes = fs::read(folder.join("1")).unwrap();
+
+    for length in 0..=new_bytes.len() {
+        let crashed = state("replaced-crashed");
+        let journals = Journals::new(&crashed).unwrap();
+        let folder = crashed.join("journals/some document");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("lock"), "").unwrap();
+        fs::write(folder.join("0"), &old_bytes).unwrap();
+        fs::write(folder.join("1"), &new_bytes[..length]).unwrap();
+        let recovery = journals.recover::<u64>("/project").unwrap();
+        let expected = if length == new_bytes.len() { newer.clone() } else { document("still old".into()) };
+        assert_eq!(recovery.documents[0].0, expected, "after {length} bytes");
+    }
+}
+
+#[test]
+fn a_replaced_file_goes_away_once_the_new_one_is_synced() {
+    let state = state("synced");
+    let journals = Journals::new(&state).unwrap();
+    let mut journal = journals.create(&document("old".into())).unwrap();
+    journal.replace(&document("new".into())).unwrap();
+    journal.append(&typed("very ")).unwrap();
+    while only_journal(&state).join("0").exists() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    drop(journal);
+    assert_eq!(recover(&journals, "/project"), [document("very new".into())]);
+}
+
+#[test]
+fn a_journal_in_use_cannot_be_taken() {
+    let state = state("in-use");
+    let (one_window, other_window) = (Journals::new(&state).unwrap(), Journals::new(&state).unwrap());
+    let mut journal = one_window.create(&document("mine".into())).unwrap();
+    assert_eq!(recover(&other_window, "/project"), []);
+    journal.replace(&document("still mine".into())).unwrap();
+    assert_eq!(recover(&other_window, "/project"), []);
+    drop(journal);
+
+    let recovery = other_window.recover::<u64>("/project").unwrap();
+    assert_eq!(recovery.documents[0].0, document("still mine".into()));
+    assert_eq!(recover(&one_window, "/project"), [], "the other window has it now");
+}
+
+#[test]
+fn each_folder_gets_its_own_documents_back() {
+    let journals = Journals::new(&state("folders")).unwrap();
+    // Names that no file could have on some system, names that differ only in case, and documents without a name.
+    let folders = ["/a".to_string(), "/A".into(), r"C:\con\*?".into(), "/\n".into(), "/é/".repeat(2000)];
+    let paths = [None, None, Some("/a/b".to_string()), Some("/a_b".into()), Some("nul\0".into())];
+    let mut expected = Vec::new();
+    for folder in &folders {
+        for (number, path) in paths.iter().enumerate() {
+            let text = format!("{number}");
+            expected.push(Document { folder: folder.clone(), path: path.clone(), stamp: None::<u64>, text });
+        }
+    }
+    let open: Vec<_> = expected.iter().map(|document| journals.create(document).unwrap()).collect();
+    drop(open);
+    for (folder, expected) in folders.iter().zip(expected.chunks(paths.len())) {
+        let mut found = recover(&journals, folder);
+        found.sort_by(|one, other| one.text.cmp(&other.text));
+        assert_eq!(found, expected);
+    }
+}
+
+#[test]
+fn windows_that_start_together_each_find_their_documents() {
+    let state = state("together");
+    let journals = Journals::new(&state).unwrap();
+    let folders = ["/one", "/two", "/three"];
+    for folder in folders {
+        journals.create(&Document { folder: folder.into(), ..document("x".repeat(100_000)) }).unwrap();
+    }
+    for _ in 0..50 {
+        thread::scope(|scope| {
+            for folder in folders {
+                let journals = Journals::new(&state).unwrap();
+                scope.spawn(move || assert_eq!(recover(&journals, folder).len(), 1, "{folder}"));
+            }
+        });
+    }
+}
+
+#[test]
+fn one_bad_journal_does_not_hide_the_others() {
+    let state = state("bad");
+    let journals = Journals::new(&state).unwrap();
+    drop(journals.create(&document("bad".into())).unwrap());
+    let bad = only_journal(&state);
+    // A folder cannot be read as a file, on any system.
+    fs::remove_file(bad.join("0")).unwrap();
+    fs::create_dir(bad.join("0")).unwrap();
+    drop(journals.create(&document("good".into())).unwrap());
+
+    let recovery = journals.recover::<u64>("/project").unwrap();
+    assert_eq!(recovery.documents.len(), 1);
+    assert_eq!(recovery.documents[0].0, document("good".into()));
+    assert_eq!(recovery.damaged, [bad]);
+}
+
+#[test]
+fn a_deleted_journal_is_gone() {
+    let state = state("deleted");
+    let journals = Journals::new(&state).unwrap();
+    let mut journal = journals.create(&document("old".into())).unwrap();
+    journal.replace(&document("new".into())).unwrap();
+    let folder = only_journal(&state);
+    journal.delete().unwrap();
+    assert!(!folder.exists());
+    assert_eq!(recover(&journals, "/project"), []);
+}
+
+#[test]
+fn the_largest_document_is_recovered_and_a_larger_one_is_not() {
+    let state = state("largest");
+    let journals = Journals::new(&state).unwrap();
+    let mut journal = journals.create(&document("x".repeat(MAX_BYTES - 1))).unwrap();
+    journal.append(&typed("y")).unwrap();
+    // No document gets this large, so this change was never on screen.
+    journal.append(&typed("z")).unwrap();
+    drop(journal);
+    let recovery = journals.recover::<u64>("/project").unwrap();
+    let text = &recovery.documents[0].0.text;
+    assert!(text.len() == MAX_BYTES && text.starts_with("yx"));
+    assert_eq!(recovery.damaged.len(), 1);
+    drop(recovery);
+
+    fs::remove_dir_all(only_journal(&state)).unwrap();
+    drop(journals.create(&document("x".repeat(MAX_BYTES + 1))).unwrap());
+    let recovery = journals.recover::<u64>("/project").unwrap();
+    assert!(recovery.documents.is_empty());
+    assert_eq!(recovery.damaged.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_user_can_read_a_journal() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = state("private");
+    let journals = Journals::new(&state).unwrap();
+    let mut journal = journals.create(&document("secret".into())).unwrap();
+    let mode = |path: PathBuf| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let folder = only_journal(&state);
+    assert_eq!(mode(folder.join("0")), 0o600);
+    journal.replace(&document("secret".into())).unwrap();
+    assert_eq!(mode(folder.join("1")), 0o600);
+    drop(journal);
+
+    let file = fs::File::options().append(true).open(folder.join("1")).unwrap();
+    std::io::Write::write_all(&mut &file, b"damage\n").unwrap();
+    let recovery = journals.recover::<u64>("/project").unwrap();
+    assert_eq!(mode(recovery.damaged[0].clone()), 0o600);
+}

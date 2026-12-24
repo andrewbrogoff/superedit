@@ -32,12 +32,28 @@ The window does not show text yet. This is what happens inside a document, a [`B
 4. [`apply`](../crates/text/src/history.rs) changes the text, starting with the last edit so that the offsets of the others stay right.
 5. The edit goes on the undo list as a `Step`. If it belongs to the last step, `join` first makes one change out of the two.
 6. `insert` returns the `Change`, which is all that the recovery journal and the syntax colours need to know.
+7. The interface passes the `Change` to [`Journal::append`](../crates/journal/src/lib.rs) before it draws the new text.
 
 Undo takes the last `Step`, and [`invert`](../crates/text/src/history.rs) turns its change around: what was inserted is removed, and what was
 removed is inserted. That is then applied like any other change, and returned like any other change.
 
 An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crates/text/src/motion.rs) where each caret goes.
 Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
+
+## Getting unsaved text back after a crash
+
+The interface does not do this yet. The `journal` crate is ready for it.
+
+1. Just before the first edit of a document, the interface calls [`Journals::create`](../crates/journal/src/lib.rs). It makes a folder with a
+   random name, locks it, and writes the document's path and text as the first line of a file.
+2. `Journal::append` adds each change as one more line. The text is then with the operating system, so it survives if superedit dies.
+   A thread, `sync_written`, has changed files put on the disk about once a second, so that they also survive a power cut.
+3. When the document is saved, `Journal::delete` removes all this. If the user typed on during the save, `Journal::replace` starts a second
+   file from the current text instead. The thread deletes the first file once the second is on the disk.
+4. After a crash the system frees the lock. The next window that opens the same folder calls [`Journals::recover`](../crates/journal/src/recovery.rs),
+   which looks for journals that nobody has locked.
+5. `replay` takes the text in the first line and makes each change again. It stops at a line that is cut off, which is an edit that never reached the screen.
+6. If a complete line makes no sense, the file is damaged. A copy is kept, and `recover` says where, so that the interface can tell the user.
 
 ## Sending a message to the backend
 
