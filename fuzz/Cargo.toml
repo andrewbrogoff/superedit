@@ -1,0 +1,27 @@
+[package]
+name = "superedit-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+protocol = { path = "../crates/protocol" }
+
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "content_length"
+path = "fuzz_targets/content_length.rs"
+test = false
+doc = false
+
+# Fuzzing needs special compiler settings, so it stays out of the main workspace.
+[workspace]

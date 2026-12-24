@@ -1,0 +1,552 @@
+//! Every message between the interface and the backend.
+//!
+//! Start at [`ToBackend`] and [`ToUi`]; everything else is a part of one of them.
+//! The types are grouped by feature: files, language servers, Git, then the debugger.
+
+use crate::Stamp;
+use serde::{Deserialize, Serialize};
+use text::Point;
+
+/// A message from the interface to the backend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToBackend {
+    /// The current text of an open document. The backend keeps the newest one for its language server.
+    Sync(Snapshot),
+    /// The document's tab was closed.
+    Close {
+        /// The document's path.
+        path: String,
+    },
+    /// Something to do. The backend answers each request exactly once.
+    Request {
+        /// Chosen by the interface, and returned with the answer.
+        id: u64,
+        /// What to do.
+        body: Request,
+    },
+}
+
+/// A message from the backend to the interface.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToUi {
+    /// The answer to one request.
+    Response {
+        /// The `id` of the request.
+        id: u64,
+        /// The answer, or why there is none.
+        result: Result<Response, Failure>,
+    },
+    /// Something that happened without being asked for.
+    Event(Event),
+}
+
+/// The full text of one document at one moment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// The document's path.
+    pub path: String,
+    /// Rises with every edit, so an answer about older text can be recognised.
+    pub version: u64,
+    /// The whole text.
+    pub text: String,
+}
+
+/// Something the interface asks the backend to do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Request {
+    /// Work on this folder from now on. Answered with `Done`.
+    OpenFolder {
+        /// The folder's path.
+        path: String,
+        /// Whether the user trusts it. Until they do, no tool that could run the folder's code is started.
+        trusted: bool,
+    },
+    /// List one folder. Answered with `Entries`.
+    ReadDir {
+        /// The folder's path.
+        path: String,
+    },
+    /// Read one file. Answered with `File`.
+    ReadFile {
+        /// The file's path.
+        path: String,
+    },
+    /// Write a document to disk. Answered with `Saved`. Sending the same save twice is harmless.
+    Save {
+        /// The text to write, and where.
+        snapshot: Snapshot,
+        /// The stamp the file must still have, so that another program's work is not overwritten. `None` if it must not exist yet.
+        expected: Option<Stamp>,
+    },
+    /// Ask the language server about a place in a document.
+    Language {
+        /// The place asked about.
+        at: Place,
+        /// The question.
+        ask: LanguageAsk,
+    },
+    /// Do something with Git.
+    Git(GitRequest),
+    /// Do something with the debugger.
+    Debug(DebugRequest),
+}
+
+/// The successful answer to a [`Request`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Response {
+    /// It worked, and there is nothing to report.
+    Done,
+    /// What a folder contains.
+    Entries(Vec<Entry>),
+    /// A file's content.
+    File {
+        /// The whole text.
+        text: String,
+        /// The stamp of the file's bytes, to pass to a later save.
+        stamp: Stamp,
+    },
+    /// The document is on disk.
+    Saved {
+        /// The version that was saved. The document may have been edited since.
+        version: u64,
+        /// The stamp the file has now.
+        stamp: Stamp,
+    },
+    /// Suggestions for finishing the word at the caret.
+    Completions(Vec<Completion>),
+    /// Where a name is defined.
+    Locations(Vec<Location>),
+    /// The edits that rename something.
+    Rename {
+        /// The edits, file by file.
+        files: Vec<FileEdits>,
+        /// Why other files may have been missed, and how to fix that. `None` if the server saw the whole project.
+        warning: Option<String>,
+    },
+    /// The files Git sees as changed.
+    Status(Vec<FileStatus>),
+    /// The changes in one file.
+    Diff {
+        /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`].
+        stamp: Stamp,
+        /// The changed parts, from top to bottom.
+        hunks: Vec<Hunk>,
+    },
+    /// A commit was made.
+    Committed {
+        /// The new commit's hash.
+        id: String,
+    },
+    /// The functions being run, innermost first.
+    Frames(Vec<Frame>),
+    /// Variables, or the groups of variables ("scopes") of a frame.
+    Variables(Vec<Variable>),
+}
+
+/// Something that happened in the backend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    /// A file inside the folder changed on disk.
+    FileChanged {
+        /// The file's path.
+        path: String,
+        /// Its stamp now, or `None` if it is gone.
+        stamp: Option<Stamp>,
+    },
+    /// Something was added to or removed from a folder.
+    DirChanged {
+        /// The folder's path.
+        path: String,
+    },
+    /// The problems found in one file. They replace all earlier ones for that file.
+    Diagnostics {
+        /// The file's path.
+        path: String,
+        /// The problems.
+        items: Vec<Diagnostic>,
+    },
+    /// An outside tool started, stopped or could not be found.
+    Tool {
+        /// The tool's name, such as `rust-analyzer`.
+        name: String,
+        /// What it is doing now.
+        state: ToolState,
+    },
+    /// The debugged program is running.
+    DebugStarted {
+        /// Its process number, needed to end it if the backend dies. `None` when the debugger does not say.
+        pid: Option<u32>,
+    },
+    /// Where the debugger really put the breakpoints of one file.
+    Breakpoints {
+        /// The file's path.
+        path: String,
+        /// One line for each breakpoint asked for, in the same order. `None` if it has no place yet.
+        lines: Vec<Option<u32>>,
+    },
+    /// The debugged program paused.
+    Stopped {
+        /// The thread that caused the pause.
+        thread: i64,
+        /// Why, in the debugger's words, such as `breakpoint`.
+        reason: String,
+    },
+    /// The debugged program printed something.
+    Output {
+        /// What it printed.
+        text: String,
+    },
+    /// The debugged program ended.
+    DebugEnded {
+        /// Its exit code, if the debugger said.
+        exit: Option<i32>,
+    },
+}
+
+/// Why a request was not carried out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Failure {
+    /// The user has not said that they trust this folder.
+    Untrusted,
+    /// The text changed since the question was asked, so the answer would be wrong.
+    Stale,
+    /// The file on disk is not the one we last saw. Nothing was written.
+    Conflict,
+    /// The document is larger than [`text::MAX_BYTES`].
+    TooLarge,
+    /// This cannot be done here. The text says what and why, for the user.
+    Unsupported(String),
+    /// It was tried and went wrong. The text says what happened, for the user.
+    Failed(String),
+}
+
+// Files
+
+/// One item in a folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Entry {
+    /// Its name, without the folder.
+    pub name: String,
+    /// Whether it is a folder itself.
+    pub is_dir: bool,
+}
+
+/// What an outside tool is doing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolState {
+    /// It was started and is not ready yet.
+    Starting,
+    /// It answers requests.
+    Ready,
+    /// It is not installed.
+    Missing {
+        /// How to install it.
+        hint: String,
+    },
+    /// It ended.
+    Stopped {
+        /// The last thing it said was wrong.
+        last_error: String,
+    },
+}
+
+// Language servers
+
+/// A place in one version of a document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    /// The document's path.
+    pub path: String,
+    /// The version the point belongs to.
+    pub version: u64,
+    /// Where in that version.
+    pub point: Point,
+}
+
+/// A question for a language server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LanguageAsk {
+    /// What could be typed here? Answered with `Completions`.
+    Complete,
+    /// Where is this defined? Answered with `Locations`.
+    Definition,
+    /// What would have to change to rename this? Answered with `Rename`. Nothing is changed yet.
+    Rename {
+        /// The new name.
+        name: String,
+    },
+}
+
+/// Replaces the text between two points. It is [`text::Edit`] in a language server's units.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextEdit {
+    /// Where the replaced text starts.
+    pub start: Point,
+    /// Where it ends. The character here is kept.
+    pub end: Point,
+    /// The text to put there.
+    pub insert: String,
+}
+
+/// One suggestion for finishing a word.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Completion {
+    /// What the list shows.
+    pub label: String,
+    /// More about it, such as its type.
+    pub detail: Option<String>,
+    /// What choosing it changes. This can include an import at the top of the file.
+    pub edits: Vec<TextEdit>,
+}
+
+/// A stretch of text in some file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Location {
+    /// The file's path.
+    pub path: String,
+    /// Where it starts.
+    pub start: Point,
+    /// Where it ends.
+    pub end: Point,
+}
+
+/// Edits to one file, and the exact text they were made for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEdits {
+    /// The file's path.
+    pub path: String,
+    /// The text the edits are for. Applied to any other text they would do damage.
+    pub base: Base,
+    /// The edits. Their points are all in the text before any of them.
+    pub edits: Vec<TextEdit>,
+}
+
+/// Names the exact text some edits are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Base {
+    /// This version of an open document.
+    Version(u64),
+    /// The content on disk with this stamp, for a file that is not open.
+    Disk(Stamp),
+}
+
+/// A problem in a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    /// Where it starts.
+    pub start: Point,
+    /// Where it ends.
+    pub end: Point,
+    /// How bad it is.
+    pub severity: Severity,
+    /// What is wrong.
+    pub message: String,
+    /// The tool that found it.
+    pub source: String,
+}
+
+/// How bad a [`Diagnostic`] is, worst first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Severity {
+    /// The code is wrong.
+    Error,
+    /// The code is probably wrong.
+    Warning,
+    /// Good to know.
+    Info,
+    /// A small suggestion.
+    Hint,
+}
+
+// Git
+
+/// Something to do with Git.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GitRequest {
+    /// Which files changed? Answered with `Status`.
+    Status,
+    /// What changed in one file? Answered with `Diff`.
+    Diff {
+        /// The file's path.
+        path: String,
+        /// Which of its changes.
+        side: Side,
+    },
+    /// Move some hunks to the other side. Answered with `Done`.
+    ApplyHunks {
+        /// The file's path.
+        path: String,
+        /// Where the hunks are now: `Unstaged` ones get staged, `Staged` ones get unstaged.
+        side: Side,
+        /// The stamp of the diff the user chose from. If the diff changed since, nothing happens.
+        diff: Stamp,
+        /// The chosen hunks, by their position in that diff.
+        hunks: Vec<usize>,
+    },
+    /// Move a whole file to the other side. Answered with `Done`.
+    ApplyFile {
+        /// The file's path.
+        path: String,
+        /// Where its changes are now.
+        side: Side,
+    },
+    /// Commit what is staged. Answered with `Committed`.
+    Commit {
+        /// The commit message.
+        message: String,
+    },
+}
+
+/// The two places Git keeps changes before a commit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Side {
+    /// Changed in the folder, but not chosen for the next commit.
+    Unstaged,
+    /// Chosen for the next commit.
+    Staged,
+}
+
+/// How one file changed on each side.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStatus {
+    /// The file's path.
+    pub path: String,
+    /// Its staged change, if it has one.
+    pub staged: Option<ChangeKind>,
+    /// Its unstaged change, if it has one.
+    pub unstaged: Option<ChangeKind>,
+}
+
+/// How a file changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChangeKind {
+    /// It is new.
+    Added,
+    /// Its content changed.
+    Modified,
+    /// It is gone.
+    Deleted,
+    /// Git does not follow it yet.
+    Untracked,
+    /// A merge left it for the user to sort out.
+    Conflicted,
+}
+
+/// One changed part of a file, with a few unchanged lines around it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hunk {
+    /// Its first line in the old file.
+    pub old_start: u32,
+    /// Its first line in the new file.
+    pub new_start: u32,
+    /// Its lines, from top to bottom.
+    pub lines: Vec<HunkLine>,
+}
+
+/// One line of a [`Hunk`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HunkLine {
+    /// Whether the line was added, removed or neither.
+    pub kind: LineKind,
+    /// The line, for showing only: bytes that are not valid Unicode became replacement marks.
+    pub text: String,
+}
+
+/// What happened to a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LineKind {
+    /// Nothing; it shows where the change is.
+    Context,
+    /// It is only in the new file.
+    Added,
+    /// It was only in the old file.
+    Removed,
+}
+
+// Debugger
+
+/// Something to do with the debugger.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DebugRequest {
+    /// Start a program under the debugger. Answered with `Done`.
+    Launch(Launch),
+    /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
+    Breakpoints {
+        /// The file's path.
+        path: String,
+        /// The lines to stop at.
+        lines: Vec<u32>,
+    },
+    /// Let a paused program run on. Answered with `Done`.
+    Step {
+        /// The paused thread.
+        thread: i64,
+        /// How far.
+        step: Step,
+    },
+    /// Which functions is this thread in? Answered with `Frames`.
+    Stack {
+        /// The paused thread.
+        thread: i64,
+    },
+    /// Which groups of variables does this frame have? Answered with `Variables`.
+    Scopes {
+        /// The [`Frame::id`].
+        frame: i64,
+    },
+    /// What is inside this variable? Answered with `Variables`.
+    Variables {
+        /// The [`Variable::reference`].
+        reference: i64,
+    },
+    /// End the program and the debugger. Answered with `Done`.
+    Stop,
+}
+
+/// The program to debug.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Launch {
+    /// The program or script. Its file extension decides which debugger is used.
+    pub program: String,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// The folder it runs in.
+    pub cwd: String,
+    /// The lines to stop at, for each file.
+    pub breakpoints: Vec<(String, Vec<u32>)>,
+}
+
+/// How far a paused program runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Step {
+    /// To the next breakpoint.
+    Continue,
+    /// To the next line, running any function it calls.
+    Over,
+    /// Into the function this line calls.
+    Into,
+    /// Until this function returns.
+    Out,
+}
+
+/// One function being run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Frame {
+    /// The debugger's number for it. It is only good until the program runs on.
+    pub id: i64,
+    /// The function's name.
+    pub name: String,
+    /// The file and line it is at, or `None` if there is no source for it.
+    pub place: Option<(String, u32)>,
+}
+
+/// A variable, or a group of them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Variable {
+    /// Its name.
+    pub name: String,
+    /// Its value, as the debugger shows it.
+    pub value: String,
+    /// What to ask for to see inside it, or 0 if there is nothing inside.
+    pub reference: i64,
+}
