@@ -3,7 +3,9 @@
 //! The system reports changes in different ways on Linux, macOS and Windows, so its reports only say where to look.
 //! What we tell comes from looking at the disk: a file has a new stamp, or it is gone.
 //!
-//! What tools write for themselves is left out, see [`Watch::is_ignored`]. Links inside the folder are not followed.
+//! What tools write for themselves is left out, see [`Watch::is_ignored`].
+//! Links to folders inside the open folder are not followed. A link to a file gets the stamp of the file it leads to, but only when
+//! the link itself changes.
 
 use crate::files::{failed, read_start};
 use crate::language::Language;
@@ -88,6 +90,9 @@ impl Watch {
             }
             let (folders, files) = self.look_at(places.into_iter().collect());
             self.report(folders, files);
+            if !self.folder.exists() {
+                self.problem = Some("The open folder is gone. If it comes back, open it again to see changes.".into());
+            }
             if let Some(last_error) = self.problem.take() {
                 self.tell_state(ToolState::Stopped { last_error });
             }
@@ -158,7 +163,7 @@ impl Watch {
             if self.is_ignored(&path) {
                 continue;
             }
-            // The opened folder may be a link itself. Links inside it are not followed.
+            // The opened folder may be a link itself. A link inside it is never entered.
             let is_link = path != self.folder && path.is_symlink();
             if is_link || !path.is_dir() {
                 files.insert(path);

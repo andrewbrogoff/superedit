@@ -4,8 +4,9 @@ mod support;
 
 use proptest::prelude::*;
 use protocol::{Entry, Failure, Request, Response};
-use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
+use std::{fs, thread};
 use support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
 
 fn read(interface: &mut Interface, path: &Path) -> Result<Response, Failure> {
@@ -14,6 +15,28 @@ fn read(interface: &mut Interface, path: &Path) -> Result<Response, Failure> {
 
 fn is_failure_about(answer: &Result<Response, Failure>, words: &str) -> bool {
     matches!(answer, Err(Failure::Failed(reason) | Failure::Unsupported(reason)) if reason.contains(words))
+}
+
+/// Saves "b" over "a" in a file that is blocked for a moment, as a virus scanner on Windows does it.
+///
+/// `block` prepares the file, and `end_block` gets what that returned.
+fn save_while_blocked<B>(file: &Path, block: impl Fn() -> B, end_block: impl Fn(B)) -> Result<Response, Failure> {
+    let (mut interface, _end) = Interface::with_backend();
+    // A save may give up after a second. If this machine is so slow that it did, the test starts again.
+    for _ in 0..10 {
+        fs::write(file, "a").unwrap();
+        let blocker = block();
+        let start = Instant::now();
+        let id = interface.request(save_request(file, "b", Some(stamp("a"))));
+        // Time for a few tries to fail. A slow machine may get to none, which hides a mistake but fails no test.
+        thread::sleep(Duration::from_millis(300));
+        end_block(blocker);
+        let answer = interface.answer(id);
+        if !matches!(answer, Err(Failure::Failed(_))) || start.elapsed() < Duration::from_secs(1) {
+            return answer;
+        }
+    }
+    panic!("the save failed even after the block had ended");
 }
 
 /// One step in the life of a file that both the user and another program change.
@@ -215,8 +238,14 @@ fn a_save_works_beside_temporary_files_of_others_and_leaves_them_alone() {
 #[cfg(unix)]
 mod unix {
     use super::*;
+    use std::fs::File;
+    use std::io::Write;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
     use std::process::Command;
+
+    fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
 
     #[test]
     fn saving_through_links_changes_the_file_and_keeps_the_links() {
@@ -256,7 +285,7 @@ mod unix {
         for mode in [0o755, 0o600] {
             let file = folder.join(format!("{mode:o}"));
             fs::write(&file, "old").unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+            set_mode(&file, mode);
             assert_eq!(interface.save(&file, "new", Some(stamp("old"))), saved("new"));
             assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, mode);
         }
@@ -274,7 +303,7 @@ mod unix {
             return;
         };
         chown(&file, None, Some(group)).unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        set_mode(&file, 0o640);
 
         let (mut interface, _end) = Interface::with_backend();
         assert_eq!(interface.save(&file, "new", Some(stamp("old"))), saved("new"));
@@ -282,36 +311,133 @@ mod unix {
         assert_eq!((found.gid(), found.mode() & 0o777), (group, 0o640));
     }
 
+    /// Saves `file` while the folder it is in takes no new files, and changes something before that ends.
+    ///
+    /// The save may look at any moment, so a change that takes two steps can be seen half done.
+    fn save_while_closed(file: &Path, change: impl Fn()) -> Result<Response, Failure> {
+        let folder = file.parent().unwrap();
+        let open_folder = |()| {
+            change();
+            set_mode(folder, 0o755);
+        };
+        save_while_blocked(file, || set_mode(folder, 0o555), open_folder)
+    }
+
     /// The program that keeps us from replacing a file is often the one that is writing to it.
     #[test]
-    fn a_change_made_while_the_file_cannot_be_replaced_is_not_lost() {
-        let folder = empty_folder("blocked");
+    fn a_text_written_while_the_file_is_blocked_is_not_lost() {
+        let file = empty_folder("blocked").join("file.txt");
+        fs::write(&file, "").unwrap();
+        assert_eq!(save_while_closed(&file, || fs::write(&file, "theirs").unwrap()), Err(Failure::Conflict));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+        assert_eq!(
+            save_while_closed(&file, || File::options().write(true).open(&file).unwrap().write_all(b"b").unwrap()),
+            saved("b")
+        );
+    }
+
+    #[test]
+    fn a_file_made_private_while_it_is_blocked_stays_private() {
+        let file = empty_folder("blocked-private").join("file.txt");
+        fs::write(&file, "").unwrap();
+        assert_eq!(save_while_closed(&file, || set_mode(&file, 0o600)), saved("b"));
+        assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_link_that_leads_elsewhere_after_a_block_is_followed_there() {
+        let folder = empty_folder("blocked-link");
+        let [first, second] = ["first", "second"].map(|name| folder.join(name));
+        for place in [&first, &second] {
+            fs::create_dir(place).unwrap();
+            fs::write(place.join("file.txt"), "a").unwrap();
+        }
+        let link = folder.join("link");
+        let lead_to = |target: &str| {
+            symlink(target, folder.join("new-link")).unwrap();
+            fs::rename(folder.join("new-link"), &link).unwrap();
+        };
+        lead_to("first/file.txt");
+        let block = || {
+            lead_to("first/file.txt");
+            set_mode(&first, 0o555);
+        };
+        let answer = save_while_blocked(&link, block, |()| lead_to("second/file.txt"));
+        // Not before: a try that began before the link changed may still end at the first file.
+        set_mode(&first, 0o755);
+        assert_eq!(answer, saved("b"));
+        let texts = [first, second].map(|place| fs::read_to_string(place.join("file.txt")).unwrap());
+        assert_eq!(texts, ["a", "b"]);
+    }
+
+    /// Writing a large text takes time, in which another program can save too.
+    #[test]
+    fn a_text_written_during_a_save_is_not_lost() {
+        let folder = empty_folder("meanwhile");
         let file = folder.join("file.txt");
         let ours = "x".repeat(1 << 20);
-        let block = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
         let (mut interface, _end) = Interface::with_backend();
-        loop {
+        // Their text can also arrive just after the last look. That cannot happen every time.
+        let was_noticed = (0..200).any(|_| {
             fs::write(&file, "old").unwrap();
             let id = interface.request(save_request(&file, &ours, Some(stamp("old"))));
-            // The temporary file shows that the save is under way.
-            while names_in(&folder).len() < 2 && fs::metadata(&file).unwrap().len() == 3 {}
-            block(0o555);
-            // If it is still there, the save has yet to replace the file, and now it cannot.
-            let is_blocked = names_in(&folder).len() == 2;
-            if is_blocked {
-                // Time for a few tries to fail. A slow machine may get to none, which hides a mistake but fails no test.
-                std::thread::sleep(std::time::Duration::from_millis(300));
-                fs::write(&file, "theirs").unwrap();
+            // The temporary file shows that the first look is over.
+            let start = Instant::now();
+            while names_in(&folder).len() < 2 && fs::metadata(&file).unwrap().len() == 3 {
+                assert!(start.elapsed() < support::PATIENCE, "nothing was written");
             }
-            block(0o755);
-            let answer = interface.answer(id);
-            if is_blocked {
-                // On a very slow machine the save may have given up already. That is right too.
-                assert!(matches!(answer, Err(Failure::Conflict | Failure::Failed(_))), "their text was overwritten");
-                assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
-                return;
+            fs::write(&file, "theirs").unwrap();
+            interface.answer(id) == Err(Failure::Conflict)
+        });
+        assert!(was_noticed);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+    }
+
+    /// Whoever opens the temporary file while everyone may do so can read the text that is written into it afterwards.
+    #[test]
+    fn the_temporary_file_of_a_private_file_is_never_open_to_others() {
+        let folder = empty_folder("private");
+        let file = folder.join("file.txt");
+        fs::write(&file, "0").unwrap();
+        set_mode(&file, 0o600);
+        let temporary = folder.join(".file.txt.superedit-0");
+        thread::scope(|scope| {
+            let saves = scope.spawn(|| {
+                let (mut interface, _end) = Interface::with_backend();
+                for round in 0..300 {
+                    let new = (round + 1).to_string();
+                    assert_eq!(interface.save(&file, &new, Some(stamp(&round.to_string()))), saved(&new));
+                }
+            });
+            while !saves.is_finished() {
+                if let Ok(found) = fs::metadata(&temporary) {
+                    assert_eq!(found.mode() & 0o077, 0);
+                }
             }
-        }
+        });
+    }
+
+    #[test]
+    fn a_new_file_gets_the_usual_rights() {
+        let folder = empty_folder("new-file");
+        let [ours, usual] = ["ours", "usual"].map(|name| folder.join(name));
+        fs::write(&usual, "").unwrap();
+        let (mut interface, _end) = Interface::with_backend();
+        assert_eq!(interface.save(&ours, "text", None), saved("text"));
+        assert_eq!(fs::metadata(ours).unwrap().mode(), fs::metadata(usual).unwrap().mode());
+    }
+
+    /// The text of a deleted private file must not appear in a file that everyone may read, not even for a moment.
+    #[test]
+    fn a_deleted_file_is_a_conflict_before_anything_is_created() {
+        let folder = empty_folder("deleted");
+        // Creating something here would be an error, and not a conflict.
+        set_mode(&folder, 0o555);
+        let (mut interface, _end) = Interface::with_backend();
+        let answer = interface.save(&folder.join("file.txt"), "new", Some(stamp("old")));
+        // Or `cargo clean` could not delete it.
+        set_mode(&folder, 0o755);
+        assert_eq!(answer, Err(Failure::Conflict));
     }
 
     #[test]
@@ -319,11 +445,11 @@ mod unix {
         let folder = empty_folder("no-new-files");
         let file = folder.join("file.txt");
         fs::write(&file, "old").unwrap();
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        set_mode(&folder, 0o555);
         let (mut interface, _end) = Interface::with_backend();
         let answer = interface.save(&file, "new", Some(stamp("old")));
         // Or `cargo clean` could not delete it.
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        set_mode(&folder, 0o755);
         assert!(matches!(answer, Err(Failure::Failed(_))), "{answer:?}");
         assert_eq!(fs::read_to_string(&file).unwrap(), "old");
     }
@@ -361,16 +487,7 @@ fn a_file_whose_name_is_not_unicode_is_shown_and_opening_it_explains_why_not() {
 fn a_save_waits_for_a_program_that_has_the_file_open_for_a_moment() {
     use std::os::windows::fs::OpenOptionsExt;
     let file = empty_folder("open-elsewhere").join("file.txt");
-    fs::write(&file, "old").unwrap();
     // 1 and 2 let others read and write. Leaving out 4 means that nobody may delete or replace the file.
-    let other_program = fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&file).unwrap();
-    let (mut interface, _end) = Interface::with_backend();
-    let id = interface.request(save_request(&file, "new", Some(stamp("old"))));
-    // Our temporary file appears when the save is under way.
-    let start = std::time::Instant::now();
-    while names_in(file.parent().unwrap()).len() < 2 {
-        assert!(start.elapsed() < support::PATIENCE);
-    }
-    drop(other_program);
-    assert_eq!(interface.answer(id), saved("new"));
+    let block = || fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&file).unwrap();
+    assert_eq!(save_while_blocked(&file, block, drop), saved("b"));
 }

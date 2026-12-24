@@ -283,6 +283,16 @@ fn opening_another_folder_ends_the_news_about_the_first() {
 }
 
 #[test]
+fn the_user_hears_that_the_open_folder_is_gone() {
+    let folder = empty_folder("deleted-folder");
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    fs::remove_dir_all(&folder).unwrap();
+    let state = interface.wait_for(|event| matches!(event, Event::Tool { state: ToolState::Stopped { .. }, .. }));
+    assert!(format!("{state:?}").contains("folder is gone"), "{state:?}");
+}
+
+#[test]
 fn a_file_rewritten_in_place_is_reported() {
     let folder = empty_folder("rewritten");
     let path = text_of(&folder.join("file.txt"));
@@ -313,6 +323,11 @@ fn a_folder_opened_through_a_link_is_watched_but_links_inside_it_are_not_followe
     fs::write(&last, "").unwrap();
     let news = interface.wait_for(|event| matches!(event, Event::FileChanged { .. }));
     assert_eq!(news, Event::FileChanged { path: text_of(&last), stamp: Some(stamp("")) });
+
+    fs::write(folder.join("elsewhere/file"), "text").unwrap();
+    let file_link = text_of(&link.join("to-a-file"));
+    symlink("../elsewhere/file", &file_link).unwrap();
+    interface.wait_for(|event| *event == Event::FileChanged { path: file_link.clone(), stamp: Some(stamp("text")) });
 }
 
 /// A file that does not fit into a document still counts as changed, so an open tab can say so.

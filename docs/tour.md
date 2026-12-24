@@ -116,11 +116,12 @@ The backend will call this crate when the user starts the debugger. It already w
 1. The interface sends `Save` with the whole text and the stamp of the file as it last saw it.
 2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
    when the interface repeats a save because the backend died before it answered.
-3. It writes the text to a temporary file beside the real one, with the same group and permissions.
-4. Then it looks at the real file. If the stamp is not the expected one, another program changed the file. Then the answer is `Conflict` and the
-   file stays as it is.
-5. Otherwise the temporary file takes the real one's name in one step. Whoever looks sees the old file or the new one, never a mix.
-   If the system refuses for the moment, steps 4 and 5 are repeated for about a second.
+3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
+4. Otherwise it writes the text to a temporary file beside the real one, with the same group and permissions.
+5. It looks at the stamp once more. Then the temporary file takes the real one's name in one step. Whoever looks sees the old file or the
+   new one, never a mix.
+6. If anything goes wrong, all of this is repeated from step 2 for about a second. Another program may block a file for a moment, and may
+   change it meanwhile.
 
 ## Noticing changes by other programs
 
@@ -130,4 +131,5 @@ The backend will call this crate when the user starts the debugger. It already w
    folder counts as new.
 3. The interface gets `DirChanged` for each folder with other entries, and `FileChanged` with a new stamp, or with none if the path is gone.
    If a whole folder is gone, only the folder may be named.
-4. If changes were missed, or cannot be seen, a `Tool` event for the "file watcher" says so.
+4. If changes were missed, or cannot be seen, a `Tool` event for the "file watcher" says so. The same happens when the open folder is gone.
+   If it comes back, it is watched only after the interface opens it again.
