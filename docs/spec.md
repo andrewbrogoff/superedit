@@ -11,7 +11,7 @@ Rust: rust-analyzer. C/C++: clangd + clang-tidy. Zig: ZLS (version must match Zi
 Zed GPL code may be reused if copyright and license notices are kept and provenance is recorded.
 
 ## Build path
-1. Editor shell  2. Safety checks into one findings list  3. Project search, terminal
+1. Editor shell  2. Safety checks into one findings list  3. Terminal (project search moved to step 1 on 2026-12-24)
 4. Shared index  5. Python to JS types and cross-language rename  6. Wider linking
 
 ### Step 1 milestones (all pass on Linux, macOS and Windows)
@@ -63,8 +63,8 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
 - clangd's stale index after a header's type alias changes is an accepted, documented limit. The index is not rebuilt for it.
 - superedit is familiar to people who come from JetBrains' tools, but has a look of its own: three themes to choose from, each dark and light (2026-12-24). [look.md](look.md) says how.
 - Searching the whole project is part of the first release. The terminal stays in step 3 (2026-12-24).
-- Typing never waits for the disk. If the interface crashes while the disk is stuck, the letters typed in that moment can be lost (2026-12-24).
-- Installers are signed only with what is free, so the macOS version is not signed (2026-12-24).
+- Typing never waits for the disk. If the interface itself crashes, the last letters can be lost: those of the last 50 ms, or all since the disk got stuck (2026-12-24).
+- Installers are signed only with what is free, so the macOS version has no certificate from Apple (2026-12-24).
 - The licence is GPL 3.0 or later. If a dependency or borrowed code does not comply with it or with these rules, we write our own.
 - Code is cheap. Any code in this repo may be rewritten or replaced freely, as long as the result is properly validated.
 - Every crate has at least 95% line coverage, from real tests and fuzzers. Coverage is a floor, not the goal.

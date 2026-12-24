@@ -8,40 +8,49 @@ what they ran into. [design.md](design.md) says how things are built, and [look.
 
 ## Before the release
 
-What section 9 of [design.md](design.md) lists comes first. Each row here is one or more small pull requests.
+The order: first what section 9 of [design.md](design.md) lists, except for the release itself. Then the rows below, with "Solid" at the front, and the release last.
+Each row is one or more small pull requests. A pull request that adds a key also adds it to the table in [look.md](look.md).
 
 | Part | What comes |
 | --- | --- |
+| Solid | Less memory for large code files. Typing that never waits for the disk. Saves that come before other work, say when they take long, and offer Retry and "Save as" when they fail. Long lines drawn around the caret. Binary files are not edited, and files over 8 MiB open for reading only. Open files are read again after changes were missed. Messages in plain words, a question of trust that names the folder, a box for a sign that no font has |
 | Typing | Enter goes a level deeper after a bracket, closing brackets and quotes, `#` comments, Home stops at the first letter, the matching bracket is marked |
-| Solid | Memory for large code files, saves that stay fast and say what they do, long lines drawn around the caret, no editing of binary files, little work while idle, typing that never waits for the disk, messages in plain words |
-| Place | Tabs, carets, sizes of the window and the panel, and the size of the text come back. Recent folders. `superedit file:12` |
-| Files | New file and folder, rename, delete to the trash and copy the path, in the tree. Colours for JSON, TOML, YAML, Markdown and shell. TypeScript. Indentation from `.editorconfig` |
-| Moving | Find and replace, go to file with the recent ones first, go to line, a list of all commands, a scrollbar with marks for problems and changes, search in the whole project |
-| Language | The message and the documentation at the caret, quick fixes, where something is used, reformat, hints for parameters, Ruff, a button to restart a server |
-| Git | What design.md says, and push, pull, branches, undoing one change from the margin, and a comparison when a file has changed on disk |
-| Debugger | What design.md says, and arguments for the program, evaluating an expression, running without the debugger, the project's own `.venv` |
-| Access | Everything by keyboard, a screen reader tried on each system |
-| Release | Installers, an icon, a page that says which tools are missing and how to get them, a notice of a new version that can be switched off, an update tested with unsaved text, the Macs back in CI |
+| Place | The last folder, its tabs and carets, the sizes of the window and the panel, and the size of the text come back. Recent folders, and "Open folder" also while one is open. `superedit file:12` |
+| Files | New file and folder, rename, delete to the trash and copy the path, in the tree and by keyboard. Typing a name finds it, the row of the open file is chosen, and what Git ignores is dimmed. An empty folder offers a new file. Colours for JSON, TOML, YAML, Markdown and shell. TypeScript. Indentation from `.editorconfig` |
+| Moving | Find and replace, go to file with the recent ones first, go to line, a list of all commands, which also fills the menu on macOS, a scrollbar with marks for problems and changes, search in the whole project |
+| Language | The message and the documentation at the caret, quick fixes, where something is used, reformat, hints for parameters, Ruff. A slow question can be cancelled, and a server started again |
+| Git | What design.md says, and push, pull, branches, undoing one change from the margin, and a comparison when a file has changed on disk. A hook that hangs can be stopped, and what it prints is kept only up to a limit |
+| Debugger | What design.md says, and arguments for the program, evaluating an expression, running without the debugger, the project's own `.venv`. Stop works during the start too |
+| Access | Everything by keyboard. A screen reader reads the line of the caret, the tree, the tabs and the questions, tried on Linux and Windows. Nobody on the project has a Mac, so there it stays untried |
+| Release | Installers, an icon, a page that says which tools are missing and how to get them, also when macOS starts superedit without the `PATH` of the shell. A notice of a new version that can be switched off, an update tested with unsaved text, the Macs back in CI |
 
 Signing uses only what is free. For Windows, the [SignPath Foundation](https://signpath.org) signs open source projects that it accepts.
-The macOS version is not signed, and the release notes say how to open it anyway.
+The macOS version has no certificate from Apple, and the release notes say how to open it anyway.
+
+**Unsaved text when typing no longer waits.** A thread of its own writes the journal. While the disk works, what was typed is there within 50 ms, and so it survives a crash
+of the interface. While the disk is stuck, what was typed since then can be lost in such a crash. The text that waits has a limit, and the user is told when writing falls behind.
+If only the backend ends, nothing is ever lost. The pull request that does this changes sections 2 and 3 and the tests in row 9 of [design.md](design.md), and the [tour](tour.md).
 
 ## Promises that tests measure
 
-A pull request that breaks one is not merged, just as with a failing test. The first pull request of "Solid" adds the tests.
+A pull request that breaks one is not merged, just as with a failing test. Several do not hold yet, so each test comes with the pull request that makes it pass.
+All of them hold before the release.
 
 | Promise | Limit |
 | --- | --- |
-| From the start to a window with the folder in it | 0.5 s |
-| Opening 100,000 lines of Python | Text in 0.25 s, colours in 1 s |
-| From a key to the finished drawing, in that file | 95% within 16 ms, none over 100 ms, also while the disk is stuck |
-| A small save while another program fills the folder | 95% within 150 ms |
+| From a warm start to the visible window, with a folder given | 0.5 s |
+| Opening a Python file of 100,000 lines and 4 MB | Text in 0.25 s, colours in 1 s |
+| From a key to the end of our own drawing, in that file | 95% within 16 ms, none over 100 ms, also while the disk is stuck |
+| From a key to the changed screen, in that file | 95% within 50 ms |
+| Saving a small file while another program makes 12,000 files in the folder | 95% within 150 ms |
 | Memory of both processes with three small files | 200 MB |
-| Memory of the window after 600 letters typed into 100,000 lines | 250 MB, and no more after doing it again |
-| Processor time while idle, on each system | Under 1% of one core |
+| Memory of the window after 600 letters typed into the large file, and 30 seconds of rest | 250 MB, and at most a tenth more after doing it all again |
+| Processor time over 10 seconds without any input | Under 1% of one core. On Windows, no more than an empty window of GPUI, which alone takes about 4% on a fast screen |
 | Files found by name among 100,000 | 0.1 s after the key |
 
-The timed ones run in a release build, and the best of three counts. The machines in CI are shared with others, so there a test may allow twice the time.
+They run in a release build on one kind of machine, `ubuntu-26.04`, with drawing in software, and the best of three rounds counts. Memory is what belongs to the process alone, with what was swapped out.
+For a disk that is stuck, the journal writes into a pipe that nobody reads. Machines in CI are shared, so there a timed test may take twice the limit.
+These are the only tests that a slow machine may fail. Windows at rest is measured by hand on a real PC before the release.
 
 ## Rules that change with this
 
