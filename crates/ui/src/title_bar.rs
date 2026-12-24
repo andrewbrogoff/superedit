@@ -66,6 +66,8 @@ impl Workspace {
             }
         }));
         let row = div().flex().flex_none().h(HEIGHT).border_b_1().border_color(rgb(theme.border)).child(title);
+        // A question may be open below. It keeps the keyboard.
+        let row = row.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         let row = row.when(supported.minimize, |row| row.child(minimise));
         Some(row.when(supported.maximize, |row| row.child(zoom)).child(close))
     }
