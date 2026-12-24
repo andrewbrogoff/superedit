@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use text::Point;
+use unicode_ident::is_xid_continue;
 
 /// The text of a file that an answer names.
 pub struct Source {
@@ -92,8 +93,7 @@ fn word_start(text: &str, caret: Point) -> u32 {
         }
         column += character.len_utf16() as u32;
         // JavaScript has names such as `$form` and `#secret`, and its server does not say what to replace.
-        // Outside ASCII, code has only names. Not all of their characters are letters: an accent can stand on its own.
-        if character.is_ascii() && !character.is_ascii_alphanumeric() && !"_$#".contains(character) {
+        if !(is_xid_continue(character) || "$#".contains(character)) {
             start = column;
         }
     }

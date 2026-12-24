@@ -333,6 +333,7 @@ On Windows a kill-on-close job holds every descendant, so ending the job is enou
 | Interface | `gpui` and `gpui_platform` =0.3.0, `futures` (already in GPUI's tree) |
 | Text | `ropey` 1.6.1 without default features, plus `cr_lines` and `simd`, so its lines are exactly LSP's |
 | Cursor movement | `unicode-segmentation` 1 |
+| Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
 | Messages | `serde` 1, `serde_json` 1 |
 | File addresses | `url` 2 |

@@ -166,6 +166,10 @@ fn the_replaced_word_can_be_empty_or_start_the_line() {
         // An accent and a sign of Hindi that are characters of their own, but not letters.
         ("a.cafe\u{301}", 7, 2),
         ("a.हिन्दी", 8, 2),
+        // Other spaces and signs do not belong to a name, such as the space on French keyboards.
+        ("return\u{a0}fo", 9, 7),
+        ("\u{feff}fo", 3, 1),
+        ("“fo", 3, 1),
     ] {
         let answer = json!([{ "label": "x" }]);
         let completions = read_with(&LanguageAsk::Complete, point(0, column), answer, text, OPEN);
