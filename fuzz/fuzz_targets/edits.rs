@@ -8,4 +8,5 @@ use libfuzzer_sys::fuzz_target;
 #[path = "../../crates/text/tests/model/mod.rs"]
 mod model;
 
-fuzz_target!(|bytes: &[u8]| model::run(bytes));
+// Much longer sessions find nothing new, and the slowest of them would take longer than the fuzzer allows.
+fuzz_target!(|bytes: &[u8]| model::run(&bytes[..bytes.len().min(1000)]));

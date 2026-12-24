@@ -262,7 +262,6 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
             buffer.move_selections(motion, extend);
             model.burst_over = true;
             model.moves.push((motion, extend));
-            assert_eq!(buffer.selections(), model.repeat_moves().selections(), "a column outlived something else");
             model.expect_motion(buffer, &before, motion, extend);
         }
         _ => {

@@ -216,6 +216,8 @@ impl Buffer {
     ///
     /// Line endings in `text` become those of the document, taken from its first line. So Enter is always `"\n"`.
     pub fn insert(&mut self, text: &str, group: Group) -> Result<Change, EditError> {
+        // A paste can be far larger than any document. At least half of it is left once its line endings are converted.
+        check_size(text.len().div_ceil(2))?;
         let text = text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', &self.line_ending());
         let removed: usize = self.selections.iter().map(|selection| selection.range().len()).sum();
         // Checked before `text` is copied for each caret: a large paste at many carets could need more memory than there is.
