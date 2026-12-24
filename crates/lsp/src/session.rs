@@ -415,11 +415,16 @@ impl Session {
         Ok(())
     }
 
-    /// Makes ZLS load the project once more. It does that when a `build.zig` it knows is saved.
+    /// Makes ZLS load the project of the waiting rename once more. It does that when a `build.zig` it knows is saved.
     fn load_again(&mut self) {
         // ZLS says that it has finished a moment before it has, and ignores what it is told until then.
         thread::sleep(Duration::from_millis(50));
-        let folders = self.documents.values().flat_map(|document| Path::new(&document.path).ancestors().skip(1));
+        let prepared = self.calls.values().filter_map(|call| match &call.purpose {
+            Purpose::Prepare(question) => Some(question),
+            _ => None,
+        });
+        let renames = self.waiting.iter().chain(prepared);
+        let folders = renames.flat_map(|question| Path::new(&question.at.path).ancestors().skip(1));
         let builds: BTreeSet<_> =
             folders.map(|folder| folder.join("build.zig")).filter(|build| build.is_file()).collect();
         for address in builds.iter().filter_map(|build| address::from_path(build.to_str()?, HERE)) {

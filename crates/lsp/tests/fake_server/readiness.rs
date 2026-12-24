@@ -381,12 +381,18 @@ fn zls_loads_the_project_again_if_zig_crashed() {
         fake.open(&path, 1, "old");
         fake.ask(1, &path, (0, 0), rename());
         let (_, question) = fake.expect_made_up_file("textDocument/references", &address);
-        fake.reply(&question, json!([]));
-        for _ in 0..crashes {
+        for turn in 0..crashes {
+            // On a busy computer the first crash comes before the answer.
+            if turn == 1 {
+                fake.reply(&question, json!([]));
+            }
             load(&mut fake, crash, "Failed");
             let saved = fake.expect("textDocument/didSave");
             assert_eq!(saved["params"]["textDocument"]["uri"], folder.address("project/build.zig"));
             assert!(is_silent(&mut fake));
+        }
+        if crashes < 2 {
+            fake.reply(&question, json!([]));
         }
         load(&mut fake, end, outcome);
         assert_eq!(finish_rename(&mut fake, 1, &address).is_some(), warns);
@@ -395,16 +401,18 @@ fn zls_loads_the_project_again_if_zig_crashed() {
 
 #[test]
 fn zls_does_not_wait_for_a_project_that_was_deleted_when_zig_crashed() {
-    let folder = Folder::with(&[("build.zig", ""), ("a.zig", "old")]);
-    let (path, address) = (folder.path("a.zig"), folder.address("a.zig"));
+    let folder = Folder::with(&[("one/build.zig", ""), ("one/a.zig", "old"), ("two/build.zig", ""), ("two/b.zig", "")]);
+    let (path, address) = (folder.path("one/a.zig"), folder.address("one/a.zig"));
     let mut fake = Fake::start("zls", &folder);
     fake.open(&path, 1, "old");
+    // ZLS never loaded the project of this one, so it would ignore that this is to be loaded again.
+    fake.open(&folder.path("two/b.zig"), 1, "");
     fake.ask(1, &path, (0, 0), rename());
     let (_, question) = fake.expect_made_up_file("textDocument/references", &address);
     fake.reply(&question, json!([]));
-    fs::remove_file(folder.path("build.zig")).unwrap();
+    fs::remove_file(folder.path("one/build.zig")).unwrap();
     progress(&mut fake, "begin", Value::Null);
-    let message = "build system server in \"/project\" terminated with signal ABRT\ncommand:";
+    let message = "build system server in \"/one\" terminated with signal ABRT\ncommand:";
     fake.notify("window/logMessage", json!({ "type": 1, "message": message }));
     progress(&mut fake, "end", "Failed".into());
     assert!(finish_rename(&mut fake, 1, &address).is_some());
