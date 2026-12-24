@@ -6,7 +6,7 @@ use protocol::{Event, Failure, LanguageAsk, Place, Request, Response, Snapshot, 
 use serde_json::{Value, json};
 use std::env::consts::EXE_SUFFIX;
 use std::io::{BufReader, ErrorKind};
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -41,6 +41,8 @@ pub struct Editor {
     pub folder: PathBuf,
     /// The only folder where the backend looks for language servers.
     programs: PathBuf,
+    /// Where the servers connect to.
+    address: SocketAddr,
     connections: Receiver<Fake>,
     /// The names of all servers that were started.
     pub started: Vec<String>,
@@ -55,7 +57,7 @@ impl Editor {
         fs::create_dir(&programs).unwrap();
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port().to_string();
+        let address = listener.local_addr().unwrap();
         let (sender, connections) = channel();
         thread::spawn(move || {
             for connection in listener.incoming() {
@@ -63,9 +65,9 @@ impl Editor {
             }
         });
         let (backend, interface) = start_backend(Some(&programs), |command| {
-            command.env("FAKE_SERVER_PORT", port);
+            command.env("FAKE_SERVER_PORT", address.port().to_string());
         });
-        let editor = Self { interface, backend, place, folder, programs, connections, started: Vec::new() };
+        let editor = Self { interface, backend, place, folder, programs, address, connections, started: Vec::new() };
         servers.iter().for_each(|name| editor.install(name));
         editor
     }
@@ -151,7 +153,11 @@ impl Editor {
     pub fn end(mut self) -> Vec<String> {
         self.interface.close();
         assert!(self.backend.wait().unwrap().success());
-        self.started.extend(self.connections.try_iter().map(|fake| fake.name));
+        // Connections arrive in order, so all servers have arrived once this one has.
+        let hello = ("nobody", Vec::<String>::new(), "");
+        content_length::write_frame(&mut TcpStream::connect(self.address).unwrap(), &hello).unwrap();
+        let names = std::iter::from_fn(|| Some(self.connections.recv().expect("a server said nothing").name));
+        self.started.extend(names.take_while(|name| name != "nobody"));
         self.started
     }
 }

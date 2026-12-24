@@ -24,6 +24,7 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// Does what the backend will do: it keeps the open documents, and starts a new server before a rename if it must.
 struct Editor {
     folder: Folder,
+    name: String,
     command: ToolCommand,
     client: Option<Client>,
     open: BTreeMap<String, Snapshot>,
@@ -35,7 +36,8 @@ struct Editor {
 impl Editor {
     fn start(command: &str, files: &[(&str, &str)]) -> Self {
         let mut words = command.split(' ').map(str::to_owned);
-        let mut program = words.next().unwrap();
+        let name = words.next().unwrap();
+        let mut program = name.clone();
         // npm installs a script there, not a program.
         if cfg!(windows) && program == "tsc" {
             program = "tsc.cmd".into();
@@ -43,8 +45,8 @@ impl Editor {
         let command = ToolCommand { program, args: words.collect() };
         let folder = Folder::with(files);
         let (send, news) = sync_channel(1000);
-        let client = Some(start(&command, &folder, &send));
-        Self { folder, command, client, open: BTreeMap::new(), send, news, last_request: 0 }
+        let client = Some(start(&name, &command, &folder, &send));
+        Self { folder, name, command, client, open: BTreeMap::new(), send, news, last_request: 0 }
     }
 
     fn client(&self) -> &Client {
@@ -86,7 +88,7 @@ impl Editor {
     fn ask(&mut self, name: &str, word: &str, ask: LanguageAsk) -> Result<Response, Failure> {
         if matches!(ask, LanguageAsk::Rename { .. }) && self.client().must_restart_before_rename() {
             self.client.take().unwrap().stop();
-            let client = start(&self.command, &self.folder, &self.send);
+            let client = start(&self.name, &self.command, &self.folder, &self.send);
             self.open.values().for_each(|snapshot| client.sync(snapshot));
             self.client = Some(client);
         }
@@ -164,8 +166,8 @@ impl Editor {
     }
 }
 
-fn start(command: &ToolCommand, folder: &Folder, send: &SyncSender<ToUi>) -> Client {
-    Client::start(command, folder.root(), send.clone())
+fn start(name: &str, command: &ToolCommand, folder: &Folder, send: &SyncSender<ToUi>) -> Client {
+    Client::start(name, command, folder.root(), send.clone())
         .unwrap_or_else(|failure| panic!("{failure:?}. ci/install-language-servers.sh installs the servers."))
 }
 
