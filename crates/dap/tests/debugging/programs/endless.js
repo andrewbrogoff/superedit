@@ -1,10 +1,16 @@
-// Runs until the debugger ends it. The connection to the test shows when that happens.
+// Starts a child, and runs until the debugger ends both. Their connections to the test show when that happens.
+const { spawn } = require("node:child_process");
 const net = require("node:net");
 
 // The program must end even though it ignores polite requests to.
 process.on("SIGTERM", () => {});
 const connection = net.connect(Number(process.argv[2]), "127.0.0.1");
-connection.write(process.cwd() + "\n");
+if (process.argv.length === 3) {
+  connection.write(process.cwd() + "\n");
+  spawn(process.execPath, [...process.argv.slice(1), "child"], { stdio: "inherit" });
+} else {
+  connection.write("child-of-debugged-program\n");
+}
 // If the test fails to end the program, it ends with the test.
 connection.on("close", () => process.exit());
 let turn = 0;

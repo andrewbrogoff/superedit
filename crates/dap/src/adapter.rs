@@ -180,10 +180,30 @@ fn printed(
     text
 }
 
-/// Ends a program by its process number, for when its debugger did not. The standard library can only end programs it started.
+/// Ends a program by its process number, together with what it has started. Nothing happens if it has already ended, or if it is
+/// known to be a stranger.
+///
+/// The standard library can only end programs it started.
 pub(crate) fn kill_program(pid: u32) {
-    let pid = pid.to_string();
-    let (tool, args) = if cfg!(windows) { ("taskkill", ["/F", "/PID", &pid]) } else { ("kill", ["-s", "KILL", &pid]) };
-    // It fails if the program has already ended, which is what we want.
-    let _ = Command::new(tool).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+        // debugpy and lldb-dap give the program a group of its own, and what it starts belongs to that too.
+        let group = i32::try_from(pid).ok().and_then(Pid::from_raw).filter(|group| !is_stranger(*group));
+        let _ = group.map(|group| kill_process_group(group, Signal::KILL));
+    }
+    #[cfg(windows)]
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// As in `cleanup.rs` of the `app` crate, which explains it. But here we compare with our own session, even if we are not its first
+/// program.
+#[cfg(unix)]
+fn is_stranger(first: rustix::process::Pid) -> bool {
+    use nix::unistd::{Pid, getsid};
+    getsid(Some(Pid::from_raw(first.as_raw_pid()))).is_ok_and(|session| Ok(session) != getsid(None))
 }

@@ -14,11 +14,20 @@ publish = false
 unsafe_code = "forbid"
 missing_docs = "deny"
 
+# A crashed thread ends its whole process at once. Otherwise the rest would go on without it, and some work would never be done.
+# The other process then cleans up, and the interface starts a new backend.
+[profile.release]
+panic = "abort"
+
 [workspace.dependencies]
+backend = { path = "crates/backend" }
 git = { path = "crates/git" }
+journal = { path = "crates/journal" }
 protocol = { path = "crates/protocol" }
 text = { path = "crates/text" }
 ui = { path = "crates/ui" }
+nix = { version = "0.32", default-features = false, features = ["process"] }
+rustix = { version = "1", features = ["process"] }
 ropey = { version = "1.6.1", default-features = false, features = ["cr_lines", "simd"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -5,7 +5,7 @@ mod support;
 use protocol::{
     DebugRequest, Failure, GitRequest, LanguageAsk, MAX_MESSAGE_BYTES, Place, Request, Response, ToBackend, frame,
 };
-use std::io::{self, Write};
+use std::io;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -73,36 +73,8 @@ fn an_answer_too_large_to_send_becomes_a_failure() {
 
 #[test]
 fn input_that_makes_no_sense_ends_the_backend_with_an_error() {
-    let result = backend::run(&b"\x02\0\0\0{]"[..], io::sink());
+    let result = backend::run(&b"\x02\0\0\0{]"[..], |_| Ok(()));
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
-}
-
-/// A pipe that nobody reads: a write to it never ends.
-struct Stuck;
-
-impl Write for Stuck {
-    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        loop {
-            thread::park();
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// A pipe whose reader is gone.
-struct Broken;
-
-impl Write for Broken {
-    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        Err(io::ErrorKind::BrokenPipe.into())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
 }
 
 /// There are so many requests that every worker has to wait for the output.
@@ -120,7 +92,11 @@ fn the_backend_ends_within_five_seconds_even_if_its_workers_are_stuck() {
     let (ended, end) = mpsc::channel();
     thread::spawn(move || {
         let start = Instant::now();
-        backend::run(input.as_slice(), Stuck).unwrap();
+        // As with a pipe that nobody reads.
+        let stuck = |_: &_| loop {
+            thread::park();
+        };
+        backend::run(input.as_slice(), stuck).unwrap();
         ended.send(start.elapsed()).unwrap();
     });
     let time = end.recv_timeout(PATIENCE).expect("the backend did not end");
@@ -141,7 +117,7 @@ fn saves_are_finished_even_if_the_interface_has_died() {
         frame::write_frame(&mut input, &ToBackend::Request { id, body }).unwrap();
     }
     let start = Instant::now();
-    backend::run(input.as_slice(), Broken).unwrap();
+    backend::run(input.as_slice(), |_| Err(io::ErrorKind::BrokenPipe.into())).unwrap();
     if start.elapsed() >= Duration::from_secs(3) {
         // The disk is so slow that the backend rightly stopped waiting for it. That says nothing about returning early.
         return;

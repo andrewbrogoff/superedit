@@ -15,7 +15,7 @@ use support::{Interface, empty_folder, names_in, save_request, saved, stamp, tex
 fn main() {
     let arguments: Vec<_> = env::args().skip(1).collect();
     match &arguments[..] {
-        [role] if role == "backend" => backend::run(io::stdin(), io::stdout()).unwrap(),
+        [role] if role == "backend" => support::run_backend(io::stdin(), io::stdout()).unwrap(),
         [role, name] if role == "find" => println!("{:?}", backend::find_tool(name, &["--stdio"])),
         _ => run_tests(),
     }

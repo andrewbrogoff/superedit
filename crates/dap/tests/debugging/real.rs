@@ -169,6 +169,7 @@ fn zig() {
 }
 
 /// Sets a breakpoint while the program runs, then stops the program while it is paused, and once more while it runs.
+/// The child of the program must end too.
 fn endless(adapter: Adapter, source: &Path, program: &str) {
     let path = source.to_str().unwrap().to_string();
     let line = line_of(source, "turn += 1");
@@ -179,6 +180,8 @@ fn endless(adapter: Adapter, source: &Path, program: &str) {
         let mut program = BufReader::new(accept(&listener));
         let mut directory = String::new();
         program.read_line(&mut directory).unwrap();
+        let mut child = BufReader::new(accept(&listener));
+        child.read_line(&mut String::new()).unwrap();
         assert_eq!(fs::canonicalize(directory.trim_end()).unwrap(), fs::canonicalize(folder()).unwrap());
         if pause {
             let request = DebugRequest::Breakpoints { path: path.clone(), lines: vec![line] };
@@ -187,8 +190,11 @@ fn endless(adapter: Adapter, source: &Path, program: &str) {
             assert_at(&user.stack(thread)[0], source, line);
             user.wait_for_breakpoints(&path, &[Some(line)]);
         }
-        last_event_is_the_end(&user.stop().1);
+        let events = user.stop().1;
+        last_event_is_the_end(&events);
+        assert_eq!(events.last(), Some(&Event::DebugEnded { exit: None }), "it was stopped, so its code says nothing");
         expect_end(program.into_inner());
+        expect_end(child.into_inner());
     }
 }
 

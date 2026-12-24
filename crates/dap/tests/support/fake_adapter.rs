@@ -3,6 +3,8 @@
 //! Without arguments it behaves well: its program stops at once, and stops again after every step.
 //! Each argument `COMMAND:TRICK` makes it misbehave whenever it is sent that command. `program:ADDRESS` gives it a real
 //! program to debug. The adapter and then the program connect to that address, so that a test can see when each is gone.
+//! `pid:NUMBER` makes it report that number instead.
+//! `configurationDone:late` refuses the launch, and starts the program all the same.
 //! `startDebugging:accept` means that this request, which only js-debug may make, will not be refused.
 //!
 //! Started like js-debug, it takes one connection from the network, and no second one.
@@ -17,10 +19,14 @@ use std::{env, thread};
 
 fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
-    if let [mode, address] = &arguments[..]
-        && mode == "run"
-    {
-        return stay_connected(address);
+    match &arguments[..] {
+        [mode, address] if mode == "run" => return stay_connected(address),
+        #[cfg(unix)]
+        [mode, address] if mode == "run in a new session" => {
+            nix::unistd::setsid().unwrap();
+            return stay_connected(address);
+        }
+        _ => {}
     }
     if let [tricks @ .., _, address] = &arguments[..]
         && address == "127.0.0.1"
@@ -42,11 +48,14 @@ fn main() {
         match tricks.get(command).copied().unwrap_or_default() {
             "twice" => say(json!({ "type": "response", "request_seq": number, "success": true, "body": body })),
             "shapeless" => body = json!({ "breakpoints": 1, "stackFrames": [{}], "scopes": "?", "variables": [null] }),
-            "refuse" => {
+            trick @ ("refuse" | "late") => {
                 // The launch is still unanswered when the adapter refuses to finish it.
                 let refused = if command == "configurationDone" { vec![number, launch] } else { vec![number] };
                 for number in refused {
                     say(json!({ "type": "response", "request_seq": number, "success": false, "message": "I refuse" }));
+                }
+                if trick == "late" {
+                    event("process", json!({ "systemProcessId": start(tricks["program"]) }));
                 }
                 continue;
             }
@@ -78,7 +87,8 @@ fn main() {
         match command {
             "configurationDone" => {
                 say(json!({ "type": "response", "request_seq": launch, "success": true }));
-                let pid = tricks.get("program").map_or(0, |address| start(address));
+                let pid = tricks.get("pid").map_or(0, |pid| pid.parse().unwrap());
+                let pid = tricks.get("program").map_or(pid, |address| start(address));
                 event("process", json!({ "systemProcessId": pid }));
                 event("stopped", json!({ "reason": "exception", "description": "signal SIGSEGV", "threadId": 7 }));
             }
@@ -132,9 +142,17 @@ fn say(message: Value) {
     }
 }
 
+#[expect(clippy::zombie_processes, reason = "ending it is up to the session")]
 fn start(address: &str) -> u32 {
-    // As with the real ones, only the adapter's messages may go to its output.
-    Command::new(env::current_exe().unwrap()).args(["run", address]).stdout(Stdio::null()).spawn().unwrap().id()
+    let mut program = Command::new(env::current_exe().unwrap());
+    // As with the real ones, only the adapter's messages may go to its output, and the program gets a group of its own.
+    program.args(["run", address]).stdout(Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut program, 0);
+    let mut program = program.spawn().unwrap();
+    // Its first word says that it is connected. If it were killed before that, the test would wait for it in vain.
+    program.stdout.take().unwrap().read_exact(&mut [0]).unwrap();
+    program.id()
 }
 
 /// Runs this program again for the connection, and carries the messages.
@@ -162,5 +180,6 @@ fn carry(from: impl Read, mut to: impl Write) {
 fn stay_connected(address: &str) {
     let mut stream = TcpStream::connect(address).unwrap();
     stream.write_all(b"here").unwrap();
+    println!("connected");
     let _ = stream.read(&mut [0]);
 }

@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 const LIMIT: Duration = Duration::from_secs(60);
 
 fn superedit() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_superedit"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_superedit"));
+    // On Linux, this keeps the tests out of the home folder.
+    command.env("XDG_STATE_HOME", env!("CARGO_TARGET_TMPDIR"));
+    command
 }
 
 fn run(command: &mut Command) -> Output {
@@ -52,6 +55,14 @@ fn an_unknown_argument_shows_how_to_use_the_program() {
     let output = run(superedit().arg("--smok"));
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8(output.stderr).unwrap().contains("usage: superedit"));
+}
+
+/// The reason must come before the window does, so it does not matter that there is no screen here.
+#[test]
+fn a_folder_that_cannot_be_opened_is_explained_in_the_terminal() {
+    let output = run(superedit().env_remove("WAYLAND_DISPLAY").env_remove("DISPLAY").arg("Cargo.toml"));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8(output.stderr).unwrap().contains("Cargo.toml is not a folder"));
 }
 
 /// Without this check the program would wait forever, with nothing on screen or in the terminal.
