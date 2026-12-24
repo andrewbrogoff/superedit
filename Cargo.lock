@@ -5259,6 +5259,7 @@ dependencies = [
  "backend",
  "dap",
  "futures",
+ "gpui",
  "lsp",
  "nix",
  "process-wrap",

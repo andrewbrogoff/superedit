@@ -9,6 +9,7 @@
 
 mod roles;
 mod superedit;
+mod typist;
 
 use protocol::{Event, Request, Response, ToBackend, ToUi, frame};
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ fn main() {
         ["silent interface"] => roles::silent_interface(),
         ["hasty interface"] => roles::hasty_interface(),
         ["interface in terminal"] => roles::interface_in_terminal(),
+        ["typist"] => typist::typist(),
         ["tool", name] => roles::tool(name),
         _ => run_tests(),
     }
@@ -37,6 +39,7 @@ fn run_tests() {
     let mut tests: Vec<(&str, fn())> = vec![
         ("nothing_is_left_when_one_side_is_killed_while_idle", killed_while_idle),
         ("nothing_is_left_when_one_side_is_killed_during_a_save", killed_during_a_save),
+        ("no_text_is_lost_when_one_side_is_killed_while_typing_and_saving", killed_while_typing),
         ("nothing_is_left_when_one_side_is_killed_during_cargo_check", killed_during_cargo_check),
         ("nothing_is_left_of_a_debugged_python_program", python_debugger),
         ("nothing_is_left_of_a_debugged_native_program", native_debugger),
@@ -168,6 +171,48 @@ fn killed_during_a_save() {
         assert!(!file.exists() || fs::read_to_string(&file).unwrap() == text, "only a part was saved");
         time
     });
+}
+
+/// Someone types and saves all the time, so most kills come during a save.
+fn killed_while_typing() {
+    let folder = empty_folder("typing").join("project");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join(typist::FILE);
+    fs::write(&file, "").unwrap();
+    let saved = || typist::count(&fs::read_to_string(&file).unwrap());
+    let start = || {
+        let mut superedit = Superedit::prepare();
+        superedit.run("typist", &folder, "");
+        let typist = superedit.meet("interface");
+        (superedit, typist)
+    };
+
+    let mut on_screen = 0;
+    for round in 0..8 {
+        let (mut superedit, mut typist) = start();
+        let found = typist.next_number();
+        assert!(found >= on_screen, "{on_screen} digits were on the screen, and only {found} came back");
+
+        // Each round kills at another moment between two saves.
+        let enough = found + 10 + round;
+        typist.wait_for_number(enough);
+        let backend = superedit.meet("backend");
+        backend.kill();
+        backend.wait_until_gone();
+        typist.wait_for_number(enough + 10);
+
+        superedit.kill_interface();
+        on_screen = typist.last_number().unwrap_or(enough + 10);
+        superedit.meet("backend").wait_until_gone();
+        saved(); // Whichever save was the last, all of it is there.
+    }
+
+    let (mut superedit, mut typist) = start();
+    typist.wait_for_number(on_screen + 10);
+    superedit.close_input();
+    let last = typist.last_number();
+    superedit.meet("backend").wait_until_gone();
+    assert_eq!(Some(saved()), last);
 }
 
 /// rust-analyzer runs Cargo in a group of its own, and Cargo runs a build script that never ends.

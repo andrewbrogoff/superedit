@@ -54,9 +54,11 @@ impl Screen {
         self.cx.run_until_parked();
     }
 
-    /// Presses keys, such as `ctrl-z`. Several are separated by spaces.
+    /// Presses keys, such as `ctrl-z`. Several are separated by spaces. On a Mac, it presses those that do the same there.
     pub fn press(&mut self, keys: &str) -> &mut Self {
-        self.cx.simulate_keystrokes(keys);
+        let keys: Vec<_> =
+            keys.split(' ').map(|key| if cfg!(target_os = "macos") { on_mac(key) } else { key.into() }).collect();
+        self.cx.simulate_keystrokes(&keys.join(" "));
         self
     }
 
@@ -128,6 +130,17 @@ impl Screen {
     /// Whether the window is still there.
     pub fn is_open(&self) -> bool {
         !self.cx.windows().is_empty()
+    }
+}
+
+fn on_mac(key: &str) -> String {
+    match key {
+        "ctrl-tab" | "ctrl-shift-tab" => key.into(),
+        "ctrl-y" => "cmd-shift-z".into(),
+        "ctrl-end" => "cmd-down".into(),
+        "ctrl-right" => "alt-right".into(),
+        "shift-ctrl-right" => "shift-alt-right".into(),
+        _ => key.replace("ctrl-", "cmd-"),
     }
 }
 
