@@ -23,7 +23,7 @@ pub use tools::find_tool;
 
 use language::Language;
 use protocol::{DebugRequest, Failure, Request, Response, ToBackend, ToUi, frame};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -40,7 +40,9 @@ const STOP_LIMIT: Duration = Duration::from_secs(3);
 ///
 /// Work that is stuck, for example on a network disk that went away, is left behind. It ends with the process.
 /// Input that cannot be understood ends the backend in the same way, and gives an error.
-pub fn run(mut input: impl Read, output: impl Write + Send + 'static) -> io::Result<()> {
+///
+/// Every message for the interface goes to `output`, which writes it to the pipe. The caller can so see what passes.
+pub fn run(mut input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()> {
     let (send, messages) = mpsc::sync_channel(WAITING_MESSAGES);
     let (writer_is_alive, writer_ended) = mpsc::channel::<()>();
     thread::spawn(move || {
@@ -67,15 +69,15 @@ pub fn run(mut input: impl Read, output: impl Write + Send + 'static) -> io::Res
 ///
 /// If the interface is gone, every write fails. The loop goes on all the same, because its end tells [`run`] that the other
 /// threads have finished their work.
-fn write_messages(mut output: impl Write, messages: Receiver<ToUi>) {
+fn write_messages(mut output: impl FnMut(&ToUi) -> io::Result<()>, messages: Receiver<ToUi>) {
     for message in messages {
-        let result = frame::write_frame(&mut output, &message);
+        let result = output(&message);
         if let (Err(error), ToUi::Response { id, .. }) = (result, message)
             && error.kind() == ErrorKind::InvalidData
         {
             // The answer was too large and nothing was written. The request still needs an answer.
             let failure = Failure::Failed(error.to_string());
-            let _ = frame::write_frame(&mut output, &ToUi::Response { id, result: Err(failure) });
+            let _ = output(&ToUi::Response { id, result: Err(failure) });
         }
     }
 }

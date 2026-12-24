@@ -4,22 +4,51 @@ This follows real actions through the program, one step at a time. It covers wha
 
 ## The big picture
 
-superedit is one program that will run as two processes:
+superedit is one program that runs as two processes:
 
 - **The interface** draws the window and owns the text you type.
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
-They talk through a pipe. The interface exists today, as an empty window. The document it will show is ready. So is the backend, but the
-program does not start it yet. The language server client waits for the backend to use it.
+They talk through two pipes, one for each direction. The program can start its backend and clean up after it, but the window does not use it yet.
+The backend cannot use language servers, Git or debuggers yet. The crates for them are ready.
 
 ## Starting the program
 
-1. [`main`](../crates/app/src/main.rs) reads the arguments and calls `ui::run`.
+1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) turns the folder into an absolute path and
+   finds the place for unsaved text. If something is wrong with them, the reason is printed and no window opens. Then `main` calls `ui::run`.
 2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. If there is no screen or no
    graphics driver, it prints the reason and ends.
 3. The window holds one view, `Shell`, and that holds one [`Editor`](../crates/ui/src/editor.rs) with an empty document.
 4. GPUI asks the views what to draw, now and after each change. "Drawing the document" below goes on from here.
 5. Closing the window ends the program.
+
+## Starting the backend
+
+The window does not do this yet. It will call `connect`, now and whenever a backend has ended.
+
+1. [`connect`](../crates/app/src/connection.rs) starts superedit a second time, with `--backend`. The new process is cut off from our terminal, and is
+   the first of its own group of programs. On Windows it gets a "job", which holds everything it will ever start.
+2. In the new process, `main` calls [`run_backend`](../crates/app/src/cleanup.rs), and that calls `backend::run`. "Inside the backend" below goes on from here.
+3. `connect` starts three threads. One writes what the interface puts into the `Outbox`, and one reads what the backend says. The third, `Guard`,
+   waits for the end.
+4. The interface gets a `Link`: the outbox, and the backend's messages. If it does not take them, the reading thread waits, then the pipe is full, and
+   then the backend waits. So nothing piles up.
+
+## When one of the two processes dies
+
+If it is the backend:
+
+1. The system closes its pipes. Its tools see their input end, and most of them end too.
+2. `read_messages` in [`connection`](../crates/app/src/connection.rs) reaches the end, so the interface's messages end. The interface can start a new backend at once.
+3. Meanwhile `Guard` gives the old tools two seconds. Then it kills what is left: first the group of the debugged program, if there is one, then the
+   backend's own group. Both processes learn the number of the debugged program from the news that passes through them, in `Debugged::note`.
+4. If the user closes the window during that time, `main` waits for it in `finish_cleanup`.
+5. On Windows, `Guard` looks regularly whether the backend is still there, and ends the job as soon as it is not.
+
+If it is the interface, the backend's input ends. `backend::run` finishes its work and returns, and `run_backend` kills the same two groups, which
+includes itself. On Windows the system does this when it closes the job of the dead interface.
+
+[`cleanup`](../crates/app/src/cleanup.rs) says what can still escape.
 
 ## Typing a character
 
@@ -80,13 +109,13 @@ The interface does not do this yet. The `journal` crate is ready for it.
 
 ## Sending a message to the backend
 
-The interface does not do this yet. This is how the parts that are ready will be used.
+The interface does not do this yet. Everything after the first step is ready.
 
 1. The interface makes a [`ToBackend`](../crates/protocol/src/messages.rs) message, for example `Sync` with a document's newest text.
 2. It puts the message in the [`Outbox`](../crates/protocol/src/outbox.rs) and carries on at once. If older text of the same document is still
    waiting there, the newer text takes its place, so a slow backend never faces a pile of outdated copies. If something else waits between the
    two, such as a rename, both are sent, because the rename is about the older text.
-3. A separate thread takes messages out and calls [`write_frame`](../crates/protocol/src/frame.rs), which writes the length and then the message as JSON.
+3. A separate thread, `write_messages` in [`connection`](../crates/app/src/connection.rs), takes messages out and calls [`write_frame`](../crates/protocol/src/frame.rs), which writes the length and then the message as JSON.
 4. The backend calls `read_frame` to get the message back. Data that is cut off, malformed or too large gives an error.
 
 Answers and news travel the other way as [`ToUi`](../crates/protocol/src/messages.rs) messages.
@@ -128,7 +157,8 @@ The backend will call this crate when the user starts the debugger. It already w
    of work and never waits for it. So the backend always notices when the interface goes away.
 2. Requests to language servers, Git and the debugger can run code from the opened folder. The dispatcher refuses them until the user trusts it.
 3. All answers go through one queue to the writer thread, which puts them on the pipe.
-4. When the pipe from the interface ends, every thread finishes its work. After three seconds the backend stops waiting for them.
+4. When the pipe from the interface ends, every thread finishes its work. After three seconds the backend stops waiting for them. Then `run_backend`
+   ends what is left.
 
 ## Saving a file
 

@@ -120,7 +120,9 @@ fn the_writer_thread_wakes_for_a_message_and_ends_when_the_outbox_closes() {
 fn closing_drops_what_was_not_sent_and_what_comes_later() {
     let outbox = Outbox::new();
     outbox.push(sync("/a", 1));
+    assert!(!outbox.is_closed());
     outbox.close();
+    assert!(outbox.is_closed());
     outbox.push(request(1));
     assert_eq!(outbox.next(), None);
 }

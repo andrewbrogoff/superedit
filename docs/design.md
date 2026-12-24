@@ -304,7 +304,9 @@ impl Repo {
 - **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
 
-### backend (500): `pub fn run(input: impl Read + Send + 'static, output: impl Write + Send + 'static) -> io::Result<()>`
+### backend (500): `pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()>`
+
+`output` writes a message to the pipe. `app` provides it, so that it also sees which program is being debugged.
 
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
 One file each for language, Git and debug requests; until its panel PR lands, each answers `Unsupported`.
@@ -335,7 +337,8 @@ would end the interface; the journal means no text is lost.
 After two seconds we kill whatever is left: first the debugged program's group, if it is still running (`DebugStarted` without `DebugEnded`),
 then the backend's own group, which holds the tools. If the backend died, `app` does this and then starts a new one. It collects the dead backend's exit
 status only afterwards, so the group's number cannot be reused by a stranger. If the interface died, the backend does it as its last act.
-On Windows a kill-on-close job holds every descendant, so ending the job is enough.
+On Windows a kill-on-close job holds every descendant, so ending the job is enough. It is ended at once, because there tools inherit the backend's
+output, and `receive` could not end before they do. What can escape on Linux and macOS is listed in `cleanup.rs`.
 
 ## 5. Dependencies
 
@@ -349,7 +352,7 @@ On Windows a kill-on-close job holds every descendant, so ending the job is enou
 | Messages | `serde` 1, `serde_json` 1 |
 | File addresses | `url` 2 |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
-| Windows job | `process-wrap` 11, on Windows only; the standard library has no jobs |
+| Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
 | Tests only | `proptest` 1 |
 
 Development only, never shipped: Lean, `cargo-llvm-cov`, `cargo-mutants`, `cargo-fuzz`.

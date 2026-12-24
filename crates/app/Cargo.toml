@@ -1,6 +1,6 @@
 [package]
 name = "superedit"
-description = "The superedit program: reads its arguments and starts the interface"
+description = "The superedit program: starts the interface and its backend, and cleans up after both"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,4 +13,20 @@ default-run = "superedit"
 workspace = true
 
 [dependencies]
+backend.workspace = true
+futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
+process-wrap = { version = "11", default-features = false, features = [
+    "std", "creation-flags", "job-object", "kill-on-drop", "process-session",
+] }
+protocol.workspace = true
 ui.workspace = true
+
+[dev-dependencies]
+dap = { path = "../dap" }
+lsp = { path = "../lsp" }
+text.workspace = true
+
+# A plain program instead of a list of tests, because it also plays the processes that it kills.
+[[test]]
+name = "processes"
+harness = false

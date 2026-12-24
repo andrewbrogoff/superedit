@@ -1,0 +1,18 @@
+//! What the superedit program does before and around its window.
+//!
+//! superedit runs as two processes of the same program: the interface, which has the window, and the backend, which works with
+//! files and outside tools. This crate starts the second one and makes sure that nothing is left when either of them ends,
+//! even if it is killed.
+//!
+//! - `main.rs` reads the arguments and starts one of the two.
+//! - `startup.rs` finds out which folder to open and where to keep unsaved text.
+//! - `connection.rs` is the interface's side: it starts a backend and carries the messages.
+//! - `cleanup.rs` is the backend's side, and what both sides need to end the programs that are left.
+
+mod cleanup;
+mod connection;
+mod startup;
+
+pub use cleanup::{Output, run_backend};
+pub use connection::{connect, finish_cleanup};
+pub use startup::{folder_to_open, state_folder};

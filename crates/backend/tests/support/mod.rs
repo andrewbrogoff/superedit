@@ -12,6 +12,11 @@ use std::{fs, thread};
 /// How long a test waits for something that must happen. Only a broken backend takes this long, however slow the machine is.
 pub const PATIENCE: Duration = Duration::from_secs(60);
 
+/// Runs a backend between two pipes, as the program does.
+pub fn run_backend(input: impl Read, mut output: impl Write + Send + 'static) -> io::Result<()> {
+    backend::run(input, move |message| frame::write_frame(&mut output, message))
+}
+
 /// The interface's side of the two pipes.
 pub struct Interface {
     /// Dropping this is how an interface ends the backend.
@@ -32,7 +37,7 @@ impl Interface {
         let (from_backend, backend_output) = io::pipe().unwrap();
         let (ended, end) = mpsc::channel();
         thread::spawn(move || {
-            let _ = ended.send(backend::run(backend_input, backend_output));
+            let _ = ended.send(run_backend(backend_input, backend_output));
         });
         (Self::new(to_backend, from_backend), end)
     }

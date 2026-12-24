@@ -15,7 +15,7 @@ and [docs/design.md](docs/design.md) says how each part is built and in which or
 | `backend` | The second process: reads, saves and watches files, and passes work to outside tools. It never holds the only copy of anything | `text`, `protocol` |
 | `lsp` | Runs one language server: tells it about the open documents, asks it questions and checks its answers | `text`, `protocol` |
 | `ui` | The window and everything in it. It owns the user's text | `text`, `journal`, `protocol` |
-| `app` | The `superedit` program: arguments and startup | `ui` |
+| `app` | The `superedit` program: startup, the second process, and cleaning up after both | `ui`, `backend`, `protocol` |
 
 ## Setup
 
