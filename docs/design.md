@@ -384,7 +384,7 @@ keystrokes and mouse events, and the assembled program by scripts that start it.
 ## 9. Pull requests
 
 Every test runs on Windows 2025, and on Ubuntu 26.04 and macOS 26, both on ARM and Intel, unless it says otherwise.
-One exception: GitHub's Intel Mac cannot open a window, so the ARM Mac opens the window of the Intel version. A real Intel Mac is tried by hand before a release.
+One exception: GitHub's Intel Mac cannot open a window, so the ARM Mac opens the window of the Intel version.
 
 | PR | Needs | Passes when |
 | --- | --- | --- |
@@ -405,6 +405,6 @@ PR 6 and PR 7 create those files as stubs and register them, so panel PRs share 
 
 ## 10. Likeliest failures
 
-1. **Works on Linux, broken elsewhere.** Every PR runs on all three systems, and from PR 7, when there is something to see, uploads a screenshot. CI cannot judge feel or input methods, so the owner should try real macOS and Windows machines before release.
+1. **Works on Linux, broken elsewhere.** Every PR runs on all three systems, and from PR 7, when there is something to see, uploads a screenshot. CI cannot judge feel or input methods, so someone should try a real Windows machine before release. Nobody on the project has a Mac: the release notes say that no person has tried the macOS version yet, and ask for reports.
 2. **Crates pass alone and fail together.** The protocol lands first. The kill test lands before any panel, and every later PR must pass it.
 3. **The editor is underestimated.** It starts as soon as `text` merges and builds on GPUI's Apache-2.0 input example, with notices kept.
