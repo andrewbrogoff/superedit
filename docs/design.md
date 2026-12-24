@@ -27,7 +27,7 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 | Fact | Evidence |
 | --- | --- |
 | A GPUI window draws a second frame on all three systems | GitHub's hosted Windows 2025, macOS 15, Ubuntu 24.04 and Ubuntu 26.04 runners; macOS 26 and ARM are tested by the first PR |
-| GPUI 0.3.0 needs Rust 1.100.0 | 1.99.1 fails on `trim_prefix`; upstream pins 1.100.0 |
+| GPUI 0.3.0 needs Rust 1.100.0 or newer. We use 1.101.0 | 1.99.1 fails on `trim_prefix` |
 | One `lldb-dap` 23.1.8 stops and shows variables for C, C++, Rust and Zig | Scripted sessions. Zig needs a `-fllvm` build; its own backend shows no variables |
 | js-debug works with one child session over TCP | A 50-line client read `sum = 42` |
 | Highlighting is fast enough and needs no `unsafe` of ours | 8 grammars under `forbid(unsafe_code)`. 100,000 lines: first parse 154 ms, reparse 7 ms, visible page 0.2 ms |
@@ -419,7 +419,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 
 | Check | Runs | Passes when |
 | --- | --- | --- |
-| Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel) | All pass |
+| Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel). The Macs are paused until shortly before the release | All pass |
 | Coverage | Every push, results of all systems merged | At least 95% of lines in each crate; each exclusion is explained in the PR |
 | Mutation testing | Every push to a PR, only on changed code, Linux | Every deliberate break is caught or explained |
 | Fuzzing | Two minutes per target on every PR, one hour each night, Linux | No crash, hang or broken property |
@@ -436,6 +436,7 @@ keystrokes and mouse events, and the assembled program by scripts that start it.
 
 Every test runs on Windows 2025, and on Ubuntu 26.04 and macOS 26, both on ARM and Intel, unless it says otherwise.
 One exception: GitHub's Intel Mac cannot open a window, so the ARM Mac opens the window of the Intel version.
+The Macs are paused since 2026-12-24, because GitHub often has none free. They come back, and must pass, before the release.
 
 | PR | Needs | Passes when |
 | --- | --- | --- |
