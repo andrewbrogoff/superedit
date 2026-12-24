@@ -42,10 +42,9 @@ impl Workspace {
         let title = div()
             .debug_selector(|| format!("title:{title}"))
             .flex_1()
-            .h_full()
-            .flex()
-            .items_center()
+            .line_height(HEIGHT)
             .px_3()
+            .truncate()
             // From here on, the system follows the mouse, and we never hear that the button was released. So this is no click.
             .on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
                 2 => window.zoom_window(),
@@ -56,8 +55,8 @@ impl Workspace {
         let supported = window.window_controls();
         let line = div().w(px(10.0)).h(px(1.0)).bg(rgb(theme::TEXT));
         let minimise = button("Minimise", line).on_click(|_, window, _| window.minimize_window());
-        let zoom = if window.is_maximized() { button("Restore", two_squares()) } else { button("Maximise", square()) };
-        let zoom = zoom.on_click(|_, window, _| window.zoom_window());
+        let square = div().size(px(10.0)).border_1().border_color(rgb(theme::TEXT));
+        let zoom = button("Maximise or restore", square).on_click(|_, window, _| window.zoom_window());
         let close = button("Close", div().text_size(px(20.0)).pb_1().child("×"));
         let close = close.on_click(cx.listener(|workspace, _, window, cx| {
             if workspace.may_close(window, cx) {
@@ -83,17 +82,6 @@ fn button(name: &'static str, sign: Div) -> Stateful<Div> {
         .justify_center()
         .hover(|button| button.bg(rgb(theme::HOVER)))
         .child(sign)
-}
-
-fn square() -> Div {
-    div().size(px(10.0)).border_1().border_color(rgb(theme::TEXT))
-}
-
-/// One in front, and two sides of the one behind it.
-fn two_squares() -> Div {
-    let part = || div().absolute().size(px(8.0)).border_color(rgb(theme::TEXT));
-    let behind = part().top_0().right_0().border_t_1().border_r_1();
-    div().relative().size(px(10.0)).child(behind).child(part().bottom_0().left_0().border_1())
 }
 
 /// What the mouse can take hold of to resize the window, at each side that touches nothing.

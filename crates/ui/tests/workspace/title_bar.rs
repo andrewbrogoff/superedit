@@ -1,8 +1,8 @@
 //! The row with the title and the buttons, which is there only if the system leaves the title bar to the program.
 
-use crate::fake::{FOLDER, Fake};
+use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Decorations, Modifiers, Tiling, VisualContext, point, px};
+use gpui::{Bounds, Decorations, Modifiers, Pixels, Tiling, VisualContext, point, px, size};
 
 const TITLE: &str = "title:project - superedit";
 const CLOSE: &str = "window:Close";
@@ -13,6 +13,12 @@ fn decorate(screen: &mut Screen, decorations: Decorations) {
     let window = screen.cx.window_handle();
     screen.cx.simulate_window_decorations_change(window, decorations);
     screen.cx.run_until_parked();
+}
+
+/// Where something is, and the size of the window.
+fn bounds(screen: &mut Screen, name: &'static str) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let window = screen.cx.update(|window, _| Bounds { origin: point(px(0.0), px(0.0)), size: window.viewport_size() });
+    (screen.cx.debug_bounds(name).unwrap(), window)
 }
 
 /// Opens a window that has to draw its own title bar, with a file and a letter typed in front of its text.
@@ -29,7 +35,7 @@ fn edit_one() -> (Fake, Screen) {
 #[test]
 fn the_row_is_there_only_if_the_system_draws_none() {
     let (_, mut screen) = edit_one();
-    for name in [TITLE, "window:Minimise", "window:Maximise", CLOSE, "edge:Left"] {
+    for name in [TITLE, "window:Minimise", "window:Maximise or restore", CLOSE, "edge:Left"] {
         assert!(screen.sees(name), "{name}");
     }
     let tab = screen.place("tab:a").unwrap();
@@ -90,6 +96,42 @@ fn a_question_does_not_cover_the_row() {
     assert!(!screen.is_open());
 }
 
+/// Without a row there is no gap above the question through which a click could reach a tab.
+#[test]
+fn a_question_covers_everything_if_the_system_draws_the_title_bar() {
+    let (_, mut screen) = edit_one();
+    decorate(&mut screen, Decorations::Server);
+    assert!(!screen.cx.simulate_close());
+    screen.click("close:a").click("button:Discard");
+    assert!(!screen.is_open(), "it was still the question about the window");
+}
+
+#[test]
+fn a_question_is_in_the_middle_of_what_is_below_the_row() {
+    let (_, mut screen) = edit_one();
+    screen.click(CLOSE);
+    for (decorations, row) in [(FREE, 32.0), (Decorations::Server, 0.0)] {
+        decorate(&mut screen, decorations);
+        let (question, window) = bounds(&mut screen, "question:Save the changes in a?");
+        let above = question.top() - px(row);
+        let below = window.bottom() - question.bottom();
+        assert!((above - below).abs() <= px(1.0), "{above} above, {below} below"); // GPUI rounds a little.
+    }
+}
+
+#[test]
+fn a_long_title_leaves_room_for_the_buttons() {
+    let folder = path(&"long".repeat(15));
+    let mut screen = Screen::open(Fake::default().connect(), &empty_folder("title-bar"), &folder);
+    decorate(&mut screen, FREE);
+    screen.cx.simulate_resize(size(px(600.0), px(400.0)));
+    screen.cx.run_until_parked();
+    let (close, window) = bounds(&mut screen, CLOSE);
+    assert_eq!((close.left(), close.right()), (px(560.0), window.right()));
+    screen.click(CLOSE);
+    assert!(!screen.is_open());
+}
+
 /// Clicks at this distance from the right edge of the window, in the first line. Then it types at the caret.
 fn type_after_click(screen: &mut Screen, distance: f32) -> String {
     let first_line = screen.place("tab:a").unwrap().y + px(26.0);
@@ -99,6 +141,28 @@ fn type_after_click(screen: &mut Screen, distance: f32) -> String {
     let text = screen.type_text("x").text();
     screen.press("ctrl-z");
     text
+}
+
+#[test]
+fn each_edge_is_at_its_side() {
+    let (_, mut screen) = edit_one();
+    let mut place = |name| bounds(&mut screen, name);
+    let (left, window) = place("edge:Left");
+    assert_eq!((left.left(), left.size), (window.left(), size(px(4.0), window.size.height)));
+    let (right, _) = place("edge:Right");
+    assert_eq!((right.right(), right.size), (window.right(), size(px(4.0), window.size.height)));
+    let (top, _) = place("edge:Top");
+    assert_eq!((top.top(), top.size), (window.top(), size(window.size.width, px(4.0))));
+    let (bottom, _) = place("edge:Bottom");
+    assert_eq!((bottom.bottom(), bottom.size), (window.bottom(), size(window.size.width, px(4.0))));
+    assert_eq!(place("edge:TopLeft").0.origin, window.origin);
+    assert_eq!(place("edge:TopRight").0.top_right(), window.top_right());
+    assert_eq!(place("edge:BottomLeft").0.bottom_left(), window.bottom_left());
+    assert_eq!(place("edge:BottomRight").0.bottom_right(), window.bottom_right());
+
+    let close = place(CLOSE).0.center().x;
+    screen.cx.simulate_click(point(close, px(2.0)), Modifiers::none());
+    assert!(!screen.sees("button:Discard"), "the edge is above the button");
 }
 
 #[test]
