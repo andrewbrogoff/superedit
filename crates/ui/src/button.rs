@@ -1,0 +1,81 @@
+//! Buttons. All are made here, so that each has a name for screen readers, is reached with Tab, shows when the keyboard is on it, and
+//! leaves the keyboard where it is when it is clicked.
+//!
+//! GPUI knows by the `id` of a button whether it is still the same one in the next frame. So it must not depend on what can change,
+//! such as the text. Otherwise the button would lose the keyboard.
+
+use crate::keys;
+use crate::theme::theme;
+use gpui::{
+    Action, App, Context, Div, ElementId, MouseButton, Render, Role, SharedString, Stateful, Window, div, prelude::*,
+    px, rgb, transparent_black,
+};
+
+/// A button with a text on it.
+pub(crate) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
+    let theme = theme(cx);
+    let label = label.into();
+    bare_button(id, label.clone(), cx)
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .border_color(rgb(theme.button))
+        .bg(rgb(theme.button))
+        .hover(|button| button.bg(rgb(theme.chosen)))
+        .child(label)
+}
+
+/// A button with only a sign on it. If the mouse rests there, its name appears, with the shortcut that does the same.
+pub(crate) fn sign_button(
+    id: &'static str,
+    name: &'static str,
+    shortcut: Option<&dyn Action>,
+    sign: impl IntoElement,
+    cx: &App,
+) -> Stateful<Div> {
+    let hint = match shortcut {
+        Some(action) => format!("{name} ({})", keys::shortcut(action, cx)),
+        None => name.into(),
+    };
+    bare_button(id, name.into(), cx)
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_color(transparent_black())
+        .hover(|button| button.bg(rgb(theme(cx).hover)))
+        .tooltip(move |_, cx| cx.new(|_| Tooltip(hint.clone())).into())
+        .child(sign)
+}
+
+fn bare_button(id: impl Into<ElementId>, name: SharedString, cx: &App) -> Stateful<Div> {
+    div()
+        .id(id)
+        .debug_selector(|| format!("button:{name}"))
+        .role(Role::Button)
+        .aria_label(name)
+        .tab_index(0)
+        .flex_none()
+        .border_1()
+        .focus(|button| button.border_color(rgb(theme(cx).accent)))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+struct Tooltip(String);
+
+impl Render for Tooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx);
+        div()
+            .debug_selector(|| format!("tooltip:{}", self.0))
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(theme.border))
+            .bg(rgb(theme.panel))
+            .text_color(rgb(theme.text))
+            .text_size(px(13.0))
+            .child(self.0.clone())
+    }
+}

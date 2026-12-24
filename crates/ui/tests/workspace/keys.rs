@@ -225,7 +225,7 @@ fn a_button_that_goes_away_gives_the_keyboard_back() {
         screen.double_click(name);
         fake.work(&mut screen);
     }
-    screen.press("alt-1 tab").press_button();
+    screen.press("alt-1 tab tab").press_button(); // The first one is on the button that closes the tab.
     assert!(!screen.sees("button:Dismiss"));
     screen.type_text("!").shows("!a");
 }

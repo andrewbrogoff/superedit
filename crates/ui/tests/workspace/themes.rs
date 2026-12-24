@@ -4,10 +4,11 @@ use crate::fake::{FOLDER, Fake, NOT_TEXT};
 use crate::picture::{Picture, Studio, contrast};
 use crate::screen::{Screen, empty_folder};
 use gpui::{
-    AnyWindowHandle, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, VisualContext, WindowAppearance,
-    px, size,
+    AnyWindowHandle, Decorations, InputEvent, Keystroke, Modifiers, MouseMoveEvent, Pixels, Point, VisualContext,
+    WindowAppearance, px, size,
 };
 use std::path::Path;
+use std::time::Duration;
 use ui::Workspace;
 
 struct Window {
@@ -62,6 +63,12 @@ impl Window {
         self.press("escape down down enter x alt-1 down enter down");
     }
 
+    fn point_at(&mut self, position: Point<Pixels>) {
+        let event = MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::none() };
+        let event = event.to_platform_input();
+        self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+    }
+
     fn picture(&mut self) -> Picture {
         self.studio.take_picture(self.handle)
     }
@@ -75,10 +82,7 @@ impl Window {
             assert!(text.contains(word), "{word} is not in: {text}");
         }
         for glyph in &picture.glyphs {
-            let (modifiers, pressed_button) = (Modifiers::none(), None);
-            let event = MouseMoveEvent { position: glyph.place, pressed_button, modifiers };
-            let event = event.to_platform_input();
-            self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+            self.point_at(glyph.place);
             for glyph in self.picture().glyphs {
                 let contrast = contrast(glyph.colour.unwrap(), glyph.behind);
                 assert!(contrast >= 4.5, "{contrast} for {glyph:?}");
@@ -97,6 +101,26 @@ fn everything_in_the_window_is_easy_to_read_in_both_themes() {
         window.is_easy_to_read(&["Choose a file on the left.", "until you trust this folder", "Trust…", "▸", "a.rs"]);
         window.fill();
         window.is_easy_to_read(&["●", "×", "only text can be opened", "Dismiss", "fn area"]);
+        let sign = window.picture().glyphs.iter().find(|glyph| glyph.character == '×').unwrap().place;
+        window.point_at(sign);
+        window.studio.cx.advance_clock(Duration::from_secs(1));
+        window.is_easy_to_read(&["Close ("]);
+    }
+}
+
+/// The guidelines ask for 3 for what is not text.
+#[test]
+fn the_ring_around_the_button_with_the_keyboard_is_easy_to_see_in_both_themes() {
+    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
+        let mut window = Window::open(appearance);
+        window.press("escape");
+        let before = window.picture().boxes;
+        window.press("tab");
+        let after = window.picture().boxes;
+        let ring = after.iter().find(|colour| !before.contains(colour)).expect("the ring has a colour of its own");
+        for other in before {
+            assert!(contrast(*ring, other) >= 3.0, "{ring:?} beside {other:?}");
+        }
     }
 }
 

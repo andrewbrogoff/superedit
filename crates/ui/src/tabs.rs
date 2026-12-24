@@ -1,9 +1,9 @@
 //! The tabs above the document, and how the parts of the window are put together.
 
+use crate::button::{button, sign_button};
 use crate::document::{Conflict, name_of};
 use crate::editor::Editor;
-use crate::keys::{self, NextButton, NextTab, PreviousButton, PreviousTab};
-use crate::notice::button;
+use crate::keys::{self, CloseTab, FilesPanel, NextButton, NextTab, PreviousButton, PreviousTab};
 use crate::theme::theme;
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
@@ -95,12 +95,11 @@ impl Workspace {
         }
         let is_open = self.store.is_some();
         let hint = match (is_open, self.tree.is_shown) {
-            (false, _) => "Open a folder to see its files.",
-            (true, true) => "Choose a file on the left.",
-            (true, false) if cx.platform_info().is_mac() => "Press Cmd+1 to see the files.",
-            (true, false) => "Press Alt+1 to see the files.",
+            (false, _) => "Open a folder to see its files.".into(),
+            (true, true) => "Choose a file on the left.".into(),
+            (true, false) => format!("Press {} to see the files.", keys::shortcut(&FilesPanel, cx)),
         };
-        let open = button("Open folder", cx).on_click(cx.listener(|workspace, _, window, cx| {
+        let open = button("open folder", "Open folder", cx).on_click(cx.listener(|workspace, _, window, cx| {
             workspace.choose_folder(window, cx);
         }));
         let hint = div().debug_selector(|| format!("hint:{hint}")).text_color(rgb(theme.faint_text)).child(hint);
@@ -120,16 +119,11 @@ impl Workspace {
         };
         let is_active = index == self.active;
         let (tab, closing) = (editor.clone(), editor.clone());
-        let close = div()
-            .id("close")
+        let close = sign_button("close", "Close", Some(&CloseTab), "×", cx)
             .debug_selector(|| format!("close:{title}"))
-            .role(Role::Button)
-            .aria_label("Close")
             .px_1()
             .rounded_sm()
             .text_color(rgb(theme.faint_text))
-            .hover(|close| close.bg(rgb(theme.hover)))
-            .child("×")
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 cx.stop_propagation(); // Or the click would show the tab first.
                 workspace.close_tab(&closing, window, cx);

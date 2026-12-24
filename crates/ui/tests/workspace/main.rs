@@ -2,6 +2,7 @@
 //!
 //! Most use a [`fake`] backend, which does nothing until the test says so. The tests in `real` use the real one with real files.
 
+mod buttons;
 mod changes;
 mod closing;
 mod fake;

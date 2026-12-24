@@ -63,6 +63,16 @@ const OTHER_MOTIONS: &[(&str, Motion)] = &[
     ("ctrl-end", Motion::End),
 ];
 
+/// The shortcut of an action as people write it, such as `Ctrl+F4`, or `Cmd+W` on a Mac. If it has several, this is the first.
+pub(crate) fn shortcut(action: &dyn Action, cx: &App) -> String {
+    let keys = cx.key_bindings();
+    let keys = keys.borrow();
+    let binding = keys.bindings_for_action(action).next().expect("only actions with a key are asked for");
+    let parts = binding.keystrokes()[0].unparse(cx.platform_info().os);
+    let capital = |part: &str| part[..1].to_uppercase() + &part[1..];
+    parts.split('-').map(capital).collect::<Vec<_>>().join("+")
+}
+
 /// Sets all keys. Call this once, when the program starts.
 pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);

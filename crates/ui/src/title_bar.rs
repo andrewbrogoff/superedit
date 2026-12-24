@@ -2,11 +2,12 @@
 //!
 //! Some desktops leave these to the program, above all GNOME on Wayland. Everywhere else, nothing here is drawn.
 
+use crate::button::sign_button;
 use crate::document::name_of;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    App, Context, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Role, Stateful, Tiling, Window, div,
+    App, Context, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Stateful, Tiling, Window, div,
     prelude::*, px, rgb,
 };
 
@@ -71,19 +72,7 @@ impl Workspace {
 }
 
 fn button(name: &'static str, sign: Div, cx: &App) -> Stateful<Div> {
-    let theme = theme(cx);
-    div()
-        .id(name)
-        .debug_selector(|| format!("window:{name}"))
-        .role(Role::Button)
-        .aria_label(name)
-        .w(px(40.0))
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(|button| button.bg(rgb(theme.hover)))
-        .child(sign)
+    sign_button(name, name, None, sign, cx).debug_selector(|| format!("window:{name}")).w(px(40.0)).h_full()
 }
 
 /// What the mouse can take hold of to resize the window, at each side that touches nothing.

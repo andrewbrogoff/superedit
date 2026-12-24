@@ -4,40 +4,16 @@
 //! shown above everything else. While the window is closing, that can be some time after the last key, so the first answer of a
 //! question that may come late is harmless. It gets the keyboard, and maybe a key that was meant for the text.
 
+use crate::button::button;
 use crate::document::{Conflict, name_of};
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::theme::theme;
 use crate::title_bar;
 use crate::workspace::Workspace;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, MouseButton, PromptButton, PromptResponse, Render, Role,
-    SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    App, Context, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role, Stateful, Window,
+    div, prelude::*, px, rgb, rgba,
 };
-
-/// A button with a text on it. The keyboard reaches it with Tab.
-pub(crate) fn button(label: impl Into<SharedString>, cx: &App) -> Stateful<gpui::Div> {
-    let theme = theme(cx);
-    let label = label.into();
-    div()
-        .id(label.clone())
-        .debug_selector(|| format!("button:{label}"))
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .tab_index(0)
-        .flex_none()
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(theme.button))
-        .bg(rgb(theme.button))
-        .cursor_pointer()
-        .hover(|button| button.bg(rgb(theme.chosen)))
-        .focus(|button| button.border_color(rgb(theme.accent)))
-        // A click must not take the keyboard away from the document.
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .child(label)
-}
 
 /// The lines at the bottom.
 impl Workspace {
@@ -45,14 +21,14 @@ impl Workspace {
         let theme = theme(cx);
         let mut lines = Vec::new();
         let mut add = |text: String, button: Option<Stateful<gpui::Div>>| {
-            let line = div().id(lines.len()).debug_selector(|| format!("notice:{text}")).flex().items_center().gap_3();
+            let line = div().debug_selector(|| format!("notice:{text}")).flex().items_center().gap_3();
             let line = line.px_3().py_1().bg(rgb(theme.notice)).border_t_1().border_color(rgb(theme.border));
             lines.push(line.child(div().flex_1().min_w_0().child(text)).children(button));
         };
 
         if self.store.is_some() && self.backend.outbox.is_none() {
             let reason = self.backend.start_error.as_ref().map_or(String::new(), |error| format!(": {error}"));
-            let restart = button("Restart", cx).on_click(cx.listener(|workspace, _, window, cx| {
+            let restart = button("restart", "Restart", cx).on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.restart_backend(window, cx);
             }));
             add(format!("Files cannot be opened or saved, because the backend keeps ending{reason}"), Some(restart));
@@ -72,7 +48,7 @@ impl Workspace {
                     Conflict::Unreadable(reason) => format!("{}: {reason}", document.describe(conflict)),
                 };
                 let (editor, conflict) = (editor.clone(), conflict.clone());
-                let choose = button("Choose", cx).on_click(cx.listener(move |workspace, _, window, cx| {
+                let choose = button("choose", "Choose", cx).on_click(cx.listener(move |workspace, _, window, cx| {
                     workspace.ask_about_conflict(&editor, conflict.clone(), window, cx);
                 }));
                 add(text, Some(choose));
@@ -82,17 +58,18 @@ impl Workspace {
             add(format!("{tool}: {problem}"), None);
         }
         if self.store.is_some() && self.trusted != Some(true) {
-            let trust = button("Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {
+            let trust = button("trust", "Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.ask_for_trust(window, cx);
             }));
             let text = "Language servers, Git and debuggers are off until you trust this folder.";
             add(text.into(), Some(trust));
         }
         for (index, message) in self.messages.iter().enumerate() {
-            let dismiss = button("Dismiss", cx).on_click(cx.listener(move |workspace, _, _, cx| {
-                workspace.messages.remove(index);
-                cx.notify();
-            }));
+            let dismiss =
+                button(("dismiss", index), "Dismiss", cx).on_click(cx.listener(move |workspace, _, _, cx| {
+                    workspace.messages.remove(index);
+                    cx.notify();
+                }));
             add(message.clone(), Some(dismiss));
         }
         div().id("notices").flex_none().max_h(px(200.0)).overflow_y_scroll().children(lines)
@@ -152,7 +129,7 @@ impl Render for Question {
         let row = title_bar::height(window);
         let theme = theme(cx);
         let answers = self.answers.iter().enumerate().map(|(index, (answer, focus))| {
-            button(answer.label().clone(), cx).track_focus(focus).on_click(cx.listener(move |_, _, _, cx| {
+            button(index, answer.label().clone(), cx).track_focus(focus).on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(PromptResponse(index));
             }))
         });
