@@ -7,6 +7,7 @@ use damage::Crashed;
 use journal::{Document, Journals};
 use proptest::prelude::*;
 use session::document;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, thread, time::Duration};
 use text::{Change, Edit, MAX_BYTES};
@@ -125,6 +126,33 @@ fn a_sync_that_comes_after_the_journal_was_let_go_deletes_nothing() {
     assert_eq!(journals.recover::<u64>("/other").unwrap().damaged.len(), 1);
     thread::sleep(Duration::from_millis(1500));
     assert_eq!(recover(&journals, "/project"), [document("old".into())]);
+}
+
+/// The sync thread needs the lock while it deletes older files. It goes through the folders in their order, so each journal here is
+/// let go while that thread is busy with it.
+#[test]
+fn a_journal_can_be_taken_as_soon_as_it_is_let_go() {
+    let state = state("at-once");
+    let journals = Journals::new(&state).unwrap();
+    let mut open = BTreeMap::new();
+    for _ in 0..20 {
+        let mut journal = journals.create(&document("old".into())).unwrap();
+        for _ in 0..30 {
+            journal.replace(&document("new".into())).unwrap();
+        }
+        let mut folders = fs::read_dir(state.join("journals")).unwrap().map(|entry| entry.unwrap().path());
+        open.insert(folders.find(|folder| !open.contains_key(folder)).unwrap(), journal);
+    }
+    for (folder, journal) in open {
+        // This is how another window finds out whether a journal is in use. All of `recover` would take too long to notice.
+        let lock = fs::File::options().write(true).open(folder.join("lock")).unwrap();
+        while folder.join("0").exists() {
+            thread::yield_now();
+        }
+        drop(journal);
+        lock.try_lock().unwrap();
+    }
+    assert_eq!(recover(&journals, "/project").len(), 20);
 }
 
 /// Only the file with the highest number counts, so nothing may come after the highest number there is.

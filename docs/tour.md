@@ -118,7 +118,8 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 3. When the document is saved, `Journal::delete` removes all this. If the user typed on during the save, `Journal::replace` starts a second
    file from the current text instead. The thread deletes the first file once the second is on the disk.
 4. After a crash the system frees the lock. The next window that opens the same folder calls [`Journals::recover`](../crates/journal/src/recovery.rs),
-   which looks for journals that nobody has locked.
+   which looks for journals that nobody has locked. The lock can stay for a moment, while the disk still takes what the thread gave it.
+   A window that opens just then does not show the text, but the next one does.
 5. `replay` takes the text in the first line and makes each change again. It stops at a line that is cut off, which is an edit that never reached the screen.
 6. If a complete line makes no sense, the file is damaged. A copy is kept, and `recover` says where, so that the interface can tell the user.
    Damage that still reads as a valid change is not noticed.
