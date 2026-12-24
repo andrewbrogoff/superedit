@@ -6,6 +6,8 @@ mod changes;
 mod closing;
 mod fake;
 mod keys;
+#[path = "../shared/picture.rs"]
+mod picture;
 mod questions;
 mod random;
 mod real;
@@ -13,5 +15,6 @@ mod recovery;
 mod saving;
 mod screen;
 mod speed;
+mod themes;
 mod title_bar;
 mod tree;

@@ -260,7 +260,7 @@ fn a_new_document_gets_its_place_when_it_is_saved() {
     fake.work(&mut screen);
     assert_eq!(fake.read("new.rs").unwrap(), "fn main() {}");
     assert!(screen.sees("tab:new.rs") && screen.sees("tree:new.rs") && !screen.sees("●:new.rs"));
-    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).colours(0..12));
+    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).syntax(0..12));
     assert_ne!(colours[0], colours[11], "the name says that this is Rust");
 
     // It can also be empty.

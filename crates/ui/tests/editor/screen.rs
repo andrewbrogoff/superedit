@@ -6,7 +6,7 @@
 //! In the test window every character is 8.4 pixels wide, an emoji twice that, and a line is 20 pixels high.
 
 use gpui::{
-    App, Context, Entity, Focusable, Hsla, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    App, Context, Entity, Focusable, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Size,
     TestAppContext, VisualTestContext, Window, point, px, size,
 };
@@ -16,6 +16,8 @@ use ui::{Document, Editor, Language, Store};
 
 pub const COLUMN: f32 = 8.4;
 pub const LINE: f32 = 20.0;
+/// The width of a caret.
+pub const CARET: f32 = 2.0;
 
 /// Makes a document. Its journal is real, as in the program, but nobody will look for it.
 pub fn document(buffer: Buffer) -> Document {
@@ -203,24 +205,25 @@ impl Screen {
 impl Screen {
     /// The line and column of each caret.
     pub fn carets(&mut self) -> Vec<(i32, i32)> {
-        let carets = self.boxes(|colour| colour.a == 1.0 && colour.l == 1.0);
+        let carets = self.boxes(|width| width == CARET);
         carets.into_iter().map(|(line, column, _)| (line, column)).collect()
     }
 
     /// The line, column and width of each stretch of selected text.
     pub fn selections(&mut self) -> Vec<(i32, i32, i32)> {
-        self.boxes(|colour| colour.a < 1.0)
+        self.boxes(|width| width != CARET)
     }
 
-    fn boxes(&mut self, wanted: impl Fn(Hsla) -> bool) -> Vec<(i32, i32, i32)> {
+    /// The boxes of a wanted width that are painted on the text area, without the one behind everything.
+    fn boxes(&mut self, wanted: impl Fn(f32) -> bool) -> Vec<(i32, i32, i32)> {
         let left = f32::from(self.place(0, 0.0).x);
         let (quads, scale) = self.cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
         let mut boxes = Vec::new();
-        for quad in quads {
-            if quad.background.as_solid().is_some_and(&wanted) {
-                let (x, y) = (quad.bounds.origin.x.as_f32() / scale, quad.bounds.origin.y.as_f32() / scale);
+        for quad in &quads[1..] {
+            let (x, y) = (quad.bounds.origin.x.as_f32() / scale, quad.bounds.origin.y.as_f32() / scale);
+            let width = quad.bounds.size.width.as_f32() / scale;
+            if wanted(width) {
                 let columns = |pixels: f32| (pixels / COLUMN).round() as i32;
-                let width = quad.bounds.size.width.as_f32() / scale;
                 boxes.push(((y / LINE).round() as i32, columns(x - left), columns(width)));
             }
         }

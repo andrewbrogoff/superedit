@@ -25,8 +25,9 @@ mod workspace;
 
 pub use document::{Document, Store};
 pub use editor::Editor;
-pub use highlight::Language;
+pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
+pub use theme::set_appearance;
 pub use workspace::Workspace;
 
 use futures::channel::mpsc::Receiver;

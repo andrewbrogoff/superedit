@@ -8,7 +8,7 @@ use crate::document::{explain, name_of};
 use crate::keys::{
     self, CloseFolder, FilesPanel, HidePanel, LeavePanel, OpenFolder, OpenSelected, SelectAbove, SelectBelow,
 };
-use crate::theme;
+use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
     Context, FocusHandle, Role, ScrollStrategy, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb,
@@ -229,6 +229,7 @@ impl Workspace {
 
 impl Workspace {
     pub(crate) fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx);
         let rows = cx.processor(|workspace, range: std::ops::Range<usize>, window, cx| {
             range.map(|index| workspace.render_row(index, window, cx)).collect()
         });
@@ -250,11 +251,12 @@ impl Workspace {
             .flex_none()
             .py_1()
             .border_r_1()
-            .border_color(rgb(theme::BORDER))
+            .border_color(rgb(theme.border))
             .child(uniform_list("rows", self.tree.rows.len(), rows).size_full().track_scroll(&self.tree.scroll))
     }
 
     fn render_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let theme = theme(cx);
         let Row { path, is_dir, depth } = &self.tree.rows[index];
         let name = name_of(Some(path)).to_owned();
         let is_open = self.tree.open.contains_key(path);
@@ -278,9 +280,9 @@ impl Workspace {
             .items_center()
             .pl(px(8.0 + INDENT * *depth as f32))
             .cursor_pointer()
-            .hover(|row| row.bg(rgb(theme::HOVER)))
-            .when(has_keyboard, |row| row.bg(rgb(theme::CHOSEN)))
-            .child(div().w(px(16.0)).flex_none().text_color(rgb(theme::FAINT_TEXT)).child(sign))
+            .hover(|row| row.bg(rgb(theme.hover)))
+            .when(has_keyboard, |row| row.bg(rgb(theme.chosen)))
+            .child(div().w(px(16.0)).flex_none().text_color(rgb(theme.faint_text)).child(sign))
             .child(
                 div()
                     .debug_selector(|| format!("{}:{name}", if has_keyboard { "keyboard" } else { "name" }))

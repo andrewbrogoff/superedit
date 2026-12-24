@@ -4,7 +4,7 @@ use crate::document::{Conflict, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, NextButton, NextTab, PreviousButton, PreviousTab};
 use crate::notice::button;
-use crate::theme;
+use crate::theme::theme;
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{App, ClickEvent, Context, Entity, Focusable, Render, Role, Stateful, Window, div, prelude::*, px, rgb};
@@ -49,12 +49,13 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx);
         div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(theme::PANEL))
-            .text_color(rgb(theme::TEXT))
+            .bg(rgb(theme.panel))
+            .text_color(rgb(theme.text))
             .text_size(px(13.0))
             .key_context(keys::WORKSPACE)
             .on_action(cx.listener(Self::save_active))
@@ -83,12 +84,13 @@ impl Render for Workspace {
 
 impl Workspace {
     fn render_documents(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let column = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(theme::BACKGROUND));
+        let theme = theme(cx);
+        let column = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(theme.background));
         if let Some(editor) = self.editor() {
             let tabs = self.editors.iter().enumerate();
             let tabs: Vec<_> = tabs.map(|(index, editor)| self.render_tab(index, editor, cx)).collect();
             let bar = div().id("tabs").role(Role::TabList).flex().flex_none().overflow_x_scroll();
-            let bar = bar.track_scroll(&self.tabs_scroll).bg(rgb(theme::PANEL)).children(tabs);
+            let bar = bar.track_scroll(&self.tabs_scroll).bg(rgb(theme.panel)).children(tabs);
             return column.child(bar).child(div().flex_1().min_h_0().child(editor.clone()));
         }
         let is_open = self.store.is_some();
@@ -98,14 +100,15 @@ impl Workspace {
             (true, false) if cx.platform_info().is_mac() => "Press Cmd+1 to see the files.",
             (true, false) => "Press Alt+1 to see the files.",
         };
-        let open = button("Open folder").on_click(cx.listener(|workspace, _, window, cx| {
+        let open = button("Open folder", cx).on_click(cx.listener(|workspace, _, window, cx| {
             workspace.choose_folder(window, cx);
         }));
-        let hint = div().debug_selector(|| format!("hint:{hint}")).text_color(rgb(theme::FAINT_TEXT)).child(hint);
+        let hint = div().debug_selector(|| format!("hint:{hint}")).text_color(rgb(theme.faint_text)).child(hint);
         column.items_center().justify_center().gap_3().child(hint).when(!is_open, |column| column.child(open))
     }
 
     fn render_tab(&self, index: usize, editor: &Entity<Editor>, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let theme = theme(cx);
         let title = self.title(editor, cx);
         let document = &editor.read(cx).document;
         let mark = match document.conflict() {
@@ -124,8 +127,8 @@ impl Workspace {
             .aria_label("Close")
             .px_1()
             .rounded_sm()
-            .text_color(rgb(theme::FAINT_TEXT))
-            .hover(|close| close.bg(rgb(theme::BUTTON)))
+            .text_color(rgb(theme.faint_text))
+            .hover(|close| close.bg(rgb(theme.hover)))
             .child("×")
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 cx.stop_propagation(); // Or the click would show the tab first.
@@ -144,10 +147,10 @@ impl Workspace {
             .h(px(32.0))
             .px_3()
             .border_r_1()
-            .border_color(rgb(theme::BORDER))
+            .border_color(rgb(theme.border))
             .cursor_pointer()
-            .text_color(rgb(if is_active { theme::TEXT } else { theme::FAINT_TEXT }))
-            .when(is_active, |tab| tab.bg(rgb(theme::BACKGROUND)))
+            .text_color(rgb(if is_active { theme.text } else { theme.faint_text }))
+            .when(is_active, |tab| tab.bg(rgb(theme.background)))
             .child(
                 div()
                     .debug_selector(|| format!("{}:{title}", if is_active { "front" } else { "behind" }))

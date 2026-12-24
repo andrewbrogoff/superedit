@@ -13,6 +13,7 @@ use crate::editor::{Edited, Editor};
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
+use crate::theme::set_appearance;
 use crate::tree::Tree;
 use crate::{Link, trust};
 use gpui::{
@@ -74,8 +75,9 @@ impl Workspace {
             cx.defer_in(window, |workspace, window, cx| workspace.focus_document(window, cx));
         })
         .detach();
+        set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
-        cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let workspace = cx.weak_entity();

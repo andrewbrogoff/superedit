@@ -8,12 +8,12 @@
 
 use crate::document::Document;
 use crate::drawing::{self, Screen};
-use crate::highlight::{Highlighter, Language};
+use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
 use crate::mouse::Drag;
-use crate::theme;
+use crate::theme::theme;
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Font, Hsla, KeyContext,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Font, KeyContext,
     ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, Window, div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
@@ -109,11 +109,11 @@ impl Editor {
         &self.document
     }
 
-    /// Returns the colour of each byte in a part of the document.
-    pub fn colours(&self, part: Range<usize>) -> Vec<Hsla> {
+    /// Returns what each byte in a part of the document is.
+    pub fn syntax(&self, part: Range<usize>) -> Vec<Syntax> {
         match &self.highlighter {
-            Some(highlighter) => highlighter.colours(&self.document, part),
-            None => vec![theme::text(); part.len()],
+            Some(highlighter) => highlighter.syntax(&self.document, part),
+            None => vec![Syntax::Plain; part.len()],
         }
     }
 }
@@ -497,7 +497,7 @@ impl Render for Editor {
         }
         div()
             .size_full()
-            .bg(rgb(theme::BACKGROUND))
+            .bg(rgb(theme(cx).background))
             .font(self.font.clone())
             .text_size(px(14.0))
             .line_height(px(20.0))

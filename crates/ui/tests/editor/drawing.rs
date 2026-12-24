@@ -1,12 +1,13 @@
 //! What is painted: lines, their numbers, carets and selections.
 
 use crate::painted::{Painted, paint, rows};
+use crate::picture::contrast;
 use crate::screen::{LINE, Screen};
 use gpui::{px, size};
 use ui::Language;
 #[cfg(target_os = "linux")]
 use {
-    crate::screen::document,
+    crate::screen::{CARET, document},
     gpui::{
         Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, point, prelude::*,
     },
@@ -168,15 +169,18 @@ fn each_line_has_its_own_colours() {
     let painted = paint("// note\nlet a = 1;", Some(Language::Rust), WIDTH);
     let colour_of = |character| painted.iter().find(|painted| painted.character == character).unwrap().colour;
     assert_eq!(colour_of('/'), colour_of('n'));
-    assert_eq!(colour_of('l'), Some(gpui::rgb(0xd29bd0).into()), "the colour of a keyword, not of the comment");
+    let keyword = paint("let", Some(Language::Rust), WIDTH).last().unwrap().colour;
+    assert_eq!(colour_of('l'), keyword, "not the colour of the comment");
 }
 
 #[test]
 fn the_number_of_the_line_with_the_caret_stands_out() {
     let painted = paint("a\nb\nc", None, WIDTH);
-    let colours: Vec<_> = painted.iter().filter(|painted| painted.column == 1).map(|painted| painted.colour).collect();
+    let colours: Vec<_> =
+        painted.iter().filter(|painted| painted.column == 1).map(|painted| painted.colour.unwrap()).collect();
+    let behind = painted[0].behind;
     assert_eq!(colours[1], colours[2]);
-    assert!(colours[0].unwrap().l > colours[1].unwrap().l);
+    assert!(contrast(colours[0], behind) > contrast(colours[1], behind));
 }
 
 #[cfg(target_os = "linux")]
@@ -223,7 +227,7 @@ fn a_tab_has_a_width_and_ends_at_a_tab_stop_with_real_fonts() {
         });
         cx.run_until_parked();
         let quads = cx.update_window(window.unwrap().into(), |_, window, _| window.painted_quads()).unwrap();
-        let carets = quads.iter().filter(|quad| quad.background.as_solid() == Some(gpui::white()));
+        let carets = quads.iter().filter(|quad| quad.bounds.size.width.as_f32() == 2.0 * CARET);
         let mut carets: Vec<f32> = carets.map(|quad| quad.bounds.origin.x.as_f32()).collect();
         carets.sort_by(f32::total_cmp);
         let [start, tab, end] = carets[..] else { panic!("{carets:?}") };

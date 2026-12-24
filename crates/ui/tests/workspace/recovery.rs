@@ -271,7 +271,7 @@ fn a_new_language_does_not_get_the_colours_of_the_old_one() {
     screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
     fake.work(&mut screen);
     let colours = |screen: &Screen| {
-        screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).colours(0..CODE.len()))
+        screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).syntax(0..CODE.len()))
     };
     let new = colours(screen.shows(CODE));
     screen.click("tree:right.py");

@@ -55,7 +55,7 @@ fn the_backend_and_the_colours_follow_too() {
     fake.take_messages();
     let is_new = |message: &ToBackend| matches!(message, ToBackend::Sync(snapshot) if snapshot.text == text);
     assert!(fake.state().received.iter().any(is_new));
-    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).colours(0..text.len()));
+    let colours = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).syntax(0..text.len()));
     assert!(colours.iter().all(|colour| *colour == colours[0]));
 }
 

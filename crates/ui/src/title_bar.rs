@@ -3,10 +3,10 @@
 //! Some desktops leave these to the program, above all GNOME on Wayland. Everywhere else, nothing here is drawn.
 
 use crate::document::name_of;
-use crate::theme;
+use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    Context, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Role, Stateful, Tiling, Window, div,
+    App, Context, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Role, Stateful, Tiling, Window, div,
     prelude::*, px, rgb,
 };
 
@@ -38,6 +38,7 @@ impl Workspace {
 
     pub(crate) fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         own_tiling(window)?;
+        let theme = theme(cx);
         let title = self.window_title();
         let title = div()
             .debug_selector(|| format!("title:{title}"))
@@ -53,23 +54,24 @@ impl Workspace {
             .child(title);
 
         let supported = window.window_controls();
-        let line = div().w(px(10.0)).h(px(1.0)).bg(rgb(theme::TEXT));
-        let minimise = button("Minimise", line).on_click(|_, window, _| window.minimize_window());
-        let square = div().size(px(10.0)).border_1().border_color(rgb(theme::TEXT));
-        let zoom = button("Maximise or restore", square).on_click(|_, window, _| window.zoom_window());
-        let close = button("Close", div().text_size(px(20.0)).pb_1().child("×"));
+        let line = div().w(px(10.0)).h(px(1.0)).bg(rgb(theme.text));
+        let minimise = button("Minimise", line, cx).on_click(|_, window, _| window.minimize_window());
+        let square = div().size(px(10.0)).border_1().border_color(rgb(theme.text));
+        let zoom = button("Maximise or restore", square, cx).on_click(|_, window, _| window.zoom_window());
+        let close = button("Close", div().text_size(px(20.0)).pb_1().child("×"), cx);
         let close = close.on_click(cx.listener(|workspace, _, window, cx| {
             if workspace.may_close(window, cx) {
                 window.remove_window(); // It asks nobody.
             }
         }));
-        let row = div().flex().flex_none().h(HEIGHT).border_b_1().border_color(rgb(theme::BORDER)).child(title);
+        let row = div().flex().flex_none().h(HEIGHT).border_b_1().border_color(rgb(theme.border)).child(title);
         let row = row.when(supported.minimize, |row| row.child(minimise));
         Some(row.when(supported.maximize, |row| row.child(zoom)).child(close))
     }
 }
 
-fn button(name: &'static str, sign: Div) -> Stateful<Div> {
+fn button(name: &'static str, sign: Div, cx: &App) -> Stateful<Div> {
+    let theme = theme(cx);
     div()
         .id(name)
         .debug_selector(|| format!("window:{name}"))
@@ -80,7 +82,7 @@ fn button(name: &'static str, sign: Div) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .hover(|button| button.bg(rgb(theme::HOVER)))
+        .hover(|button| button.bg(rgb(theme.hover)))
         .child(sign)
 }
 

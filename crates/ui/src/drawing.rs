@@ -4,11 +4,12 @@
 //! the place of everything in view. That is a [`Screen`]. Then [`Editor::paint`] draws it. Lines out of view cost nothing.
 
 use crate::editor::{Editor, clip, range_of};
+use crate::highlight::Syntax;
 use crate::line::{Line, Look, column_width};
-use crate::theme;
+use crate::theme::{Theme, theme};
 use gpui::{
-    App, Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, Font, FontFeatures, Hsla, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, fill, font, point, prelude::*, px, size,
+    App, Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, Font, FontFeatures, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, fill, font, point, prelude::*, px, rgb, size,
 };
 use std::ops::Range;
 use text::Selection;
@@ -85,18 +86,18 @@ impl Screen {
     }
 }
 
-/// The colours of some lines, one for each byte from `start` on.
+/// What the code of some lines is, with one entry for each byte from `start` on.
 ///
 /// Searching the code takes about as long for one line as for a whole screen of them, so it is done for many lines at once.
 #[derive(Default)]
-struct Colours {
+struct Code {
     start: usize,
-    found: Vec<Hsla>,
+    found: Vec<Syntax>,
 }
 
-impl Colours {
-    /// Returns the colours of a later part, or `None` if they have not been searched for.
-    fn of(&self, part: &Range<usize>) -> Option<&[Hsla]> {
+impl Code {
+    /// Returns the entries of a later part, or `None` if it has not been searched.
+    fn of(&self, part: &Range<usize>) -> Option<&[Syntax]> {
         self.found.get(part.start - self.start..part.end - self.start)
     }
 }
@@ -105,7 +106,7 @@ impl Colours {
 pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<()> {
     let painted = editor.clone();
     canvas(
-        move |bounds, window, cx| editor.update(cx, |editor, _| editor.lay_out(bounds, window)),
+        move |bounds, window, cx| editor.update(cx, |editor, cx| editor.lay_out(bounds, window, theme(cx))),
         move |_, (), window, cx| painted.update(cx, |editor, cx| editor.paint(window, cx)),
     )
     .size_full()
@@ -131,7 +132,7 @@ impl Editor {
     }
 
     /// Finds what is in view, and where.
-    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window) {
+    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, theme: &Theme) {
         let line_height = window.line_height();
         let column = column_width(window);
         let line_count = self.document.line_count();
@@ -151,11 +152,12 @@ impl Editor {
         let first = self.top as usize;
         let last = ((self.top + lines_in_view).ceil() as usize).min(line_count);
         let view_end = self.whole_line(last.saturating_sub(1) as u32).end;
-        let mut colours = Colours::default();
+        let mut code = Code::default();
         let mut rows = Vec::new();
         for number in first..last {
             let top = area.top() + line_height * (number as f64 - self.top) as f32;
-            rows.push(self.lay_out_row(number as u32, top, view_end, &mut colours, window));
+            let row = self.lay_out_row(number as u32, top, view_end, &mut code, theme, window);
+            rows.push(row);
         }
 
         // One column more than the text, so that a caret at the end is in view too.
@@ -170,7 +172,15 @@ impl Editor {
         self.screen.left = self.left;
     }
 
-    fn lay_out_row(&self, number: u32, top: Pixels, view_end: usize, colours: &mut Colours, window: &Window) -> Row {
+    fn lay_out_row(
+        &self,
+        number: u32,
+        top: Pixels,
+        view_end: usize,
+        code: &mut Code,
+        theme: &Theme,
+        window: &Window,
+    ) -> Row {
         let start = self.whole_line(number).start;
         let offset_of = |utf16| self.document.offset(text::Point { line: number, utf16 });
         let end = offset_of(u32::MAX).unwrap_or(start);
@@ -182,12 +192,13 @@ impl Editor {
         }
 
         let drawn = start..start + text.len();
-        if colours.of(&drawn).is_none() {
+        if code.of(&drawn).is_none() {
             let part = start..view_end.min(start.saturating_add(ASKED_AT_ONCE)).max(drawn.end);
-            *colours = Colours { start, found: self.colours(part) };
+            *code = Code { start, found: self.syntax(part) };
         }
-        let colours = colours.of(&drawn).unwrap_or_default().iter();
-        let mut looks: Vec<_> = colours.map(|&colour| Look { colour, underlined: false }).collect();
+        let code = code.of(&drawn).unwrap_or_default().iter();
+        let look = |&syntax: &Syntax| Look { colour: theme.code(syntax), underlined: false };
+        let mut looks: Vec<_> = code.map(look).collect();
         for range in &self.composing {
             for look in &mut looks[clip(range, drawn.clone())] {
                 look.underlined = true;
@@ -201,17 +212,18 @@ impl Editor {
         window.handle_input(&self.focus, input, cx);
         self.listen_for_mouse(window, cx);
 
-        self.paint_line_numbers(window, cx);
+        let theme = theme(cx);
+        self.paint_line_numbers(theme, window, cx);
         window.with_content_mask(Some(ContentMask { bounds: self.screen.area }), |window| {
-            self.paint_selections(window);
+            self.paint_selections(theme, window);
             for row in &self.screen.rows {
                 let origin = point(self.screen.text_left(), row.top);
                 row.line.paint(origin, window, cx);
                 let end = point(origin.x + row.line.width(), row.top);
-                plain_line(row.mark(), theme::line_number(), window).paint(end, window, cx);
+                plain_line(row.mark(), theme.line_number, window).paint(end, window, cx);
             }
             if self.focus.is_focused(window) {
-                self.paint_carets(window);
+                self.paint_carets(theme, window);
             }
         });
     }
@@ -232,17 +244,17 @@ impl Editor {
         });
     }
 
-    fn paint_line_numbers(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn paint_line_numbers(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.line_of(self.lead().head);
         let right = self.screen.area.left() - column_width(window) * 2.0;
         for row in &self.screen.rows {
-            let colour = if row.number == current { theme::current_line_number() } else { theme::line_number() };
+            let colour = if row.number == current { theme.text } else { theme.line_number };
             let number = plain_line(&(row.number + 1).to_string(), colour, window);
             number.paint(point(right - number.width(), row.top), window, cx);
         }
     }
 
-    fn paint_selections(&self, window: &mut Window) {
+    fn paint_selections(&self, theme: &Theme, window: &mut Window) {
         for selected in self.selections_in_view().iter().map(range_of) {
             for row in &self.screen.rows {
                 let part = clip(&selected, row.start..row.start + row.line.len());
@@ -255,19 +267,17 @@ impl Editor {
                     continue;
                 }
                 let origin = point(self.screen.text_left() + left, row.top);
-                window.paint_quad(fill(
-                    Bounds::new(origin, size(right - left, self.screen.line_height)),
-                    theme::selection(),
-                ));
+                let selected = Bounds::new(origin, size(right - left, self.screen.line_height));
+                window.paint_quad(fill(selected, rgb(theme.selection)));
             }
         }
     }
 
-    fn paint_carets(&self, window: &mut Window) {
+    fn paint_carets(&self, theme: &Theme, window: &mut Window) {
         for selection in self.selections_in_view() {
             if let Some(place) = self.screen.place_of(selection.head) {
                 let caret = Bounds::new(place, size(CARET_WIDTH, self.screen.line_height));
-                window.paint_quad(fill(caret, theme::caret()));
+                window.paint_quad(fill(caret, rgb(theme.caret)));
             }
         }
     }
@@ -282,6 +292,6 @@ impl Editor {
 }
 
 /// A short text in one colour, such as a line number.
-fn plain_line(text: &str, colour: Hsla, window: &Window) -> Line {
+fn plain_line(text: &str, colour: u32, window: &Window) -> Line {
     Line::new(text.into(), &vec![Look { colour, underlined: false }; text.len()], window)
 }

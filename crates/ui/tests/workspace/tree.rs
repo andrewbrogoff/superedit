@@ -174,7 +174,7 @@ fn the_name_of_a_file_says_how_to_colour_it() {
         fake.work(&mut screen);
         let colours = screen.cx.read(|cx| {
             let editor = screen.workspace.read(cx).editor().unwrap().read(cx);
-            editor.colours(0..code.len())
+            editor.syntax(0..code.len())
         });
         assert!(colours.iter().any(|colour| *colour != colours[0]), "{name} has only one colour");
     }

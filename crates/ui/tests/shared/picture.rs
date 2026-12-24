@@ -1,0 +1,208 @@
+//! Reads back from a window what was painted: each character, and what is behind it.
+//!
+//! GPUI hands its painting to a renderer, which normally turns it into pixels. This one writes down what it was asked to paint.
+
+use gpui::{
+    AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Font, FontFeatures, FontId,
+    FontMetrics, FontRun, GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas,
+    PlatformHeadlessRenderer, PlatformTextSystem, Point, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene,
+    ShapedGlyph, ShapedRun, Size, TextRenderingMode, TextStyle, TileId, point, px, rgba,
+};
+use image::RgbaImage;
+use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
+
+/// The test window has this many real pixels for each of ours.
+const SCALE: f32 = 2.0;
+
+/// One character on the screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glyph {
+    pub character: char,
+    /// Its upper left corner.
+    pub place: Point<Pixels>,
+    /// `None` for an emoji, which has its own colours.
+    pub colour: Option<Hsla>,
+    /// The colour of everything below it.
+    pub behind: Rgba,
+}
+
+/// A program whose windows can be asked for a [`Picture`].
+pub struct Studio {
+    pub cx: HeadlessAppContext,
+    picture: Rc<RefCell<Picture>>,
+}
+
+/// What a window shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Picture {
+    pub glyphs: Vec<Glyph>,
+    /// The colours of each box and of its border, from the lowest to the highest. An invisible one is left out.
+    pub boxes: Vec<Hsla>,
+}
+
+impl Studio {
+    pub fn new() -> Self {
+        let picture = Rc::new(RefCell::new(Picture::default()));
+        let recorder = picture.clone();
+        let cx = HeadlessAppContext::with_platform(Arc::new(Letters), Arc::new(()), move || {
+            Ok(Some(Box::new(Recorder(recorder.clone()))))
+        });
+        Self { cx, picture }
+    }
+
+    /// Draws a window, and returns what was painted.
+    pub fn take_picture(&mut self, window: AnyWindowHandle) -> Picture {
+        self.cx.run_until_parked();
+        self.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        self.cx.capture_screenshot(window).unwrap();
+        self.picture.take()
+    }
+}
+
+/// How well one colour can be read on another, as the accessibility guidelines compute it (WCAG 2). Level AA asks for 4.5.
+pub fn contrast(one: impl Into<Rgba>, other: impl Into<Rgba>) -> f32 {
+    let brightness = |Rgba { r, g, b, .. }| {
+        let linear = |part: f32| if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) };
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    };
+    let (one, other) = (brightness(one.into()), brightness(other.into()));
+    (one.max(other) + 0.05) / (one.min(other) + 0.05)
+}
+
+struct Recorder(Rc<RefCell<Picture>>);
+
+impl PlatformHeadlessRenderer for Recorder {
+    fn render_scene_to_image(&mut self, scene: &Scene, _: Size<DevicePixels>) -> Result<RgbaImage> {
+        let mut glyphs = Vec::new();
+        let mut write_down = |tile: &AtlasTile, bounds: &Bounds<ScaledPixels>, order, colour| {
+            let below = scene.quads.iter().filter(|quad| {
+                let visible = quad.bounds.intersect(&quad.content_mask.bounds);
+                quad.order <= order && visible.contains(&bounds.center())
+            });
+            glyphs.push(Glyph {
+                character: char::from_u32(tile.tile_id.0).unwrap(),
+                place: point(px(bounds.origin.x.as_f32() / SCALE), px(bounds.origin.y.as_f32() / SCALE)),
+                colour,
+                behind: below.fold(rgba(0), |behind, quad| {
+                    let box_colour = Rgba::from(quad.background.as_solid().unwrap());
+                    if behind.a == 0.0 { box_colour } else { behind.blend(box_colour) }
+                }),
+            });
+        };
+        for sprite in &scene.monochrome_sprites {
+            write_down(&sprite.tile, &sprite.bounds, sprite.order, Some(sprite.color));
+        }
+        for sprite in &scene.polychrome_sprites {
+            write_down(&sprite.tile, &sprite.bounds, sprite.order, None);
+        }
+        let mut boxes = Vec::new();
+        for quad in &scene.quads {
+            let has_border = quad.border_widths.any(|width| width.as_f32() > 0.0);
+            boxes.extend(quad.background.as_solid().filter(|colour| colour.a > 0.0));
+            boxes.extend(Some(quad.border_color).filter(|colour| has_border && colour.a > 0.0));
+        }
+        *self.0.borrow_mut() = Picture { glyphs, boxes };
+        Ok(RgbaImage::new(1, 1))
+    }
+
+    fn render_scene(&mut self, _: &Scene, _: Size<DevicePixels>) -> Result<()> {
+        Ok(())
+    }
+
+    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+        Arc::new(Letters)
+    }
+}
+
+/// GPUI's font for tests, except that the number of each glyph is its character.
+struct Letters;
+
+const ONE_PIXEL: Bounds<DevicePixels> = Bounds {
+    origin: Point { x: DevicePixels(0), y: DevicePixels(0) },
+    size: Size { width: DevicePixels(1), height: DevicePixels(1) },
+};
+
+impl PlatformTextSystem for Letters {
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        let mut layout = NoopTextSystem.layout_line(text, font_size, runs);
+        for run in &mut layout.runs {
+            let letter = |glyph: &ShapedGlyph| GlyphId(text[glyph.index..].chars().next().unwrap() as u32);
+            let glyphs = run.glyphs.iter().map(|glyph| ShapedGlyph { id: letter(glyph), ..glyph.clone() }).collect();
+            *run = ShapedRun { font_id: run.font_id, glyphs };
+        }
+        layout
+    }
+
+    fn glyph_raster_bounds(&self, _: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        Ok(ONE_PIXEL)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        _: &RenderGlyphParams,
+        bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        Ok((bounds.size, vec![0; 4]))
+    }
+
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        NoopTextSystem.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        vec!["Arial".into(), "DejaVu Sans Mono".into(), "Ubuntu Mono".into()]
+    }
+
+    /// Fails for other fonts than that of the window and the one the editor should pick.
+    fn font_id(&self, font: &Font) -> Result<FontId> {
+        if *font == TextStyle::default().font() {
+            return NoopTextSystem.font_id(font);
+        }
+        assert_eq!(*font, Font { features: FontFeatures::disable_ligatures(), ..gpui::font("DejaVu Sans Mono") });
+        NoopTextSystem.font_id(font)
+    }
+
+    fn font_metrics(&self, font: FontId) -> FontMetrics {
+        NoopTextSystem.font_metrics(font)
+    }
+
+    fn typographic_bounds(&self, font: FontId, glyph: GlyphId) -> Result<Bounds<f32>> {
+        NoopTextSystem.typographic_bounds(font, glyph)
+    }
+
+    fn advance(&self, font: FontId, glyph: GlyphId) -> Result<Size<f32>> {
+        NoopTextSystem.advance(font, glyph)
+    }
+
+    fn glyph_for_char(&self, font: FontId, character: char) -> Option<GlyphId> {
+        NoopTextSystem.glyph_for_char(font, character)
+    }
+
+    fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
+        NoopTextSystem.recommended_rendering_mode(font, size)
+    }
+}
+
+impl PlatformAtlas for Letters {
+    fn get_or_insert_with<'a>(
+        &self,
+        key: AtlasKey,
+        _: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
+    ) -> Result<Option<AtlasTile>> {
+        let texture_id = AtlasTextureId { index: 0, kind: key.texture_kind() };
+        let AtlasKey::Glyph(glyph) = key else { panic!("only text is painted") };
+        Ok(Some(AtlasTile { texture_id, tile_id: TileId(glyph.glyph_id.0), padding: 0, bounds: ONE_PIXEL }))
+    }
+
+    fn remove(&self, _: &AtlasKey) {}
+
+    fn remove_where(&self, _: &mut dyn FnMut(&AtlasKey) -> bool) {}
+
+    fn texture_bytes(&self, _: AtlasTextureId) -> usize {
+        0
+    }
+
+    fn take_glyphs_invalidated(&self) -> bool {
+        false
+    }
+}
