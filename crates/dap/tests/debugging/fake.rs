@@ -189,6 +189,20 @@ fn an_answer_of_the_wrong_shape_fails_only_that_request() {
     assert_eq!(user.ask(DebugRequest::Launch(program())), failed("a program is already being debugged"));
 }
 
+/// The program shares the adapter's error output, so the adapter's last words are complete only once the program is gone too.
+#[test]
+fn an_adapter_that_dies_takes_its_program_along() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("program:{}", listener.local_addr().unwrap());
+    let mut user = launch(&[&address, "stackTrace:die"]);
+    let _adapter = listener.accept().unwrap().0;
+    let mut program = listener.accept().unwrap().0;
+    let reason = failed("the debugger stopped working\nI feel unwell");
+    assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), reason);
+    // This returns once the program is gone.
+    let _ = program.read_to_end(&mut Vec::new());
+}
+
 /// The debugger holds the program, so neither ends by itself.
 #[test]
 fn stopping_a_frozen_adapter_ends_it_and_its_program() {

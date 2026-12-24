@@ -19,9 +19,10 @@ js_debug=https://github.com/microsoft/vscode-js-debug/releases/download/v1.151.0
 # download URL SUM FILE
 download() {
   curl --fail --silent --show-error --location --retry 3 --output "$3" "$1"
-  # macOS has only the second of these.
-  if command -v sha256sum > /dev/null; then echo "$2  $3" | sha256sum --check
-  else echo "$2  $3" | shasum -a 256 --check; fi
+  if [[ $(sha256sum "$3") != "$2 "* ]]; then
+    echo "$3 is not the file we expected" >&2
+    exit 1
+  fi
 }
 
 # Makes the programs of a folder available to later steps.
@@ -31,7 +32,7 @@ add_path() {
 
 install_zig() {
   download "$zig-$1-0.17.1.$2" "$3" "zig.$2"
-  if [[ $2 == zip ]]; then unzip -q zig.zip; else tar -xf "zig.$2"; fi
+  if [[ $2 == zip ]]; then python -m zipfile -e zig.zip .; else tar -xf "zig.$2"; fi
   add_path "zig-$1-0.17.1"
 }
 

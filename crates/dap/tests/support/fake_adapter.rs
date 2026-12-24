@@ -133,7 +133,8 @@ fn say(message: Value) {
 }
 
 fn start(address: &str) -> u32 {
-    Command::new(env::current_exe().unwrap()).args(["run", address]).spawn().unwrap().id()
+    // As with the real ones, only the adapter's messages may go to its output.
+    Command::new(env::current_exe().unwrap()).args(["run", address]).stdout(Stdio::null()).spawn().unwrap().id()
 }
 
 /// Runs this program again for the connection, and carries the messages.

@@ -377,6 +377,10 @@ impl Debugger {
     fn adapter_ended(&mut self) {
         self.in_control = false;
         if let (None, Some(process)) = (&self.over, &mut self.process) {
+            // The program goes first, because it may hold the adapter's error output open.
+            if let Some(pid) = self.pid.take() {
+                kill_program(pid);
+            }
             let reason = process.last_words();
             self.finish(&reason);
         }
