@@ -1,7 +1,8 @@
 # Working on superedit
 
 superedit is a code editor in Rust. [docs/tour.md](docs/tour.md) shows how it works, [docs/spec.md](docs/spec.md) says what it must do,
-[docs/design.md](docs/design.md) says how each part is built and in which order, and [docs/look.md](docs/look.md) says how it looks and which key does what.
+[docs/design.md](docs/design.md) says how each part is built and in which order, [docs/look.md](docs/look.md) says how it looks and which key does what,
+and [docs/plan.md](docs/plan.md) says what comes before the release and which promises on speed and memory hold.
 
 ## Crates
 

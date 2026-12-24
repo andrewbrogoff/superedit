@@ -43,16 +43,16 @@ A Rust command line tool that reads a FastAPI app and works out each response sh
 and reports fields the JS uses that the API does not return. Go ahead with the index only if it finds real mismatches with few false alarms.
 
 ## This delivery (owner's instructions)
-- MVP but production ready.
+- Highly polished, as good as a tool that people gladly pay for (since 2026-12-24; before that, a minimal version that is ready for production). [plan.md](plan.md) says what that means.
 - Council: gpt-6.3-astra, claude-opus-5.6, claude-fable-5.2. They agree on the design before anything is built.
   Open questions are debated; what debate cannot settle goes to the owner.
 - The design and every PR score 9.9/10 or greater from each council member.
 - No bloat: fewest crates, dependencies, types and lines that meet the milestones. A reviewer asking for more must name the
-  milestone or data-loss, security or correctness failure it prevents. Needless code lowers the score.
+  milestone or data-loss, security or correctness failure it prevents, or what a daily user runs into without it. Needless code lowers the score.
 - Code is very readable and well documented: plain names, short functions, module docs that say what and why, a doc comment
   on every public item, and comments for reasons rather than restating code.
 - Type and memory safe wherever possible. Core invariants formalized in Lean, as a development check only; users never need it.
-- Syntax highlighting is required in the MVP.
+- Syntax highlighting is required.
 
 ### Owner decisions (2026-12-23)
 - If the backend is force-killed while debugging, the debugged program is ended too, by its process ID.
@@ -62,6 +62,9 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
 - When a language server cannot see the whole project, a rename still runs, with a clear warning that other files were not checked and how to fix that.
 - clangd's stale index after a header's type alias changes is an accepted, documented limit. The index is not rebuilt for it.
 - superedit is familiar to people who come from JetBrains' tools, but has a look of its own: three themes to choose from, each dark and light (2026-12-24). [look.md](look.md) says how.
+- Searching the whole project is part of the first release. The terminal stays in step 3 (2026-12-24).
+- Typing never waits for the disk. If the interface crashes while the disk is stuck, the letters typed in that moment can be lost (2026-12-24).
+- Installers are signed only with what is free, so the macOS version is not signed (2026-12-24).
 - The licence is GPL 3.0 or later. If a dependency or borrowed code does not comply with it or with these rules, we write our own.
 - Code is cheap. Any code in this repo may be rewritten or replaced freely, as long as the result is properly validated.
 - Every crate has at least 95% line coverage, from real tests and fuzzers. Coverage is a floor, not the goal.
