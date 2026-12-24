@@ -1,6 +1,7 @@
 //! Tests of the whole window through GPUI's own test window, with real keys and clicks.
 //!
-//! Most use a [`fake`] backend, which does nothing until the test says so. The tests in `real` use the real one with real files.
+//! Most use a [`fake`] backend, which does nothing until the test says so. The tests in `real` use the real one with real files, and those
+//! in `languages` also real language servers.
 
 mod buttons;
 mod changes;
@@ -9,10 +10,13 @@ mod completion;
 mod definition;
 mod fake;
 mod keys;
+mod languages;
 mod panel;
 #[path = "../shared/picture.rs"]
 mod picture;
 mod problems;
+#[path = "../../../backend/tests/language/project.rs"]
+mod project;
 mod questions;
 mod random;
 mod real;

@@ -3,6 +3,7 @@
 //! In this file the test plays the language servers, so it can make them hang and die. [`real`] talks to the real ones.
 
 mod fake;
+mod project;
 mod real;
 #[path = "../support/mod.rs"]
 mod support;
