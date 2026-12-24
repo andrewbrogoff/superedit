@@ -663,14 +663,19 @@ fn python_with_a_project_below_the_open_folder_warns_if_it_has_a_src() {
     rename_with_warning(&mut start(below_src, &inner), below_src, warning, &[below_src]);
     start(flat, &[]).rename_everywhere(flat, "foo", "bar", &[flat, "server/tests/test_a.py"]);
 
-    // The warning says that ty finds everything if the package is installed. That is a file with the path of its `src`.
+    // The warning says when ty finds everything. An editable package is installed as a file with the path of its `src`.
     let (installed, src) = match cfg!(windows) {
         true => (".venv/Lib/site-packages/server.pth", "../../../server/src"),
         false => (".venv/lib/python3.14/site-packages/server.pth", "../../../../server/src"),
     };
     let environment = [(".venv/pyvenv.cfg", "home = /\nversion_info = 3.14.0\n"), (installed, src)];
     let files = [below_src, "server/tests/test_a.py"];
-    rename_with_warning(&mut start(below_src, &environment), below_src, "is installed in", &files);
+    rename_with_warning(
+        &mut start(below_src, &environment),
+        below_src,
+        "unless all packages are installed as editable",
+        &files,
+    );
 }
 
 /// The folder `app` uses `lib`, but has a project of its own. The server that is asked about `lib` does not look there.
