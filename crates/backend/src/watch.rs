@@ -5,7 +5,7 @@
 //!
 //! For Git it only tells that something changed, see [`GIT_FILES`].
 //!
-//! What tools write for themselves is left out, see [`Watch::is_ignored`].
+//! What tools write for themselves is left out, see [`is_ignored`].
 //! Links to folders inside the open folder are not followed. A link to a file gets the stamp of the file it leads to, but only when
 //! the link itself changes.
 
@@ -226,11 +226,11 @@ impl Watch {
             if came_or_went
                 && path != self.folder
                 && let Some(parent) = path.parent()
-                && !self.is_ignored(parent)
+                && !is_ignored(&self.folder, parent)
             {
                 folders.insert(parent.to_path_buf());
             }
-            if self.is_ignored(&path) {
+            if is_ignored(&self.folder, &path) {
                 continue;
             }
             let is_folder = path.is_dir();
@@ -258,18 +258,6 @@ impl Watch {
     /// The folders between a path and the open folder.
     fn folders_above<'a>(&self, path: &'a Path) -> impl Iterator<Item = &'a Path> {
         path.ancestors().take_while(|folder| *folder != self.folder).skip(1)
-    }
-
-    /// Whether a path belongs to what tools write for themselves: `.git`, `.cache`, `.zig-cache` and Cargo's `target`.
-    fn is_ignored(&self, path: &Path) -> bool {
-        path.ancestors().take_while(|part| *part != self.folder).any(|part| {
-            match part.file_name().and_then(|name| name.to_str()) {
-                Some(".git" | ".cache" | ".zig-cache") => true,
-                // Other projects may keep their own files in a folder with this name. Cargo marks the ones it makes.
-                Some("target") => part.join("CACHEDIR.TAG").exists(),
-                _ => false,
-            }
-        })
     }
 
     fn report(&self, folders: BTreeSet<PathBuf>, files: BTreeSet<PathBuf>) {
@@ -302,6 +290,18 @@ impl Watch {
             let _ = self.send.send(ToUi::Event(event));
         }
     }
+}
+
+/// Whether a path in the open folder belongs to what tools write for themselves: `.git`, `.cache`, `.zig-cache` and Cargo's `target`.
+pub fn is_ignored(open_folder: &Path, path: &Path) -> bool {
+    path.ancestors().take_while(|part| *part != open_folder).any(|part| {
+        match part.file_name().and_then(|name| name.to_str()) {
+            Some(".git" | ".cache" | ".zig-cache") => true,
+            // Other projects may keep their own files in a folder with this name. Cargo marks the ones it makes.
+            Some("target") => part.join("CACHEDIR.TAG").exists(),
+            _ => false,
+        }
+    })
 }
 
 /// Messages can only name paths that are valid Unicode. Others cannot be opened anyway.

@@ -57,22 +57,32 @@ fn it_shows_the_line_ending_that_enter_would_write() {
 }
 
 #[test]
-fn without_a_document_it_is_empty() {
+fn without_a_document_it_has_only_the_buttons() {
     let mut screen = Fake::with_files(&[("a", "a")]).open(&empty_folder("status"));
     assert!(!screen.sees("caret:1:1") && !screen.sees("ending:LF"));
+    assert!(screen.sees("button:Theme: Slate"));
+    let window = screen.cx.update(|window, _| window.viewport_size().width);
+    let right = screen.cx.debug_bounds("button:Mode: System").unwrap().right();
+    assert!(right <= window && right > window - px(40.0), "the buttons stay at the right, not at {right} of {window}");
 }
 
-/// A name as long as a file system allows pushes nothing out of a small window.
+/// A name as long as a file system allows, and a long file, push nothing out of the smallest window.
 #[test]
 fn long_names_leave_room_for_everything_else() {
     let name = "long".repeat(60);
-    let (_, mut screen) = open(&format!("{name}/{name}"), "1");
-    screen.type_text("2");
-    let window = size(px(420.0), px(260.0));
+    let (_, mut screen) = open(&format!("{name}/{name}"), &"\r\n".repeat(1000));
+    screen.press("ctrl-end").type_text(&"1".repeat(101));
+    let window = ui::LEAST_SIZE;
     screen.cx.simulate_resize(window);
-    for part in
-        [&format!("path:project / {name} / {name}"), "caret:1:2", "ending:LF", "button:Files", "button:New file"]
-    {
+    for part in [
+        &format!("path:project / {name} / {name}"),
+        "caret:1001:102",
+        "ending:CRLF",
+        "button:Theme: Slate",
+        "button:Mode: System",
+        "button:Files",
+        "button:New file",
+    ] {
         let bounds = screen.cx.debug_bounds(part.to_string().leak()).unwrap();
         assert!(bounds.left() >= px(0.0) && bounds.right() <= window.width, "{part} is at {bounds:?}");
         assert!(bounds.bottom() <= window.height, "{part} is at {bounds:?}");
@@ -129,6 +139,17 @@ fn the_tab_in_front_stays_in_view() {
     can_be_closed(&mut screen, "count.rs");
     screen.press("alt-1"); // The panel takes some of the room.
     can_be_closed(&mut screen, "count.rs");
+}
+
+/// The themes have different room between the tabs.
+#[test]
+fn the_tab_in_front_stays_in_view_in_another_theme() {
+    let (_, mut screen) = open_all(&["first.rs", "second.rs", "third.rs"], 420.0);
+    for theme in [ui::ThemeName::Dusk, ui::ThemeName::Slate, ui::ThemeName::Paper, ui::ThemeName::Slate] {
+        screen.cx.update(|_, cx| ui::choose(ui::Choice { theme, ..Default::default() }, cx));
+        screen.cx.run_until_parked();
+        can_be_closed(&mut screen, "third.rs");
+    }
 }
 
 #[test]

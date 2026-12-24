@@ -173,7 +173,7 @@ pub enum Response {
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
     GitChanged,                                                  // ask again: branch, last commit or staging area
-    Diagnostics { path: String, items: Vec<Diagnostic> },        // replaces the file's list
+    Diagnostics { tool: String, path: String, items: Vec<Diagnostic> }, // replaces what this tool found in the file
     Tool { name: String, state: ToolState },
     DebugStarted { pid: Option<u32> },                           // None when the debugger does not say, as js-debug does not
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
@@ -287,11 +287,17 @@ impl Repo {
   ty misses the users of a `src` below the open folder that has no `pyproject.toml` next to it.
   Every editor with these servers has the same limits. Naming all files that still contain the old name was measured and rejected: in our own code, 94% of
   the local names are also in other files, half of those in 25 or more. These limits go in the user documentation.
+  If another program puts a different text into a file that is not open and gives it exactly its old time, as tools that restore times do, a rename can
+  edit the wrong place in it. ty compares only the time, so it does not notice later either.
 - **Known clangd limit, accepted by the owner:** after a type alias changes in a header, files that include it keep their old meaning in clangd's index,
   so a rename can pick the wrong callers. If the new class also has the new name, nothing reports an error. Edited files open as unsaved tabs, so the user can check them first. This goes in the user documentation.
 - **A rename applies only to the text it was made for.** `lsp` stamps each unopened file when the answer arrives. The interface compares that with what it
   reads, and one mismatch rejects the whole rename as `Stale`. So does a change notice for any named file while the request runs,
   and a change to any open document, because the answer may be from before it.
+  A stamp alone is not enough, because the server may still know an older text than the one on disk: the watcher reports a change after 50 ms or
+  more. So the backend looks through the folder before each rename, compares the size and time of every file with what it knew, and tells the server.
+  When the answer is there, it compares only the files that the answer names. A second look at all files would not help: a file that starts to use
+  the old name after the question is missed just as if it had done so after the answer.
 - **Staging uses `git apply --cached`, as `git add -p` does.** Git applies its own filters, so CRLF settings just work.
 - **To unstage, we ask Git for the diff that would undo what is staged** (`git diff --cached -R`). The panel shows that same diff with added
   and removed swapped, so hunk 2 on screen is hunk 2 in the patch. From there staging and unstaging are the same: one pure function drops the hunks
@@ -316,7 +322,8 @@ impl Repo {
 `output` writes a message to the pipe. `app` provides it, so that it also sees which program is being debugged.
 
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
-One file each for language, Git and debug requests; until their panel PRs land, language and debug answer `Unsupported`.
+One file each for language, Git and debug requests; until its panel PR lands, debug answers `Unsupported`.
+Each language has a thread of its own. A language server that ended is started again for the next text or question, but not after three in a row that answered nothing.
 It watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
 file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are, and tells
 `GitChanged` when `HEAD`, `index`, `logs/HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:

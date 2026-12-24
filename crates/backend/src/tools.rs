@@ -9,7 +9,7 @@
 //! That is needed for tools that are not on `PATH`, and on macOS, where apps do not get the `PATH` of the terminal.
 //! The opened folder is never searched, because a stranger's project could bring its own program.
 
-use protocol::ToolCommand;
+use protocol::{Failure, ToolCommand};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -18,15 +18,16 @@ use std::path::Path;
 
 /// Finds out how to start a tool: the user's own setting for `name`, or else the program `name` on `PATH` with `args`.
 ///
-/// The error tells the user what is wrong.
-pub fn find_tool(name: &str, args: &[&str]) -> Result<ToolCommand, String> {
+/// The failure is `Unsupported` if there is no such program, and `Failed` if the user's setting is wrong.
+pub fn find_tool(name: &str, args: &[&str]) -> Result<ToolCommand, Failure> {
     let usual_command = || [&[name], args].concat().into_iter().map(String::from).collect();
-    let command = users_command(name)?.unwrap_or_else(usual_command);
-    let (program, args) = command.split_first().ok_or(format!("tools.json gives no program for {name}"))?;
+    let command = users_command(name).map_err(Failure::Failed)?.unwrap_or_else(usual_command);
+    let no_program = || Failure::Failed(format!("tools.json gives no program for {name}"));
+    let (program, args) = command.split_first().ok_or_else(no_program)?;
     let program = if Path::new(program).is_absolute() {
         program.clone()
     } else {
-        find_on_path(program).ok_or(format!("{program} was not found on PATH"))?
+        find_on_path(program).ok_or_else(|| Failure::Unsupported(format!("{program} was not found on PATH")))?
     };
     Ok(ToolCommand { program, args: args.to_vec() })
 }

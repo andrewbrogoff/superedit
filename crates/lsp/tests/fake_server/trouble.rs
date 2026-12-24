@@ -353,16 +353,15 @@ fn what_cannot_be_started_says_why() {
     };
     let root = folder.root().to_str().unwrap();
     let unknown = start("emacs", root);
-    assert!(matches!(&unknown, Some(Failure::Unsupported(reason)) if reason.contains("emacs")), "{unknown:?}");
+    assert!(matches!(&unknown, Some(Failure::Failed(reason)) if reason.contains("emacs")), "{unknown:?}");
     // Names only count as a whole, with an optional version.
-    assert!(matches!(start("typescript", root), Some(Failure::Unsupported(_))));
-    for (program, root, reason) in [
-        (folder.path("clangd-23"), root, "could not be started"),
-        ("ty".into(), &*folder.path("missing"), "is not a folder"),
-        ("ty".into(), "relative", "is not a folder"),
-    ] {
-        let failure = start(&program, root);
-        assert!(matches!(&failure, Some(Failure::Failed(text)) if text.contains(reason)), "{failure:?}");
+    assert!(matches!(start("typescript", root), Some(Failure::Failed(_))));
+    // Only here it helps to install the program.
+    let broken = start(&folder.path("clangd-23"), root);
+    assert!(matches!(&broken, Some(Failure::Unsupported(text)) if text.contains("could not be started")), "{broken:?}");
+    for root in [&*folder.path("missing"), "relative"] {
+        let failure = start("ty", root);
+        assert!(matches!(&failure, Some(Failure::Failed(text)) if text.contains("is not a folder")), "{failure:?}");
     }
 }
 

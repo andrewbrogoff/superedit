@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 git.workspace = true
+lsp.workspace = true
 notify = "9"
 protocol.workspace = true
 serde_json.workspace = true
@@ -25,3 +26,10 @@ proptest = "1"
 [[test]]
 name = "process"
 harness = false
+
+# In the tests of language servers, this plays both the backend and the servers.
+[[bin]]
+name = "backend-or-fake-server"
+path = "tests/language/program.rs"
+test = false
+doc = false

@@ -174,8 +174,10 @@ pub enum Event {
     /// It is only sent for a trusted folder. Commits inside a submodule, or another repository below the open folder, are not told,
     /// so the marks of the open files must be asked for again when the window gets the focus.
     GitChanged,
-    /// The problems found in one file. They replace all earlier ones for that file.
+    /// The problems that one tool found in one file. They replace those that the same tool found there before, and no others.
     Diagnostics {
+        /// The tool's name, as in [`Event::Tool`].
+        tool: String,
         /// The file's path.
         path: String,
         /// The problems.

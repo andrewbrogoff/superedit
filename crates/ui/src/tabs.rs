@@ -4,11 +4,12 @@ use crate::button::{button, choosable, sign_button};
 use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, CloseTab, FilesPanel, NextButton, NextTab, PreviousButton, PreviousTab};
-use crate::theme::theme;
+use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{
-    App, ClickEvent, Context, Entity, Focusable, Pixels, Render, Role, Stateful, Window, div, prelude::*, px, rgb,
+    App, ClickEvent, Context, Entity, Focusable, FontWeight, Pixels, Render, Role, Stateful, Window, div, prelude::*,
+    px, rgb,
 };
 use std::path::Path;
 
@@ -22,6 +23,8 @@ pub(crate) struct TabsInView {
     window_width: Pixels,
     /// It takes room from the tabs.
     panel_width: Option<Pixels>,
+    /// Its title may be bold, and the room between the tabs differs.
+    shape: TabInFront,
     /// The title and the mark of each tab.
     labels: Vec<(String, &'static str)>,
 }
@@ -74,6 +77,9 @@ impl Render for Workspace {
             .text_color(rgb(theme.text))
             .text_size(px(13.0))
             .key_context(keys::WORKSPACE)
+            // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
+            .capture_key_down(|_, _, cx| cx.propagate())
+            .on_modifiers_changed(keys::end_alt_code)
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::close_active))
@@ -110,6 +116,7 @@ impl Workspace {
             closing: self.editors.iter().position(has_keyboard),
             window_width: window.viewport_size().width,
             panel_width: self.panel_width(window),
+            shape: theme(cx).tab_in_front,
             labels: labels.collect(),
         };
         if self.tabs_in_view != now {
@@ -124,8 +131,13 @@ impl Workspace {
         let column = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(theme.background));
         if let Some(editor) = self.editor() {
             let tabs: Vec<_> = (0..self.editors.len()).map(|index| self.render_tab(index, cx)).collect();
-            let bar = div().id("tabs").role(Role::TabList).h(px(36.0)).px(px(6.0)).flex().flex_none().items_center();
-            let bar = bar.gap_1().overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
+            let bar = div().id("tabs").role(Role::TabList).h(px(36.0)).flex().flex_none().items_center();
+            let bar = match theme.tab_in_front {
+                TabInFront::Rounded => bar.px(px(6.0)).gap_1(),
+                TabInFront::Underlined => bar.border_b_1().border_color(rgb(theme.border)),
+                TabInFront::Joined => bar.items_end().bg(rgb(theme.panel)),
+            };
+            let bar = bar.overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
             return column.child(bar).child(div().flex_1().min_h_0().pt(px(6.0)).child(editor.clone()));
         }
         let is_open = self.store.is_some();
@@ -157,7 +169,21 @@ impl Workspace {
                 cx.stop_propagation(); // Or the click would show the tab first.
                 workspace.close_tab(&closing, window, cx);
             }));
-        choosable(div().id(("tab", editor.entity_id())), is_active, cx)
+        let shape = div().id(("tab", editor.entity_id()));
+        let shape = match theme.tab_in_front {
+            TabInFront::Joined => shape.h(px(31.0)).rounded_t_lg(),
+            _ => shape.h(px(26.0)).rounded_md(),
+        };
+        let shape = match theme.tab_in_front {
+            TabInFront::Underlined if is_active => {
+                // A border would push the title up.
+                let line = div().absolute().bottom_0().left_0().w_full().h(px(1.0)).bg(rgb(theme.text));
+                shape.font_weight(FontWeight::SEMIBOLD).child(line)
+            }
+            TabInFront::Joined if is_active => shape.bg(rgb(theme.background)),
+            _ => choosable(shape, is_active, cx),
+        };
+        shape
             .debug_selector(|| format!("tab:{title}"))
             .role(Role::Tab)
             .aria_label(format!("{title} {mark}"))
@@ -167,10 +193,8 @@ impl Workspace {
             .max_w_full()
             .items_center()
             .gap_2()
-            .h(px(26.0))
             .pl(px(12.0))
             .pr(px(4.0))
-            .rounded_md()
             .cursor_pointer()
             .text_color(rgb(if is_active { theme.text } else { theme.faint_text }))
             .child(

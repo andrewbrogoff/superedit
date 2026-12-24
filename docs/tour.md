@@ -10,14 +10,17 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The backend cannot use language servers or debuggers yet. The crates for them are ready.
+The backend uses language servers and Git, but the window does not ask them anything yet. The backend cannot use debuggers yet. The crate for them is ready.
 
 ## Starting the program
 
 1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) checks the folder and
    finds the place for unsaved text. If something is wrong with them, the reason is printed and no window opens. Then `main` calls `ui::run`.
-2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. If there is no screen or no
-   graphics driver, it prints the reason and ends.
+   On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. That needs Windows 11 24H2
+   or newer. After a start from Explorer nobody would see the reason, so `tell_without_window` opens a terminal for it.
+2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. `window_options` puts it
+   in the middle of the main screen, unless the system names none, as on Wayland. Then GPUI chooses the size, and Wayland the place.
+   If there is no screen or no graphics driver, it prints the reason and ends.
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
@@ -126,12 +129,15 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
 
-## Changing between dark and light
+## Choosing a theme, dark or light
 
 1. The system says at the start and after each change whether it wants a dark or a light window. A Linux desktop may say it a moment later, or never.
    Until then the window is light.
-2. The `Workspace` passes that on to `set_appearance` in [`theme`](../crates/ui/src/theme.rs), which chooses one of the two themes and has the window drawn again.
-3. All colours are in that file. Whatever is drawn calls `theme` for them each time and keeps none, so no old colour can stay on the screen.
+2. The `Workspace` passes that on to `set_appearance` in [`theme`](../crates/ui/src/theme.rs), which notes it and has the window drawn again.
+3. `theme` in the same file picks one of six sets of colours: three themes, each dark and light. If the user chose `Dark` or `Light`, it does not
+   matter what the system wants. Whatever is drawn calls `theme` each time and keeps no colour, so no old colour can stay on the screen.
+4. A click on one of the two buttons in the [`status`](../crates/ui/src/status.rs) bar calls `choose` in `theme` with the next choice.
+   [`state_file`](../crates/ui/src/state_file.rs) then keeps it in a small file, which `Workspace::new` reads at the next start.
 
 ## Getting unsaved text back after a crash
 
@@ -143,8 +149,9 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    text, and `watch_journals` starts the journal again every two seconds until that works.
 3. When the document is saved, `Journal::delete` removes all this. If the user typed on during the save, `Journal::replace` starts a second
    file from the current text instead. The thread deletes the first file once the second is on the disk.
-4. After a crash the system frees the lock. The next window that opens the same folder calls [`Journals::recover`](../crates/journal/src/recovery.rs),
-   which looks for journals that nobody has locked.
+4. After a crash the system frees the lock. A window that opens the same folder after that calls [`Journals::recover`](../crates/journal/src/recovery.rs),
+   which looks for journals that nobody has locked. The lock can stay for a moment, while the disk still takes what the thread gave it.
+   A window that opens just then does not show the text, but one that opens later does.
 5. `replay` takes the text in the first line and makes each change again. It stops at a line that is cut off, which is an edit that never reached the screen.
 6. If a complete line makes no sense, the file is damaged. A copy is kept, and `recover` says where, so that the interface can tell the user.
    Damage that still reads as a valid change is not noticed.
@@ -260,19 +267,31 @@ The backend will call this crate when the user starts the debugger. It already w
 
 ## Asking a language server
 
-A language server is a separate program that knows one programming language. The backend will run a `Client` for each language in use.
+A language server is a separate program that knows one programming language. The backend runs one for each language in use.
 As an example, someone renames a function in a Rust file.
 
-1. [`Client::start`](../crates/lsp/src/lib.rs) runs `rust-analyzer` and starts a thread for its [`Session`](../crates/lsp/src/session.rs).
-   Everything below happens in that thread. [`Process`](../crates/lsp/src/process.rs) moves the bytes, on threads of its own.
-2. `Client::sync` passes on each document's newest text, and `Client::request` the question: this place, this new name.
-3. The session puts the question in `waiting`. A server that is asked for a rename too early misses files without a word, so
+1. The interface sends each text it opens or changes as `Sync`. [`Language`](../crates/backend/src/language.rs) sees by the ending of the name
+   that the file is Rust, and puts the text into the `Inbox` for Rust. If older text of the same document is still there, this replaces it.
+2. Each language has a thread, which runs [`Server`](../crates/backend/src/language/server.rs). It takes everything out of its inbox at once.
+   The first text in a folder that the user trusts makes it look for `rust-analyzer` and call [`Client::start`](../crates/lsp/src/lib.rs).
+   If the program is not there, the user is told once how to install it.
+3. The question arrives as `Request::Language`. If the server has ended meanwhile, `start_if_needed` starts another one first, unless three in a row ended
+   without answering anything. Before a rename, `prepare_rename` looks through the whole folder and tells the server what changed on disk,
+   because the watcher needs a moment for that. C, C++ and Zig also get a new server, because theirs lose track of files.
+   Then `Client::request` passes on the question: this place, this new name.
+4. The rest happens in the thread of a [`Session`](../crates/lsp/src/session.rs). [`Process`](../crates/lsp/src/process.rs) moves the bytes, on threads of its own.
+   The session puts the question in `waiting`. A server that is asked for a rename too early misses files without a word, so
    [`Server`](../crates/lsp/src/server.rs) decides when this one is ready. That is the part where the five servers differ most.
-4. When it is time, the question moves to `calls` and goes to the server. Whatever happens now, it gets exactly one answer:
+5. When it is time, the question moves to `calls` and goes to the server. Whatever happens now, it gets exactly one answer:
    the server's, or the reason why there is none.
-5. The server answers with a list of places. [`answer::read`](../crates/lsp/src/answer.rs) checks that each exists in the current text of its file,
+6. The server answers with a list of places. [`answer::read`](../crates/lsp/src/answer.rs) checks that each exists in the current text of its file,
    and refuses the whole answer otherwise. The session also refuses it if one of those files has changed since the question.
-6. The interface gets the edits of each file, together with the version of the text they belong to. If the server could not see the whole
-   project, a warning says so.
+7. `pass_on` in `Server` sends the answer to the interface: the edits of each file, together with the version of the text they belong to.
+   If one of the files is no longer as it was when `prepare_rename` looked, the answer is `Stale` instead.
+   If the server could not see the whole project, a warning says so. The note that other parts of the open folder may have been missed
+   comes only the first time.
+
+The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
+only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.

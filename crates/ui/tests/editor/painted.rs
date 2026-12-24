@@ -2,9 +2,9 @@
 
 use crate::picture::{Glyph, Studio};
 use crate::screen::{COLUMN, LINE, document, press_key};
-use gpui::{Focusable, Hsla, Rgba, WindowAppearance, px, size};
+use gpui::{Focusable, Hsla, Rgba, px, size};
 use text::Buffer;
-use ui::{Editor, Language};
+use ui::{Choice, Editor, Language};
 
 /// One character on the screen, in lines and columns from the upper left corner of the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,20 +19,20 @@ pub struct Painted {
 
 /// Shows a document in a window of ten lines, and returns every character that was painted, line by line.
 pub fn paint(text: &str, language: Option<Language>, width: f32) -> Vec<Painted> {
-    paint_after("", WindowAppearance::Light, text, language, width)
+    paint_after("", Choice::default(), text, language, width)
 }
 
-/// The same after some keys were pressed, on a system that wants a dark or a light window.
+/// The same after some keys were pressed, in one of the themes.
 pub fn paint_after(
     keys: &'static str,
-    appearance: WindowAppearance,
+    choice: Choice,
     text: &str,
     language: Option<Language>,
     width: f32,
 ) -> Vec<Painted> {
     let mut studio = Studio::new();
     studio.cx.update(ui::bind_keys);
-    studio.cx.update(|cx| ui::set_appearance(appearance, cx));
+    studio.cx.update(|cx| ui::choose(choice, cx));
     let buffer = Buffer::new(text).unwrap();
     let window = studio.cx.open_window(size(px(width), px(10.0 * LINE)), |window, cx| {
         let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
@@ -49,7 +49,7 @@ pub fn paint_after(
     painted
 }
 
-fn in_columns(Glyph { character, place, colour, behind }: Glyph) -> Painted {
+fn in_columns(Glyph { character, place, colour, behind, .. }: Glyph) -> Painted {
     let column = (f32::from(place.x) / COLUMN).round() as usize;
     Painted { line: (f32::from(place.y) / LINE) as usize, column, character, colour, behind }
 }
