@@ -91,8 +91,13 @@ jobs:
       - run: python3 ci/coverage.py coverage-*.lcov
 
   # Breaks the changed code on purpose, one small way at a time. The tests must notice each time.
+  # A large change has hundreds of ways, so four machines share them.
   mutants:
     if: github.event_name == 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
@@ -112,12 +117,12 @@ jobs:
       # Exit code 3 means a break made a test hang, which is a way of noticing it. That code also hides unnoticed breaks,
       # so the list of those is checked separately.
       - run: |
-          xvfb-run -a cargo mutants --in-diff changes.diff --in-place || test $? -eq 3
+          xvfb-run -a cargo mutants --in-diff changes.diff --in-place --shard ${{ matrix.part }}/4 || test $? -eq 3
           test ! -s mutants.out/missed.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: mutants
+          name: mutants-${{ matrix.part }}
           path: mutants.out
 
   # Feeds random input to everything that reads outside data.
