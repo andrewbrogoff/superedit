@@ -1,15 +1,14 @@
 //! What is painted: lines, their numbers, carets and selections.
 
 use crate::painted::{Painted, paint, rows};
+use crate::picture::contrast;
 use crate::screen::{LINE, Screen};
-use gpui::{px, size};
+use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use ui::Language;
 #[cfg(target_os = "linux")]
 use {
-    crate::screen::document,
-    gpui::{
-        Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, point, prelude::*,
-    },
+    crate::screen::{CARET, document},
+    gpui::{Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, prelude::*},
     proptest::prelude::*,
     std::sync::Arc,
     text::{Buffer, Selection},
@@ -127,22 +126,22 @@ fn the_view_follows_the_caret() {
     screen.press("up");
     assert_eq!(screen.carets(), [(0, 0)], "scrolled up by one line");
     screen.press("end");
-    // 400 pixels are 47.6 columns. Six are for the line numbers, and one stays free beside the caret.
-    assert_eq!(screen.carets(), [(0, 41)]);
+    // 400 pixels are 51.3 columns. Six are for the line numbers, and one stays free beside the caret.
+    assert_eq!(screen.carets(), [(0, 44)]);
     screen.press("left");
-    assert_eq!(screen.carets(), [(0, 40)]);
+    assert_eq!(screen.carets(), [(0, 43)]);
     screen.press("home");
     assert_eq!(screen.carets(), [(0, 0)]);
-    let edge = screen.place(0, 41.0);
+    let edge = screen.place(0, 44.0);
     screen.click(edge, Default::default()).press("right right");
-    assert_eq!(screen.carets(), [(0, 41)], "scrolled no further than needed");
+    assert_eq!(screen.carets(), [(0, 44)], "scrolled no further than needed");
 }
 
 #[test]
 fn a_line_at_the_edge_can_be_partly_in_view() {
     let mut screen = Screen::with("|a\nb\nc\nd", None, size(px(400.0), px(2.5 * LINE)));
     screen.press("ctrl-end");
-    assert_eq!(screen.carets(), [(2, 1)], "from 30 to 50 pixels");
+    assert_eq!(screen.carets(), [(2, 1)], "from 33 to 55 pixels");
     screen.press("up up");
     assert_eq!(screen.carets(), [(0, 1)]);
 }
@@ -168,15 +167,32 @@ fn each_line_has_its_own_colours() {
     let painted = paint("// note\nlet a = 1;", Some(Language::Rust), WIDTH);
     let colour_of = |character| painted.iter().find(|painted| painted.character == character).unwrap().colour;
     assert_eq!(colour_of('/'), colour_of('n'));
-    assert_eq!(colour_of('l'), Some(gpui::rgb(0xd29bd0).into()), "the colour of a keyword, not of the comment");
+    let keyword = paint("let", Some(Language::Rust), WIDTH).last().unwrap().colour;
+    assert_eq!(colour_of('l'), keyword, "not the colour of the comment");
 }
 
 #[test]
 fn the_number_of_the_line_with_the_caret_stands_out() {
     let painted = paint("a\nb\nc", None, WIDTH);
-    let colours: Vec<_> = painted.iter().filter(|painted| painted.column == 1).map(|painted| painted.colour).collect();
+    let colours: Vec<_> =
+        painted.iter().filter(|painted| painted.column == 1).map(|painted| painted.colour.unwrap()).collect();
+    let behind = painted[0].behind;
     assert_eq!(colours[1], colours[2]);
-    assert!(colours[0].unwrap().l > colours[1].unwrap().l);
+    assert!(contrast(colours[0], behind) > contrast(colours[1], behind));
+}
+
+#[test]
+fn the_line_with_the_newest_caret_has_a_background() {
+    let mut screen = Screen::with("|a\nb\nc\nd", None, size(px(400.0), px(3.0 * LINE)));
+    assert_eq!(screen.caret_lines(), [0]);
+    let place = screen.place(1, 0.0);
+    screen.click(place, Modifiers { alt: true, shift: true, ..Default::default() });
+    assert_eq!((screen.carets().len(), screen.caret_lines()), (2, vec![1]));
+    screen.press("escape ctrl-end");
+    assert_eq!(screen.caret_lines(), [2], "the last line is at the bottom");
+    let delta = ScrollDelta::Pixels(point(px(0.0), px(LINE)));
+    screen.send(ScrollEvent { position: place, delta, ..Default::default() });
+    assert_eq!(screen.caret_lines(), [0; 0], "out of view");
 }
 
 #[cfg(target_os = "linux")]
@@ -186,7 +202,7 @@ proptest! {
     /// The fonts for tests accept everything. The real ones treat some characters in a special way.
     #[test]
     fn real_fonts_can_draw_any_text(pieces in prop::collection::vec(prop::sample::select(ODD), 0..30), x in 0.0..400.0f32) {
-        let mut cx = REAL_FONTS.with(|fonts| HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None)));
+        let mut cx = with_real_fonts();
         let text = pieces.concat();
         let buffer = Buffer::new(&text).unwrap();
         let window = cx.open_window(size(px(400.0), px(5.0 * LINE)), |_, cx| cx.new(|cx| Editor::new(document(buffer), None, cx)));
@@ -205,37 +221,59 @@ proptest! {
     }
 }
 
+/// Shows a text with carets at some places, and returns how far to the right they are, from left to right.
+#[cfg(target_os = "linux")]
+fn real_places_of(text: &str, carets: &[usize]) -> Vec<f32> {
+    let mut buffer = Buffer::new(text).unwrap();
+    buffer.set_selections(carets.iter().map(|&place| Selection { anchor: place, head: place }).collect()).unwrap();
+    let mut cx = with_real_fonts();
+    let window = cx.open_window(size(px(1000.0), px(2.0 * LINE)), |window, cx| {
+        let editor = cx.new(|cx| Editor::new(document(buffer), None, cx));
+        window.focus(&editor.focus_handle(cx), cx);
+        editor
+    });
+    cx.run_until_parked();
+    let quads = cx.update_window(window.unwrap().into(), |_, window, _| window.painted_quads()).unwrap();
+    let carets = quads.iter().filter(|quad| quad.bounds.size.width.as_f32() == 2.0 * CARET);
+    let mut places: Vec<_> = carets.map(|quad| quad.bounds.origin.x.as_f32()).collect();
+    places.sort_by(f32::total_cmp);
+    places
+}
+
 /// The width of real letters is not a round number, so many of them can end just before the place where they should.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_tab_has_a_width_and_ends_at_a_tab_stop_with_real_fonts() {
     for length in 1..=80 {
-        let mut buffer = Buffer::new(&format!("{}\ty", "x".repeat(length))).unwrap();
-        let carets = [0, length, length + 1].map(|place| Selection { anchor: place, head: place });
-        buffer.set_selections(carets.to_vec()).unwrap();
-
-        let mut cx =
-            REAL_FONTS.with(|fonts| HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None)));
-        let window = cx.open_window(size(px(1000.0), px(LINE)), |window, cx| {
-            let editor = cx.new(|cx| Editor::new(document(buffer), None, cx));
-            window.focus(&editor.focus_handle(cx), cx);
-            editor
-        });
-        cx.run_until_parked();
-        let quads = cx.update_window(window.unwrap().into(), |_, window, _| window.painted_quads()).unwrap();
-        let carets = quads.iter().filter(|quad| quad.background.as_solid() == Some(gpui::white()));
-        let mut carets: Vec<f32> = carets.map(|quad| quad.bounds.origin.x.as_f32()).collect();
-        carets.sort_by(f32::total_cmp);
-        let [start, tab, end] = carets[..] else { panic!("{carets:?}") };
+        let text = format!("{}\ty", "x".repeat(length));
+        let [start, tab, end] = real_places_of(&text, &[0, length, length + 1])[..] else { panic!("three carets") };
         let column = (tab - start) / length as f32;
         let expected = (length / 4 + 1) * 4;
-        assert!(((end - start) / column - expected as f32).abs() < 0.25, "a tab after {length} letters: {carets:?}");
+        assert!(((end - start) / column - expected as f32).abs() < 0.25, "a tab after {length} letters: {end}");
+    }
+}
+
+/// The font can draw signs such as `!=` as one, narrower or wider than its characters.
+#[cfg(target_os = "linux")]
+#[test]
+fn every_character_of_code_has_its_own_column_with_the_real_font() {
+    let digits = real_places_of("0123456789", &[0, 1, 2, 3, 4, 5, 6]);
+    for text in ["a -> b", "a != b", "a => b", "a <= b", "a == b", "a :: b", "a // b", "a |> b", "=== ab", "<!-- b"] {
+        assert_eq!(real_places_of(text, &[0, 1, 2, 3, 4, 5, 6]), digits, "{text}");
     }
 }
 
 #[cfg(target_os = "linux")]
 thread_local! {
     static REAL_FONTS: Arc<dyn PlatformTextSystem> = gpui_platform::current_platform(true).text_system();
+}
+
+/// A program with the fonts that a user sees.
+#[cfg(target_os = "linux")]
+fn with_real_fonts() -> HeadlessAppContext {
+    let mut cx = REAL_FONTS.with(|fonts| HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None)));
+    cx.update(|cx| ui::load_font(cx));
+    cx
 }
 
 /// Characters that are invisible, combine with others, run from right to left or end a line in some programs.

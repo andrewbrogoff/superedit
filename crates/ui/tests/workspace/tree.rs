@@ -2,6 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
 use protocol::{Request, ToBackend};
 use std::path::PathBuf;
 
@@ -25,7 +26,7 @@ fn a_folder_is_listed_when_it_is_opened_and_when_it_changes() {
     assert!(screen.sees("tree:src") && screen.sees("tree:a.txt") && !screen.sees("tree:parts"));
     assert!(listed(&fake).iter().all(|folder| folder == FOLDER), "only what can be seen is listed");
 
-    screen.click("tree:src");
+    screen.double_click("tree:src");
     fake.work(&mut screen);
     assert!(screen.sees("tree:parts") && screen.sees("tree:lib.rs") && !screen.sees("tree:two.rs"));
     assert_eq!(listed(&fake), [path("src")]);
@@ -37,7 +38,7 @@ fn a_folder_is_listed_when_it_is_opened_and_when_it_changes() {
     assert!(screen.sees("tree:new.rs") && !screen.sees("tree:lib.rs"));
     assert!(!listed(&fake).contains(&path("src/parts")));
 
-    screen.click("tree:src");
+    screen.double_click("tree:src");
     assert!(!screen.sees("tree:parts") && screen.sees("tree:a.txt"));
 }
 
@@ -46,12 +47,12 @@ fn the_tree_and_the_tabs_show_where_one_is() {
     let fake = Fake::with_files(FILES);
     let mut screen = fake.open(&empty_folder("tree"));
     for name in ["tree:src", "tree:parts", "tree:two.rs", "tree:b.txt"] {
-        screen.click(name);
+        screen.double_click(name);
         fake.work(&mut screen);
     }
     assert!(screen.sees("front:b.txt") && screen.sees("behind:two.rs"));
     assert!(screen.sees("name:b.txt"), "the keyboard is in the document");
-    screen.press("ctrl-0");
+    screen.press("alt-1");
     assert!(screen.sees("keyboard:b.txt") && screen.sees("name:src"));
     let [src, parts, two] = ["name:src", "name:parts", "name:two.rs"].map(|name| screen.place(name).unwrap().x);
     assert_eq!(
@@ -59,6 +60,44 @@ fn the_tree_and_the_tabs_show_where_one_is() {
         (gpui::px(14.0), gpui::px(14.0)),
         "what is in a folder is further to the right"
     );
+}
+
+#[test]
+fn one_click_selects_and_two_open() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = fake.open(&empty_folder("tree"));
+    screen.click("tree:a.txt");
+    fake.work(&mut screen);
+    assert!(screen.texts().is_empty() && screen.sees("keyboard:a.txt"));
+    screen.click("tree:src");
+    assert!(listed(&fake).iter().all(|folder| folder == FOLDER) && screen.sees("keyboard:src"));
+
+    screen.double_click("tree:b.txt");
+    fake.work(&mut screen);
+    screen.type_text("!").shows("!b").double_click("tree:src");
+    fake.work(&mut screen);
+    assert!(screen.sees("tree:lib.rs"));
+    screen.double_click("tree:src");
+    assert!(!screen.sees("tree:lib.rs"));
+}
+
+#[test]
+fn the_arrow_opens_and_closes_a_folder_with_one_click() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = fake.open(&empty_folder("tree"));
+    screen.double_click("tree:a.txt");
+    fake.work(&mut screen);
+    screen.click("arrow:src");
+    fake.work(&mut screen);
+    assert!(screen.sees("tree:lib.rs") && screen.sees("keyboard:src"), "it also selects the folder");
+    screen.click("arrow:src");
+    assert!(!screen.sees("tree:lib.rs"));
+    screen.double_click("arrow:src");
+    fake.work(&mut screen);
+    assert!(!screen.sees("tree:lib.rs"), "opened and closed again");
+    screen.double_click("arrow:b.txt"); // A file has none, so this is a part of its line.
+    fake.work(&mut screen);
+    screen.shows("b");
 }
 
 /// To watch a large project can take seconds.
@@ -86,7 +125,7 @@ fn the_tree_can_be_used_with_the_keyboard() {
     screen.shows("part");
 
     // From a file to its folder, past the folder above it.
-    screen.press("ctrl-0 up down down down left left");
+    screen.press("alt-1 up down down down left left");
     assert!(!screen.sees("tree:parts"));
     screen.press("right");
     fake.work(&mut screen);
@@ -100,15 +139,31 @@ fn the_tree_can_be_used_with_the_keyboard() {
     screen.press("up down enter");
     fake.work(&mut screen);
     screen.shows("a");
-    screen.press("ctrl-0 down enter").type_text("!").shows("a");
+    screen.press("alt-1 down enter").type_text("!").shows("a");
     screen.press("escape").type_text("!").shows("!a");
+}
+
+/// The system counts on: the fourth quick click is no second double click for it, but for the user it is.
+#[test]
+fn four_quick_clicks_open_a_folder_and_close_it() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = fake.open(&empty_folder("tree"));
+    let position = screen.place("tree:src").unwrap();
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    for (click_count, is_open) in [(1, false), (2, true), (3, true), (4, false)] {
+        let first_mouse = false;
+        screen.cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse });
+        screen.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
+        fake.work(&mut screen);
+        assert_eq!(screen.sees("tree:parts"), is_open, "after click {click_count}");
+    }
 }
 
 #[test]
 fn a_folder_that_was_not_listed_yet_is_listed_by_the_next_backend() {
     let fake = Fake::with_files(FILES);
     let mut screen = fake.open(&empty_folder("tree"));
-    screen.click("tree:src");
+    screen.double_click("tree:src");
     fake.end(&mut screen);
     fake.work(&mut screen);
     assert!(screen.sees("tree:parts"));
@@ -118,7 +173,7 @@ fn a_folder_that_was_not_listed_yet_is_listed_by_the_next_backend() {
 fn a_folder_that_cannot_be_opened_says_why_but_one_that_is_deleted_just_goes() {
     let fake = Fake::with_files(&[("gone/a", "a"), ("open/b", "b")]);
     let mut screen = fake.open(&empty_folder("tree"));
-    screen.click("tree:open");
+    screen.double_click("tree:open");
     fake.work(&mut screen);
     assert!(screen.sees("tree:b"));
     let reason = |name| format!("notice:{} cannot be listed: no such folder", path(name));
@@ -126,7 +181,7 @@ fn a_folder_that_cannot_be_opened_says_why_but_one_that_is_deleted_just_goes() {
     fake.work(&mut screen);
     assert!(!screen.sees("tree:b") && !screen.sees(&reason("open")));
     fake.write("gone/a", None);
-    screen.click("tree:gone"); // Nobody has told the window yet.
+    screen.double_click("tree:gone"); // Nobody has told the window yet.
     fake.work(&mut screen);
     assert!(screen.sees(&reason("gone")));
 }
@@ -144,10 +199,10 @@ fn the_temporary_file_of_a_save_is_not_shown() {
 fn a_file_is_opened_once_and_shown_again() {
     let fake = Fake::with_files(FILES);
     let mut screen = fake.open(&empty_folder("tabs"));
-    screen.click("tree:a.txt").click("tree:a.txt").click("tree:b.txt");
+    screen.double_click("tree:a.txt").double_click("tree:a.txt").double_click("tree:b.txt");
     fake.work(&mut screen);
     assert_eq!(screen.shows("b").texts(), ["a", "b"]);
-    screen.click("tree:a.txt").shows("a").type_text("1");
+    screen.double_click("tree:a.txt").shows("a").type_text("1");
     screen.click("tab:b.txt").shows("b").type_text("2");
     screen.press("ctrl-tab").shows("1a").press("ctrl-tab").shows("2b");
     screen.press("ctrl-shift-tab").shows("1a").press("ctrl-shift-tab").shows("2b");
@@ -170,11 +225,11 @@ fn the_name_of_a_file_says_how_to_colour_it() {
         let name = format!("a.{ending}");
         let fake = Fake::with_files(&[(&name, code)]);
         let mut screen = fake.open(&empty_folder("tree"));
-        screen.click(&format!("tree:{name}"));
+        screen.double_click(&format!("tree:{name}"));
         fake.work(&mut screen);
         let colours = screen.cx.read(|cx| {
             let editor = screen.workspace.read(cx).editor().unwrap().read(cx);
-            editor.colours(0..code.len())
+            editor.syntax(0..code.len())
         });
         assert!(colours.iter().any(|colour| *colour != colours[0]), "{name} has only one colour");
     }
@@ -184,12 +239,12 @@ fn the_name_of_a_file_says_how_to_colour_it() {
 fn files_with_the_same_name_are_told_apart() {
     let fake = Fake::with_files(FILES);
     let mut screen = fake.open(&empty_folder("tabs"));
-    screen.click("tree:src");
+    screen.double_click("tree:src");
     fake.work(&mut screen);
-    screen.click("tree:lib.rs");
+    screen.double_click("tree:lib.rs");
     fake.work(&mut screen);
     assert!(screen.sees("tab:lib.rs"));
-    screen.click("tree:parts");
+    screen.double_click("tree:parts");
     fake.work(&mut screen);
     screen.press("down enter");
     fake.work(&mut screen);
@@ -201,7 +256,7 @@ fn files_with_the_same_name_are_told_apart() {
 fn a_file_that_cannot_be_opened_says_why() {
     let fake = Fake::with_files(&[("photo.png", crate::fake::NOT_TEXT), ("a.txt", "a")]);
     let mut screen = fake.open(&empty_folder("tabs"));
-    screen.click("tree:photo.png");
+    screen.double_click("tree:photo.png");
     fake.work(&mut screen);
     let message = format!("notice:{} cannot be opened: only text can be opened", path("photo.png"));
     assert!(screen.texts().is_empty() && screen.sees(&message));
@@ -215,13 +270,13 @@ fn closing_a_tab_shows_its_neighbour() {
     let fake = Fake::with_files(&[("a", "a"), ("b", "b"), ("c", "c"), ("d", "d")]);
     let mut screen = fake.open(&empty_folder("tabs"));
     for name in ["tree:a", "tree:b", "tree:c", "tree:d"] {
-        screen.click(name);
+        screen.double_click(name);
         fake.work(&mut screen);
     }
-    screen.click("tab:b").press("ctrl-w").shows("c").click("close:a").shows("c");
+    screen.click("tab:b").press("ctrl-f4").shows("c").click("close:a").shows("c");
     screen.click("close:d").shows("c").middle_click("tab:c");
     assert!(screen.texts().is_empty());
-    screen.press("ctrl-tab ctrl-shift-tab ctrl-w ctrl-s up up up enter"); // The keyboard is back in the tree.
+    screen.press("ctrl-tab ctrl-shift-tab ctrl-f4 ctrl-s up up up enter"); // The keyboard is back in the tree.
     fake.work(&mut screen);
     screen.shows("a");
     let closed = |message: &&ToBackend| matches!(message, ToBackend::Close { .. });
@@ -233,7 +288,9 @@ fn without_a_folder_the_user_is_asked_for_one() {
     let fake = Fake::with_files(FILES);
     let mut screen = Screen::empty(fake.connect(), &empty_folder("folder"));
     assert_eq!(fake.state().starts, 0, "there is nothing to do for a backend yet");
-    screen.press("ctrl-n"); // There is no folder that its journal could belong to.
+    screen.press("alt-insert"); // There is no folder that its journal could belong to.
+    screen.press("alt-1");
+    assert!(!screen.sees("tree"), "there are no files to show");
     screen.press("tab").press_button(); // The keyboard reaches the only button.
     screen.cx.simulate_path_prompt_response(|options| {
         assert!(options.directories && !options.files);

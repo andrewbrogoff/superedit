@@ -1,0 +1,106 @@
+//! A row with the title and the buttons of the window, and edges to resize it.
+//!
+//! Some desktops leave these to the program, above all GNOME on Wayland. Everywhere else, nothing here is drawn.
+
+use crate::button::sign_button;
+use crate::document::name_of;
+use crate::theme::theme;
+use crate::workspace::Workspace;
+use gpui::{
+    App, Context, CursorStyle, Decorations, Div, MouseButton, Pixels, ResizeEdge, Stateful, Tiling, Window, div,
+    prelude::*, px, rgb,
+};
+
+const HEIGHT: Pixels = px(32.0);
+/// How wide an edge is. It covers a little of what is below it, such as the text, so it is only as wide as it must be.
+const EDGE: Pixels = px(4.0);
+const CORNER: Pixels = px(8.0);
+
+/// The sides at which the window touches something, or `None` if it has a title bar already or needs none.
+fn own_tiling(window: &Window) -> Option<Tiling> {
+    match window.window_decorations() {
+        Decorations::Client { tiling } if !window.is_fullscreen() => Some(tiling),
+        _ => None,
+    }
+}
+
+/// The height of the row, which is zero where there is none.
+pub(crate) fn height(window: &Window) -> Pixels {
+    own_tiling(window).map_or(px(0.0), |_| HEIGHT)
+}
+
+impl Workspace {
+    pub(crate) fn window_title(&self) -> String {
+        match self.store {
+            Some(_) => format!("{} - superedit", name_of(Some(&self.tree.root))),
+            None => "superedit".into(),
+        }
+    }
+
+    pub(crate) fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        own_tiling(window)?;
+        let theme = theme(cx);
+        let title = self.window_title();
+        let title = div()
+            .debug_selector(|| format!("title:{title}"))
+            .flex_1()
+            .line_height(HEIGHT)
+            .px_3()
+            .truncate()
+            // From here on, the system follows the mouse, and we never hear that the button was released. So this is no click.
+            .on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
+                2 => window.zoom_window(),
+                _ => window.start_window_move(),
+            })
+            .child(title);
+
+        let supported = window.window_controls();
+        let line = div().w(px(10.0)).h(px(1.0)).bg(rgb(theme.text));
+        let minimise = button("Minimise", line, cx).on_click(|_, window, _| window.minimize_window());
+        let square = div().size(px(10.0)).border_1().border_color(rgb(theme.text));
+        let zoom = button("Maximise or restore", square, cx).on_click(|_, window, _| window.zoom_window());
+        let close = button("Close", div().text_size(px(20.0)).pb_1().child("×"), cx);
+        let close = close.on_click(cx.listener(|workspace, _, window, cx| {
+            if workspace.may_close(window, cx) {
+                window.remove_window(); // It asks nobody.
+            }
+        }));
+        let row = div().flex().flex_none().h(HEIGHT).border_b_1().border_color(rgb(theme.border)).child(title);
+        // A question may be open below. It keeps the keyboard.
+        let row = row.on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        let row = row.when(supported.minimize, |row| row.child(minimise));
+        Some(row.when(supported.maximize, |row| row.child(zoom)).child(close))
+    }
+}
+
+fn button(name: &'static str, sign: Div, cx: &App) -> Stateful<Div> {
+    sign_button(name, name, None, sign, false, cx).debug_selector(|| format!("window:{name}")).w(px(40.0)).h_full()
+}
+
+/// What the mouse can take hold of to resize the window, at each side that touches nothing.
+pub(crate) fn resize_edges(window: &Window) -> impl Iterator<Item = Div> + use<> {
+    let tiling = own_tiling(window).unwrap_or(Tiling::tiled());
+    let (top, left, right, bottom) = (!tiling.top, !tiling.left, !tiling.right, !tiling.bottom);
+    let edge = |edge: ResizeEdge, cursor: CursorStyle| {
+        div()
+            .debug_selector(|| format!("edge:{edge:?}"))
+            .absolute()
+            .block_mouse_except_scroll()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, _| window.start_window_resize(edge))
+    };
+    let (up_down, left_right) = (CursorStyle::ResizeUpDown, CursorStyle::ResizeLeftRight);
+    let (falling, rising) = (CursorStyle::ResizeUpLeftDownRight, CursorStyle::ResizeUpRightDownLeft);
+    let edges = [
+        (top, edge(ResizeEdge::Top, up_down).top_0().left_0().w_full().h(EDGE)),
+        (bottom, edge(ResizeEdge::Bottom, up_down).bottom_0().left_0().w_full().h(EDGE)),
+        (left, edge(ResizeEdge::Left, left_right).top_0().left_0().h_full().w(EDGE)),
+        (right, edge(ResizeEdge::Right, left_right).top_0().right_0().h_full().w(EDGE)),
+        // The corners come last, so that they are above the sides.
+        (top && left, edge(ResizeEdge::TopLeft, falling).top_0().left_0().size(CORNER)),
+        (top && right, edge(ResizeEdge::TopRight, rising).top_0().right_0().size(CORNER)),
+        (bottom && left, edge(ResizeEdge::BottomLeft, rising).bottom_0().left_0().size(CORNER)),
+        (bottom && right, edge(ResizeEdge::BottomRight, falling).bottom_0().right_0().size(CORNER)),
+    ];
+    edges.into_iter().filter_map(|(is_free, edge)| is_free.then_some(edge))
+}

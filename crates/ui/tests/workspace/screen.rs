@@ -3,8 +3,8 @@
 //! The program gives names to what it draws, such as `tab:main.rs` or `button:Save`. The tests find things by these names.
 
 use gpui::{
-    Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
-    size,
+    Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, Pixels,
+    PlatformInfo, PlatformTarget, Point, TestAppContext, VisualTestContext, point, px, size,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,7 +20,17 @@ pub struct Screen {
 impl Screen {
     /// Opens a window without a folder.
     pub fn empty(connect: impl Fn() -> io::Result<Link> + 'static, state_dir: &Path) -> Self {
+        Self::with(TestAppContext::single(), connect, state_dir)
+    }
+
+    /// The same, with the keys of another system than the one that runs the tests.
+    pub fn on(os: OperatingSystem, connect: impl Fn() -> io::Result<Link> + 'static, state_dir: &Path) -> Self {
         let mut cx = TestAppContext::single();
+        cx.set_platform_info(PlatformInfo { os, target: PlatformTarget::Native });
+        Self::with(cx, connect, state_dir)
+    }
+
+    fn with(mut cx: TestAppContext, connect: impl Fn() -> io::Result<Link> + 'static, state_dir: &Path) -> Self {
         cx.update(ui::bind_keys);
         let state_dir = state_dir.to_path_buf();
         let window =
@@ -94,6 +104,18 @@ impl Screen {
     }
 
     #[track_caller]
+    pub fn double_click(&mut self, name: &str) -> &mut Self {
+        let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        for click_count in [1, 2] {
+            let first_mouse = false;
+            self.cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse });
+            self.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
+        }
+        self
+    }
+
+    #[track_caller]
     pub fn middle_click(&mut self, name: &str) {
         let place = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
         self.cx.simulate_mouse_down(place, MouseButton::Middle, Modifiers::none());
@@ -136,7 +158,9 @@ impl Screen {
 fn on_mac(key: &str) -> String {
     match key {
         "ctrl-tab" | "ctrl-shift-tab" => key.into(),
-        "ctrl-y" => "cmd-shift-z".into(),
+        "ctrl-f4" => "cmd-w".into(),
+        "alt-insert" => "cmd-n".into(),
+        "alt-1" => "cmd-1".into(),
         "ctrl-end" => "cmd-down".into(),
         "ctrl-right" => "alt-right".into(),
         "shift-ctrl-right" => "shift-alt-right".into(),

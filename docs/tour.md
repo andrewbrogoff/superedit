@@ -21,14 +21,18 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
-   [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front, and the lines of [`notice`](../crates/ui/src/notice.rs).
+   [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
+   the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
+   All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
+   Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
+   except in full screen.
 5. Closing the window ends the program, but first the user is asked about unsaved text. Then `finish_cleanup` closes the outbox of each backend, which
    asks it to end, and waits until it has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
 ## Opening a file
 
-1. A click on a file in the tree calls `open_file`. If the file has a tab, that is shown. Otherwise `Workspace::ask` sends `ReadFile` and
-   notes in `asked` what the request was for.
+1. A double click on a file in the [`tree`](../crates/ui/src/tree.rs) calls `open_file`, and so does Enter. A single click only selects it.
+   If the file has a tab, that is shown. Otherwise `Workspace::ask` sends `ReadFile` and notes in `asked` what the request was for.
 2. The answer arrives in `receive` in [`backend`](../crates/ui/src/backend.rs), and `answered` finds the note. An answer for a tab that was closed
    meanwhile is dropped here.
 3. `show_file` makes a [`Document`](../crates/ui/src/document.rs) with the text and the stamp of the file, and an `Editor` that shows it.
@@ -63,6 +67,19 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 [`cleanup`](../crates/app/src/cleanup.rs) says what can still escape.
 
+## Pressing a shortcut
+
+1. GPUI looks the key up in the tables of [`keys`](../crates/ui/src/keys.rs), which differ between a Mac and the other systems. It finds an action,
+   such as `NextTab`, and gives it to the element that has the keyboard, or else to one around it. The outermost one is the `Workspace`.
+2. So something in the window must always have the keyboard. `focus_document` in [`tabs`](../crates/ui/src/tabs.rs) gives it to the document in front.
+   If there is none, the tree gets it, and if that is hidden too, the `Workspace` itself. A question keeps the keyboard until it is answered.
+3. Alt+1, or Cmd+1 on a Mac, calls `files_panel` in [`tree`](../crates/ui/src/tree.rs). It shows the tree and gives it the keyboard. If the tree has that already,
+   it is hidden, and `focus_document` decides who is next.
+4. To add carets, the user presses Ctrl, or Option on a Mac, presses it again and holds it, and then presses Up or Down. GPUI knows such rows of keys: `ctrl ctrl-up`
+   leads to `add_caret_above` in [`editor`](../crates/ui/src/editor.rs). From then on the editor also has the name `AddingCarets`, for which Ctrl+Up
+   (Option+Up on a Mac) does the same, as long as that key is held. `stop_adding_carets` takes the name away when the key is let go, or when
+   the editor or the window loses the keyboard.
+
 ## Typing a character
 
 1. The system gives the typed text to `replace_text_in_range` in [`input`](../crates/ui/src/input.rs). Keys that type nothing, such as arrows,
@@ -93,19 +110,28 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 ## Drawing the document
 
 1. GPUI calls `lay_out` in [`drawing`](../crates/ui/src/drawing.rs) with the size of the window. If a caret was moved, it scrolls there first.
-2. For each line in view, `lay_out_row` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) gives the colours, for many lines at once.
+2. For each line in view, `lay_out_row` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
+   lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
-3. The result is a `Screen`. `paint` draws it: line numbers, selections, text, and then the carets.
+   The font is part of the program: [`font`](../crates/ui/src/font.rs) loads it at the start.
+3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
 
 ## Colouring code
 
 1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.
-2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::colours` asks only for the lines in view.
+2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. Then the changed parts are
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
+
+## Changing between dark and light
+
+1. The system says at the start and after each change whether it wants a dark or a light window. A Linux desktop may say it a moment later, or never.
+   Until then the window is light.
+2. The `Workspace` passes that on to `set_appearance` in [`theme`](../crates/ui/src/theme.rs), which chooses one of the two themes and has the window drawn again.
+3. All colours are in that file. Whatever is drawn calls `theme` for them each time and keeps none, so no old colour can stay on the screen.
 
 ## Getting unsaved text back after a crash
 
@@ -191,7 +217,8 @@ The backend will call this crate when the user starts the debugger. It already w
 
 1. `Workspace::save` sends `Save` with the whole text and the stamp of the file as it last saw it. If a save of this document is under way,
    `Document::start_save` keeps the text as it is now, to be sent after that one's answer. A new document first gets a place, which the user
-   chooses. If the text does not get there, `forget_place` takes that back, and the next save asks again.
+   chooses in the dialog that `ask_for_path` in [`workspace`](../crates/ui/src/workspace.rs) opens. While that is open, no second one opens for the
+   same document. If the text does not get there, `forget_place` in the same file takes the place back, and the next save asks again.
 2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
    when the interface repeats a save because the backend died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.

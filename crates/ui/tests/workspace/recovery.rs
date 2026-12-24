@@ -12,14 +12,18 @@ fn unsaved_text_comes_back_with_everything_that_was_done_to_it() {
     let fake = Fake::with_files(&[("a", "one two"), ("b", "b"), ("c", "c")]);
     let mut screen = fake.open(&state_dir);
     for name in ["tree:a", "tree:b", "tree:c"] {
-        screen.click(name);
+        screen.double_click(name);
         fake.work(&mut screen);
     }
     screen.type_text("x").press("ctrl-s"); // Saved.
     fake.work(&mut screen);
     screen.click("tab:b").type_text("x").press("ctrl-z"); // Undone, so there is nothing to bring back.
-    screen.click("tab:a").type_text("0 ").press("ctrl-right shift-ctrl-right ctrl-x ctrl-z ctrl-z ctrl-y").press("end");
-    screen.press("ctrl-v ctrl-n").type_text("new");
+    screen
+        .click("tab:a")
+        .type_text("0 ")
+        .press("ctrl-right shift-ctrl-right ctrl-x ctrl-z ctrl-z ctrl-shift-z")
+        .press("end");
+    screen.press("ctrl-v alt-insert").type_text("new");
     let texts = screen.texts();
     assert_eq!(texts, ["0 one two two", "b", "xc", "new"]);
     screen.kill();
@@ -47,7 +51,7 @@ fn a_crash_during_a_save_loses_nothing() {
     let state_dir = empty_folder("recovery");
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&state_dir);
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.type_text("1").press("ctrl-s").type_text("2");
     fake.take_messages();
@@ -70,7 +74,7 @@ fn after_a_save_the_journal_belongs_to_the_new_file() {
     let state_dir = empty_folder("recovery");
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&state_dir);
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.type_text("1").press("ctrl-s").type_text("2");
     fake.work(&mut screen);
@@ -89,7 +93,7 @@ fn the_text_of_a_deleted_file_survives_a_crash() {
     let state_dir = empty_folder("recovery");
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&state_dir);
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     fake.write("a", None);
     fake.work(&mut screen);
@@ -103,7 +107,7 @@ fn a_damaged_journal_is_named() {
     let state_dir = empty_folder("recovery");
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&state_dir);
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.type_text("1").type_text("2");
     screen.kill();
@@ -128,7 +132,7 @@ fn without_a_journal_typing_goes_on_and_the_warning_ends_when_it_works_again() {
     let warning = warning(&state_dir);
     let could_not_look = |screen: &mut Screen| screen.sees("button:Dismiss");
     assert!(could_not_look(&mut screen));
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     assert!(!screen.sees(&warning), "there is nothing to lose yet");
     screen.type_text("1").type_text("2").shows("12a");
@@ -156,7 +160,7 @@ fn a_journal_that_fails_later_starts_again() {
     let state_dir = empty_folder("recovery");
     let fake = Fake::with_files(&[("a", "")]);
     let mut screen = fake.open(&state_dir);
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.type_text("1");
     let folder = fs::read_dir(state_dir.join("journals")).unwrap().map(|entry| entry.unwrap().path());
@@ -186,7 +190,7 @@ fn journals_of_other_folders_and_windows_are_left_alone() {
     let state_dir = empty_folder("recovery");
     let fake = Fake::with_files(&[("a", "a"), ("inside/b", "b")]);
     let mut first = fake.open(&state_dir);
-    first.click("tree:a");
+    first.double_click("tree:a");
     fake.work(&mut first);
     first.type_text("1");
     assert!(Fake::default().open(&state_dir).texts().is_empty(), "the first window still has it");
@@ -203,7 +207,7 @@ fn the_journal_of_a_deleted_file_is_tried_again() {
     let warning = warning(&state_dir);
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&state_dir);
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     fake.write("a", None);
     fake.work(&mut screen);
@@ -220,7 +224,7 @@ fn edit_twice(state_dir: &std::path::Path) {
     let windows = ["1", "2"].map(|letter| {
         let fake = Fake::with_files(&[("a.rs", "fn")]);
         let mut screen = fake.open(state_dir);
-        screen.click("tree:a.rs");
+        screen.double_click("tree:a.rs");
         fake.work(&mut screen);
         screen.type_text(letter);
         screen
@@ -246,7 +250,7 @@ fn a_second_text_of_the_same_file_becomes_a_new_document() {
     assert!(screen.sees("●:a.rs") && screen.sees("●:Untitled"));
     assert!(screen.sees(&was_open_twice()));
     // Closing one of them does not make the backend forget the other one.
-    screen.click("tab:Untitled").press("ctrl-w").click("button:Discard");
+    screen.click("tab:Untitled").press("ctrl-f4").click("button:Discard");
     fake.take_messages();
     let closed = |message: &ToBackend| matches!(message, ToBackend::Close { .. });
     assert!(!fake.state().received.iter().any(closed));
@@ -267,10 +271,10 @@ fn a_new_language_does_not_get_the_colours_of_the_old_one() {
     screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
     fake.work(&mut screen);
     let colours = |screen: &Screen| {
-        screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).colours(0..CODE.len()))
+        screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().read(cx).syntax(0..CODE.len()))
     };
     let new = colours(screen.shows(CODE));
-    screen.click("tree:right.py");
+    screen.double_click("tree:right.py");
     fake.work(&mut screen);
     assert_eq!(new, colours(screen.shows(CODE)));
 }

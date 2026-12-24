@@ -56,6 +56,8 @@ pub struct Document {
     conflict: Option<Conflict>,
     /// The version of the text that the user wants to be replaced by what is in the file.
     given_up: Option<u64>,
+    /// Whether the dialog is open in which the user chooses a place for it.
+    pub(crate) choosing_place: bool,
     /// The save that the backend has not answered yet.
     pub(crate) saving: Option<Saving>,
     /// Whether the backend is reading the file for this document.
@@ -111,6 +113,7 @@ impl Document {
             base: None,
             conflict: None,
             given_up: None,
+            choosing_place: false,
             saving: None,
             reading: false,
             outdated: false,

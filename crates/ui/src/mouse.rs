@@ -45,11 +45,12 @@ impl Editor {
         let lead = self.lead();
         let mut others = Vec::new();
         let mut origin = self.unit_at(event.position, event.click_count);
-        if event.modifiers.shift {
+        if event.modifiers.alt {
+            // Also with Shift, because many Linux desktops use Alt+click to move the window.
+            others.extend(self.document.selections());
+        } else if event.modifiers.shift {
             others.extend(self.document.selections().iter().filter(|selection| **selection != lead));
             origin = lead.anchor..lead.anchor;
-        } else if event.modifiers.alt {
-            others.extend(self.document.selections());
         }
         let scrolling = cx.spawn(async move |editor, cx| {
             loop {

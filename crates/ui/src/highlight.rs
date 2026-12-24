@@ -1,13 +1,12 @@
-//! Finds the colour of each piece of code.
+//! Finds what kind of code each piece of a document is, which decides its colour.
 //!
 //! The tree-sitter library reads code and builds a tree of its parts, such as functions and strings. A language's *query* then
-//! gives names to the parts that deserve a colour. Both the grammars and the queries come from tree-sitter's own projects.
+//! gives names to the parts that deserve a colour, such as `function.method`. Both the grammars and the queries come from tree-sitter's own projects.
 //!
 //! Reading a large document takes longer than a frame, so [`Editor`](crate::Editor) does it on another thread. Until the new
 //! tree is ready, [`Highlighter::follow`] moves the old one along with each edit, so that the colours stay on their words.
 
-use crate::{editor::clip, theme};
-use gpui::Hsla;
+use crate::editor::clip;
 use std::{cmp::Reverse, iter, ops::Range, path::Path, sync::OnceLock};
 use text::{Buffer, Change};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
@@ -30,8 +29,58 @@ pub enum Language {
 struct Grammar {
     language: tree_sitter::Language,
     query: Query,
-    /// The colour for each name in the query, in the query's own numbering.
-    colours: Vec<Option<Hsla>>,
+    /// What each name in the query means, in the query's own numbering.
+    meanings: Vec<Option<Syntax>>,
+}
+
+/// A kind of code. Each has its own colour, which `theme.rs` knows. `Number` also stands for other fixed values, such as constants.
+#[expect(missing_docs, reason = "the names say it all")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Syntax {
+    Plain,
+    Comment,
+    Function,
+    Keyword,
+    Number,
+    String,
+    Type,
+}
+
+/// What the names in the queries mean. A name that is not here means the same as its first part.
+///
+/// Some code has two names, one around or on top of the other. A name that is missing here altogether, such as `spell`,
+/// leaves the other one's meaning alone. Names that must take that meaning away are listed as plain.
+const NAMES: &[(&str, Syntax)] = &[
+    ("attribute", Syntax::Function),
+    ("boolean", Syntax::Number),
+    ("character", Syntax::String),
+    ("comment", Syntax::Comment),
+    ("constant", Syntax::Number),
+    ("constructor", Syntax::Type),
+    ("embedded", Syntax::Plain),
+    ("escape", Syntax::Number),
+    ("function", Syntax::Function),
+    ("keyword", Syntax::Keyword),
+    ("label", Syntax::Type),
+    ("module", Syntax::Type),
+    ("number", Syntax::Number),
+    ("property", Syntax::Plain),
+    ("string", Syntax::String),
+    ("string.escape", Syntax::Number),
+    ("tag", Syntax::Keyword),
+    ("type", Syntax::Type),
+    ("variable", Syntax::Plain),
+    ("variable.builtin", Syntax::Keyword),
+];
+
+/// Returns what a name from a query means, or `None` if it says nothing about the colour.
+fn meaning(mut name: &str) -> Option<Syntax> {
+    loop {
+        if let Some((_, syntax)) = NAMES.iter().find(|(known, _)| *known == name) {
+            return Some(*syntax);
+        }
+        (name, _) = name.rsplit_once('.')?;
+    }
 }
 
 impl Language {
@@ -65,8 +114,8 @@ impl Language {
         GRAMMARS[self as usize].get_or_init(|| {
             let (language, query) = self.source();
             let query = Query::new(&language, &query).expect("each query belongs to its grammar");
-            let colours = query.capture_names().iter().map(|name| theme::syntax(name)).collect();
-            Grammar { language, query, colours }
+            let meanings = query.capture_names().iter().map(|name| meaning(name)).collect();
+            Grammar { language, query, meanings }
         })
     }
 
@@ -93,7 +142,7 @@ impl Language {
     }
 }
 
-/// The colours of one document.
+/// What gives one document its colours.
 pub(crate) struct Highlighter {
     pub language: Language,
     /// `None` until the document has been read for the first time.
@@ -119,10 +168,10 @@ impl Highlighter {
         }
     }
 
-    /// Returns the colour of each byte in a part of the document.
-    pub fn colours(&self, buffer: &Buffer, part: Range<usize>) -> Vec<Hsla> {
-        let mut colours = vec![theme::text(); part.len()];
-        let Some(tree) = &self.tree else { return colours };
+    /// Returns what each byte in a part of the document is.
+    pub fn syntax(&self, buffer: &Buffer, part: Range<usize>) -> Vec<Syntax> {
+        let mut syntax = vec![Syntax::Plain; part.len()];
+        let Some(tree) = &self.tree else { return syntax };
         let grammar = self.language.grammar();
 
         let mut found = Vec::new();
@@ -132,17 +181,17 @@ impl Highlighter {
         let mut captures = cursor.captures(&grammar.query, tree.root_node(), text_of);
         while let Some((matched, index)) = captures.next() {
             let capture = matched.captures()[*index];
-            if let Some(colour) = grammar.colours[capture.index as usize] {
-                found.push((capture.node.byte_range(), matched.pattern_index, colour));
+            if let Some(meaning) = grammar.meanings[capture.index as usize] {
+                found.push((capture.node.byte_range(), matched.pattern_index, meaning));
             }
         }
 
-        // What is painted last wins. That must be the inner part, or for the same part, the later rule in the query.
+        // The last one wins. That must be the inner part, or for the same part, the later rule in the query.
         found.sort_by_key(|(range, pattern, _)| (range.start, Reverse(range.end), *pattern));
-        for (range, _, colour) in found {
-            colours[clip(&range, part.clone())].fill(colour);
+        for (range, _, meaning) in found {
+            syntax[clip(&range, part.clone())].fill(meaning);
         }
-        colours
+        syntax
     }
 }
 
