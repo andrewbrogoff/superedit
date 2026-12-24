@@ -79,6 +79,20 @@ fn a_tab_stays_open_if_something_was_typed_or_the_save_failed() {
     assert!(screen.shows("123b").sees("changed on disk:b"));
 }
 
+/// As on a full disk. Once it works again, the next save must not close the tab either.
+#[test]
+fn a_tab_stays_open_if_the_file_cannot_be_written() {
+    let (fake, mut screen, _) = edit_two();
+    fake.state().save_failure = Some(Failure::Failed("no space left".into()));
+    screen.press("ctrl-s ctrl-w");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), ["1a", "1b"]);
+    fake.state().save_failure = None;
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert_eq!((screen.texts(), fake.read("b").unwrap()), (vec!["1a".into(), "1b".into()], "1b".into()));
+}
+
 #[test]
 fn saving_once_more_closes_the_tab_after_the_second_save() {
     let (fake, mut screen, _) = edit_two();
