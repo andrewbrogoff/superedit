@@ -139,7 +139,14 @@ impl Editor {
     /// Freezes the backend with `-STOP`, or lets it go on with `-CONT`.
     #[cfg(target_os = "linux")]
     pub fn signal(&self, name: &str) {
-        assert!(Command::new("kill").args([name, &self.backend.id().to_string()]).status().unwrap().success());
+        let backend = self.backend.id().to_string();
+        assert!(Command::new("kill").args([name, &backend]).status().unwrap().success());
+        // The signal is only sent by now. Each thread stops a little later, and its state is then `T`.
+        let is_frozen = |thread: fs::DirEntry| {
+            fs::read_to_string(thread.path().join("stat")).is_ok_and(|text| text.contains(") T "))
+        };
+        let threads = || fs::read_dir(format!("/proc/{backend}/task")).unwrap().flatten();
+        while name == "-STOP" && !threads().all(is_frozen) {}
     }
 
     /// Waits until the interface hears that a server ended by itself.
