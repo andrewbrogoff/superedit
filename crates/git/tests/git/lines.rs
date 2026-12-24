@@ -191,6 +191,18 @@ fn a_link_has_no_marks() {
     });
 }
 
+/// Reading one would wait until another program writes into it, and Git with it.
+#[cfg(unix)]
+#[test]
+fn a_file_that_became_a_pipe_has_no_marks() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "a\n");
+        fs::remove_file(sandbox.path("file")).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(sandbox.path("file")).status().unwrap().success());
+        assert_eq!(sandbox.changed_lines("file"), []);
+    });
+}
+
 /// Such as text from old Macs, where a carriage return alone ends a line.
 #[test]
 fn a_file_with_other_lines_for_git_has_no_marks() {

@@ -168,11 +168,14 @@ impl Repo {
     }
 
     fn changed_lines(&self, path: &str) -> Result<Vec<LineChange>, Failure> {
-        // The user sees the text of the file that the link leads to, but Git compares where it leads.
+        // With a link, the user sees the text of the file that it leads to, but Git compares where it leads. And reading a pipe
+        // could wait for ever.
+        if !fs::symlink_metadata(path).is_ok_and(|file| file.is_file()) {
+            return Ok(Vec::new());
+        }
         // For the editor, a carriage return alone ends a line too. For Git it does not, so its numbers would name other lines.
-        let ends_at_return =
-            |text: &[u8]| text.split(|byte| *byte == b'\r').skip(1).any(|rest| !rest.starts_with(b"\n"));
-        if Path::new(path).is_symlink() || fs::read(path).is_ok_and(|text| ends_at_return(&text)) {
+        let text = fs::read(path).map_err(failed)?;
+        if text.split(|byte| *byte == b'\r').skip(1).any(|rest| !rest.starts_with(b"\n")) {
             return Ok(Vec::new());
         }
         let last_commit = match self.git(&["rev-parse", "--verify", "--quiet", "HEAD"], b"") {
@@ -186,7 +189,7 @@ impl Repo {
         };
         let diff = self.compare(path, &["-U0", &last_commit])?;
         let patch = Patch::parse(&diff).unwrap_or_default();
-        // The file is gone, or the user told Git to forget it. In both cases there are no lines to mark.
+        // The user told Git to forget the file, or it has gone by now. In both cases there are no lines to mark.
         if patch.header.iter().any(|line| line.starts_with(b"deleted file mode ")) {
             return Ok(Vec::new());
         }
