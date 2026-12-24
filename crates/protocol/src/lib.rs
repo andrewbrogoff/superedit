@@ -37,7 +37,7 @@ pub struct ToolCommand {
     pub args: Vec<String>,
 }
 
-/// The error for a message that breaks the format. The pipe cannot be trusted after one of these.
+/// The error for a message that breaks the format.
 fn invalid(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }

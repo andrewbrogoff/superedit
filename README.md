@@ -10,4 +10,4 @@ that joins the best existing checkers, language servers and debuggers in one pla
 To build it, install [Rust](https://rustup.rs) and run `cargo run`. [AGENTS.md](AGENTS.md) lists what else each system needs.
 [docs/tour.md](docs/tour.md) explains how the program works.
 
-superedit is free software under the [GNU General Public License, version 3](LICENSE).
+superedit is free software under the [GNU General Public License](LICENSE), version 3 or, at your option, any later version.

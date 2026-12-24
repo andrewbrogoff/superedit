@@ -187,8 +187,10 @@ pub struct Frame { pub id: i64, pub name: String, pub place: Option<(String, u32
 pub struct Variable { pub name: String, pub value: String, pub reference: i64 } // 0: nothing inside
 
 pub struct ToolCommand { pub program: String, pub args: Vec<String> }  // reusable, unlike std's Command
-pub fn write_frame(out: &mut impl Write, message: &impl Serialize) -> io::Result<()>;
-pub fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<Option<T>>;   // None at a clean end
+pub mod frame {
+    pub fn write_frame(out: &mut impl Write, message: &impl Serialize) -> io::Result<()>;
+    pub fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<Option<T>>;   // None at a clean end
+}
 pub struct Outbox { /* a queue and a wake-up */ }    // sits in front of the writer thread
 impl Outbox {
     pub fn new() -> Self;
@@ -368,7 +370,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 | --- | --- | --- |
 | Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel) | All pass |
 | Coverage | Every push, results of all systems merged | At least 95% of lines in each crate; each exclusion is explained in the PR |
-| Mutation testing | Every push, only on changed code, Linux | Every deliberate break is caught or explained |
+| Mutation testing | Every push to a PR, only on changed code, Linux | Every deliberate break is caught or explained |
 | Fuzzing | Two minutes per target on every PR, one hour each night, Linux | No crash, hang or broken property |
 | Lean | Every push, Linux | Proofs build and 10,000 cases agree |
 | CodeRabbit | Every PR | Finished on the latest commit, each finding fixed or answered |
@@ -402,6 +404,6 @@ PR 6 and PR 7 create those files as stubs and register them, so panel PRs share 
 
 ## 10. Likeliest failures
 
-1. **Works on Linux, broken elsewhere.** Every PR runs on all three systems and uploads a screenshot. CI cannot judge feel or input methods, so the owner should try real macOS and Windows machines before release.
+1. **Works on Linux, broken elsewhere.** Every PR runs on all three systems, and from PR 7, when there is something to see, uploads a screenshot. CI cannot judge feel or input methods, so the owner should try real macOS and Windows machines before release.
 2. **Crates pass alone and fail together.** The protocol lands first. The kill test lands before any panel, and every later PR must pass it.
 3. **The editor is underestimated.** It starts as soon as `text` merges and builds on GPUI's Apache-2.0 input example, with notices kept.

@@ -23,8 +23,8 @@ rustup installs the right Rust by itself. On Ubuntu, install the packages that `
 cargo run                                                   # open the editor
 cargo test --workspace                                      # opens a real window for a moment
 cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings
-cargo llvm-cov --workspace --lcov --output-path all.lcov && python3 ci/coverage.py all.lcov
-git diff main... > changes.diff && cargo mutants --in-diff changes.diff
+cargo llvm-cov --workspace --lcov --output-path target/all.lcov && python3 ci/coverage.py target/all.lcov
+git diff main... > target/changes.diff && cargo mutants --in-diff target/changes.diff
 RUSTC_BOOTSTRAP=1 cargo fuzz run frame -- -max_total_time=120
 ```
 
@@ -39,6 +39,7 @@ The last three need `cargo install cargo-llvm-cov cargo-mutants cargo-fuzz`. Fuz
 - Comments give a reason, a trap or a small example. They never repeat the code.
 - If a workaround needs a long explanation, fix the cause instead.
 - Code taken from another project keeps its copyright notice, and the file's opening note says where it came from.
+- If a dependency or borrowed code does not fit our licence (GPL 3.0 or later) or these rules, write our own.
 
 ## Rules for tests
 

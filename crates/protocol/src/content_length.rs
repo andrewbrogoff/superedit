@@ -18,6 +18,8 @@ use std::io::{self, BufRead, Read, Write};
 const MAX_HEADER_BYTES: u64 = 8 << 10;
 
 /// Sends one message and flushes, so the tool sees it at once.
+///
+/// A message that is too large is refused before anything is sent, so the pipe stays usable.
 pub fn write_frame(out: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
     let body = serde_json::to_vec(message)?;
     if body.len() > MAX_MESSAGE_BYTES {
@@ -31,6 +33,7 @@ pub fn write_frame(out: &mut impl Write, message: &impl Serialize) -> io::Result
 /// Waits for the next message. Returns `None` if the tool closed its output between two messages.
 ///
 /// Output that ends inside a message is an error, and so is a message that is damaged or too large.
+/// Nothing after such an error can be read reliably, so the caller should give up on the tool.
 pub fn read_frame<T: DeserializeOwned>(input: &mut impl BufRead) -> io::Result<Option<T>> {
     match read_headers(input)? {
         Some(length) => read_body(input, length).map(Some),
@@ -51,6 +54,7 @@ fn read_headers(input: &mut impl BufRead) -> io::Result<Option<usize>> {
             return Ok(None);
         }
         at_start = false;
+        // A line without an end was cut off, either by our own limit or because the tool stopped.
         if !line.ends_with(b"\n") {
             return Err(match input.limit() {
                 0 => invalid("the message headers are too long"),

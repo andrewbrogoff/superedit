@@ -1,4 +1,4 @@
-//! Both message formats: what is written is read back, and damaged input gives an error instead of a wrong message.
+//! Both message formats: what is written is read back, and input that is cut off, malformed or too large gives an error.
 
 use proptest::prelude::*;
 use protocol::{MAX_MESSAGE_BYTES, Request, Snapshot, ToBackend, content_length, frame};

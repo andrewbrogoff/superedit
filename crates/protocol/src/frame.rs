@@ -10,6 +10,8 @@ use std::io::{self, Read, Write};
 const HEADER_BYTES: usize = 4;
 
 /// Sends one message and flushes, so the other side sees it at once.
+///
+/// A message that is too large is refused before anything is sent, so the pipe stays usable.
 pub fn write_frame(out: &mut impl Write, message: &impl Serialize) -> io::Result<()> {
     // Leave room for the length, which is only known once the JSON is written.
     let mut frame = vec![0; HEADER_BYTES];
@@ -26,6 +28,7 @@ pub fn write_frame(out: &mut impl Write, message: &impl Serialize) -> io::Result
 /// Waits for the next message. Returns `None` if the other side closed the pipe between two messages.
 ///
 /// A pipe that closes inside a message is an error, and so is a message that is damaged or too large.
+/// Nothing after such an error can be read reliably, so the caller should give up on the pipe.
 pub fn read_frame<T: DeserializeOwned>(input: &mut impl Read) -> io::Result<Option<T>> {
     let mut header = Vec::with_capacity(HEADER_BYTES);
     input.by_ref().take(HEADER_BYTES as u64).read_to_end(&mut header)?;

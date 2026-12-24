@@ -33,7 +33,7 @@ pub struct Edit {
 }
 
 /// A stretch of selected text, or a plain caret when both ends are equal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Selection {
     /// Where the selection began. It stays put while the user extends the selection.
     pub anchor: usize,

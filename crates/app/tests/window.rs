@@ -1,9 +1,8 @@
 //! Runs the real program, as a user would.
 
 use std::process::{Command, Output, Stdio};
-use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn superedit() -> Command {
     Command::new(env!("CARGO_BIN_EXE_superedit"))
@@ -11,17 +10,23 @@ fn superedit() -> Command {
 
 /// Runs a program to its end. Fails if it takes longer than a minute, which only a window that never draws does.
 fn finish(command: &mut Command) -> Output {
-    let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let (send, receive) = mpsc::channel();
-    // If this thread is still waiting when the test fails, the end of the test process ends it.
-    thread::spawn(move || send.send(child.wait_with_output().unwrap()));
-    receive.recv_timeout(Duration::from_secs(60)).expect("superedit is still running after a minute")
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("superedit was still running after a minute: {:?}", child.wait_with_output());
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    child.wait_with_output().unwrap()
 }
 
 #[test]
 fn a_real_window_draws_twice_and_closing_it_ends_the_program() {
     let output = finish(superedit().arg("--smoke"));
     assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("drawing 2"), "{output:?}");
 }
 
 #[test]
