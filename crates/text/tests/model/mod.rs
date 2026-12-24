@@ -194,6 +194,11 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
             selecting.set_selections(doomed).unwrap();
             let ranges = selecting.selections().iter().map(|selection| start(selection)..end(selection)).collect();
             let change = buffer.delete(motion, group);
+            if change.edits.is_empty() && !model.moves.is_empty() {
+                // Nothing was deleted, so the columns are still remembered. Forget them, or many of these would be slow.
+                buffer.set_selections(before.clone()).unwrap();
+                model.moves.clear();
+            }
             model.type_over(ranges, "", buffer, &change, before, group);
             model.expect_carets(buffer, &change);
         }

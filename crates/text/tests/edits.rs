@@ -233,4 +233,9 @@ fn a_document_can_be_exactly_the_largest_size_and_not_one_byte_more() {
     assert_eq!(buffer.edit(swap("abc"), Group::New), Err(EditError::TooLarge));
     buffer.edit(swap("cd"), Group::New).unwrap();
     assert_eq!(buffer.len(), MAX_BYTES);
+
+    // A paste counts as it will be in the document, where these line ends take half the space.
+    let mut buffer = Buffer::new("").unwrap();
+    buffer.insert(&"\r\n".repeat(MAX_BYTES), Group::New).unwrap();
+    assert_eq!(buffer.len(), MAX_BYTES);
 }
