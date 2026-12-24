@@ -34,8 +34,8 @@ pub const PYTHON_HINT: &str = if cfg!(windows) {
 } else {
     "Debugging Python needs Python 3.11 or newer with debugpy, which `python3 -m pip install debugpy` installs. \
     If pip refuses, give debugpy a place of its own: `python3 -m venv --system-site-packages \
-    ~/.config/superedit/python && ~/.config/superedit/python/bin/pip install debugpy`. Then write the whole command, with the name of your home folder, into \
-    ~/.config/superedit/tools.json: \
+    ~/.config/superedit/python && ~/.config/superedit/python/bin/pip install debugpy`. \
+    Then write the whole command, with the name of your home folder, into ~/.config/superedit/tools.json: \
     { \"python3\": [\"/home/you/.config/superedit/python/bin/python\", \"-P\", \"-m\", \"debugpy.adapter\"] }"
 };
 
