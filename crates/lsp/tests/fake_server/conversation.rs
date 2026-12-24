@@ -58,9 +58,10 @@ fn each_language_is_named_the_way_its_server_expects() {
 
 #[test]
 fn what_happens_before_the_server_is_ready_is_not_lost() {
-    let folder = Folder::with(&[]);
+    let folder = Folder::with(&[("made.py", "")]);
     let (a, b) = (folder.path("a.py"), folder.path("b.py"));
     let mut fake = Fake::silent("ty", &folder, "");
+    fake.client().changed_on_disk(&[folder.path("made.py")]);
     fake.sync(&a, 0, "old");
     fake.sync(&a, 1, "new");
     fake.sync(&b, 1, "closed");
@@ -74,6 +75,9 @@ fn what_happens_before_the_server_is_ready_is_not_lost() {
     );
     fake.reply(&hello, json!({ "capabilities": {} }));
     fake.expect("initialized");
+    // The server may have read the folder before that file was made.
+    let changes = json!([{ "uri": folder.address("made.py"), "type": 1 }]);
+    assert_eq!(fake.expect("workspace/didChangeWatchedFiles")["params"]["changes"], changes);
     assert_eq!(fake.expect("textDocument/didOpen")["params"]["textDocument"]["text"], "new");
     let question = fake.expect("textDocument/definition");
     fake.reply(&question, Value::Null);

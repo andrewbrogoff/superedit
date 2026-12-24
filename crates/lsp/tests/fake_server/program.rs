@@ -14,12 +14,15 @@ fn main() {
     let (port, last_words) = (arguments[1].parse::<u16>().unwrap(), arguments[2].as_str());
     let mut from_test = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut to_test = from_test.try_clone().unwrap();
+    let is_stubborn = last_words == "stubborn";
     let hears_superedit = thread::spawn(move || {
         let _ = forward(&mut io::stdin(), &mut to_test);
-        let _ = to_test.shutdown(Shutdown::Write);
+        if !is_stubborn {
+            let _ = to_test.shutdown(Shutdown::Write);
+        }
     });
     let _ = forward(&mut from_test, &mut io::stdout());
-    if last_words == "stubborn" {
+    if is_stubborn {
         let _ = hears_superedit.join();
         loop {
             thread::park();

@@ -77,6 +77,8 @@ pub(crate) struct Session {
     changed: HashMap<PathBuf, u64>,
     /// When the text of any open document last changed, by that clock.
     edited: u64,
+    /// Changes that the server has not been told, because it is still starting. It may have read those files already.
+    changes_on_disk: Vec<Value>,
 
     /// Questions that the server cannot be asked yet.
     waiting: Vec<Question>,
@@ -161,6 +163,7 @@ impl Session {
             clock: 0,
             changed: HashMap::new(),
             edited: 0,
+            changes_on_disk: vec![],
             waiting: vec![],
             calls: HashMap::new(),
             last_call: 0,
@@ -270,16 +273,23 @@ impl Session {
     fn changed_on_disk(&mut self, paths: &[String]) {
         const CREATED: u8 = 1;
         const DELETED: u8 = 3;
-        let mut changes = vec![];
         for path in paths {
             if let Some(address) = self.note_change(path) {
                 // Some servers ignore "changed" for files they have not seen, so every file that exists counts as created.
                 let kind = if Path::new(path).exists() { CREATED } else { DELETED };
-                changes.push(json!({ "uri": address, "type": kind }));
+                self.changes_on_disk.push(json!({ "uri": address, "type": kind }));
             }
         }
-        self.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+        self.tell_changes_on_disk();
         self.ask_for_all_problems();
+    }
+
+    /// Does nothing until the server has started.
+    fn tell_changes_on_disk(&mut self) {
+        if self.initialized && !self.changes_on_disk.is_empty() {
+            let changes = std::mem::take(&mut self.changes_on_disk);
+            self.notify("workspace/didChangeWatchedFiles", json!({ "changes": changes }));
+        }
     }
 
     fn close(&mut self, path: &str) {
@@ -424,6 +434,7 @@ impl Session {
         self.initialized = true;
         self.reports_when_asked = !capabilities["diagnosticProvider"].is_null();
         self.notify("initialized", json!({}));
+        self.tell_changes_on_disk();
         let documents = std::mem::take(&mut self.documents);
         for (address, document) in &documents {
             self.open(address, document.version, &document.text);
