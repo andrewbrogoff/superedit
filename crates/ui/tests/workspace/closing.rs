@@ -88,6 +88,19 @@ fn saving_once_more_closes_the_tab_after_the_second_save() {
 }
 
 #[test]
+fn a_tab_that_waits_for_two_saves_closes_after_the_second() {
+    let (fake, mut screen, _) = edit_two();
+    screen.press("ctrl-s").type_text("2").press("ctrl-s ctrl-w");
+    assert!(!screen.sees("button:Discard"));
+    fake.take_messages();
+    assert!(fake.do_file_work() && fake.tell(true));
+    screen.cx.run_until_parked();
+    assert_eq!((screen.texts(), fake.read("b").unwrap()), (vec!["1a".into(), "12b".into()], "1b".into()));
+    fake.work(&mut screen);
+    assert_eq!((screen.texts(), fake.read("b").unwrap()), (vec!["1a".into()], "12b".into()));
+}
+
+#[test]
 fn a_window_without_unsaved_text_just_closes() {
     let fake = Fake::with_files(&[]);
     let mut screen = fake.open(&empty_folder("closing"));

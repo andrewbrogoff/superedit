@@ -57,8 +57,8 @@ One binary. `superedit` runs the interface and starts `superedit --backend`, tal
 | Power loss | A thread calls `fsync` on changed journals about once a second. This is a target, not a promise: a slow disk can take longer |
 
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
-after a restart sends the same thing. Saving is idempotent. File-change events for that document wait for the answer,
-so our own save is never mistaken for an outside change.
+after a restart sends the same thing. A second Ctrl+S keeps its own snapshot, which is sent once the first save has worked.
+Saving is idempotent. File-change events for that document wait for the answer, so our own save is never mistaken for an outside change.
 
 **Journal.** One file per dirty document: a header (open folder, path, base stamp, base text), then one JSON line per `Change`, holding all its edits.
 It is a small crate of its own, so that its tests and its fuzz target need not build the interface.

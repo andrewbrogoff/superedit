@@ -1,8 +1,9 @@
 //! Anything in any order: typing, saving, other programs that write the same files, late answers, and either process dying.
 //!
-//! Four promises are checked. Unsaved text changes only when the user changes it, and comes back if the window dies. What
-//! another program wrote is never overwritten before the user has seen it or has chosen so. The window
-//! closes only if the user still wants it to. And once all is quiet, a tab without a mark shows what its file holds.
+//! Five promises are checked. Unsaved text changes only when the user changes it, and comes back if the window dies. Only a
+//! text that was on the screen when the user asked to save is written. What another program wrote is never overwritten before
+//! the user has seen it or has chosen so. The window closes only if the user still wants it to. And once all is quiet, a tab
+//! without a mark shows what its file holds.
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
@@ -71,6 +72,8 @@ struct World {
     texts: usize,
     /// What the user has seen of the files, written into them, or agreed to overwrite: paths and texts.
     known: BTreeSet<(String, String)>,
+    /// What was on the screen whenever the user asked to save.
+    to_save: BTreeSet<String>,
     /// The texts that the user may have given up for the one in the file.
     given_up: BTreeSet<String>,
     /// Whether the user has asked to close the window, and has not done anything since that says otherwise.
@@ -87,13 +90,17 @@ impl World {
             fake.work(&mut screen);
         }
         let known = fake.state().disk.clone().into_iter().collect();
-        Self { fake, screen, state_dir, texts: 0, known, given_up: BTreeSet::new(), wants_to_quit: false }
+        let (to_save, given_up) = Default::default();
+        Self { fake, screen, state_dir, texts: 0, known, to_save, given_up, wants_to_quit: false }
     }
 
     fn take(&mut self, step: Step) {
         self.texts += 1;
         let new = format!("t{} ", self.texts);
         let before = self.tabs();
+        if matches!(step, Step::Press("ctrl-s") | Step::Answer(&["Save", ..])) {
+            self.to_save.extend(self.screen.texts());
+        }
         match step {
             Step::Type => drop(self.screen.type_text(&new)),
             Step::Press(keys) => drop(self.screen.press(keys)),
@@ -204,7 +211,10 @@ impl World {
     }
 
     fn check_overwritten(&mut self) {
-        self.known.extend(self.fake.saves().into_iter().map(|(saved, _)| (saved.path, saved.text)));
+        for (saved, _) in self.fake.saves() {
+            assert!(self.to_save.contains(&saved.text), "nobody asked to save {:?}", saved.text);
+            self.known.insert((saved.path, saved.text));
+        }
         for old in std::mem::take(&mut self.fake.state().overwritten) {
             assert!(self.known.contains(&old), "{old:?} was overwritten");
         }

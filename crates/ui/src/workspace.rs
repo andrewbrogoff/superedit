@@ -365,14 +365,7 @@ impl Workspace {
             return self.go_on_closing(editor, window, cx);
         }
         self.sync_now(cx);
-        let request = editor.update(cx, |editor, _| match &mut editor.document.saving {
-            Some(saving) => {
-                saving.again = true;
-                None
-            }
-            None => editor.document.start_save(),
-        });
-        if let Some(request) = request {
+        if let Some(request) = editor.update(cx, |editor, _| editor.document.start_save()) {
             self.ask(request, Asked::Save(editor.entity_id()), cx);
         }
     }
@@ -384,7 +377,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let again = editor.update(cx, |editor, cx| {
+        let next = editor.update(cx, |editor, cx| {
             cx.notify();
             let saved = match result {
                 Ok(Response::Saved { version, stamp }) => Some((version, stamp)),
@@ -406,8 +399,10 @@ impl Workspace {
                     self.forget_place(editor, cx);
                 }
             }
-            Ok(_) if again => self.save(editor, window, cx),
-            Ok(_) => self.go_on_closing(editor, window, cx),
+            Ok(_) => match next {
+                Some(request) => self.ask(request, Asked::Save(editor.entity_id()), cx),
+                None => self.go_on_closing(editor, window, cx),
+            },
         }
     }
 

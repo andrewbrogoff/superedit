@@ -3,6 +3,7 @@
 use crate::fake::{Fake, path, stamp};
 use crate::screen::{Screen, empty_folder};
 use protocol::{Failure, ToBackend};
+use std::path::Path;
 
 /// Opens a window with the open file `a.txt`, which holds `old`.
 fn open_file() -> (Fake, Screen) {
@@ -67,6 +68,80 @@ fn only_one_save_is_under_way_and_the_last_one_wins() {
     let texts: Vec<_> = saves.iter().map(|(snapshot, expected)| (snapshot.text.as_str(), *expected)).collect();
     assert_eq!(texts, [("1old", Some(stamp("old"))), ("123old", Some(stamp("1old")))]);
     assert!(!screen.sees("●:a.txt"));
+}
+
+/// Opens `a.txt`, which holds `old`. The first save, of `1old`, is not answered yet when `1old2` is to be saved too.
+fn save_twice(state_dir: &Path) -> (Fake, Screen) {
+    let fake = Fake::with_files(&[("a.txt", "old")]);
+    let mut screen = fake.open(state_dir);
+    screen.click("tree:a.txt");
+    fake.work(&mut screen);
+    screen.type_text("1").press("ctrl-s end").type_text("2").press("ctrl-s");
+    (fake, screen)
+}
+
+fn answer_one_save(fake: &Fake, screen: &mut Screen) {
+    fake.take_messages();
+    assert!(fake.do_file_work() && fake.tell(true));
+    screen.cx.run_until_parked();
+}
+
+#[test]
+fn a_save_that_waits_for_another_one_keeps_its_text() {
+    let state_dir = empty_folder("saving");
+    let (fake, mut screen) = save_twice(&state_dir);
+    screen.press("ctrl-a backspace");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old2");
+    assert!(screen.shows("").sees("●:a.txt"));
+    screen.kill();
+    assert!(fake.open(&state_dir).shows("").sees("●:a.txt"));
+}
+
+/// After the first save, the text on the screen is what the file holds, but not for long.
+#[test]
+fn between_two_saves_the_text_is_still_safe() {
+    let state_dir = empty_folder("saving");
+    let (fake, mut screen) = save_twice(&state_dir);
+    screen.press("ctrl-z").shows("1old");
+    answer_one_save(&fake, &mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old");
+    fake.take_messages();
+    fake.do_file_work();
+    screen.kill();
+    assert_eq!(fake.read("a.txt").unwrap(), "1old2");
+    assert!(fake.open(&state_dir).shows("1old").sees("changed on disk:a.txt"));
+}
+
+#[test]
+fn a_new_backend_does_both_saves() {
+    for answered in 0..=1 {
+        let (fake, mut screen) = save_twice(&empty_folder("saving"));
+        screen.press("ctrl-a backspace");
+        for _ in 0..answered {
+            answer_one_save(&fake, &mut screen);
+        }
+        fake.end(&mut screen);
+        fake.work(&mut screen);
+        assert_eq!(fake.read("a.txt").unwrap(), "1old2");
+        assert!(screen.shows("").sees("●:a.txt"));
+    }
+}
+
+/// The user must decide first, and then about the text that is on the screen.
+#[test]
+fn nothing_is_saved_after_a_save_that_did_not_work() {
+    let (fake, mut screen) = save_twice(&empty_folder("saving"));
+    fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    fake.work(&mut screen);
+    assert_eq!((fake.saves().len(), fake.read("a.txt").unwrap()), (1, "old".into()));
+    assert!(screen.shows("1old2").sees("●:a.txt"));
+
+    let (fake, mut screen) = save_twice(&empty_folder("saving"));
+    fake.write("a.txt", Some("theirs"));
+    fake.work(&mut screen);
+    assert_eq!((fake.saves().len(), fake.read("a.txt").unwrap()), (1, "theirs".into()));
+    assert!(screen.shows("1old2").sees("changed on disk:a.txt"));
 }
 
 #[test]

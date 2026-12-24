@@ -81,8 +81,8 @@ pub(crate) enum Conflict {
 pub(crate) struct Saving {
     snapshot: Snapshot,
     expected: Option<Stamp>,
-    /// Whether the user asked to save once more in the meantime.
-    pub again: bool,
+    /// The text that the user asked to save in the meantime.
+    next: Option<Snapshot>,
 }
 
 impl Saving {
@@ -156,9 +156,10 @@ impl Document {
         self.buffer.is_dirty() || self.saving.is_some() || self.conflict.is_some()
     }
 
-    /// Whether exactly this text is being saved already.
+    /// Whether the last save that the user asked for is under way and has exactly this text.
     pub(crate) fn is_being_saved(&self) -> bool {
-        self.saving.as_ref().is_some_and(|saving| saving.snapshot.version == self.buffer.version())
+        let last = self.saving.as_ref().map(|saving| saving.next.as_ref().unwrap_or(&saving.snapshot));
+        last.is_some_and(|snapshot| snapshot.version == self.buffer.version())
     }
 
     pub(crate) fn conflict(&self) -> Option<&Conflict> {
@@ -267,18 +268,23 @@ impl Document {
         Some(path)
     }
 
-    /// Starts to save the current text, and returns what to send. A document without a path cannot be saved.
+    /// Starts to save the current text, and returns what to send. During another save, it keeps the text until that is answered.
+    /// A document without a path cannot be saved.
     pub(crate) fn start_save(&mut self) -> Option<Request> {
         let snapshot = Snapshot { path: self.path.clone()?, version: self.buffer.version(), text: self.buffer.text() };
-        let saving = Saving { snapshot, expected: self.base, again: false };
-        Some(self.saving.insert(saving).request())
+        if let Some(saving) = &mut self.saving {
+            saving.next = (snapshot.version != saving.snapshot.version).then_some(snapshot);
+            return None;
+        }
+        Some(self.saving.insert(Saving { snapshot, expected: self.base, next: None }).request())
     }
 
     /// The backend has answered the save. `saved` is the version and the stamp of the file, if it worked.
-    /// Returns whether the user asked to save once more in the meantime.
-    pub(crate) fn end_save(&mut self, saved: Option<(u64, Stamp)>) -> bool {
-        let again = self.saving.take().is_some_and(|saving| saving.again);
+    /// If it did, the text that the user asked to save in the meantime is next, and this returns what to send.
+    pub(crate) fn end_save(&mut self, saved: Option<(u64, Stamp)>) -> Option<Request> {
+        let next = self.saving.take().and_then(|saving| saving.next);
         if let Some((version, stamp)) = saved {
+            self.saving = next.map(|snapshot| Saving { snapshot, expected: Some(stamp), next: None });
             self.is_new = false;
             self.base = Some(stamp);
             self.buffer.mark_saved(version);
@@ -288,7 +294,7 @@ impl Document {
         } else if saved.is_some() {
             self.restart_journal(); // The text was edited since. It is now based on another file than the journal says.
         }
-        again
+        self.saving.as_ref().map(Saving::request)
     }
 
     /// Lets the text be replaced by what is in the file, as soon as that was read. Text that is typed until then is kept.

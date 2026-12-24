@@ -188,8 +188,8 @@ The backend will call this crate when the user starts the debugger. It already w
 ## Saving a file
 
 1. `Workspace::save` sends `Save` with the whole text and the stamp of the file as it last saw it. If a save of this document is under way,
-   it waits for that one's answer. A new document first gets a place, which the user chooses. If the text does not get there, `forget_place`
-   takes that back, and the next save asks again.
+   `Document::start_save` keeps the text as it is now, to be sent after that one's answer. A new document first gets a place, which the user
+   chooses. If the text does not get there, `forget_place` takes that back, and the next save asks again.
 2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
    when the interface repeats a save because the backend died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
@@ -200,7 +200,8 @@ The backend will call this crate when the user starts the debugger. It already w
 6. If anything goes wrong, all of this is repeated from step 2 for about a second. Another program may block a file for a moment, and may
    change it meanwhile.
 7. The interface notes in `Document::end_save` which version is on disk. If more was typed since, the document stays unsaved and its journal starts again
-   from the new file. Otherwise the journal is deleted.
+   from the new file. Otherwise the journal is deleted. If another text was to be saved meanwhile, that is sent now, and there is a journal until
+   it is answered too. If the first save did not work, the other text is not sent, and what is on the screen stays unsaved unless the file holds it.
 8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts. "Save mine" is a new save that expects
    what the file holds now, so a third version is not overwritten either.
 9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure, any other answer
