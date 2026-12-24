@@ -4,7 +4,7 @@ use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use protocol::{Completion, Failure, LanguageAsk, Response, TextEdit};
-use text::Point;
+use text::{MAX_BYTES, Point};
 
 /// Opens a window with one file in front, and puts the caret at its end.
 fn open(text: &str) -> (Fake, Screen) {
@@ -240,11 +240,44 @@ fn every_caret_with_the_same_name_gets_the_choice() {
     screen.press("ctrl-z ctrl-z").shows("pri\nxpir\nabi\npri");
 }
 
+/// The question is about the last caret here, and the name goes on behind the carets.
+#[test]
+fn the_choice_replaces_the_whole_name_at_every_caret() {
+    let (fake, mut screen) = open("a prxx\nb prxx");
+    screen.press("ctrl-home right right right right ctrl ctrl-down").type_text("i").shows("a prixx\nb prixx");
+    let (at, _) = fake.questions().remove(0);
+    assert_eq!(at.point, Point { line: 1, utf16: 5 });
+    fake.answer(Ok(Response::Completions(vec![suggestion(1, (2, 7), "print")])), &mut screen);
+    screen.press("enter").type_text("!").shows("a print!\nb print!");
+}
+
+#[test]
+fn a_suggestion_can_fill_a_document_but_not_more() {
+    let half = "x".repeat(MAX_BYTES / 2);
+    let suggest = |line, insert: &str| {
+        let edits = vec![edit(line, (0, 1), insert)];
+        Ok(Response::Completions(vec![Completion { label: "x".into(), detail: None, edits }]))
+    };
+    let (fake, mut screen) = open("");
+    screen.type_text("x");
+    fake.answer(suggest(0, &half.repeat(2)), &mut screen);
+    screen.press("enter");
+    assert_eq!(screen.text().len(), MAX_BYTES);
+
+    let (fake, mut screen) = open("\n");
+    screen.press("ctrl ctrl-up").type_text("x");
+    fake.answer(suggest(0, &half), &mut screen);
+    screen.press("enter");
+    assert!(screen.sees("question:This text is too large"));
+    screen.click("button:OK").shows("x\nx");
+}
+
 #[test]
 fn only_the_command_says_that_there_is_nothing() {
     let (fake, mut screen) = open("");
     screen.type_text("x");
     fake.answer(Err(Failure::Failed("the server is asleep".into())), &mut screen);
+    lists(&mut screen, &[]);
     screen.type_text("y");
     fake.answer(suggest((0, 2), &[]), &mut screen);
     lists(&mut screen, &[]);

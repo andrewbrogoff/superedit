@@ -111,6 +111,18 @@ fn a_deleted_problem_is_gone_until_undo_brings_it_back() {
     }
 }
 
+/// What was typed over a part of a problem is not part of it.
+#[test]
+fn a_problem_of_which_a_part_is_typed_over_keeps_the_rest() {
+    let (fake, mut screen) = open(&[("a", "ab cd\nab cd")]);
+    report(&fake, &mut screen, "ty", "a", vec![error(1, (1, 4), "b c")]);
+    // The same is typed in both lines, so there is also an edit before that of the problem.
+    screen.press("ctrl-home ctrl ctrl-down shift-right shift-right").type_text("xyz").shows("xyz cd\nxyz cd");
+    assert_eq!(waves(&mut screen), [(1, 3, 2)]);
+    screen.press("end shift-left shift-left").type_text("pq").shows("xyz pq\nxyz pq");
+    assert_eq!(waves(&mut screen), [(1, 3, 1)]);
+}
+
 /// A problem whose text was replaced says nothing about the new text, however that gets edited.
 #[test]
 fn a_problem_does_not_come_back_with_another_text() {
@@ -209,7 +221,11 @@ fn the_keyboard_and_the_mouse_choose_a_problem_and_go_there() {
     let (fake, mut screen) = open(&[("a", "1\n2\n3"), ("b", "1\n2")]);
     report(&fake, &mut screen, "ty", "b", vec![error(1, (0, 1), "b2")]);
     report(&fake, &mut screen, "ty", "a", vec![error(2, (0, 1), "a3"), error(0, (0, 1), "a1"), error(1, (0, 1), "a2")]);
-    screen.press("alt-6 down enter").type_text("!").shows("1\n!2\n3");
+    screen.press("alt-6 down");
+    assert!(screen.sees("keyboard:a2") && screen.sees("message:a1"));
+    screen.press("enter");
+    assert!(screen.sees("message:a2"));
+    screen.type_text("!").shows("1\n!2\n3");
     screen.press("alt-6 down enter").type_text("!").shows("1\n!2\n!3");
     screen.press("alt-6 up up up enter").type_text("!").shows("!1\n!2\n!3");
     screen.press("alt-6 down down down down down enter");

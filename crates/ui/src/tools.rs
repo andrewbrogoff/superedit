@@ -11,8 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(crate) struct Tools {
-    /// The tools that cannot be used now, by their names.
-    not_ready: BTreeMap<String, ToolState>,
+    /// What each tool said last, by its name.
+    states: BTreeMap<String, ToolState>,
     /// The names and problems that the user does not want to see again.
     dismissed: BTreeSet<(String, String)>,
 }
@@ -20,12 +20,12 @@ pub(crate) struct Tools {
 impl Tools {
     /// Forgets the tools of a backend that has ended.
     pub fn clear(&mut self) {
-        self.not_ready.clear();
+        self.states.clear();
     }
 
     /// The tools that the user has to do something about, each with the reason.
     pub fn problems(&self) -> impl Iterator<Item = (String, String)> {
-        let problems = self.not_ready.iter().filter_map(|(name, state)| match state {
+        let problems = self.states.iter().filter_map(|(name, state)| match state {
             ToolState::Missing { hint: reason } | ToolState::Stopped { last_error: reason } => {
                 Some((name.clone(), reason.clone()))
             }
@@ -41,7 +41,7 @@ impl Tools {
 
     /// The names of the tools that are starting, such as `ty, clangd`.
     pub fn starting(&self) -> Option<String> {
-        let starting = self.not_ready.iter().filter(|(_, state)| **state == ToolState::Starting);
+        let starting = self.states.iter().filter(|(_, state)| **state == ToolState::Starting);
         let names: Vec<_> = starting.map(|(name, _)| name.as_str()).collect();
         (!names.is_empty()).then(|| names.join(", "))
     }
@@ -49,10 +49,7 @@ impl Tools {
 
 impl Workspace {
     pub(crate) fn tool_changed(&mut self, name: String, state: ToolState, cx: &mut Context<Self>) {
-        match state {
-            ToolState::Ready => self.tools.not_ready.remove(&name),
-            _ => self.tools.not_ready.insert(name, state),
-        };
+        self.tools.states.insert(name, state);
         cx.notify();
     }
 

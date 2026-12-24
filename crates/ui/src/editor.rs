@@ -141,7 +141,7 @@ impl Editor {
             if let Some(highlighter) = &mut self.highlighter {
                 highlighter.follow(change);
             }
-            self.marks.retain_mut(|mark| mark.follow(change));
+            self.marks.iter_mut().for_each(|mark| mark.follow(change));
             self.parse(cx);
             cx.emit(Edited);
         }

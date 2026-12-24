@@ -2,6 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path, stamp};
 use crate::screen::{Screen, empty_folder};
+use gpui::{Modifiers, point, px};
 use protocol::{Base, Failure, FileEdits, LanguageAsk, Response, TextEdit};
 use text::Point;
 
@@ -57,6 +58,17 @@ fn nothing_was_changed(fake: &Fake, screen: &mut Screen, reason: &str) {
     assert!(!screen.sees("button:Save all"));
     let line = format!("notice:area was not renamed, and nothing was changed: {reason}");
     assert!(screen.sees(&line), "{line}");
+}
+
+/// The box has no line numbers, so its text starts at its edge.
+#[test]
+fn a_click_in_the_box_goes_to_that_letter() {
+    let (fake, mut screen) = open();
+    screen.press("ctrl-right ctrl-right shift-f6");
+    let field = screen.cx.debug_bounds("new name").unwrap();
+    screen.cx.simulate_click(field.origin + point(px(1.1 * 7.8), px(10.0)), Modifiers::none());
+    screen.type_text("X").press("enter");
+    assert_eq!(fake.questions().remove(0).1, LanguageAsk::Rename { name: "aXrea".into() });
 }
 
 #[test]

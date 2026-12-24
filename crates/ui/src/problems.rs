@@ -64,15 +64,15 @@ impl Mark {
         self.gone.is_none()
     }
 
-    /// Moves along with some edits, which are sorted. Returns false if it has no place any more.
-    pub fn follow(&mut self, change: &Change) -> bool {
+    /// Moves along with some edits, which are sorted.
+    pub fn follow(&mut self, change: &Change) {
         let Range { start, end } = self.range;
         let edits = &change.edits;
         let is_gone = self.gone.is_some();
         let Some(index) = edits.iter().position(|edit| edit.range.start <= start && end <= edit.range.end) else {
             // What is typed right beside a problem does not belong to it, but to what took its place it does.
             self.range = moved(start, edits, !is_gone)..moved(end, edits, is_gone);
-            return true;
+            return;
         };
         let edit = &edits[index];
         let place = moved(edit.range.start, edits, false);
@@ -90,12 +90,8 @@ impl Mark {
                 self.range = place + inside.start..place + inside.end;
             }
             // More was deleted around it, such as by holding Backspace.
-            Some((inside, text)) if start == end && inserted.is_empty() => {
-                self.gone = Some((inside.start + before..inside.end + before, text));
-            }
-            Some(_) => return false,
+            Some((inside, text)) => self.gone = Some((inside.start + before..inside.end + before, text)),
         }
-        true
     }
 }
 
@@ -327,7 +323,13 @@ impl Workspace {
             .when(is_chosen, |row| row.bg(rgb(theme.chosen)))
             .when(has_keyboard, |row| row.border_color(rgb(theme.accent)))
             .child(div().w(px(56.0)).flex_none().text_color(rgb(theme.severity(*severity))).child(how_bad))
-            .child(div().min_w_0().truncate().child(message))
+            .child(
+                div()
+                    .debug_selector(|| format!("{}:{message}", if has_keyboard { "keyboard" } else { "message" }))
+                    .min_w_0()
+                    .truncate()
+                    .child(message),
+            )
             .child(
                 div()
                     .debug_selector(|| "place of a problem".into())
