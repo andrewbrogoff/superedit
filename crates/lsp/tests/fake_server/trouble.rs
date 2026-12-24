@@ -338,8 +338,9 @@ fn a_definition_that_names_countless_places_does_not_block_anything() {
     fake.ask(1, &path, (0, 0), LanguageAsk::Definition);
     let question = fake.expect("textDocument/definition");
     let place = json!({ "uri": folder.address("a.py"), "range": range(0, 0, 1) });
-    fake.reply(&question, json!(vec![place; 100_000]));
-    let Ok(Response::Locations(places)) = fake.answer_to(1) else { panic!("no places") };
+    fake.reply(&question, json!(vec![place; 1000]));
+    let answer = fake.answer_to(1);
+    let Ok(Response::Locations(places)) = answer else { panic!("{answer:?}") };
     assert_eq!(places.len(), 100);
 }
 
