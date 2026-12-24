@@ -539,10 +539,11 @@ impl Session {
 
     /// Passes the server's answer on. An error means that the server broke the protocol.
     fn finish(&mut self, question: Question, answer: Result<Value, ServerError>) -> Result<(), String> {
-        // rust-analyzer says this while it takes in a change on disk. Once it has finished, it can be asked again.
-        let must_ask_again = answer.as_ref().is_err_and(ServerError::is_content_modified);
+        // rust-analyzer says this while it loads the project or takes in a change on disk. The user did nothing wrong, so it is asked again.
+        // If the user has typed in the meantime, the question is about a place that may be gone.
+        let was_interrupted = answer.as_ref().is_err_and(ServerError::is_content_modified);
         let in_time = question.deadline().checked_duration_since(Instant::now()).is_some();
-        if question.is_rename() && must_ask_again && in_time {
+        if was_interrupted && in_time && !self.changed_since(&question.at.path, question.clock) {
             self.waiting.push(question);
             return Ok(());
         }
