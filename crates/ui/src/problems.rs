@@ -4,6 +4,7 @@
 //! document has a [`Mark`] for each of its problems, which moves along with every edit until the tool reports again. `drawing` draws
 //! the marks. What the tools said last is kept too, because a file without a tab has no marks.
 
+use crate::button::choosable;
 use crate::editor::Editor;
 use crate::keys::{
     self, HidePanel, LeavePanel, NextProblem, OpenSelected, PreviousProblem, ProblemsPanel, SelectAbove, SelectBelow,
@@ -303,8 +304,7 @@ impl Workspace {
         let place = format!("{}:{}", self.path_inside(&row.path), row.place.line + 1);
         let is_chosen = index == self.problems.chosen;
         let has_keyboard = is_chosen && self.problems.focus.is_focused(window);
-        div()
-            .id(index)
+        choosable(div().id(index), is_chosen, cx)
             .debug_selector(|| format!("problem:{how_bad}:{message}:{source}:{place}"))
             .role(Role::ListBoxOption)
             .aria_label(format!("{how_bad}: {message}, {source}, {place}"))
@@ -319,8 +319,6 @@ impl Workspace {
             .border_1()
             .border_color(transparent_black())
             .cursor_pointer()
-            .hover(|row| row.bg(rgb(theme.hover)))
-            .when(is_chosen, |row| row.bg(rgb(theme.chosen)))
             .when(has_keyboard, |row| row.border_color(rgb(theme.accent)))
             .child(div().w(px(56.0)).flex_none().text_color(rgb(theme.severity(*severity))).child(how_bad))
             .child(

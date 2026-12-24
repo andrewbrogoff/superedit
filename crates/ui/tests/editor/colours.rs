@@ -1,12 +1,15 @@
 //! Syntax colours, and that they stay right while the text is edited.
 
 use crate::painted::{Painted, paint_after};
-use crate::picture::contrast;
+use crate::picture::{all_themes, contrast};
 use crate::screen::{LINE, Screen, press_key};
-use gpui::{OperatingSystem, WindowAppearance, px, size};
+use gpui::{OperatingSystem, px, size};
 use proptest::prelude::*;
 use text::Buffer;
 use ui::{Language, Syntax};
+
+/// `paint_after` has the keys of the system that runs the tests.
+const SELECT_ALL: &str = if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" };
 
 const PYTHON: &str = "# note\ndef area(r):\n    return 3.14 * r ** 2 if r else f\"{r}\\n\"\nLIMIT = 'é'\n";
 const JAVASCRIPT: &str = "// note\nconst area = (r) => `${r} é`;\nclass Shape { size() { return 42; } }\n";
@@ -48,6 +51,19 @@ impl Screen {
         let syntax = &self.syntax()[start..start + word.len()];
         assert!(syntax.iter().all(|one| *one == syntax[0]), "{word} is several things");
         syntax[0]
+    }
+}
+
+/// Both have a background of their own, and the selection is on top.
+#[test]
+fn a_selection_can_be_seen_on_the_line_of_the_caret() {
+    for choice in all_themes() {
+        let behind = |keys| {
+            let painted = paint_after(keys, choice, "word", None, 800.0);
+            painted.iter().find(|painted| painted.character == 'w').unwrap().behind
+        };
+        let contrast = contrast(behind(SELECT_ALL), behind(""));
+        assert!(contrast > 1.2, "{contrast} in {choice:?}");
     }
 }
 
@@ -219,20 +235,20 @@ proptest! {
 
 /// The contrast that the accessibility guidelines ask for.
 #[test]
-fn everything_is_easy_to_read_in_both_themes_also_when_selected() {
-    for appearance in [WindowAppearance::Dark, WindowAppearance::Light] {
+fn everything_is_easy_to_read_in_every_theme_also_when_selected() {
+    for choice in all_themes() {
         for (language, text) in SAMPLES {
-            let plain = paint_after("", appearance, text, Some(*language), 800.0);
-            let selected = paint_after("ctrl-a", appearance, text, Some(*language), 800.0);
+            let plain = paint_after("", choice, text, Some(*language), 800.0);
+            let selected = paint_after(SELECT_ALL, choice, text, Some(*language), 800.0);
             for painted in plain.iter().chain(&selected) {
                 let contrast = contrast(painted.colour.unwrap(), painted.behind);
-                assert!(contrast >= 4.5, "{contrast} for {painted:?} in {language:?}, {appearance:?}");
+                assert!(contrast >= 4.5, "{contrast} for {painted:?} in {language:?}, {choice:?}");
             }
             // Not in the first line, because that has the caret and so another background.
             let behind_text = |all: &[Painted]| all.iter().rfind(|painted| painted.column == 4).unwrap().behind;
             assert!(
                 contrast(behind_text(&plain), behind_text(&selected)) > 1.3,
-                "a selection must be easy to see: {appearance:?}"
+                "a selection must be easy to see: {choice:?}"
             );
         }
     }

@@ -1,11 +1,15 @@
-//! The status bar at the bottom of the window. It only informs: what the user has to act on is a line above it, see `notice`.
+//! The status bar at the bottom of the window. It only informs, except for the two buttons that choose the theme. What the user has to
+//! act on is a line above it, see `notice`.
 
+use crate::button::sign_button;
 use crate::document::name_of;
 use crate::editor::Editor;
-use crate::theme::theme;
+use crate::state_file;
+use crate::theme::{Choice, FILE, choice, choose, theme};
 use crate::workspace::Workspace;
-use gpui::{Context, Div, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 use std::path::Path;
+use text::Point;
 
 impl Workspace {
     pub(crate) fn render_status(&self, cx: &mut Context<Self>) -> Div {
@@ -13,17 +17,19 @@ impl Workspace {
         let bar = div().h(px(30.0)).flex_none().flex().items_center().gap(px(18.0)).px_4().border_t_1();
         let bar = bar.border_color(rgb(theme.border)).text_color(rgb(theme.faint_text)).text_size(px(12.0));
         let part = |name, text: String| div().debug_selector(|| format!("{name}:{text}")).child(text).flex_none();
-        let renaming = self.renaming.as_ref().map(|name| part("work", format!("Renaming {name}…")));
-        let starting = self.tools.starting().map(|names| part("work", format!("Starting {names}…")));
-        let work = [starting, renaming].into_iter().flatten();
-        let Some(editor) = self.editor() else { return bar.children(work) };
-        let editor = editor.read(cx);
+        let editor = self.editor().map(|editor| editor.read(cx));
         // If there is little room, the start of the path is cut, because the name of the file is at its end.
-        let path = part("path", self.path_to_show(editor)).flex_1().min_w_0();
+        let path = part("path", editor.map_or(String::new(), |editor| self.path_to_show(editor))).flex_1().min_w_0();
+        let starting = self.tools.starting().map(|names| part("work", format!("Starting {names}…")));
+        let renaming = self.renaming.as_ref().map(|name| part("work", format!("Renaming {name}…")));
+        let Choice { theme, mode } = choice(cx);
         bar.child(path.whitespace_nowrap().overflow_hidden().text_ellipsis_start())
-            .children(work)
-            .child(part("caret", editor.caret_position()))
-            .child(part("ending", editor.line_ending().into()))
+            .children(starting)
+            .children(renaming)
+            .children(editor.map(|editor| part("caret", editor.caret_position())))
+            .children(editor.map(|editor| part("ending", editor.line_ending().into())))
+            .child(choice_button("theme", "Theme", format!("{theme:?}"), Choice::with_next_theme, cx))
+            .child(choice_button("mode", "Mode", format!("{mode:?}"), Choice::with_next_mode, cx))
     }
 
     /// The path from the open folder on, such as `project / src / main.rs`.
@@ -38,11 +44,50 @@ impl Workspace {
     }
 }
 
+/// A button that shows what is chosen, and goes on to the next one.
+fn choice_button(
+    id: &'static str,
+    what: &str,
+    chosen: String,
+    next: fn(Choice) -> Choice,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    sign_button(id, format!("{what}: {chosen}"), None, chosen, false, cx)
+        // All names fit into this, so the button does not move away from the mouse when it shows another one.
+        .min_w(px(56.0))
+        .h(px(22.0))
+        .rounded_md()
+        .on_click(cx.listener(move |workspace, _, _, cx| {
+            // Not known before the click, because a quick second one comes before the button is drawn again.
+            let before = choice(cx);
+            let next = next(before);
+            choose(next, cx);
+            // Another window may have changed the other one.
+            let keep = |kept: &mut Choice| {
+                if next.theme != before.theme {
+                    kept.theme = next.theme;
+                }
+                if next.mode != before.mode {
+                    kept.mode = next.mode;
+                }
+            };
+            if let Err(error) = state_file::change(&workspace.state_dir, FILE, keep) {
+                workspace.tell(
+                    format!("The next start will not know your choice, because it could not be kept: {error}"),
+                    cx,
+                );
+            }
+        }))
+}
+
 impl Editor {
     /// The line and the column of the newest caret, such as `9:28`. Both count from one, as in the messages of compilers.
     fn caret_position(&self) -> String {
-        let point = self.document.point(self.lead().head).expect("carets are in the document");
-        format!("{}:{}", point.line + 1, point.utf16 + 1)
+        let caret = self.lead().head;
+        let line = self.document.point(caret).expect("carets are in the document").line;
+        let start = self.document.offset(Point { line, utf16: 0 }).expect("the line of the caret exists");
+        let before = self.document.slice(start..caret).expect("both ends are between characters");
+        format!("{}:{}", line + 1, before.chars().count() + 1)
     }
 
     /// What Enter puts at the end of a line.

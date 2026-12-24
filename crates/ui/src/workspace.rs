@@ -18,10 +18,11 @@ use crate::notice::show_questions;
 use crate::panel::FIRST_HEIGHT;
 use crate::popup::Popup;
 use crate::problems::Problems;
-use crate::theme::set_appearance;
+use crate::tabs::TabsInView;
+use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
-use crate::{Link, trust};
+use crate::{Link, state_file, trust};
 use gpui::{
     App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Task, Window,
     prelude::*,
@@ -41,7 +42,7 @@ pub struct Workspace {
     pub(crate) backend: Backend,
     /// Has the keyboard while there is neither a document nor a panel, so that all shortcuts of the window still work.
     pub(crate) focus: FocusHandle,
-    state_dir: PathBuf,
+    pub(crate) state_dir: PathBuf,
     /// `None` until a folder is open. Without one there are no documents.
     pub(crate) store: Option<Rc<Store>>,
     /// Whether the user trusts the open folder, or `None` if they have not said it.
@@ -55,6 +56,7 @@ pub struct Workspace {
     /// The tab in front, as an index into `editors`. It means nothing while there are none.
     pub(crate) active: usize,
     pub(crate) tabs_scroll: ScrollHandle,
+    pub(crate) tabs_in_view: TabsInView,
     /// The small window at the caret.
     pub(crate) popup: Option<Popup>,
     pub(crate) wishes: Wishes,
@@ -88,16 +90,20 @@ impl Workspace {
     ) -> Self {
         show_questions(cx);
         // Such as after the Enter key on a button that then goes away. GPUI calls this at the end of a drawing, and plans no other
-        // one if the focus changes right here. What is typed would then go nowhere.
-        cx.on_focus_lost(window, |_, window, cx| {
-            cx.defer_in(window, |workspace, window, cx| workspace.focus_document(window, cx));
+        // one if the focus changes right here. What is typed would then go nowhere, so this asks for another one. The focus itself
+        // cannot wait for that, because GPUI may be drawing just now to find out where to send a key.
+        cx.on_focus_lost(window, |workspace, window, cx| {
+            workspace.focus_document(window, cx);
+            cx.defer_in(window, |_, window, _| window.refresh());
         })
         .detach();
+        choose(state_file::read(&state_dir, theme::FILE), cx);
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        window.set_window_title("superedit"); // Until a folder is open.
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.may_close(window, cx)).unwrap_or(true)
@@ -114,6 +120,7 @@ impl Workspace {
             editors: Vec::new(),
             active: 0,
             tabs_scroll: ScrollHandle::new(),
+            tabs_in_view: TabsInView::default(),
             popup: None,
             wishes: Wishes::default(),
             way_back: Vec::new(),
@@ -304,7 +311,6 @@ impl Workspace {
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
-                workspace.tabs_scroll.scroll_to_item(workspace.active); // The mark for unsaved text makes the tab wider.
             }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);

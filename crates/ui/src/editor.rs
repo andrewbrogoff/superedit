@@ -42,6 +42,8 @@ pub struct Editor {
     /// Whether another thread is reading the document for its colours.
     parsing: bool,
     pub(crate) focus: FocusHandle,
+    /// Of the sign on its tab that closes it.
+    pub(crate) close_focus: FocusHandle,
     /// The caret that the view and the input method follow, as an index into the buffer's selections. Escape keeps it.
     pub(crate) lead: usize,
     /// `Some` while the user holds the key with which Up and Down add carets. It ends that if the editor or the window loses
@@ -104,6 +106,7 @@ impl Editor {
             highlighter: language.map(|language| Highlighter { language, tree: None }),
             parsing: false,
             focus: cx.focus_handle(),
+            close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             lead: 0,
             adding_carets: None,
             burst: None,
@@ -530,6 +533,7 @@ impl Render for Editor {
         div()
             .debug_selector(|| "text".into())
             .size_full()
+            .overflow_hidden() // The first line can be partly scrolled out, and would then cover the tabs.
             .bg(rgb(theme(cx).background))
             .font(code_font())
             .text_size(px(13.0))

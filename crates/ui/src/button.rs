@@ -25,24 +25,32 @@ pub(crate) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, c
         .child(label)
 }
 
+/// Gives something its background: one colour if it is chosen, else another one under the mouse. That one says what a click would
+/// choose. On what is chosen already it would only hide that.
+pub(crate) fn choosable(element: Stateful<Div>, is_chosen: bool, cx: &App) -> Stateful<Div> {
+    let theme = theme(cx);
+    if is_chosen { element.bg(rgb(theme.chosen)) } else { element.hover(|element| element.bg(rgb(theme.hover))) }
+}
+
 /// A button with only a sign on it. If the mouse rests there, its name appears, with the shortcut that does the same.
 pub(crate) fn sign_button(
     id: &'static str,
-    name: &'static str,
+    name: impl Into<SharedString>,
     shortcut: Option<&dyn Action>,
     sign: impl IntoElement,
+    is_chosen: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    let name = name.into();
     let hint = match shortcut {
         Some(action) => format!("{name} ({})", keys::shortcut(action, cx)),
-        None => name.into(),
+        None => name.to_string(),
     };
-    bare_button(id, name.into(), cx)
+    choosable(bare_button(id, name, cx), is_chosen, cx)
         .flex()
         .items_center()
         .justify_center()
         .border_color(transparent_black())
-        .hover(|button| button.bg(rgb(theme(cx).hover)))
         .tooltip(move |_, cx| cx.new(|_| Tooltip(hint.clone())).into())
         .child(sign)
 }

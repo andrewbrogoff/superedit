@@ -4,6 +4,7 @@
 //! size opens at once.
 
 use crate::backend::Asked;
+use crate::button::choosable;
 use crate::document::{explain, name_of};
 use crate::icon::{ARROW_DOWN, ARROW_RIGHT, icon};
 use crate::keys::{
@@ -277,8 +278,7 @@ impl Workspace {
                 },
             ))
         });
-        div()
-            .id(index)
+        choosable(div().id(index), is_chosen, cx)
             .debug_selector(|| format!("tree:{name}"))
             .role(Role::TreeItem)
             .aria_label(name.clone())
@@ -293,8 +293,6 @@ impl Workspace {
             .border_1()
             .border_color(transparent_black())
             .cursor_pointer()
-            .hover(|row| row.bg(rgb(theme.hover)))
-            .when(is_chosen, |row| row.bg(rgb(theme.chosen)))
             .when(has_keyboard, |row| row.border_color(rgb(theme.accent)))
             .child(arrow)
             .child(
@@ -306,7 +304,8 @@ impl Workspace {
             .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                 window.focus(&workspace.tree.focus, cx);
                 workspace.tree.choose(index);
-                if event.click_count() == 2 {
+                // The system counts on, so the fourth of some quick clicks ends a second double click.
+                if event.click_count().is_multiple_of(2) {
                     workspace.use_row(index, window, cx);
                 }
                 cx.notify();

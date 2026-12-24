@@ -3,6 +3,7 @@
 //! The backend needs time to answer, and the user goes on working. So each question remembers its [`Spot`]. An answer counts only if
 //! the user is still there, and the small window closes as soon as they are not.
 
+use crate::button::choosable;
 use crate::completion::Suggestions;
 use crate::definition::Definition;
 use crate::document::explain;
@@ -245,8 +246,7 @@ impl Workspace {
         let popup = self.popup.as_ref()?;
         let (label, detail) = popup.row(index)?;
         let is_chosen = index == popup.chosen;
-        let row = div()
-            .id(index)
+        let row = choosable(div().id(index), is_chosen, cx)
             .debug_selector(|| format!("{}:{label}:{detail}", if is_chosen { "chosen" } else { "choice" }))
             .role(Role::ListBoxOption)
             .aria_label(format!("{label} {detail}"))
@@ -260,8 +260,6 @@ impl Workspace {
             .gap_4()
             .rounded_sm()
             .cursor_pointer()
-            .when(is_chosen, |row| row.bg(rgb(theme.chosen)))
-            .hover(|row| row.bg(rgb(theme.hover)))
             .child(div().flex_none().max_w_full().truncate().child(label.to_owned()))
             .child(div().min_w_0().truncate().text_color(rgb(theme.faint_text)).child(detail.to_owned()));
         Some(row.on_click(cx.listener(move |workspace, _, window, cx| {

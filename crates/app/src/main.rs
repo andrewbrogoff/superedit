@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 use superedit::{connect, finish_cleanup, folder_to_open, run_backend, state_folder};
+use ui::tell_without_window;
 
 const USAGE: &str = "usage: superedit [folder]
        superedit --smoke
@@ -23,21 +24,36 @@ fn main() -> ExitCode {
         }
         [folder] if !folder.as_encoded_bytes().starts_with(b"-") => (Some(folder), false),
         _ => {
-            eprintln!("{USAGE}");
+            tell_without_window(USAGE);
             return ExitCode::from(2);
         }
     };
     match options(folder, smoke) {
         Ok(options) => {
+            #[cfg(windows)]
+            show_first_panic();
             ui::run(connect, options);
             finish_cleanup();
             ExitCode::SUCCESS
         }
         Err(reason) => {
-            eprintln!("superedit: {reason}");
+            tell_without_window(format!("superedit: {reason}"));
             ExitCode::FAILURE
         }
     }
+}
+
+/// On Windows, GPUI panics if there is no graphics driver. Without a terminal, nobody would see why the program ended.
+///
+/// Only the first panic counts, because the others are often caused by it.
+#[cfg(windows)]
+fn show_first_panic() {
+    let print = std::panic::take_hook();
+    let first = std::sync::Once::new();
+    std::panic::set_hook(Box::new(move |panic| {
+        print(panic);
+        first.call_once(|| ui::show_if_there_is_no_terminal(&panic.to_string()));
+    }));
 }
 
 fn options(folder: Option<&OsString>, smoke: bool) -> Result<ui::Options, String> {
