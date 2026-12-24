@@ -32,3 +32,18 @@ The backend does not exist yet. This is how the parts that are ready will be use
 
 Answers and news travel the other way as [`ToUi`](../crates/protocol/src/messages.rs) messages.
 Language servers and debuggers use a slightly different format, in [`content_length`](../crates/protocol/src/content_length.rs).
+
+## Staging part of a file
+
+The backend and the Git panel do not exist yet. This is what the `git` crate will do for them.
+
+1. [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out one request at a time by
+   starting the user's own `git`.
+2. For `Diff`, it runs `git diff` with options that keep the user's settings from changing its format. [`Patch::parse`](../crates/git/src/patch.rs) takes the
+   output apart into hunks. The interface gets them together with a stamp of the exact output.
+3. The user picks some hunks, and the interface sends `ApplyHunks` with their positions and that stamp.
+4. `Repo` makes the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
+5. [`select_hunks`](../crates/git/src/patch.rs) drops the hunks that were not picked, and corrects the start lines of those below them.
+6. `git apply --cached` puts the result into what is staged. The file in the folder is not touched.
+
+Unstaging takes the same steps. It only starts from another diff: the one that would take the staged changes back, which Git makes with `-R`.
