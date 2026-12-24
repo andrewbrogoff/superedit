@@ -77,6 +77,9 @@ impl Render for Workspace {
             .text_color(rgb(theme.text))
             .text_size(px(13.0))
             .key_context(keys::WORKSPACE)
+            // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
+            .capture_key_down(|_, _, cx| cx.propagate())
+            .on_modifiers_changed(keys::end_alt_code)
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::close_active))
