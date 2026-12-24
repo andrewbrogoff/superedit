@@ -28,6 +28,10 @@ const PATIENCE_AT_END: Duration = Duration::from_secs(2);
 /// How long a rename waits for the project to load, and then how long any answer may take. So a rename can take twice this.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// How long to wait before a definition is asked for again that was not found while the project loads. rust-analyzer can find many long
+/// before it says that it has finished.
+const PAUSE: Duration = Duration::from_secs(1);
+
 /// The protocol's code for "I do not know this request".
 const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -120,8 +124,8 @@ struct Question {
     since: Instant,
     /// The same, by the count of changes.
     clock: u64,
-    /// Whether it can be asked only once the server has loaded the project.
-    needs_project: bool,
+    /// When it is asked again, if the project is not loaded before.
+    ask_again_at: Option<Instant>,
     /// How often the server had loaded the project when this was asked. See [`Loading::times`].
     loaded_times: u64,
     /// Whether the server must first be asked something else. See [`Session::prepare`].
@@ -197,7 +201,8 @@ impl Session {
     fn next_input(&self) -> Option<Input> {
         let calls = self.calls.values().map(|call| call.deadline);
         let questions = self.waiting.iter().map(Question::deadline);
-        let received = match calls.chain(questions).min() {
+        let pauses = self.waiting.iter().filter_map(|question| question.ask_again_at);
+        let received = match calls.chain(questions).chain(pauses).min() {
             Some(deadline) => self.inputs.recv_timeout(deadline.checked_duration_since(Instant::now())?),
             None => self.inputs.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
@@ -328,13 +333,12 @@ impl Session {
             ask,
             since: Instant::now(),
             clock: self.clock,
-            needs_project: false,
+            ask_again_at: None,
             loaded_times: 0,
             needs_preparation: false,
             project: None,
         };
         if question.is_rename() {
-            question.needs_project = true;
             question.project = self.server.project(Path::new(&question.at.path), &self.root);
             question.needs_preparation = match self.server {
                 Server::TypeScript | Server::RustAnalyzer => true,
@@ -483,8 +487,11 @@ impl Session {
         }
         let all_checked = self.documents.values().all(|document| document.checked);
         for mut question in std::mem::take(&mut self.waiting) {
-            let ready =
-                !question.needs_project || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
+            let may_be_early = match question.ask_again_at {
+                Some(time) => Instant::now() >= time,
+                None => !question.is_rename(),
+            };
+            let ready = may_be_early || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
             // Only the preparation makes ZLS load.
             if question.needs_preparation && (ready || self.server == Server::Zls) {
                 question.needs_preparation = false;
@@ -562,7 +569,7 @@ impl Session {
             Ok(Response::Locations(found))
                 if found.is_empty() && self.server == Server::RustAnalyzer && !was_loaded =>
             {
-                question.needs_project = true;
+                question.ask_again_at = Some(Instant::now() + PAUSE);
                 self.waiting.push(question);
             }
             Ok(response) => self.answer(question.id, Ok(response)),

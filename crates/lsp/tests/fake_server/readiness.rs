@@ -264,6 +264,10 @@ fn a_definition_that_is_not_found_while_the_project_loads_is_asked_for_again() {
     let question = fake.expect("textDocument/definition");
     fake.reply(&question, json!([]));
     assert!(is_silent(&mut fake));
+    // After a pause it is asked for again, because it may be found long before everything is loaded.
+    let question = fake.expect("textDocument/definition");
+    fake.reply(&question, json!([]));
+    assert!(is_silent(&mut fake));
     quiet(&mut fake, true);
     // The project is loaded once more while the server looks. The answer is from before and comes after the news.
     let question = fake.expect("textDocument/definition");
