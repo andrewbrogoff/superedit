@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use text::{Buffer, Change, Group, MAX_BYTES};
 
 /// What was found for one folder.
@@ -85,7 +85,8 @@ impl Journals {
             file.set_len(replayed.good_bytes)?;
             file.seek(SeekFrom::End(0))?;
 
-            let (lock, folder, written) = (Arc::new(lock), journal.to_path_buf(), self.written.clone());
+            let (lock, folder, written) =
+                (Arc::new(Mutex::new(Some(lock))), journal.to_path_buf(), self.written.clone());
             let mut recovered = Journal { lock, folder, number, file: None, written };
             recovered.switch_to(number, file);
             return Ok(Some((replayed.document, recovered)));

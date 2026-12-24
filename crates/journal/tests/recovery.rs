@@ -7,8 +7,10 @@ use damage::Crashed;
 use journal::{Document, Journals};
 use proptest::prelude::*;
 use session::document;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::{fs, thread, time::Duration};
+use std::time::{Duration, Instant};
+use std::{fs, thread};
 use text::{Change, Edit, MAX_BYTES};
 
 /// An empty state folder for one test.
@@ -125,6 +127,53 @@ fn a_sync_that_comes_after_the_journal_was_let_go_deletes_nothing() {
     assert_eq!(journals.recover::<u64>("/other").unwrap().damaged.len(), 1);
     thread::sleep(Duration::from_millis(1500));
     assert_eq!(recover(&journals, "/project"), [document("old".into())]);
+}
+
+/// Otherwise the others would pile up behind it, until the disk is full. The system does not delete a folder as if it were a file.
+#[test]
+fn an_older_file_that_cannot_be_deleted_does_not_keep_the_others() {
+    let state = state("stuck");
+    let journals = Journals::new(&state).unwrap();
+    drop(journals.create(&document("old".into())).unwrap());
+    let folder = only_journal(&state);
+    fs::rename(folder.join("0"), folder.join("1")).unwrap();
+    fs::create_dir(folder.join("0")).unwrap();
+    let (_, mut journal) = journals.recover::<u64>("/project").unwrap().documents.pop().unwrap();
+    journal.replace(&document("new".into())).unwrap();
+    let start = Instant::now();
+    while folder.join("1").exists() {
+        assert!(start.elapsed() < Duration::from_secs(60), "the older file is still there");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The sync thread needs the lock while it deletes older files. It goes through the folders in their order, so most journals here are
+/// let go while that thread is busy with them.
+#[test]
+fn a_journal_can_be_taken_as_soon_as_it_is_let_go() {
+    let state = state("at-once");
+    let journals = Journals::new(&state).unwrap();
+    let mut open = BTreeMap::new();
+    for _ in 0..5 {
+        let mut journal = journals.create(&document("old".into())).unwrap();
+        for _ in 0..30 {
+            journal.replace(&document("new".into())).unwrap();
+        }
+        let mut folders = fs::read_dir(state.join("journals")).unwrap().map(|entry| entry.unwrap().path());
+        open.insert(folders.find(|folder| !open.contains_key(folder)).unwrap(), journal);
+    }
+    for (folder, journal) in open {
+        // This is how another window finds out whether a journal is in use. All of `recover` would take too long to notice.
+        let lock = fs::File::options().write(true).open(folder.join("lock")).unwrap();
+        let start = Instant::now();
+        while folder.join("0").exists() {
+            assert!(start.elapsed() < Duration::from_secs(60), "the first file stays in {}", folder.display());
+            thread::yield_now();
+        }
+        drop(journal);
+        lock.try_lock().unwrap();
+    }
+    assert_eq!(recover(&journals, "/project").len(), 5);
 }
 
 /// Only the file with the highest number counts, so nothing may come after the highest number there is.

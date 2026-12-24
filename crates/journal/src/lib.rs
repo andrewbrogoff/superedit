@@ -27,7 +27,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use text::Change;
@@ -72,8 +72,13 @@ impl Journals {
         fs::create_dir(&folder)?;
         let lock = create_private(&folder.join("lock"))?;
         lock.lock()?;
-        let mut journal =
-            Journal { lock: Arc::new(lock), folder, number: 0, file: None, written: self.written.clone() };
+        let mut journal = Journal {
+            lock: Arc::new(Mutex::new(Some(lock))),
+            folder,
+            number: 0,
+            file: None,
+            written: self.written.clone(),
+        };
         if let Err(error) = journal.start_file(0, document) {
             // What went wrong first is what the user needs to know.
             let _ = journal.delete();
@@ -83,12 +88,14 @@ impl Journals {
     }
 }
 
+/// The open lock file of a journal, or `None` once the journal is dropped. Whoever needs the journal to stay locked holds the mutex.
+type Lock = Mutex<Option<File>>;
+
 /// The journal of one open document. No other window can recover it while this value exists.
 ///
 /// Dropping it leaves the files for a later recovery. [`Journal::delete`] removes them.
 pub struct Journal {
-    /// The journal is locked as long as this is open.
-    lock: Arc<File>,
+    lock: Arc<Lock>,
     folder: PathBuf,
     /// The name of the file in use.
     number: u64,
@@ -100,8 +107,8 @@ pub struct Journal {
 /// The file that a journal writes to and the sync thread syncs.
 struct OpenFile {
     file: File,
-    /// The lock of its journal, which is gone once the journal is dropped.
-    lock: Weak<File>,
+    /// The lock of its journal.
+    lock: Arc<Lock>,
     sync_failed: AtomicBool,
 }
 
@@ -157,11 +164,7 @@ impl Journal {
     /// Uses another file from now on.
     fn switch_to(&mut self, number: u64, file: File) {
         self.number = number;
-        self.use_file(Arc::new(OpenFile {
-            file,
-            lock: Arc::downgrade(&self.lock),
-            sync_failed: AtomicBool::new(false),
-        }));
+        self.use_file(Arc::new(OpenFile { file, lock: Arc::clone(&self.lock), sync_failed: AtomicBool::new(false) }));
     }
 
     /// Uses this file for the next change, and has it synced.
@@ -169,6 +172,13 @@ impl Journal {
         self.file = Some(Arc::clone(&file));
         let written = Written { folder: self.folder.clone(), number: self.number, file };
         self.written.send(written).expect("the sync thread runs as long as there is a journal");
+    }
+}
+
+impl Drop for Journal {
+    fn drop(&mut self) {
+        // If the sync thread is deleting older files, normally one or two, this waits. Then another window can take the journal at once.
+        *self.lock.lock().unwrap() = None;
     }
 }
 
@@ -214,12 +224,18 @@ fn sync(folder: &Path, file: &File) -> io::Result<()> {
 }
 
 /// Deletes the files that the one called `number` replaces.
-fn delete_older(folder: &Path, number: u64, lock: &Weak<File>) {
-    // An error means that the journal was deleted meanwhile, or that an older file stays, which does no harm.
-    for older in file_numbers(folder).unwrap_or_default().range(..number) {
-        // Without the lock, another window may be using that file.
-        let Some(_locked) = lock.upgrade() else { return };
-        let _ = fs::remove_file(folder.join(older.to_string()));
+fn delete_older(folder: &Path, number: u64, lock: &Lock) {
+    let numbers = file_numbers(folder).unwrap_or_default();
+    // Held until all are deleted: as soon as the journal is dropped, another window may be using these files.
+    let lock = lock.lock().unwrap();
+    if lock.is_none() {
+        return;
+    }
+    for older in numbers.range(..number) {
+        // If the journal was deleted meanwhile, nothing is left to do. A file that cannot be deleted does no harm.
+        if fs::remove_file(folder.join(older.to_string())).is_err() && !folder.exists() {
+            return;
+        }
     }
 }
 
