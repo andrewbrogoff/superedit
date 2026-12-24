@@ -14,7 +14,10 @@ use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
 /// The test window has this many real pixels for each of ours.
 const SCALE: f32 = 2.0;
 
-/// One character on the screen.
+/// Stands for an icon in a list of characters.
+pub const ICON: char = '\u{fffc}';
+
+/// One character on the screen, or an [`ICON`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glyph {
     pub character: char,
@@ -69,6 +72,10 @@ pub fn contrast(one: impl Into<Rgba>, other: impl Into<Rgba>) -> f32 {
     (one.max(other) + 0.05) / (one.min(other) + 0.05)
 }
 
+fn in_our_pixels(place: Point<ScaledPixels>) -> Point<Pixels> {
+    point(px(place.x.as_f32() / SCALE), px(place.y.as_f32() / SCALE))
+}
+
 struct Recorder(Rc<RefCell<Picture>>);
 
 impl PlatformHeadlessRenderer for Recorder {
@@ -81,7 +88,7 @@ impl PlatformHeadlessRenderer for Recorder {
             });
             glyphs.push(Glyph {
                 character: char::from_u32(tile.tile_id.0).unwrap(),
-                place: point(px(bounds.origin.x.as_f32() / SCALE), px(bounds.origin.y.as_f32() / SCALE)),
+                place: in_our_pixels(bounds.origin),
                 colour,
                 behind: below.fold(rgba(0), |behind, quad| {
                     let box_colour = Rgba::from(quad.background.as_solid().unwrap());
@@ -94,6 +101,21 @@ impl PlatformHeadlessRenderer for Recorder {
         }
         for sprite in &scene.polychrome_sprites {
             write_down(&sprite.tile, &sprite.bounds, sprite.order, None);
+        }
+        let (mut icons, mut curves, mut tiles) = Default::default();
+        for path in &scene.paths {
+            path.append_to(&mut icons, &mut curves, &mut tiles);
+        }
+        for icon in &icons {
+            // GPUI does not say what is above an icon. So this leaves out what is transparent, like the shade behind a question.
+            let below = scene.quads.iter().filter(|quad| quad.bounds.contains(&icon.bounds.center()));
+            let mut opaque = below.filter_map(|quad| quad.background.as_solid()).filter(|colour| colour.a == 1.0);
+            glyphs.push(Glyph {
+                character: ICON,
+                place: in_our_pixels(icon.bounds.origin),
+                colour: icon.color.as_solid(),
+                behind: opaque.next_back().unwrap().into(),
+            });
         }
         let mut boxes = Vec::new();
         for quad in &scene.quads {
@@ -155,10 +177,7 @@ impl PlatformTextSystem for Letters {
 
     /// Fails for other fonts than that of the window and the one for code.
     fn font_id(&self, font: &Font) -> Result<FontId> {
-        if *font == TextStyle::default().font() {
-            return NoopTextSystem.font_id(font);
-        }
-        assert_eq!(font.family, "Geist Mono");
+        assert!([TextStyle::default().font_family, "Geist Mono".into()].contains(&font.family), "{font:?}");
         NoopTextSystem.font_id(font)
     }
 

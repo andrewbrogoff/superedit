@@ -74,7 +74,8 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(self.tree.is_shown, |row| row.child(self.render_tree(cx)))
+                    .when(self.store.is_some(), |row| row.child(self.render_stripe(cx)))
+                    .when(self.tree.is_shown, |row| row.child(self.render_panel(window, cx)))
                     .child(self.render_documents(cx)),
             )
             .child(self.render_notices(cx))
