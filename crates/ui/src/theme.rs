@@ -5,6 +5,7 @@
 
 use crate::highlight::Syntax;
 use gpui::{App, Global, WindowAppearance};
+use serde::{Deserialize, Serialize};
 
 /// How the tab in front differs from the others.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -214,7 +215,7 @@ impl Theme {
 }
 
 /// The themes to choose from. The user reads these names, and those of [`Mode`], on the buttons.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum ThemeName {
     /// Cool grey with an indigo accent.
     #[default]
@@ -226,7 +227,7 @@ pub enum ThemeName {
 }
 
 /// Whether a theme is dark or light.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Mode {
     /// As the system wants it, also when it changes its mind.
     #[default]
@@ -237,8 +238,8 @@ pub enum Mode {
     Dark,
 }
 
-/// What the user chose.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// What the user chose. A small file in the state folder keeps it, such as `{"theme":"Paper","mode":"Dark"}`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
     /// Its colours and the shape of its tabs.
     pub theme: ThemeName,
@@ -265,6 +266,9 @@ impl Choice {
         Self { mode, ..self }
     }
 }
+
+/// The name of that file.
+pub(crate) const FILE: &str = "theme.json";
 
 #[derive(Clone, Copy, Default)]
 struct Current {

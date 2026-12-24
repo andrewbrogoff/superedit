@@ -20,6 +20,7 @@ mod line;
 mod mouse;
 mod notice;
 mod panel;
+mod state_file;
 mod status;
 mod tabs;
 mod theme;

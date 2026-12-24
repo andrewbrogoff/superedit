@@ -4,7 +4,8 @@
 use crate::button::sign_button;
 use crate::document::name_of;
 use crate::editor::Editor;
-use crate::theme::{Choice, choice, choose, theme};
+use crate::state_file;
+use crate::theme::{Choice, FILE, choice, choose, theme};
 use crate::workspace::Workspace;
 use gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 use std::path::Path;
@@ -58,8 +59,17 @@ fn choice_button(
         .min_w(px(56.0))
         .h(px(22.0))
         .rounded_md()
-        // What is chosen now is not known before the click: a quick second one comes before the button is drawn again.
-        .on_click(cx.listener(move |_, _, _, cx| choose(next(choice(cx)), cx)))
+        .on_click(cx.listener(move |workspace, _, _, cx| {
+            // Not known before the click, because a quick second one comes before the button is drawn again.
+            let next = next(choice(cx));
+            choose(next, cx);
+            if let Err(error) = state_file::change(&workspace.state_dir, FILE, |kept| *kept = next) {
+                workspace.tell(
+                    format!("The next start will not know your choice, because it could not be kept: {error}"),
+                    cx,
+                );
+            }
+        }))
 }
 
 impl Editor {

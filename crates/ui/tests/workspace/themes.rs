@@ -8,6 +8,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
     point, px, rgb, size,
 };
+use std::fs;
 use std::path::Path;
 use std::time::Duration;
 use ui::{Choice, Mode, ThemeName, Workspace};
@@ -258,6 +259,48 @@ fn two_quick_clicks_go_two_steps() {
     assert!(screen.sees("button:Mode: Dark") && screen.sees("button:Theme: Dusk"));
     screen.click("button:Mode: Dark").click("button:Theme: Dusk");
     assert!(screen.sees("button:Mode: System") && screen.sees("button:Theme: Slate"));
+}
+
+#[test]
+fn the_choice_is_there_after_a_restart_unless_its_file_is_damaged() {
+    let state_dir = empty_folder("themes");
+    let open = || Screen::empty(Fake::default().connect(), &state_dir);
+    let mut screen = open();
+    screen.click("button:Theme: Slate").double_click("button:Mode: System");
+    screen.kill();
+
+    let mut screen = open();
+    assert!(screen.sees("button:Theme: Paper") && screen.sees("button:Mode: Dark"));
+    let paper = screen.cx.update(|window, _| window.painted_quads()[0].background);
+    screen.click("button:Theme: Paper").click("button:Theme: Dusk").click("button:Theme: Slate");
+    assert_eq!(
+        screen.cx.update(|window, _| window.painted_quads()[0].background),
+        paper,
+        "it was Paper from the start"
+    );
+    screen.kill();
+
+    let file = state_dir.join("theme.json");
+    for damaged in ["", "{\"theme\":\"Pap", "{\"theme\":\"Plaid\",\"mode\":\"Dark\"}", "7"] {
+        fs::write(&file, damaged).unwrap();
+        let mut screen = open();
+        assert!(screen.sees("button:Theme: Slate") && screen.sees("button:Mode: System"), "{damaged}");
+        assert!(!screen.sees("button:Dismiss"));
+        screen.click("button:Theme: Slate");
+        screen.kill();
+        assert!(open().sees("button:Theme: Paper"), "a click repairs {damaged}");
+    }
+}
+
+#[test]
+fn a_choice_that_cannot_be_kept_still_counts_for_now() {
+    let state_dir = empty_folder("themes").join("file");
+    fs::write(&state_dir, "").unwrap();
+    let mut screen = Screen::empty(Fake::default().connect(), &state_dir);
+    screen.click("button:Theme: Slate").click("button:Mode: System");
+    assert!(screen.sees("button:Theme: Paper") && screen.sees("button:Mode: Light"));
+    screen.click("button:Dismiss");
+    assert!(!screen.sees("button:Dismiss"), "it is said once");
 }
 
 #[test]
