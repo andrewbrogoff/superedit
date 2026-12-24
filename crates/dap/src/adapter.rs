@@ -6,18 +6,37 @@
 //! Reading and writing happen on threads of their own, so an adapter that has frozen cannot freeze the [session](crate::Session).
 
 use crate::{failed, replies::Message, session::Input};
+use process_wrap::std::{ChildWrapper, CommandWrap};
 use protocol::content_length::{read_frame, write_frame};
 use protocol::{Failure, Launch, ToolCommand};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long an adapter may take for one answer. Large programs can keep one busy for several seconds.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(20);
+
+/// How long the adapter may take to end the program before we kill both, and how long we wait for its last words.
+pub(crate) const GRACE: Duration = Duration::from_secs(2);
+
+/// What Python needs for debugging, and how to get it.
+///
+/// Debian and Ubuntu refuse `pip install` outside of a virtual environment, so this shows how to make one.
+pub const PYTHON_HINT: &str = if cfg!(windows) {
+    "Debugging Python needs Python 3.11 or newer with debugpy, which `python -m pip install debugpy` installs. \
+    To use another Python, write the whole command into .config\\superedit\\tools.json in your home folder: \
+    { \"python\": [\"C:\\\\path\\\\to\\\\python.exe\", \"-P\", \"-m\", \"debugpy.adapter\"] }"
+} else {
+    "Debugging Python needs Python 3.11 or newer with debugpy, which `python3 -m pip install debugpy` installs. \
+    If pip refuses, give debugpy a place of its own: `python3 -m venv ~/.config/superedit/python && \
+    ~/.config/superedit/python/bin/pip install debugpy`. Then write the whole command, with the name of your home folder, into \
+    ~/.config/superedit/tools.json: \
+    { \"python3\": [\"/home/you/.config/superedit/python/bin/python\", \"-P\", \"-m\", \"debugpy.adapter\"] }"
+};
 
 /// The most text kept of what an adapter prints outside the protocol.
 const MAX_PRINTED: u64 = 16 << 10;
@@ -59,7 +78,8 @@ impl Adapter {
         }
     }
 
-    /// The request that ends the program. js-debug never answers `disconnect`.
+    /// The request that ends the program. js-debug never answers `disconnect`. It also deletes its files in the temporary folder now,
+    /// which it could not do if we just killed it.
     pub(crate) fn stop_request(&self) -> (&'static str, Value) {
         match self {
             Self::JsDebug(_) => ("terminate", json!({})),
@@ -70,8 +90,10 @@ impl Adapter {
 
 /// A running adapter. It is killed when this is dropped.
 pub(crate) struct Process {
-    child: Child,
-    /// Gives what the adapter wrote to its error output, once, after it has ended.
+    /// js-debug holds its program together with itself, in a process group or, on Windows, a job. It is the only one that never says
+    /// which process it started.
+    child: Box<dyn ChildWrapper>,
+    /// Gives what the adapter writes to its error output, line by line.
     complaint: Receiver<String>,
     /// Where js-debug waits for connections.
     port: Option<u16>,
@@ -87,23 +109,36 @@ impl Process {
         if adapter.is_js_debug() {
             command.args(["0", "127.0.0.1"]); // any free port
         }
+        let mut command = CommandWrap::from(command);
+        if adapter.is_js_debug() {
+            #[cfg(unix)]
+            command.wrap(process_wrap::std::ProcessGroup::leader());
+            #[cfg(windows)]
+            command.wrap(process_wrap::std::JobObject);
+        }
         let mut child =
             command.spawn().map_err(|error| failed(format!("could not start {}: {error}", tool.program)))?;
         let (sender, complaint) = channel();
-        printed(child.stderr.take(), |stream, text| stream.read_to_end(text), move |text| drop(sender.send(text)));
+        printed(child.stderr().take(), move |line| sender.send(line).is_ok());
         if adapter.is_js_debug() {
             let inputs = inputs.clone();
-            let tell = move |line| drop(inputs.send(Input::FirstLine(line)));
-            printed(child.stdout.take(), |stream, text| stream.read_until(b'\n', text), tell);
+            printed(child.stdout().take(), move |line| {
+                let _ = inputs.send(Input::FirstLine(line));
+                false
+            });
         }
         Ok(Self { child, complaint, port: None })
     }
 
-    /// Learns from js-debug's first line where it waits. The line is "Debug server listening at 127.0.0.1:41234".
-    pub(crate) fn find_port(&mut self, line: &str) -> Result<(), Failure> {
-        let port = line.trim_end().rsplit(':').next().and_then(|port| port.parse().ok());
-        self.port = Some(port.ok_or_else(|| failed(self.last_words()))?);
-        Ok(())
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Learns from js-debug's first line where it waits. The line is "Debug server listening at 127.0.0.1:41234". Returns whether
+    /// it says so.
+    pub(crate) fn find_port(&mut self, line: &str) -> bool {
+        self.port = line.trim_end().rsplit(':').next().and_then(|port| port.parse().ok());
+        self.port.is_some()
     }
 
     /// Opens a connection. Messages put into the returned sender go to the adapter. Its own go to `inputs`, marked with `number`.
@@ -114,21 +149,35 @@ impl Process {
             return Ok(write_messages(stream));
         }
         const ONCE: &str = "only js-debug gets a second connection";
-        read_messages(self.child.stdout.take().expect(ONCE), number, inputs);
-        Ok(write_messages(self.child.stdin.take().expect(ONCE)))
+        read_messages(self.child.stdout().take().expect(ONCE), number, inputs);
+        Ok(write_messages(self.child.stdin().take().expect(ONCE)))
     }
 
     /// Ends the adapter and explains why it is of no use, in its own words if it left any.
     pub(crate) fn last_words(&mut self) -> String {
         self.kill();
-        let complaint = self.complaint.recv_timeout(PATIENCE).unwrap_or_default();
+        // Something that the adapter has started can hold its error output open for ever.
+        let deadline = Instant::now() + GRACE;
+        let next = || self.complaint.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok();
+        let complaint: String = std::iter::from_fn(next).collect();
         format!("the debugger stopped working\n{complaint}").trim_end().into()
     }
 
+    /// Ends a program by its process number, together with what it has started. js-debug's own number stands for its program, which
+    /// ends together with js-debug itself.
+    pub(crate) fn kill_program(&mut self, pid: u32) {
+        if pid == self.id() {
+            // It fails if all of them have ended.
+            let _ = self.child.start_kill();
+        } else {
+            kill_program(pid);
+        }
+    }
+
+    /// Ends only the adapter. What a JavaScript program leaves running when it ends by itself goes on, as in a terminal.
     fn kill(&mut self) {
-        // Both fail only if the adapter has already ended, which is what we want.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // It fails only if the adapter has already ended, which is what we want.
+        let _ = self.child.inner_mut().kill();
     }
 }
 
@@ -168,18 +217,21 @@ fn write_messages(mut input: impl Write + Send + 'static) -> Sender<Value> {
     sender
 }
 
-/// Tells the first part of what an adapter prints, as much as `read` takes.
-fn printed(
-    stream: Option<impl Read + Send + 'static>,
-    read: fn(&mut dyn BufRead, &mut Vec<u8>) -> io::Result<usize>,
-    tell: impl FnOnce(String) + Send + 'static,
-) {
+/// Tells each line that an adapter prints, until `tell` wants no more or there were too many. The end is told as an empty line.
+fn printed(stream: Option<impl Read + Send + 'static>, mut tell: impl FnMut(String) -> bool + Send + 'static) {
     let mut stream = BufReader::new(stream.expect("all three streams are pipes"));
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        // After an error, what was read before it is still worth showing.
-        let _ = read(&mut stream.by_ref().take(MAX_PRINTED), &mut bytes);
-        tell(String::from_utf8_lossy(&bytes).into_owned());
+        let mut start = stream.by_ref().take(MAX_PRINTED);
+        loop {
+            let mut line = Vec::new();
+            // After an error, what was read before it is still worth showing.
+            let _ = start.read_until(b'\n', &mut line);
+            if !tell(String::from_utf8_lossy(&line).into_owned()) || line.is_empty() {
+                break;
+            }
+        }
+        // Whoever waits for more need not wait until the rest is read.
+        drop(tell);
         // Nobody needs the rest, but an adapter whose pipe is full would freeze.
         let _ = io::copy(&mut stream, &mut io::sink());
     });
@@ -190,7 +242,7 @@ fn printed(
 /// to a process group of its own stays.
 ///
 /// The standard library can only end programs it started.
-pub(crate) fn kill_program(pid: u32) {
+fn kill_program(pid: u32) {
     #[cfg(unix)]
     {
         use rustix::process::{Pid, Signal, kill_process_group};

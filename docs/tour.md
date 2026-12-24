@@ -217,7 +217,7 @@ and the interface hears `GitChanged`. It then asks again for what it shows.
    asks for the stack, the scopes of a frame, and the variables in them.
 5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.
    A program that has to be ended takes along what it has started. One that ends by itself may leave something running, as in a terminal.
-   There is one gap: js-debug never says which process it started, so if js-debug itself hangs, that program can live on.
+   js-debug never says which process it started, so it shares a process group with its program, and `Process::kill_program` ends both.
 
 ## Inside the backend
 

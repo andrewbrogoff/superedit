@@ -12,7 +12,7 @@ mod adapter;
 pub mod replies;
 mod session;
 
-pub use adapter::Adapter;
+pub use adapter::{Adapter, PYTHON_HINT};
 pub use session::Session;
 
 use protocol::Failure;

@@ -30,7 +30,7 @@ fn main() {
         [role] if role == "backend" => support::run_backend(io::stdin(), io::stdout()).unwrap(),
         [role, name] if role == "find" => println!("{:?}", backend::find_tool(name, &["--stdio"])),
         // `run` is the program that the debugger debugs.
-        [role, ..] if role == "debugger" || role == "run" => fake_debugger::main(),
+        [role, ..] if role == "debugger" || role.starts_with("run") => fake_debugger::main(),
         _ => run_tests(),
     }
 }
@@ -40,11 +40,13 @@ fn run_tests() {
         ("a_backend_killed_while_saving_leaves_the_old_file_or_the_new_one", killed_while_saving),
         ("tools_are_found_on_path_or_in_the_users_settings", finding_tools),
         ("programs_are_debugged_one_after_another", debug::one_after_another),
+        ("a_program_starts_only_after_the_end_of_the_old_one", debug::during_the_end),
         ("starts_and_ends_of_programs_take_turns_whatever_is_asked", debug::any_order),
         ("a_stuck_debugger_holds_up_nothing_else_and_can_be_stopped", debug::stuck_debuggers),
         ("the_end_of_the_backend_ends_the_debugged_program", debug::end_of_the_backend),
         ("a_missing_debugger_is_explained", debug::missing_debuggers),
         ("a_breakpoint_stops_in_all_six_languages", debug::all_six_languages),
+        ("a_javascript_program_ends_even_if_its_debugger_is_lost", debug::lost_js_debug),
         ("tools_are_refused_until_the_open_folder_is_trusted", tools_need_trust),
         ("the_backend_ends_within_five_seconds_even_if_its_workers_are_stuck", stuck_workers),
         ("the_backend_ends_in_time_while_all_tools_are_stuck", together::end_of_all),

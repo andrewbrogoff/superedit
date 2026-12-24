@@ -16,7 +16,7 @@
 //! js-debug does all this twice. Its first connection starts Node, then asks us to open a second one for the program itself.
 //! Breakpoints, steps and variables use the second one, and only the first can end the program.
 
-use crate::adapter::{Adapter, PATIENCE, Process, kill_program};
+use crate::adapter::{Adapter, GRACE, PATIENCE, PYTHON_HINT, Process};
 use crate::failed;
 use crate::replies::{self, Breakpoint, Message};
 use protocol::{DebugRequest, Event, Failure, Launch, Response, Step, ToUi};
@@ -29,10 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, sync_channel};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
-
-/// How long the adapter may take to end the program before we kill both.
-const GRACE: Duration = Duration::from_secs(2);
+use std::time::Instant;
 
 /// The most functions listed for one thread. After endless recursion there are too many to send.
 const MAX_FRAMES: u32 = 1000;
@@ -100,7 +97,9 @@ impl Session {
         let own_inputs = inputs.clone();
         let thread = Some(thread::spawn(move || {
             let result = debugger.launch(launch, own_inputs);
-            if result.is_err() {
+            if let Err(Failure::Failed(reason)) = &result {
+                // Requests that already wait get this reason too.
+                debugger.finish(reason);
                 debugger.shut_down();
             }
             let _ = debugger.send.send(ToUi::Response { id, result: result.map(|()| Response::Done) });
@@ -124,8 +123,6 @@ impl Session {
     }
 
     /// Ends the program, then the adapter. Returns when both are gone, after about two seconds at most.
-    ///
-    /// Only a JavaScript program can outlive this, if js-debug had to be killed: js-debug never gives us the program's number.
     pub fn stop(self) {}
 }
 
@@ -179,16 +176,20 @@ impl Debugger {
         let mut configuration = self.adapter.configuration(&launch);
         self.process = Some(Process::start(&self.adapter, &inputs)?);
         if self.adapter.is_js_debug() {
+            // Now, because js-debug would live on if the backend died before anybody knows its number.
+            let pid = self.process().id();
+            self.program_started(Some(pid));
             let line = self.wait(|debugger| debugger.first_line.take())?;
-            self.process().find_port(&line)?;
+            if !self.process().find_port(&line) {
+                self.adapter_ended();
+                return self.wait(|_| None); // This gives the reason.
+            }
         }
         self.connect(&inputs)?;
         self.in_control = true;
         if self.adapter.is_js_debug() {
             self.start(configuration, Vec::new())?;
             configuration = self.wait(|debugger| debugger.program_configuration.take())?;
-            // The program exists now. js-debug never gives its process number.
-            self.program_started(None);
             self.connect(&inputs)?;
         }
         self.start(configuration, launch.breakpoints)?;
@@ -250,7 +251,11 @@ impl Debugger {
 
     fn carry_out(&mut self, request: DebugRequest) -> Result<Response, Failure> {
         match request {
-            DebugRequest::Launch(_) => Err(failed("a program is already being debugged")),
+            DebugRequest::Launch(_) => {
+                // If this waited behind a launch that failed, no program is being debugged, and only the reason helps.
+                let reason = self.over.as_deref().filter(|reason| *reason != ENDED);
+                Err(failed(reason.unwrap_or("a program is already being debugged")))
+            }
             DebugRequest::Breakpoints { path, lines } => self.set_breakpoints(path, &lines).map(|()| Response::Done),
             DebugRequest::Step { thread, step } => self.step(thread, step),
             DebugRequest::Stack { thread } => {
@@ -360,7 +365,8 @@ impl Debugger {
                 return Err(failed(reason));
             }
             if !self.receive(deadline) {
-                return Err(failed(format!("the debugger did not answer within {} seconds", PATIENCE.as_secs())));
+                let silence = format!("the debugger did not answer within {} seconds", PATIENCE.as_secs());
+                return Err(failed(self.with_hint(silence)));
             }
         }
     }
@@ -419,12 +425,16 @@ impl Debugger {
         // The program goes first, because it may hold the adapter's error output open.
         self.end_program();
         if let Some(process) = &mut self.process {
-            let mut reason = process.last_words();
-            if !self.started && matches!(self.adapter, Adapter::Debugpy(_)) {
-                reason += "\nDebugging needs Python 3.11 or newer with debugpy, which `pip install debugpy` installs.";
-            }
-            self.finish(&reason);
+            let last_words = process.last_words();
+            self.finish(&self.with_hint(last_words));
         }
+    }
+
+    /// Adds how to install debugpy, if it has never worked here. Python itself only says that a module is missing. If the user's
+    /// setting names Python and nothing else, it says nothing at all.
+    fn with_hint(&self, reason: String) -> String {
+        let is_missing = !self.started && matches!(self.adapter, Adapter::Debugpy(_));
+        if is_missing { format!("{reason}\n{PYTHON_HINT}") } else { reason }
     }
 
     fn handle_event(&mut self, connection: usize, event: &str, body: &Value) {
@@ -498,7 +508,11 @@ impl Debugger {
         // If the debugger says later how the program ended, that was our doing and means nothing to the user.
         let exit = self.exit;
         // Not left to the debugger, because lldb-dap would end only the program itself and not what that has started.
-        self.end_program();
+        // js-debug would end with its program here, so it is asked first.
+        if !self.in_control || !self.adapter.is_js_debug() {
+            self.end_program();
+        }
+        let program = self.pid;
         if self.in_control {
             // Of js-debug's two connections, only the first can end the program.
             self.connections.truncate(1);
@@ -506,7 +520,8 @@ impl Debugger {
             let request = self.tell_adapter(command, arguments);
             let deadline = Instant::now() + GRACE;
             while self.in_control && self.answers[&request].is_none() && self.receive(deadline) {}
-            // If the launch failed, we may have heard of the program only now.
+            // If the launch failed, we may have heard of the program only now. And js-debug forgets what its program has started.
+            self.pid = self.pid.or(program);
             self.end_program();
         }
         self.process = None;
@@ -517,8 +532,8 @@ impl Debugger {
 
     /// Ends the program and what it has started, if we know its number.
     fn end_program(&mut self) {
-        if let Some(pid) = self.pid.take() {
-            kill_program(pid);
+        if let (Some(pid), Some(process)) = (self.pid.take(), &mut self.process) {
+            process.kill_program(pid);
         }
     }
 

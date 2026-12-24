@@ -9,6 +9,8 @@ use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::sync_channel;
 use std::thread;
+#[cfg(not(windows))]
+use std::time::{Duration, Instant};
 
 fn tool(tricks: &[&str]) -> ToolCommand {
     let args = tricks.iter().map(ToString::to_string).collect();
@@ -165,18 +167,28 @@ fn a_launch_that_fails_gives_the_reason_and_no_events() {
 
     let missing = ToolCommand { program: "no-such-debugger".into(), args: vec![] };
     let mut user = User::start(Adapter::Lldb(missing), program());
+    // The user pressed the key twice.
+    let second = user.send(DebugRequest::Launch(program()));
     let Err(Failure::Failed(reason)) = user.answer(0) else { panic!() };
     assert!(reason.starts_with("could not start no-such-debugger: "), "{reason}");
-    assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed("the program was stopped"));
+    assert_eq!(user.answer(second), failed(&reason));
+    assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed(&reason));
 }
 
 /// Its first connection has started the program when it asks for the second, here with nonsense, and does not get it.
 #[test]
 fn js_debug_can_fail_after_the_program_has_started() {
-    let adapter = Adapter::JsDebug(tool(&["launch:strange", "startDebugging:accept"]));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // js-debug says that all is over, but it does not know everything that the program has started.
+    let helper = format!("helper:{}", listener.local_addr().unwrap());
+    let adapter = Adapter::JsDebug(tool(&["launch:strange", "startDebugging:accept", "terminate:end", &helper]));
     let events = User::launch(adapter, program()).err().unwrap().1;
-    assert_eq!(events[0], Event::DebugStarted { pid: None });
+    assert!(matches!(events[0], Event::DebugStarted { pid: Some(_) }), "{events:?}");
     last_event_is_the_end(&events);
+    let mut helper = accept(&listener);
+    // Windows can lose this when the helper is killed.
+    let _ = helper.read(&mut [0; 4]);
+    expect_end(helper);
 }
 
 /// The user need not wait until the adapter's time is over.
@@ -190,6 +202,7 @@ fn a_launch_can_be_stopped_while_the_adapter_keeps_it_waiting() {
     // This one never says where it waits for connections.
     adapters.push(Adapter::JsDebug(tool(&[&format!("silent:{address}")])));
     for adapter in adapters {
+        let is_js_debug = matches!(adapter, Adapter::JsDebug(_));
         let mut user = User::start(adapter, program());
         let adapter = accept(&listener);
         let (stack, stop) = (user.send(DebugRequest::Stack { thread: 7 }), user.send(DebugRequest::Stop));
@@ -197,7 +210,9 @@ fn a_launch_can_be_stopped_while_the_adapter_keeps_it_waiting() {
         // If the session had waited until the adapter's time was over, the reason would say so.
         let stopped = || failed("the program was stopped");
         assert_eq!(answers, [(0, stopped()), (stack, stopped()), (stop, Ok(Response::Done))]);
-        assert!(!events.iter().any(|event| matches!(event, Event::DebugStarted { .. })), "{events:?}");
+        // js-debug has a number that somebody must know from the start.
+        let has_started = events.iter().any(|event| matches!(event, Event::DebugStarted { .. }));
+        assert_eq!(has_started, is_js_debug, "{events:?}");
         expect_end(adapter);
     }
 }
@@ -245,6 +260,20 @@ fn an_adapter_that_dies_takes_its_program_along() {
     let reason = failed("the debugger stopped working\nI feel unwell");
     assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), reason);
     expect_end(program);
+}
+
+/// The helper holds the error output open, so nobody hears that the adapter's last words are over.
+///
+/// Not on Windows, for the same reason as above.
+#[test]
+#[cfg(not(windows))]
+fn an_adapter_that_dies_is_believed_while_its_helper_lives() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut user = launch(&[&format!("helper:{}", listener.local_addr().unwrap()), "stackTrace:die"]);
+    let _helper = accept(&listener);
+    let start = Instant::now();
+    assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed("the debugger stopped working\nI feel unwell"));
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
 }
 
 /// The debugger holds the program, so neither ends by itself.

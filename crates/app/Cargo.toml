@@ -15,9 +15,7 @@ workspace = true
 [dependencies]
 backend.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
-process-wrap = { version = "11", default-features = false, features = [
-    "std", "creation-flags", "job-object", "kill-on-drop", "process-session",
-] }
+process-wrap = { workspace = true, features = ["creation-flags", "job-object", "kill-on-drop", "process-session"] }
 protocol.workspace = true
 ui.workspace = true
 

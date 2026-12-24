@@ -89,7 +89,7 @@ fn variable<'a>(variables: &'a [Variable], name: &str) -> &'a Variable {
 
 /// Stops at a breakpoint, steps in, over and out, moves the breakpoint, reads variables and runs to the end.
 fn story(adapter: Adapter, source: &Path, program: &str) {
-    let knows_pid_and_exit = !matches!(adapter, Adapter::JsDebug(_));
+    let knows_exit = !matches!(adapter, Adapter::JsDebug(_));
     let path = source.to_str().unwrap().to_string();
     let call = line_of(source, "= add(40, 2)");
     let comment = line_of(source, "cannot hold a breakpoint");
@@ -98,7 +98,7 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     let mut user = launch(adapter, program, &["hello"], vec![(path.clone(), vec![call, call + 1])]);
 
     let pid = user.wait_for(|event| if let Event::DebugStarted { pid } = event { Some(*pid) } else { None });
-    assert_eq!(pid.is_some(), knows_pid_and_exit);
+    assert!(pid.is_some());
     let (thread, reason) = user.wait_for_stop();
     assert_eq!(reason, "breakpoint");
     assert_at(&user.stack(thread)[0], source, call);
@@ -127,7 +127,7 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
 
     assert_eq!(user.ask(DebugRequest::Breakpoints { path, lines: vec![] }), Ok(Response::Done));
     assert_eq!(user.ask(DebugRequest::Step { thread, step: Step::Continue }), Ok(Response::Done));
-    assert_eq!(user.wait_for_end(), knows_pid_and_exit.then_some(3));
+    assert_eq!(user.wait_for_end(), knows_exit.then_some(3));
     assert_eq!(user.ask(DebugRequest::Stack { thread }), Err(Failure::Failed("the program has ended".into())));
     assert!(user.output().contains("hello 43"), "{:?}", user.output());
 }
@@ -281,7 +281,10 @@ fn a_debugger_that_cannot_start_says_why() {
         let launch = Launch { program: program.into(), args: vec![], cwd: ".".into(), breakpoints: vec![] };
         match User::launch(adapter, launch).err().unwrap() {
             (Failure::Failed(reason), events) => {
-                assert_eq!(events, []);
+                // Only js-debug has a number that somebody must know from the start.
+                assert!(
+                    events.is_empty() || matches!(events[..], [Event::DebugStarted { .. }, Event::DebugEnded { .. }])
+                );
                 reason
             }
             other => panic!("{other:?}"),

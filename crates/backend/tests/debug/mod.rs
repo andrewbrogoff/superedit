@@ -15,6 +15,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 /// Starts a backend whose user has these settings, and opens a trusted folder. Each tool in `path` is on `PATH`.
@@ -24,6 +25,8 @@ fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> 
     let project = home.0.join("project");
     fs::create_dir(&project).unwrap();
     let mut program = home.command();
+    // Many start an editor in the folder of their program.
+    program.current_dir(&project);
     if let Some(path) = path {
         program.env("PATH", path);
     }
@@ -89,6 +92,34 @@ pub fn one_after_another() {
     end(child, interface);
 }
 
+/// Looks at all news so far. Nothing may be running any more.
+fn starts_and_ends_take_turns(interface: &mut Interface) {
+    interface.has_news();
+    let news: Vec<_> = interface.news.drain(..).filter(|event| is_start(event) || is_end(event)).collect();
+    assert!(news.len().is_multiple_of(2), "{news:?}");
+    assert!(news.chunks(2).all(|pair| is_start(&pair[0]) && is_end(&pair[1])), "{news:?}");
+}
+
+/// The first launch fails, but its debugger takes a moment to end. Some of the others come in that moment.
+pub fn during_the_end() {
+    let tools = json!({ "js-debug": fake(&["launch:refuse", "terminate:slow"]), "lldb-dap": fake(&[]) });
+    let (child, mut interface, _) = start_backend("during-the-end", &tools, None);
+    let mut launches = vec![interface.request(launch("a.js"))];
+    let start = Instant::now();
+    while interface.news.iter().filter(|event| is_start(event)).count() < 2 {
+        assert!(start.elapsed() < PATIENCE, "the second program did not start");
+        launches.push(interface.request(launch("program")));
+        thread::sleep(Duration::from_millis(5));
+        interface.has_news();
+    }
+    assert_eq!(interface.ask(stop()), Ok(Response::Done));
+    assert_eq!(interface.answer(launches[0]), failed("I refuse"));
+    let started = launches[1..].iter().filter(|id| interface.answer(**id).is_ok()).count();
+    assert_eq!(started, 1);
+    starts_and_ends_take_turns(&mut interface);
+    end(child, interface);
+}
+
 /// Whatever is asked, and however fast: each request gets one answer, which `Interface` checks, and starts and ends take turns.
 pub fn any_order() {
     let tools = json!({
@@ -123,10 +154,7 @@ pub fn any_order() {
         for id in waiting {
             let _ = interface.answer(id);
         }
-        interface.has_news();
-        let news: Vec<_> = interface.news.drain(..).filter(|event| is_start(event) || is_end(event)).collect();
-        prop_assert!(news.len().is_multiple_of(2), "{news:?}");
-        prop_assert!(news.chunks(2).all(|pair| is_start(&pair[0]) && is_end(&pair[1])), "{news:?}");
+        starts_and_ends_take_turns(&mut interface);
         Ok(())
     });
     result.unwrap();
@@ -206,12 +234,49 @@ pub fn missing_debuggers() {
     end(child, interface);
 }
 
+/// The programs that the tests of the `dap` crate debug.
+fn programs() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("dap").join("tests/debugging/programs")
+}
+
+fn real_js_debug() -> serde_json::Value {
+    let js_debug = env::var("SUPEREDIT_JS_DEBUG").expect("SUPEREDIT_JS_DEBUG names js-debug's dapDebugServer.js");
+    json!({ "js-debug": ["node", js_debug] })
+}
+
+/// js-debug does not say which process it started, so when it is gone, nobody could end that by its number. Its program ignores
+/// polite requests, and so does what that has started.
+pub fn lost_js_debug() {
+    let kill: &[&str] = if cfg!(windows) { &["taskkill", "/F", "/PID"] } else { &["kill", "-KILL"] };
+    let freeze: &[&str] = &["kill", "-STOP"];
+    // Windows cannot freeze programs.
+    for (index, disable) in [kill, freeze].into_iter().take(if cfg!(windows) { 1 } else { 2 }).enumerate() {
+        let (child, mut interface, project) = start_backend(&format!("lost-js-debug-{index}"), &real_js_debug(), None);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let launch = Launch {
+            program: text_of(&programs().join("endless.js")),
+            args: vec![listener.local_addr().unwrap().port().to_string()],
+            cwd: text_of(&project),
+            breakpoints: vec![],
+        };
+        assert_eq!(interface.ask(Request::Debug(DebugRequest::Launch(launch))), Ok(Response::Done));
+        let programs = [accept(&listener), accept(&listener)];
+        let Event::DebugStarted { pid: Some(js_debug) } = interface.wait_for(is_start) else { panic!("no number") };
+        let status = Command::new(disable[0]).args(&disable[1..]).arg(js_debug.to_string()).status().unwrap();
+        assert!(status.success());
+        interface.open(&project, false);
+        interface.wait_for(is_end);
+        programs.into_iter().for_each(expect_end);
+        end(child, interface);
+    }
+}
+
 /// Needs the tools that `ci/install-debuggers.sh` installs, and fails without them.
 pub fn all_six_languages() {
-    let js_debug = env::var("SUPEREDIT_JS_DEBUG").expect("SUPEREDIT_JS_DEBUG names js-debug's dapDebugServer.js");
-    let (child, mut interface, project) =
-        start_backend("six-languages", &json!({ "js-debug": ["node", js_debug] }), None);
-    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("dap").join("tests/debugging/programs");
+    let (child, mut interface, project) = start_backend("six-languages", &real_js_debug(), None);
+    let programs = programs();
+    // debugpy must not use this one, which fails.
+    fs::copy(programs.join("json.py"), project.join("json.py")).unwrap();
     for name in ["story.py", "story.js", "story.rs", "story.c", "story.cpp", "story.zig"] {
         let source = programs.join(name);
         let path = text_of(&source);

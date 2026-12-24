@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
-use superedit::{Superedit, Witness, freeze, kill};
+use superedit::{Superedit, Witness, freeze};
 
 /// How long a test waits for something that must happen. Only a broken program takes this long, however slow the machine is.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -235,21 +235,20 @@ fn killed_during_cargo_check() {
 }
 
 fn python_debugger() {
-    debugger("debugpy", freeze);
+    debugger("debugpy");
 }
 
 fn native_debugger() {
-    debugger("lldb", freeze);
+    debugger("lldb");
 }
 
-/// js-debug never says which process it started, so nobody can end that by its number.
 fn javascript_debugger() {
-    debugger("js-debug", kill);
+    debugger("js-debug");
 }
 
 /// Lets a debugger end its program, together with what that has started. Then stops debuggers from cleaning up after themselves, so
 /// that their programs would go on for ever. Windows cannot freeze programs.
-fn debugger(name: &str, disable: fn(&str)) {
+fn debugger(name: &str) {
     let start = |case: &str| {
         let folder = empty_folder(&format!("{name}-{case}")).join("debugged-program");
         fs::create_dir(&folder).unwrap();
@@ -266,7 +265,7 @@ fn debugger(name: &str, disable: fn(&str)) {
     kill_each_side(|side| {
         let (mut superedit, programs) = start(&format!("{side:?}"));
         if cfg!(unix) {
-            disable(&superedit.only_child_of_backend());
+            freeze(&superedit.only_child_of_backend());
         }
         kill_and_check(side, superedit, programs.into())
     });

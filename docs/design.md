@@ -175,7 +175,7 @@ pub enum Event {
     GitChanged,                                                  // ask again: branch, last commit or staging area
     Diagnostics { tool: String, path: String, items: Vec<Diagnostic> }, // replaces what this tool found in the file
     Tool { name: String, state: ToolState },
-    DebugStarted { pid: Option<u32> },                           // None when the debugger does not say, as js-debug does not
+    DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
     Stopped { thread: i64, reason: String }, Output { text: String }, DebugEnded { exit: Option<i32> },
 }
@@ -316,6 +316,8 @@ impl Repo {
 - **Marks compare the disk with the last commit in one step** (`git diff -U0 HEAD`). Adding up the unstaged and the staged diff would need line numbers
   moved from one to the other. Before the first commit, Git's empty tree takes the place of `HEAD`.
 - **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
+- **js-debug shares a process group, or a job on Windows, with its program,** and its own number stands for both, because it never says which
+  process it started. So the program ends even if js-debug has crashed or is frozen. For the other two, the program has a group of its own.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
 
 ### backend (500): `pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()>`

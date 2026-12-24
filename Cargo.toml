@@ -29,6 +29,7 @@ protocol = { path = "crates/protocol" }
 text = { path = "crates/text" }
 ui = { path = "crates/ui" }
 nix = { version = "0.32", default-features = false, features = ["process"] }
+process-wrap = { version = "11", default-features = false, features = ["std"] }
 rustix = { version = "1", features = ["process"] }
 ropey = { version = "1.6.1", default-features = false, features = ["cr_lines", "simd"] }
 serde = { version = "1", features = ["derive"] }

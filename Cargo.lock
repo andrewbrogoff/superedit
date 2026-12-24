@@ -1198,6 +1198,7 @@ name = "dap"
 version = "0.1.0"
 dependencies = [
  "nix",
+ "process-wrap",
  "proptest",
  "protocol",
  "rustix",

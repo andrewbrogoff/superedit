@@ -4,7 +4,7 @@
 //! before, after and between programs.
 
 use crate::tools::find_tool;
-use dap::{Adapter, Session};
+use dap::{Adapter, PYTHON_HINT, Session};
 use protocol::{DebugRequest, Failure, Response, ToUi};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, SyncSender};
@@ -66,8 +66,6 @@ fn find_adapter(program: &str) -> Result<Adapter, Failure> {
         _ => find("lldb-dap", &[], LLDB_HINT).map(Adapter::Lldb),
     }
 }
-
-const PYTHON_HINT: &str = "Install Python 3.11 or newer, and then debugpy with `pip install debugpy`.";
 
 const JS_DEBUG_HINT: &str = "Debugging JavaScript needs Node and js-debug. Get the file js-debug-dap from \
     https://github.com/microsoft/vscode-js-debug/releases, unpack it, and write where it is into .config/superedit/tools.json in \
