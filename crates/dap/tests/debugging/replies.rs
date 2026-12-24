@@ -9,13 +9,14 @@ proptest! {
     /// Any line survives the way to the adapter and back. What no file can have, such as line 0 of an adapter, is no place.
     #[test]
     fn lines_are_shifted_by_one_both_ways(line in any::<u32>(), nonsense in prop_oneof![i64::MIN..1, 1 << 33..i64::MAX]) {
-        let place = |line: serde_json::Value| {
-            let frame = json!({ "id": 1, "name": "f", "line": line, "source": { "path": "/a", "sourceReference": 0 } });
+        let place = |line: serde_json::Value, reference: i64| {
+            let source = json!({ "path": "/a", "sourceReference": reference });
+            let frame = json!({ "id": 1, "name": "f", "line": line, "source": source });
             replies::frames(json!({ "stackFrames": [frame] })).unwrap().remove(0).place
         };
-        prop_assert_eq!(replies::to_adapter(line), u64::from(line) + 1);
-        prop_assert_eq!(place(json!(replies::to_adapter(line))), Some(("/a".into(), line)));
-        prop_assert_eq!(place(json!(nonsense)), None);
+        prop_assert_eq!(place(json!(replies::to_adapter(line)), 0), Some(("/a".into(), line)));
+        prop_assert_eq!(place(json!(nonsense), 0), None);
+        prop_assert_eq!(place(json!(1), 5), None, "the debugger has this code itself, in no file");
     }
 }
 

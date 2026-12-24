@@ -3,13 +3,16 @@
 //! Without arguments it behaves well: its program stops at once, and stops again after every step.
 //! Each argument `COMMAND:TRICK` makes it misbehave whenever it is sent that command. `program:ADDRESS` gives it a real
 //! program to debug. The adapter and then the program connect to that address, so that a test can see when each is gone.
+//! `startDebugging:accept` means that this request, which only js-debug may make, will not be refused.
+//!
+//! Started like js-debug, it takes one connection from the network, and no second one.
 
 use protocol::content_length::{read_frame, write_frame};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
-use std::net::TcpStream;
-use std::process::{Command, exit};
+use std::io::{self, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Command, Stdio, exit};
 use std::{env, thread};
 
 fn main() {
@@ -19,12 +22,18 @@ fn main() {
     {
         return stay_connected(address);
     }
+    if let [tricks @ .., _, address] = &arguments[..]
+        && address == "127.0.0.1"
+    {
+        return take_one_connection(tricks);
+    }
     let tricks: HashMap<&str, &str> = arguments.iter().filter_map(|argument| argument.split_once(':')).collect();
     let _connected = tricks.get("program").map(|address| TcpStream::connect(address).unwrap());
     let mut launch = 0;
     while let Ok(Some(message)) = read_frame::<Value>(&mut io::stdin().lock()) {
         if message["type"] == "response" {
-            assert_eq!(message["success"], false, "nothing we ask for makes sense, so it must be refused");
+            let accept = message["command"] == "startDebugging" && tricks.contains_key("startDebugging");
+            assert_eq!(message["success"], accept, "{message}");
             continue;
         }
         let command = message["command"].as_str().unwrap();
@@ -104,7 +113,7 @@ fn answer(command: &str, arguments: &Value) -> Value {
 fn be_strange() {
     say(json!({ "type": "response", "request_seq": 1000, "success": true }));
     say(json!({ "type": "response", "request_seq": -1, "success": false, "message": null }));
-    say(json!({ "type": "request", "seq": 1, "command": "startDebugging", "arguments": { "configuration": {} } }));
+    say(json!({ "type": "request", "seq": 1, "command": "startDebugging", "arguments": [] }));
     say(json!({ "type": "request", "seq": 2, "command": "runInTerminal" }));
     event("breakpoint", json!({ "breakpoint": { "id": 1000, "verified": true, "line": 3 } }));
     event("breakpoint", json!({ "breakpoint": { "verified": true, "line": 3 } }));
@@ -125,6 +134,28 @@ fn say(message: Value) {
 
 fn start(address: &str) -> u32 {
     Command::new(env::current_exe().unwrap()).args(["run", address]).spawn().unwrap().id()
+}
+
+/// Runs this program again for the connection, and carries the messages.
+fn take_one_connection(tricks: &[String]) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    println!("listening at {}", listener.local_addr().unwrap());
+    let connection = listener.accept().unwrap().0;
+    drop(listener);
+    let mut adapter = Command::new(env::current_exe().unwrap());
+    let mut adapter = adapter.args(tricks).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let (requests, input) = (connection.try_clone().unwrap(), adapter.stdin.take().unwrap());
+    thread::spawn(|| carry(requests, input));
+    carry(adapter.stdout.take().unwrap(), connection);
+    adapter.wait().unwrap();
+}
+
+/// `io::copy` would hold messages back: between a socket and a pipe, it leaves the work to Linux.
+fn carry(from: impl Read, mut to: impl Write) {
+    let mut from = BufReader::new(from);
+    while let Ok(Some(message)) = read_frame::<Value>(&mut from) {
+        let _ = write_frame(&mut to, &message);
+    }
 }
 
 fn stay_connected(address: &str) {

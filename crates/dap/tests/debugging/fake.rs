@@ -8,9 +8,13 @@ use protocol::{DebugRequest, Event, Failure, Launch, Response, Step, ToolCommand
 use std::io::Read;
 use std::net::TcpListener;
 
-fn fake(tricks: &[&str]) -> Adapter {
+fn tool(tricks: &[&str]) -> ToolCommand {
     let args = tricks.iter().map(ToString::to_string).collect();
-    Adapter::Lldb(ToolCommand { program: env!("CARGO_BIN_EXE_fake_adapter").into(), args })
+    ToolCommand { program: env!("CARGO_BIN_EXE_fake_adapter").into(), args }
+}
+
+fn fake(tricks: &[&str]) -> Adapter {
+    Adapter::Lldb(tool(tricks))
 }
 
 fn program() -> Launch {
@@ -154,12 +158,18 @@ fn a_launch_that_fails_gives_the_reason_and_no_events() {
     let damaged = reason(&["initialize:damage"]);
     assert!(format!("{damaged:?}").contains("the debugger sent something we cannot read"), "{damaged:?}");
 
-    let mut missing = fake(&[]);
-    if let Adapter::Lldb(tool) = &mut missing {
-        tool.program = "no-such-debugger".into();
-    }
-    let (Failure::Failed(reason), _) = User::launch(missing, program()).err().unwrap() else { panic!() };
+    let missing = ToolCommand { program: "no-such-debugger".into(), args: vec![] };
+    let (Failure::Failed(reason), _) = User::launch(Adapter::Lldb(missing), program()).err().unwrap() else { panic!() };
     assert!(reason.starts_with("could not start no-such-debugger: "), "{reason}");
+}
+
+/// Its first connection has started the program when it asks for the second, here with nonsense, and does not get it.
+#[test]
+fn js_debug_can_fail_after_the_program_has_started() {
+    let adapter = Adapter::JsDebug(tool(&["launch:strange", "startDebugging:accept"]));
+    let events = User::launch(adapter, program()).err().unwrap().1;
+    assert_eq!(events[0], Event::DebugStarted { pid: None });
+    last_event_is_the_end(&events);
 }
 
 /// Some versions of lldb-dap do it in this order.

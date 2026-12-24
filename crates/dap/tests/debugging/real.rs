@@ -17,7 +17,9 @@ fn tool(program: &str, args: &[&str]) -> ToolCommand {
 }
 
 fn debugpy() -> Adapter {
-    Adapter::Debugpy(tool("python", &["-m", "debugpy.adapter"]))
+    // Many start an editor in the folder of their program. This one has a `json.py`, which debugpy must not use.
+    env::set_current_dir(source("json.py").parent().unwrap()).unwrap();
+    Adapter::Debugpy(tool("python", &["-P", "-m", "debugpy.adapter"]))
 }
 
 fn js_debug() -> Adapter {
@@ -80,12 +82,9 @@ fn assert_at(frame: &Frame, source: &Path, line: u32) {
     assert_eq!(*found, line, "{frame:?}");
 }
 
-fn value<'a>(variables: &'a [Variable], name: &str) -> &'a str {
-    &variables
-        .iter()
-        .find(|variable| variable.name == name)
-        .unwrap_or_else(|| panic!("no {name} in {variables:?}"))
-        .value
+fn variable<'a>(variables: &'a [Variable], name: &str) -> &'a Variable {
+    let found = variables.iter().find(|variable| variable.name == name);
+    found.unwrap_or_else(|| panic!("no {name} in {variables:?}"))
 }
 
 /// Stops at a breakpoint, steps in, over and out, moves the breakpoint, reads variables and runs to the end.
@@ -96,14 +95,14 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     let comment = line_of(source, "cannot hold a breakpoint");
     // debugpy moves such a breakpoint up, the others down. This also says how many steps later `second` has its value.
     let (moved, steps) = if matches!(adapter, Adapter::Debugpy(_)) { (comment - 1, 2) } else { (comment + 1, 1) };
-    let mut user = launch(adapter, program, &["hello"], vec![(path.clone(), vec![call])]);
+    let mut user = launch(adapter, program, &["hello"], vec![(path.clone(), vec![call, call + 1])]);
 
     let pid = user.wait_for(|event| if let Event::DebugStarted { pid } = event { Some(*pid) } else { None });
     assert_eq!(pid.is_some(), knows_pid_and_exit);
     let (thread, reason) = user.wait_for_stop();
     assert_eq!(reason, "breakpoint");
     assert_at(&user.stack(thread)[0], source, call);
-    user.wait_for_breakpoints(&path, &[Some(call)]);
+    user.wait_for_breakpoints(&path, &[Some(call), Some(call + 1)]);
 
     user.step(thread, Step::Into);
     let frames = user.stack(thread);
@@ -116,12 +115,12 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     user.step(thread, Step::Continue);
     assert_at(&user.stack(thread)[0], source, moved);
     let locals = user.locals(thread);
-    assert_eq!(["a", "b", "first"].map(|name| value(&locals, name)), ["40", "2", "42"]);
+    assert_eq!(["a", "b", "first"].map(|name| variable(&locals, name).value.as_str()), ["40", "2", "42"]);
 
     for _ in 0..steps {
         user.step(thread, Step::Over);
     }
-    assert_eq!(value(&user.locals(thread), "second"), "43");
+    assert_eq!(variable(&user.locals(thread), "second").value, "43");
     user.step(thread, Step::Out);
     let frame = &user.stack(thread)[0];
     assert!(!frame.name.contains("add"), "{frame:?}");
@@ -233,7 +232,7 @@ fn a_javascript_program_that_shuts_the_debugger_out_runs_to_its_end() {
 #[test]
 fn a_large_array_shows_its_first_elements() {
     let (js, c) = (source("large.js"), source("large.c"));
-    let (js_line, c_line) = (line_of(&js, "console.log"), line_of(&c, "return endless(large"));
+    let (js_line, c_line) = (line_of(&js, "console.log"), line_of(&c, "return add(pair)"));
     let c_program = build(&c);
     for (adapter, source, program, line, length, first) in
         [(js_debug(), &js, js.to_str().unwrap(), js_line, 100_000, "0"), (lldb(), &c, &c_program, c_line, 20_000, "5")]
@@ -241,22 +240,23 @@ fn a_large_array_shows_its_first_elements() {
         let mut user = launch(adapter, program, &[], vec![(source.to_str().unwrap().into(), vec![line])]);
         let (thread, _) = user.wait_for_stop();
         let locals = user.locals(thread);
-        let mut elements_of = |name: &str| {
-            let array = locals.iter().find(|variable| variable.name == name).unwrap();
-            user.variables(array.reference)
-        };
-        assert!(elements_of("hundred").iter().all(|element| element.name != "…"), "all 100 are shown");
-        let elements = elements_of("large");
+        let is_whole = |elements: &[Variable]| elements.iter().all(|element| element.name != "…");
+        assert!(is_whole(&user.variables(variable(&locals, "hundred").reference)));
+        let elements = user.variables(variable(&locals, "large").reference);
         assert_eq!(elements[0].value, first);
         assert!((100..=102).contains(&elements.len()), "{}", elements.len());
         assert_eq!(elements.last().unwrap().value, format!("only the first 100 of {length} are shown"));
+        // lldb-dap gives this the number that the large array had.
+        user.step(thread, Step::Into);
+        let locals = user.locals(thread);
+        assert!(is_whole(&user.variables(variable(&locals, "small").reference)));
     }
 }
 
 /// The stack has far more functions than can be listed in one answer.
 #[test]
 fn endless_recursion_shows_the_newest_functions() {
-    let source = source("large.c");
+    let source = source("recursion.c");
     let mut user = launch(lldb(), &build(&source), &[], vec![]);
     let (thread, _) = user.wait_for_stop();
     let frames = user.stack(thread);

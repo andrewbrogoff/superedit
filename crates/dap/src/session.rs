@@ -4,7 +4,8 @@
 //! no locks. It has one queue of [`Input`]s: requests from the user, and messages from the adapter.
 //!
 //! It carries out one request at a time: ask the adapter, wait for its answer, reply. Other adapter messages that arrive
-//! during the wait are handled at once, and other requests are kept for later. Only a stop ends the wait early.
+//! during the wait are handled at once, and other requests are kept for later. Only a stop, or the end of the program
+//! or of the adapter, ends the wait early.
 //!
 //! A program starts in this order, which the protocol prescribes:
 //!
@@ -62,9 +63,9 @@ pub struct Session {
 impl Session {
     /// Starts a program and waits until it runs, or gives the reason why it cannot.
     ///
-    /// This can take several seconds. Events and answers go to `send`, and some events before this returns, so another thread
-    /// must keep receiving them, now and until the session is gone. A program that started, even if this then fails, gives
-    /// one `DebugStarted` and later one `DebugEnded`.
+    /// This usually takes a few seconds at most, but the adapter may take up to 20 for each of its answers. Events and answers go
+    /// to `send`, and some events before this returns, so another thread must keep receiving them, now and until the session is
+    /// gone. A program that started, even if this then fails, gives one `DebugStarted` and later one `DebugEnded`.
     pub fn launch(adapter: Adapter, launch: Launch, send: SyncSender<ToUi>) -> Result<Session, Failure> {
         let (inputs, received) = sync_channel(MAX_WAITING);
         let mut debugger = Debugger {
@@ -95,11 +96,16 @@ impl Session {
     }
 
     /// Asks for something. The answer goes to the sender given to [`launch`](Self::launch), exactly once, whatever happens to the debugger.
+    ///
+    /// Requests are carried out one after another, each in up to 20 seconds. Listing a C++ container with very many elements, or a
+    /// JavaScript object with 100,000 keys, can take longer and then fails. Meanwhile only a stop gets through.
     pub fn request(&self, id: u64, request: DebugRequest) {
         self.inputs.send(Input::Request { id, request }).expect("the thread runs until this session is dropped");
     }
 
     /// Ends the program, then the adapter. Returns when both are gone, after about two seconds at most.
+    ///
+    /// Only a JavaScript program can outlive this, if js-debug had to be killed: js-debug never gives us the program's number.
     pub fn stop(self) {}
 }
 
@@ -352,10 +358,10 @@ impl Debugger {
                 }
             }
             Ok(Some(Message::Event { event, body })) => self.handle_event(connection, &event, &body),
-            Ok(Some(Message::Request { seq, command, mut arguments })) => {
+            Ok(Some(Message::Request { seq, command, arguments })) => {
                 let accept = self.adapter.is_js_debug() && connection == 0 && command == "startDebugging";
                 if accept {
-                    self.program_configuration = Some(arguments["configuration"].take());
+                    self.program_configuration = Some(arguments["configuration"].clone());
                 }
                 let answer = json!({ "type": "response", "request_seq": seq, "command": command, "success": accept });
                 self.post(connection, answer);
@@ -371,10 +377,6 @@ impl Debugger {
     fn adapter_ended(&mut self) {
         self.in_control = false;
         if let (None, Some(process)) = (&self.over, &mut self.process) {
-            // The program goes first, because it may hold the adapter's error output open.
-            if let Some(pid) = self.pid.take() {
-                kill_program(pid);
-            }
             let reason = process.last_words();
             self.finish(&reason);
         }

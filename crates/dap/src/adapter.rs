@@ -25,7 +25,9 @@ const MAX_PRINTED: u64 = 16 << 10;
 /// The debuggers we use, and how to start each.
 #[derive(Clone, Debug)]
 pub enum Adapter {
-    /// For Python: `python -m debugpy.adapter`. The program runs in the same Python.
+    /// For Python: `python -P -m debugpy.adapter`. The program runs in the same Python, which must be 3.11 or later.
+    ///
+    /// Without `-P`, debugpy would run a `json.py` or `types.py` in our own working folder instead of Python's.
     Debugpy(ToolCommand),
     /// For JavaScript: `node path/to/dapDebugServer.js`.
     JsDebug(ToolCommand),
@@ -137,7 +139,9 @@ fn read_messages(output: impl Read + Send + 'static, connection: usize, inputs: 
         loop {
             let message = read_frame::<Message>(&mut output);
             let last = !matches!(message, Ok(Some(_)));
-            if inputs.send(Input::Adapter { connection, message }).is_err() || last {
+            // It fails once the session is over. Then the adapter is killed, so its output soon ends too.
+            let _ = inputs.send(Input::Adapter { connection, message });
+            if last {
                 return;
             }
         }
