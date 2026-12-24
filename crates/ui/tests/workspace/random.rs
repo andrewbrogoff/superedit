@@ -1,9 +1,9 @@
 //! Anything in any order: typing, saving, other programs that write the same files, late answers, and either process dying.
 //!
-//! Five promises are checked. Text changes only when the user changes it, or if it was saved and another program wrote the file.
+//! Six promises are checked. Text changes only when the user changes it, or if it was saved and another program wrote the file.
 //! Unsaved text comes back if the window dies. Only a text that the user asked to save is written. What another program wrote is never overwritten before
-//! the user has seen it or has chosen so. The window closes only if the user still wants it to. And once all is quiet, a tab
-//! without a mark shows what its file holds.
+//! the user has seen it or has chosen so. The window closes only if the user still wants it to. Once all is quiet, a tab
+//! without a mark shows what its file holds. And after each step, something on the screen has the keyboard.
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
@@ -153,6 +153,7 @@ impl World {
             self.screen.cx.simulate_new_path_selection(|_| Some(path(FILES[2]).into()));
             self.screen.cx.run_until_parked();
         }
+        self.screen.check_keyboard();
         self.check_overwritten();
     }
 

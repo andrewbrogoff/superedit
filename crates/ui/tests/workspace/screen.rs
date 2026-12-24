@@ -3,8 +3,8 @@
 //! The program gives names to what it draws, such as `tab:main.rs` or `button:Save`. The tests find things by these names.
 
 use gpui::{
-    Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, Pixels,
-    PlatformInfo, PlatformTarget, Point, TestAppContext, VisualTestContext, point, px, size,
+    App, Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, Pixels,
+    PlatformInfo, PlatformTarget, Point, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -140,6 +140,14 @@ impl Screen {
         // GPUI wants names that live as long as the program. There are few of them.
         let bounds = self.cx.debug_bounds(name.to_owned().leak())?;
         Some(point(bounds.left() + px(4.0), bounds.center().y))
+    }
+
+    /// Something in the window must have the keyboard, and it must be on the screen. Otherwise keys do nothing, or change a hidden text.
+    #[track_caller]
+    pub fn check_keyboard(&mut self) {
+        let is_drawn =
+            |window: &mut Window, cx: &mut App| window.focused(cx).is_some_and(|focus| focus.is_rendered(window));
+        assert!(self.cx.update(is_drawn), "nothing on the screen has the keyboard");
     }
 
     /// The text of the document in front.

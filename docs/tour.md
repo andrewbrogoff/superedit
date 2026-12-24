@@ -39,6 +39,9 @@ The backend uses language servers and Git, but the window does not ask them anyt
 2. The answer arrives in `receive` in [`backend`](../crates/ui/src/backend.rs), and `answered` finds the note. An answer for a tab that was closed
    meanwhile is dropped here.
 3. `show_file` makes a [`Document`](../crates/ui/src/document.rs) with the text and the stamp of the file, and an `Editor` that shows it.
+   The user may have gone on meanwhile, and what they type must not end up in this file. So it comes to the front and gets the keyboard only
+   if `wanted` still names it. Every key and click clears that, and so do typed text and a question, but not Ctrl, Alt or Shift alone, or a drag of
+   the edge of the panel or of the window. Otherwise its tab waits behind the others.
 4. If the file cannot be opened, a line at the bottom of the window says why.
 
 ## Starting the backend
@@ -75,7 +78,9 @@ includes itself. On Windows the system does this when it closes the job of the d
 1. GPUI looks the key up in the tables of [`keys`](../crates/ui/src/keys.rs), which differ between a Mac and the other systems. It finds an action,
    such as `NextTab`, and gives it to the element that has the keyboard, or else to one around it. The outermost one is the `Workspace`.
 2. So something in the window must always have the keyboard. `focus_document` in [`tabs`](../crates/ui/src/tabs.rs) gives it to the document in front.
-   If there is none, the tree gets it, and if that is hidden too, the `Workspace` itself. A question keeps the keyboard until it is answered.
+   If there is none, the tree gets it, and if that is hidden too, the `Workspace` itself. A question keeps the keyboard until it is answered, and then gives it back.
+   An answer that comes late moves the keyboard only if the user still waits for it, or if it needs a decision. When a tab closes after its save
+   has ended, the keyboard moves only if it was in that tab.
 3. Alt+1, or Cmd+1 on a Mac, calls `files_panel` in [`tree`](../crates/ui/src/tree.rs). It shows the tree and gives it the keyboard. If the tree has that already,
    it is hidden, and `focus_document` decides who is next.
 4. To add carets, the user presses Ctrl, or Option on a Mac, presses it again and holds it, and then presses Up or Down. GPUI knows such rows of keys: `ctrl ctrl-up`

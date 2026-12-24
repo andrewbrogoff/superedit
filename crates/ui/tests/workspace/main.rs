@@ -11,6 +11,7 @@ mod definition;
 mod fake;
 mod keys;
 mod languages;
+mod late;
 mod panel;
 #[path = "../shared/picture.rs"]
 mod picture;

@@ -202,6 +202,11 @@ impl Fake {
         true
     }
 
+    /// What the file worker is about to say comes in the opposite order. The real one never does this, but nothing promises that.
+    pub fn turn_answers_around(&self) {
+        self.state().running.as_mut().unwrap().from_files.make_contiguous().reverse();
+    }
+
     /// Sends news as it is, true or not.
     pub fn say(&self, event: Event, screen: &mut Screen) {
         self.send(event);

@@ -12,6 +12,7 @@ use gpui::{
     App, ClickEvent, Context, Entity, Focusable, FontWeight, Pixels, Render, Role, Stateful, Window, div, prelude::*,
     px, rgb,
 };
+use std::mem;
 
 /// Everything that decides which tabs can be seen, as long as the user does not scroll them.
 #[derive(Default, PartialEq)]
@@ -81,6 +82,7 @@ impl Render for Workspace {
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
             .capture_key_down(|_, _, cx| cx.propagate())
             .on_modifiers_changed(keys::end_alt_code)
+            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| workspace.wanted = None))
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::close_active))
@@ -142,9 +144,15 @@ impl Workspace {
             shape: theme(cx).tab_in_front,
             labels: labels.collect(),
         };
-        if self.tabs_in_view != now {
+        let mut before = mem::replace(&mut self.tabs_in_view, now);
+        let now = &self.tabs_in_view;
+        // A tab at the end hides none of the others. If the row moved, a click could hit another tab than the one that was there.
+        // The title of another tab can get longer with it, to tell two files of the same name apart.
+        if now.labels.len() > before.labels.len() {
+            before.labels.clone_from(&now.labels);
+        }
+        if before != *now {
             self.tabs_scroll.scroll_to_item(now.closing.unwrap_or(now.front));
-            self.tabs_in_view = now;
         }
     }
 

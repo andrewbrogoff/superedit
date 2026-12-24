@@ -12,8 +12,9 @@ use crate::title_bar;
 use crate::workspace::Workspace;
 use gpui::{
     App, Context, ElementId, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role,
-    Stateful, Window, div, prelude::*, px, rgb, rgba,
+    Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
 };
+use std::cell::RefCell;
 
 /// The lines at the bottom.
 impl Workspace {
@@ -94,9 +95,19 @@ pub(crate) struct Question {
     answers: Vec<(PromptButton, FocusHandle)>,
 }
 
-/// Makes every question of the window look and work like [`Question`].
-pub(crate) fn show_questions(cx: &mut App) {
-    cx.set_prompt_builder(|_, text, detail, answers, handle, window, cx| {
+/// Makes every question of the window look and work like [`Question`]. Each also ends the wait for a file, see [`Workspace::open_file`].
+pub(crate) fn show_questions(workspace: WeakEntity<Workspace>, cx: &mut App) {
+    let keyboard = RefCell::new(None);
+    cx.set_prompt_builder(move |_, text, detail, answers, handle, window, cx| {
+        // GPUI gives the keyboard back to what has it now. If that is a question which this one replaces, it will be gone by then.
+        if window.has_active_prompt() {
+            keyboard.borrow().iter().for_each(|before| window.focus(before, cx));
+        } else {
+            keyboard.replace(window.focused(cx));
+        }
+        let workspace = workspace.clone();
+        // Not at once, because most questions come from the workspace itself, which is busy until then.
+        cx.defer(move |cx| drop(workspace.update(cx, |workspace, _| workspace.wanted = None)));
         let question = cx.new(|cx| Question {
             text: text.into(),
             detail: detail.map(String::from),

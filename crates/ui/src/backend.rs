@@ -5,7 +5,7 @@
 
 use crate::Link;
 use crate::document::explain;
-use crate::workspace::{Goal, Workspace};
+use crate::workspace::Workspace;
 use futures::{StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
 use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi};
@@ -48,6 +48,11 @@ impl Backend {
             start_error: None,
         }
     }
+
+    /// Whether the answer to a request to open this file is still to come.
+    pub fn is_opening(&self, file: &str) -> bool {
+        self.asked.values().any(|asked| matches!(asked, Asked::Open { path } if path == file))
+    }
 }
 
 /// What a request was for.
@@ -57,10 +62,9 @@ pub(crate) enum Asked {
     List {
         path: String,
     },
-    /// A file for a new tab, and where to put the caret.
+    /// A file for a new tab.
     Open {
         path: String,
-        place: Option<Goal>,
     },
     /// The file of an open document, because it may have changed.
     Look {
@@ -208,8 +212,8 @@ impl Workspace {
                 self.look_at_everything(cx);
             }
             Asked::List { path } => self.folder_was_listed(path, result, cx),
-            Asked::Open { path, place } => match result {
-                Ok(Response::File { text, stamp }) => self.show_file(path, place, &text, stamp, window, cx),
+            Asked::Open { path } => match result {
+                Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, window, cx),
                 Err(failure) => self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx),
                 Ok(_) => {}
             },
