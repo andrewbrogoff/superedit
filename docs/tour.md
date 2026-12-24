@@ -141,6 +141,9 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 6. Enter calls `Editor::complete`. It moves the edits by what was typed since the question, repeats the one at the caret at other
    carets behind the same name, and makes all of them as one step for Undo.
 
+Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks in the same way. If there is one place, `go_to` notes the way back and
+calls `open_file`, which also opens a file without a tab. If there are several, the small window lists them.
+
 ## Colouring code
 
 1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.

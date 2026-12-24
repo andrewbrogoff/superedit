@@ -4,6 +4,7 @@
 //! the user is still there, and the small window closes as soon as they are not.
 
 use crate::completion::Suggestions;
+use crate::definition::Definition;
 use crate::document::explain;
 use crate::font::code_font;
 use crate::keys::{self, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
@@ -45,6 +46,8 @@ pub(crate) enum Content {
     /// Says why there is nothing to show.
     Note(String),
     Suggestions(Suggestions),
+    /// The user has to say which one is meant.
+    Definitions(Vec<Definition>),
 }
 
 impl Popup {
@@ -57,6 +60,7 @@ impl Popup {
         match &self.content {
             Content::Note(_) => 0,
             Content::Suggestions(suggestions) => suggestions.count(),
+            Content::Definitions(definitions) => definitions.len(),
         }
     }
 
@@ -65,6 +69,7 @@ impl Popup {
         match &self.content {
             Content::Note(_) => None,
             Content::Suggestions(suggestions) => suggestions.row(index),
+            Content::Definitions(definitions) => Some((&definitions.get(index)?.label, "")),
         }
     }
 
@@ -170,6 +175,7 @@ impl Workspace {
         match content {
             Content::Note(_) => cx.propagate(),
             Content::Suggestions(suggestions) => self.take_suggestion(&suggestions, chosen, window, cx),
+            Content::Definitions(mut definitions) => self.go_to(definitions.swap_remove(chosen), window, cx),
         }
     }
 

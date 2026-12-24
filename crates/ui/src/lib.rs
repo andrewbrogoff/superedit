@@ -9,6 +9,7 @@
 mod backend;
 mod button;
 mod completion;
+mod definition;
 mod document;
 mod drawing;
 mod editor;

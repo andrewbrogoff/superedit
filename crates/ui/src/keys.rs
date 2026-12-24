@@ -20,7 +20,7 @@ pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
-actions!(language, [Complete]);
+actions!(language, [Complete, GoToDefinition, GoBack]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
@@ -140,6 +140,7 @@ fn bind_editor_keys(cx: &mut App) {
     bind("secondary-v", Paste, cx);
     bind("escape", KeepOneCaret, cx);
     bind("ctrl-space", Complete, cx);
+    bind("secondary-b", GoToDefinition, cx);
 }
 
 fn bind_workspace_keys(cx: &mut App) {
@@ -151,6 +152,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-1", FilesPanel, cx);
         bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
+        bind_in(WORKSPACE, "cmd-[", GoBack, cx);
     } else {
         bind_in(WORKSPACE, "ctrl-f4", CloseTab, cx);
         // KDE keeps Ctrl+F4 for itself.
@@ -160,6 +162,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-1", FilesPanel, cx);
         bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
+        bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);
     }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);

@@ -6,6 +6,7 @@ mod buttons;
 mod changes;
 mod closing;
 mod completion;
+mod definition;
 mod fake;
 mod keys;
 mod panel;

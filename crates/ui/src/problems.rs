@@ -4,7 +4,6 @@
 //! document has a [`Mark`] for each of its problems, which moves along with every edit until the tool reports again. `drawing` draws
 //! the marks. What the tools said last is kept too, because a file without a tab has no marks.
 
-use crate::document::name_of;
 use crate::editor::Editor;
 use crate::keys::{
     self, HidePanel, LeavePanel, NextProblem, OpenSelected, PreviousProblem, ProblemsPanel, SelectAbove, SelectBelow,
@@ -16,7 +15,7 @@ use gpui::{
     UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
 };
 use protocol::{Diagnostic, Severity};
-use std::{collections::BTreeMap, ops::Range, path::Path, rc::Rc};
+use std::{collections::BTreeMap, ops::Range, rc::Rc};
 use text::{Buffer, Change, Edit, Point};
 
 pub(crate) struct Problems {
@@ -305,9 +304,7 @@ impl Workspace {
             Severity::Hint => "Hint",
         };
         let message = message.split_whitespace().collect::<Vec<_>>().join(" "); // It has only one line here.
-        let inside = Path::new(&*row.path).strip_prefix(&self.tree.root);
-        let file = inside.map_or(name_of(Some(&row.path)).into(), |path| path.display().to_string());
-        let place = format!("{file}:{}", row.place.line + 1);
+        let place = format!("{}:{}", self.path_inside(&row.path), row.place.line + 1);
         let is_chosen = index == self.problems.chosen;
         let has_keyboard = is_chosen && self.problems.focus.is_focused(window);
         div()

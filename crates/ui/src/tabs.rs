@@ -3,12 +3,12 @@
 use crate::button::{button, sign_button};
 use crate::document::{Conflict, name_of};
 use crate::editor::Editor;
-use crate::keys::{self, CloseTab, FilesPanel, NextButton, NextTab, PreviousButton, PreviousTab};
+use crate::icon::{BACK, icon};
+use crate::keys::{self, CloseTab, FilesPanel, GoBack, NextButton, NextTab, PreviousButton, PreviousTab};
 use crate::theme::theme;
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{App, ClickEvent, Context, Entity, Focusable, Render, Role, Stateful, Window, div, prelude::*, px, rgb};
-use std::path::Path;
 
 /// Switching between tabs.
 impl Workspace {
@@ -69,6 +69,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_problem))
             .on_action(cx.listener(Self::previous_problem))
             .on_action(cx.listener(Self::complete))
+            .on_action(cx.listener(Self::go_to_definition))
+            .on_action(cx.listener(Self::go_back))
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // Otherwise a click beside the document would take the keyboard away from it.
@@ -110,8 +112,14 @@ impl Workspace {
         if let Some(editor) = self.editor() {
             let tabs = self.editors.iter().enumerate();
             let tabs: Vec<_> = tabs.map(|(index, editor)| self.render_tab(index, editor, cx)).collect();
-            let bar = div().id("tabs").role(Role::TabList).h(px(36.0)).px(px(6.0)).flex().flex_none().items_center();
-            let bar = bar.gap_1().overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
+            let row = div().id("tabs").role(Role::TabList).flex_1().min_w_0().h_full().flex().items_center();
+            let row = row.gap_1().overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
+            let bar = div().h(px(36.0)).px(px(6.0)).flex_none().flex().items_center().gap_1().child(row);
+            let bar = bar.when(!self.way_back.is_empty(), |bar| {
+                let sign = icon(BACK, px(16.0), theme.faint_text);
+                let back = sign_button("back", "Go back", Some(&GoBack), sign, cx).size(px(26.0)).rounded_md();
+                bar.child(back.on_click(cx.listener(|workspace, _, window, cx| workspace.go_back(&GoBack, window, cx))))
+            });
             let text = div().flex_1().min_h_0().pt(px(6.0)).child(editor.clone());
             return column.child(bar).child(self.with_popup(text, cx));
         }
@@ -202,9 +210,7 @@ impl Workspace {
         let name = name_of(path);
         let same_name = |other: &&Entity<Editor>| name_of(other.read(cx).document.path()) == name;
         match path {
-            Some(path) if self.editors.iter().filter(same_name).count() > 1 => {
-                Path::new(path).strip_prefix(&self.tree.root).map_or(path.into(), |inside| inside.display().to_string())
-            }
+            Some(path) if self.editors.iter().filter(same_name).count() > 1 => self.path_inside(path),
             _ => name.into(),
         }
     }

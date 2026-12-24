@@ -56,6 +56,8 @@ pub struct Workspace {
     /// The small window at the caret.
     pub(crate) popup: Option<Popup>,
     pub(crate) wishes: Wishes,
+    /// The files and places from which the user went to a definition. The last one is the newest.
+    pub(crate) way_back: Vec<(String, Point)>,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     /// What outside tools cannot do at the moment, by the name of the tool.
@@ -109,6 +111,7 @@ impl Workspace {
             tabs_scroll: ScrollHandle::new(),
             popup: None,
             wishes: Wishes::default(),
+            way_back: Vec::new(),
             messages: Vec::new(),
             tool_problems: BTreeMap::new(),
             sync: Task::ready(()),

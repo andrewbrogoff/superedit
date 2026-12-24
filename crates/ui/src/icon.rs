@@ -14,6 +14,7 @@ pub(crate) const WARNING: Icon = &[
     &[(8.0, 6.5), (8.0, 9.3)],
     &[(8.0, 10.7), (8.0, 11.6)],
 ];
+pub(crate) const BACK: Icon = &[&[(3.0, 8.0), (13.0, 8.0)], &[(7.0, 4.0), (3.0, 8.0), (7.0, 12.0)]];
 pub(crate) const ARROW_DOWN: Icon = &[&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]];
 pub(crate) const ARROW_RIGHT: Icon = &[&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)]];
 

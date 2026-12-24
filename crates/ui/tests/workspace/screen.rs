@@ -103,6 +103,14 @@ impl Screen {
         self
     }
 
+    /// Clicks while the key is held that goes to a definition.
+    #[track_caller]
+    pub fn command_click(&mut self, place: Point<Pixels>) -> &mut Self {
+        let modifiers = self.cx.update(|_, cx| Modifiers::secondary_key(cx));
+        self.cx.simulate_click(place, modifiers);
+        self
+    }
+
     #[track_caller]
     pub fn double_click(&mut self, name: &str) -> &mut Self {
         let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
@@ -162,6 +170,8 @@ fn on_mac(key: &str) -> String {
         "alt-insert" => "cmd-n".into(),
         "alt-1" => "cmd-1".into(),
         "alt-6" => "cmd-6".into(),
+        "ctrl-space" => key.into(),
+        "ctrl-alt-left" => "cmd-[".into(),
         "ctrl-end" => "cmd-down".into(),
         "ctrl-right" => "alt-right".into(),
         "shift-ctrl-right" => "shift-alt-right".into(),

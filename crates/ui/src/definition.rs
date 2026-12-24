@@ -1,0 +1,94 @@
+//! Going to the place where a name is defined, and back.
+
+use crate::keys::{GoBack, GoToDefinition};
+use crate::popup::{Content, Popup, Spot};
+use crate::workspace::Workspace;
+use gpui::{App, Context, Window};
+use protocol::{Failure, LanguageAsk, Location, Response};
+use std::{collections::BTreeSet, path::Path};
+use text::Point;
+
+/// One of several definitions, as a line of the list.
+pub(crate) struct Definition {
+    /// The file, from the open folder on, and the line, such as `src/main.rs:12`.
+    pub label: String,
+    path: String,
+    place: Point,
+}
+
+impl Workspace {
+    pub(crate) fn go_to_definition(&mut self, _: &GoToDefinition, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(spot) = self.spot(cx).filter(|spot| self.is_at(*spot, window, cx)) else { return };
+        let Some(answer) = self.ask_language(LanguageAsk::Definition, cx) else { return };
+        cx.spawn_in(window, async move |workspace, cx| {
+            let answer = answer.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                // Whoever has gone on does not want to be taken elsewhere.
+                if workspace.is_at(spot, window, cx) {
+                    workspace.definition_came(spot, answer, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn definition_came(
+        &mut self,
+        spot: Spot,
+        answer: Result<Response, Failure>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut found = match answer {
+            Ok(Response::Locations(found)) => found,
+            Err(failure) => return self.note_failure(spot, failure, cx),
+            Ok(_) => return,
+        };
+        let mut seen = BTreeSet::new();
+        found.retain(|one| seen.insert((one.path.clone(), one.start))); // Some servers name a place twice.
+        let definition = |Location { path, start, .. }| {
+            let label = format!("{}:{}", self.path_inside(&path), start.line + 1);
+            Definition { label, path, place: start }
+        };
+        let mut found: Vec<_> = found.into_iter().map(definition).collect();
+        match found.len() {
+            0 => self.note(spot, "No definition was found.".into(), cx),
+            1 => self.go_to(found.remove(0), window, cx),
+            _ => {
+                self.popup = Some(Popup::new(spot, spot.caret, Content::Definitions(found)));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Goes to a definition, and notes the way back.
+    pub(crate) fn go_to(&mut self, definition: Definition, window: &mut Window, cx: &mut Context<Self>) {
+        self.way_back.extend(self.here(cx));
+        self.open_file(definition.path, Some(definition.place), window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.here(cx);
+        while let Some((path, place)) = self.way_back.pop() {
+            // The definition may have been right here, or its file could not be opened.
+            if here.as_ref() != Some(&(path.clone(), place)) {
+                self.open_file(path, Some(place), window, cx);
+                break;
+            }
+        }
+        cx.notify();
+    }
+
+    /// The file and the place of the caret, if the document in front has a file.
+    fn here(&self, cx: &App) -> Option<(String, Point)> {
+        let editor = self.editor()?.read(cx);
+        let place = editor.document.point(editor.lead().head).expect("carets are in the document");
+        Some((editor.document.path()?.into(), place))
+    }
+
+    /// The path of a file from the open folder on. In another folder, it is the whole path.
+    pub(crate) fn path_inside(&self, path: &str) -> String {
+        Path::new(path).strip_prefix(&self.tree.root).map_or(path.into(), |inside| inside.display().to_string())
+    }
+}
