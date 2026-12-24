@@ -63,7 +63,7 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
 - clangd's stale index after a header's type alias changes is an accepted, documented limit. The index is not rebuilt for it.
 - superedit is familiar to people who come from JetBrains' tools, but has a look of its own: three themes to choose from, each dark and light (2026-12-24). [look.md](look.md) says how.
 - Searching the whole project is part of the first release. The terminal stays in step 3 (2026-12-24).
-- Typing never waits for the disk. If the interface itself crashes, the last letters can be lost: those of the last 50 ms, and while the disk is stuck, also all since then (2026-12-24).
+- Typing never waits for the disk. If the interface itself crashes, the last letters can be lost: those of the last 50 ms, or, while the disk is stuck, all since 50 ms before that began (2026-12-24).
 - Installers are signed only with what is free, so the macOS version has no certificate from Apple (2026-12-24).
 - The licence is GPL 3.0 or later. If a dependency or borrowed code does not comply with it or with these rules, we write our own.
 - Code is cheap. Any code in this repo may be rewritten or replaced freely, as long as the result is properly validated.
