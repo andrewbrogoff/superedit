@@ -11,8 +11,8 @@ use crate::keys::{
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    Context, FocusHandle, Role, ScrollStrategy, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb,
-    uniform_list,
+    ClickEvent, Context, FocusHandle, Role, ScrollStrategy, Stateful, UniformListScrollHandle, Window, div, prelude::*,
+    px, rgb, uniform_list,
 };
 use protocol::{Entry, Failure, Request, Response};
 use std::{collections::BTreeMap, path::Path};
@@ -262,11 +262,16 @@ impl Workspace {
         let is_open = self.tree.open.contains_key(path);
         let is_chosen = self.tree.chosen.as_ref() == Some(path);
         let has_keyboard = is_chosen && self.tree.focus.is_focused(window);
-        let sign = match (is_dir, is_open) {
-            (false, _) => "",
-            (true, false) => "▸",
-            (true, true) => "▾",
-        };
+        let arrow = div().id("arrow").debug_selector(|| format!("arrow:{name}"));
+        let arrow = arrow.w(px(16.0)).h_full().flex_none().flex().items_center();
+        let arrow = arrow.when(*is_dir, |arrow| {
+            let arrow = arrow.text_color(rgb(theme.faint_text)).child(if is_open { "▾" } else { "▸" });
+            arrow.on_click(cx.listener(move |workspace, _, window, cx| {
+                cx.stop_propagation(); // Or the second of two quick clicks would also count as one on the name.
+                window.focus(&workspace.tree.focus, cx);
+                workspace.use_row(index, window, cx);
+            }))
+        });
         div()
             .id(index)
             .debug_selector(|| format!("tree:{name}"))
@@ -282,16 +287,20 @@ impl Workspace {
             .cursor_pointer()
             .hover(|row| row.bg(rgb(theme.hover)))
             .when(has_keyboard, |row| row.bg(rgb(theme.chosen)))
-            .child(div().w(px(16.0)).flex_none().text_color(rgb(theme.faint_text)).child(sign))
+            .child(arrow)
             .child(
                 div()
                     .debug_selector(|| format!("{}:{name}", if has_keyboard { "keyboard" } else { "name" }))
                     .truncate()
                     .child(name.clone()),
             )
-            .on_click(cx.listener(move |workspace, _, window, cx| {
+            .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                 window.focus(&workspace.tree.focus, cx);
-                workspace.use_row(index, window, cx);
+                workspace.tree.choose(index);
+                if event.click_count() == 2 {
+                    workspace.use_row(index, window, cx);
+                }
+                cx.notify();
             }))
     }
 }

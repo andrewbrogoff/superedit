@@ -9,7 +9,7 @@ use std::path::Path;
 fn open_file() -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(&empty_folder("saving"));
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     (fake, screen)
 }
@@ -92,7 +92,7 @@ fn undo_stops_at_each_text_that_was_saved() {
 fn save_twice(state_dir: &Path) -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(state_dir);
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     screen.type_text("1").press("ctrl-s end").type_text("2").press("ctrl-s");
     (fake, screen)
@@ -172,7 +172,7 @@ fn undo_is_no_way_back_to_what_the_file_held_before_a_save() {
     let state_dir = empty_folder("saving");
     let fake = Fake::with_files(&[("a.txt", "old")]);
     let mut screen = fake.open(&state_dir);
-    screen.click("tree:a.txt");
+    screen.double_click("tree:a.txt");
     fake.work(&mut screen);
     screen.press("ctrl-a backspace ctrl-s ctrl-z ctrl-s");
     write_without_an_answer(&fake, &mut screen);

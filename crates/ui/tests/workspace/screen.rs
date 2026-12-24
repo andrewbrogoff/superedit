@@ -3,8 +3,8 @@
 //! The program gives names to what it draws, such as `tab:main.rs` or `button:Save`. The tests find things by these names.
 
 use gpui::{
-    Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels, PlatformInfo, PlatformTarget,
-    Point, TestAppContext, VisualTestContext, point, px, size,
+    Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, Pixels,
+    PlatformInfo, PlatformTarget, Point, TestAppContext, VisualTestContext, point, px, size,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -100,6 +100,18 @@ impl Screen {
     pub fn click(&mut self, name: &str) -> &mut Self {
         let place = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
         self.cx.simulate_click(place, Modifiers::none());
+        self
+    }
+
+    #[track_caller]
+    pub fn double_click(&mut self, name: &str) -> &mut Self {
+        let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        for click_count in [1, 2] {
+            let first_mouse = false;
+            self.cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse });
+            self.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
+        }
         self
     }
 

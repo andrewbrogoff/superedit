@@ -25,7 +25,7 @@ fn bounds(screen: &mut Screen, name: &'static str) -> (Bounds<Pixels>, Bounds<Pi
 fn edit_one() -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&empty_folder("title-bar"));
-    screen.click("tree:a");
+    screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.type_text("1");
     decorate(&mut screen, FREE);

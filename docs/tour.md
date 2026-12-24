@@ -28,8 +28,8 @@ The backend cannot use language servers, Git or debuggers yet. The crates for th
 
 ## Opening a file
 
-1. A click on a file in the tree calls `open_file`. If the file has a tab, that is shown. Otherwise `Workspace::ask` sends `ReadFile` and
-   notes in `asked` what the request was for.
+1. A double click on a file in the [`tree`](../crates/ui/src/tree.rs) calls `open_file`, and so does Enter. A single click only selects it.
+   If the file has a tab, that is shown. Otherwise `Workspace::ask` sends `ReadFile` and notes in `asked` what the request was for.
 2. The answer arrives in `receive` in [`backend`](../crates/ui/src/backend.rs), and `answered` finds the note. An answer for a tab that was closed
    meanwhile is dropped here.
 3. `show_file` makes a [`Document`](../crates/ui/src/document.rs) with the text and the stamp of the file, and an `Editor` that shows it.

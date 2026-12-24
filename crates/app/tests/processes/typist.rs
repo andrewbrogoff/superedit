@@ -42,7 +42,7 @@ pub fn typist() {
     }
     if screen.texts().is_empty() {
         until(&mut screen, |screen| screen.sees(&format!("tree:{FILE}")));
-        screen.click(&format!("tree:{FILE}"));
+        screen.double_click(&format!("tree:{FILE}"));
         until(&mut screen, |screen| !screen.texts().is_empty());
     }
 
