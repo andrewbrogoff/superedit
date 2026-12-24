@@ -163,6 +163,9 @@ fn the_replaced_word_can_be_empty_or_start_the_line() {
         // JavaScript has names like these, and its server does not say what to replace.
         ("a.$b", 4, 2),
         ("a.#b", 4, 2),
+        // An accent and a sign of Hindi that are characters of their own, but not letters.
+        ("a.cafe\u{301}", 7, 2),
+        ("a.हिन्दी", 8, 2),
     ] {
         let answer = json!([{ "label": "x" }]);
         let completions = read_with(&LanguageAsk::Complete, point(0, column), answer, text, OPEN);

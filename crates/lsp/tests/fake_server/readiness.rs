@@ -256,6 +256,16 @@ fn clangd_warns_without_a_usable_compile_commands_file() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_pipe_instead_of_a_compile_commands_file_does_not_block_clangd() {
+    let folder = Folder::with(&[("sub/a.c", "old")]);
+    let pipe = folder.path("sub/compile_commands.json");
+    assert!(std::process::Command::new("mkfifo").arg(pipe).status().unwrap().success());
+    folder.write("compile_commands.json", json!([compile_command(&folder, "sub/a.c")]).to_string());
+    assert!(waits_for_the_index(&folder));
+}
+
 #[test]
 fn clangd_waits_only_for_a_list_that_it_accepts_and_that_names_a_file() {
     let folder = Folder::with(&[("sub/a.c", "old")]);

@@ -92,7 +92,8 @@ fn word_start(text: &str, caret: Point) -> u32 {
         }
         column += character.len_utf16() as u32;
         // JavaScript has names such as `$form` and `#secret`, and its server does not say what to replace.
-        if !(character.is_alphanumeric() || "_$#".contains(character)) {
+        // Outside ASCII, code has only names. Not all of their characters are letters: an accent can stand on its own.
+        if character.is_ascii() && !character.is_ascii_alphanumeric() && !"_$#".contains(character) {
             start = column;
         }
     }

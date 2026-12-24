@@ -159,7 +159,9 @@ struct CompileCommand {
 fn has_compile_commands(file: &Path) -> bool {
     for folder in file.ancestors().skip(1) {
         let places = [folder.join("compile_commands.json"), folder.join("build/compile_commands.json")];
-        let Some(text) = places.iter().find_map(|place| std::fs::read(place).ok()) else { continue };
+        // Reading a pipe would wait until another program writes to it.
+        let mut files = places.iter().filter(|place| place.is_file());
+        let Some(text) = files.find_map(|place| std::fs::read(place).ok()) else { continue };
         let Ok(commands) = serde_json::from_slice::<Vec<CompileCommand>>(&text) else { continue };
         if commands.iter().all(|entry| entry.command.is_some() || entry.arguments.is_some()) {
             let mut sources = commands.iter().map(|entry| entry.directory.join(&entry.file));
