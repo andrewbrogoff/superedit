@@ -127,6 +127,21 @@ fn a_sync_that_comes_after_the_journal_was_let_go_deletes_nothing() {
     assert_eq!(recover(&journals, "/project"), [document("old".into())]);
 }
 
+/// Only the file with the highest number counts, so nothing may come after the highest number there is.
+#[test]
+fn a_journal_that_cannot_be_replaced_goes_on() {
+    let state = state("highest");
+    let journals = Journals::new(&state).unwrap();
+    drop(journals.create(&document("old".into())).unwrap());
+    let folder = only_journal(&state);
+    fs::rename(folder.join("0"), folder.join(u64::MAX.to_string())).unwrap();
+    let mut journal = journals.recover::<u64>("/project").unwrap().documents.remove(0).1;
+    assert!(journal.replace(&document("new".into())).is_err());
+    journal.append(&typed("still ")).unwrap();
+    drop(journal);
+    assert_eq!(recover(&journals, "/project"), [document("still old".into())]);
+}
+
 #[test]
 fn a_journal_in_use_cannot_be_taken() {
     let state = state("in-use");

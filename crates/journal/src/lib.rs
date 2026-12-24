@@ -127,7 +127,9 @@ impl Journal {
     ///
     /// After an error, the journal is as it was before.
     pub fn replace<Stamp: Serialize>(&mut self, document: &Document<Stamp>) -> io::Result<()> {
-        self.start_file(self.number + 1, document)
+        let next =
+            self.number.checked_add(1).ok_or_else(|| io::Error::other("there is no higher number for a file"))?;
+        self.start_file(next, document)
     }
 
     /// Removes the journal, because the document is saved or the user gave up its changes.
@@ -221,11 +223,11 @@ fn random_name() -> String {
     format!("{:016x}", RandomState::new().hash_one(()))
 }
 
-/// The names of the files in a document's folder, apart from the lock. They fit into a `u32`, so there is always a next number.
+/// The names of the files in a document's folder, apart from the lock.
 fn file_numbers(folder: &Path) -> io::Result<BTreeSet<u64>> {
     let mut numbers = BTreeSet::new();
     for entry in fs::read_dir(folder)? {
-        numbers.extend(entry?.file_name().to_str().and_then(|name| name.parse::<u32>().ok()).map(u64::from));
+        numbers.extend(entry?.file_name().to_str().and_then(|name| name.parse::<u64>().ok()));
     }
     Ok(numbers)
 }
