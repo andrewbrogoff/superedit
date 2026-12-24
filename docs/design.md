@@ -288,6 +288,10 @@ impl Repo {
 - **A rename applies only to the text it was made for.** `lsp` stamps each unopened file when the answer arrives. The interface compares that with what it
   reads, and one mismatch rejects the whole rename as `Stale`. So does a change notice for any named file while the request runs,
   and a change to any open document, because the answer may be from before it.
+  A stamp alone is not enough, because the server may still know an older text than the one on disk: the watcher reports a change after 50 ms or
+  more. So the backend looks through the folder before each rename, compares the size and time of every file with what it knew, and tells the server.
+  When the answer is there, it compares only the files that the answer names. A second look at all files would not help: a file that starts to use
+  the old name after the question is missed just as if it had done so after the answer.
 - **Staging uses `git apply --cached`, as `git add -p` does.** Git applies its own filters, so CRLF settings just work.
 - **To unstage, we ask Git for the diff that would undo what is staged** (`git diff --cached -R`). The panel shows that same diff with added
   and removed swapped, so hunk 2 on screen is hunk 2 in the patch. From there staging and unstaging are the same: one pure function drops the hunks

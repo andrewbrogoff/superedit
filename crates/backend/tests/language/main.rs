@@ -7,7 +7,7 @@ mod real;
 #[path = "../support/mod.rs"]
 mod support;
 
-use fake::{Editor, Fake, address, rename};
+use fake::{Editor, Fake, NEWS, address, rename};
 use protocol::{Event, Failure, LanguageAsk, Request, Response, ToolState};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -105,12 +105,15 @@ fn a_missing_server_is_told_once_and_used_as_soon_as_it_is_installed() {
 fn news_until(server: &mut Fake, expected: &BTreeMap<String, bool>) -> BTreeMap<String, bool> {
     let mut news = BTreeMap::new();
     while !expected.iter().all(|(file, is_there)| news.get(file) == Some(is_there)) {
-        let changes = server.expect("workspace/didChangeWatchedFiles")["params"]["changes"].take();
-        for change in changes.as_array().unwrap() {
-            news.insert(change["uri"].as_str().unwrap().to_owned(), change["type"] == 1);
-        }
+        news.extend(files_in(&server.expect(NEWS)));
     }
     news
+}
+
+/// The files that one piece of news names, each with whether it is there now.
+fn files_in(news: &Value) -> BTreeMap<String, bool> {
+    let changes = news["params"]["changes"].as_array().unwrap();
+    changes.iter().map(|change| (change["uri"].as_str().unwrap().to_owned(), change["type"] == 1)).collect()
 }
 
 #[test]
@@ -172,6 +175,7 @@ fn every_file_in_a_folder_that_goes_away_is_announced() {
         fs::rename(editor.folder.join(name), away.join(name)).unwrap();
     }
     fs::rename(editor.place.join("other"), editor.folder.join("swapped")).unwrap();
+    editor.write("gone.py", "a new text for a file that stays");
     editor.write("becomes_a_file", "text");
     editor.write("last.py", "text");
 
@@ -179,6 +183,7 @@ fn every_file_in_a_folder_that_goes_away_is_announced() {
         ("gone/a.py", false),
         ("gone/deep/b.py", false),
         ("gone/new.py", false),
+        ("gone.py", true),
         ("swapped/old.py", false),
         ("swapped/both.py", true),
         ("swapped/new.py", true),
@@ -432,4 +437,170 @@ fn no_server_is_left_after_another_folder_is_opened_or_the_backend_ends() {
     let last = [editor.silent_server(), editor.silent_server()];
     assert_eq!(editor.end().len(), 5);
     last.into_iter().for_each(Fake::wait_until_killed);
+}
+
+/// A server that was replaced for a rename is not one that ended.
+#[test]
+fn a_server_that_answered_ends_the_row_also_if_a_rename_replaced_it() {
+    let mut editor = Editor::trusted("row", &["clangd"]);
+    editor.sync("a.c", 1, "text");
+    for _ in 0..3 {
+        // This one ends before it has answered anything.
+        drop(editor.silent_server());
+        editor.wait_for_end_of("clangd");
+
+        let waiting = editor.request("a.c", LanguageAsk::Complete);
+        let mut clangd = editor.server("clangd");
+        clangd.expect("textDocument/didOpen");
+        let question = clangd.expect("textDocument/completion");
+        clangd.reply(&question, Value::Null);
+        assert_eq!(editor.interface.answer(waiting), Ok(Response::Completions(vec![])));
+        editor.request("a.c", rename());
+        let shutdown = clangd.expect("shutdown");
+        clangd.reply(&shutdown, Value::Null);
+    }
+}
+
+#[test]
+fn the_files_of_the_next_folder_are_known_too() {
+    let mut editor = Editor::trusted("next", &["ty"]);
+    editor.sync("a.py", 1, "text");
+    let mut first = editor.server("ty");
+    first.expect("textDocument/didOpen");
+
+    editor.folder = editor.place.join("next");
+    editor.write("gone/b.py", "text");
+    editor.interface.open(&editor.folder.clone(), true);
+    first.wait_until_killed();
+    let mut ty = editor.server("ty");
+    ty.expect("textDocument/didOpen");
+    fs::rename(editor.folder.join("gone"), editor.place.join("away")).unwrap();
+    news_until(&mut ty, &BTreeMap::from([(address(&editor.path("gone/b.py")), false)]));
+}
+
+#[test]
+fn a_tab_that_was_closed_while_nobody_listened_stays_closed() {
+    let mut editor = Editor::trusted("closed", &["clangd"]);
+    editor.sync("a.c", 1, "text");
+    let mut first = editor.server("clangd");
+    first.expect("textDocument/didOpen");
+    editor.request("a.c", rename());
+    first.expect("shutdown");
+    editor.sync("b.c", 1, "closed");
+    editor.close("b.c");
+    editor.interface.ask(Request::ReadDir { path: text_of(&editor.folder) }).unwrap();
+    drop(first);
+
+    let mut second = editor.server("clangd");
+    second.expect("textDocument/didOpen");
+    editor.request("a.c", LanguageAsk::Complete);
+    // The rename waits until clangd has loaded the project, so this is the next thing it hears.
+    second.expect("textDocument/completion");
+}
+
+/// The watcher needs a moment to notice a change. A rename in that moment must not be answered from the old text.
+#[test]
+fn a_rename_tells_the_server_first_what_changed_on_disk_a_moment_ago() {
+    let mut editor = Editor::start("moment", &["ty"]);
+    let others: Vec<_> = (0..500).map(|number| format!("others/{number}.py")).collect();
+    others.iter().for_each(|file| editor.write(file, "text"));
+    // The second time the folder is only just being opened, so nobody watches it yet.
+    for (round, waits) in [("first", true), ("second", false)] {
+        editor.write("changed.py", "text");
+        editor.write("gone.py", "text");
+        let opened = Request::OpenFolder { path: text_of(&editor.folder), trusted: true };
+        let opened = editor.interface.request(opened);
+        if waits {
+            editor.interface.answer(opened).unwrap();
+        }
+        editor.sync("a.py", 1, "text");
+        let mut ty = editor.server("ty");
+        ty.expect("textDocument/didOpen");
+
+        let new = format!("{round}/new.py");
+        let is_there = |file: &String| (address(&editor.path(file)), true);
+        let mut expected: BTreeMap<_, _> = others.iter().chain([&new, &"changed.py".into()]).map(is_there).collect();
+        expected.insert(address(&editor.path("gone.py")), false);
+        others.iter().for_each(|file| editor.write(file, round));
+        editor.write(&new, "text");
+        fs::remove_file(editor.folder.join("gone.py")).unwrap();
+        editor.write("changed.py", round);
+
+        let id = editor.request("a.py", rename());
+        let mut news = BTreeMap::new();
+        let question = loop {
+            let message = ty.next();
+            if message["method"] != NEWS {
+                break message;
+            }
+            news.extend(files_in(&message));
+        };
+        assert_eq!(question["method"], "textDocument/rename");
+        assert_eq!(news, expected);
+
+        // The watcher tells the same later. By then it is no news, and no reason to refuse the answer.
+        editor.write("last.py", round);
+        let last = BTreeMap::from([(address(&editor.path("last.py")), true)]);
+        assert_eq!(news_until(&mut ty, &last), last);
+        ty.reply_with_edit_of(&question, &address(&editor.path("changed.py")));
+        let answer = editor.interface.answer(id);
+        let Ok(Response::Rename { files, .. }) = &answer else { panic!("{answer:?}") };
+        assert_eq!(files[0].path, editor.path("changed.py"));
+    }
+}
+
+/// clangd is started for the rename, and may have read the file at any time since then.
+#[test]
+fn a_rename_is_refused_if_a_file_it_changes_was_changed_since_the_question() {
+    let mut editor = Editor::start("since", &["ty", "clangd"]);
+    editor.write("b.py", "text");
+    editor.write("b.c", "text");
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("a.py", 1, "text");
+    let mut ty = editor.server("ty");
+    let id = editor.request("a.py", rename());
+    let question = loop {
+        let message = ty.next();
+        if message["method"] == "textDocument/rename" {
+            break message;
+        }
+    };
+    editor.write("b.py", "another text");
+    ty.reply_with_edit_of(&question, &address(&editor.path("b.py")));
+    assert_eq!(editor.interface.answer(id), Err(Failure::Stale));
+
+    editor.sync("a.c", 1, "text");
+    drop(editor.server("clangd"));
+    let id = editor.request("a.c", rename());
+    let mut clangd = editor.silent_server();
+    editor.write("b.c", "another text");
+    clangd.begin();
+    clangd.expect("textDocument/didOpen");
+    clangd.notify("textDocument/publishDiagnostics", json!({ "uri": address(&editor.path("a.c")), "diagnostics": [] }));
+    let question = clangd.expect("textDocument/rename");
+    clangd.reply_with_edit_of(&question, &address(&editor.path("b.c")));
+    assert_eq!(editor.interface.answer(id), Err(Failure::Stale));
+}
+
+#[test]
+fn no_server_is_started_once_the_backend_is_told_to_end() {
+    let mut editor = Editor::trusted("over", &["clangd"]);
+    editor.sync("a.c", 1, "text");
+    let mut clangd = editor.server("clangd");
+    clangd.expect("textDocument/didOpen");
+    editor.request("a.c", rename());
+    // It does not react, so stopping it takes two seconds. The end comes in the middle of that.
+    clangd.expect("shutdown");
+    assert_eq!(editor.end().len(), 1);
+}
+
+#[test]
+fn how_to_install_a_server_is_only_said_if_that_would_help() {
+    let mut editor = Editor::start("useless", &["ty"]);
+    editor.folder = editor.place.join("missing");
+    let opened = Request::OpenFolder { path: text_of(&editor.folder), trusted: true };
+    assert!(editor.interface.ask(opened).is_err());
+    editor.sync("a.py", 1, "text");
+    let reason = failure_text(editor.ask("a.py", LanguageAsk::Complete));
+    assert!(reason.ends_with("is not a folder that can be opened."), "{reason}");
 }

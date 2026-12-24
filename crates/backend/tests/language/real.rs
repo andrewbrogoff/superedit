@@ -5,7 +5,7 @@
 
 use crate::fake::{address, start_backend};
 use crate::support::{Interface, PATIENCE, text_of};
-use protocol::{Event, LanguageAsk, Place, Request, Response, Snapshot, Stamp, ToBackend};
+use protocol::{Event, LanguageAsk, Place, Request, Response, Snapshot, Stamp, ToBackend, ToolState};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Child;
@@ -55,7 +55,7 @@ fn rust() {
     script(&Project {
         server: "rust-analyzer",
         files: &[
-            ("Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\nedition = \"2024\"\n"),
+            ("Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n"),
             ("src/lib.rs", "pub mod a;\npub mod sub;\n"),
             ("src/a.rs", "pub fn foo() {}\n"),
             ("src/sub/mod.rs", "use crate::a::foo;\npub fn g() { foo() }\n"),
@@ -137,7 +137,31 @@ fn script(project: &Project) {
     editor.interface.ask(save).unwrap();
     editor.interface.send(&ToBackend::Close { path });
     let first_line = |text: &str| text[..text.find("foo").unwrap()].matches('\n').count() as u32;
-    let both = [(definition, 0), (user, first_line(&moved))];
+    let mut both = [(definition, 0), (user, first_line(&moved))];
+    editor.until_rename_changes(definition, &both);
+
+    // Another program changes the file and many others, and the user renames at once. The server must not answer from the old text.
+    // The next time, the folder is only just being opened.
+    let mut answers = 0;
+    for (round, is_opening) in [false, false, false, true, true, true].into_iter().enumerate() {
+        if is_opening {
+            editor.open_again();
+        }
+        let empty_lines = "\n".repeat(round + 3);
+        let text = format!("{empty_lines}{use_text}");
+        both[1].1 = first_line(&text);
+        let ending = user.rsplit('.').next().unwrap();
+        for number in 0..500 {
+            fs::write(editor.folder.join(format!("sub{number}.{ending}")), &empty_lines).unwrap();
+        }
+        fs::write(editor.folder.join(user), &text).unwrap();
+        if let Some(changed) = editor.rename(definition) {
+            answers += 1;
+            assert_eq!(changed, editor.places(&both), "{}", editor.server);
+        }
+    }
+    // Refusing to answer is safe, but not each time.
+    assert!(answers > 0, "{} never answered", editor.server);
     editor.until_rename_changes(definition, &both);
 
     // Another program moves the whole folder away. The system does not say what was in it.
@@ -206,14 +230,31 @@ impl Editor {
     /// Renames `foo` where it is defined, until this changes exactly these files, each for the first time in this line.
     #[track_caller]
     fn until_rename_changes(&mut self, definition: &str, expected: &[(&str, u32)]) {
-        let expected: BTreeMap<String, u32> = expected.iter().map(|(name, line)| (self.path(name), *line)).collect();
+        let expected = self.places(expected);
+        let what = format!("a rename changes {expected:?}");
+        self.until(&what, |editor| editor.rename(definition).as_ref() == Some(&expected));
+    }
+
+    fn places(&self, places: &[(&str, u32)]) -> BTreeMap<String, u32> {
+        places.iter().map(|(name, line)| (self.path(name), *line)).collect()
+    }
+
+    /// Renames `foo` where it is defined, once. Returns the first line that changes in each file, if there is an answer.
+    fn rename(&mut self, definition: &str) -> Option<BTreeMap<String, u32>> {
         let offset = self.texts[definition].1.find("foo").unwrap();
-        self.until(&format!("a rename changes {expected:?}"), |editor| {
-            let answer = editor.ask(definition, offset, LanguageAsk::Rename { name: "bar".into() });
-            let Some(Response::Rename { files, warning: None }) = answer else { return false };
-            let first_line = |edits: &[protocol::TextEdit]| edits.iter().map(|edit| edit.start.line).min().unwrap();
-            files.into_iter().map(|file| (file.path, first_line(&file.edits))).collect::<BTreeMap<_, _>>() == expected
-        });
+        let answer = self.ask(definition, offset, LanguageAsk::Rename { name: "bar".into() });
+        let Some(Response::Rename { files, warning: None }) = answer else { return None };
+        let first_line = |edits: &[protocol::TextEdit]| edits.iter().map(|edit| edit.start.line).min().unwrap();
+        Some(files.into_iter().map(|file| (file.path, first_line(&file.edits))).collect())
+    }
+
+    /// Opens the same folder again, and goes on as soon as the new server is ready. The watcher may still be on its way.
+    fn open_again(&mut self) {
+        self.interface.has_news();
+        self.interface.news.clear();
+        self.interface.request(Request::OpenFolder { path: text_of(&self.folder), trusted: true });
+        self.interface
+            .wait_for(|event| matches!(event, Event::Tool { name, state: ToolState::Ready } if name == self.server));
     }
 
     fn wait_for_problems(&mut self, name: &str, some: bool) {

@@ -13,6 +13,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::{fs, thread};
 use text::Point;
 
+/// Tells a server what changed on disk.
+pub const NEWS: &str = "workspace/didChangeWatchedFiles";
+
 const PROGRAM: &str = env!("CARGO_BIN_EXE_backend-or-fake-server");
 
 /// Starts a backend that finds programs only in `path`, or where it always does.
@@ -171,20 +174,24 @@ impl Fake {
         Self { name, args, folder, input, output }
     }
 
-    fn begin(&mut self) {
+    pub fn begin(&mut self) {
         let hello = self.expect("initialize");
         self.reply(&hello, json!({ "capabilities": {} }));
         self.expect("initialized");
     }
 
+    /// The next message for the server.
+    #[track_caller]
+    pub fn next(&mut self) -> Value {
+        content_length::read_frame(&mut self.input).unwrap().expect("the server was killed")
+    }
+
     /// The next message for the server, which must be this one. News of the disk can come in between at any time.
     #[track_caller]
     pub fn expect(&mut self, method: &str) -> Value {
-        const NEWS: &str = "workspace/didChangeWatchedFiles";
-        let mut next = || content_length::read_frame(&mut self.input).unwrap().expect("the server was killed");
-        let mut message: Value = next();
+        let mut message = self.next();
         while message["method"] == NEWS && method != NEWS {
-            message = next();
+            message = self.next();
         }
         assert_eq!(message["method"], method, "{message}");
         message
@@ -217,8 +224,12 @@ impl Fake {
 
     /// Answers a rename: only the first letter of the document has to change.
     pub fn reply_with_edit(&mut self, question: &Value) {
+        self.reply_with_edit_of(question, question["params"]["textDocument"]["uri"].as_str().unwrap());
+    }
+
+    /// The same for the file with this address.
+    pub fn reply_with_edit_of(&mut self, question: &Value, address: &str) {
         let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
-        let address = question["params"]["textDocument"]["uri"].as_str().unwrap();
         self.reply(question, json!({ "changes": { address: [{ "range": range, "newText": "new" }] } }));
     }
 
@@ -240,8 +251,8 @@ impl Fake {
             match content_length::read_frame::<Value>(&mut self.input) {
                 Ok(Some(_)) => {}
                 Ok(None) => return,
-                // Windows says it this way.
-                Err(error) if error.kind() == ErrorKind::ConnectionReset => return,
+                // It was killed in the middle of a message. Windows has its own way to say that a program is gone.
+                Err(error) if matches!(error.kind(), ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset) => return,
                 Err(error) => panic!("{error}"),
             }
         }

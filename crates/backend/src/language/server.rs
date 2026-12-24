@@ -7,8 +7,8 @@ use super::known_files::KnownFiles;
 use super::{Inbox, NEVER_POISONED, News, Tool};
 use crate::tools::find_tool;
 use lsp::{Client, NOTE_ABOUT_OTHER_PARTS};
-use protocol::{Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState};
-use std::collections::{BTreeMap, HashSet};
+use protocol::{Base, Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
@@ -31,14 +31,14 @@ pub struct Server {
     folder: Option<PathBuf>,
     /// The newest text of each open document, for a server that is started later.
     documents: BTreeMap<String, Snapshot>,
-    /// Listed when a server is first started in this folder.
-    files: Option<KnownFiles>,
+    /// Listed when a server is first started in this folder. A rename that is under way keeps the list as it was.
+    files: Option<Arc<KnownFiles>>,
     /// This stays here when the server has ended, because it then answers each question with the reason.
     running: Option<Running>,
     /// How many servers in a row ended before they answered anything.
     failures: u32,
     /// Why no server could be started, once the user was told.
-    missing: Option<String>,
+    missing: Option<Failure>,
     shown_notes: ShownNotes,
 }
 
@@ -53,13 +53,15 @@ struct Running {
     messages: JoinHandle<()>,
 }
 
-/// What we have heard about a running server.
+/// What the server's two threads share: what we have heard about it, and what it was asked.
 #[derive(Default)]
 struct Health {
     /// Whether it has answered a question.
     has_answered: AtomicBool,
     /// Whether it ended by itself.
     has_ended: AtomicBool,
+    /// The files as they were just before each rename was asked, by the number of the question.
+    renames: Mutex<HashMap<u64, Arc<KnownFiles>>>,
 }
 
 impl Server {
@@ -100,7 +102,10 @@ impl Server {
             }
         }
 
-        let changed = self.files.as_mut().map(|files| files.update(&news.changed)).unwrap_or_default();
+        let changed = match &mut self.files {
+            Some(files) if !news.changed.is_empty() => Arc::make_mut(files).update(&news.changed),
+            _ => Vec::new(),
+        };
         if let Some(Running { client, .. }) = &self.running {
             news.closed.iter().for_each(|path| client.close(path));
             news.texts.values().for_each(|snapshot| client.sync(snapshot));
@@ -114,16 +119,36 @@ impl Server {
         self.documents.extend(news.texts);
 
         // A server that was stopped above is started again. One that ended by itself waits until it is needed.
-        let is_needed = self.running.is_none() || has_new_text || !news.questions.is_empty();
-        let mut is_new = is_needed && self.start_if_needed();
+        if news.questions.is_empty() && (self.running.is_none() || has_new_text) {
+            self.start_if_needed();
+        }
         for (id, at, ask) in news.questions {
-            // One that was started just now has not lost track of anything.
-            let loses_track = self.alive().is_some_and(|running| running.client.must_restart_before_rename());
-            if matches!(ask, LanguageAsk::Rename { .. }) && loses_track && !is_new {
-                self.stop();
-                is_new = self.start_if_needed();
+            if matches!(ask, LanguageAsk::Rename { .. }) {
+                self.prepare_rename(id);
+            } else {
+                self.start_if_needed();
             }
             self.ask(id, at, ask);
+        }
+    }
+
+    /// Makes sure that the server knows every file as it is on disk now. The watcher tells of a change only after a moment, and until
+    /// then a rename would be answered from the old text. A file that changes after this is noticed by [`pass_on`].
+    fn prepare_rename(&mut self, id: u64) {
+        if self.alive().is_some_and(|running| running.client.must_restart_before_rename()) {
+            self.stop();
+        }
+        // Before a new server starts, because clangd and ZLS do not listen to what we would tell them later.
+        let changed = match (&mut self.files, &self.folder) {
+            (Some(files), Some(folder)) => Arc::make_mut(files).look(folder),
+            _ => Vec::new(),
+        };
+        let is_new = self.start_if_needed();
+        if let (Some(Running { client, health, .. }), Some(files)) = (&self.running, &self.files) {
+            if !is_new && !changed.is_empty() {
+                client.changed_on_disk(&changed);
+            }
+            health.renames.lock().expect(NEVER_POISONED).insert(id, Arc::clone(files));
         }
     }
 
@@ -132,7 +157,7 @@ impl Server {
             return running.client.request(id, at, ask);
         }
         // If none is missing, there is no document to ask about, or the folder was closed.
-        let failure = self.missing.clone().map_or(Failure::Stale, Failure::Unsupported);
+        let failure = self.missing.clone().unwrap_or(Failure::Stale);
         self.tell(ToUi::Response { id, result: Err(failure) });
     }
 
@@ -148,15 +173,16 @@ impl Server {
             if self.alive().is_some() {
                 return false;
             }
-            if self.failures < MOST_FAILURES {
-                self.failures = if running.health.has_answered.load(Relaxed) { 0 } else { self.failures + 1 };
+            if self.failures < MOST_FAILURES && !running.health.has_answered.load(Relaxed) {
+                self.failures += 1;
             }
             if self.failures == MOST_FAILURES {
                 return false;
             }
             self.stop();
         }
-        let Some(folder) = self.folder.clone().filter(|_| !self.documents.is_empty()) else { return false };
+        let has_work = !self.documents.is_empty() && !self.inbox.is_over();
+        let Some(folder) = self.folder.clone().filter(|_| has_work) else { return false };
         match self.start(&folder) {
             Ok(running) => {
                 self.documents.values().for_each(|snapshot| running.client.sync(snapshot));
@@ -164,28 +190,32 @@ impl Server {
                 self.missing = None;
                 true
             }
-            Err(reason) => {
-                let hint = format!("{reason}. {}", self.tool.how_to_install);
-                // This happens again with each new text, and works as soon as the user has installed it.
-                if self.missing.as_ref() != Some(&hint) {
-                    let state = ToolState::Missing { hint: hint.clone() };
+            Err(mut failure) => {
+                let state = match &mut failure {
+                    Failure::Unsupported(reason) => {
+                        reason.push_str(&format!(". {}", self.tool.how_to_install));
+                        ToolState::Missing { hint: reason.clone() }
+                    }
+                    Failure::Failed(reason) => ToolState::Stopped { last_error: reason.clone() },
+                    other => ToolState::Stopped { last_error: format!("{other:?}") },
+                };
+                // This happens again with each new text, and works as soon as the user has done something about it.
+                if self.missing.as_ref() != Some(&failure) {
                     self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));
-                    self.missing = Some(hint);
+                    self.missing = Some(failure);
                 }
                 false
             }
         }
     }
 
-    fn start(&mut self, folder: &Path) -> Result<Running, String> {
+    /// The failure is `Unsupported` if installing the server would help.
+    fn start(&mut self, folder: &Path) -> Result<Running, Failure> {
         let command = find_tool(self.tool.name, self.tool.args)?;
         // Before the server reads them, or a file that goes away in between would never be missed.
-        self.files.get_or_insert_with(|| KnownFiles::list(folder));
+        self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
         let (send, messages) = sync_channel(WAITING_MESSAGES);
-        let client = Client::start(&command, folder, send).map_err(|failure| match failure {
-            Failure::Failed(reason) | Failure::Unsupported(reason) => reason,
-            other => format!("{other:?}"),
-        })?;
+        let client = Client::start(&command, folder, send)?;
         let health = Arc::new(Health::default());
         let messages = thread::spawn({
             let (send, health) = (self.send.clone(), Arc::clone(&health));
@@ -200,6 +230,9 @@ impl Server {
         if let Some(running) = self.running.take() {
             running.client.stop();
             let _ = running.messages.join();
+            if running.health.has_answered.load(Relaxed) {
+                self.failures = 0;
+            }
         }
     }
 
@@ -212,6 +245,16 @@ impl Server {
 /// Passes on what a server says until it was stopped, and notes how it is doing.
 fn pass_on(messages: Receiver<ToUi>, send: &SyncSender<ToUi>, health: &Health, shown: &ShownNotes, folder: &Path) {
     for mut message in messages {
+        if let ToUi::Response { id, result } = &mut message
+            && let Some(files) = health.renames.lock().expect(NEVER_POISONED).remove(id)
+            && let Ok(Response::Rename { files: edited, .. }) = result
+            && edited
+                .iter()
+                .any(|edits| matches!(edits.base, Base::Disk(_)) && files.has_changed(Path::new(&edits.path)))
+        {
+            // Nobody can say whether the server read the file before or after it changed.
+            *result = Err(Failure::Stale);
+        }
         match &mut message {
             ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. }) => {
                 health.has_ended.store(true, Relaxed);

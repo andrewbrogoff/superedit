@@ -260,7 +260,8 @@ As an example, someone renames a function in a Rust file.
    The first text in a folder that the user trusts makes it look for `rust-analyzer` and call [`Client::start`](../crates/lsp/src/lib.rs).
    If the program is not there, the user is told once how to install it.
 3. The question arrives as `Request::Language`. If the server has ended meanwhile, `start_if_needed` starts another one first, unless three in a row ended
-   without answering anything. For C, C++ and Zig there is a new server before each rename, because theirs lose track of files.
+   without answering anything. Before a rename, `prepare_rename` looks through the whole folder and tells the server what changed on disk,
+   because the watcher needs a moment for that. C, C++ and Zig get a new server instead, because theirs lose track of files.
    Then `Client::request` passes on the question: this place, this new name.
 4. The rest happens in the thread of a [`Session`](../crates/lsp/src/session.rs). [`Process`](../crates/lsp/src/process.rs) moves the bytes, on threads of its own.
    The session puts the question in `waiting`. A server that is asked for a rename too early misses files without a word, so
@@ -270,10 +271,11 @@ As an example, someone renames a function in a Rust file.
 6. The server answers with a list of places. [`answer::read`](../crates/lsp/src/answer.rs) checks that each exists in the current text of its file,
    and refuses the whole answer otherwise. The session also refuses it if one of those files has changed since the question.
 7. `pass_on` in `Server` sends the answer to the interface: the edits of each file, together with the version of the text they belong to.
+   If one of the files is no longer as it was when `prepare_rename` looked, the answer is `Stale` instead.
    If the server could not see the whole project, a warning says so. The note that other parts of the open folder may have been missed
    comes only the first time.
 
 The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
-only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it. After changes that were missed, the servers are started again.
+only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.

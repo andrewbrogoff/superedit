@@ -177,6 +177,11 @@ impl Inbox {
         self.arrived.notify_one();
     }
 
+    /// Whether the thread must end, also if it has not taken that news yet.
+    fn is_over(&self) -> bool {
+        self.news.lock().expect(NEVER_POISONED).is_over
+    }
+
     /// Waits until there is news, and takes all of it. Returns `None` once the thread must end.
     fn take(&self) -> Option<News> {
         let news = self.news.lock().expect(NEVER_POISONED);

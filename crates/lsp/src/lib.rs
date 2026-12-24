@@ -68,10 +68,12 @@ pub struct Client {
 
 impl Client {
     /// Starts the server for the folder `root`. Its answers and news go to `send`.
+    ///
+    /// The failure is `Unsupported` if the program itself is at fault, so that it may help to install it again.
     pub fn start(command: &ToolCommand, root: &Path, send: SyncSender<ToUi>) -> Result<Self, Failure> {
         let program = &command.program;
         let server = Server::from_program(program)
-            .ok_or_else(|| Failure::Unsupported(format!("superedit does not know the language server {program}.")))?;
+            .ok_or_else(|| Failure::Failed(format!("superedit does not know the language server {program}.")))?;
         let not_a_folder = || Failure::Failed(format!("{} is not a folder that can be opened.", root.display()));
         let address =
             root.to_str().and_then(|root| address::from_path(root, address::HERE)).ok_or_else(not_a_folder)?;
@@ -79,7 +81,7 @@ impl Client {
 
         let (inputs, received) = sync_channel(QUEUE);
         let process = Process::start(command, root, &inputs)
-            .map_err(|error| Failure::Failed(format!("{program} could not be started: {error}")))?;
+            .map_err(|error| Failure::Unsupported(format!("{program} could not be started: {error}")))?;
         let session = Session::new(server, real_root, process, send, received);
         Ok(Self { server, inputs, session: Some(thread::spawn(move || session.run(&address))) })
     }
