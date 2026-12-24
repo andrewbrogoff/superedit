@@ -169,10 +169,8 @@ impl Watch {
                 continue;
             }
             let is_folder = path.is_dir();
-            // If the open folder was just made, macOS calls it new with every change in it.
-            let is_really_new = came_or_went && !(cfg!(target_os = "macos") && path == self.folder);
             // Where a new folder is now, there may have been a file before, or another folder with other files.
-            if is_really_new || !is_folder {
+            if came_or_went || !is_folder {
                 files.insert(path.clone());
             }
             // The opened folder may be a link itself. A link inside it is never entered.
@@ -184,6 +182,10 @@ impl Watch {
                 let entries = fs::read_dir(&path).into_iter().flatten().flatten();
                 places.extend(entries.map(|entry| (entry.path(), true)));
             }
+        }
+        // If the open folder was just made, macOS calls it new with every change in it.
+        if cfg!(target_os = "macos") && self.folder.is_dir() {
+            files.remove(&self.folder);
         }
         (folders, files)
     }
