@@ -8,7 +8,7 @@
 
 use crate::editor::clip;
 use std::{cmp::Reverse, iter, ops::Range, path::Path, sync::OnceLock};
-use text::{Buffer, Change};
+use text::{Buffer, Change, CommentSigns};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 /// A language that the editor can colour.
@@ -168,22 +168,66 @@ impl Highlighter {
         }
     }
 
-    /// How the lines from this one on are made comments, or `None` if they cannot be.
+    /// How the chosen lines are made comments, or `None` if they cannot be: they need different signs, or one of them is inside a
+    /// comment over several lines whose end sign would then come too early.
     ///
-    /// HTML can hold JavaScript and CSS, whose comments are different. A line inside a comment over several lines cannot be made one
-    /// if comments have an end, because that would also end the comment around it.
-    pub fn comment_signs(&self, buffer: &Buffer, line: u32) -> Option<(&'static [&'static str], &'static str)> {
-        let words = buffer.line(line as usize)?;
-        let start = buffer.offset(text::Point { line, utf16: 0 })? + words.len() - words.trim_start().len();
-        let node = self.tree.as_ref().and_then(|tree| tree.root_node().descendant_for_byte_range(start, start));
-        let around = node.and_then(|node| node.parent()).map(|parent| parent.kind());
-        let (signs, end) = match (node.map(|node| node.kind()), around) {
-            (Some("raw_text"), Some("script_element")) => Language::JavaScript.comment_signs(),
-            (Some("raw_text"), Some("style_element")) => Language::Css.comment_signs(),
-            _ => self.language.comment_signs(),
-        };
-        let is_inside = node.is_some_and(|node| node.kind() == "comment" && node.start_byte() < start);
-        (end.is_empty() || !is_inside).then_some((signs, end))
+    /// HTML can hold JavaScript and CSS, whose comments are different. `is_read` says whether the tree fits the text. If not, the
+    /// document is read right here. After an edit that takes a moment, and only a large one that was just opened needs a second.
+    pub fn comment_signs(&self, buffer: &Buffer, is_read: bool) -> Option<CommentSigns> {
+        let usual = self.language.comment_signs();
+        if usual.end.is_empty() {
+            return Some(usual);
+        }
+        let chosen = buffer.chosen_lines();
+        let lines = chosen.into_iter().flatten().filter_map(|line| {
+            let words = buffer.line(line)?;
+            let start =
+                buffer.offset(text::Point { line: line as u32, utf16: 0 })? + words.len() - words.trim_start().len();
+            Some(start..start + words.trim().len()).filter(|words| !words.is_empty())
+        });
+        let lines: Vec<_> = lines.collect();
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return Some(usual) };
+
+        let read_now = (!is_read).then(|| self.language.parse(&buffer.text(), self.tree.as_ref()));
+        let tree = read_now.as_ref().or(self.tree.as_ref())?;
+        let mut comments = Vec::new();
+        let mut embedded = Vec::new();
+        for node in outermost(tree, first.start..last.end, &["comment", "script_element", "style_element"]) {
+            let language = match node.kind() {
+                "comment" => {
+                    comments.push(node.byte_range());
+                    continue;
+                }
+                "script_element" => Language::JavaScript,
+                _ => Language::Css,
+            };
+            // It is missing in an empty element.
+            let Some(code) = node.children(&mut node.walk()).find(|child| child.kind() == "raw_text") else { continue };
+            let code = code.byte_range();
+            if language == Language::Css {
+                let tree = language.parse(&buffer.slice(code.clone())?, None);
+                let inside =
+                    outermost(&tree, 0..code.len(), &["comment"]).into_iter().map(|comment| comment.byte_range());
+                comments.extend(inside.map(|comment| code.start + comment.start..code.start + comment.end));
+            }
+            embedded.push((code, language));
+        }
+
+        let mut agreed = None;
+        for line in lines {
+            let next = comments.partition_point(|comment| comment.end <= line.start);
+            let is_inside = comments.get(next).is_some_and(|comment| comment.start < line.start);
+            let next = embedded.partition_point(|(code, _)| code.end <= line.start);
+            let around = embedded.get(next).filter(|(code, _)| code.start < line.start);
+            let signs = around.map_or(usual, |(_, language)| language.comment_signs());
+            // Such as the end of a style in the same line as its last rule. The end sign would be outside.
+            let reaches_out = around.is_some_and(|(code, _)| !signs.end.is_empty() && code.end < line.end);
+            if is_inside || reaches_out || agreed.is_some_and(|agreed| agreed != signs) {
+                return None;
+            }
+            agreed = Some(signs);
+        }
+        agreed
     }
 
     /// Returns what each byte in a part of the document is.
@@ -210,6 +254,30 @@ impl Highlighter {
             syntax[clip(&range, part.clone())].fill(meaning);
         }
         syntax
+    }
+}
+
+/// Finds the nodes of these kinds that reach into a part of the document, without those inside of others, from top to bottom.
+fn outermost<'tree>(tree: &'tree Tree, part: Range<usize>, kinds: &[&str]) -> Vec<Node<'tree>> {
+    let mut found = Vec::new();
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        let is_wanted = kinds.contains(&node.kind());
+        if node.end_byte() > part.start && is_wanted {
+            found.push(node);
+        }
+        if node.end_byte() > part.start && !is_wanted && cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return found;
+            }
+        }
+        if cursor.node().start_byte() >= part.end {
+            return found;
+        }
     }
 }
 

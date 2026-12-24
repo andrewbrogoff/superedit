@@ -17,7 +17,7 @@ pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
-actions!(editor, [DuplicateLines, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
+actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
 actions!(tree, [SelectAbove, SelectBelow, OpenSelected, OpenFolder, CloseFolder, LeavePanel, HidePanel]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
@@ -166,7 +166,7 @@ fn bind_editor_keys(cx: &mut App) {
     bind("secondary-v", Paste, cx);
     bind("escape", KeepOneCaret, cx);
 
-    bind("secondary-d", DuplicateLines, cx);
+    bind("secondary-d", Duplicate, cx);
     bind("secondary-/", CommentLines, cx);
     bind("alt-shift-up", MoveLinesUp, cx);
     bind("alt-shift-down", MoveLinesDown, cx);

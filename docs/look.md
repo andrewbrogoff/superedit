@@ -54,10 +54,14 @@ Rules for all of it:
 
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
 - A command on lines takes the lines that hold a caret or a part of a selection. Lines next to each other move and are copied as one block.
-- Tab indents if a selection reaches over several lines, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.
+- Ctrl+D copies what is selected behind itself, and selects the copy. Without a selection, it copies the line.
+- Tab indents the lines if anything is selected, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.
   So Shift+Tab does not leave the editor. One level is what the lines around have, or else what is usual for the language.
+- Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
+  with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
   a longer comment, nothing happens: these comments cannot be inside each other. A script or a style in HTML gets the comments of its own language.
+  If the chosen lines need different signs, nothing happens either.
   In files of other languages, Ctrl+/ does nothing.
 - Known limit: inside the tags of a `.jsx` file, Ctrl+/ writes `//`, which is not a comment there.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.

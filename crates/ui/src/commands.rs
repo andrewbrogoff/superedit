@@ -8,7 +8,7 @@ use crate::highlight::Language;
 use crate::keys;
 use gpui::{Context, Window};
 use std::ops::Range;
-use text::{Buffer, Change, EditError, Point, Selection};
+use text::{Buffer, Change, CommentSigns, EditError, Point, Selection};
 
 /// Commands on lines.
 impl Editor {
@@ -22,8 +22,8 @@ impl Editor {
         self.finish_single_edit(change, window, cx);
     }
 
-    pub(crate) fn duplicate_lines(&mut self, _: &keys::DuplicateLines, window: &mut Window, cx: &mut Context<Self>) {
-        self.on_lines(Buffer::duplicate_lines, window, cx);
+    pub(crate) fn duplicate(&mut self, _: &keys::Duplicate, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_lines(Buffer::duplicate, window, cx);
     }
 
     pub(crate) fn delete_lines(&mut self, _: &keys::DeleteLines, window: &mut Window, cx: &mut Context<Self>) {
@@ -44,10 +44,9 @@ impl Editor {
 
     /// Without a language whose comments are known, this does nothing.
     pub(crate) fn comment_lines(&mut self, _: &keys::CommentLines, window: &mut Window, cx: &mut Context<Self>) {
-        let line = self.line_of(range_of(&self.document.selections()[0]).start);
         let highlighter = self.highlighter.as_ref();
-        if let Some((signs, end)) = highlighter.and_then(|known| known.comment_signs(&self.document, line)) {
-            self.on_lines(|buffer| buffer.toggle_comments(signs, end), window, cx);
+        if let Some(signs) = highlighter.and_then(|known| known.comment_signs(&self.document, !self.parsing)) {
+            self.on_lines(|buffer| buffer.toggle_comments(signs), window, cx);
         }
     }
 
@@ -57,10 +56,10 @@ impl Editor {
         self.finish_edit(change, window, cx);
     }
 
-    /// Indents the chosen lines if a selection reaches over several, and otherwise types one level of indentation.
+    /// Indents the chosen lines if anything is selected, and otherwise types one level of indentation.
     pub(crate) fn tab(&mut self, _: &keys::Tab, window: &mut Window, cx: &mut Context<Self>) {
         let unit = self.indent_unit();
-        if self.document.selections().iter().any(|one| self.line_of(one.anchor) != self.line_of(one.head)) {
+        if self.document.selections().iter().any(|one| one.anchor != one.head) {
             self.on_lines(|buffer| buffer.indent_lines(&unit), window, cx);
         } else {
             self.type_text(&unit, window, cx);
@@ -85,10 +84,8 @@ impl Editor {
     pub(crate) fn add_occurrence(&mut self, _: &keys::AddOccurrence, _: &mut Window, cx: &mut Context<Self>) {
         let mut selections = self.document.selections().to_vec();
         if selections.iter().any(|one| one.anchor == one.head) {
-            for selection in &mut selections {
-                if let Some(word) =
-                    self.document.word(range_of(selection)).filter(|_| selection.anchor == selection.head)
-                {
+            for (selection, word) in selections.iter_mut().zip(self.document.words()) {
+                if let Some(word) = word.filter(|_| selection.anchor == selection.head) {
                     *selection = Selection { anchor: word.start, head: word.end };
                 }
             }
@@ -116,7 +113,8 @@ impl Editor {
     /// Makes each selection reach over the next larger part of the code.
     pub(crate) fn extend_selection(&mut self, _: &keys::ExtendSelection, _: &mut Window, cx: &mut Context<Self>) {
         let before = (self.document.version(), self.document.selections().to_vec());
-        let larger = before.1.iter().map(|selection| self.larger_part(range_of(selection)));
+        let larger = before.1.iter().zip(self.document.words());
+        let larger = larger.map(|(selection, word)| self.larger_part(range_of(selection), word));
         let larger = larger.map(|part| Selection { anchor: part.start, head: part.end }).collect();
         self.select(larger);
         if self.extended.last() != Some(&before) {
@@ -141,10 +139,10 @@ impl Editor {
         }
     }
 
-    /// The word around a part of the text, then larger and larger parts of the code, and in the end the whole text.
+    /// The `word` around a part of the text, then larger and larger parts of the code, and in the end the whole text.
     ///
     /// While the code is being read, the tree is only roughly right. Then, and in plain text, there is the line instead.
-    fn larger_part(&self, part: Range<usize>) -> Range<usize> {
+    fn larger_part(&self, part: Range<usize>, word: Option<Range<usize>>) -> Range<usize> {
         let is_larger = |other: &Range<usize>| other.start <= part.start && part.end <= other.end && *other != part;
         let tree = self.highlighter.as_ref().filter(|_| !self.parsing).and_then(|known| known.tree.as_ref());
         let line = || {
@@ -152,7 +150,6 @@ impl Editor {
             let place = |point| self.document.offset(point).expect("the line exists");
             Some(place(start)..place(Point { utf16: u32::MAX, ..start })).filter(is_larger)
         };
-        let word = self.document.word(part.clone()).filter(is_larger);
         let code = || match tree {
             Some(tree) => {
                 let smallest = tree.root_node().named_descendant_for_byte_range(part.start, part.end);
@@ -162,7 +159,7 @@ impl Editor {
             }
             None => line(),
         };
-        word.or_else(code).unwrap_or(0..self.document.len())
+        word.filter(is_larger).or_else(code).unwrap_or(0..self.document.len())
     }
 
     /// Some comments hold the line ending behind them, or only the CR of a CR LF, where no selection can end.
@@ -175,14 +172,18 @@ impl Editor {
 }
 
 impl Language {
-    /// How a comment starts, and what it ends with if that is not the end of the line. The first sign is the one to write.
-    pub(crate) fn comment_signs(self) -> (&'static [&'static str], &'static str) {
-        match self {
-            Self::Python => (&["#"], ""),
-            Self::Html => (&["<!--"], "-->"),
-            Self::Css => (&["/*"], "*/"),
-            Self::JavaScript | Self::Rust | Self::C | Self::Cpp | Self::Zig => (&["//", "///", "//!"], ""),
-        }
+    /// How this language writes comments.
+    ///
+    /// Taking `//` from `///` would leave a `/`, which is never what was meant. In Rust and Zig, `//!` also starts documentation.
+    pub(crate) fn comment_signs(self) -> CommentSigns {
+        let (start, end, code) = match self {
+            Self::Python => ("#", "", &[][..]),
+            Self::Html => ("<!--", "-->", &[][..]),
+            Self::Css => ("/*", "*/", &[][..]),
+            Self::JavaScript | Self::C | Self::Cpp => ("//", "", &["///"][..]),
+            Self::Rust | Self::Zig => ("//", "", &["///", "//!"][..]),
+        };
+        CommentSigns { start, end, code }
     }
 
     /// One level of indentation in most code of this language.

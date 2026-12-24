@@ -4,24 +4,27 @@
 
 use proptest::prelude::*;
 use std::ops::Range;
-use text::{Buffer, Change, EditError, Group, MAX_BYTES, Selection};
+use std::time::{Duration, Instant};
+use text::{Buffer, Change, CommentSigns, EditError, Group, MAX_BYTES, Selection};
+use unicode_segmentation::UnicodeSegmentation;
 
 type Command = fn(&mut Buffer) -> Result<Change, EditError>;
 
 const COMMANDS: &[(&str, Command)] = &[
-    ("duplicate", Buffer::duplicate_lines),
+    ("duplicate", Buffer::duplicate),
     ("delete", Buffer::delete_lines),
     ("move down", |buffer| buffer.move_lines(true)),
     ("move up", |buffer| buffer.move_lines(false)),
     ("indent", |buffer| buffer.indent_lines("  ")),
     ("unindent", |buffer| buffer.unindent_lines("  ")),
-    ("comment", |buffer| buffer.toggle_comments(SLASHES, "")),
-    ("comment with an end", |buffer| buffer.toggle_comments(&["/*"], "*/")),
+    ("comment", |buffer| buffer.toggle_comments(SLASHES)),
+    ("comment with an end", |buffer| buffer.toggle_comments(WITH_END)),
     ("break the line", |buffer| buffer.insert_line_break(Group::New)),
     ("start a line below", Buffer::start_line_below),
 ];
 
-const SLASHES: &[&str] = &["//", "///", "//!"];
+const SLASHES: CommentSigns = CommentSigns { start: "//", end: "", code: &["///", "//!"] };
+const WITH_END: CommentSigns = CommentSigns { start: "/*", end: "*/", code: &[] };
 
 fn by_name(name: &str) -> Command {
     COMMANDS.iter().find(|(known, _)| *known == name).unwrap().1
@@ -107,7 +110,7 @@ proptest! {
             let change = command(&mut buffer).unwrap();
             let after = write(&buffer);
             if change.edits.is_empty() {
-                prop_assert_eq!(&after, &before, "{} changed nothing", name);
+                prop_assert_eq!(buffer.text(), read(&before).text(), "{} says that it changed nothing", name);
                 prop_assert!(buffer.undo().is_none());
                 continue;
             }
@@ -124,9 +127,34 @@ proptest! {
     fn a_duplicate_can_be_deleted_again(document in documents()) {
         let mut buffer = read(&document);
         let before = buffer.text();
-        buffer.duplicate_lines().unwrap();
+        // Only carets. For selected text, see below.
+        let carets = buffer.selections().iter().map(|one| Selection { anchor: one.head, head: one.head }).collect();
+        buffer.set_selections(carets).unwrap();
+        buffer.duplicate().unwrap();
         prop_assert!(buffer.line_count() > Buffer::new(&before).unwrap().line_count());
         buffer.delete_lines().unwrap();
+        prop_assert_eq!(buffer.text(), before);
+    }
+
+    #[test]
+    fn selected_text_is_copied_behind_itself_and_the_copy_is_selected(document in documents()) {
+        let mut buffer = read(&document);
+        let before = buffer.text();
+        let selected = |buffer: &Buffer| -> Vec<_> {
+            buffer.selections().iter().map(|one| buffer.slice(one.anchor.min(one.head)..one.anchor.max(one.head))).collect()
+        };
+        let (texts, old) = (selected(&buffer), buffer.selections().to_vec());
+        if texts.iter().all(|text| text.as_deref() == Some("")) {
+            return Ok(());
+        }
+        buffer.duplicate().unwrap();
+        prop_assert_eq!(selected(&buffer), texts);
+        let is_backward = |all: &[Selection]| all.iter().map(|one| one.head < one.anchor).collect::<Vec<_>>();
+        prop_assert_eq!(is_backward(buffer.selections()), is_backward(&old));
+        // Without the copies, everything is as it was.
+        let copies = buffer.selections().iter().map(|one| one.anchor.min(one.head)..one.anchor.max(one.head));
+        let edits = copies.map(|range| text::Edit { range, insert: String::new() }).collect();
+        buffer.edit(edits, Group::New).unwrap();
         prop_assert_eq!(buffer.text(), before);
     }
 
@@ -152,12 +180,14 @@ proptest! {
     #[test]
     fn comments_can_be_taken_away_again(document in documents(), has_end: bool) {
         let mut buffer = read(&document);
-        let (signs, end) = if has_end { (["/*"].as_slice(), "*/") } else { (SLASHES, "") };
+        let signs = if has_end { WITH_END } else { SLASHES };
+        // With a selection, because carets go on to the next line.
+        buffer.set_selections(vec![Selection { anchor: 0, head: buffer.len() }]).unwrap();
         let before = buffer.text();
-        buffer.toggle_comments(signs, end).unwrap();
+        buffer.toggle_comments(signs).unwrap();
         // Otherwise they were comments, and may have been written in another way.
         if buffer.len() > before.len() {
-            buffer.toggle_comments(signs, end).unwrap();
+            buffer.toggle_comments(signs).unwrap();
             prop_assert_eq!(buffer.text(), before);
         }
     }
@@ -172,7 +202,58 @@ proptest! {
         // An empty line stays empty, and nothing else is without an indentation now.
         prop_assert_eq!(buffer.text(), before);
     }
+
+    /// Otherwise Shift+Tab would not take back what Tab did.
+    #[test]
+    fn indenting_does_not_change_what_one_level_is(document in documents(), tab: bool, line in 0..12usize) {
+        let mut buffer = read(&document);
+        let before = buffer.indent_unit(line, "usual");
+        buffer.indent_lines(if tab { "\t" } else { "   " }).unwrap();
+        prop_assert_eq!(buffer.indent_unit(line, "usual"), before);
+    }
+
+    /// The fast way over plain letters must end where the slow way over visible characters does.
+    #[test]
+    fn a_word_is_the_row_of_visible_characters_that_start_with_a_letter(
+        pieces in prop::collection::vec(prop::sample::select(PIECES), 0..12),
+        place: prop::sample::Index,
+    ) {
+        let text = pieces.concat();
+        let mut buffer = Buffer::new(&text).unwrap();
+        let ends: Vec<_> = text.grapheme_indices(true).map(|(at, _)| at).chain([text.len()]).collect();
+        let place = place.index(ends.len());
+        let is_letter = |index: usize| {
+            let first = text[ends[index]..].chars().next();
+            first.is_some_and(|character| character == '_' || character.is_alphanumeric())
+        };
+        let start = (0..place).rev().take_while(|index| is_letter(*index)).last().unwrap_or(place);
+        let end = (place..ends.len()).find(|index| !is_letter(*index)).unwrap();
+        buffer.set_selections(vec![Selection { anchor: ends[place], head: ends[place] }]).unwrap();
+        // Between CR and LF, there can be no caret.
+        prop_assume!(buffer.selections()[0].head == ends[place]);
+        prop_assert_eq!(buffer.words(), [(start < end).then_some(ends[start]..ends[end])]);
+    }
 }
+
+/// A caret beside an accent, a flag or a sign that joins what follows is where a shortcut would go wrong.
+const PIECES: &[&str] = &[
+    "a",
+    "Zz_9",
+    "é",
+    "e\u{301}",
+    "\u{301}",
+    "\u{200d}",
+    "👩\u{200d}👩",
+    "🇩🇪",
+    "🇩",
+    "\u{600}",
+    "क\u{94d}ष",
+    "한",
+    "+",
+    " ",
+    "\r\n",
+    "\n",
+];
 
 fn sorted_lines(text: &str) -> Vec<String> {
     let mut lines: Vec<_> = text.replace("\r\n", "\n").replace('\r', "\n").split('\n').map(String::from).collect();
@@ -187,11 +268,19 @@ fn a_copy_goes_above_and_the_caret_stays_in_the_lower_one() {
     check("duplicate", "a|", "a\na|");
     check("duplicate", "|", "\n|");
     check("duplicate", "a\n|", "a\n\n|");
-    // Two carets in one line do it once, and so do the lines of a selection.
+    // Two carets in one line do it once.
     check("duplicate", "|a|b\nc", "ab\n|a|b\nc");
-    check("duplicate", "a[b\nc|d\ne", "ab\ncd\na[b\nc|d\ne");
-    check("duplicate", "[a\n|b", "a\n[a\n|b");
     check("duplicate", "|a\nb\n|c", "a\n|a\nb\nc\n|c");
+}
+
+#[test]
+fn selected_text_is_copied_and_not_its_lines() {
+    check("duplicate", "a[b|c\nd", "ab[b|c\nd");
+    check("duplicate", "|ab]c", "ab|ab]c");
+    check("duplicate", "a[b\nc|d\ne", "ab\nc[b\nc|d\ne");
+    check("duplicate", "[a\n|b", "a\n[a\n|b");
+    // A caret beside a selection stays where it is.
+    check("duplicate", "|a[b| c [d|", "|ab[b| c d[d|");
 }
 
 #[test]
@@ -256,12 +345,43 @@ fn unindenting_in_a_file_with_tabs_takes_up_to_four_spaces() {
 fn lines_are_uncommented_only_if_all_of_them_are_comments() {
     check("comment", "  |a", "  // |a");
     check("comment", "  // |a", "  |a");
+    check("comment", "//|a", "|a");
     check("comment", "[// a\n\n//b|", "[a\n\nb|");
     check("comment", "[// a\nb|", "// [// a\n// b|");
     check("comment", "[    a\n \n  b|", "[  //   a\n \n  // b|");
-    check("comment", "/// a|\n//! b|", "a|\nb|");
-    check("comment", "a\n|\nb", "a\n|\nb");
-    check("comment", "|a|b\nc", "// |a|b\nc");
+}
+
+/// What is more than a comment becomes one, and comes back whole.
+#[test]
+fn documentation_counts_as_code() {
+    check("comment", "[/// a\n//! b|", "// [/// a\n// //! b|");
+    check("comment", "[// /// a\n// //! b|", "[/// a\n//! b|");
+    check("comment", "[/// a\n// b|", "// [/// a\n// // b|");
+    // In JavaScript, `//!` is a comment that begins with `!`.
+    let mut buffer = read("//!ready && go();|");
+    buffer.toggle_comments(CommentSigns { code: &["///"], ..SLASHES }).unwrap();
+    assert_eq!(write(&buffer), "!ready && go();|");
+}
+
+/// So that the same key again takes the next line.
+#[test]
+fn carets_go_on_to_the_next_line_after_a_comment() {
+    check("comment", "a|b\ncd\ne", "// ab\nc|d\ne");
+    check("comment", "// a|b\ncd\ne", "ab\ncd|\ne");
+    check("comment", "a|b\n\ncd", "// ab\n|\ncd");
+    check("comment", "a\n|\nb", "a\n\n|b");
+    check("comment", "a|\nb|\nc", "// a\n// b|\nc|");
+    check("comment", "a\nb|c", "a\n// b|c");
+    // The first one arrives behind the second one, which stays.
+    check("comment with an end", "abc|\n|é", "/* abc */\n/* |é */|");
+    check("comment", "[a|\nb", "// [a|\nb");
+    check("comment with an end", "a| /* b */\nc", "a| /* b */\nc");
+    // From one line to the next, the caret stays in its column, although the signs move it.
+    let mut buffer = read("ab|c\nabc\nabc\n");
+    for _ in 0..3 {
+        buffer.toggle_comments(SLASHES).unwrap();
+    }
+    assert_eq!(write(&buffer), "// abc\n// abc\n// abc\n|");
 }
 
 #[test]
@@ -281,13 +401,18 @@ fn a_comment_with_an_end_is_not_put_around_another_one() {
 fn a_new_line_starts_like_the_one_before() {
     check("break the line", "  a|b", "  a\n  |b");
     check("break the line", "\t a|", "\t a\n\t |");
-    check("break the line", "  [a\nb|c", "  \n  |c");
+    // Nothing but blanks would be left in the line.
+    check("break the line", "a\n  |", "a\n\n  |");
+    check("break the line", "  |a", "\n  |a");
+    check("break the line", "  [a\nb|c", "\n  |c");
+    check("break the line", " | | a|\n  |b", "\n |\n  | a\n   |\n\n  |b");
     // Only the blanks before the caret, or the rest of the line would move to the right.
-    check("break the line", " |  a", " \n |  a");
+    check("break the line", " |  a", "\n |  a");
     check("break the line", "|  a", "\n|  a");
     check("break the line", "a|\n\tb|", "a\n|\n\tb\n\t|");
 
     check("start a line below", "  a|b\nc", "  ab\n  |\nc");
+    check("start a line below", "  |\nc", "\n  |\nc");
     check("start a line below", "  a|b|", "  ab\n  |");
     check("start a line below", "\ta]b\n  c|d".replace(['[', ']'], "").as_str(), "\tab\n  cd\n  |");
 }
@@ -308,7 +433,7 @@ fn a_command_that_would_make_the_document_too_large_changes_nothing() {
     let half = " ".repeat(MAX_BYTES / 2);
     for (name, text, carets) in [
         ("duplicate", half.clone() + "a", vec![0]),
-        ("break the line", half.clone(), vec![MAX_BYTES / 2]),
+        ("break the line", half.clone() + "a", vec![MAX_BYTES / 2 + 1]),
         // Each of these carets would get 4 MiB of indentation.
         ("break the line", half + &"a".repeat(MAX_BYTES / 2), (0..100).map(|at| MAX_BYTES / 2 + 2 * at).collect()),
         ("indent", "a\n".repeat(MAX_BYTES / 2), (0..MAX_BYTES).step_by(MAX_BYTES / 2).collect()),
@@ -322,32 +447,45 @@ fn a_command_that_would_make_the_document_too_large_changes_nothing() {
 
 #[test]
 fn the_lines_around_say_what_one_level_of_indentation_is() {
-    let unit = |text: &str, line| Buffer::new(text).unwrap().indent_unit(line, "usual");
+    // The caret is in an empty line at the end, so that it takes no vote away.
+    let unit = |text: &str, line| {
+        let mut buffer = Buffer::new(&format!("{text}\n")).unwrap();
+        buffer.set_selections(vec![Selection { anchor: buffer.len(), head: buffer.len() }]).unwrap();
+        buffer.indent_unit(line, "usual")
+    };
     assert_eq!(unit("a\n\tb\n", 0), "\t");
     assert_eq!(unit("a\n  b\n    c\nd", 3), "  ");
     assert_eq!(unit("a\r\n    b\r\n\r\n        c", 0), "    ");
-    assert_eq!(unit("\t\ta", 0), "\t");
-    // Nothing says it: no indentation, only blank lines, a comment, and a line that goes on far to the right.
-    for text in ["", "a\nb", "a\n    \nb", "/*\n * a\n */", "f(a,\n             b)"] {
+    // Nothing says it: a first line, no indentation, only blank lines, a comment, and a line that goes on far to the right.
+    for text in ["\t\ta", "", "a\nb", "a\n    \nb", "/*\n * a\n */", "f(a,\n             b)"] {
         assert_eq!(unit(text, 0), "usual", "{text:?}");
     }
     // Most votes count, so one line that goes on does not.
     assert_eq!(unit("a(b,\n  c)\na\n    b\na\n    b", 0), "    ");
     assert_eq!(unit("a(b,\n  c)\na\n\tb\na\n\tb", 0), "\t");
+    // A line that is chosen says nothing about one that is not. Two of the same kind do.
+    let unit = |marked: &str| read(marked).indent_unit(0, "usual");
+    assert_eq!((unit("a\n  b|"), unit("a|\n  b")), ("usual".into(), "usual".into()));
+    assert_eq!((unit("[a\n  b|\n\tc"), unit("a\n  b\n|\nc")), ("  ".into(), "  ".into()));
     // Lines far away do not count.
-    let far = format!("a\n\tb\n{}a\n  b", "a\n".repeat(2000));
-    assert_eq!((unit(&far, 0), unit(&far, 2000)), ("\t".into(), "  ".into()));
+    let far = read(&format!("a\n\tb\n{}a\n  b\n|", "a\n".repeat(2000)));
+    assert_eq!((far.indent_unit(0, "usual"), far.indent_unit(2000, "usual")), ("\t".into(), "  ".into()));
 }
 
 #[test]
 fn a_word_is_letters_digits_and_underscores() {
-    let buffer = Buffer::new("a_1 e\u{301}x+= b").unwrap();
-    let word = |range: Range<usize>| buffer.word(range);
+    let mut buffer = Buffer::new("a_1 e\u{301}x+= b").unwrap();
+    let mut word = |range: Range<usize>| {
+        buffer.set_selections(vec![Selection { anchor: range.start, head: range.end }]).unwrap();
+        buffer.words()[0].clone()
+    };
     for range in [0..0, 1..1, 3..3, 0..3, 1..2] {
         assert_eq!(word(range), Some(0..3));
     }
     assert_eq!(word(8..8), Some(4..8));
     assert_eq!((word(9..9), word(0..4), word(9..10)), (None, None, None));
+    let words = read("|a|b [c|d e| |  f+| g|h").words();
+    assert_eq!(words, [Some(0..2), Some(0..2), Some(3..5), Some(6..7), None, None, Some(13..15)]);
 }
 
 /// The places that are found one after the other, each added to the selections.
@@ -375,6 +513,23 @@ fn a_whole_word_is_only_found_as_a_whole_word() {
     assert_eq!(occurrences("[i| if (i) e_i i"), [6, 13]);
     // This is only a part of a word.
     assert_eq!(occurrences("[i|f (i)"), [4]);
+    // An accent belongs to its letter.
+    assert_eq!(occurrences("[e| e\u{301} ae ea _e e"), [15]);
+}
+
+/// Data in one line, such as a picture as text. Looking at the whole word again for each place or caret took minutes.
+#[test]
+fn a_word_of_megabytes_is_looked_at_once() {
+    let start = Instant::now();
+    let mut buffer = Buffer::new(&format!("a {}", "a1".repeat(100_000))).unwrap();
+    buffer.set_selections(vec![Selection { anchor: 0, head: 1 }]).unwrap();
+    assert_eq!(buffer.next_occurrence(buffer.selections()[0]), None);
+
+    let mut buffer = Buffer::new(&"a1".repeat(MAX_BYTES / 4)).unwrap();
+    let carets = (0..1000).map(|at| Selection { anchor: at * 1000, head: at * 1000 });
+    buffer.set_selections(carets.collect()).unwrap();
+    assert!(buffer.words().iter().all(|word| *word == Some(0..MAX_BYTES / 2)));
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
 }
 
 /// Selections that touch become one, and then the next text to look for would be longer.

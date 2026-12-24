@@ -108,18 +108,42 @@ fn past_word(text: &Rope, from: usize, search: Search) -> usize {
 
 /// Returns the word that touches `from`, or an empty range if none does.
 pub(crate) fn word(text: &Rope, from: usize) -> Range<usize> {
-    let edge = |search: Search| {
-        let mut cursor = cursor_at(text, from);
-        let mut at = from;
-        loop {
-            let beyond = boundary(text, &mut cursor, search);
-            if beyond == at || kind(text.char(text.byte_to_char(at.min(beyond)))) != Kind::Word {
-                return at;
-            }
-            at = beyond;
+    // A word can be megabytes long, such as data in one line. So this passes plain letters without asking for visible characters:
+    // two ASCII characters are never one, except for CR LF.
+    let is_plain = |pair: &(u8, u8)| (pair.0.is_ascii_alphanumeric() || pair.0 == b'_') && pair.1.is_ascii();
+    let mut start = from;
+    loop {
+        let bytes = || text.bytes_at(start).reversed();
+        start -= bytes().zip(bytes().skip(1)).take_while(is_plain).count();
+        let beyond = previous(text, start);
+        if beyond == start || !starts_like_a_word(text, beyond) {
+            break;
         }
-    };
-    edge(GraphemeCursor::prev_boundary)..edge(GraphemeCursor::next_boundary)
+        start = beyond;
+    }
+    let mut end = from;
+    loop {
+        let bytes = || text.bytes_at(end);
+        end += bytes().zip(bytes().skip(1)).take_while(is_plain).count();
+        if !starts_like_a_word(text, end) {
+            break;
+        }
+        end = next(text, end);
+    }
+    start..end
+}
+
+/// Whether a place is a whole word, if its text is one elsewhere. This looks only at what is beside it.
+pub(crate) fn is_whole_word(text: &Rope, place: &Range<usize>) -> bool {
+    let before = previous(text, place.start);
+    let goes_on_before = before < place.start && starts_like_a_word(text, before);
+    // An accent may follow, which belongs to the last letter.
+    let ends_here = next(text, previous(text, place.end)) == place.end;
+    !goes_on_before && ends_here && !starts_like_a_word(text, place.end)
+}
+
+fn starts_like_a_word(text: &Rope, at: usize) -> bool {
+    at < text.len_bytes() && kind(text.char(text.byte_to_char(at))) == Kind::Word
 }
 
 /// Returns the end of the visible character after `from`, or `from` itself at the end of the text.

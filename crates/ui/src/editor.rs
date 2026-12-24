@@ -514,7 +514,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::unindent))
             .on_action(cx.listener(Self::start_line_below))
-            .on_action(cx.listener(Self::duplicate_lines))
+            .on_action(cx.listener(Self::duplicate))
             .on_action(cx.listener(Self::delete_lines))
             .on_action(cx.listener(Self::move_lines_up))
             .on_action(cx.listener(Self::move_lines_down))

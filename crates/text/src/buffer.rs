@@ -309,7 +309,7 @@ impl Buffer {
     }
 
     /// Makes checked, sorted edits and records them for undo. `selections` are places in the old text.
-    fn commit(&mut self, mut edits: Vec<Edit>, selections: Vec<Selection>, group: Group) -> Change {
+    pub(crate) fn commit(&mut self, mut edits: Vec<Edit>, selections: Vec<Selection>, group: Group) -> Change {
         edits.retain(|edit| !edit.range.is_empty() || !edit.insert.is_empty());
         let removed = edits.iter().map(|edit| self.text.byte_slice(edit.range.clone()).to_string()).collect();
         let change = Change { before: self.version, after: self.version, edits, removed };

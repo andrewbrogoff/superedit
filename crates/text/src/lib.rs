@@ -16,6 +16,7 @@ mod motion;
 mod selection;
 
 pub use buffer::Buffer;
+pub use lines::CommentSigns;
 
 use serde::{Deserialize, Serialize};
 use std::ops::Range;

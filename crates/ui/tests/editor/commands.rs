@@ -28,7 +28,7 @@ fn each_command_is_on_the_key_that_each_system_uses() {
         ("ctrl-y", "cmd-backspace", "a|\nb\nc", "|b\nc"),
         ("alt-shift-down", "alt-shift-down", "a|\nb\nc", "b\na|\nc"),
         ("alt-shift-up", "alt-shift-up", "a\nb|\nc", "b|\na\nc"),
-        ("ctrl-/", "cmd-/", "  a|\nb", "  // a|\nb"),
+        ("ctrl-/", "cmd-/", "  a|\nb", "  // a\nb|"),
         ("shift-enter", "shift-enter", "  a|b\nc", "  ab\n  |\nc"),
         ("enter", "enter", "  a|b\nc", "  a\n  |b\nc"),
         ("tab", "tab", "[a\nb|", "    [a\n    b|"),
@@ -57,7 +57,13 @@ fn each_language_has_its_own_comments() {
     {
         check(Some(language), "ctrl-/", "a|", &format!("{signs}a|"));
     }
-    check(Some(Rust), "ctrl-/", "/// a|", "a|");
+    for language in [Rust, Zig, C, Cpp, JavaScript] {
+        check(Some(language), "ctrl-/", "/// a|", "// /// a|");
+    }
+    for language in [Rust, Zig] {
+        check(Some(language), "ctrl-/", "//! a|", "// //! a|");
+    }
+    check(Some(JavaScript), "ctrl-/", "//!ready && go();|", "!ready && go();|");
     check(Some(Html), "ctrl-/", "<p>|</p>", "<!-- <p>|</p> -->");
     check(Some(Css), "ctrl-/", "a |{ b: c }", "/* a |{ b: c } */");
     check(None, "ctrl-/", "a|", "a|");
@@ -67,13 +73,13 @@ fn each_language_has_its_own_comments() {
 fn script_and_style_in_html_have_the_comments_of_their_own_language() {
     let page = "<script>\n  a();\n</script>\n<style>\n  b { }\n</style>\n<p>";
     let changed = |line: &str, commented: &str| {
-        let caret = |line: &str| format!("{line}|");
-        check(Some(Language::Html), "ctrl-/", &page.replace(line, &caret(line)), &page.replace(line, commented));
+        let selected = page.replace(line, &format!("[{line}|"));
+        check(Some(Language::Html), "ctrl-/", &selected, &page.replace(line, commented));
     };
-    changed("  a();", "  // a();|");
-    changed("  b { }", "  /* b { } */|");
-    changed("<p>", "<!-- <p> -->|");
-    changed("</style>", "<!-- </style> -->|");
+    changed("  a();", "[  // a();|");
+    changed("  b { }", "[  /* b { } */|");
+    changed("<p>", "<!-- [<p> -->|");
+    changed("</style>", "<!-- [</style> -->|");
 }
 
 /// Its end sign would also end the comment around it.
@@ -82,6 +88,68 @@ fn a_line_inside_a_longer_comment_is_left_alone_if_comments_have_an_end() {
     check(Some(Language::Css), "ctrl-/", "/* a\nb|\nc */", "/* a\nb|\nc */");
     check(Some(Language::Html), "ctrl-/", "<!-- a\nb|\nc -->", "<!-- a\nb|\nc -->");
     check(Some(Language::Css), "ctrl-/", "/* a| */", "a|");
+    // Also if only the last of the lines is inside, or the last of the carets.
+    check(Some(Language::Css), "ctrl-/", "[a\n/* b\nc|\n*/", "[a\n/* b\nc|\n*/");
+    check(Some(Language::Css), "ctrl-/", "a|\n/* b\nc|\n*/", "a|\n/* b\nc|\n*/");
+    check(Some(Language::Html), "ctrl-/", "<p>|\n<!-- a\nb|\n-->", "<p>|\n<!-- a\nb|\n-->");
+    // What looks like a sign in a text starts no comment.
+    check(Some(Language::Css), "ctrl-/", "a { b: \"/*\" }\n[c { }|", "a { b: \"/*\" }\n/* [c { } */|");
+}
+
+#[test]
+fn a_comment_in_a_style_of_a_page_counts_too() {
+    let check = |before: &str, after: &str| check(Some(Language::Html), "ctrl-/", before, after);
+    check("<style>\n/* a\nb|\n*/\n</style>", "<style>\n/* a\nb|\n*/\n</style>");
+    check("<style>\n/* a */\n[b {}|\n</style>", "<style>\n/* a */\n/* [b {} */|\n</style>");
+    check("<style></style>\n<style>\n/* a\nb|\n*/</style>", "<style></style>\n<style>\n/* a\nb|\n*/</style>");
+    // The end sign would be outside of the style.
+    check("<style>\nb {}|</style>", "<style>\nb {}|</style>");
+}
+
+/// There is no sign that is right for all of them.
+#[test]
+fn lines_with_different_comments_are_left_alone() {
+    for page in [
+        "<script>\n[a();\n</script>\n<p>|",
+        "<script>\na();|\n</script>\n<p>|",
+        "<p>|\n<script>\na();|\n</script>",
+        "<script>\na();|\n</script><style>\nb {}|\n</style>",
+    ] {
+        check(Some(Language::Html), "ctrl-/", page, page);
+    }
+}
+
+/// The document is read again on another thread, but this key does not wait for that.
+#[test]
+fn comments_are_right_while_the_code_is_being_read() {
+    let mut screen = open("|\na { }\n*/", Language::Css);
+    screen.at_once(|screen, now| {
+        for key in ["/", "*", "down", "ctrl-/"] {
+            now.key(screen, key);
+        }
+    });
+    screen.shows("/*\na |{ }\n*/");
+
+    let mut screen = open("/*|\na { }\nb", Language::Css);
+    screen.at_once(|screen, now| {
+        for key in ["backspace", "backspace", "down", "ctrl-/"] {
+            now.key(screen, key);
+        }
+    });
+    screen.shows("\n/* a { } */\n|b");
+}
+
+#[test]
+fn the_same_key_again_comments_the_next_line() {
+    let mut screen = open("a();|\nb();\nc();", Language::Rust);
+    screen.press("ctrl-/ ctrl-/").shows("// a();\n// b();\nc();|");
+    screen.press("ctrl-z").shows("// a();\nb();|\nc();").press("ctrl-z").shows("a();|\nb();\nc();");
+}
+
+#[test]
+fn a_selection_is_duplicated_behind_itself() {
+    let mut screen = Screen::open("a[b|c\nd");
+    screen.press("ctrl-d ctrl-d").shows("abb[b|c\nd").press("ctrl-z ctrl-z").shows("a[b|c\nd");
 }
 
 #[test]
@@ -92,8 +160,21 @@ fn tab_indents_as_the_lines_around_do_or_as_is_usual() {
     check(Some(Language::Python), "tab", "|", "    |");
     check(Some(Language::Html), "tab", "|", "  |");
     check(Some(Language::Rust), "tab", "fn a() {\n\tb\n[c\nd|", "fn a() {\n\tb\n\t[c\n\td|");
-    // A selection inside a line is replaced, as by anything else that is typed.
-    check(None, "tab", "a[b|c", "a    |c");
+    // A selection inside a line is not replaced, and it is enough if one of several carets has one.
+    check(None, "tab", "a[b|c", "    a[b|c");
+    check(None, "tab", "a|\nb\n[c|", "    a|\nb\n    [c|");
+}
+
+/// The lines that Tab has moved no longer fit to those around them, and must not change how far Shift+Tab goes.
+#[test]
+fn shift_tab_takes_back_what_tab_did() {
+    let mut screen = Screen::open("a\n  [b\nc|");
+    screen.press("tab shift-tab").shows("a\n  [b\nc|");
+}
+
+#[test]
+fn enter_leaves_no_line_of_blanks_behind() {
+    Screen::open("    a|").press("enter enter enter").shows("    a\n\n\n    |");
 }
 
 #[test]
@@ -119,6 +200,15 @@ fn occurrences_are_added_one_by_one_and_dropped_in_the_reverse_order() {
     screen.press("alt-shift-j").shows("a b1 b [b| b");
     screen.press("alt-j alt-j escape").shows("a b1 [b| b b");
     Screen::open("|a\nb").hold_ctrl().press("ctrl-down").let_go().press("alt-shift-j").shows("|a\nb");
+}
+
+/// After the last place, it goes on from the top. The last one there is dropped first, and then the last one below.
+#[test]
+fn occurrences_from_the_top_are_dropped_before_those_below() {
+    let mut screen = Screen::open("b b |b b b");
+    screen.press("alt-j alt-j alt-j alt-j alt-j").shows("[b| [b| [b| [b| [b|");
+    screen.press("alt-shift-j").shows("[b| b [b| [b| [b|").press("alt-shift-j").shows("b b [b| [b| [b|");
+    screen.press("alt-shift-j").shows("b b [b| [b| b").press("alt-shift-j").shows("b b [b| b b");
 }
 
 #[test]
@@ -177,6 +267,10 @@ fn another_change_of_the_text_or_the_selection_ends_the_steps_back() {
             screen.press("ctrl-shift-w").shows(after);
         }
     }
+    // Steps from before something else happened are forgotten.
+    let mut screen = Screen::open("a|b c\nd");
+    screen.press("ctrl-w").shows("[ab| c\nd").press("right right ctrl-w").shows("ab [c|\nd");
+    screen.press("ctrl-shift-w").shows("ab |c\nd").press("ctrl-shift-w").shows("ab |c\nd");
     // The same selection in another text.
     let mut screen = Screen::open("a|b c");
     screen.press("ctrl-w ctrl-x ctrl-z").shows("[ab| c").press("ctrl-shift-w").shows("[ab| c");
