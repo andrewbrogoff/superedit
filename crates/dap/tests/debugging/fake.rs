@@ -190,7 +190,10 @@ fn an_answer_of_the_wrong_shape_fails_only_that_request() {
 }
 
 /// The program shares the adapter's error output, so the adapter's last words are complete only once the program is gone too.
+///
+/// Not on Windows: there, the fake adapter's program also inherits the pipe for the messages, so nothing shows that the adapter is gone.
 #[test]
+#[cfg(not(windows))]
 fn an_adapter_that_dies_takes_its_program_along() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("program:{}", listener.local_addr().unwrap());
