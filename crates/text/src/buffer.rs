@@ -155,7 +155,7 @@ impl Buffer {
                 Motion::Down | Motion::PageDown(_) if collapse => range.end,
                 _ => selection.head,
             };
-            let column = self.columns.get(&from).copied().unwrap_or_else(|| column(&self.text, from));
+            let column = self.aimed_column(from);
             let head = match motion {
                 Motion::Left if collapse => range.start,
                 Motion::Right if collapse => range.end,
@@ -168,6 +168,11 @@ impl Buffer {
         }
         self.place_selections(moved);
         self.columns = columns;
+    }
+
+    /// The column that a caret at `from` aims for when it moves up or down.
+    fn aimed_column(&self, from: usize) -> usize {
+        self.columns.get(&from).copied().unwrap_or_else(|| column(&self.text, from))
     }
 
     fn place_selections(&mut self, mut selections: Vec<Selection>) {
@@ -226,7 +231,7 @@ impl Buffer {
         for selection in &mut doomed {
             if selection.range().is_empty() {
                 let from = selection.head;
-                selection.head = destination(&self.text, from, motion, column(&self.text, from));
+                selection.head = destination(&self.text, from, motion, self.aimed_column(from));
             }
         }
         // Two carets in one word may both reach its start, so the ranges can overlap.
@@ -313,12 +318,14 @@ impl Buffer {
     /// Records that this version is now on disk. If the text was edited since, the document stays dirty.
     ///
     /// Typing after this starts a new undo step, so that undo can return to exactly what was saved.
+    /// If undo or redo made this version and the text changed again since, coming back to it does not make the document clean.
     pub fn mark_saved(&mut self, version: u64) {
         self.saved = if version == self.version { self.state() } else { version };
         self.burst_over = true;
     }
 
     /// Whether the text differs from the one on disk. Undoing or redoing back to the saved text makes it clean again.
+    /// The exception is a late save of a version that undo or redo made, see [`Buffer::mark_saved`]: it stays dirty, which is safe.
     pub fn is_dirty(&self) -> bool {
         self.state() != self.saved
     }

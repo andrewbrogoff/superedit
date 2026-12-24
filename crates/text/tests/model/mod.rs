@@ -120,6 +120,9 @@ struct Model {
     undo: Vec<[Moment; 2]>,
     redo: Vec<[Moment; 2]>,
     burst_over: bool,
+    /// The moves since anything else happened to the selections, and the selections before them.
+    moves: Vec<(Motion, bool)>,
+    moved_from: Vec<Selection>,
     /// The text at every version so far.
     versions: Vec<String>,
     saved: String,
@@ -136,6 +139,8 @@ pub fn run(bytes: &[u8]) {
         undo: Vec::new(),
         redo: Vec::new(),
         burst_over: false,
+        moves: Vec::new(),
+        moved_from: Vec::new(),
         versions: vec![original.clone()],
         saved: original.clone(),
     };
@@ -154,6 +159,9 @@ pub fn run(bytes: &[u8]) {
 
 fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
     let before = buffer.selections().to_vec();
+    if model.moves.is_empty() {
+        model.moved_from = before.clone();
+    }
     match choices.byte() % 16 {
         0..4 => {
             let insert = choices.text(3);
@@ -169,10 +177,17 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
         4..7 => {
             let (motion, group) = (choices.motion(), choices.group());
             // A caret deletes exactly what Shift and the same motion would select.
-            let mut selecting = Buffer::new(&model.text).unwrap();
             let (carets, mut doomed): (Vec<_>, Vec<_>) = before.iter().partition(|caret| caret.anchor == caret.head);
+            if !doomed.is_empty() && !model.moves.is_empty() {
+                // `selecting` cannot remember the columns of only some selections, so make the buffer forget them too.
+                buffer.set_selections(before.clone()).unwrap();
+                model.moves.clear();
+            }
+            let mut selecting = model.repeat_moves();
             if !carets.is_empty() {
-                selecting.set_selections(carets).unwrap();
+                if !doomed.is_empty() {
+                    selecting.set_selections(carets).unwrap();
+                }
                 selecting.move_selections(motion, true);
                 doomed.extend(selecting.selections());
             }
@@ -232,6 +247,7 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
             assert_eq!(buffer.set_selections(wanted.clone()).is_ok(), valid);
             if valid {
                 model.burst_over = true;
+                model.moves.clear();
                 for offset in 0..=model.text.len() {
                     let covered = |list: &[Selection]| list.iter().any(|one| (start(one)..=end(one)).contains(&offset));
                     // Next to CR LF, a selection may have grown or shrunk by one byte so that it does not split it.
@@ -245,6 +261,8 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
             let (motion, extend) = (choices.motion(), choices.byte().is_multiple_of(2));
             buffer.move_selections(motion, extend);
             model.burst_over = true;
+            model.moves.push((motion, extend));
+            assert_eq!(buffer.selections(), model.repeat_moves().selections(), "a column outlived something else");
             model.expect_motion(buffer, &before, motion, extend);
         }
         _ => {
@@ -277,6 +295,16 @@ impl Model {
         self.record(buffer, change, before, group == Group::Join && !self.burst_over);
     }
 
+    /// Makes a new document that knows only the current text and the latest moves.
+    fn repeat_moves(&self) -> Buffer {
+        let mut buffer = Buffer::new(&self.text).unwrap();
+        buffer.set_selections(self.moved_from.clone()).unwrap();
+        for (motion, extend) in &self.moves {
+            buffer.move_selections(*motion, *extend);
+        }
+        buffer
+    }
+
     /// Follows a change that starts or joins an undo step.
     fn record(&mut self, buffer: &Buffer, change: &Change, selections: Vec<Selection>, joins: bool) {
         let version = self.versions.len() as u64;
@@ -306,6 +334,7 @@ impl Model {
         assert_eq!((change.before, change.after), (version - 1, version));
         self.text = carry_out(&self.text, change);
         self.versions.push(self.text.clone());
+        self.moves.clear();
     }
 
     /// After typing, there is a caret behind each edit and nothing is selected.

@@ -92,7 +92,10 @@ pub enum EditError {
     TooLarge,
 }
 
-/// A way to move the caret. It never stops inside a visible character, however many `char`s that has.
+/// A way to move the caret. A visible character is passed in one go, however many `char`s it has.
+///
+/// The caret can still be inside one: an input method may put it there, or an edit may join the characters around it.
+/// Collapsing a selection at such a place leaves the caret there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
     /// One visible character back.

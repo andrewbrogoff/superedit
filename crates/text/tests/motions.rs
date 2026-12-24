@@ -154,11 +154,33 @@ fn up_and_down_return_to_their_column_after_a_shorter_line() {
             (Down, "abcd\nx\n|efgh"),
         ],
     );
+}
+
+#[test]
+fn an_edit_or_a_click_forgets_the_column_even_if_the_caret_ends_where_it_was() {
+    type Action = fn(&mut Buffer);
+    let edit: Action = |buffer| {
+        buffer.insert("y", Group::New).unwrap();
+        buffer.delete(Left, Group::Join);
+    };
+    let click: Action = |buffer| buffer.set_selections(buffer.selections().to_vec()).unwrap();
+    for action in [edit, click] {
+        let mut buffer = open("abc|d\nx\nefgh");
+        buffer.move_selections(Down, false);
+        action(&mut buffer);
+        buffer.move_selections(Down, false);
+        assert_eq!(show(&buffer), "abcd\nx\ne|fgh");
+    }
+}
+
+#[test]
+fn an_empty_list_of_selections_changes_nothing() {
     let mut buffer = open("abc|d\nx\nefgh");
     buffer.move_selections(Down, false);
-    buffer.insert("y", Group::New).unwrap();
+    buffer.set_selections(Vec::new()).unwrap();
+    assert_eq!(show(&buffer), "abcd\nx|\nefgh");
     buffer.move_selections(Down, false);
-    assert_eq!(show(&buffer), "abcd\nxy\nef|gh");
+    assert_eq!(show(&buffer), "abcd\nx\nefg|h");
 }
 
 #[test]
@@ -252,4 +274,10 @@ fn delete_removes_selections_and_one_motion_from_each_caret() {
         buffer.delete(motion, Group::New);
         assert_eq!(show(&buffer), after, "{motion:?} from {before:?}");
     }
+
+    // A vertical motion aims for the remembered column, as it does when the caret moves.
+    let mut buffer = open("abc|d\nx\nefgh");
+    buffer.move_selections(Down, false);
+    buffer.delete(Up, Group::New);
+    assert_eq!(show(&buffer), "abc|\nefgh");
 }
