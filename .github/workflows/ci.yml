@@ -140,6 +140,9 @@ jobs:
           xvfb-run -a cargo mutants --in-diff changes.diff --in-place --shard ${{ matrix.part }}/8 \
             -- -- -Z unstable-options --fail-fast || test $? -eq 3
           test ! -s mutants.out/missed.txt
+          # A few breaks may hang. If most of them do, the time limit is too short and nothing was tested.
+          count() { cat "mutants.out/$1.txt" 2>/dev/null | wc -l; }
+          test "$(count timeout)" -le "$(($(count caught) + 2))"
         env:
           RUSTC_BOOTSTRAP: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
