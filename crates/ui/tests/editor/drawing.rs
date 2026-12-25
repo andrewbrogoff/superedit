@@ -7,12 +7,9 @@ use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use ui::Language;
 #[cfg(target_os = "linux")]
 use {
-    crate::picture::Studio,
+    crate::picture::{REAL_FONTS, Studio},
     crate::screen::{CARET, document},
-    gpui::{
-        App, Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, Window,
-        prelude::*,
-    },
+    gpui::{App, Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, Window, prelude::*},
     proptest::prelude::*,
     std::sync::Arc,
     text::{Buffer, Selection},
@@ -267,11 +264,6 @@ fn every_character_of_code_has_its_own_column_with_the_real_font() {
     }
 }
 
-#[cfg(target_os = "linux")]
-thread_local! {
-    static REAL_FONTS: Arc<dyn PlatformTextSystem> = gpui_platform::current_platform(true).text_system();
-}
-
 /// A program with the fonts that a user sees.
 #[cfg(target_os = "linux")]
 fn with_real_fonts() -> HeadlessAppContext {
@@ -284,15 +276,33 @@ fn with_real_fonts() -> HeadlessAppContext {
 #[cfg(target_os = "linux")]
 #[test]
 fn signs_and_emoji_are_drawn_with_real_fonts() {
-    for sign in ["❄", "☀", "❄\u{fe0f}", "✔", "⚠", "✂", "♥", "⤴", "😀", "👍🏽", "👩\u{200d}💻", "🇩🇪", "🫨"]
-    {
-        let mut studio = Studio::with_fonts(REAL_FONTS.with(Arc::clone));
-        studio.cx.update(|cx| ui::load_fonts(cx));
+    const SIGNS: &[&str] = &[
+        "❄",
+        "☀",
+        "❄\u{fe0f}",
+        "✔",
+        "⚠",
+        "✂",
+        "♥",
+        "⤴",
+        "😀",
+        "👍🏽",
+        "👩\u{200d}💻",
+        "🇩🇪",
+        "🫨",
+        "1\u{fe0f}\u{20e3}",
+        "#\u{20e3}",
+    ];
+    for &sign in SIGNS {
+        let mut studio = Studio::with_real_fonts();
         let open =
             |_: &mut Window, cx: &mut App| cx.new(|cx| Editor::new(document(Buffer::new(sign).unwrap()), None, cx));
         let window = studio.cx.open_window(size(px(200.0), px(LINE)), open).unwrap();
+        let glyphs = studio.take_picture(window.into()).glyphs;
+        let ours = studio.sign(sign, window.into());
         // The other one is the number of the line.
-        assert_eq!(studio.take_picture(window.into()).glyphs.len(), 2, "{sign}");
+        assert_eq!(glyphs.len(), 2, "{sign}");
+        assert!(glyphs.iter().any(|glyph| glyph.character == ours), "{sign}");
     }
 }
 

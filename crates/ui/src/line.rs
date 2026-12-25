@@ -2,7 +2,10 @@
 //!
 //! GPUI's own [`ShapedLine`] does most of this, but it does not know tabs. So a line is cut at its tabs into pieces.
 
-use gpui::{App, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, px, rgb};
+use crate::font::SIGNS;
+use gpui::{
+    App, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, font, px, rgb,
+};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -108,21 +111,39 @@ pub(crate) fn column_width(window: &Window) -> Pixels {
 /// Joins neighbours that look the same, which is how GPUI wants to be told.
 fn runs(text: &str, looks: &[Look], style: &TextStyle) -> Vec<TextRun> {
     let mut runs: Vec<TextRun> = Vec::new();
-    let mut last = None;
+    let (mut last, mut keycap_end) = (None, 0);
     for (start, character) in text.char_indices() {
-        let look = looks[start];
-        if last != Some(look) {
-            let colour = Hsla::from(rgb(look.colour));
-            let underline = UnderlineStyle { color: Some(colour), thickness: px(1.0), wavy: false };
-            let mut run = style.to_run(0);
-            run.color = colour;
-            run.underline = look.underlined.then_some(underline);
-            runs.push(run);
-            last = Some(look);
+        if start >= keycap_end {
+            keycap_end = start + keycap_length(&text[start..]);
+            let kind = (looks[start], keycap_end > start);
+            if last != Some(kind) {
+                runs.push(run(kind.0, kind.1, style));
+                last = Some(kind);
+            }
         }
         if let Some(run) = runs.last_mut() {
             run.len += character.len_utf8();
         }
     }
     runs
+}
+
+fn run(look: Look, is_keycap: bool, style: &TextStyle) -> TextRun {
+    let colour = Hsla::from(rgb(look.colour));
+    let underline = UnderlineStyle { color: Some(colour), thickness: px(1.0), wavy: false };
+    let mut run = style.to_run(0);
+    run.color = colour;
+    run.underline = look.underlined.then_some(underline);
+    // GPUI looks for a font that has the first character of a sign, and every font has digits.
+    if let Some(signs) = SIGNS.filter(|_| is_keycap) {
+        run.font = font(signs);
+    }
+    run
+}
+
+/// How many bytes at the start of a text are a keycap, such as `1\u{fe0f}\u{20e3}`.
+fn keycap_length(text: &str) -> usize {
+    let Some(marks) = text.strip_prefix(|key: char| key.is_ascii_digit() || key == '#' || key == '*') else { return 0 };
+    let marks = ["\u{fe0f}\u{20e3}", "\u{20e3}"].into_iter().find(|wanted| marks.starts_with(wanted));
+    marks.map_or(0, |marks| 1 + marks.len())
 }

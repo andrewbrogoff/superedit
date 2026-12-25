@@ -3,10 +3,10 @@
 //! GPUI hands its painting to a renderer, which normally turns it into pixels. This one writes down what it was asked to paint.
 
 use gpui::{
-    AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun,
-    FontWeight, GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas,
+    AnyWindowHandle, App, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Font, FontId, FontMetrics,
+    FontRun, FontWeight, GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas,
     PlatformHeadlessRenderer, PlatformTextSystem, Point, Quad, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene,
-    ShapedGlyph, ShapedRun, Size, TextRenderingMode, TextStyle, TileId, point, px, rgba,
+    ShapedGlyph, ShapedRun, Size, TextRenderingMode, TextStyle, TileId, Window, point, px, rgba,
 };
 use image::RgbaImage;
 use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
@@ -53,8 +53,28 @@ impl Studio {
         Self::with_fonts(Arc::new(Letters))
     }
 
-    /// With other fonts than [`Letters`], the characters of the glyphs mean nothing.
-    pub fn with_fonts(fonts: Arc<dyn PlatformTextSystem>) -> Self {
+    /// With the fonts that a user sees. Then the character of a glyph is only its number in its font.
+    #[cfg(target_os = "linux")]
+    pub fn with_real_fonts() -> Self {
+        let mut studio = Self::with_fonts(REAL_FONTS.with(Arc::clone));
+        studio.cx.update(|cx| ui::load_fonts(cx));
+        studio
+    }
+
+    /// The glyph of an emoji or a sign in our own font for them.
+    #[cfg(target_os = "linux")]
+    pub fn sign(&mut self, text: &str, window: AnyWindowHandle) -> char {
+        let mut run = TextStyle::default().to_run(text.len());
+        run.font = gpui::font("superedit signs");
+        let shape = |_, window: &mut Window, _: &mut App| {
+            assert!(window.text_system().all_font_names().contains(&run.font.family.to_string()));
+            window.text_system().shape_line(text.to_owned().into(), px(13.0), &[run], None)
+        };
+        let line = self.cx.update_window(window, shape).unwrap();
+        char::from_u32(line.runs[0].glyphs[0].id.0).unwrap()
+    }
+
+    fn with_fonts(fonts: Arc<dyn PlatformTextSystem>) -> Self {
         let picture = Rc::new(RefCell::new(Picture::default()));
         let recorder = picture.clone();
         let cx = HeadlessAppContext::with_platform(fonts, Arc::new(()), move || {
@@ -95,6 +115,11 @@ fn in_our_pixels(place: Point<ScaledPixels>) -> Point<Pixels> {
 /// Whether the part of a box that is not cut off is at this place.
 fn covers(quad: &Quad, place: Point<ScaledPixels>) -> bool {
     quad.bounds.intersect(&quad.content_mask.bounds).contains(&place)
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    pub static REAL_FONTS: Arc<dyn PlatformTextSystem> = gpui_platform::current_platform(true).text_system();
 }
 
 struct Recorder(Rc<RefCell<Picture>>);
@@ -198,7 +223,6 @@ impl PlatformTextSystem for Letters {
     /// Fails for other fonts than that of the window and the one for code.
     fn font_id(&self, font: &Font) -> Result<FontId> {
         assert!([TextStyle::default().font_family, "Geist Mono".into()].contains(&font.family), "{font:?}");
-        assert_eq!(font.fallbacks.is_some(), cfg!(target_os = "linux"), "emoji may be missing: {font:?}");
         Ok(FontId((font.weight > FontWeight::NORMAL).into()))
     }
 

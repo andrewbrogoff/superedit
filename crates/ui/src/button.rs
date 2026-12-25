@@ -81,7 +81,7 @@ pub(crate) fn floating(cx: &App) -> Div {
         .border_color(rgb(theme.border))
         .bg(rgb(theme.panel))
         .text_color(rgb(theme.text))
-        .font(window_font())
+        .font(window_font(cx))
         .text_size(px(13.0))
 }
 

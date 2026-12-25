@@ -197,7 +197,7 @@ impl Render for Question {
             .justify_center()
             .bg(rgba(0x00000080))
             .text_color(rgb(theme.text))
-            .font(window_font())
+            .font(window_font(cx))
             .text_size(px(13.0))
             .child(question)
     }

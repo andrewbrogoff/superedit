@@ -11,6 +11,9 @@
 use gpui::{App, Font, FontFallbacks, FontFeatures, font};
 use std::sync::Arc;
 
+/// The font for emoji and signs, where the system's own will not do.
+pub(crate) const SIGNS: Option<&str> = if cfg!(target_os = "linux") { Some("superedit signs") } else { None };
+
 /// Makes the fonts known to the text system. Call this once, when the program starts.
 pub fn load_fonts(cx: &App) {
     let files = [
@@ -21,10 +24,13 @@ pub fn load_fonts(cx: &App) {
     cx.text_system().add_fonts(files.map(Into::into).into()).expect("the fonts are part of the program");
 }
 
-/// The font for everything but code: the one that the system uses for its own windows. GPUI draws tooltips and questions outside of what the
-/// window draws, so each of these has to ask for it.
-pub(crate) fn window_font() -> Font {
-    with_signs(font(".SystemUIFont"))
+/// The font for everything but code: the one that GPUI takes for windows. It draws tooltips and questions outside of what the window
+/// draws, so each of these has to ask for it.
+pub(crate) fn window_font(cx: &App) -> Font {
+    // If GPUI cannot find a font, it takes another one and forgets the signs. So this asks which one it takes.
+    let (fonts, wanted) = (cx.text_system(), font(".SystemUIFont"));
+    let found = fonts.get_font_for_id(fonts.resolve_font(&wanted)).unwrap_or(wanted);
+    with_signs(font(found.family))
 }
 
 pub(crate) fn code_font() -> Font {
@@ -36,8 +42,6 @@ pub(crate) fn code_font() -> Font {
 }
 
 fn with_signs(mut font: Font) -> Font {
-    if cfg!(target_os = "linux") {
-        font.fallbacks = Some(FontFallbacks::from_fonts(vec!["superedit signs".into()]));
-    }
+    font.fallbacks = SIGNS.map(|name| FontFallbacks::from_fonts(vec![name.into()]));
     font
 }

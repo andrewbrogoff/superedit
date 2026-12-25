@@ -78,7 +78,7 @@ impl Render for Workspace {
             .flex_col()
             .bg(rgb(theme.panel))
             .text_color(rgb(theme.text))
-            .font(window_font())
+            .font(window_font(cx))
             .text_size(px(13.0))
             .key_context(keys::WORKSPACE)
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
