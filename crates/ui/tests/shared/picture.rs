@@ -50,9 +50,14 @@ pub struct Picture {
 
 impl Studio {
     pub fn new() -> Self {
+        Self::with_fonts(Arc::new(Letters))
+    }
+
+    /// With other fonts than [`Letters`], the characters of the glyphs mean nothing.
+    pub fn with_fonts(fonts: Arc<dyn PlatformTextSystem>) -> Self {
         let picture = Rc::new(RefCell::new(Picture::default()));
         let recorder = picture.clone();
-        let cx = HeadlessAppContext::with_platform(Arc::new(Letters), Arc::new(()), move || {
+        let cx = HeadlessAppContext::with_platform(fonts, Arc::new(()), move || {
             Ok(Some(Box::new(Recorder(recorder.clone()))))
         });
         Self { cx, picture }
@@ -193,6 +198,7 @@ impl PlatformTextSystem for Letters {
     /// Fails for other fonts than that of the window and the one for code.
     fn font_id(&self, font: &Font) -> Result<FontId> {
         assert!([TextStyle::default().font_family, "Geist Mono".into()].contains(&font.family), "{font:?}");
+        assert_eq!(font.fallbacks.is_some(), cfg!(target_os = "linux"), "emoji may be missing: {font:?}");
         Ok(FontId((font.weight > FontWeight::NORMAL).into()))
     }
 

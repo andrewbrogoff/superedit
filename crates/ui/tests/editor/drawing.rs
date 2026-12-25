@@ -7,8 +7,12 @@ use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use ui::Language;
 #[cfg(target_os = "linux")]
 use {
+    crate::picture::Studio,
     crate::screen::{CARET, document},
-    gpui::{Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, prelude::*},
+    gpui::{
+        App, Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, PlatformTextSystem, Window,
+        prelude::*,
+    },
     proptest::prelude::*,
     std::sync::Arc,
     text::{Buffer, Selection},
@@ -272,8 +276,24 @@ thread_local! {
 #[cfg(target_os = "linux")]
 fn with_real_fonts() -> HeadlessAppContext {
     let mut cx = REAL_FONTS.with(|fonts| HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None)));
-    cx.update(|cx| ui::load_font(cx));
+    cx.update(|cx| ui::load_fonts(cx));
     cx
+}
+
+/// GPUI leaves a gap for a sign that it cannot draw, and says nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn signs_and_emoji_are_drawn_with_real_fonts() {
+    for sign in ["❄", "☀", "❄\u{fe0f}", "✔", "⚠", "✂", "♥", "⤴", "😀", "👍🏽", "👩\u{200d}💻", "🇩🇪", "🫨"]
+    {
+        let mut studio = Studio::with_fonts(REAL_FONTS.with(Arc::clone));
+        studio.cx.update(|cx| ui::load_fonts(cx));
+        let open =
+            |_: &mut Window, cx: &mut App| cx.new(|cx| Editor::new(document(Buffer::new(sign).unwrap()), None, cx));
+        let window = studio.cx.open_window(size(px(200.0), px(LINE)), open).unwrap();
+        // The other one is the number of the line.
+        assert_eq!(studio.take_picture(window.into()).glyphs.len(), 2, "{sign}");
+    }
 }
 
 /// Characters that are invisible, combine with others, run from right to left or end a line in some programs.

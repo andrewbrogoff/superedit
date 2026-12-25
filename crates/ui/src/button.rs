@@ -4,6 +4,7 @@
 //! GPUI knows by the `id` of a button whether it is still the same one in the next frame. So it must not depend on what can change,
 //! such as the text. Otherwise the button would lose the keyboard.
 
+use crate::font::window_font;
 use crate::keys;
 use crate::theme::theme;
 use gpui::{
@@ -80,6 +81,7 @@ pub(crate) fn floating(cx: &App) -> Div {
         .border_color(rgb(theme.border))
         .bg(rgb(theme.panel))
         .text_color(rgb(theme.text))
+        .font(window_font())
         .text_size(px(13.0))
 }
 

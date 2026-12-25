@@ -6,6 +6,7 @@
 
 use crate::button::button;
 use crate::document::{Conflict, name_of};
+use crate::font::window_font;
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::rename::files;
 use crate::theme::theme;
@@ -196,6 +197,7 @@ impl Render for Question {
             .justify_center()
             .bg(rgba(0x00000080))
             .text_color(rgb(theme.text))
+            .font(window_font())
             .text_size(px(13.0))
             .child(question)
     }
