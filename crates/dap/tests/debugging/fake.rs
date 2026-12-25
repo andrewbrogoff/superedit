@@ -177,6 +177,11 @@ fn what_an_error_is_called_depends_on_the_debugger() {
     assert_eq!(python(r#"{"reason":"exception","text":"KeyError","description":"'a'"}"#), "KeyError: 'a'");
     assert_eq!(python(r#"{"reason":"exception","text":"MyError","description":""}"#), "MyError");
     assert_eq!(python(r#"{"reason":"exception"}"#), "exception");
+    let without_message =
+        |name| format!(r#"{{"reason":"exception","text":"{name}","description":"exception: no description"}}"#);
+    assert_eq!(python(&without_message("AssertionError")), "AssertionError");
+    assert_eq!(python(&without_message("step")), "an error: \"step\"", "this is no step");
+    assert_eq!(python(r#"{"reason":"step"}"#), "step");
     let lldb = |tricks: &[&str]| launch(tricks).wait_for_stop().1;
     assert_eq!(lldb(&[]), "signal SIGSEGV");
     // The fake adapter gives the place of a panic the number 9.

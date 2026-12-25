@@ -321,10 +321,13 @@ fn a_crash_deep_in_a_recursion_shows_the_newest_functions() {
 #[test]
 fn an_error_that_nobody_handles_pauses_the_program_where_it_happened() {
     let (python, javascript, rust) = (source("error.py"), source("error.js"), source("error.rs"));
+    let thrown = source("thrown.js");
     let built = build(&rust);
     for (adapter, source, program, text, expected) in [
         (debugpy(), &python, python.to_str().unwrap(), "return json.loads", "JSONDecodeError: Expecting value: line 1"),
         (js_debug(), &javascript, javascript.to_str().unwrap(), "const fail", "TypeError: Cannot read properties of"),
+        // This is not the end of a step.
+        (js_debug(), &thrown, thrown.to_str().unwrap(), "throw", "an error: \"step\""),
         (lldb(), &rust, &built, "number.expect", "a panic"),
     ] {
         let mut user = launch(adapter, program, &[], vec![]);

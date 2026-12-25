@@ -419,7 +419,7 @@ impl Debugger {
             Ok(Some(Message::Response { request_seq, success, message, body })) => {
                 if let Some((_, thread, words)) = self.unexplained.take_if(|(number, ..)| *number == request_seq) {
                     let reason = body["exceptionId"].as_str().map_or(words, String::from);
-                    self.tell(Event::Stopped { thread, reason });
+                    self.tell_error(thread, reason);
                 }
                 // An answer that nobody waits for, or a second one, is dropped.
                 if let Some(answer @ None) = self.answers.get_mut(&request_seq) {
@@ -497,28 +497,38 @@ impl Debugger {
     fn stopped(&mut self, connection: usize, body: &Value) {
         let word = |name: &str| body[name].as_str().unwrap_or_default();
         let (reason, details) = (word("reason"), word("description"));
+        let is_error = reason == "exception";
         let thread = body["threadId"].as_i64().unwrap_or_default();
         let ask = |command| json!({ "type": "request", "command": command, "arguments": { "threadId": thread } });
         let has_hit = |place| body["hitBreakpointIds"].as_array().is_some_and(|hit| hit.contains(&json!(place)));
         let reason = match &self.adapter {
             // Such as `sys.exit(3)`. The program ends as it wants to.
-            Adapter::Debugpy(..) if reason == "exception" && word("text") == "SystemExit" => {
+            Adapter::Debugpy(..) if is_error && word("text") == "SystemExit" => {
                 self.post(connection, ask("continue"));
                 return;
             }
+            // This is what it says about an error without a message.
+            Adapter::Debugpy(..) if is_error && details == "exception: no description" => word("text").into(),
             Adapter::Debugpy(..) if !word("text").is_empty() => {
                 [word("text"), details].join(": ").trim_end_matches(": ").into()
             }
-            Adapter::JsDebug(_) if reason == "exception" => {
+            Adapter::JsDebug(_) if is_error => {
                 let question = self.post(connection, ask("exceptionInfo"));
                 self.unexplained = Some((question, thread, details.into()));
                 return;
             }
             Adapter::Lldb(_) if self.panics.is_some_and(has_hit) => "a panic, and the output says why".into(),
             // Only this says which kind of crash it is, such as "signal SIGSEGV".
-            _ if reason == "exception" && !details.is_empty() => details.into(),
+            _ if is_error && !details.is_empty() => details.into(),
             _ => reason.into(),
         };
+        if is_error { self.tell_error(thread, reason) } else { self.tell(Event::Stopped { thread, reason }) }
+    }
+
+    /// A program can call its errors anything. `throw "step"` must not look like the end of a step.
+    fn tell_error(&mut self, thread: i64, error: String) {
+        let is_usual = matches!(error.as_str(), "" | "breakpoint" | "step" | "pause");
+        let reason = if is_usual { format!("an error: \"{error}\"") } else { error };
         self.tell(Event::Stopped { thread, reason });
     }
 
