@@ -6,7 +6,7 @@
 //!
 //! Two rules matter most. Whoever types without looking at the screen must get what they typed. So nothing is closed where that is
 //! doubtful: a missing sign is better than a wrong one. And there is no memory of what the editor has closed. Everything follows from
-//! the text and its tree, which is read again first, see [`Highlighter::read_for_key`]. If there is no tree at all, everything counts as code.
+//! the text and its tree, which is read again first, see [`Highlighter::read_near_carets`]. If there is no tree at all, everything counts as code.
 
 use crate::editor::{Burst, Editor, range_of};
 use crate::highlight::{Highlighter, Language, NEAR};
@@ -71,7 +71,7 @@ impl Editor {
     /// Finds out what is code around the carets as the text is now.
     pub(crate) fn read_code(&mut self) {
         if let Some(highlighter) = &mut self.highlighter {
-            highlighter.read_for_key(&self.document);
+            highlighter.read_near_carets(&self.document);
         }
     }
 }
@@ -193,14 +193,12 @@ impl Highlighter {
     /// Only what lies between the next brackets of another kind matters: `{ foo(|) }` is fine, however many braces are missing.
     fn partner(&self, buffer: &Buffer, pair: &str, caret: usize, typed: usize) -> Partner {
         let near = near(buffer, caret);
-        let (closing, is_all) = unpaired(self.signs(buffer, caret..near.end), pair, true);
-        let has_end = is_all || near.end == buffer.len();
+        let (closing, has_end) = unpaired(self.signs(buffer, caret..near.end), pair, true);
         if closing.len() < typed {
             return Partner::Missing; // Most often. The rest is only read if it matters.
         }
         let before: Vec<_> = self.signs(buffer, near.start..caret).collect();
-        let (mut opened, is_all) = unpaired(before.into_iter().rev(), pair, false);
-        let has_start = is_all || near.start == 0;
+        let (mut opened, has_start) = unpaired(before.into_iter().rev(), pair, false);
         // One that is missing in a line above does not matter here.
         let line_of = |place| buffer.point(place).map(|point| point.line);
         let in_line = opened.iter().filter(|place| line_of(**place) == line_of(caret)).count();
@@ -208,7 +206,7 @@ impl Highlighter {
             opened.truncate(in_line);
         }
         if opened.len() + typed <= closing.len() {
-            return if has_start { Partner::There } else { Partner::Unknown };
+            return if has_start || near.start == 0 { Partner::There } else { Partner::Unknown };
         }
         // Too far away to be searched for, but the tree can know it.
         let is_closed =

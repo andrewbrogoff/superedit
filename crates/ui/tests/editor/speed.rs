@@ -183,7 +183,6 @@ fn typing_in_a_large_document_is_drawn_in_time() {
         ] {
             let name = format!("{what} in {name}");
             let [middle, most] = measure_both(&name, text, &[caret], Some(language), keys, 300, 20);
-            // Only one key in a burst is slow, because the document is not tried again after the first.
             assert!(middle < FRAME / 4 && most < FRAME, "{name}");
         }
     }

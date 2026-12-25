@@ -5,15 +5,14 @@
 //!
 //! Reading a large document takes longer than a frame, so [`Editor`](crate::Editor) does it on another thread. Until the new
 //! tree is ready, [`Highlighter::follow`] moves the old one along with each edit, so that the colours stay on their words.
-//! What must know the code as it is now, such as a typed bracket, calls [`Highlighter::read_for_key`] first.
+//! What must know the code as it is now, such as a typed bracket, calls [`Highlighter::read_near_carets`] first.
 
 use crate::editor::{clip, range_of};
 use crate::walk::Walk;
-use std::cell::Cell;
-use std::ops::{ControlFlow, Range};
+use std::ops::Range;
 use std::{cmp::Reverse, iter, path::Path, sync::OnceLock};
 use text::{Buffer, Change, CommentSigns};
-use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 /// A language that the editor can colour.
 #[expect(missing_docs, reason = "the names say it all")]
@@ -103,11 +102,16 @@ impl Language {
         })
     }
 
-    /// What `parse` needs to read this language.
-    pub(crate) fn parser(self) -> Parser {
+    fn parser(self) -> Parser {
         let mut parser = Parser::new();
         parser.set_language(&self.grammar().language).expect("the grammars fit this version of tree-sitter");
         parser
+    }
+
+    /// Builds the tree of a document. With the moved tree of an older text, it only reads again what changed. `text_from` gives the
+    /// text from an offset on, or a first piece of it. This can take a second for a large document.
+    pub(crate) fn parse<'text>(self, text_from: impl Fn(usize) -> &'text [u8], old: Option<&Tree>) -> Option<Tree> {
+        self.parser().parse_with_options(&mut |offset, _| text_from(offset), old, None)
     }
 
     /// Making sense of a query takes many milliseconds, so it is done once per language, by the first `parse`.
@@ -144,30 +148,6 @@ impl Language {
     }
 }
 
-/// Builds the tree of a document. With the moved tree of an older text, it only reads again what changed. `text_from` gives the text
-/// from an offset on, or a first piece of it.
-///
-/// This can take a second for a large document. So the interface's thread gives it a `limit`, and gets `None` if that is too low.
-/// It counts pieces of work instead of time, so that the same keys do the same on every computer.
-pub(crate) fn parse<'text>(
-    parser: &mut Parser,
-    text_from: impl Fn(usize) -> &'text [u8],
-    old: Option<&Tree>,
-    limit: usize,
-) -> Option<Tree> {
-    let left = Cell::new(limit);
-    let is_late = || {
-        left.set(left.get().saturating_sub(1));
-        left.get() == 0
-    };
-    // A single word or text can be as long as the document. Without more of it, the reader comes to its end.
-    let mut next = |offset, _| if is_late() { &[] } else { text_from(offset) };
-    let mut go_on = |_: &_| if is_late() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) };
-    parser.reset(); // Otherwise it would go on with a text that took too long.
-    let tree = parser.parse_with_options(&mut next, old, Some(ParseOptions::new().progress_callback(&mut go_on)));
-    tree.filter(|_| !is_late())
-}
-
 /// What gives one document its colours.
 pub(crate) struct Highlighter {
     pub language: Language,
@@ -177,14 +157,9 @@ pub(crate) struct Highlighter {
     read_until: usize,
     /// What was read around the carets since then, from top to bottom. Each piece has a tree of its own.
     near: Vec<(Range<usize>, Tree)>,
-    /// Whether the last try to read the document right here took too long. Until another thread has read it, the next one would too.
-    is_slow: bool,
     /// The changes since the other thread began to read. Its tree is moved along with them.
     pub newer: Vec<Change>,
 }
-
-/// How much work the interface's thread may do to read for one key: enough for thousands of lines, and mostly a few milliseconds.
-const MOMENT: usize = 200;
 
 /// How many characters before and as many behind the carets are looked at for one key. Farther away, nobody would see a bracket.
 pub(crate) const NEAR: usize = 20_000;
@@ -200,7 +175,7 @@ const MANY_EDITS: usize = 1000;
 
 impl Highlighter {
     pub fn new(language: Language) -> Self {
-        Self { language, tree: None, read_until: 0, near: Vec::new(), is_slow: false, newer: Vec::new() }
+        Self { language, tree: None, read_until: 0, near: Vec::new(), newer: Vec::new() }
     }
 
     /// Whether the tree belongs to the text as it is now.
@@ -208,22 +183,8 @@ impl Highlighter {
         self.read_until == usize::MAX
     }
 
-    /// Reads right here what has changed since the document was last read. If the limit is too low for that, the old tree stays.
-    fn read(&mut self, buffer: &Buffer, limit: usize) {
-        if self.is_read() {
-            return;
-        }
-        match parse(&mut self.language.parser(), |offset| buffer.piece_at(offset), self.tree.as_ref(), limit) {
-            Some(tree) => drop(self.replace_tree(tree)),
-            None => self.is_slow = true,
-        }
-    }
-
-    /// Reads what one key needs to know. If the document takes too long, that is only the code near each caret.
-    pub fn read_for_key(&mut self, buffer: &Buffer) {
-        if !self.is_slow {
-            self.read(buffer, MOMENT);
-        }
+    /// Reads the code near each caret, so that one key knows it as it is now. Another thread reads the rest, which can take long.
+    pub fn read_near_carets(&mut self, buffer: &Buffer) {
         if self.is_read() || !self.near.is_empty() {
             return;
         }
@@ -234,8 +195,8 @@ impl Highlighter {
             // What was typed at the first caret can begin above its line. For the others that is not known.
             let is_changed = near.is_empty() && caret.saturating_sub(self.read_until) <= NEAR;
             let from = if is_changed { self.read_until.min(caret) } else { caret };
-            if near.last().is_some_and(|(piece, _)| caret < piece.end) {
-                continue; // Two carets in a line.
+            if near.last().is_some_and(|(piece, _)| piece.contains(&caret)) {
+                continue;
             }
             near.extend(self.piece_around(buffer, from..caret).and_then(|piece| {
                 let whole = tree_sitter::Range {
@@ -245,7 +206,7 @@ impl Highlighter {
                     end_point: UNUSED,
                 };
                 parser.set_included_ranges(&[whole]).ok()?;
-                let tree = parse(&mut parser, |offset| buffer.piece_at(offset), None, MOMENT)?;
+                let tree = parser.parse_with_options(&mut |offset, _| buffer.piece_at(offset), None, None)?;
                 Some((piece, tree))
             }));
         }
@@ -266,10 +227,10 @@ impl Highlighter {
             }
         }
         let mut walk = Walk::new(self);
-        let mut text_around = |place: usize| walk.outer_text_around(place.checked_sub(1)?..place + 1);
+        let mut text_around = |place: usize| walk.outer_text_around(place.checked_sub(1)?..place);
         let start = text_around(start).map_or(start, |text| text.start_byte());
         let end = text_around(end).map_or(end, |text| text.end_byte());
-        (end - start <= 2 * NEAR).then_some(start..end)
+        (end - start <= NEAR).then_some(start..end)
     }
 
     /// The tree that knows what is at a place.
@@ -281,7 +242,7 @@ impl Highlighter {
 
     /// Takes a tree of the text as it is now, and returns the old one.
     fn replace_tree(&mut self, tree: Tree) -> Option<Tree> {
-        (self.read_until, self.is_slow, self.near) = (usize::MAX, false, Vec::new());
+        (self.read_until, self.near) = (usize::MAX, Vec::new());
         self.newer.clear();
         self.tree.replace(tree)
     }
@@ -324,7 +285,9 @@ impl Highlighter {
         let text = buffer.text();
         let lines: Vec<_> = buffer.chosen_words().collect();
         let embedded = if self.language == Language::Html {
-            self.read(buffer, usize::MAX);
+            if let Some(tree) = self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref()) {
+                self.replace_tree(tree);
+            }
             self.embedded_code(&text, &lines)
         } else {
             vec![]

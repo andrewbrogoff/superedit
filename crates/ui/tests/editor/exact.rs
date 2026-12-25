@@ -423,7 +423,8 @@ fn result_between_many_lines(language: Language, marked: &str, steps: &[Step]) -
     let mut screen = open(language, [&format!("{far}{before}"), &format!("{behind}\n{far}")]);
     do_quickly(&mut screen, steps);
     let [before, behind] = around_caret(&screen);
-    format!("{}|{}", &before[far.len()..], behind.strip_suffix(&format!("\n{far}")).unwrap())
+    // Nothing is behind the caret if it has gone to the end.
+    format!("{}|{}", &before[far.len()..], behind.strip_suffix(&format!("\n{far}")).unwrap_or(&behind))
 }
 
 /// What stands before and behind the only caret.
@@ -527,13 +528,28 @@ fn a_bracket_in_deeply_nested_code_does_not_take_long() {
     });
 }
 
+/// Ten of these keys take less time than to open the document, so none of them reads all of the comment.
+#[test]
+fn a_bracket_in_a_very_long_comment_does_not_take_long() {
+    let start = Instant::now();
+    let mut screen = open(C, ["/* a", &[&*" b\n".repeat(1_000_000), "*/"].concat()]);
+    let opening = start.elapsed();
+    screen.at_once(|screen, now| {
+        now.key(screen, "("); // Once, the text is copied for the other thread.
+        let start = Instant::now();
+        (0..10).for_each(|_| now.key(screen, "("));
+        assert!(start.elapsed() < opening);
+    });
+    assert_eq!(screen.text()[..17], *"/* a((((((((((( b");
+}
+
 /// Not all of a document is searched for one key. The tree knows some of the rest. Otherwise the closing bracket there is believed.
 #[test]
 fn the_other_bracket_can_be_far_away() {
     let far = "a;\n".repeat(20_000);
     check(Rust, &format!("b {{\n{far}|}}"), &["", "}"], &format!("b {{\n{far}}}|"));
     check(Rust, &format!("b(c, (|)); {far}"), &["", ")"], &format!("b(c, ()|); {far}"));
-    check(Rust, &format!("a |\n{far}}}"), &["", "{"], &format!("a {{|}}\n{far}}}"));
+    check(Rust, &format!("a;\nb |\n{far}}}"), &["", "{"], &format!("a;\nb {{|}}\n{far}}}"));
     check(Rust, &format!("b {{\n{far}a |\n}}"), &["", "{"], &format!("b {{\n{far}a {{|}}\n}}"));
     let near = "a;\n".repeat(5_000);
     check(Rust, &format!("b {{\n{near}  |"), &["", "}"], &format!("b {{\n{near}}}|"));
@@ -601,6 +617,7 @@ fn quick_typing_between_many_lines_sees_what_is_around_it() {
     check(Python, "s = f|\"{n }\"", &[("backspace end left left", "(")], "s = \"{n (|}\"");
     check(Python, "| a()", &[("", "#"), ("end left backspace", "")], "# a|)");
     check(Python, "|a(", &[("", "#"), ("end enter", "")], "#a(\n|");
+    check(Rust, "|", &[("", "x"), ("ctrl-end", "f(a.b(), '\"')")], &format!("x\n{}f(a.b(), '\"')|", many_lines(Rust)));
     // The other bracket is in another line.
     for language in [Python, JavaScript, Rust, C] {
         check(language, "f(\n    |)", &[("", "g(1)")], "f(\n    g(1)|)");
@@ -634,7 +651,7 @@ fn quick_typing_between_many_lines_sees_what_is_around_it() {
 #[test]
 fn quick_typing_between_many_lines_works_with_several_carets() {
     let far = many_lines(Rust);
-    let text = |typed: &str| format!("{far}a({typed}|, {typed}|);\nb = c({typed}|);\n{far}");
+    let text = |typed: &str| format!("{far}a({typed}|, {typed}|);\nb = c({typed}|);\n{far}d({typed}|);\n");
     let mut screen = Screen::with(&text(""), Some(Rust), size(px(800.0), px(10.0 * LINE)));
     do_quickly(&mut screen, &[("", "f(\"(\", ')', g(1))")]);
     assert!(screen.marked() == text("f(\"(\", ')', g(1))"), "{}", &screen.marked()[far.len()..far.len() + 100]);
@@ -670,6 +687,24 @@ fn a_piece_that_is_typed_again_comes_out_as_it_was() {
             if result != [&code[..end], &code[end..]].join("|") {
                 wrong += &format!("{language:?} {piece:?} after {:?}\n", &code[start.saturating_sub(20)..start]);
                 screen = open(*language, [code, ""]);
+            }
+        }
+    }
+    assert!(wrong.lines().count() <= 2, "\n{wrong}");
+}
+
+/// Where two brackets close something side by side, one is taken away and typed again. The one that is left must not stand in for it.
+/// It only does where more of them are open in the lines above, because the missing one could be theirs. That may only become rarer.
+#[test]
+fn a_bracket_beside_the_same_one_is_not_mistaken_for_it() {
+    let mut wrong = String::new();
+    let lines = LINES.iter().flat_map(|(language, lines)| lines.iter().map(move |line| (language, line)));
+    for (language, code) in PIECES.iter().map(|(language, code)| (language, code)).chain(lines) {
+        for place in ["))", "]]", "}}"].iter().flat_map(|pair| code.match_indices(pair)).map(|(place, _)| place) {
+            let mut screen = open(*language, [&code[..place], &code[place + 1..]]);
+            screen.type_text(&code[place..=place]);
+            if screen.text() != *code {
+                wrong += &format!("{language:?} {:?}\n", &code[..place + 2]);
             }
         }
     }
