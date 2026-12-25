@@ -190,9 +190,12 @@ pub enum Event {
         /// What it is doing now.
         state: ToolState,
     },
-    /// The debugged program is running.
+    /// The debugged program is running, or js-debug is, which starts it next. Starts and ends always take turns.
+    ///
+    /// `Breakpoints` of the new program can come before this.
     DebugStarted {
-        /// Its process number, needed to end it if the backend dies. `None` when the debugger does not say.
+        /// The number of its process group, needed to end it if the backend dies. For JavaScript this is js-debug's. `None` when the
+        /// debugger does not say.
         pid: Option<u32>,
     },
     /// Where the debugger really put the breakpoints of one file.
@@ -215,6 +218,9 @@ pub enum Event {
         text: String,
     },
     /// The debugged program ended.
+    ///
+    /// This and other news of an old program can still come after the answer to `OpenFolder` or `Stop`, but all of it comes before
+    /// the next `DebugStarted`. A program is the window's own from the `Done` to its `Launch` until the next `DebugEnded`.
     DebugEnded {
         /// Its exit code, if the debugger said.
         exit: Option<i32>,
@@ -505,7 +511,8 @@ pub enum LineKind {
 /// Something to do with the debugger.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DebugRequest {
-    /// Start a program under the debugger. Answered with `Done`.
+    /// Start a program under the debugger. Answered with `Done` once it runs. Refused while another one runs, so to start it again,
+    /// send `Stop` first. Nobody has to wait for the answer to that.
     Launch(Launch),
     /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
     Breakpoints {

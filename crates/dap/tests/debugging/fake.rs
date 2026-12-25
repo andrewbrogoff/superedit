@@ -9,6 +9,8 @@ use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::sync_channel;
 use std::thread;
+#[cfg(not(windows))]
+use std::time::{Duration, Instant};
 
 fn tool(tricks: &[&str]) -> ToolCommand {
     let args = tricks.iter().map(ToString::to_string).collect();
@@ -68,27 +70,29 @@ proptest! {
     fn each_request_gets_one_answer_and_each_start_one_end(
         tricks in prop::collection::vec((select(&COMMANDS[..]), select(&TRICKS[..])), 0..3),
         requests in prop::collection::vec(select(examples()), 0..8),
-        // Either ask one thing after another, or everything at once and stop while most of it is waiting.
-        patient in any::<bool>(),
+        // Ask one thing after another, or everything at once and stop while most of it is waiting, or even do that during the launch.
+        haste in 0..3,
     ) {
         let tricks: Vec<_> = tricks.iter().map(|(command, trick)| format!("{command}:{trick}")).collect();
         let tricks: Vec<_> = tricks.iter().map(String::as_str).collect();
-        let (answers, events, launched) = match User::launch(fake(&tricks), program()) {
-            Ok(mut user) => {
-                let mut sent = Vec::new();
-                for request in requests {
-                    if patient {
-                        let _ = user.ask(request);
-                    } else {
-                        sent.push(user.send(request));
-                    }
-                }
-                let (answers, events) = user.stop();
-                prop_assert_eq!(answers.iter().map(|(id, _)| *id).collect::<Vec<_>>(), sent);
-                (answers, events, true)
-            }
-            Err((_, events)) => (vec![], events, false),
+        let mut user = User::start(fake(&tricks), program());
+        let mut sent = Vec::new();
+        let launched = if haste == 2 {
+            sent.push(0);
+            None
+        } else {
+            Some(user.answer(0).is_ok())
         };
+        for request in requests {
+            if haste == 0 {
+                let _ = user.ask(request);
+            } else {
+                sent.push(user.send(request));
+            }
+        }
+        let (answers, events) = user.stop();
+        prop_assert_eq!(answers.iter().map(|(id, _)| *id).collect::<Vec<_>>(), sent);
+        let launched = launched.unwrap_or_else(|| answers[0].1.is_ok());
         let starts = events.iter().filter(|event| matches!(event, Event::DebugStarted { .. })).count();
         let ends = events.iter().filter(|event| matches!(event, Event::DebugEnded { .. })).count();
         prop_assert!(starts == ends && starts <= 1 && (starts == 1 || !launched), "{:?} {:?}", answers, events);
@@ -141,6 +145,7 @@ fn nothing_comes_after_the_end() {
     // This adapter tells the end first. Then it answers, and even says that the program has stopped.
     let mut user = launch(&["continue:end"]);
     let step = DebugRequest::Step { thread: 7, step: Step::Continue };
+    assert!(!user.has_ended());
     assert_eq!(user.ask(step.clone()), Ok(Response::Done), "the program did run on, to its end");
     // Windows calls this crash 0xC0000005.
     assert_eq!(user.wait_for_end(), Some(-1_073_741_819));
@@ -156,22 +161,73 @@ fn a_launch_that_fails_gives_the_reason_and_no_events() {
     let because = |text: &str| Failure::Failed(text.into());
     assert_eq!(reason(&["launch:refuse"]), (because("I refuse"), vec![]));
     assert_eq!(reason(&["launch:early", "configurationDone:refuse"]).0, because("I refuse"));
-    assert_eq!(reason(&["initialize:die"]), (because("the debugger stopped working\nI feel unwell"), vec![]));
+    for trick in ["initialize:die", "initialize:die first"] {
+        assert_eq!(reason(&[trick]), (because("the debugger stopped working\nI feel unwell"), vec![]));
+    }
     let damaged = reason(&["initialize:damage"]);
     assert!(format!("{damaged:?}").contains("the debugger sent something we cannot read"), "{damaged:?}");
 
     let missing = ToolCommand { program: "no-such-debugger".into(), args: vec![] };
-    let (Failure::Failed(reason), _) = User::launch(Adapter::Lldb(missing), program()).err().unwrap() else { panic!() };
+    let mut user = User::start(Adapter::Lldb(missing), program());
+    // The user pressed the key twice.
+    let second = user.send(DebugRequest::Launch(program()));
+    let Err(Failure::Failed(reason)) = user.answer(0) else { panic!() };
     assert!(reason.starts_with("could not start no-such-debugger: "), "{reason}");
+    assert_eq!(user.answer(second), failed(&reason));
+    assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed(&reason));
 }
 
 /// Its first connection has started the program when it asks for the second, here with nonsense, and does not get it.
 #[test]
 fn js_debug_can_fail_after_the_program_has_started() {
-    let adapter = Adapter::JsDebug(tool(&["launch:strange", "startDebugging:accept"]));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // js-debug says that all is over, but it does not know everything that the program has started.
+    let helper = format!("helper:{}", listener.local_addr().unwrap());
+    let adapter = Adapter::JsDebug(tool(&["launch:strange", "startDebugging:accept", "terminate:end", &helper]));
     let events = User::launch(adapter, program()).err().unwrap().1;
-    assert_eq!(events[0], Event::DebugStarted { pid: None });
+    assert!(matches!(events[0], Event::DebugStarted { pid: Some(_) }), "{events:?}");
     last_event_is_the_end(&events);
+    let mut helper = accept(&listener);
+    // Windows can lose this when the helper is killed.
+    let _ = helper.read(&mut [0; 4]);
+    expect_end(helper);
+}
+
+/// The user need not wait until the adapter's time is over.
+#[test]
+fn a_launch_can_be_stopped_while_the_adapter_keeps_it_waiting() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut adapters: Vec<_> = ["initialize:freeze", "launch:freeze", "configurationDone:freeze"]
+        .map(|freeze| fake(&[freeze, &format!("program:{address}")]))
+        .into();
+    // This one never says where it waits for connections.
+    adapters.push(Adapter::JsDebug(tool(&[&format!("silent:{address}")])));
+    for adapter in adapters {
+        let is_js_debug = matches!(adapter, Adapter::JsDebug(_));
+        let mut user = User::start(adapter, program());
+        let adapter = accept(&listener);
+        let (stack, stop) = (user.send(DebugRequest::Stack { thread: 7 }), user.send(DebugRequest::Stop));
+        let (answers, events) = user.stop();
+        // If the session had waited until the adapter's time was over, the reason would say so.
+        let stopped = || failed("the program was stopped");
+        assert_eq!(answers, [(0, stopped()), (stack, stopped()), (stop, Ok(Response::Done))]);
+        // js-debug has a number that somebody must know from the start.
+        let has_started = events.iter().any(|event| matches!(event, Event::DebugStarted { .. }));
+        assert_eq!(has_started, is_js_debug, "{events:?}");
+        expect_end(adapter);
+    }
+}
+
+/// Python says so itself, but not what to do about it.
+#[test]
+fn a_python_without_debugpy_gives_a_hint() {
+    let reason = User::launch(Adapter::Debugpy(tool(&["initialize:die"]), None), program()).err().unwrap().0;
+    let Failure::Failed(reason) = reason else { panic!("{reason:?}") };
+    assert!(reason.contains("I feel unwell") && reason.contains("pip install debugpy"), "{reason}");
+    // Later, something else must be wrong.
+    let mut user = User::launch(Adapter::Debugpy(tool(&["stackTrace:die"]), None), program()).ok().unwrap();
+    assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed("the debugger stopped working\nI feel unwell"));
 }
 
 /// Some versions of lldb-dap do it in this order.
@@ -206,6 +262,20 @@ fn an_adapter_that_dies_takes_its_program_along() {
     let reason = failed("the debugger stopped working\nI feel unwell");
     assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), reason);
     expect_end(program);
+}
+
+/// The helper holds the error output open, so nobody hears that the adapter's last words are over.
+///
+/// Not on Windows, for the same reason as above.
+#[test]
+#[cfg(not(windows))]
+fn an_adapter_that_dies_is_believed_while_its_helper_lives() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut user = launch(&[&format!("helper:{}", listener.local_addr().unwrap()), "stackTrace:die"]);
+    let _helper = accept(&listener);
+    let start = Instant::now();
+    assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed("the debugger stopped working\nI feel unwell"));
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
 }
 
 /// The debugger holds the program, so neither ends by itself.
@@ -258,7 +328,7 @@ fn a_reported_program_is_left_alone_only_if_it_is_known_to_be_a_stranger() {
     let program = env!("CARGO_BIN_EXE_fake_adapter");
 
     let mut stranger = Command::new(program);
-    let mut stranger = stranger.args(["run in a new session", &address]).stdout(Stdio::null()).spawn().unwrap();
+    let mut stranger = stranger.args(["--run in a new session", &address]).stdout(Stdio::null()).spawn().unwrap();
     let mut connection = accept(&listener);
     connection.read_exact(&mut [0; 4]).unwrap();
     launch(&[&format!("pid:{}", stranger.id())]).stop();
@@ -268,7 +338,7 @@ fn a_reported_program_is_left_alone_only_if_it_is_known_to_be_a_stranger() {
 
     // The first program of this group, a shell, is gone. So its session is not known.
     let mut first = Command::new("sh");
-    first.args(["-c", r#""$0" run "$1" &"#, program, &address]).process_group(0).stdout(Stdio::null());
+    first.args(["-c", r#""$0" --run "$1" &"#, program, &address]).process_group(0).stdout(Stdio::null());
     let mut first = first.spawn().unwrap();
     first.wait().unwrap();
     let mut child = accept(&listener);

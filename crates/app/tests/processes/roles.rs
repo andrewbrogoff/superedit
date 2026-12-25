@@ -118,7 +118,7 @@ pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
             }
             "debugpy" => {
                 let tool = command("python", &["-P", "-m", "debugpy.adapter"]);
-                endings.push(debug(Adapter::Debugpy(tool), &program_of_dap("endless.py"), output.clone()));
+                endings.push(debug(Adapter::Debugpy(tool, None), &program_of_dap("endless.py"), output.clone()));
             }
             "js-debug" => {
                 let script = env::var("SUPEREDIT_JS_DEBUG").expect("SUPEREDIT_JS_DEBUG names dapDebugServer.js");
@@ -192,8 +192,12 @@ fn debug(
     let launch = Launch { program: program.into(), args, cwd, breakpoints: Vec::new() };
     let (send, messages) = mpsc::sync_channel(100);
     // It fails when the interface is gone.
-    let news = thread::spawn(move || messages.into_iter().for_each(|message| drop(output(&message))));
-    let session = dap::Session::launch(adapter, launch, send).unwrap();
+    let news = thread::spawn(move || {
+        // The interface did not ask for the program, so it must not see the answer.
+        let events = messages.into_iter().filter(|message| matches!(message, ToUi::Event(_)));
+        events.for_each(|event| drop(output(&event)));
+    });
+    let session = dap::Session::launch(0, adapter, launch, send);
     Box::new(|| {
         session.stop();
         news.join().unwrap();

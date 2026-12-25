@@ -1,9 +1,17 @@
 //! What can only be shown with a backend in a process of its own: being killed, frozen, or started with other settings.
 //!
-//! Cargo runs this file as a plain program. With an argument it is the backend, and without one it is the test.
+//! Cargo runs this file as a plain program. Its first argument can make it the backend or a debugger. Otherwise it is the test, also
+//! with a filter such as `debugger` that Cargo passes on.
 
+mod debug;
+#[path = "../../dap/tests/support/fake_adapter.rs"]
+mod fake_debugger;
+#[allow(dead_code, reason = "most of it is for the tests of language servers alone")]
+#[path = "language/fake.rs"]
+mod fake_server;
 mod git;
 mod support;
+mod together;
 
 use protocol::{
     DebugRequest, Event, Failure, GitRequest, LanguageAsk, Place, Request, Response, ToBackend, ToolState, frame,
@@ -19,8 +27,10 @@ use text::Point;
 fn main() {
     let arguments: Vec<_> = env::args().skip(1).collect();
     match &arguments[..] {
-        [role] if role == "backend" => support::run_backend(io::stdin(), io::stdout()).unwrap(),
+        [role] if role == "--backend" => support::run_backend(io::stdin(), io::stdout()).unwrap(),
         [role, name] if role == "find" => println!("{:?}", backend::find_tool(name, &["--stdio"])),
+        // `--run` is a program that the debugger starts.
+        [role, ..] if role == "--debugger" || role.starts_with("--run") => fake_debugger::main(),
         _ => run_tests(),
     }
 }
@@ -29,8 +39,19 @@ fn run_tests() {
     let mut tests: Vec<(&str, fn())> = vec![
         ("a_backend_killed_while_saving_leaves_the_old_file_or_the_new_one", killed_while_saving),
         ("tools_are_found_on_path_or_in_the_users_settings", finding_tools),
+        ("programs_are_debugged_one_after_another", debug::one_after_another),
+        ("a_program_starts_only_after_the_end_of_the_old_one", debug::during_the_end),
+        ("starts_and_ends_of_programs_take_turns_whatever_is_asked", debug::any_order),
+        ("a_stuck_debugger_holds_up_nothing_else_and_can_be_stopped", debug::stuck_debuggers),
+        ("the_end_of_the_backend_ends_the_debugged_program", debug::end_of_the_backend),
+        ("a_missing_debugger_is_explained", debug::missing_debuggers),
+        ("a_breakpoint_stops_in_all_six_languages", debug::all_six_languages),
+        ("a_python_program_runs_in_the_nearest_environment", debug::python_environments),
+        ("a_javascript_program_ends_even_if_its_debugger_is_lost", debug::lost_js_debug),
         ("tools_are_refused_until_the_open_folder_is_trusted", tools_need_trust),
         ("the_backend_ends_within_five_seconds_even_if_its_workers_are_stuck", stuck_workers),
+        ("the_backend_ends_in_time_while_all_tools_are_stuck", together::end_of_all),
+        ("another_folder_or_less_trust_waits_for_no_stuck_tool", together::other_folder),
     ];
     tests.extend(git::TESTS);
     if cfg!(unix) {
@@ -54,7 +75,7 @@ fn this_program() -> Command {
 }
 
 fn start_backend() -> (Child, Interface) {
-    start(this_program().arg("backend"))
+    start(this_program().arg("--backend"))
 }
 
 fn start(program: &mut Command) -> (Child, Interface) {
@@ -97,7 +118,7 @@ fn tools_need_trust() {
     let [language, git, debug] = answers(&mut interface);
     assert_eq!(language, Err(Failure::Stale), "the document is not open");
     assert_eq!(git, Ok(Response::Status { branch: "main".into(), files: vec![] }));
-    assert!(matches!(debug, Err(Failure::Unsupported(_))), "{debug:?}");
+    assert_eq!(debug, Ok(Response::Done));
     // Trust belongs to one folder. It does not carry over to the next.
     interface.open(&stranger, false);
     assert_eq!(answers(&mut interface), refused);
@@ -308,7 +329,7 @@ fn foreign_group() {
     use std::os::unix::fs::PermissionsExt;
     let folder = empty_folder("foreign-group");
     let (child, mut interface) =
-        start(Command::new("unshare").arg("--user").arg(env::current_exe().unwrap()).arg("backend"));
+        start(Command::new("unshare").arg("--user").arg(env::current_exe().unwrap()).arg("--backend"));
     for (before, after) in [(0o660, 0o600), (0o775, 0o755), (0o600, 0o600), (0o604, 0o600)] {
         let file = folder.join(format!("{before:o}"));
         fs::write(&file, "old").unwrap();
