@@ -218,7 +218,7 @@ impl<'a> Moves<'a> {
         // Another program may have swapped `line1` and `line2`. The smallest edit that does it leaves the first letters alone.
         let changes_lines = |(edit, removed): (&Edit, &String)| {
             let is_behind =
-                edit.range.start > place && line_of(moved(edit.range.start, edits, false), self.text) == line;
+                edit.range.start >= place && line_of(moved(edit.range.start, edits, false), self.text) == line;
             is_behind && [removed, &edit.insert].iter().any(|text| text.contains(['\n', '\r']))
         };
         let is_replaced = edits.iter().any(|edit| edit.range.contains(&place));

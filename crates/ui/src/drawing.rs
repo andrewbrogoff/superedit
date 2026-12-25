@@ -45,6 +45,8 @@ const CARET_WIDTH: Pixels = px(2.0);
 pub(crate) struct Screen {
     /// The part of the window that shows text, to the right of the line numbers.
     pub area: Bounds<Pixels>,
+    /// The part with the line numbers. A field has none, so there it is less than empty.
+    numbers: Bounds<Pixels>,
     pub line_height: Pixels,
     /// The version of the text that was drawn.
     version: u64,
@@ -79,10 +81,9 @@ impl Screen {
     }
 
     /// The line whose number is at a place.
-    pub fn number_at(&self, place: Point<Pixels>, window: &Window) -> Option<u32> {
-        let is_beside = |row: &&Row| row.top <= place.y && place.y < row.top + self.line_height;
-        let is_number = place.x < self.area.left() - column_width(window);
-        self.rows.iter().find(is_beside).filter(|_| is_number).map(|row| row.number)
+    pub fn number_at(&self, place: Point<Pixels>) -> Option<u32> {
+        let is_beside = |row: &&Row| (row.top..row.top + self.line_height).contains(&place.y);
+        self.rows.iter().find(is_beside).filter(|_| self.numbers.contains(&place)).map(|row| row.number)
     }
 
     /// Returns the line at a height. Above and below the text it is the nearest line in view.
@@ -179,14 +180,14 @@ impl Editor {
         // One column more than the text, so that a caret at the end is in view too.
         let width_of = |row: &Row| row.line.width() + column * (row.mark().chars().count() + 1) as f32;
         let widest = rows.iter().map(width_of).max().unwrap_or_default();
-        self.screen = Screen { area, line_height, version: self.document.version(), rows, left: px(0.0) };
+        let numbers = Bounds::from_corners(bounds.origin, point(area.left() - column, bounds.bottom()));
+        self.screen = Screen { area, numbers, line_height, version: self.document.version(), rows, left: px(0.0) };
         if reveal && let Some(place) = self.screen.place_of(lead) {
             let x = place.x - area.left();
             self.left = self.left.max(x + column - area.size.width).min(x);
         }
         self.left = self.left.min(widest - area.size.width).max(px(0.0));
         self.screen.left = self.left;
-        let numbers = Bounds::from_corners(bounds.origin, point(area.left() - column, bounds.bottom()));
         window.insert_hitbox(numbers, HitboxBehavior::Normal)
     }
 
