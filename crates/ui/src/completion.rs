@@ -14,7 +14,7 @@ use crate::workspace::Workspace;
 use gpui::{Context, Entity, EntityId, Window};
 use protocol::{Completion, Failure, LanguageAsk, Response};
 use std::{cmp::Ordering, collections::HashSet, ops::Range};
-use text::{Buffer, Edit, MAX_BYTES};
+use text::{Edit, MAX_BYTES};
 
 /// The questions that are still to be asked.
 #[derive(Default)]
@@ -119,14 +119,6 @@ pub(crate) fn is_in_name(character: char) -> bool {
 pub(crate) fn last_name(text: &str) -> &str {
     let before = text.trim_end_matches(is_in_name);
     &text[before.len()..]
-}
-
-/// Whether a place has letters of one name on both sides.
-fn is_in_middle(text: &Buffer, place: usize) -> bool {
-    let character = |ranges: [Range<usize>; 4]| ranges.into_iter().find_map(|range| text.slice(range));
-    let before = character([1, 2, 3, 4].map(|length| place.saturating_sub(length)..place));
-    let after = character([1, 2, 3, 4].map(|length| place..place + length));
-    [before, after].iter().all(|text| text.as_ref().is_some_and(|text| text.contains(is_in_name)))
 }
 
 /// The rule for when suggestions appear by themselves: in a name, and where the name of a member must follow. `line` is what stands
@@ -297,7 +289,7 @@ impl Workspace {
 impl Editor {
     /// Makes the edits of a suggestion as one undo step. Returns false if they would change nothing.
     ///
-    /// Other carets get the same text if they are in the same name. The import is added only once.
+    /// Other carets get the same text if they are at the same place in the same name. The import is added only once.
     fn complete(
         &mut self,
         suggestion: &Suggestion,
@@ -327,8 +319,11 @@ impl Editor {
         let touches_main = |edit: &Edit| edit.range.end == main.range.start || main.range.end == edit.range.start;
         let is_about_name = !edits.iter().any(|edit| !edit.range.is_empty() && *edit != main && touches_main(edit));
         let old = document.slice(main.range.clone());
-        // Whether a range starts or ends in the middle of a name.
-        let cuts = |range: &Range<usize>| [range.start, range.end].map(|place| is_in_middle(document, place));
+        let in_name = |caret: usize| {
+            let name = self.name_at(caret);
+            (caret - name.start, document.slice(name))
+        };
+        let main_in_name = in_name(at);
         let mut carets = document.selections().to_vec();
         let mut others: Vec<Range<usize>> = Vec::new();
         for selection in &mut carets {
@@ -344,7 +339,7 @@ impl Editor {
                 && selection.anchor == selection.head
                 && is_free
                 && document.slice(range.clone()) == old
-                && cuts(&range) == cuts(&main.range)
+                && in_name(selection.head) == main_in_name
             {
                 *selection = caret(range.end);
                 others.push(range);

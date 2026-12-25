@@ -43,7 +43,7 @@ impl Workspace {
             return self.note(spot, "The last rename is still going on.".into(), cx);
         }
         let Some(editor) = self.editor() else { return };
-        let name = editor.read(cx).name_at_caret();
+        let name = editor.read(cx).name_at(spot.selection.head);
         if name.is_empty() {
             return self.note(spot, "There is no name here.".into(), cx);
         }
@@ -155,9 +155,8 @@ async fn change_files(
 }
 
 impl Editor {
-    /// The name that the caret is in or beside. It can be empty.
-    fn name_at_caret(&self) -> Range<usize> {
-        let caret = self.lead().head;
+    /// The name that a caret is in or beside. It can be empty.
+    pub(crate) fn name_at(&self, caret: usize) -> Range<usize> {
         let line = self.whole_line(self.line_of(caret));
         let part = |range| self.document.slice(range).expect("the caret is in its line");
         let (before, after) = (part(line.start..caret), part(caret..line.end));

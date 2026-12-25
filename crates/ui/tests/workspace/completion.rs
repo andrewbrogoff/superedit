@@ -448,6 +448,35 @@ fn another_name_is_left_alone() {
     assert_eq!(fake.questions()[0].0.point, Point { line: 0, utf16: 4 });
     fake.answer(suggest((1, 4), &["print"]), &mut screen);
     screen.press("enter").shows(" print\nxpri\n prix");
+    // Here the edit itself has nothing of the name in it.
+    for (text, keys, at, insert, after) in [
+        ("pri\nxyz", "", 3, "nt", "print\nxyz"),
+        ("prx\npry", "left", 2, "int", "printx\npry"),
+        ("pri\npri", "", 3, "nt", "print\nprint"),
+    ] {
+        let (fake, mut screen) = open(text);
+        if !keys.is_empty() {
+            screen.press(keys);
+        }
+        screen.press("ctrl ctrl-up ctrl-space");
+        let rest = Completion { edits: vec![edit(0, (at, at), insert)], ..suggestion(0, (0, 0), "print") };
+        fake.answer(Ok(Response::Completions(vec![rest])), &mut screen);
+        screen.press("enter").shows(after);
+    }
+}
+
+/// The caret is elsewhere already, so the edits of the list would change the wrong text.
+#[test]
+fn a_click_after_the_caret_has_moved_changes_nothing() {
+    for key in ["ctrl-end", "home"] {
+        let (fake, mut screen) = open("x = pri\nmore()");
+        screen.press("up end ctrl-space");
+        fake.answer(suggest((4, 7), &["print"]), &mut screen);
+        lists(&mut screen, &["print"]);
+        screen.press_and_click(key, "chosen:print:");
+        screen.shows("x = pri\nmore()");
+        lists(&mut screen, &[]);
+    }
 }
 
 #[test]
