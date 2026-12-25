@@ -116,7 +116,19 @@ fn they_follow_what_the_user_does_to_the_lines() {
         ("end shift-down delete", &["one", "three", "four", "five"]),
         ("down shift-end delete", &["one", "", "three", "four", "five"]),
         ("down shift-down shift-down delete", &["one", "four", "five"]),
-        ("down shift-down delete ctrl-z", &["one", "three", "four", "five"]),
+        // Undo brings back those that the edit has taken away, also after several steps, or many keys that are one step.
+        ("down shift-down delete ctrl-z", &["one", "two", "three", "four", "five"]),
+        ("down backspace ctrl-z", &["one", "two", "three", "four", "five"]),
+        ("down right right backspace backspace backspace ctrl-z", &["one", "two", "three", "four", "five"]),
+        ("ctrl-a x ctrl-z", &["one", "two", "three", "four", "five"]),
+        ("down ctrl-y ctrl-y x ctrl-z ctrl-z ctrl-z", &["one", "two", "three", "four", "five"]),
+        ("down ctrl-y ctrl-y ctrl-z", &["one", "three", "four", "five"]),
+        ("down ctrl-y ctrl-z ctrl-shift-z", &["one", "three", "four", "five"]),
+        ("down ctrl-y ctrl-z ctrl-shift-z ctrl-z", &["one", "two", "three", "four", "five"]),
+        // But not one that the user has removed since, and one that was set since stays.
+        ("down ctrl-y ctrl-f8 ctrl-z", &["one", "two", "four", "five"]),
+        ("down ctrl-f8 ctrl-y ctrl-f8 ctrl-f8 ctrl-z", &["one", "three", "four", "five"]),
+        ("down down ctrl-f8 up ctrl-y ctrl-f8 ctrl-z", &["one", "two", "three", "four", "five"]),
         ("down shift-end x", &["one", "x", "three", "four", "five"]),
     ];
     for (keys, expected) in steps {
@@ -126,6 +138,32 @@ fn they_follow_what_the_user_does_to_the_lines() {
         }
         screen.press(keys);
         assert_eq!(marked(&screen), *expected, "{keys}");
+        assert!(
+            !keys.ends_with("ctrl-z") || screen.breakpoints().len() == expected.len(),
+            "{keys}: one is there twice"
+        );
+    }
+}
+
+/// The text cannot tell which of them is gone, but the place of the edit does.
+#[test]
+fn of_two_equal_lines_the_deleted_one_loses_its_breakpoint() {
+    let steps: &[(&str, u32, &str, &[u32])] = &[
+        ("  go()\n  go()\nend", 0, "ctrl-y", &[]),
+        ("  go()\n  go()\nend", 1, "ctrl-y", &[0]),
+        ("go()\r\ngo()", 1, "ctrl-end ctrl-y", &[]),
+        ("go()\ngo()\ngo()\ngo()", 2, "end shift-down delete", &[1]),
+        ("go()\ngo()\ngo()\ngo()", 1, "end shift-down delete", &[]),
+        ("\n\nend", 0, "ctrl-y", &[]),
+        // What is left of the line stands somewhere else.
+        ("a\nabc", 1, "end shift-down delete", &[0]),
+        ("  go()\n  go()\nend", 0, "right right shift-down delete", &[0]),
+    ];
+    for (text, line, keys, expected) in steps {
+        let (_fake, mut screen) = open(text);
+        click_number(&mut screen, *line);
+        screen.press(keys);
+        assert_eq!(screen.breakpoints(), *expected, "{keys} in {text:?} leaves {:?}", screen.text());
     }
 }
 

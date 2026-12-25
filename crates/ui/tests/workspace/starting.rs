@@ -10,6 +10,9 @@ use std::time::{Duration, SystemTime};
 const START: &str = "shift-f9";
 const STOP: &str = "ctrl-f2";
 
+/// What the status line says about a breakpoint.
+const REFUSED: &str = "breakpoint:The debugger has no place for this breakpoint yet";
+
 /// Opens a window with these files in front, the last one before the others.
 fn open(files: &[&str]) -> (Fake, Screen) {
     let all: Vec<_> = files.iter().map(|name| (*name, "one\ntwo\nthree\n")).collect();
@@ -62,12 +65,14 @@ fn it_starts_the_file_in_front_with_all_breakpoints() {
     }
     assert!(screen.sees("program:main.py"));
     screen.press(START);
+    fake.work(&mut screen);
     assert_eq!(fake.debugging(), [launch_of("main.py", &[("main.py", &[0]), ("a.py", &[2])])]);
     assert!(screen.sees("program is:Starting…"));
     runs(&fake, &mut screen);
     fake.say(Event::DebugEnded { exit: Some(3) }, &mut screen);
     assert!(screen.sees("program is:Ended with exit code 3"));
     screen.press(START);
+    fake.work(&mut screen);
     fake.say(Event::DebugStarted { pid: None }, &mut screen);
     fake.say(Event::DebugEnded { exit: None }, &mut screen);
     assert!(screen.sees("program is:Ended"));
@@ -377,7 +382,7 @@ fn breakpoints_reach_a_running_program_and_say_where_the_debugger_put_them() {
     screen.press(START);
     let lines = |lines: &[Option<u32>]| Event::Breakpoints { path: path("main.py"), lines: lines.to_vec() };
     fake.say(lines(&[None]), &mut screen);
-    let refused = "breakpoint:The debugger has found no code for this breakpoint";
+    let refused = REFUSED;
     assert!(screen.sees(refused), "it may still find it when the program has loaded more");
     screen.press("down");
     assert!(!screen.sees(refused), "the caret is elsewhere");
@@ -393,10 +398,15 @@ fn breakpoints_reach_a_running_program_and_say_where_the_debugger_put_them() {
     assert_eq!(fake.debugging(), [sent(&[1, 2]), sent(&[1]), sent(&[1, 0])]);
     // This answers the first of three. It has as many lines as the last, but means others.
     fake.say(lines(&[None, None]), &mut screen);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
     assert!(!screen.sees(refused));
-    for _ in 0..3 {
-        fake.answer_debugging(Ok(Response::Done), &mut screen);
-    }
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    // The debugger may change its mind about an older list at any time. Only what comes last before the last answer counts.
+    fake.say(lines(&[None, None]), &mut screen);
+    assert!(!screen.sees(refused));
+    fake.say(lines(&[Some(1), Some(0)]), &mut screen);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    assert!(!screen.sees(refused));
     fake.say(lines(&[Some(1), None]), &mut screen);
     assert!(screen.sees(refused));
 
@@ -422,6 +432,7 @@ fn breakpoints_of_a_closed_file_go_along_with_what_others_do_to_it() {
     fake.write("other.py", Some(&format!("new\n{}", fake.read("other.py").unwrap())));
     fake.work(&mut screen);
     screen.press(START);
+    fake.work(&mut screen);
     assert_eq!(fake.debugging(), [launch_of("main.py", &[("other.py", &[1])])]);
 }
 
@@ -431,6 +442,7 @@ fn breakpoints_of_a_closed_file_are_placed_too() {
     screen.press("alt-left ctrl-f8 ctrl-f4");
     fake.work(&mut screen);
     screen.press(START);
+    fake.work(&mut screen);
     let lines = |lines: &[Option<u32>]| Event::Breakpoints { path: path("other.py"), lines: lines.to_vec() };
     fake.say(lines(&[Some(2)]), &mut screen);
     screen.double_click("tree:other.py");
@@ -445,7 +457,191 @@ fn breakpoints_of_a_closed_file_are_placed_too() {
     fake.work(&mut screen);
     screen.press("down down");
     assert_eq!(screen.breakpoints(), [2]);
-    assert!(!screen.sees("breakpoint:The debugger has found no code for this breakpoint"));
+    assert!(!screen.sees(REFUSED));
+}
+
+/// Line 2 was marked, and is line 3 only in the text that was not saved.
+#[test]
+fn it_waits_until_files_with_breakpoints_are_read() {
+    let (fake, mut screen) = open(&["other.py", "main.py"]);
+    screen.press("alt-left down ctrl-f8 up enter ctrl-f4").click("button:Discard").press(START);
+    assert_eq!(fake.debugging(), []);
+    assert!(screen.sees("program is:Starting…"));
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), [launch_of("main.py", &[("other.py", &[1])])]);
+
+    // A file that is gone keeps nobody waiting. The same with one that has a tab.
+    screen.press(STOP);
+    fake.write("other.py", None);
+    fake.write("main.py", Some("new\none\n"));
+    fake.look_for_changes();
+    while fake.tell(false) {}
+    screen.cx.run_until_parked();
+    screen.press("ctrl-f8").press(START);
+    let before = fake.debugging().len();
+    fake.work(&mut screen);
+    let asked = fake.debugging();
+    assert_eq!(asked[before..], [launch_of("main.py", &[("main.py", &[1]), ("other.py", &[1])])]);
+}
+
+/// The debugger counts the lines of the file as it was at the start.
+#[test]
+fn breakpoints_of_a_closed_file_are_not_placed_after_a_change() {
+    let (fake, mut screen) = open(&["other.py", "main.py"]);
+    screen.press("alt-left down ctrl-f8 ctrl-f4");
+    fake.work(&mut screen);
+    screen.press(START);
+    fake.work(&mut screen);
+    fake.write("other.py", Some("new\none\ntwo\nthree\n"));
+    fake.work(&mut screen);
+    fake.say(Event::Breakpoints { path: path("other.py"), lines: vec![Some(1)] }, &mut screen);
+    screen.double_click("tree:other.py");
+    fake.work(&mut screen);
+    assert_eq!(screen.breakpoints(), [2]);
+}
+
+#[test]
+fn news_about_the_breakpoints_of_an_earlier_program_change_nothing() {
+    let (fake, mut screen) = open(&["main.py"]);
+    let lines = |lines: &[Option<u32>]| Event::Breakpoints { path: path("main.py"), lines: lines.to_vec() };
+    screen.press("ctrl-f8").press(START);
+    runs(&fake, &mut screen);
+    screen.press("ctrl-f8 down ctrl-f8").press(STOP).press(START);
+    fake.work(&mut screen);
+    fake.say(lines(&[Some(2)]), &mut screen);
+    assert_eq!(screen.breakpoints(), [1]);
+    for _ in 0..2 {
+        fake.answer_debugging(Err(Failure::Failed("the program was stopped".into())), &mut screen);
+    }
+    fake.say(lines(&[None]), &mut screen);
+    assert!(!screen.sees(REFUSED) && !screen.sees("button:Dismiss"));
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    fake.say(lines(&[Some(2)]), &mut screen);
+    assert_eq!(screen.breakpoints(), [2], "this is about the new one");
+
+    // The first one was stopped before it ran.
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.press("ctrl-f8").press(START).press(STOP).press("ctrl-f8 down ctrl-f8").press(START);
+    fake.say(lines(&[Some(2)]), &mut screen);
+    assert_eq!(screen.breakpoints(), [1]);
+}
+
+#[test]
+fn the_user_hears_that_breakpoints_could_not_be_changed() {
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.press(START);
+    runs(&fake, &mut screen);
+    screen.press("ctrl-f8 down ctrl-f8");
+    let failure = || Err(Failure::Failed("no".into()));
+    fake.answer_debugging(failure(), &mut screen);
+    assert!(!screen.sees("button:Dismiss"), "the second list has all of them");
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    assert!(!screen.sees("button:Dismiss") && !screen.sees(REFUSED));
+    screen.press("down ctrl-f8");
+    fake.answer_debugging(failure(), &mut screen);
+    assert!(screen.sees("notice:The breakpoints of main.py were not changed: no") && screen.sees(REFUSED));
+}
+
+/// Whatever comes late, it must not bring the program back.
+#[test]
+fn news_after_the_end_of_a_program_change_nothing() {
+    let (fake, mut screen) = open(&["main.py"]);
+    let failure = || Err(Failure::Failed("it is gone".into()));
+    screen.press(START);
+    runs(&fake, &mut screen);
+    screen.press("ctrl-f8");
+    fake.say(Event::DebugEnded { exit: None }, &mut screen);
+    fake.say(Event::Breakpoints { path: path("main.py"), lines: vec![None] }, &mut screen);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(failure(), &mut screen);
+    assert!(screen.sees("program is:Ended") && !screen.sees(REFUSED) && !screen.sees("button:Dismiss"));
+
+    // The answer about a list of the first program comes when the second one has got a list too.
+    screen.press(START);
+    runs(&fake, &mut screen);
+    screen.press("ctrl-f8").press(STOP).press(START);
+    fake.say(Event::DebugStarted { pid: Some(8) }, &mut screen);
+    screen.press("ctrl-f8");
+    fake.answer_debugging(failure(), &mut screen);
+    assert!(!screen.sees("button:Dismiss") && !screen.sees(REFUSED));
+}
+
+/// What the panel says about files with another text than at the start.
+const CHANGED: &str = "note:Changed since the start, so lines may be wrong: ";
+
+#[test]
+fn what_is_typed_during_the_start_is_not_in_the_program() {
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.type_text("x").press(START).press("enter");
+    fake.work(&mut screen);
+    assert_eq!(started(&fake), path("main.py"));
+    assert!(screen.sees(&format!("{CHANGED}main.py")));
+}
+
+#[test]
+fn a_file_that_is_opened_again_may_have_changed_since_the_start() {
+    let (fake, mut screen) = open(&["closed.py", "other.py", "main.py"]);
+    let note = |name: &str| format!("{CHANGED}{name}");
+    screen.press("alt-left alt-left ctrl-f8 ctrl-f4");
+    fake.work(&mut screen);
+    while !screen.sees("front:main.py") {
+        screen.press("alt-right");
+    }
+    screen.press(START);
+    fake.work(&mut screen);
+    runs(&fake, &mut screen);
+    screen.press("alt-left ctrl-f4");
+    for name in ["closed.py", "other.py"] {
+        screen.double_click(&format!("tree:{name}"));
+        fake.work(&mut screen);
+        assert!(screen.sees(&format!("front:{name}")) && !screen.sees(&note(name)), "{name}");
+        screen.press("ctrl-f4");
+        fake.write(name, Some("new\n"));
+        fake.work(&mut screen);
+        screen.double_click(&format!("tree:{name}"));
+        fake.work(&mut screen);
+        assert!(screen.sees(&note(name)), "{name}");
+        screen.press("ctrl-f4");
+    }
+    // This one is no part of the program, whatever it holds.
+    screen.press("alt-insert ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("new.py").into()));
+    fake.work(&mut screen);
+    assert!(screen.sees(&note("new.py")));
+    screen.press(STOP);
+    assert!(!screen.sees(&note("new.py")));
+}
+
+/// Nobody has read this file before the start, but its time says whether it was written since.
+#[test]
+fn a_file_that_is_opened_during_a_run_may_have_changed_since_the_start() {
+    let folder = empty_folder("starting opened");
+    let now = SystemTime::now();
+    let minute = Duration::from_secs(60);
+    for (name, time) in [("old.py", now - minute), ("new.py", now + minute), ("main.py", now)] {
+        fs::write(folder.join(name), "one\n").unwrap();
+        fs::File::options().write(true).open(folder.join(name)).unwrap().set_modified(time).unwrap();
+    }
+    let fake = Fake::default();
+    let text = |name: &str| (folder.join(name).to_str().unwrap().to_owned(), "one\n".to_owned());
+    fake.state().disk = ["old.py", "new.py", "main.py", "unknown.py"].map(text).into();
+    let mut screen = Screen::open(fake.connect(), &empty_folder("starting"), folder.to_str().unwrap());
+    screen.click("button:Trust");
+    fake.work(&mut screen);
+    screen.double_click("tree:main.py");
+    fake.work(&mut screen);
+    screen.press(START);
+    runs(&fake, &mut screen);
+    for (name, is_changed) in [("old.py", false), ("new.py", true), ("unknown.py", true)] {
+        screen.double_click(&format!("tree:{name}"));
+        fake.work(&mut screen);
+        assert_eq!(screen.sees(&format!("{CHANGED}{name}")), is_changed, "{name}");
+        screen.press("ctrl-f4");
+    }
+    screen.double_click("tree:old.py");
+    fake.work(&mut screen);
+    screen.press("enter");
+    assert!(screen.sees(&format!("{CHANGED}old.py")));
 }
 
 #[test]
@@ -478,8 +674,13 @@ fn without_a_backend_nothing_starts() {
     let (fake, mut screen) = open(&["main.py"]);
     fake.state().cannot_start = true;
     fake.end(&mut screen);
-    screen.press(START);
+    screen.type_text("x").press(START);
     assert!(screen.sees("notice:main.py was not started: the backend ended"));
+    assert!(screen.sees("program is:") && !screen.sees("lower panel"));
+    fake.state().cannot_start = false;
+    screen.click("button:Restart");
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), [], "nobody waits for it any more");
 }
 
 #[test]

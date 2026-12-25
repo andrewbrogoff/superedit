@@ -209,7 +209,7 @@ impl Workspace {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
         self.tree.root = folder.clone();
-        self.debugger_is_gone("Another folder was opened", cx);
+        self.program_is_over("", cx);
         self.debugger = Debugger::new();
         let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
         self.store = Some(store.clone());
@@ -392,7 +392,6 @@ impl Workspace {
         })
         .detach();
         cx.subscribe_in(&editor, window, |workspace, editor, typed: &Typed, window, cx| {
-            workspace.paused.typed = Some(cx.background_executor().now());
             workspace.typed(editor, *typed, window, cx);
         })
         .detach();
@@ -400,6 +399,7 @@ impl Workspace {
             .detach();
         self.mark_problems(&editor, None, cx);
         self.mark_paused_line(&editor, cx);
+        self.compare_with_start(&editor, cx);
         self.editors.push(editor.clone());
         cx.notify();
         editor
@@ -724,7 +724,6 @@ impl Workspace {
         for editor in self.editors.clone() {
             self.look(&editor, cx);
         }
-        self.look_at_closed("", cx);
     }
 }
 

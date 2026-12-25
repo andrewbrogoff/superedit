@@ -58,6 +58,11 @@ impl Backend {
     pub fn is_opening(&self, file: &str) -> bool {
         self.asked.values().any(|asked| matches!(asked, Asked::Open { path } if path == file))
     }
+
+    /// Whether a file is still being read that has breakpoints and no tab.
+    pub fn is_reading_closed(&self) -> bool {
+        self.asked.values().any(|asked| matches!(asked, Asked::Closed { .. }))
+    }
 }
 
 /// What a request was for.
@@ -175,7 +180,7 @@ impl Workspace {
         for (_, asked) in mem::take(&mut self.backend.asked) {
             self.has_no_answer(asked, cx);
         }
-        self.debugger_is_gone("The backend ended, and the program with it", cx);
+        self.debugger_is_gone(cx);
         let now = cx.background_executor().now();
         self.backend.restarts.retain(|start| now.duration_since(*start) < RESTART_PERIOD);
         if self.backend.restarts.len() < MOST_RESTARTS {
@@ -258,13 +263,17 @@ impl Workspace {
                 if editor.read(cx).document.outdated {
                     self.look(&editor, cx);
                 }
+                self.go_on_starting(window, cx);
             }
             Asked::Save(id) => {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);
                 }
             }
-            Asked::Closed { path } => self.closed_file_was_read(&path, result),
+            Asked::Closed { path } => {
+                self.closed_file_was_read(&path, result);
+                self.go_on_starting(window, cx);
+            }
             Asked::Debug(asked) => self.debugger_answered(asked, result, window, cx),
             Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
         }

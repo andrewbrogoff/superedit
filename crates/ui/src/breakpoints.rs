@@ -6,30 +6,59 @@
 //!
 //! A breakpoint is kept as the place of the first letter in its line. Every edit elsewhere leaves that letter alone, so the breakpoint
 //! goes where the letter goes. Only if the line itself is replaced, as when a whole file is read again, are the lines compared.
+//!
+//! An edit can take a breakpoint away, and nothing in the text says where it was. So each undo step remembers the breakpoints from before it.
 
 use crate::backend::Asked;
-use crate::document::Document;
+use crate::document::{Document, explain};
 use crate::editor::Editor;
 use crate::keys::ToggleBreakpoint;
 use crate::problems::moved;
 use crate::workspace::Workspace;
 use gpui::{App, Context, Entity, EventEmitter, Window};
-use protocol::{Failure, Request, Response};
+use protocol::{Failure, Request, Response, Stamp};
 use similar::{Algorithm, DiffOp, DiffTag, capture_diff_slices_deadline};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::mem;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use text::{Buffer, Change, Edit, Point};
 
 /// How long to look for the lines that are the same in two large texts. After that, the rest counts as changed.
 const PATIENCE: Duration = Duration::from_millis(50);
 
+const BREAKS: [char; 2] = ['\n', '\r'];
+
 #[derive(Clone)]
 pub(crate) struct Breakpoint {
     /// The first letter of its line.
     place: usize,
-    /// Whether the debugger cannot stop there, as far as it knows.
-    is_refused: bool,
+    /// All copies share this. So it also tells which of them are the same one.
+    state: Rc<Cell<State>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Usual,
+    /// The debugger cannot stop there, as far as it knows.
+    Refused,
+    /// The user does not want it any more.
+    Removed,
+}
+
+impl Breakpoint {
+    fn is_same(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.state, &other.state)
+    }
+}
+
+/// The breakpoints as they were before each undo step, with the state of the text then, see [`Buffer::state`].
+#[derive(Default)]
+pub(crate) struct Earlier {
+    steps: Vec<(u64, Vec<Breakpoint>)>,
+    /// The state of the text now.
+    state: u64,
 }
 
 /// Tells the workspace that the user has set or removed a breakpoint.
@@ -41,22 +70,21 @@ impl EventEmitter<BreakpointsChanged> for Editor {}
 pub(crate) struct Closed {
     breakpoints: Vec<Breakpoint>,
     /// The text that they belong to.
-    text: String,
+    text: Buffer,
+    /// The stamp of the file, if it holds this text.
+    pub stamp: Option<Stamp>,
 }
 
 impl Closed {
-    fn text(&self) -> Buffer {
-        Buffer::new(&self.text).expect("it was in a document or a file")
-    }
-
     /// Takes in what the file holds now.
-    fn follow(&mut self, text: &Buffer) {
-        let new = text.text();
-        if self.text != new {
-            let edit = Edit { range: 0..self.text.len(), insert: new.clone() };
-            let change = Change { before: 0, after: 0, edits: vec![edit], removed: vec![self.text.clone()] };
-            Moves::new(&change, text).follow_all(&mut self.breakpoints);
-            self.text = new;
+    fn follow(&mut self, text: &str, stamp: Option<Stamp>) {
+        let old = self.text.text();
+        self.stamp = stamp;
+        if old != text {
+            self.text = Buffer::new(text).expect("the backend refuses larger files");
+            let edit = Edit { range: 0..old.len(), insert: text.into() };
+            let change = Change { before: 0, after: 0, edits: vec![edit], removed: vec![old] };
+            Moves::new(&change, &self.text).follow_all(&mut self.breakpoints);
         }
     }
 }
@@ -69,7 +97,8 @@ impl Editor {
 
     /// Those of them at which the debugger cannot stop, as far as it knows.
     pub fn refused_breakpoints(&self) -> Vec<u32> {
-        let refused: Vec<_> = self.breakpoints.iter().filter(|breakpoint| breakpoint.is_refused).cloned().collect();
+        let refused: Vec<_> =
+            self.breakpoints.iter().filter(|breakpoint| breakpoint.state.get() == State::Refused).cloned().collect();
         lines_of(&refused, &self.document)
     }
 
@@ -83,12 +112,38 @@ impl Editor {
         }
         let place = first_letter(line, &self.document);
         let count = self.breakpoints.len();
-        self.breakpoints.retain(|breakpoint| breakpoint.place != place);
+        self.breakpoints.retain(|breakpoint| {
+            let stays = breakpoint.place != place;
+            if !stays {
+                breakpoint.state.set(State::Removed);
+            }
+            stays
+        });
         if self.breakpoints.len() == count {
-            self.breakpoints.push(Breakpoint { place, is_refused: false });
+            self.breakpoints.push(Breakpoint { place, state: Rc::new(Cell::new(State::Usual)) });
         }
         cx.emit(BreakpointsChanged);
         cx.notify();
+    }
+
+    /// Must be called after each change of the text.
+    pub(crate) fn breakpoints_follow(&mut self, change: &Change) {
+        let now = self.document.state();
+        let before = mem::replace(&mut self.earlier.state, now);
+        // Not after Undo, nor after a change that joins the last undo step: both have nothing of their own to go back to.
+        if self.document.state_before() == before && !self.breakpoints.is_empty() {
+            self.earlier.steps.push((before, self.breakpoints.clone()));
+        }
+        let moves = Moves::new(change, &self.document);
+        moves.follow_all(&mut self.breakpoints);
+        self.paused_at = self.paused_at.and_then(|place| moves.follow(place));
+        // After Undo.
+        if let Some((_, mut then)) = self.earlier.steps.pop_if(|(state, _)| *state == now) {
+            // What the user has set or removed since counts, but every other one is back in its place.
+            then.retain(|breakpoint| breakpoint.state.get() != State::Removed);
+            self.breakpoints.retain(|breakpoint| !then.iter().any(|other| other.is_same(breakpoint)));
+            self.breakpoints.splice(0..0, then);
+        }
     }
 }
 
@@ -97,7 +152,7 @@ impl Workspace {
     pub(crate) fn take_breakpoints(&mut self, document: &Document) -> Vec<Breakpoint> {
         let closed = document.path().and_then(|path| self.closed_breakpoints.remove(path));
         let Some(mut closed) = closed else { return Vec::new() };
-        closed.follow(document);
+        closed.follow(&document.text(), document.stamp());
         closed.breakpoints
     }
 
@@ -105,7 +160,7 @@ impl Workspace {
     pub(crate) fn keep_breakpoints(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let Editor { document, breakpoints, .. } = editor.read(cx);
         let Some(path) = document.path().filter(|_| !breakpoints.is_empty()).map(String::from) else { return };
-        let closed = Closed { breakpoints: breakpoints.clone(), text: document.text() };
+        let closed = Closed { breakpoints: breakpoints.clone(), text: copy(document), stamp: None };
         self.closed_breakpoints.insert(path.clone(), closed);
         self.look_at_closed(&path, cx); // Its text may not be the one in the file.
     }
@@ -121,8 +176,8 @@ impl Workspace {
 
     pub(crate) fn closed_file_was_read(&mut self, path: &str, result: Result<Response, Failure>) {
         // If it cannot be read, it may come back, as when another program writes it anew.
-        if let (Some(closed), Ok(Response::File { text, .. })) = (self.closed_breakpoints.get_mut(path), result) {
-            closed.follow(&Buffer::new(&text).expect("the backend refuses larger files"));
+        if let (Some(closed), Ok(Response::File { text, stamp })) = (self.closed_breakpoints.get_mut(path), result) {
+            closed.follow(&text, Some(stamp));
         }
     }
 
@@ -134,7 +189,7 @@ impl Workspace {
             files.extend(editor.document.path().map(|path| (path.to_owned(), editor.breakpoints())));
         }
         for (path, closed) in &self.closed_breakpoints {
-            files.push((path.clone(), lines_of(&closed.breakpoints, &closed.text())));
+            files.push((path.clone(), lines_of(&closed.breakpoints, &closed.text)));
         }
         files.retain(|(_, lines)| !lines.is_empty());
         files
@@ -150,8 +205,17 @@ impl Workspace {
                 cx.notify();
             });
         } else if let Some(closed) = self.closed_breakpoints.get_mut(path) {
-            let text = closed.text();
-            place(&mut closed.breakpoints, lines, true, &text);
+            let may_move = self.debugger.started.is_same(path, closed.stamp) == Some(true);
+            place(&mut closed.breakpoints, lines, may_move, &closed.text);
+        }
+    }
+
+    /// Nobody knows where the debugger has put the breakpoints of a file.
+    pub(crate) fn breakpoints_failed(&mut self, path: &str, failure: Failure, cx: &mut Context<Self>) {
+        self.tell(format!("The breakpoints of {} were not changed: {}", self.path_inside(path), explain(failure)), cx);
+        if let Some(index) = self.position(path, cx) {
+            let editor = self.editors[index].read(cx);
+            editor.breakpoints.iter().for_each(|breakpoint| breakpoint.state.set(State::Refused));
         }
     }
 
@@ -160,12 +224,12 @@ impl Workspace {
         for editor in &self.editors {
             editor.update(cx, |editor, cx| {
                 editor.started_with = None;
-                editor.breakpoints.iter_mut().for_each(|breakpoint| breakpoint.is_refused = false);
+                editor.breakpoints.iter().for_each(|breakpoint| breakpoint.state.set(State::Usual));
                 cx.notify();
             });
         }
-        for closed in self.closed_breakpoints.values_mut() {
-            closed.breakpoints.iter_mut().for_each(|breakpoint| breakpoint.is_refused = false);
+        for closed in self.closed_breakpoints.values() {
+            closed.breakpoints.iter().for_each(|breakpoint| breakpoint.state.set(State::Usual));
         }
     }
 }
@@ -175,11 +239,15 @@ fn place(breakpoints: &mut [Breakpoint], lines: &[Option<u32>], may_move: bool, 
         return; // The user has set or removed one since. The next answer counts.
     }
     for (breakpoint, line) in breakpoints.iter_mut().zip(lines) {
-        breakpoint.is_refused = line.is_none();
+        breakpoint.state.set(if line.is_none() { State::Refused } else { State::Usual });
         if let Some(line) = line.filter(|line| may_move && (*line as usize) < text.line_count()) {
             breakpoint.place = first_letter(line, text);
         }
     }
+}
+
+fn copy(text: &Buffer) -> Buffer {
+    Buffer::new(&text.text()).expect("it is no larger than the first one")
 }
 
 fn lines_of(breakpoints: &[Breakpoint], text: &Buffer) -> Vec<u32> {
@@ -214,12 +282,15 @@ impl<'a> Moves<'a> {
     /// Returns `None` if the line is gone.
     pub fn follow(&self, place: usize) -> Option<usize> {
         let edits = &self.change.edits;
+        if self.is_deleted(place) {
+            return None;
+        }
         let line = line_of(moved(place, edits, true), self.text);
         // Another program may have swapped `line1` and `line2`. The smallest edit that does it leaves the first letters alone.
         let changes_lines = |(edit, removed): (&Edit, &String)| {
-            let is_behind =
-                edit.range.start >= place && line_of(moved(edit.range.start, edits, false), self.text) == line;
-            is_behind && [removed, &edit.insert].iter().any(|text| text.contains(['\n', '\r']))
+            // This comes first, because it is quick. With a caret in each of 10,000 lines, the rest takes long.
+            let has_break = [removed, &edit.insert].iter().any(|text| text.contains(BREAKS));
+            has_break && edit.range.start >= place && line_of(moved(edit.range.start, edits, false), self.text) == line
         };
         let is_replaced = edits.iter().any(|edit| edit.range.contains(&place));
         let line = if is_replaced || edits.iter().zip(&self.change.removed).any(changes_lines) {
@@ -228,6 +299,23 @@ impl<'a> Moves<'a> {
             line
         };
         Some(first_letter(line, self.text))
+    }
+
+    /// Whether the user has deleted the whole line of a place. If another one with the same text is left, that is not the same line.
+    fn is_deleted(&self, place: usize) -> bool {
+        let edits = &self.change.edits;
+        let mut all = edits.iter().zip(&self.change.removed);
+        let Some((edit, removed)) = all.find(|(edit, _)| edit.range.contains(&place)) else { return false };
+        if edits.iter().any(|edit| !edit.insert.is_empty()) {
+            return false; // It may have been moved.
+        }
+        let (before, after) = removed.split_at(place - edit.range.start);
+        let (breaks_before, breaks_after) = (before.contains(BREAKS), after.contains(BREAKS));
+        let start = moved(edit.range.start, edits, false);
+        let line = line_of(start, self.text);
+        let is_at_start = offset_of(line, 0, self.text) == start;
+        let is_at_end = offset_of(line, u32::MAX, self.text) == start;
+        (breaks_before || breaks_after) && (breaks_before || is_at_start) && (breaks_after || is_at_end)
     }
 
     /// Compares all lines from the first edit to the last. A line can go in one edit and come back in another, as when the line below
@@ -290,7 +378,7 @@ impl Compared {
 }
 
 fn lines(text: &str) -> Vec<String> {
-    text.replace("\r\n", "\n").split(['\n', '\r']).map(|line| line.trim().into()).collect()
+    text.replace("\r\n", "\n").split(BREAKS).map(|line| line.trim().into()).collect()
 }
 
 pub(crate) fn line_of(place: usize, text: &Buffer) -> u32 {

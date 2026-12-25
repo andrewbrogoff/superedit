@@ -95,6 +95,23 @@ fn long_names_leave_room_for_everything_else() {
     assert!(mark.size.height < title.size.height, "a dot is enough");
 }
 
+#[test]
+fn what_it_says_about_a_breakpoint_leaves_room_for_the_buttons() {
+    let (fake, mut screen) = open("a.py", "one\n");
+    screen.press("ctrl-f8 shift-f9");
+    let path = crate::fake::path("a.py");
+    fake.say(protocol::Event::Breakpoints { path, lines: vec![None] }, &mut screen);
+    let words = "breakpoint:The debugger has no place for this breakpoint yet";
+    let mut bounds = |name: &'static str| screen.cx.debug_bounds(name).unwrap();
+    let whole = bounds(words).size.width;
+    screen.cx.simulate_resize(size(px(420.0), px(400.0)));
+    let mut bounds = |name: &'static str| screen.cx.debug_bounds(name).unwrap();
+    for part in ["caret:1:1", "ending:LF", "button:Theme: Slate", "button:Mode: System"] {
+        assert!(bounds(part).right() <= px(420.0), "{part} is at {:?}", bounds(part));
+    }
+    assert!(bounds(words).size.width > px(60.0) && bounds(words).size.width < whole);
+}
+
 /// Opens several files in a small window. The last one is in front.
 fn open_all(names: &[&str], width: f32) -> (Fake, Screen) {
     let fake = Fake::with_files(&names.iter().map(|name| (*name, "")).collect::<Vec<_>>());

@@ -2,8 +2,8 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Modifiers, px, size};
-use protocol::{DebugRequest, Diagnostic, Event, Failure, Frame, Response, Severity, Step, Variable};
+use gpui::{EntityInputHandler, Modifiers, px, size};
+use protocol::{DebugRequest, Diagnostic, Event, Failure, Frame, LanguageAsk, Response, Severity, Step, Variable};
 use std::path::Path;
 
 const TEXT: &str = "def add(a, b):\n    total = a + b\n    return total\n\nprint(add(1, 2))\n";
@@ -312,9 +312,8 @@ fn an_error_is_told_in_full() {
 #[test]
 fn the_reason_is_in_plain_words() {
     for (reason, words) in [
-        ("function breakpoint", "Stopped at a breakpoint"),
-        ("instruction breakpoint", "Stopped at a breakpoint"),
-        ("entry", "Stopped at the start"),
+        ("breakpoint", "Stopped at a breakpoint"),
+        ("pause", "Paused"), // `debugger;` in JavaScript.
         ("", "Paused"),
     ] {
         let mut story = Story::new();
@@ -521,6 +520,117 @@ fn a_stop_does_not_interrupt_somebody_who_types() {
     story.screen.press("down");
     story.fake.work(&mut story.screen);
     assert!(story.sees("front:a.py") && story.sees("behind:b.py"), "the user went on before the file was read");
+}
+
+/// Every edit counts, not only letters. But a file that another program writes does not.
+#[test]
+fn a_stop_does_not_interrupt_an_edit_of_any_kind() {
+    let stop = |story: &mut Story| {
+        story.stop("breakpoint");
+        story.describe(vec![frame(1, "main", Some(("b.py", 4)))], vec![]);
+        story.sees("front:b.py")
+    };
+    for key in ["enter", "ctrl-v", "ctrl-d", "ctrl-z", "backspace", "ctrl-/", "ctrl-y"] {
+        let mut story = Story::new();
+        story.screen.cx.write_to_clipboard(gpui::ClipboardItem::new_string("copied".into()));
+        story.screen.type_text("#").wait(2000).press(key);
+        assert!(!stop(&mut story), "{key}");
+        assert!(
+            story.sees("program is:Paused") && story.sees("why:Stopped at a breakpoint"),
+            "but the user hears of it"
+        );
+    }
+    let mut story = Story::new();
+    story.fake.write("a.py", Some("new\n"));
+    story.fake.work(&mut story.screen);
+    assert!(stop(&mut story));
+    // They have left the text, and gone to the panel or asked for the next stop.
+    let mut story = Story::new();
+    story.screen.type_text("#").press(PANEL);
+    assert!(stop(&mut story));
+    let mut story = Story::stopped();
+    story.screen.type_text("#").press("f8");
+    story.answer(Response::Done);
+    assert!(stop(&mut story));
+    let mut story = Story::stopped();
+    story.screen.type_text("#").click("function:main:b.py:5");
+    story.fake.work(&mut story.screen);
+    assert!(story.sees("front:b.py"));
+}
+
+/// They may take their time there.
+#[test]
+fn a_stop_does_not_close_a_box_or_end_a_word_that_is_not_finished() {
+    let mut story = Story::new();
+    story.screen.press("ctrl-right ctrl-right shift-f6").type_text("ne").wait(5000);
+    story.stop("breakpoint");
+    let frames = || vec![frame(1, "main", Some(("b.py", 4)))];
+    story.describe(frames(), vec![]);
+    assert!(story.sees("new name") && story.sees("front:a.py") && story.sees("behind:b.py"));
+    story.screen.type_text("w").press("enter");
+    assert_eq!(story.fake.questions().remove(0).1, LanguageAsk::Rename { name: "new".into() });
+
+    let mut story = Story::new();
+    let editor = story.screen.workspace.read_with(&story.screen.cx, |workspace, _| workspace.editor().unwrap().clone());
+    story.screen.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.replace_and_mark_text_in_range(None, "ni", None, window, cx));
+    });
+    story.screen.wait(5000);
+    story.stop("breakpoint");
+    story.describe(frames(), vec![]);
+    assert!(story.sees("front:a.py"));
+}
+
+#[test]
+fn an_error_is_shown_where_the_code_of_the_user_led_to_it() {
+    let library = || frame(1, "check", Some(("node_modules/lib.js", 0)));
+    let mut frames = vec![library(); 30];
+    frames[0].place = Some(("/rustc/0/library/std/src/panicking.rs".into(), 9));
+    frames[1].place = Some((format!("{}/lib.js", std::env::temp_dir().display()), 0));
+    frames.push(frame(31, "main", Some(("b.py", 4))));
+    frames.extend([(); 3].map(|()| frame(32, "start", None)));
+    let mut story = Story::new();
+    story.fake.write("node_modules/lib.js", Some(TEXT));
+    story.stop("TypeError: no");
+    story.describe(frames, vec![]);
+    assert!(story.sees("front:b.py") && story.sees("note:TypeError: no"));
+    assert!(story.sees("chosen function:main:b.py:5"), "the list has scrolled to it");
+    assert!(!story.sees("note:There is no source code for check. The line shown is the one that led there."));
+    // The next stop is at the top of the list again.
+    story.screen.press("f9");
+    story.answer(Response::Done);
+    story.stop("breakpoint");
+    let mut frames = vec![library(); 30];
+    frames[0].name = "first".into();
+    story.describe(frames, vec![]);
+    let place = format!("chosen function:first:{}:1", Path::new("node_modules").join("lib.js").display());
+    assert!(story.sees("front:lib.js") && story.sees(&place), "a breakpoint there was set by the user");
+
+    // An error in code that is not theirs at all.
+    let mut story = Story::new();
+    story.fake.write("node_modules/lib.js", Some(TEXT));
+    story.stop("TypeError: no");
+    story.describe(vec![library()], vec![]);
+    assert!(story.sees("front:lib.js"));
+}
+
+#[test]
+fn who_debugs_a_program_that_asks_for_input_hears_that_it_cannot() {
+    let mut story = Story::new();
+    story.stop("EOFError: EOF when reading a line");
+    assert!(story.sees("note:EOFError: EOF when reading a line"));
+    assert!(story.sees("note:A program cannot ask for input here yet."));
+}
+
+/// The line of the first thread would look as if the program was there.
+#[test]
+fn a_stop_that_cannot_be_described_leaves_no_older_line() {
+    let mut story = Story::stopped();
+    story.say(Event::Stopped { thread: 2, reason: "breakpoint".into() });
+    assert_eq!(story.screen.paused_line(), None);
+    story.fake.answer_debugging(Err(Failure::Failed("it is gone".into())), &mut story.screen);
+    assert_eq!(story.screen.paused_line(), None);
+    assert!(story.sees("note:The debugger cannot say where: it is gone"));
 }
 
 #[test]

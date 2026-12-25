@@ -38,7 +38,7 @@ pub(crate) struct DebugPanel {
     pub is_shown: bool,
     /// Of the whole panel. It has the keyboard itself only while the lists are away.
     pub focus: FocusHandle,
-    stack: List,
+    pub stack: List,
     variables: List,
     /// Whether the keyboard was in the variables last, and not in the stack.
     was_in_variables: bool,
@@ -47,9 +47,9 @@ pub(crate) struct DebugPanel {
     prefers_output: bool,
 }
 
-struct List {
+pub(crate) struct List {
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
+    pub scroll: UniformListScrollHandle,
 }
 
 impl DebugPanel {

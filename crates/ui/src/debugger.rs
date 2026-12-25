@@ -4,28 +4,52 @@
 //!
 //! The backend can still talk about the program before this one, because it takes a while to end it. Such news must not change
 //! anything. So two numbers are kept. `run` rises whenever the user starts or stops something, and an answer that belongs to an older run is
-//! dropped. And news belong to this program only after the `DebugStarted` that follows the answers to all earlier starts.
+//! dropped. And as long as a `Stop` is not answered, all news are about the program that it ends.
 
 use crate::backend::Asked;
 use crate::document::explain;
 use crate::editor::Editor;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Task, Window};
-use protocol::{DebugRequest, Event, Failure, Request, Response};
-use std::collections::HashMap;
+use protocol::{DebugRequest, Event, Failure, Request, Response, Stamp};
+use std::collections::{HashMap, hash_map::Entry};
+use std::time::SystemTime;
 
 pub(crate) struct Debugger {
     pub state: State,
     /// Rises whenever the user starts or stops a program.
     pub run: u64,
-    /// The starts that were sent and not answered yet.
-    unanswered: usize,
+    /// The requests to stop a program that were sent and not answered yet.
+    unanswered_stops: usize,
+    pub started: Started,
     /// The program that was started last.
     pub last: Option<String>,
     /// The built program that the user chose for this folder.
     pub built: Option<String>,
-    /// How many lists of breakpoints were sent for a file and not answered yet.
-    sent_breakpoints: HashMap<String, usize>,
+    /// The files whose breakpoints were sent since the start and not answered yet.
+    sent_breakpoints: HashMap<String, Sent>,
+}
+
+/// The files at the time when the program was started.
+pub(crate) struct Started {
+    /// What those held that we know, by path. `None` if we do not know it.
+    pub files: HashMap<String, Option<Stamp>>,
+    pub at: SystemTime,
+}
+
+impl Started {
+    /// Whether a file held this. `None` if nobody knows.
+    pub fn is_same(&self, path: &str, stamp: Option<Stamp>) -> Option<bool> {
+        self.files.get(path).map(|then| then.is_some() && *then == stamp)
+    }
+}
+
+/// The lists of breakpoints of a file that are on their way.
+#[derive(Default)]
+pub(crate) struct Sent {
+    count: usize,
+    /// Where the debugger has put them, as told last. That may be an answer to an older list, unless `count` is 0.
+    placed: Option<Vec<Option<u32>>>,
 }
 
 /// What the program does.
@@ -53,6 +77,7 @@ pub(crate) enum DebugAsk {
     },
     /// Changing the breakpoints of a file.
     Breakpoints {
+        run: u64,
         path: String,
     },
     // What follows counts only as long as `Paused` has the same number.
@@ -83,7 +108,8 @@ impl Debugger {
         Self {
             state: State::Over(String::new()),
             run: 0,
-            unanswered: 0,
+            unanswered_stops: 0,
+            started: Started { files: HashMap::new(), at: SystemTime::UNIX_EPOCH },
             last: None,
             built: None,
             sent_breakpoints: HashMap::new(),
@@ -117,8 +143,10 @@ impl Debugger {
 impl Workspace {
     pub(crate) fn ask_debugger(&mut self, request: DebugRequest, asked: DebugAsk, cx: &mut Context<Self>) {
         match &asked {
-            DebugAsk::Launch { .. } => self.debugger.unanswered += 1,
-            DebugAsk::Breakpoints { path } => *self.debugger.sent_breakpoints.entry(path.clone()).or_default() += 1,
+            DebugAsk::Stop => self.debugger.unanswered_stops += 1,
+            DebugAsk::Breakpoints { path, .. } => {
+                self.debugger.sent_breakpoints.entry(path.clone()).or_default().count += 1;
+            }
             _ => {}
         }
         self.ask(Request::Debug(request), Asked::Debug(asked), cx);
@@ -133,8 +161,9 @@ impl Workspace {
     ) {
         match asked {
             DebugAsk::Launch { run } => self.launch_was_answered(run, result, cx),
-            DebugAsk::Breakpoints { path } => {
-                self.debugger.sent_breakpoints.entry(path).and_modify(|count| *count = count.saturating_sub(1));
+            DebugAsk::Stop => self.debugger.unanswered_stops = self.debugger.unanswered_stops.saturating_sub(1),
+            DebugAsk::Breakpoints { run, path } if run == self.debugger.run => {
+                self.breakpoints_were_answered(&path, result, cx);
             }
             DebugAsk::Step { number, thread } => {
                 if let Err(failure) = result {
@@ -155,7 +184,6 @@ impl Workspace {
     }
 
     pub(crate) fn launch_was_answered(&mut self, run: u64, result: Result<Response, Failure>, cx: &mut Context<Self>) {
-        self.debugger.unanswered = self.debugger.unanswered.saturating_sub(1);
         if let Err(failure) = result
             && run == self.debugger.run
         {
@@ -165,16 +193,34 @@ impl Workspace {
         }
     }
 
+    /// The debugger tells where it has put a list right before it answers it.
+    fn breakpoints_were_answered(&mut self, path: &str, result: Result<Response, Failure>, cx: &mut Context<Self>) {
+        if let Entry::Occupied(mut sent) = self.debugger.sent_breakpoints.entry(path.into()) {
+            sent.get_mut().count -= 1;
+            if sent.get().count > 0 {
+                return;
+            }
+            let placed = sent.remove().placed;
+            if let Err(failure) = result {
+                self.breakpoints_failed(path, failure, cx);
+            } else if let Some(lines) = placed {
+                self.breakpoints_were_placed(path, &lines, cx);
+            }
+        }
+    }
+
     pub(crate) fn debugger_said(&mut self, event: Event, cx: &mut Context<Self>) {
-        let is_known = self.debugger.unanswered <= 1;
+        if self.debugger.unanswered_stops > 0 {
+            return;
+        }
         match event {
             Event::Breakpoints { path, lines } if self.debugger.was_sent() => {
-                // If another list is on its way, this one is about an older one.
-                if self.debugger.sent_breakpoints.get(&path).is_none_or(|count| *count <= 1) {
-                    self.breakpoints_were_placed(&path, &lines, cx);
+                match self.debugger.sent_breakpoints.get_mut(&path) {
+                    Some(sent) => sent.placed = Some(lines),
+                    None => self.breakpoints_were_placed(&path, &lines, cx),
                 }
             }
-            Event::DebugStarted { .. } if is_known && matches!(self.debugger.state, State::Starting) => {
+            Event::DebugStarted { .. } if matches!(self.debugger.state, State::Starting) => {
                 self.debugger.state = State::Running;
             }
             _ if !matches!(self.debugger.state, State::Running | State::Paused { .. }) => {} // This is about an older program.
@@ -198,19 +244,19 @@ impl Workspace {
     /// Must be called whenever there is no program any more, for whichever reason. Nothing on the screen may look as if there was one.
     pub(crate) fn program_is_over(&mut self, how: &str, cx: &mut Context<Self>) {
         self.debugger.state = State::Over(how.into());
+        self.debugger.sent_breakpoints.clear();
         self.forget_placed_breakpoints(cx);
         self.paused.end();
         self.mark_paused_lines(cx);
         cx.notify();
     }
 
-    /// The backend is gone, or another folder is open. Nothing that was asked will be answered.
-    pub(crate) fn debugger_is_gone(&mut self, how: &str, cx: &mut Context<Self>) {
+    /// The backend is gone. Nothing that was asked will be answered.
+    pub(crate) fn debugger_is_gone(&mut self, cx: &mut Context<Self>) {
         if self.debugger.is_active() {
-            self.program_is_over(how, cx);
+            self.program_is_over("The backend ended, and the program with it", cx);
         }
-        self.debugger.unanswered = 0;
-        self.debugger.sent_breakpoints.clear();
+        self.debugger.unanswered_stops = 0;
     }
 
     /// Tells the debugger about the breakpoints of a document, if there is a program.
@@ -219,8 +265,9 @@ impl Workspace {
         if let Some(path) = editor.document.path().map(String::from)
             && self.debugger.was_sent()
         {
+            let run = self.debugger.run;
             let request = DebugRequest::Breakpoints { path: path.clone(), lines: editor.breakpoints() };
-            self.ask_debugger(request, DebugAsk::Breakpoints { path }, cx);
+            self.ask_debugger(request, DebugAsk::Breakpoints { run, path }, cx);
         }
     }
 }

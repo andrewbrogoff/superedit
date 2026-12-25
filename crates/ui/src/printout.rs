@@ -6,10 +6,11 @@
 
 use crate::document::Document;
 use crate::editor::Editor;
+use crate::problems::moved;
 use crate::theme::theme;
 use gpui::{Context, Entity, Render, Task, Window, div, prelude::*, px, rgb};
 use std::time::Duration;
-use text::{Edit, Group, Printed};
+use text::{Edit, Group, Printed, Selection};
 
 /// How long new output is collected before it is shown.
 const PAUSE: Duration = Duration::from_millis(60);
@@ -96,8 +97,16 @@ impl Editor {
         if let Some(Edit { range, insert }) = edits.first().filter(|edit| edit.range.start == 0) {
             self.top += insert.matches('\n').count() as f64 - f64::from(self.line_of(range.end));
         }
+        let follow = |place| moved(place, &edits, false);
+        let selections = self.document.selections().iter();
+        let selected = selections.map(|one| Selection { anchor: follow(one.anchor), head: follow(one.head) }).collect();
+        let is_selected = self.document.selections().iter().any(|one| one.anchor != one.head);
         // As one step, because nobody can undo it. Many would need more and more memory.
         let _ = self.document.edit(|buffer| buffer.edit(edits, Group::Join).ok());
+        // A caret at the end stays there. But what is selected up to the end must not grow with the text.
+        if is_selected {
+            self.select(selected);
+        }
         if self.follows_end == Some(true) {
             self.top = self.document.line_count() as f64; // The next drawing goes back as far as it must.
         }

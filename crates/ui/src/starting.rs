@@ -1,22 +1,28 @@
 //! Starting and stopping a program under the debugger.
 //!
-//! The debugger reads the files on disk, so unsaved text is saved first. If that does not work, nothing starts. Then, for a program that
-//! somebody has built, its time is compared with that of its source. `debugger` takes over once the backend was asked to start it.
+//! The debugger reads the files on disk, so unsaved text is saved first, and files with breakpoints are read again. If a save does not
+//! work, nothing starts. Then, for a program that somebody has built, its time is compared with that of its source. `debugger` takes over once the backend was asked to start it.
 
 use crate::button::sign_button;
-use crate::debugger::{DebugAsk, State};
+use crate::debugger::{DebugAsk, Started, State};
 use crate::document::name_of;
+use crate::editor::{Editor, LastEdit};
 use crate::highlight::Language;
 use crate::icon::{START, STOP, icon};
 use crate::keys::{StartDebugging, StopDebugging};
 use crate::theme::theme;
 use crate::workspace::Workspace;
-use gpui::{Context, Div, PathPromptOptions, Pixels, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Entity, PathPromptOptions, Pixels, Window, div, prelude::*, px, rgb};
 use protocol::{DebugRequest, Launch};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::time::SystemTime;
 
 const ICON: Pixels = px(16.0);
+
+/// The state of a text that no document ever has, see [`text::Buffer::state`].
+const NEVER: u64 = u64::MAX;
 
 /// Whether the debugger runs the file itself. Other programs must be built.
 fn is_script(path: &str) -> bool {
@@ -127,6 +133,9 @@ impl Workspace {
     }
 
     fn save_and_start(&mut self, program: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.backend.outbox.is_none() {
+            return self.tell(format!("{} was not started: the backend ended", self.path_inside(&program)), cx);
+        }
         self.debugger.last = Some(program);
         self.debugger.run += 1;
         self.debugger.state = State::Saving;
@@ -137,10 +146,11 @@ impl Workspace {
                 self.save(&editor, window, cx);
             }
         }
+        self.look_at_closed("", cx);
         self.go_on_starting(window, cx);
     }
 
-    /// Must be called after each save. Goes on once all are done.
+    /// Must be called after each save, and after each file that was read. Goes on once all are done.
     pub(crate) fn go_on_starting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
         if !matches!(self.debugger.state, State::Saving) {
@@ -151,7 +161,9 @@ impl Workspace {
             let name = name_of(document.path()).to_owned();
             return self.give_up_starting(&name, cx);
         }
-        if documents().any(|document| document.saving.is_some()) {
+        // A file that is being read may have other lines than we know, and then its breakpoints are elsewhere.
+        let must_wait = documents().any(|document| document.saving.is_some() || document.reading);
+        if must_wait || self.backend.is_reading_closed() {
             return;
         }
         let program = self.debugger.last.clone().unwrap_or_default();
@@ -188,16 +200,21 @@ impl Workspace {
 
     fn launch(&mut self, cx: &mut Context<Self>) {
         self.debugger.state = State::Starting;
-        self.paused.typed = None;
+        cx.set_global(LastEdit(None));
         self.show_debug_panel(cx);
         self.debug_panel.printout.update(cx, |printout, cx| printout.clear(cx));
+        let mut files = HashMap::new();
         for editor in &self.editors {
             editor.update(cx, |editor, _| {
+                let document = &editor.document;
+                files.extend(document.path().map(|path| (path.to_owned(), document.stamp())));
                 // What was typed since the save is not in the file.
-                let state = if editor.document.is_unsaved() { u64::MAX } else { editor.document.state() };
+                let state = if document.is_unsaved() { NEVER } else { document.state() };
                 editor.started_with = Some(state);
             });
         }
+        files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
+        self.debugger.started = Started { files, at: SystemTime::now() };
         let launch = Launch {
             program: self.debugger.last.clone().unwrap_or_default(),
             args: Vec::new(),
@@ -207,6 +224,38 @@ impl Workspace {
         let asked = DebugAsk::Launch { run: self.debugger.run };
         self.ask_debugger(DebugRequest::Launch(launch), asked, cx);
         cx.notify();
+    }
+
+    /// Finds out whether a document that was just opened has the text with which the program was started.
+    pub(crate) fn compare_with_start(&self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        if !self.debugger.was_sent() {
+            return;
+        }
+        let document = &editor.read(cx).document;
+        // A new document is no part of the program.
+        let is_same = document.path().map_or(Some(false), |path| self.debugger.started.is_same(path, document.stamp()));
+        let state = if is_same == Some(false) { NEVER } else { document.state() };
+        editor.update(cx, |editor, _| editor.started_with = Some(state));
+        if is_same.is_none() {
+            self.compare_time_with_start(editor, cx);
+        }
+    }
+
+    /// Nobody knows what this file held when the program was started. But its time tells whether it was written since.
+    fn compare_time_with_start(&self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let Some(path) = editor.read(cx).document.path().map(String::from) else { return };
+        let start = self.debugger.started.at;
+        let time = cx.background_spawn(async move { fs::metadata(path).and_then(|file| file.modified()) });
+        let editor = editor.clone();
+        cx.spawn(async move |_, cx| {
+            if !time.await.is_ok_and(|time| time <= start) {
+                editor.update(cx, |editor, cx| {
+                    editor.started_with = editor.started_with.map(|_| NEVER); // Unless the program is over by now.
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Nothing starts, because the debugger would read an old text of this document.

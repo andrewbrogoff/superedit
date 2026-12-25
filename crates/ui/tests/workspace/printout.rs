@@ -141,6 +141,20 @@ fn what_is_being_selected_does_not_move_away() {
 }
 
 #[test]
+fn what_is_selected_up_to_the_end_does_not_grow_with_the_output() {
+    let (fake, mut screen) = running();
+    print(&fake, &mut screen, "zero\nfirst");
+    screen.press("shift-home");
+    print(&fake, &mut screen, "second");
+    assert_eq!(copied(&mut screen, ""), "first");
+    // The other way round, and with a line that is written again.
+    print(&fake, &mut screen, "\nthird");
+    screen.press("ctrl-end home shift-end");
+    print(&fake, &mut screen, " and more");
+    assert_eq!(copied(&mut screen, ""), "third");
+}
+
+#[test]
 fn a_narrow_window_shows_the_variables_or_the_output() {
     let (fake, mut screen) = running();
     fake.say(Event::Stopped { thread: 1, reason: "breakpoint".into() }, &mut screen);

@@ -57,6 +57,51 @@ fn output_and_exit_code() {
     });
 }
 
+#[test]
+fn an_error_in_python() {
+    let reason = "JSONDecodeError: Expecting value: line 1 column 2 (char 1)";
+    in_own_process("an_error_in_python", || error("error.py", "return json.loads(text)", reason));
+}
+
+#[test]
+fn an_error_in_javascript() {
+    let reason = "TypeError: Cannot read properties of undefined (reading 'name')";
+    in_own_process("an_error_in_javascript", || error("error.js", "JSON.parse(text)", reason));
+}
+
+#[test]
+fn an_error_in_rust() {
+    in_own_process("an_error_in_rust", || error("error.rs", "number.expect", "a panic, and the output says why"));
+}
+
+/// An error that nobody handles pauses the program, and the line is that of the user's own function, not where the library found it.
+fn error(source: &str, line: &str, reason: &str) {
+    let folder = empty_folder(&format!("debugging-{source}")).canonicalize().unwrap();
+    fs::copy(programs().join(source), folder.join(source)).unwrap();
+    let built = build(source, &folder);
+    let mut story = Story::open(folder, empty_folder("state"), "Trust");
+    let row = format!("tree:{source}");
+    story.sees(&row).screen.double_click(&row);
+    let front = format!("front:{source}");
+    story.sees(&front).screen.press("shift-f9");
+    if let Some(built) = built {
+        story.screen.cx.simulate_path_prompt_response(|_| Some(vec![built]));
+    }
+    story.sees("why:Stopped because of an error");
+    story.until("the line is marked", |screen| screen.paused_line().is_some());
+    let text = story.screen.text();
+    let found = text.lines().nth(story.screen.paused_line().unwrap() as usize).unwrap();
+    assert!(found.contains(line) && story.screen.sees(&front), "{found}");
+    assert!(story.screen.sees(&format!("note:{reason}")));
+    story.screen.press("ctrl-f2");
+    nothing_is_left(&mut story);
+    story.end();
+}
+
+fn programs() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("dap").join("tests/debugging/programs")
+}
+
 /// Without trust, nothing of a folder runs, whatever its files are made for.
 #[test]
 fn an_untrusted_folder_runs_nothing() {
@@ -95,7 +140,7 @@ fn in_own_process(test: &str, body: impl FnOnce()) {
     }
     let mut command = Command::new(env::current_exe().unwrap());
     command.args([&format!("debugging::{test}"), "--exact", "--nocapture"]).env(MARK, "1");
-    if test == "javascript" {
+    if test.ends_with("javascript") {
         let home = empty_folder("home");
         let settings = home.join(".config/superedit");
         fs::create_dir_all(&settings).unwrap();
@@ -110,9 +155,8 @@ fn in_own_process(test: &str, body: impl FnOnce()) {
 
 fn script(source: &str) {
     let folder = empty_folder(&format!("debugging-{source}")).canonicalize().unwrap();
-    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("dap").join("tests/debugging/programs");
     for name in [source, "neighbour.py"] {
-        fs::copy(programs.join(name), folder.join(name)).unwrap();
+        fs::copy(programs().join(name), folder.join(name)).unwrap();
     }
     let text = fs::read_to_string(folder.join(source)).unwrap();
     let line = text.lines().position(|line| line.contains("= add(40, 2)")).unwrap() as u32;

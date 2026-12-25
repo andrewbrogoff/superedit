@@ -163,6 +163,11 @@ impl Document {
         self.path.as_deref()
     }
 
+    /// The stamp of the file that the text is based on. Without unsaved text, both are the same.
+    pub(crate) fn stamp(&self) -> Option<Stamp> {
+        self.base
+    }
+
     pub(crate) fn is_field(&self) -> bool {
         self.store.is_none()
     }

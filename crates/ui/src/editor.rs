@@ -4,10 +4,10 @@
 //! files add to the same [`Editor`]: `mouse` for the mouse, `input` for typed characters and input methods, `commands` for commands on code,
 //! and `drawing` for painting.
 //!
-//! Every edit ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse and
+//! Every edit by the user ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse and
 //! what selects a large part of the text do not, because there the view should stay where it is.
 
-use crate::breakpoints::{Breakpoint, Moves};
+use crate::breakpoints::{Breakpoint, Earlier};
 use crate::document::Document;
 use crate::drawing::{self, Screen};
 use crate::font::code_font;
@@ -17,8 +17,9 @@ use crate::mouse::Drag;
 use crate::problems::{Mark, hints};
 use crate::theme::theme;
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyContext, ModifiersChangedEvent,
-    MouseButton, Pixels, PromptLevel, Render, Subscription, Window, div, prelude::*, px, rgb,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
+    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, WeakFocusHandle, Window, div,
+    prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
@@ -68,6 +69,7 @@ pub struct Editor {
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
     pub(crate) breakpoints: Vec<Breakpoint>,
+    pub(crate) earlier: Earlier,
     /// The state of the text that the debugged program was started with, see [`Buffer::state`].
     pub(crate) started_with: Option<u64>,
     /// The first letter of the line at which the program is paused.
@@ -89,6 +91,12 @@ pub(crate) enum Typed {
 }
 
 impl EventEmitter<Typed> for Editor {}
+
+/// Where and when the user has edited a text last, whether that is a document or a field.
+#[derive(Default)]
+pub(crate) struct LastEdit(pub Option<(WeakFocusHandle, Instant)>);
+
+impl Global for LastEdit {}
 
 /// Edits that are done many times in a row.
 #[derive(Clone, Copy, PartialEq)]
@@ -127,6 +135,7 @@ impl Editor {
             drag: None,
             marks: Vec::new(),
             breakpoints: Vec::new(),
+            earlier: Earlier::default(),
             started_with: None,
             paused_at: None,
             follows_end: None,
@@ -151,16 +160,20 @@ impl Editor {
 
 /// What follows each change.
 impl Editor {
-    /// Must be called with every change of the text.
+    /// Must be called with every change that the user makes.
     pub(crate) fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
+        cx.set_global(LastEdit(Some((self.focus.downgrade(), cx.background_executor().now()))));
+        self.follow(change, cx);
+    }
+
+    /// Must be called with every change of the text, whoever made it.
+    fn follow(&mut self, change: Change, cx: &mut Context<Self>) {
         if !change.edits.is_empty() {
             if let Some(highlighter) = &mut self.highlighter {
                 highlighter.follow(&change);
             }
             self.marks.retain_mut(|mark| mark.follow(&change.edits));
-            let moves = Moves::new(&change, &self.document);
-            moves.follow_all(&mut self.breakpoints);
-            self.paused_at = self.paused_at.and_then(|place| moves.follow(place));
+            self.breakpoints_follow(&change);
             self.parse(cx);
             cx.emit(Edited(change));
         }
@@ -191,7 +204,7 @@ impl Editor {
                     && !change.edits.is_empty()
                 {
                     let reveal = self.reveal;
-                    self.changed(change, cx);
+                    self.follow(change, cx);
                     self.reveal = reveal;
                 }
             }

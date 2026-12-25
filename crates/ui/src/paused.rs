@@ -10,18 +10,20 @@ use crate::backend::Asked;
 use crate::breakpoints::{first_letter, line_of};
 use crate::debugger::{DebugAsk, State};
 use crate::document::explain;
-use crate::editor::Editor;
+use crate::editor::{Editor, LastEdit};
+use crate::popup::{Content, Popup};
 use crate::workspace::{Goal, Workspace};
-use gpui::{Context, Entity, Task, Window};
+use gpui::{App, Context, Entity, ScrollStrategy, Task, Window};
 use protocol::{DebugRequest, Failure, Frame, Request, Response, Step, Variable};
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::time::Duration;
 use text::Point;
 
 /// How long the last stop is shown after a step.
 const FADE: Duration = Duration::from_millis(200);
 
-/// If the user has typed this lately, a stop does not take the keyboard. What they type next would go into another file.
+/// If the user has edited something this lately, a stop does not take the keyboard. What they type next would go into another file.
 const TYPING: Duration = Duration::from_secs(2);
 
 pub(crate) struct Paused {
@@ -33,6 +35,7 @@ pub(crate) struct Paused {
     why: String,
     /// What else there is to say about it.
     notes: Vec<String>,
+    is_error: bool,
     frames: Vec<Frame>,
     chosen: usize,
     /// The groups of variables of the chosen function.
@@ -45,8 +48,6 @@ pub(crate) struct Paused {
     pub shown: Shown,
     /// Ends the time in which the last stop is shown.
     fading: Task<()>,
-    /// When the user typed something into a document, if that was after the last step.
-    pub typed: Option<Instant>,
 }
 
 /// The name of a variable and those around it, from the group on. The second `x` in a function is `x 2`, and the first is `x 1`.
@@ -105,6 +106,7 @@ impl Paused {
             waiting: 0,
             why: String::new(),
             notes: Vec::new(),
+            is_error: false,
             frames: Vec::new(),
             chosen: 0,
             groups: Vec::new(),
@@ -113,7 +115,6 @@ impl Paused {
             before: Before::default(),
             shown: Shown::default(),
             fading: Task::ready(()),
-            typed: None,
         }
     }
 
@@ -249,6 +250,11 @@ impl Workspace {
         let (why, error) = in_words(reason);
         self.paused.why = why.into();
         self.paused.notes.extend(error.map(String::from));
+        if reason.starts_with("EOFError") {
+            self.paused.notes.push("A program cannot ask for input here yet.".into());
+        }
+        self.paused.is_error = error.is_some();
+        self.mark_paused_lines(cx);
         self.look_at_stop(thread, cx);
     }
 
@@ -284,12 +290,21 @@ impl Workspace {
                 for (path, _) in frames.iter_mut().filter_map(|frame| frame.place.as_mut()) {
                     *path = own_name(path, &self.tree.root);
                 }
+                // An error is often found by code of the language itself, or of a library. The user wants to see their own.
+                let is_own = |frame: &Frame| frame.place.as_ref().is_some_and(|(path, _)| self.is_own_file(path));
+                let own = frames.iter().position(is_own).filter(|_| self.paused.is_error);
                 self.paused.frames = frames;
-                self.look_for_source(0, window, cx);
+                self.look_for_source(own.unwrap_or(0), window, cx);
             }
             Err(failure) => self.paused.notes.push(format!("The debugger cannot say where: {}", explain(failure))),
             Ok(_) => {}
         }
+    }
+
+    /// Whether a file is in the open folder, and not one of the libraries that npm puts there.
+    fn is_own_file(&self, path: &str) -> bool {
+        let inside = Path::new(path).strip_prefix(&self.tree.root);
+        inside.is_ok_and(|inside| !inside.iter().any(|name| name == "node_modules"))
     }
 
     /// Chooses the first function whose source can be shown, from this one on.
@@ -300,7 +315,7 @@ impl Workspace {
             self.paused.notes.push("There is no source code for this place.".into());
             return self.choose_frame(0, cx);
         };
-        if index > 0 {
+        if first.place.is_none() {
             let note = format!("There is no source code for {}. The line shown is the one that led there.", first.name);
             if !self.paused.notes.contains(&note) {
                 self.paused.notes.push(note);
@@ -419,7 +434,12 @@ impl Workspace {
     pub(crate) fn show_stop(&mut self, cx: &mut Context<Self>) {
         let is_complete = self.debugger.is_paused() && self.paused.waiting == 0;
         if is_complete || !self.paused.shown.is_old {
+            let before = self.paused.shown.chosen_frame;
             self.paused.show();
+            if self.paused.chosen != before {
+                // In the middle it stays in view when another note makes the list lower.
+                self.debug_panel.stack.scroll.scroll_to_item(self.paused.chosen, ScrollStrategy::Center);
+            }
             cx.notify();
         }
     }
@@ -437,7 +457,7 @@ impl Workspace {
         let State::Paused { thread } = self.debugger.state else { return };
         self.paused.remember_values();
         self.paused.clear();
-        self.paused.typed = None;
+        cx.set_global(LastEdit(None));
         self.paused.shown.is_old = true;
         self.paused.fading = cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(FADE).await;
@@ -466,7 +486,7 @@ impl Workspace {
     pub(crate) fn use_frame(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // What is shown may be from before the last step.
         if self.debugger.is_paused() && !self.paused.shown.is_old && index < self.paused.frames.len() {
-            self.paused.typed = None;
+            cx.set_global(LastEdit(None));
             self.show_frame(index, true, window, cx);
             self.show_stop(cx);
         }
@@ -482,10 +502,21 @@ impl Workspace {
         }
     }
 
+    /// Whether a text that the user is just writing would suffer if another document came to the front. This is so for whatever they
+    /// type in, and also if they have stopped to think in the box for a new name, or before a word that an input method has not finished.
+    fn is_typing(&self, window: &Window, cx: &App) -> bool {
+        let has_box = matches!(&self.popup, Some(Popup { content: Content::NewName { .. }, .. }));
+        let is_composing = self.editor().is_some_and(|editor| !editor.read(cx).composing.is_empty());
+        let has_edited = cx.try_global::<LastEdit>().and_then(|last| last.0.as_ref()).is_some_and(|(focus, time)| {
+            let is_recent = cx.background_executor().now().duration_since(*time) < TYPING;
+            is_recent && window.focused(cx).is_some_and(|focused| *focus == focused)
+        });
+        has_box || is_composing || has_edited
+    }
+
     /// Goes to the chosen line, unless the user is typing. Whoever works in the panel keeps the keyboard there.
     fn go_to_paused_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = cx.background_executor().now();
-        if self.paused.typed.is_some_and(|time| now.duration_since(time) < TYPING) {
+        if self.is_typing(window, cx) {
             return;
         }
         let keyboard = window.focused(cx).filter(|_| self.debug_panel.focus.contains_focused(window, cx));
@@ -543,10 +574,9 @@ fn own_name(path: &str, root: &str) -> String {
 /// Why a program has stopped, and the error if it is one. The debugger has a word for each usual reason, and tells an error as it is.
 fn in_words(reason: &str) -> (&'static str, Option<&str>) {
     match reason {
-        "breakpoint" | "function breakpoint" | "instruction breakpoint" => ("Stopped at a breakpoint", None),
+        "breakpoint" => ("Stopped at a breakpoint", None),
         "step" => ("Stopped after a step", None),
-        "entry" => ("Stopped at the start", None),
-        "" | "pause" => ("Paused", None),
+        "" | "pause" => ("Paused", None), // Such as at `debugger;` in JavaScript.
         error => ("Stopped because of an error", Some(error)),
     }
 }
