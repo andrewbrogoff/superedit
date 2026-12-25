@@ -102,6 +102,12 @@ impl Editor {
         lines_of(&refused, &self.document)
     }
 
+    /// Whatever the debugger said about them does not count any more. That goes for those too that Undo can bring back.
+    fn forget_answers(&self, state: State) {
+        let earlier = self.earlier.steps.iter().flat_map(|(_, breakpoints)| breakpoints);
+        set_all(self.breakpoints.iter().chain(earlier), state);
+    }
+
     pub(crate) fn toggle_breakpoint_here(&mut self, _: &ToggleBreakpoint, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_breakpoint(self.line_of(self.lead().head), cx);
     }
@@ -174,10 +180,20 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn closed_file_was_read(&mut self, path: &str, result: Result<Response, Failure>) {
+    pub(crate) fn closed_file_was_read(
+        &mut self,
+        path: &str,
+        result: Result<Response, Failure>,
+        cx: &mut Context<Self>,
+    ) {
         // If it cannot be read, it may come back, as when another program writes it anew.
         if let (Some(closed), Ok(Response::File { text, stamp })) = (self.closed_breakpoints.get_mut(path), result) {
             closed.follow(&text, Some(stamp));
+            let lines = lines_of(&closed.breakpoints, &closed.text);
+            // Changes that were not saved went away with the tab.
+            if self.debugger.started.is_same(path, Some(stamp)) == Some(true) {
+                self.correct_breakpoints(path, lines, cx);
+            }
         }
     }
 
@@ -197,6 +213,9 @@ impl Workspace {
 
     /// Takes in where the debugger put the breakpoints of a file, in the order in which they were sent.
     pub(crate) fn breakpoints_were_placed(&mut self, path: &str, lines: &[Option<u32>], cx: &mut Context<Self>) {
+        if let Some(known) = self.debugger.known_breakpoints.get_mut(path) {
+            known.iter_mut().zip(lines).for_each(|(known, line)| *known = line.unwrap_or(*known));
+        }
         if let Some(index) = self.position(path, cx) {
             self.editors[index].update(cx, |editor, cx| {
                 // The debugger counts the lines of the text that it has read. Those of a newer one may be others.
@@ -214,8 +233,9 @@ impl Workspace {
     pub(crate) fn breakpoints_failed(&mut self, path: &str, failure: Failure, cx: &mut Context<Self>) {
         self.tell(format!("The breakpoints of {} were not changed: {}", self.path_inside(path), explain(failure)), cx);
         if let Some(index) = self.position(path, cx) {
-            let editor = self.editors[index].read(cx);
-            editor.breakpoints.iter().for_each(|breakpoint| breakpoint.state.set(State::Refused));
+            self.editors[index].read(cx).forget_answers(State::Refused);
+        } else if let Some(closed) = self.closed_breakpoints.get(path) {
+            set_all(&closed.breakpoints, State::Refused);
         }
     }
 
@@ -224,14 +244,19 @@ impl Workspace {
         for editor in &self.editors {
             editor.update(cx, |editor, cx| {
                 editor.started_with = None;
-                editor.breakpoints.iter().for_each(|breakpoint| breakpoint.state.set(State::Usual));
+                editor.forget_answers(State::Usual);
                 cx.notify();
             });
         }
         for closed in self.closed_breakpoints.values() {
-            closed.breakpoints.iter().for_each(|breakpoint| breakpoint.state.set(State::Usual));
+            set_all(&closed.breakpoints, State::Usual);
         }
     }
+}
+
+fn set_all<'a>(breakpoints: impl IntoIterator<Item = &'a Breakpoint>, state: State) {
+    let wanted = breakpoints.into_iter().filter(|breakpoint| breakpoint.state.get() != State::Removed);
+    wanted.for_each(|breakpoint| breakpoint.state.set(state));
 }
 
 fn place(breakpoints: &mut [Breakpoint], lines: &[Option<u32>], may_move: bool, text: &Buffer) {
@@ -315,6 +340,8 @@ impl<'a> Moves<'a> {
         let line = line_of(start, self.text);
         let is_at_start = offset_of(line, 0, self.text) == start;
         let is_at_end = offset_of(line, u32::MAX, self.text) == start;
+        // A line break was deleted, and nothing of the line is left: before and after the place, the edit reaches another line or the
+        // end of what is now this one.
         (breaks_before || breaks_after) && (breaks_before || is_at_start) && (breaks_after || is_at_end)
     }
 
@@ -341,6 +368,7 @@ impl<'a> Moves<'a> {
         let [old_lines, new_lines] = [&old, &slice(start..end)].map(|text| lines(text));
         let deadline = Some(Instant::now() + PATIENCE);
         let steps = capture_diff_slices_deadline(Algorithm::Myers, &old_lines, &new_lines, deadline);
+        let old = Buffer::new(&old).expect("it is a part of the old text");
         Compared { start, first_line, old, old_lines, new_lines, steps }
     }
 }
@@ -350,7 +378,7 @@ struct Compared {
     /// Where the first of them starts.
     start: usize,
     first_line: u32,
-    old: String,
+    old: Buffer,
     old_lines: Vec<String>,
     new_lines: Vec<String>,
     steps: Vec<DiffOp>,
@@ -359,7 +387,7 @@ struct Compared {
 impl Compared {
     /// Returns the line where an old place is now.
     fn follow(&self, place: usize) -> Option<u32> {
-        let index = lines(&self.old[..place - self.start]).len() - 1;
+        let index = line_of(place - self.start, &self.old) as usize;
         let step = self.steps.iter().find(|step| step.old_range().contains(&index))?;
         let same_place = step.new_range().start + index - step.old_range().start;
         // It may have been moved, made a comment, or joined with another one.

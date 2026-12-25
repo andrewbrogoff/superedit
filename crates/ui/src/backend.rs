@@ -271,7 +271,7 @@ impl Workspace {
                 }
             }
             Asked::Closed { path } => {
-                self.closed_file_was_read(&path, result);
+                self.closed_file_was_read(&path, result, cx);
                 self.go_on_starting(window, cx);
             }
             Asked::Debug(asked) => self.debugger_answered(asked, result, window, cx),

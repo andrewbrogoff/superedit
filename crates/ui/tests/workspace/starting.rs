@@ -423,6 +423,73 @@ fn breakpoints_reach_a_running_program_and_say_where_the_debugger_put_them() {
     assert!(!screen.sees(refused), "this is about the program that was stopped");
 }
 
+/// Undo can bring back a breakpoint whose line was deleted, and moves those that were set in between.
+#[test]
+fn after_undo_the_debugger_has_the_breakpoints_that_are_shown() {
+    let sent = |name: &str, lines: &[u32]| DebugRequest::Breakpoints { path: path(name), lines: lines.to_vec() };
+    let placed = |name: &str, lines: &[u32]| Event::Breakpoints {
+        path: path(name),
+        lines: lines.iter().copied().map(Some).collect(),
+    };
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.press("ctrl-f8 down ctrl-f8").press(START);
+    runs(&fake, &mut screen);
+    // Nothing is sent as long as the debugger has the right ones.
+    screen.press("ctrl-y ctrl-z ctrl-shift-z ctrl-z enter ctrl-z");
+    assert_eq!((screen.breakpoints(), fake.debugging()), (vec![0, 1], vec![]));
+    screen.press("ctrl-y ctrl-f8");
+    assert_eq!(fake.debugging(), [sent("main.py", &[0, 1])]);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    screen.press("x ctrl-z");
+    assert_eq!(fake.debugging(), [], "this is not yet the text that the program was started with");
+    screen.press("ctrl-z");
+    assert_eq!((screen.breakpoints(), fake.debugging()), (vec![0, 1, 2], vec![sent("main.py", &[0, 1, 2])]));
+    fake.say(placed("main.py", &[0, 1, 2]), &mut screen);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+
+    // The debugger has found another place while its lines were not those on the screen.
+    screen.press("ctrl-home ctrl-f8 down ctrl-f8 up");
+    for _ in 0..2 {
+        fake.answer_debugging(Ok(Response::Done), &mut screen);
+    }
+    screen.press("enter");
+    fake.say(placed("main.py", &[1]), &mut screen);
+    assert_eq!(screen.breakpoints(), [3]);
+    screen.press("ctrl-z");
+    assert_eq!((screen.breakpoints(), fake.debugging()), (vec![2], vec![sent("main.py", &[2])]));
+    fake.say(placed("main.py", &[1]), &mut screen);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    assert_eq!(screen.breakpoints(), [1]);
+    screen.press("enter ctrl-z");
+    assert_eq!(fake.debugging(), [], "it knows this one");
+
+    // Without a program, there is nobody to tell.
+    screen.press("enter").press(STOP);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    screen.press("ctrl-f8 ctrl-z");
+    assert_eq!(fake.debugging(), []);
+}
+
+/// Then the file still has the lines of the start.
+#[test]
+fn a_tab_that_is_closed_without_saving_puts_its_breakpoints_right() {
+    let sent = |lines: &[u32]| DebugRequest::Breakpoints { path: path("other.py"), lines: lines.to_vec() };
+    let (fake, mut screen) = open(&["other.py", "main.py"]);
+    screen.press(START);
+    runs(&fake, &mut screen);
+    screen.press("alt-left enter ctrl-f8");
+    assert_eq!(fake.debugging(), [sent(&[1])]);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    screen.press("ctrl-f4").click("button:Discard");
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), [sent(&[0])]);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    // Another text than at the start has other lines.
+    fake.write("other.py", Some("new\none\ntwo\nthree\n"));
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), []);
+}
+
 /// The debugger reads the file as it is now, not as it was in the tab.
 #[test]
 fn breakpoints_of_a_closed_file_go_along_with_what_others_do_to_it() {
@@ -482,6 +549,18 @@ fn it_waits_until_files_with_breakpoints_are_read() {
     fake.work(&mut screen);
     let asked = fake.debugging();
     assert_eq!(asked[before..], [launch_of("main.py", &[("main.py", &[1]), ("other.py", &[1])])]);
+
+    // The only file is one with a tab.
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.press("ctrl-f8");
+    fake.write("main.py", Some("new\none\n"));
+    fake.look_for_changes();
+    while fake.tell(false) {}
+    screen.cx.run_until_parked();
+    screen.press(START);
+    assert_eq!(fake.debugging(), []);
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), [launch_of("main.py", &[("main.py", &[1])])]);
 }
 
 /// The debugger counts the lines of the file as it was at the start.
@@ -540,6 +619,35 @@ fn the_user_hears_that_breakpoints_could_not_be_changed() {
     screen.press("down ctrl-f8");
     fake.answer_debugging(failure(), &mut screen);
     assert!(screen.sees("notice:The breakpoints of main.py were not changed: no") && screen.sees(REFUSED));
+
+    // Its line is gone when the program ends. But Undo brings it back.
+    screen.press("ctrl-y").press(STOP).press("ctrl-z");
+    assert!(screen.breakpoints() == [0, 1, 2] && !screen.sees(REFUSED));
+}
+
+#[test]
+fn a_breakpoint_that_was_not_changed_says_so_wherever_it_is_now() {
+    let failure = || Err(Failure::Failed("no".into()));
+    let (fake, mut screen) = open(&["other.py", "main.py"]);
+    screen.press(START);
+    runs(&fake, &mut screen);
+    screen.press("alt-left ctrl-f8 ctrl-f4");
+    fake.work(&mut screen);
+    fake.answer_debugging(failure(), &mut screen);
+    screen.double_click("tree:other.py");
+    fake.work(&mut screen);
+    assert!(screen.sees(REFUSED), "its tab was closed");
+
+    // It went away with its line, and one that the user has removed stays away.
+    screen.press("down ctrl-f8 down ctrl-f8 ctrl-y up ctrl-f8 down");
+    for _ in 0..2 {
+        fake.answer_debugging(Ok(Response::Done), &mut screen);
+    }
+    fake.answer_debugging(failure(), &mut screen);
+    screen.press("ctrl-z");
+    assert!(screen.breakpoints() == [0, 2] && screen.sees(REFUSED));
+    screen.press(STOP);
+    assert!(screen.breakpoints() == [0, 2] && !screen.sees(REFUSED));
 }
 
 /// Whatever comes late, it must not bring the program back.

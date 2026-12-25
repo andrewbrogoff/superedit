@@ -94,6 +94,49 @@ fn the_largest_document_stays_usable() {
     assert!(most < 3 * FRAME, "{most:?}");
 }
 
+/// Another program has written the file anew, and every breakpoint looks for its line.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn a_file_with_breakpoints_is_read_again_in_time() {
+    for (lines, marked) in [(100_000, 30), (10_000, 2000)] {
+        let text = |start: &str| (0..lines).fold(start.to_owned(), |text, line| text + &format!("let a{line} = 1;\n"));
+        let fake = Fake::with_files(&[("big.txt", &text("first\n"))]);
+        let (mut cx, window) = open(&fake);
+        for key in ["down", "enter", "ctrl-end"] {
+            let key = Keystroke::parse(key).unwrap();
+            cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
+            fake.work_with(|| cx.run_until_parked());
+        }
+        let toggle = Keystroke::parse(if cfg!(target_os = "macos") { "cmd-f8" } else { "ctrl-f8" }).unwrap();
+        let up = Keystroke::parse("up").unwrap();
+        cx.update_window(window, |_, window, cx| {
+            for key in [&up, &toggle].into_iter().cycle().take(2 * marked) {
+                window.dispatch_keystroke(key.clone(), cx);
+            }
+        })
+        .unwrap();
+        fake.work_with(|| cx.run_until_parked());
+        fake.write("big.txt", Some(&text("new\nfirst\n").replace("999 = 1", "999 = 2")));
+        fake.look_for_changes();
+        while fake.tell(false) {}
+        cx.run_until_parked();
+        fake.take_messages();
+        while fake.do_file_work() {} // Its folder was read again too.
+        while fake.tell(true) {}
+        let start = Instant::now();
+        cx.run_until_parked();
+        let time = start.elapsed();
+        let workspace = window.downcast::<Workspace>().unwrap();
+        let (first, count) = cx.update(|cx| {
+            let editor = workspace.read(cx).unwrap().editor().unwrap().read(cx);
+            (editor.buffer().text().lines().next().unwrap().to_owned(), editor.breakpoints().len())
+        });
+        assert_eq!((first.as_str(), count), ("new", marked));
+        println!("reading {lines} lines with {marked} breakpoints again: {time:?}");
+        assert!(time < 4 * FRAME);
+    }
+}
+
 /// The window takes in messages for at most 4 ms before it hears the user again. So a key can wait that long, and then for the drawing of
 /// everything that came until then.
 #[test]

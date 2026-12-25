@@ -490,6 +490,11 @@ fn the_panel_says_that_lines_may_be_wrong_after_a_change() {
     assert_eq!(story.screen.paused_line(), Some(2), "the mark goes where its line goes");
     story.screen.press("ctrl-z");
     assert!(!story.sees(note));
+    // The mark went away with its line, and comes back with it.
+    story.screen.press("ctrl-home down ctrl-y");
+    assert_eq!(story.screen.paused_line(), None);
+    story.screen.press("ctrl-z");
+    assert_eq!(story.screen.paused_line(), Some(1));
 }
 
 /// What they type next would go into another file.
@@ -548,6 +553,17 @@ fn a_stop_does_not_interrupt_an_edit_of_any_kind() {
     let mut story = Story::new();
     story.screen.type_text("#").press(PANEL);
     assert!(stop(&mut story));
+    // They have started the program. What they type while the text is being saved is an edit again.
+    for (key, goes_there) in [("left", true), ("enter", false)] {
+        let mut story = Story::new();
+        story.screen.press("ctrl-f2");
+        story.answer(Response::Done);
+        story.screen.type_text("#").press("shift-f9").press(key);
+        story.fake.work(&mut story.screen);
+        story.say(Event::DebugStarted { pid: Some(8) });
+        story.answer(Response::Done);
+        assert_eq!(stop(&mut story), goes_there, "{key}");
+    }
     let mut story = Story::stopped();
     story.screen.type_text("#").press("f8");
     story.answer(Response::Done);
@@ -612,6 +628,14 @@ fn an_error_is_shown_where_the_code_of_the_user_led_to_it() {
     story.stop("TypeError: no");
     story.describe(vec![library()], vec![]);
     assert!(story.sees("front:lib.js"));
+
+    // Python puts the libraries of a project into its folder too.
+    let mut story = Story::new();
+    let library = "venv/lib/python3.12/site-packages/helper.py";
+    story.fake.write(library, Some(TEXT));
+    story.stop("ValueError: no");
+    story.describe(vec![frame(1, "check", Some((library, 0))), frame(2, "main", Some(("b.py", 4)))], vec![]);
+    assert!(story.sees("front:b.py"));
 }
 
 #[test]

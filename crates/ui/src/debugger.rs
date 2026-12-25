@@ -28,6 +28,8 @@ pub(crate) struct Debugger {
     pub built: Option<String>,
     /// The files whose breakpoints were sent since the start and not answered yet.
     sent_breakpoints: HashMap<String, Sent>,
+    /// Where the debugger has the breakpoints of each file, as far as we know. A file without any may be missing.
+    pub known_breakpoints: HashMap<String, Vec<u32>>,
 }
 
 /// The files at the time when the program was started.
@@ -113,6 +115,7 @@ impl Debugger {
             last: None,
             built: None,
             sent_breakpoints: HashMap::new(),
+            known_breakpoints: HashMap::new(),
         }
     }
 
@@ -265,9 +268,33 @@ impl Workspace {
         if let Some(path) = editor.document.path().map(String::from)
             && self.debugger.was_sent()
         {
-            let run = self.debugger.run;
-            let request = DebugRequest::Breakpoints { path: path.clone(), lines: editor.breakpoints() };
-            self.ask_debugger(request, DebugAsk::Breakpoints { run, path }, cx);
+            self.send_lines(path, editor.breakpoints(), cx);
+        }
+    }
+
+    fn send_lines(&mut self, path: String, lines: Vec<u32>, cx: &mut Context<Self>) {
+        self.debugger.known_breakpoints.insert(path.clone(), lines.clone());
+        let run = self.debugger.run;
+        let request = DebugRequest::Breakpoints { path: path.clone(), lines };
+        self.ask_debugger(request, DebugAsk::Breakpoints { run, path }, cx);
+    }
+
+    /// Must be called after each change of a document. The debugger counts the lines of the text at the start. If Undo has brought that
+    /// one back, what was lost or sent since is put right.
+    pub(crate) fn look_for_return(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let Editor { document, started_with, .. } = editor.read(cx);
+        if *started_with == Some(document.state()) {
+            if let Some(path) = document.path().map(String::from) {
+                self.correct_breakpoints(&path, editor.read(cx).breakpoints(), cx);
+            }
+            self.mark_paused_line(editor, cx);
+        }
+    }
+
+    /// Sends the breakpoints of a file that is as it was at the start, unless the debugger has them there already.
+    pub(crate) fn correct_breakpoints(&mut self, path: &str, lines: Vec<u32>, cx: &mut Context<Self>) {
+        if self.debugger.was_sent() && *self.debugger.known_breakpoints.entry(path.into()).or_default() != lines {
+            self.send_lines(path.into(), lines, cx);
         }
     }
 }

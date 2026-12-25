@@ -140,6 +140,7 @@ impl Workspace {
         self.debugger.last = Some(program);
         self.debugger.run += 1;
         self.debugger.state = State::Saving;
+        cx.set_global(LastEdit(None)); // Not later, because the user can go on typing while the files are saved.
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
             // A new document without a place is no part of the program.
@@ -201,7 +202,6 @@ impl Workspace {
 
     fn launch(&mut self, cx: &mut Context<Self>) {
         self.debugger.state = State::Starting;
-        cx.set_global(LastEdit(None));
         self.show_debug_panel(cx);
         self.debug_panel.printout.update(cx, |printout, cx| printout.clear(cx));
         let mut files = HashMap::new();
@@ -216,11 +216,13 @@ impl Workspace {
         }
         files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
         self.debugger.started = Started { files, at: SystemTime::now() };
+        let breakpoints = self.all_breakpoints(cx);
+        self.debugger.known_breakpoints = breakpoints.iter().cloned().collect();
         let launch = Launch {
             program: self.debugger.last.clone().unwrap_or_default(),
             args: Vec::new(),
             cwd: self.tree.root.clone(),
-            breakpoints: self.all_breakpoints(cx),
+            breakpoints,
         };
         let asked = DebugAsk::Launch { run: self.debugger.run };
         self.ask_debugger(DebugRequest::Launch(launch), asked, cx);

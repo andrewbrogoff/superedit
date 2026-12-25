@@ -382,6 +382,7 @@ impl Workspace {
         editor.update(cx, |editor, _| editor.breakpoints = breakpoints);
         cx.subscribe(&editor, |workspace, editor, Edited(change), cx| {
             workspace.keep_way_back(editor.read(cx), &change.edits);
+            workspace.look_for_return(&editor, cx);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();

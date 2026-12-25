@@ -8,7 +8,7 @@ use crate::document::Document;
 use crate::editor::Editor;
 use crate::problems::moved;
 use crate::theme::theme;
-use gpui::{Context, Entity, Render, Task, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Entity, Focusable, MouseButton, Render, Task, Window, div, prelude::*, px, rgb};
 use std::time::Duration;
 use text::{Edit, Group, Printed, Selection};
 
@@ -74,6 +74,14 @@ impl Render for Printout {
             .pt_1()
             .pl(px(18.0))
             .bg(rgb(theme(cx).background))
+            // Left of the text is still the output, and not the panel.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|printout, _, window, cx| {
+                    window.focus(&printout.editor.focus_handle(cx), cx);
+                    window.prevent_default();
+                }),
+            )
             .child(self.editor.clone())
     }
 }

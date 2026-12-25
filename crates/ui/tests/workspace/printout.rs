@@ -52,6 +52,10 @@ fn output_is_plain_text_that_can_be_copied_but_not_changed() {
     let place = screen.cx.debug_bounds("printout").unwrap().origin + point(px(24.0), px(10.0));
     screen.command_click(place);
     assert_eq!(fake.questions(), asked, "a name in the output is no name in the code");
+    // There is some room on the left of the text.
+    screen.press("escape");
+    screen.cx.simulate_click(place - point(px(14.0), px(0.0)), Modifiers::none());
+    assert_eq!(copied(&mut screen, "ctrl-a"), "one\ntwo\n");
 }
 
 #[test]

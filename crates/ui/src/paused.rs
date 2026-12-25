@@ -301,10 +301,10 @@ impl Workspace {
         }
     }
 
-    /// Whether a file is in the open folder, and not one of the libraries that npm puts there.
+    /// Whether a file is in the open folder, and not one of the libraries that npm or Python puts there.
     fn is_own_file(&self, path: &str) -> bool {
         let inside = Path::new(path).strip_prefix(&self.tree.root);
-        inside.is_ok_and(|inside| !inside.iter().any(|name| name == "node_modules"))
+        inside.is_ok_and(|inside| !inside.iter().any(|name| name == "node_modules" || name == "site-packages"))
     }
 
     /// Chooses the first function whose source can be shown, from this one on.
