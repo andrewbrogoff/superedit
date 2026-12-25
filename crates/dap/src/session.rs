@@ -318,7 +318,7 @@ impl Debugger {
         let wanted: BTreeSet<u32> = lines.iter().copied().collect();
         // If the question fails, nobody knows which ones the debugger has. So they are forgotten before.
         let had = self.breakpoints.remove(&path).map(BTreeMap::from_iter);
-        let places = match had.filter(|had| had.keys().eq(&wanted)) {
+        let places = match had.filter(|had| self.over.is_none() && had.keys().eq(&wanted)) {
             Some(places) => places,
             None => {
                 let lines: Vec<_> = wanted.iter().map(|line| json!({ "line": replies::to_adapter(*line) })).collect();

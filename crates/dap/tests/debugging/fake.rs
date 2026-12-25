@@ -153,6 +153,8 @@ fn nothing_comes_after_the_end() {
     assert_eq!(user.wait_for_end(), Some(-1_073_741_819));
     assert_eq!(user.ask(step), failed("the program has ended"));
     assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed("the program has ended"));
+    let known = DebugRequest::Breakpoints { path: "/b".into(), lines: vec![] };
+    assert_eq!(user.ask(known), failed("the program has ended"));
     assert_eq!(user.ask(DebugRequest::Stop), Ok(Response::Done));
     last_event_is_the_end(&user.stop().1);
 }
