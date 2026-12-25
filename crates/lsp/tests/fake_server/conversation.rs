@@ -518,6 +518,8 @@ fn a_report_counts_only_for_the_text_that_it_names() {
     for version in [first.clone(), json!(-1), json!(i64::MAX), Value::Null] {
         publish(&mut fake, version);
     }
+    fake.read_until_silence();
+    assert!(fake.news.try_recv().is_err());
     publish(&mut fake, second.clone());
     assert_eq!(fake.next_news(), shown("clangd", &path, Some(2), &[]));
 
@@ -529,11 +531,10 @@ fn a_report_counts_only_for_the_text_that_it_names() {
     for version in [first, second, Value::Null] {
         publish(&mut fake, version);
     }
-    fake.sync(&path, 2, "2");
+    fake.read_until_silence();
+    assert!(fake.news.try_recv().is_err());
     publish(&mut fake, third);
-    let fourth = number(fake.expect("textDocument/didChange"));
-    publish(&mut fake, fourth);
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(2), &[]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(1), &[]));
 }
 
 /// An answer about the closed document says nothing about the new one.
