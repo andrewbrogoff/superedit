@@ -364,7 +364,7 @@ impl Buffer {
     /// Names the current text by the version at which an edit first produced it.
     ///
     /// Unlike the version, it goes back to its earlier value on undo.
-    fn state(&self) -> u64 {
+    pub fn state(&self) -> u64 {
         self.undo.last().map_or(0, |step| step.change.after)
     }
 }

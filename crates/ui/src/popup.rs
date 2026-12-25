@@ -1,7 +1,7 @@
 //! Questions about the place of the caret, and the small window there that shows the answer.
 //!
 //! The backend needs time to answer, and the user goes on working. So each question remembers its [`Spot`]. An answer counts only if
-//! the user is still there, and the small window closes as soon as they are not.
+//! the user is still there and has done nothing since. The small window closes as soon as they are not there any more.
 
 use crate::button::{choosable, floating};
 use crate::completion::Suggestions;
@@ -10,6 +10,7 @@ use crate::document::explain;
 use crate::editor::Editor;
 use crate::font::code_font;
 use crate::keys::{self, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
+use crate::line::column_width;
 use crate::problems::messages;
 use crate::theme::theme;
 use crate::workspace::Workspace;
@@ -19,18 +20,29 @@ use gpui::{
 };
 use protocol::{Diagnostic, Failure, LanguageAsk, Place, Request, Response};
 use std::{ops::Range, rc::Rc};
+use text::Selection;
 
-/// The size of a list, if there is enough room for it.
+/// The largest size of a list, if there is enough room for it.
 const WIDTH: Pixels = px(460.0);
 const ROW: Pixels = px(24.0);
 const MOST_ROWS: usize = 10;
+/// Between the text of a line and what else is known about it.
+const GAP: Pixels = px(16.0);
 
-/// Where the user is: a caret in one version of a document.
+/// Where the user is, and when.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Spot {
     pub editor: EntityId,
     pub version: u64,
-    pub caret: usize,
+    pub selection: Selection,
+    /// What [`Workspace::user_acted`] had counted.
+    acts: u64,
+}
+
+impl Spot {
+    fn is_same_place(self, other: Self) -> bool {
+        Self { acts: other.acts, ..self } == other
+    }
 }
 
 /// The small window.
@@ -95,7 +107,7 @@ impl Workspace {
     pub(crate) fn spot(&self, cx: &App) -> Option<Spot> {
         let editor = self.editor()?;
         let (id, editor) = (editor.entity_id(), editor.read(cx));
-        Some(Spot { editor: id, version: editor.document.version(), caret: editor.lead().head })
+        Some(Spot { editor: id, version: editor.document.version(), selection: editor.lead(), acts: self.acts })
     }
 
     /// Whether a language server can be asked. It cannot if the user does not trust the folder, or if the document has no file yet.
@@ -124,7 +136,7 @@ impl Workspace {
 impl Workspace {
     /// Shows why there is no answer.
     pub(crate) fn note(&mut self, spot: Spot, text: String, cx: &mut Context<Self>) {
-        self.popup = Some(Popup::new(spot, spot.caret, Content::Note(text)));
+        self.popup = Some(Popup::new(spot, spot.selection.head, Content::Note(text)));
         cx.notify();
     }
 
@@ -138,7 +150,13 @@ impl Workspace {
     /// Whether the user is still at this place, with the keyboard in the text.
     pub(crate) fn is_at(&self, spot: Spot, window: &Window, cx: &App) -> bool {
         let has_keyboard = self.editor().is_some_and(|editor| editor.read(cx).focus.is_focused(window));
-        has_keyboard && self.spot(cx) == Some(spot)
+        has_keyboard && self.spot(cx).is_some_and(|now| now.is_same_place(spot))
+    }
+
+    /// Whether the user has done nothing since they were there. After Escape, or after a step to the right and back, they do not
+    /// want an answer any more.
+    pub(crate) fn is_waiting(&self, spot: Spot, window: &Window, cx: &App) -> bool {
+        spot.acts == self.acts && self.is_at(spot, window, cx)
     }
 
     /// Closes the small window if the user has gone on. This is called before each drawing.
@@ -146,7 +164,8 @@ impl Workspace {
         let Some(popup) = &self.popup else { return };
         let is_there = match &popup.content {
             Content::NewName { field, .. } => {
-                self.spot(cx) == Some(popup.spot) && field.read(cx).focus.is_focused(window)
+                let is_there = self.spot(cx).is_some_and(|now| now.is_same_place(popup.spot));
+                is_there && field.read(cx).focus.is_focused(window)
             }
             _ => self.is_at(popup.spot, window, cx),
         };
@@ -229,11 +248,14 @@ impl Workspace {
             range.filter_map(|index| workspace.render_popup_row(index, cx)).collect()
         });
         let count = popup.count();
+        let columns = |(label, detail): (&str, &str)| label.chars().count() + detail.chars().count();
+        let widest = (0..count).filter_map(|index| popup.row(index)).map(columns).max().unwrap_or(0);
+        let width = column_width(window) * widest as f32 + GAP + px(28.0);
         frame
             .id("choices")
             .role(Role::ListBox)
             .px_1()
-            .w(WIDTH)
+            .w(width.min(WIDTH))
             .h((ROW * count.min(MOST_ROWS) as f32 + px(10.0)).min(room))
             .font(code_font())
             .child(uniform_list("choice rows", count, rows).size_full().track_scroll(&popup.scroll))
@@ -256,16 +278,17 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_between()
-            .gap_4()
+            .gap(GAP)
             .rounded_sm()
             .cursor_pointer()
             .child(div().flex_none().max_w_full().truncate().child(label.to_owned()))
             .child(div().min_w_0().truncate().text_color(rgb(theme.faint_text)).child(detail.to_owned()));
         Some(row.on_click(cx.listener(move |workspace, _, window, cx| {
-            if let Some(popup) = &mut workspace.popup {
+            // A shorter list can have come since the last drawing.
+            if let Some(popup) = workspace.popup.as_mut().filter(|popup| index < popup.count()) {
                 popup.chosen = index;
+                workspace.take_chosen(&OpenSelected, window, cx);
             }
-            workspace.take_chosen(&OpenSelected, window, cx);
         })))
     }
 }

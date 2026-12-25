@@ -86,7 +86,13 @@ impl Screen {
     }
 
     pub fn type_text(&mut self, text: &str) -> &mut Self {
-        self.cx.simulate_input(text);
+        let os = self.cx.update(|_, cx| cx.platform_info().os);
+        // Unlike `simulate_input` of GPUI, which presses one more key without a name.
+        for character in text.split("").filter(|character| !character.is_empty()) {
+            let keystroke = Keystroke::parse_with_os(character, os).unwrap();
+            self.cx.update(|window, cx| window.dispatch_keystroke(keystroke, cx));
+        }
+        self.cx.run_until_parked();
         self
     }
 

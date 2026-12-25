@@ -74,9 +74,13 @@ fn an_error_looks_worse_than_a_warning_and_a_warning_worse_than_a_hint() {
     assert!(error.s > warning.s * 0.5 && error != warning && warning != info && info == hint);
     assert!(waves.iter().all(|wave| wave.wavy == true.into()));
     screen.press("alt-6");
-    for (name, message) in [("Error", 1), ("Warning", 2), ("Info", 3), ("Hint", 4)] {
-        assert!(screen.sees(&format!("problem:{name}:x:ty:a:1")), "{name}, number {message}");
+    for name in ["Error", "Warning", "Info"] {
+        assert!(screen.sees(&format!("problem:{name}:x:ty:a:1")), "{name}");
     }
+    // Nobody has to do anything about a hint, so it is told only at its place.
+    assert!(screen.sees("problems:3") && !screen.sees("problem:Hint:x:ty:a:1"));
+    rest_on(&mut screen, 0, 3);
+    assert!(screen.sees("message at its place:x"));
 }
 
 /// The tool knows an older text, and the user types on.
@@ -91,12 +95,13 @@ fn a_problem_moves_with_its_text() {
     assert_eq!((screen.text().as_str(), waves(&mut screen)), ("\n12one\nabtcwod\nsix", vec![(2, 2, 4)]));
 }
 
-/// If it was deleted letter by letter, it may come back beside its place, but in its line.
+/// The tool looks at the new text and says what is wrong there. So nothing that was wrong in the old text comes back.
 #[test]
-fn a_deleted_problem_is_gone_until_undo_brings_it_back() {
-    let deletions: [(&str, &str); 4] = [
+fn a_problem_goes_with_its_text_until_the_tool_reports_again() {
+    let deletions: [(&str, &str); 5] = [
         ("the whole text", "ctrl-a backspace"),
-        ("letter by letter", "ctrl-end backspace backspace backspace backspace"),
+        ("letter by letter", "ctrl-end backspace backspace backspace"),
+        ("one letter less, and typed over", "ctrl-end backspace shift-home x"),
         ("typed over", "ctrl-a x y z"),
         ("typed over a part", "ctrl-end shift-home x y"),
     ];
@@ -105,9 +110,10 @@ fn a_deleted_problem_is_gone_until_undo_brings_it_back() {
         report(&fake, &mut screen, "ty", "a", vec![error(1, (1, 4), "bad")]);
         screen.press("alt-6 escape").press(keys);
         assert!(waves(&mut screen).is_empty() && screen.sees("problems:0"), "{what}");
-        screen.press("ctrl-z").shows("one\n two");
-        let waves = waves(&mut screen);
-        assert!(matches!(waves[..], [(1, 0 | 1, _)]) && screen.sees("problem:Error:bad:ty:a:2"), "{what}: {waves:?}");
+        screen.press("ctrl-z ctrl-z").shows("one\n two");
+        assert!(waves(&mut screen).is_empty(), "{what}");
+        report(&fake, &mut screen, "ty", "a", vec![error(1, (1, 4), "bad")]);
+        assert!(waves(&mut screen) == [(1, 1, 3)] && screen.sees("problem:Error:bad:ty:a:2"), "{what}");
     }
 }
 
@@ -121,24 +127,6 @@ fn a_problem_of_which_a_part_is_typed_over_keeps_the_rest() {
     assert_eq!(waves(&mut screen), [(1, 3, 2)]);
     screen.press("end shift-left shift-left").type_text("pq").shows("xyz pq\nxyz pq");
     assert_eq!(waves(&mut screen), [(1, 3, 1)]);
-}
-
-/// A problem whose text was replaced says nothing about the new text, however that gets edited.
-#[test]
-fn a_problem_does_not_come_back_with_another_text() {
-    let (fake, mut screen) = open(&[("a", "one\n two")]);
-    report(&fake, &mut screen, "ty", "a", vec![error(1, (1, 4), "bad")]);
-    screen.press("ctrl-a").type_text("12").press("ctrl-a").type_text("one three four");
-    assert!(waves(&mut screen).is_empty());
-}
-
-/// Undo puts another line at the place where the problem was.
-#[test]
-fn a_problem_does_not_come_back_with_a_line_that_was_deleted_after_it() {
-    let (fake, mut screen) = open(&[("a", "one\nthree\nfour")]);
-    report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 3), "bad")]);
-    screen.press("ctrl-x ctrl-x").shows("four").press("ctrl-z").shows("three\nfour");
-    assert!(waves(&mut screen).is_empty());
 }
 
 proptest! {
@@ -271,6 +259,29 @@ fn f2_goes_around_the_problems_of_the_file() {
     screen.press("alt-1 f2").type_text("!").shows("o!ne two\nthree");
 }
 
+/// A warning in every other line must not stand between the user and the error that stops the program.
+#[test]
+fn f2_stops_only_at_the_worst_problems() {
+    let (fake, mut screen) = open(&[("a", "abcdefgh")]);
+    let severities = [Severity::Hint, Severity::Info, Severity::Warning, Severity::Error];
+    let mut items: Vec<_> = severities
+        .into_iter()
+        .zip(0..)
+        .flat_map(|(severity, at)| [at, at + 4].map(|at| problem(severity, 0, (at, at + 1), "x")))
+        .collect();
+    for carets in
+        [["caret:1:4", "caret:1:8"], ["caret:1:3", "caret:1:7"], ["caret:1:2", "caret:1:6"], ["caret:1:1", "caret:1:5"]]
+    {
+        report(&fake, &mut screen, "ty", "a", items.clone());
+        screen.press("end");
+        for caret in [carets[0], carets[1], carets[0]] {
+            screen.press("f2");
+            assert!(screen.sees(caret), "{caret}");
+        }
+        items.truncate(items.len() - 2);
+    }
+}
+
 /// The middle of a column in the text. Four columns belong to the line number.
 fn at(screen: &mut Screen, line: u32, column: u32) -> gpui::Point<Pixels> {
     let area = screen.cx.debug_bounds("text").unwrap();
@@ -302,8 +313,11 @@ fn the_mouse_rests_on_a_problem_and_its_message_appears() {
         rest_on(&mut screen, line, column);
         assert!(!screen.sees(FIRST) && !screen.sees(SECOND), "{line}:{column}");
     }
+    // The first one ends in the middle of the second one.
+    rest_on(&mut screen, 0, 4);
+    assert!(screen.sees(FIRST) && screen.sees(SECOND));
     rest_on(&mut screen, 0, 6);
-    assert!(screen.sees(SECOND), "the second problem says more than its part of the first one");
+    assert!(!screen.sees(FIRST) && screen.sees(SECOND));
     // The text below still gets the clicks.
     let place = at(&mut screen, 0, 6);
     screen.cx.simulate_click(place, Modifiers::none());
@@ -483,4 +497,15 @@ fn a_long_message_leaves_room_for_its_place() {
     screen.press("alt-6").cx.simulate_resize(size(px(420.0), px(400.0)));
     let place = screen.cx.debug_bounds("place of a problem").unwrap();
     assert!(place.right() <= px(420.0) && place.left() > px(200.0), "{place:?}");
+}
+
+/// Something is missing at the end of the line, where there is no character.
+#[test]
+fn the_mouse_finds_a_problem_without_text() {
+    let (fake, mut screen) = open(&[("a", "one\n\ntwo")]);
+    report(&fake, &mut screen, "ty", "a", vec![error(0, (3, 3), "first"), error(1, (0, 0), "second")]);
+    rest_on(&mut screen, 0, 3);
+    assert!(screen.sees(FIRST) && !screen.sees(SECOND));
+    rest_on(&mut screen, 1, 0);
+    assert!(!screen.sees(FIRST) && screen.sees(SECOND));
 }

@@ -2,7 +2,10 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
+use gpui::{
+    InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, point, px,
+    size,
+};
 use protocol::{Completion, Event, Failure, LanguageAsk, Response, TextEdit, ToolState};
 use text::{MAX_BYTES, Point};
 
@@ -212,6 +215,161 @@ fn an_answer_about_an_older_text_or_another_place_shows_nothing() {
         lists(&mut screen, &[]);
         assert!(fake.questions().is_empty(), "{gone_on}");
     }
+}
+
+/// The caret is where it was, but the user has done something else. After Escape, Enter must start a new line.
+#[test]
+fn whoever_did_something_else_gets_no_list() {
+    for (gone_on, text) in [("escape", "x\n"), ("right left", "x\n"), ("ctrl-a", "\n"), ("shift-f6 escape", "x\n")] {
+        let (fake, mut screen) = open("");
+        screen.type_text("x").press("left").press("ctrl-space").press(gone_on);
+        fake.answer(suggest((0, 1), &["xylophone"]), &mut screen);
+        while !fake.questions().is_empty() {
+            fake.answer(suggest((0, 1), &["xylophone"]), &mut screen);
+        }
+        lists(&mut screen, &[]);
+        screen.press("end").press(if gone_on == "ctrl-a" { "ctrl-a enter" } else { "enter" }).shows(text);
+    }
+    let (fake, mut screen) = open("");
+    screen.type_text("x");
+    let place = screen.place("tab:a.py").unwrap();
+    screen.cx.simulate_click(place, Modifiers::none());
+    fake.answer(suggest((0, 1), &["xylophone"]), &mut screen);
+    lists(&mut screen, &[]);
+}
+
+/// Enter would otherwise put the suggestion there, and not replace what is selected.
+#[test]
+fn selecting_everything_closes_the_list() {
+    let (fake, mut screen) = open("");
+    screen.type_text("x");
+    fake.answer(suggest((0, 1), &["xylophone"]), &mut screen);
+    lists(&mut screen, &["xylophone"]);
+    screen.press("ctrl-a enter").shows("\n");
+}
+
+/// While the list is open, a step in it is not the end of the wait for a better one.
+#[test]
+fn a_better_list_comes_also_after_a_step_in_the_last_one() {
+    let (fake, mut screen) = open("");
+    screen.type_text("p");
+    fake.answer(suggest((0, 1), &["print", "property"]), &mut screen);
+    screen.type_text("r").press("down");
+    fake.answer(suggest((0, 2), &["prefix", "property", "print"]), &mut screen);
+    assert!(screen.sees("choice:prefix:") && screen.sees("chosen:property:"));
+}
+
+/// The answer for "pri" lacks what fits only "pr".
+#[test]
+fn deleting_a_letter_asks_again() {
+    let (fake, mut screen) = open("");
+    screen.type_text("pri");
+    fake.answer(suggest((0, 3), &["print"]), &mut screen);
+    lists(&mut screen, &["print"]);
+    assert!(fake.questions().is_empty());
+    screen.press("backspace");
+    let questions = fake.questions();
+    assert_eq!((questions.len(), questions[0].0.point.utf16), (1, 2));
+}
+
+#[test]
+fn a_late_list_does_not_take_the_place_of_the_box_for_a_new_name() {
+    let (fake, mut screen) = open("");
+    screen.type_text("pr").press("shift-f6");
+    assert!(screen.sees("new name"));
+    fake.answer(suggest((0, 2), &["print"]), &mut screen);
+    assert!(screen.sees("new name") && !screen.sees("chosen:print:"));
+}
+
+/// Another language has another server, and that one is quick.
+#[test]
+fn a_silent_server_does_not_stop_the_others() {
+    let fake = Fake::with_files(&[("a.py", ""), ("b.rs", "")]);
+    let mut screen = fake.open(&empty_folder("completion"));
+    for name in ["tree:b.rs", "tree:a.py"] {
+        screen.double_click(name);
+        fake.work(&mut screen);
+    }
+    screen.type_text("x").press("ctrl-tab").type_text("p");
+    let asked: Vec<_> = fake.questions().into_iter().map(|(at, _)| at.path).collect();
+    assert_eq!(asked, [path("a.py"), path("b.rs")]);
+    // The same file is still asked about once at a time.
+    screen.press("ctrl-tab").type_text("y");
+    assert_eq!(fake.questions().len(), 2);
+    fake.answer(suggest((0, 1), &["wrong"]), &mut screen);
+    let questions = fake.questions();
+    assert_eq!((questions.len(), &questions[1].0.path, questions[1].0.point.utf16), (2, &path("a.py"), 2));
+}
+
+/// The letters typed since the question belong to one caret only.
+#[test]
+fn the_list_closes_when_several_carets_type() {
+    let (fake, mut screen) = open("pri\npri");
+    screen.press("ctrl ctrl-up ctrl-space");
+    let columns = |line| Ok(Response::Completions(vec![suggestion(line, (0, 3), "print")]));
+    let line = fake.questions()[0].0.point.line;
+    fake.answer(columns(line), &mut screen);
+    lists(&mut screen, &["print"]);
+    screen.press("backspace");
+    lists(&mut screen, &[]);
+    screen.press("enter").shows("pr\n\npr\n");
+}
+
+/// Two edits of one suggestion want to replace the same text.
+#[test]
+fn a_suggestion_that_contradicts_itself_is_not_shown() {
+    let (fake, mut screen) = open("ab");
+    screen.press("ctrl-space");
+    let wrong = |first, second| {
+        let edits = vec![edit(0, first, "x"), edit(0, second, "about")];
+        Completion { label: "abstract".into(), detail: None, edits }
+    };
+    let beside =
+        Completion { edits: vec![edit(0, (0, 0), "x "), edit(0, (0, 2), "about")], ..suggestion(0, (0, 2), "about") };
+    let found = vec![wrong((0, 1), (0, 2)), wrong((1, 2), (0, 2)), beside];
+    fake.answer(Ok(Response::Completions(found)), &mut screen);
+    lists(&mut screen, &["about"]);
+    assert!(!screen.sees("choice:abstract:"));
+    screen.press("enter").shows("x about");
+}
+
+/// The list became shorter after the last drawing, so the click is meant for a line that is not there any more.
+#[test]
+fn a_click_on_a_line_that_is_gone_does_nothing() {
+    let (fake, mut screen) = open("");
+    screen.type_text("p");
+    fake.answer(suggest((0, 1), &["print", "pass", "pop"]), &mut screen);
+    let position = screen.place("choice:pop:").unwrap();
+    screen.cx.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("r").unwrap(), cx);
+        // GPUI draws only after everything that waits is done, and this comes right after the letter.
+        window.defer(cx, move |window, cx| {
+            let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+            let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+            window.dispatch_event(press.to_platform_input(), cx);
+            let release = MouseUpEvent { position, button, modifiers, click_count };
+            window.dispatch_event(release.to_platform_input(), cx);
+        });
+    });
+    screen.shows("pr");
+    lists(&mut screen, &["print"]);
+}
+
+#[test]
+fn the_list_is_as_wide_as_its_longest_line_up_to_a_limit() {
+    let width = |label: &str, detail: &str| {
+        let (fake, mut screen) = open("");
+        screen.press("ctrl-space");
+        let long = Completion { detail: Some(detail.into()), ..suggestion(0, (0, 0), label) };
+        let found = vec![suggestion(0, (0, 0), "short"), long];
+        fake.answer(Ok(Response::Completions(found)), &mut screen);
+        f32::from(screen.cx.debug_bounds("popup").unwrap().size.width)
+    };
+    let narrow = width("a_name", "int");
+    assert!((90.0..150.0).contains(&narrow), "{narrow}");
+    let wider = width("a_much_longer_name", "a function");
+    assert!((wider - narrow - 19.0 * 7.8).abs() < 2.0, "{wider}");
+    assert_eq!(width(&"long".repeat(50), ""), 460.0);
 }
 
 #[test]

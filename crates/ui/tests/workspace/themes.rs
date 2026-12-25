@@ -71,10 +71,10 @@ impl Window {
         }
     }
 
-    /// Shows the panel with one problem of each kind.
+    /// Shows the panel with one problem of each kind that it shows.
     fn find_problems(&mut self) {
         let place = |utf16| text::Point { line: 1, utf16 };
-        let severities = [Severity::Error, Severity::Warning, Severity::Info, Severity::Hint];
+        let severities = [Severity::Error, Severity::Warning, Severity::Info];
         let items = severities.map(|severity| {
             let message = "it is wrong".into();
             Diagnostic { start: place(0), end: place(2), severity, message, source: "rustc".into() }
@@ -163,7 +163,7 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName) {
         window.fill();
         window.is_easy_to_read(&["●", "×", "only text can be opened", "Dismiss", "fn area"]);
         window.find_problems();
-        window.is_easy_to_read(&["Problems", "Error", "Warning", "Hint", "it is wrong", "a.rs:2"]);
+        window.is_easy_to_read(&["Problems", "Error", "Warning", "Info", "it is wrong", "a.rs:2"]);
         window.press("alt-6");
         let sign = window.picture().glyphs.iter().find(|glyph| glyph.character == '×').unwrap().place;
         window.point_at(sign);

@@ -10,7 +10,7 @@
 use crate::completion::{is_in_name, last_name};
 use crate::document::{Document, edit_of, explain};
 use crate::editor::Editor;
-use crate::keys::Rename;
+use crate::keys::{Rename, Undo};
 use crate::popup::{Content, Popup};
 use crate::workspace::Workspace;
 use gpui::{App, AsyncWindowContext, Context, Entity, Focusable, PromptLevel, WeakEntity, Window, prelude::*};
@@ -168,7 +168,8 @@ impl Workspace {
         for FileEdits { path, base, edits } in files.into_iter().filter(|file| !file.edits.is_empty()) {
             let open = self.position(&path, cx).map(|index| self.editors[index].clone());
             let edits = match (&open, base, read.get(&path)) {
-                (Some(editor), Base::Version(version), _) if editor.read(cx).document.version() == version => {
+                // The same tab as before. One that was closed and opened again can have another text with the same version.
+                (Some(editor), Base::Version(version), _) if before.contains(&(editor.clone(), version)) => {
                     check(&editor.read(cx).document.text(), edits)?
                 }
                 (None, Base::Disk(_), Some((text, _))) => check(text, edits)?,
@@ -177,7 +178,8 @@ impl Workspace {
             checked.push((path, open, edits));
         }
 
-        self.renamed.clear();
+        self.renamed = self.unsaved_after_rename(cx).iter().map(Entity::entity_id).collect();
+        self.last_rename.clear();
         for (path, open, edits) in checked {
             let editor = match (open, read.remove(&path)) {
                 (Some(editor), _) => editor,
@@ -190,7 +192,10 @@ impl Workspace {
                 editor.finish_single_edit(change, window, cx);
                 editor.reveal = reveal; // The user may have scrolled away from the caret.
             });
-            self.renamed.push(editor.entity_id());
+            let id = editor.entity_id();
+            self.renamed.retain(|other| *other != id);
+            self.renamed.push(id);
+            self.last_rename.push((id, editor.read(cx).document.state()));
         }
         if self.editor().is_some_and(|editor| self.renamed == [editor.entity_id()]) {
             self.renamed.clear(); // The user sees that this text is not saved.
@@ -199,7 +204,7 @@ impl Workspace {
         Ok(())
     }
 
-    /// The documents that the last rename changed and that are still to be saved.
+    /// The documents that a rename changed and that are still to be saved.
     pub(crate) fn unsaved_after_rename(&self, cx: &App) -> Vec<Entity<Editor>> {
         let open = self.renamed.iter().filter_map(|id| self.find(*id));
         open.filter(|editor| editor.read(cx).document.is_unsaved()).collect()
@@ -210,6 +215,31 @@ impl Workspace {
             self.save(&editor, window, cx);
         }
     }
+
+    /// Takes the last rename back, also in files that were saved since. A text that was changed since stays as it is.
+    pub(crate) fn undo_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut kept = 0;
+        for (id, state) in std::mem::take(&mut self.last_rename) {
+            let now = self.find(id).map(|editor| (editor.read(cx).document.state(), editor));
+            let Some((_, editor)) = now.as_ref().filter(|(now, _)| *now == state) else {
+                kept += usize::from(now.is_none_or(|(now, _)| now > state)); // An older one was undone by the user.
+                continue;
+            };
+            editor.update(cx, |editor, cx| {
+                let reveal = editor.reveal;
+                editor.undo(&Undo, window, cx);
+                editor.reveal = reveal;
+            });
+            self.renamed.retain(|other| *other != id);
+        }
+        if kept > 0 {
+            self.tell(format!("Nothing was undone in {}: changed or closed since the rename", files(kept)), cx);
+        }
+    }
+}
+
+pub(crate) fn files(count: usize) -> String {
+    if count == 1 { "1 file".into() } else { format!("{count} files") }
 }
 
 /// Makes some edits in a copy of the text, and returns them in our own form if that worked.

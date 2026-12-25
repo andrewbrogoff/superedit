@@ -69,7 +69,7 @@ impl Editor {
         if !self.composing.is_empty()
             && let Some(change) = self.document.edit(Buffer::cancel)
         {
-            self.changed(&change, cx);
+            self.changed(change, cx);
         }
     }
 }

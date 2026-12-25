@@ -69,7 +69,7 @@ pub struct Editor {
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
-pub(crate) struct Edited(pub Vec<Edit>);
+pub(crate) struct Edited(pub Change);
 
 impl EventEmitter<Edited> for Editor {}
 
@@ -139,14 +139,14 @@ impl Editor {
 /// What follows each change.
 impl Editor {
     /// Must be called with every change of the text.
-    pub(crate) fn changed(&mut self, change: &Change, cx: &mut Context<Self>) {
+    pub(crate) fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
         if !change.edits.is_empty() {
             if let Some(highlighter) = &mut self.highlighter {
-                highlighter.follow(change);
+                highlighter.follow(&change);
             }
-            self.marks.iter_mut().for_each(|mark| mark.follow(change));
+            self.marks.retain_mut(|mark| mark.follow(&change.edits));
             self.parse(cx);
-            cx.emit(Edited(change.edits.clone()));
+            cx.emit(Edited(change));
         }
         self.moved(cx);
     }
@@ -175,7 +175,7 @@ impl Editor {
                     && !change.edits.is_empty()
                 {
                     let reveal = self.reveal;
-                    self.changed(&change, cx);
+                    self.changed(change, cx);
                     self.reveal = reveal;
                 }
             }
@@ -370,19 +370,19 @@ impl Editor {
         if change.edits.is_empty() {
             self.burst = None;
         }
-        self.changed(&change, cx);
+        self.changed(change, cx);
         cx.emit(Typed::Deletion);
     }
 
-    fn undo(&mut self, _: &keys::Undo, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn undo(&mut self, _: &keys::Undo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(change) = self.document.edit(Buffer::undo) {
-            self.changed(&change, cx);
+            self.changed(change, cx);
         }
     }
 
     fn redo(&mut self, _: &keys::Redo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(change) = self.document.edit(Buffer::redo) {
-            self.changed(&change, cx);
+            self.changed(change, cx);
         }
     }
 
@@ -404,7 +404,7 @@ impl Editor {
 
     fn finish_edit(&mut self, change: Option<Change>, window: &mut Window, cx: &mut Context<Self>) {
         match change {
-            Some(change) => self.changed(&change, cx),
+            Some(change) => self.changed(change, cx),
             // Every place comes from the document itself, so size is the only possible reason.
             None => {
                 self.burst = None;

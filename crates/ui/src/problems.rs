@@ -14,12 +14,12 @@ use crate::popup::{Content, Popup};
 use crate::theme::theme;
 use crate::workspace::{Goal, Workspace};
 use gpui::{
-    AnyElement, App, Canvas, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment, ListState,
-    Render, Role, Stateful, Window, canvas, div, list, prelude::*, px, rgb, transparent_black,
+    AnyElement, App, Bounds, Canvas, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment,
+    ListState, Pixels, Render, Role, Stateful, Window, canvas, div, list, prelude::*, px, rgb, transparent_black,
 };
 use protocol::{Diagnostic, Severity};
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
-use text::{Buffer, Change, Edit, Point};
+use text::{Buffer, Edit, Point};
 
 pub(crate) struct Problems {
     pub is_shown: bool,
@@ -47,15 +47,13 @@ impl Problems {
     }
 }
 
-/// A problem in an open document.
+/// A problem in an open document. It is gone as soon as its text is replaced, also if Undo brings that back. The tool reports again
+/// after the edit, and says it once more if it is still there.
 pub(crate) struct Mark {
     tool: String,
     pub found: Rc<Diagnostic>,
-    /// The bytes it is about, in the text as it is now. While it is gone, these are the bytes that took the place of the deleted text.
+    /// The bytes it is about, in the text as it is now.
     pub range: Range<usize>,
-    /// If its text was deleted: that text, and where in all that was deleted there it was. The tool may say nothing new when Undo
-    /// brings it back.
-    gone: Option<(Range<usize>, String)>,
 }
 
 impl Mark {
@@ -64,41 +62,15 @@ impl Mark {
         let start = text.offset(found.start)?;
         // For some tools, a problem in the last line ends in the line after it.
         let end = text.offset(found.end).unwrap_or(text.len());
-        Some(Self { tool: tool.into(), found: found.clone(), range: start..end, gone: None })
+        Some(Self { tool: tool.into(), found: found.clone(), range: start..end })
     }
 
-    pub fn is_visible(&self) -> bool {
-        self.gone.is_none()
-    }
-
-    /// Moves along with some edits, which are sorted.
-    pub fn follow(&mut self, change: &Change) {
+    /// Moves along with some edits, which are sorted. Returns false if one of them replaced its text.
+    pub fn follow(&mut self, edits: &[Edit]) -> bool {
         let Range { start, end } = self.range;
-        let edits = &change.edits;
-        let is_gone = self.gone.is_some();
-        let Some(index) = edits.iter().position(|edit| edit.range.start <= start && end <= edit.range.end) else {
-            // What is typed right beside a problem does not belong to it, but to what took its place it does.
-            self.range = moved(start, edits, !is_gone)..moved(end, edits, is_gone);
-            return;
-        };
-        let edit = &edits[index];
-        let place = moved(edit.range.start, edits, false);
-        let inserted = &edit.insert;
-        let is_same_place = edit.range == self.range;
-        self.range = place..place + inserted.len();
-        let before = start - edit.range.start;
-        match self.gone.take() {
-            None => {
-                let inside = before..end - edit.range.start;
-                let text = change.removed[index][inside.clone()].into();
-                self.gone = Some((inside, text));
-            }
-            Some((inside, text)) if is_same_place && inserted.get(inside.clone()) == Some(&text) => {
-                self.range = place + inside.start..place + inside.end;
-            }
-            // More was deleted around it, such as by holding Backspace.
-            Some((inside, text)) => self.gone = Some((inside.start + before..inside.end + before, text)),
-        }
+        // What is typed right beside a problem does not belong to it.
+        self.range = moved(start, edits, true)..moved(end, edits, false);
+        !edits.iter().any(|edit| edit.range.start <= start && end <= edit.range.end)
     }
 }
 
@@ -170,18 +142,21 @@ impl Workspace {
         }
     }
 
-    /// All problems, file by file and from top to bottom.
+    /// The problems of all files, file by file and from top to bottom. Hints are left out: a tool can have hundreds, and none has
+    /// to be solved.
     fn problem_rows(&self, cx: &App) -> Vec<Row> {
         let mut rows = Vec::new();
         for (path, by_tool) in &self.problems.found {
             let start = rows.len();
             let path: Rc<str> = path.as_str().into();
             let mut add = |place, found: &Rc<Diagnostic>| {
-                rows.push(Row { path: path.clone(), place, found: found.clone() });
+                if found.severity != Severity::Hint {
+                    rows.push(Row { path: path.clone(), place, found: found.clone() });
+                }
             };
             if let Some(index) = self.position(&path, cx) {
                 let Editor { document, marks, .. } = self.editors[index].read(cx);
-                for mark in marks.iter().filter(|mark| mark.is_visible()) {
+                for mark in marks {
                     add(document.point(mark.range.start).expect("marks are in the document"), &mark.found);
                 }
             } else {
@@ -193,7 +168,7 @@ impl Workspace {
     }
 }
 
-/// Going from one problem to the next in the document in front.
+/// Going from one problem to the next in the document in front. As long as it has errors, only those count, and so on.
 impl Workspace {
     pub(crate) fn next_problem(&mut self, _: &NextProblem, window: &mut Window, cx: &mut Context<Self>) {
         self.go_to_problem(|starts, caret| starts.iter().find(|start| **start > caret).or(starts.first()), window, cx);
@@ -212,8 +187,10 @@ impl Workspace {
     ) {
         let Some(editor) = self.editor().cloned() else { return };
         editor.update(cx, |editor, cx| {
-            let visible = editor.marks.iter().filter(|mark| mark.is_visible());
-            let mut starts: Vec<_> = visible.map(|mark| mark.range.start).collect();
+            let how_bad = |mark: &Mark| mark.found.severity as u8;
+            let worst = editor.marks.iter().map(how_bad).min();
+            let marks = editor.marks.iter().filter(|mark| Some(how_bad(mark)) == worst);
+            let mut starts: Vec<_> = marks.map(|mark| mark.range.start).collect();
             starts.sort();
             if let Some(&start) = choose(&starts, editor.lead().head) {
                 editor.go_to(start, cx);
@@ -266,16 +243,26 @@ impl Render for Hint {
 pub(crate) fn hints(editor: Entity<Editor>) -> Canvas<AnyElement> {
     let prepare = move |_, window: &mut Window, cx: &mut App| {
         let text = editor.read(cx).screen.area;
-        let places = editor.read(cx).marks_in_view(window).into_iter().enumerate().map(|(index, (mark, place))| {
-            let (editor, part) = (editor.clone(), mark.range.clone());
-            let origin = place.origin - text.origin;
-            let area = div().id(index).absolute().left(origin.x).top(origin.y).w(place.size.width).h(place.size.height);
+        let line_height = editor.read(cx).screen.line_height;
+        let marks = editor.read(cx).marks_in_view(window);
+        // Problems can overlap. So there is an area for each stretch from one edge to the next.
+        let edges = |(_, place): &(&Mark, Bounds<Pixels>)| [place.left(), place.right()].map(|x| (place.top(), x));
+        let mut edges: Vec<_> = marks.iter().flat_map(edges).collect();
+        edges.sort();
+        let area = |(index, pair): (usize, &[(Pixels, Pixels)])| {
+            let [(top, left), (_, right)] = *pair else { return None };
+            let is_here = |place: &Bounds<Pixels>| place.top() == top && place.left() <= left && right <= place.right();
+            let found = marks.iter().filter(|(_, place)| left < right && is_here(place));
+            let found: Vec<_> = found.map(|(mark, _)| mark.found.clone()).collect();
+            if found.is_empty() {
+                return None;
+            }
+            let area = div().id(index).absolute().left(left - text.left()).top(top - text.top()).w(right - left);
             // The mouse can go into it, because a very long message must be scrolled.
-            area.hoverable_tooltip(move |_, cx| {
-                let found = editor.read(cx).problems_at(&part);
-                cx.new(|_| Hint(found)).into()
-            })
-        });
+            let hint = move |_: &mut Window, cx: &mut App| cx.new(|_| Hint(found.clone())).into();
+            Some(area.h(line_height).hoverable_tooltip(hint))
+        };
+        let places: Vec<_> = edges.windows(2).enumerate().filter_map(area).collect();
         // What is scrolled out of the text sideways must not say anything.
         let mut places = div().size_full().relative().overflow_hidden().children(places).into_any_element();
         places.prepaint_as_root(text.origin, text.size.into(), window, cx);
@@ -285,9 +272,9 @@ pub(crate) fn hints(editor: Entity<Editor>) -> Canvas<AnyElement> {
 }
 
 impl Editor {
-    /// All problems that touch a part of the text.
-    fn problems_at(&self, part: &Range<usize>) -> Vec<Rc<Diagnostic>> {
-        let touches = |mark: &&Mark| mark.is_visible() && mark.range.start <= part.end && part.start <= mark.range.end;
+    /// The problems that a caret is in or beside.
+    fn problems_at(&self, caret: usize) -> Vec<Rc<Diagnostic>> {
+        let touches = |mark: &&Mark| mark.range.start <= caret && caret <= mark.range.end;
         self.marks.iter().filter(touches).map(|mark| mark.found.clone()).collect()
     }
 }
@@ -297,11 +284,12 @@ impl Workspace {
     pub(crate) fn show_problem(&mut self, _: &ShowProblem, window: &mut Window, cx: &mut Context<Self>) {
         let Some(spot) = self.spot(cx).filter(|spot| self.is_at(*spot, window, cx)) else { return };
         let Some(editor) = self.editor() else { return };
-        let found = editor.read(cx).problems_at(&(spot.caret..spot.caret));
+        let caret = spot.selection.head;
+        let found = editor.read(cx).problems_at(caret);
         if found.is_empty() {
             return self.note(spot, "There is no problem here.".into(), cx);
         }
-        self.popup = Some(Popup::new(spot, spot.caret, Content::Problems(found)));
+        self.popup = Some(Popup::new(spot, caret, Content::Problems(found)));
         cx.notify();
     }
 }
@@ -415,6 +403,7 @@ impl Workspace {
                 div()
                     .debug_selector(|| format!("{}:{message}", if has_keyboard { "keyboard" } else { "message" }))
                     .min_w_0()
+                    .flex_1()
                     .child(message.clone()),
             )
             .child(

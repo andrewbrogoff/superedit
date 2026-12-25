@@ -276,7 +276,7 @@ impl Editor {
     /// The problems in view, each with its place in one line.
     pub(crate) fn marks_in_view(&self, window: &Window) -> Vec<(&Mark, Bounds<Pixels>)> {
         let mut places = Vec::new();
-        for mark in self.marks.iter().filter(|mark| mark.is_visible()) {
+        for mark in &self.marks {
             for row in &self.screen.rows {
                 if mark.range.start > row.end || mark.range.end < row.start {
                     continue;

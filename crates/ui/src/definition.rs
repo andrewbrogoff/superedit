@@ -26,7 +26,7 @@ impl Workspace {
             let answer = answer.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 // Whoever has gone on does not want to be taken elsewhere.
-                if workspace.is_at(spot, window, cx) {
+                if workspace.is_waiting(spot, window, cx) {
                     workspace.definition_came(spot, answer, window, cx);
                 }
             });
@@ -57,7 +57,7 @@ impl Workspace {
             0 => self.note(spot, "No definition was found.".into(), cx),
             1 => self.go_to(found.remove(0), window, cx),
             _ => {
-                self.popup = Some(Popup::new(spot, spot.caret, Content::Definitions(found)));
+                self.popup = Some(Popup::new(spot, spot.selection.head, Content::Definitions(found)));
                 cx.notify();
             }
         }

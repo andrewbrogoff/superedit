@@ -58,6 +58,8 @@ pub struct Workspace {
     /// The file that the user asked for last and where to go in it, as long as they have done nothing else since. See
     /// [`Workspace::open_file`].
     pub(crate) wanted: Option<(String, Option<Goal>)>,
+    /// Counts what the user did, see [`Workspace::user_acted`].
+    pub(crate) acts: u64,
     pub(crate) tabs_scroll: ScrollHandle,
     pub(crate) tabs_in_view: TabsInView,
     /// The small window at the caret.
@@ -67,8 +69,10 @@ pub struct Workspace {
     pub(crate) way_back: Vec<(String, usize)>,
     /// The name that is being changed, while the answer is awaited.
     pub(crate) renaming: Option<String>,
-    /// The documents that the last rename changed, until they are saved.
+    /// The documents that a rename changed, until they are saved.
     pub(crate) renamed: Vec<EntityId>,
+    /// All documents that the last rename changed, each with [`Buffer::state`] after it.
+    pub(crate) last_rename: Vec<(EntityId, u64)>,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     pub(crate) tools: Tools,
@@ -113,7 +117,7 @@ impl Workspace {
             if event.keystroke.is_modifier_key() {
                 return; // Such as Ctrl, held for a click and then let go.
             }
-            let _ = workspace.update(cx, |workspace, _| workspace.wanted = None);
+            let _ = workspace.update(cx, |workspace, _| workspace.user_acted());
         })
         .detach();
         choose(state_file::read(&state_dir, theme::FILE), cx);
@@ -139,6 +143,7 @@ impl Workspace {
             editors: Vec::new(),
             active: 0,
             wanted: None,
+            acts: 0,
             tabs_scroll: ScrollHandle::new(),
             tabs_in_view: TabsInView::default(),
             popup: None,
@@ -146,6 +151,7 @@ impl Workspace {
             way_back: Vec::new(),
             renaming: None,
             renamed: Vec::new(),
+            last_rename: Vec::new(),
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
@@ -245,6 +251,12 @@ impl Workspace {
         });
     }
 
+    /// Must be called for every key, click, typed text and question. Whatever the user waited for, they have gone on.
+    pub(crate) fn user_acted(&mut self) {
+        self.acts += 1;
+        self.wanted = None;
+    }
+
     /// Shows the document of a file, and opens it if needed. The caret goes to `place`, or stays where it is.
     ///
     /// The user may go on before the file is there. What they type then must not go into it. So it gets the front and the keyboard
@@ -252,7 +264,8 @@ impl Workspace {
     /// the panel or of the window is not a click here. Otherwise the file gets a tab behind the others, and nothing else changes.
     ///
     /// Everything that opens a file for the user must call this, and needs no check of its own for the time after the call. But if
-    /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits.
+    /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits, see
+    /// [`Self::is_waiting`].
     pub(crate) fn open_file(&mut self, path: String, place: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
         self.wanted = Some((path.clone(), place));
         let Some(index) = self.position(&path, cx) else {
@@ -346,12 +359,12 @@ impl Workspace {
     ) -> Entity<Editor> {
         let language = document.path().map_or(language, Language::of);
         let editor = cx.new(|cx| Editor::new(document, language, cx));
-        cx.subscribe(&editor, |workspace, editor, Edited(edits), cx| {
-            workspace.keep_way_back(editor.read(cx), edits);
+        cx.subscribe(&editor, |workspace, editor, Edited(change), cx| {
+            workspace.keep_way_back(editor.read(cx), &change.edits);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
-                workspace.wanted = None; // Input methods write without a key.
+                workspace.user_acted(); // Input methods write without a key.
             }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);
@@ -525,7 +538,10 @@ impl Workspace {
                 }
             }
             Ok(_) => {
-                self.renamed.retain(|id| *id != editor.entity_id());
+                // A save that began before a rename has not written the new name.
+                if !editor.read(cx).document.is_unsaved() {
+                    self.renamed.retain(|id| *id != editor.entity_id());
+                }
                 match next {
                     Some(request) => self.ask(request, Asked::Save(editor.entity_id()), cx),
                     None => self.go_on_closing(editor, window, cx),

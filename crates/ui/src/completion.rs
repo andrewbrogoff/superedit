@@ -3,15 +3,17 @@
 //! It appears while the user types a name, and with Ctrl+Space. Each letter asks the language server again, because servers leave out
 //! what does not fit the letters so far. Until the new answer is there, the last list is shown, as far as it still fits.
 //!
-//! Only one question is asked at a time. A slow server would otherwise work through questions whose answers nobody wants any more.
+//! Only one question is asked at a time about each document. A slow server would otherwise work through questions whose answers
+//! nobody wants any more.
 
 use crate::document::{Document, edit_of};
 use crate::editor::{Editor, Typed, caret};
 use crate::keys::Complete;
 use crate::popup::{Content, Popup, Spot};
 use crate::workspace::Workspace;
-use gpui::{Context, Entity, Window};
+use gpui::{Context, Entity, EntityId, Window};
 use protocol::{Completion, Failure, LanguageAsk, Response};
+use std::collections::HashSet;
 use text::{Edit, Group, MAX_BYTES};
 
 /// The questions that are still to be asked.
@@ -19,8 +21,8 @@ use text::{Edit, Group, MAX_BYTES};
 pub(crate) struct Wishes {
     /// Where the user wants to see suggestions. A new wish replaces the last one.
     next: Option<Wish>,
-    /// Whether an answer is awaited. The next question is asked after it.
-    is_asking: bool,
+    /// The documents about which an answer is awaited. The next question about the same one is asked after it.
+    asking: HashSet<EntityId>,
 }
 
 struct Wish {
@@ -57,6 +59,11 @@ impl Suggestions {
         let suggestion = |Completion { label, detail, edits }| {
             let edits: Option<Vec<_>> = edits.into_iter().map(|edit| edit_of(document, edit)).collect();
             let edits = edits?;
+            let mut places: Vec<_> = edits.iter().map(|edit| (edit.range.start, edit.range.end)).collect();
+            places.sort();
+            if places.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+                return None; // Such edits cannot all be made.
+            }
             let main = edits.iter().rposition(|edit| edit.range.start <= at && at <= edit.range.end)?;
             let detail = detail.unwrap_or_default();
             Some(Suggestion { label, detail, edits, main })
@@ -141,7 +148,7 @@ impl Workspace {
 
     /// The user has typed or deleted something at the carets.
     pub(crate) fn typed(&mut self, editor: &Entity<Editor>, typed: Typed, window: &mut Window, cx: &mut Context<Self>) {
-        let was_open = matches!(&self.popup, Some(Popup { content: Content::Suggestions(_), .. }));
+        let was_open = self.has_suggestions();
         self.follow_name(cx);
         let editor = editor.read(cx);
         let line = editor.line_before_caret();
@@ -151,13 +158,16 @@ impl Workspace {
     }
 
     fn wish_for_suggestions(&mut self, is_command: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.wishes.next = self.spot(cx).map(|spot| Wish { spot, is_command });
-        if self.wishes.is_asking {
+        let Some(spot) = self.spot(cx) else { return };
+        self.wishes.next = Some(Wish { spot, is_command });
+        if !self.wishes.asking.insert(spot.editor) {
             return;
         }
-        self.wishes.is_asking = true;
         cx.spawn_in(window, async move |workspace, cx| {
-            while let Ok(Some((wish, answer))) = workspace.update(cx, Self::ask_for_next) {
+            let ask = |workspace: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                workspace.ask_for_next(spot.editor, window, cx)
+            };
+            while let Ok(Some((wish, answer))) = workspace.update_in(cx, ask) {
                 let answer = answer.await;
                 let _ = workspace.update_in(cx, |workspace, window, cx| {
                     workspace.suggestions_came(&wish, answer, window, cx);
@@ -167,14 +177,28 @@ impl Workspace {
         .detach();
     }
 
-    /// Asks the next question, unless the user has gone on without typing.
+    fn has_suggestions(&self) -> bool {
+        matches!(&self.popup, Some(Popup { content: Content::Suggestions(_), .. }))
+    }
+
+    /// Whether the user still wants to see suggestions there. While a list is open, they may also move in it.
+    fn is_wanted(&self, wish: &Wish, window: &Window, cx: &Context<Self>) -> bool {
+        self.is_waiting(wish.spot, window, cx) || self.has_suggestions() && self.is_at(wish.spot, window, cx)
+    }
+
+    /// Asks the next question about a document, unless the user has gone on without typing.
     fn ask_for_next(
         &mut self,
+        editor: EntityId,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<(Wish, impl Future<Output = Result<Response, Failure>> + use<>)> {
-        let wish = self.wishes.next.take().filter(|wish| self.spot(cx) == Some(wish.spot));
+        let wish = self.wishes.next.take_if(|wish| wish.spot.editor == editor);
+        let wish = wish.filter(|wish| self.is_wanted(wish, window, cx));
         let asked = wish.and_then(|wish| Some((wish, self.ask_language(LanguageAsk::Complete, cx)?)));
-        self.wishes.is_asking = asked.is_some();
+        if asked.is_none() {
+            self.wishes.asking.remove(&editor);
+        }
         asked
     }
 
@@ -185,8 +209,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_at(wish.spot, window, cx) {
-            return; // The answer is about an older text, or about another place.
+        if !self.is_wanted(wish, window, cx) {
+            return;
         }
         let found = match answer {
             Ok(Response::Completions(found)) => found,
@@ -196,7 +220,7 @@ impl Workspace {
         let Some(editor) = self.editor() else { return };
         let editor = editor.read(cx);
         let name = last_name(&editor.line_before_caret()).to_owned();
-        let suggestions = Suggestions::new(found, &name, wish.spot.caret, &editor.document);
+        let suggestions = Suggestions::new(found, &name, wish.spot.selection.head, &editor.document);
         if suggestions.count() == 0 {
             self.popup = None;
             if wish.is_command {
@@ -227,11 +251,11 @@ impl Workspace {
         let (Content::Suggestions(mut suggestions), Some(editor)) = (popup.content, self.editor()) else { return };
         let document = &editor.read(cx).document;
         // Nothing but the end of the name may have changed. Otherwise the edits belong elsewhere now.
-        let is_next = spot == Spot { version: popup.spot.version + 1, caret: spot.caret, ..popup.spot };
+        let caret = spot.selection.head;
         let is_same_text = document.selections().len() == 1
-            && document.len() + suggestions.asked_at == suggestions.asked_length + spot.caret;
-        let name = document.slice(suggestions.name_start..spot.caret).unwrap_or_default();
-        if is_next && is_same_text && spot.caret > suggestions.name_start && name.chars().all(is_in_name) {
+            && document.len() + suggestions.asked_at == suggestions.asked_length + caret;
+        let name = document.slice(suggestions.name_start..caret).unwrap_or_default();
+        if is_same_text && caret > suggestions.name_start && name.chars().all(is_in_name) {
             suggestions.filter(&name);
             if suggestions.count() > 0 {
                 self.popup = Some(Popup::new(spot, suggestions.name_start, Content::Suggestions(suggestions)));

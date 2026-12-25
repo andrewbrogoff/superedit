@@ -2,7 +2,7 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{point, px};
+use gpui::{Modifiers, MouseButton, point, px};
 use protocol::{Failure, LanguageAsk, Location, Response};
 use text::Point;
 
@@ -117,6 +117,20 @@ fn a_click_with_the_command_key_goes_there() {
     screen.type_text("!").shows("one two\n!three");
 }
 
+/// The hand is not quite still while it clicks.
+#[test]
+fn a_click_with_the_command_key_selects_nothing() {
+    let (fake, mut screen) = open();
+    let text = screen.cx.debug_bounds("text").unwrap();
+    let place = text.origin + point(px(7.8 * 9.0), px(11.0));
+    let modifiers = screen.cx.update(|_, cx| Modifiers::secondary_key(cx));
+    screen.cx.simulate_mouse_down(place, MouseButton::Left, modifiers);
+    screen.cx.simulate_mouse_move(place + point(px(8.0), px(0.0)), MouseButton::Left, modifiers);
+    screen.cx.simulate_mouse_up(place + point(px(8.0), px(0.0)), MouseButton::Left, modifiers);
+    fake.answer(places(&[("a.py", 1, 0)]), &mut screen);
+    screen.type_text("!").shows("one two\n!three");
+}
+
 #[test]
 fn the_user_chooses_one_of_several() {
     let (fake, mut screen) = open();
@@ -144,7 +158,8 @@ fn it_says_that_there_is_none() {
 
 #[test]
 fn nobody_is_taken_away_after_going_on() {
-    for gone_on in ["right", "x", "alt-1", "alt-insert"] {
+    // The caret can be back where it was, as after a step to the right and back.
+    for gone_on in ["right", "x", "alt-1", "alt-insert", "right left", "escape", "ctrl-a", "ctrl-a home"] {
         let (fake, mut screen) = open();
         screen.press("ctrl-b").press(gone_on);
         fake.answer(places(&[("a.py", 1, 0)]), &mut screen);
