@@ -29,15 +29,25 @@ proptest! {
         let (mut expected, mut done) = (String::new(), 0);
         for (one, typed) in buffer.selections().iter().zip(&typed) {
             let (start, end) = (one.anchor.min(one.head), one.anchor.max(one.head));
+            if start < done {
+                continue; // The one before it has gone over the same sign.
+            }
             expected += &text[done..start];
             expected += &match typed.companion {
                 Companion::Closing(closing) if one.anchor < one.head => format!("/[{}|{closing}", &text[start..end]),
                 Companion::Closing(closing) if one.anchor > one.head => format!("/|{}]{closing}", &text[start..end]),
                 Companion::Closing(closing) => format!("/|{closing}"),
-                _ => "/|".into(),
+                _ => "".into(),
             };
-            let steps = typed.companion == Companion::Itself && text[end..].starts_with('/');
-            done = end + usize::from(steps);
+            done = end;
+            if !matches!(typed.companion, Companion::Closing(_)) {
+                let blanks = text[end..].len() - text[end..].trim_start_matches([' ', '\t']).len();
+                if typed.companion == Companion::Itself && text[end + blanks..].starts_with('/') {
+                    expected += &text[end..end + blanks];
+                    done += blanks + 1;
+                }
+                expected += "/|";
+            }
         }
         expected += &text[done..];
 
@@ -107,6 +117,15 @@ fn a_closing_bracket_goes_to_the_indentation_of_a_line() {
     let mut buffer = read("  a {\n      |}\n");
     type_sign(&mut buffer, '}', Companion::Itself, Some(0));
     assert_eq!(write(&buffer), "  a {\n  }|\n");
+    // Also from another place in the blanks before it, and with two carets there.
+    for before in ["  a {\n|      }\n", "  a {\n |     }\n", "  a {\n |  |   }\n"] {
+        let mut buffer = read(before);
+        type_sign(&mut buffer, '}', Companion::Itself, Some(0));
+        assert_eq!(write(&buffer), "  a {\n  }|\n", "{before:?}");
+    }
+    let mut buffer = read("(\n |  )\n");
+    assert_eq!(type_sign(&mut buffer, ')', Companion::Itself, None).edits, []);
+    assert_eq!(write(&buffer), "(\n   )|\n");
     // It is at its place now, so nothing changes any more.
     let mut buffer = read("  a {\n  |}\n");
     assert_eq!(type_sign(&mut buffer, '}', Companion::Itself, Some(0)).edits, []);
@@ -138,14 +157,35 @@ fn stepping_over_a_sign_is_part_of_typing() {
     buffer.undo().unwrap();
     assert_eq!(write(&buffer), "|");
 
-    // But after a click, a new step begins, also when the first key steps over something.
+    // Redo steps over it again.
     let mut buffer = read("|)");
     buffer.insert("a", Group::Join).unwrap();
-    buffer.set_selections(buffer.selections().to_vec()).unwrap();
     type_sign(&mut buffer, ')', Companion::Itself, None);
-    buffer.insert(";", Group::Join).unwrap();
     buffer.undo().unwrap();
+    buffer.redo().unwrap();
     assert_eq!(write(&buffer), "a)|");
+}
+
+#[test]
+fn a_new_step_that_begins_with_stepping_over_a_sign_takes_nothing_older_back() {
+    let itself = [Typed { companion: Companion::Itself, indentation_of: None }];
+    for is_click in [true, false] {
+        let mut buffer = read("|)");
+        buffer.insert("a", Group::Join).unwrap();
+        if is_click {
+            buffer.set_selections(buffer.selections().to_vec()).unwrap();
+        }
+        // After a pause, the interface asks for a new step.
+        buffer.type_sign(')', &itself, if is_click { Group::Join } else { Group::New }).unwrap();
+        buffer.insert(";", Group::Join).unwrap();
+        buffer.insert("b", Group::Join).unwrap();
+        buffer.undo().unwrap();
+        assert_eq!(write(&buffer), "a)|");
+        buffer.undo().unwrap();
+        assert_eq!(write(&buffer), "|)");
+        buffer.redo().unwrap();
+        assert_eq!(write(&buffer), "a|)");
+    }
 }
 
 #[test]

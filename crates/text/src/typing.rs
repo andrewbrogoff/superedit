@@ -23,7 +23,7 @@ pub enum Companion {
     Nothing,
     /// What closes it, behind the caret or the selected text.
     Closing(&'static str),
-    /// The same sign is behind the caret already, so the caret only steps over it.
+    /// The same sign is behind the caret already, or behind the blanks there, so the caret only steps over it.
     Itself,
 }
 
@@ -40,9 +40,12 @@ impl Buffer {
 
         let mut edits: Vec<Edit> = Vec::with_capacity(typed.len());
         let mut selections = Vec::with_capacity(typed.len());
-        let (mut added, mut removed) = (0, 0);
+        let (mut added, mut removed, mut done) = (0, 0, 0);
         for (selection, typed) in self.selections().iter().zip(typed) {
             let mut range = selection.range();
+            if range.start < done {
+                continue; // The caret before it has gone over the same sign.
+            }
             let closing = if let Companion::Closing(closing) = typed.companion { closing } else { "" };
             if !closing.is_empty() && !range.is_empty() {
                 edits.push(Edit { range: range.start..range.start, insert: sign.into() });
@@ -53,18 +56,25 @@ impl Buffer {
                 added += closing.len();
                 continue;
             }
+            let blanks = self.characters_after(range.end).take_while(|next| *next == ' ' || *next == '\t').count();
+            let is_there =
+                typed.companion == Companion::Itself && self.characters_after(range.end + blanks).next() == Some(sign);
+            let mut stepped = if is_there { blanks + sign.len_utf8() } else { 0 };
+            done = range.end + stepped;
             if typed.indentation_of.is_some() {
                 // Another caret can be in the same blanks.
                 let end_before = edits.last().map_or(0, |edit| edit.range.end);
                 range.start = self.indentation(self.text.byte_to_line(range.start)).start.max(end_before);
+                if is_there {
+                    range.end += blanks;
+                    stepped -= blanks;
+                }
             }
             let mut insert = self.text.byte_slice(indentation(typed)).to_string();
-            let is_there =
-                typed.companion == Companion::Itself && self.characters_after(range.end).next() == Some(sign);
             if !is_there {
                 insert.push(sign);
             }
-            let caret = range.start + added - removed + insert.len() + if is_there { sign.len_utf8() } else { 0 };
+            let caret = range.start + added - removed + insert.len() + stepped;
             selections.push(Selection { anchor: caret, head: caret });
             insert += closing;
             if is_there && self.text.byte_slice(range.clone()) == insert.as_str() {

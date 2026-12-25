@@ -329,19 +329,24 @@ impl Buffer {
     }
 
     /// Like [`Buffer::edit_and_select`], but as typing does it: a step of its own if a caret was moved since the last edit, and
-    /// the next letter can join it. Without edits, only the selections change, and that does not end the step.
+    /// the next letter can join it. Without edits, only the selections change. A step that is due then begins with the next edit.
     pub(crate) fn type_and_select(
         &mut self,
         edits: Vec<Edit>,
         selections: Vec<Selection>,
         group: Group,
     ) -> Result<Change, EditError> {
-        let burst_over = self.burst_over;
-        let change = self.edit_and_select(edits, selections.clone(), if burst_over { Group::New } else { group })?;
+        let group = if self.burst_over { Group::New } else { group };
+        let change = self.edit_and_select(edits, selections.clone(), group)?;
+        let is_due = change.edits.is_empty() && group == Group::New;
         if change.edits.is_empty() {
             self.place_selections(selections);
+            // It belongs to the last step, so Redo does it again.
+            if let Some(last) = self.undo.last_mut().filter(|_| !is_due) {
+                last.selections_after = self.selections.clone();
+            }
         }
-        self.burst_over = burst_over && change.edits.is_empty();
+        self.burst_over = is_due;
         Ok(change)
     }
 

@@ -27,6 +27,7 @@ const PIECES: &[&str] = &[
     "+= ",
     "中文",
     "\u{200d}",
+    ")",
     "/",
     "*",
     "/* ",
@@ -44,9 +45,10 @@ const COMMANDS: &[Command] = &[
     Buffer::duplicate,
     |buffer| buffer.start_line_below("  ", line_break),
     |buffer| buffer.insert_line_break("\t", line_break, Group::New),
-    |buffer| type_sign(buffer, '(', &[(Companion::Closing(")"), None)]),
+    |buffer| type_sign(buffer, '(', &[(Companion::Closing(")"), None)], Group::New),
     |buffer| {
-        type_sign(buffer, ')', &[(Companion::Itself, Some(0)), (Companion::Nothing, None), (Companion::Itself, None)])
+        let each = [(Companion::Itself, Some(0)), (Companion::Nothing, None), (Companion::Itself, None)];
+        type_sign(buffer, ')', &each, Group::New)
     },
     |buffer| {
         let closing_behind = |buffer: &Buffer, caret| usize::from(buffer.characters_after(caret).next() == Some(')'));
@@ -66,10 +68,15 @@ fn line_break(_: &Buffer, place: Range<usize>) -> LineBreak {
 }
 
 /// Types a sign that does these things at the selections in turn: what comes with it, and the line whose indentation it gets.
-fn type_sign(buffer: &mut Buffer, sign: char, all: &[(Companion, Option<usize>)]) -> Result<Change, EditError> {
+fn type_sign(
+    buffer: &mut Buffer,
+    sign: char,
+    all: &[(Companion, Option<usize>)],
+    group: Group,
+) -> Result<Change, EditError> {
     let typed = all.iter().map(|(companion, line)| Typed { companion: *companion, indentation_of: *line });
     let typed: Vec<_> = typed.cycle().take(buffer.selections().len()).collect();
-    buffer.type_sign(sign, &typed, Group::New)
+    buffer.type_sign(sign, &typed, group)
 }
 
 /// The bytes that decide what happens. When they run out, the rest are zeros.
@@ -238,7 +245,7 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
     if model.moves.is_empty() {
         model.moved_from = before.clone();
     }
-    match choices.byte() % 19 {
+    match choices.byte() % 20 {
         0..4 => {
             let insert = choices.text(3);
             let group = choices.group();
@@ -372,6 +379,20 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
             buffer.set_selections(buffer.selections().to_vec()).unwrap();
             model.burst_over = true;
             model.moves.clear();
+        }
+        18 => {
+            let group = choices.group();
+            let change = type_sign(buffer, ')', &[(Companion::Itself, None)], group).unwrap();
+            let joins = group == Group::Join && !model.burst_over;
+            model.record(buffer, &change, before, joins);
+            if change.edits.is_empty() {
+                // Stepping over signs belongs to the step before, or to the one that is due and begins with the next edit.
+                model.burst_over = !joins;
+                model.moves.clear();
+                if let Some([_, after]) = model.undo.last_mut().filter(|_| joins) {
+                    after.1 = buffer.selections().to_vec();
+                }
+            }
         }
         _ => {
             // Usually the current version; sometimes an older one, as when the user types while a save is running.
