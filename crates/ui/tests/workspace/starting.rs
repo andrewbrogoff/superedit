@@ -386,6 +386,8 @@ fn breakpoints_reach_a_running_program_and_say_where_the_debugger_put_them() {
     assert!(screen.sees(refused), "it may still find it when the program has loaded more");
     screen.press("down");
     assert!(!screen.sees(refused), "the caret is elsewhere");
+    fake.say(lines(&[Some(4)]), &mut screen);
+    assert_eq!(screen.breakpoints(), [0], "the text ends one line before that");
     fake.say(lines(&[Some(1)]), &mut screen);
     assert!(!screen.sees(refused));
     assert_eq!(screen.breakpoints(), [1], "the first line with code");
