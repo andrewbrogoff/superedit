@@ -27,15 +27,15 @@ const FROZEN: Duration = Duration::from_secs(600);
 pub fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
     match &arguments[..] {
-        [mode, address] if mode == "run" => return stay_connected(address),
-        [mode, words] if mode == "run and complain" => {
+        [mode, address] if mode == "--run" => return stay_connected(address),
+        [mode, words] if mode == "--run and complain" => {
             // The input closes when the one that started this has ended. The words come clearly later than that.
             io::stdin().read_to_end(&mut vec![]).unwrap();
             thread::sleep(Duration::from_millis(300));
             return eprintln!("{words}");
         }
         #[cfg(unix)]
-        [mode, address] if mode == "run in a new session" => {
+        [mode, address] if mode == "--run in a new session" => {
             nix::unistd::setsid().unwrap();
             return stay_connected(address);
         }
@@ -84,7 +84,7 @@ pub fn main() {
             "die first" => {
                 // As when the user's command starts the debugger through another tool, which ends before the debugger has said why.
                 let mut debugger = Command::new(env::current_exe().unwrap());
-                debugger.args(["run and complain", "I feel unwell"]).stdin(Stdio::piped()).stdout(Stdio::null());
+                debugger.args(["--run and complain", "I feel unwell"]).stdin(Stdio::piped()).stdout(Stdio::null());
                 let _keeps_its_input_open = debugger.spawn().unwrap();
                 exit(1);
             }
@@ -168,7 +168,7 @@ fn say(message: Value) {
 fn start(address: &str, in_its_own_group: bool) -> u32 {
     let mut program = Command::new(env::current_exe().unwrap());
     // As with the real ones, only the adapter's messages may go to its output, and the program usually gets a group of its own.
-    program.args(["run", address]).stdout(Stdio::piped());
+    program.args(["--run", address]).stdout(Stdio::piped());
     if in_its_own_group {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut program, 0);

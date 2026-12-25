@@ -328,7 +328,7 @@ fn a_reported_program_is_left_alone_only_if_it_is_known_to_be_a_stranger() {
     let program = env!("CARGO_BIN_EXE_fake_adapter");
 
     let mut stranger = Command::new(program);
-    let mut stranger = stranger.args(["run in a new session", &address]).stdout(Stdio::null()).spawn().unwrap();
+    let mut stranger = stranger.args(["--run in a new session", &address]).stdout(Stdio::null()).spawn().unwrap();
     let mut connection = accept(&listener);
     connection.read_exact(&mut [0; 4]).unwrap();
     launch(&[&format!("pid:{}", stranger.id())]).stop();
@@ -338,7 +338,7 @@ fn a_reported_program_is_left_alone_only_if_it_is_known_to_be_a_stranger() {
 
     // The first program of this group, a shell, is gone. So its session is not known.
     let mut first = Command::new("sh");
-    first.args(["-c", r#""$0" run "$1" &"#, program, &address]).process_group(0).stdout(Stdio::null());
+    first.args(["-c", r#""$0" --run "$1" &"#, program, &address]).process_group(0).stdout(Stdio::null());
     let mut first = first.spawn().unwrap();
     first.wait().unwrap();
     let mut child = accept(&listener);

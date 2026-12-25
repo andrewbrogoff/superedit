@@ -29,9 +29,8 @@ fn main() {
     match &arguments[..] {
         [role] if role == "--backend" => support::run_backend(io::stdin(), io::stdout()).unwrap(),
         [role, name] if role == "find" => println!("{:?}", backend::find_tool(name, &["--stdio"])),
-        [role, ..] if role == "--debugger" => fake_debugger::main(),
-        // The programs that the debugger starts.
-        [role, _] if role.starts_with("run") => fake_debugger::main(),
+        // `--run` is a program that the debugger starts.
+        [role, ..] if role == "--debugger" || role.starts_with("--run") => fake_debugger::main(),
         _ => run_tests(),
     }
 }
