@@ -6,10 +6,11 @@
 use crate::editor::{Editor, clip, range_of};
 use crate::highlight::Syntax;
 use crate::line::{Line, Look, column_width};
+use crate::problems::Mark;
 use crate::theme::{Theme, theme};
 use gpui::{
     BorderStyle, Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, MouseButton, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, Window, canvas, fill, outline, point, prelude::*, px, rgb, size,
+    MouseUpEvent, Pixels, Point, UnderlineStyle, Window, canvas, fill, outline, point, prelude::*, px, rgb, size,
 };
 use std::ops::Range;
 use text::Selection;
@@ -28,6 +29,9 @@ const CUT_OFF: &str = " … this line is too long to show in full";
 
 /// The columns beside the line numbers: one before them and two behind.
 const GUTTER_COLUMNS: usize = 3;
+
+/// How far above the lower end of a line the wavy line under a problem starts.
+const WAVE: Pixels = px(4.0);
 
 const CARET_WIDTH: Pixels = px(2.0);
 
@@ -123,7 +127,8 @@ impl Editor {
         let line_height = window.line_height();
         let column = column_width(window);
         let line_count = self.document.line_count();
-        let gutter = column * (line_count.to_string().len() + GUTTER_COLUMNS) as f32;
+        let columns = if self.document.is_field() { 0 } else { line_count.to_string().len() + GUTTER_COLUMNS };
+        let gutter = column * columns as f32;
         let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), bounds.bottom_right());
         let lines_in_view = f64::from(area.size.height / line_height);
         let lead = self.lead().head;
@@ -200,12 +205,9 @@ impl Editor {
         self.listen_for_mouse(window, cx);
 
         let theme = theme(cx);
-        let current = self.line_of(self.lead().head);
-        if let Some(row) = self.screen.rows.iter().find(|row| row.number == current) {
-            let whole_width = size(bounds.size.width, self.screen.line_height);
-            window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(theme.caret_line)));
+        if !self.document.is_field() {
+            self.paint_line_numbers(bounds, theme, window, cx);
         }
-        self.paint_line_numbers(current, theme, window, cx);
         window.with_content_mask(Some(ContentMask { bounds: self.screen.area }), |window| {
             self.paint_selections(theme, window);
             for row in &self.screen.rows {
@@ -214,6 +216,7 @@ impl Editor {
                 let end = point(origin.x + row.line.width(), row.top);
                 plain_line(row.mark(), theme.line_number, window).paint(end, window, cx);
             }
+            self.paint_marks(theme, window);
             if self.focus.is_focused(window) {
                 self.paint_brackets(theme, window);
                 self.paint_carets(theme, window);
@@ -237,7 +240,13 @@ impl Editor {
         });
     }
 
-    fn paint_line_numbers(&self, current: u32, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) {
+    /// Draws the line numbers, and a background for the line of the caret.
+    fn paint_line_numbers(&self, bounds: Bounds<Pixels>, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.line_of(self.lead().head);
+        if let Some(row) = self.screen.rows.iter().find(|row| row.number == current) {
+            let whole_width = size(bounds.size.width, self.screen.line_height);
+            window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(theme.caret_line)));
+        }
         let right = self.screen.area.left() - column_width(window) * 2.0;
         for row in &self.screen.rows {
             let colour = if row.number == current { theme.text } else { theme.line_number };
@@ -274,6 +283,36 @@ impl Editor {
                 let bounds = Bounds::new(start, size(end.x - start.x, self.screen.line_height));
                 window.paint_quad(outline(bounds, rgb(theme.line_number), BorderStyle::Solid));
             }
+        }
+    }
+
+    /// The problems in view, each with its place in one line.
+    pub(crate) fn marks_in_view(&self, window: &Window) -> Vec<(&Mark, Bounds<Pixels>)> {
+        let mut places = Vec::new();
+        for mark in &self.marks {
+            for row in &self.screen.rows {
+                if mark.range.start > row.end || mark.range.end < row.start {
+                    continue;
+                }
+                let part = clip(&mark.range, row.start..row.start + row.line.len());
+                let left = row.line.x(part.start);
+                let mut width = row.line.x(part.end) - left;
+                if mark.range.is_empty() {
+                    width = column_width(window); // Such as where something is missing.
+                }
+                let origin = point(self.screen.text_left() + left, row.top);
+                places.push((mark, Bounds::new(origin, size(width, self.screen.line_height))));
+            }
+        }
+        places
+    }
+
+    /// Draws a wavy line under each problem.
+    fn paint_marks(&self, theme: &Theme, window: &mut Window) {
+        for (mark, place) in self.marks_in_view(window) {
+            let color = Some(rgb(theme.severity(mark.found.severity)).into());
+            let style = UnderlineStyle { thickness: px(1.0), color, wavy: true };
+            window.paint_underline(point(place.left(), place.bottom() - WAVE), place.size.width, &style);
         }
     }
 

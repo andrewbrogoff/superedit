@@ -58,6 +58,7 @@ impl Fake {
         let client = Client::start(name, &command, folder.root(), send).unwrap();
         let output = listener.accept().unwrap().0;
         output.set_read_timeout(Some(LIMIT)).unwrap();
+        output.set_nodelay(true).unwrap(); // Otherwise each small message can wait for 40 ms.
         let input = BufReader::new(output.try_clone().unwrap());
         let fake = Self { client: Some(client), news, input, output, _program: program };
         assert_eq!(fake.next_news(), tool(name, ToolState::Starting));
@@ -148,12 +149,15 @@ impl Fake {
         self.news.recv_timeout(LIMIT).expect("there should be more news")
     }
 
-    /// The next news, which must be the answer to this question.
+    /// The next news, which must be the answer to this question. Only that the server is loading or has finished may come before it.
     #[track_caller]
     pub fn answer_to(&self, id: u64) -> Result<Response, Failure> {
-        match self.next_news() {
-            ToUi::Response { id: answered, result } if answered == id => result,
-            other => panic!("expected the answer to {id}, got {other:?}"),
+        loop {
+            match self.next_news() {
+                ToUi::Response { id: answered, result } if answered == id => return result,
+                ToUi::Event(Event::Tool { state: ToolState::Starting | ToolState::Ready, .. }) => {}
+                other => panic!("expected the answer to {id}, got {other:?}"),
+            }
         }
     }
 

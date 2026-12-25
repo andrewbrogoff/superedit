@@ -7,7 +7,7 @@
 //! nothing is overwritten before the user has chosen. This file never talks to the backend. `workspace` does, and reports here.
 
 use journal::{Journal, Journals, Recovery};
-use protocol::{Failure, Request, Snapshot, Stamp};
+use protocol::{Failure, Request, Snapshot, Stamp, TextEdit};
 use std::{cell::OnceCell, io, ops::Deref, path::Path, path::PathBuf, rc::Rc};
 use text::{Buffer, Change, Edit, EditError, Group, Motion, Point, Selection};
 
@@ -46,7 +46,8 @@ impl Store {
 /// An open document. It has a journal exactly while it has unsaved text.
 pub struct Document {
     buffer: Buffer,
-    store: Rc<Store>,
+    /// `None` for a field, such as the box for a new name. It is never saved, and nobody misses its text after a crash.
+    store: Option<Rc<Store>>,
     /// `None` until the user has chosen a place for a new document.
     path: Option<String>,
     /// Whether the text was never in the file at `path`, so that this may turn out to be the wrong place.
@@ -105,6 +106,15 @@ impl Deref for Document {
 impl Document {
     /// A new document, which has no file yet.
     pub fn untitled(buffer: Buffer, store: Rc<Store>) -> Self {
+        Self::with(buffer, Some(store))
+    }
+
+    /// The text of a field.
+    pub(crate) fn field(text: &str) -> Self {
+        Self::with(Buffer::new(text).expect("no text of the program itself is too large"), None)
+    }
+
+    fn with(buffer: Buffer, store: Option<Rc<Store>>) -> Self {
         Self {
             buffer,
             store,
@@ -151,6 +161,10 @@ impl Document {
 impl Document {
     pub(crate) fn path(&self) -> Option<&str> {
         self.path.as_deref()
+    }
+
+    pub(crate) fn is_field(&self) -> bool {
+        self.store.is_none()
     }
 
     /// Whether text would be lost if there were no journal.
@@ -221,16 +235,16 @@ impl Document {
     ///
     /// This writes the whole text, so after an error it is not tried again with each letter, but by `workspace` now and then.
     pub(crate) fn restart_journal(&mut self) {
+        let Some(store) = &self.store else { return };
         let document = journal::Document {
-            folder: self.store.folder.clone(),
+            folder: store.folder.clone(),
             path: self.path.clone(),
             stamp: self.base,
             text: self.buffer.text(),
         };
         let result = match &mut self.journal {
             Some(journal) => journal.replace(&document),
-            None => self
-                .store
+            None => store
                 .journals()
                 .and_then(|journals| journals.create(&document))
                 .map(|journal| self.journal = Some(journal)),
@@ -390,6 +404,11 @@ fn difference(old: &str, new: &str) -> Edit {
     Edit { range: start..old.len() - end, insert: new[start..new.len() - end].into() }
 }
 
+/// Turns an edit of a language server into one of our own. Returns `None` if the text has no such place.
+pub(crate) fn edit_of(text: &Buffer, edit: TextEdit) -> Option<Edit> {
+    Some(Edit { range: text.offset(edit.start)?..text.offset(edit.end)?, insert: edit.insert })
+}
+
 /// The name to show for a path, or for a document without one.
 pub(crate) fn name_of(path: Option<&str>) -> &str {
     path.map_or("Untitled", |path| Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path))
@@ -400,7 +419,8 @@ pub(crate) fn explain(failure: Failure) -> String {
     match failure {
         Failure::Failed(reason) | Failure::Unsupported(reason) => reason,
         Failure::TooLarge => "the file is larger than 8 MiB, which is the most superedit can open".into(),
-        // These are answers to other questions than those about files.
-        Failure::Conflict | Failure::Stale | Failure::Untrusted => "this is not possible at the moment".into(),
+        Failure::Stale => "a text was changed in the meantime".into(),
+        // Nobody gets these: a conflict becomes a question, and nothing is asked in a folder without trust.
+        Failure::Conflict | Failure::Untrusted => "this is not possible at the moment".into(),
     }
 }

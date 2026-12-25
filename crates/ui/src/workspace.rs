@@ -2,27 +2,35 @@
 //! another program changes a file.
 //!
 //! The other files add to the same [`Workspace`]: `backend` talks to the second process, `tree` shows the files, `tabs` the
-//! documents, and `notice` what the user has to know or decide.
+//! documents, and `notice` what the user has to know or decide. What language servers know is in `problems`, `completion`,
+//! `definition` and `rename`.
 //!
 //! The rule behind this file: what a file holds is known only from reading it. News of a change just makes the backend read it again.
 //! So news may be late, repeated or wrong for a moment, and nothing on the screen flickers.
 
 use crate::backend::{Asked, Backend};
+use crate::completion::Wishes;
 use crate::document::{Conflict, Document, Store, explain, name_of};
-use crate::editor::{Edited, Editor};
+use crate::editor::{Edited, Editor, Typed};
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
+use crate::panel::FIRST_HEIGHT;
+use crate::popup::Popup;
+use crate::problems::Problems;
+use crate::rename::LastRename;
 use crate::tabs::TabsInView;
 use crate::theme::{self, choose, set_appearance};
+use crate::tools::Tools;
 use crate::tree::Tree;
 use crate::{Link, state_file, trust};
 use gpui::{
-    App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, PromptLevel, ScrollHandle, Task, Window, prelude::*,
+    App, Context, Entity, EntityId, FocusHandle, PathPromptOptions, Pixels, PromptLevel, ScrollHandle, Task, Window,
+    prelude::*,
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
-use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc, time::Duration};
-use text::Buffer;
+use std::{io, path::Path, path::PathBuf, rc::Rc, time::Duration};
+use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
 const SYNC_DELAY: Duration = Duration::from_millis(50);
@@ -41,18 +49,36 @@ pub struct Workspace {
     /// Whether the user trusts the open folder, or `None` if they have not said it.
     pub(crate) trusted: Option<bool>,
     pub(crate) tree: Tree,
+    pub(crate) problems: Problems,
+    /// How high the user wants the place for panels below the text. In a small window it is lower.
+    pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
     pub(crate) editors: Vec<Entity<Editor>>,
     /// The tab in front, as an index into `editors`. It means nothing while there are none.
     pub(crate) active: usize,
-    /// The file that the user asked for last, as long as they have done nothing else since. See [`Workspace::open_file`].
-    pub(crate) wanted: Option<String>,
+    /// The file that the user asked for last and where to go in it, as long as they have done nothing else since. See
+    /// [`Workspace::open_file`].
+    pub(crate) wanted: Option<(String, Option<Goal>)>,
+    /// Counts what the user did, see [`Workspace::user_acted`].
+    pub(crate) acts: u64,
     pub(crate) tabs_scroll: ScrollHandle,
     pub(crate) tabs_in_view: TabsInView,
+    /// The small window at the caret.
+    pub(crate) popup: Option<Popup>,
+    pub(crate) wishes: Wishes,
+    /// The files and places from which the user went to a definition. The last one is the newest.
+    pub(crate) way_back: Vec<(String, usize)>,
+    /// The name that is being changed, while the answer is awaited.
+    pub(crate) renaming: Option<String>,
+    /// The documents that were closed meanwhile. The server may have known what the user typed there.
+    pub(crate) closed_while_renaming: Vec<Entity<Editor>>,
+    /// The documents that a rename changed, until they are saved.
+    pub(crate) renamed: Vec<EntityId>,
+    /// All documents that the last rename changed.
+    pub(crate) last_rename: Vec<LastRename>,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
-    /// What outside tools cannot do at the moment, by the name of the tool.
-    pub(crate) tool_problems: BTreeMap<String, String>,
+    pub(crate) tools: Tools,
     /// Sends the newest texts to the backend after a short pause.
     sync: Task<()>,
     /// Tries to start failed journals again. `None` while all work.
@@ -61,6 +87,13 @@ pub struct Workspace {
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
     quitting: bool,
+}
+
+/// Where to go in a document. Whoever names the place may know another text, so it may not be there.
+#[derive(Clone, Copy)]
+pub(crate) enum Goal {
+    Point(Point),
+    Offset(usize),
 }
 
 /// Opening.
@@ -87,7 +120,7 @@ impl Workspace {
             if event.keystroke.is_modifier_key() {
                 return; // Such as Ctrl, held for a click and then let go.
             }
-            let _ = workspace.update(cx, |workspace, _| workspace.wanted = None);
+            let _ = workspace.update(cx, |workspace, _| workspace.user_acted());
         })
         .detach();
         choose(state_file::read(&state_dir, theme::FILE), cx);
@@ -108,13 +141,23 @@ impl Workspace {
             store: None,
             trusted: None,
             tree: Tree::new(cx),
+            problems: Problems::new(cx),
+            lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
             wanted: None,
+            acts: 0,
             tabs_scroll: ScrollHandle::new(),
             tabs_in_view: TabsInView::default(),
+            popup: None,
+            wishes: Wishes::default(),
+            way_back: Vec::new(),
+            renaming: None,
+            closed_while_renaming: Vec::new(),
+            renamed: Vec::new(),
+            last_rename: Vec::new(),
             messages: Vec::new(),
-            tool_problems: BTreeMap::new(),
+            tools: Tools::default(),
             sync: Task::ready(()),
             repair: None,
             closing: Vec::new(),
@@ -212,26 +255,43 @@ impl Workspace {
         });
     }
 
-    /// Shows the document of a file, and opens it if needed.
+    /// Must be called for every key, click, typed text and question. Whatever the user waited for, they have gone on.
+    pub(crate) fn user_acted(&mut self) {
+        self.acts += 1;
+        self.wanted = None;
+    }
+
+    /// Shows the document of a file, and opens it if needed. The caret goes to `place`, or stays where it is.
     ///
     /// The user may go on before the file is there. What they type then must not go into it. So it gets the front and the keyboard
     /// only if there was no key, no click, no typed text, no question and no other call of this function since. Dragging the edge of
     /// the panel or of the window is not a click here. Otherwise the file gets a tab behind the others, and nothing else changes.
     ///
     /// Everything that opens a file for the user must call this, and needs no check of its own for the time after the call. But if
-    /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits.
-    pub(crate) fn open_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.wanted = Some(path.clone());
-        match self.position(&path, cx) {
-            Some(index) => {
-                // It may still wait for a save to end before it closes, but the user wants it again.
-                let id = self.editors[index].entity_id();
-                self.closing.retain(|closing| *closing != id);
-                self.activate(index, window, cx);
-            }
+    /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits, see
+    /// [`Self::is_waiting`].
+    pub(crate) fn open_file(&mut self, path: String, place: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
+        self.wanted = Some((path.clone(), place));
+        let Some(index) = self.position(&path, cx) else {
             // A second answer could come after the user has closed the tab again, and bring it back.
-            None if self.backend.is_opening(&path) => {}
-            None => self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx),
+            if !self.backend.is_opening(&path) {
+                self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
+            }
+            return;
+        };
+        // It may still wait for a save to end before it closes, but the user wants it again.
+        let id = self.editors[index].entity_id();
+        self.closing.retain(|closing| *closing != id);
+        self.activate(index, window, cx);
+        if let Some(place) = place {
+            self.editors[index].update(cx, |editor, cx| {
+                let document = &editor.document;
+                let offset = match place {
+                    Goal::Point(point) => document.offset(point),
+                    Goal::Offset(offset) => document.point(offset).map(|_| offset),
+                };
+                editor.go_to(offset.unwrap_or(document.len()), cx);
+            });
         }
     }
 
@@ -246,15 +306,28 @@ impl Workspace {
     ) {
         // A new document that was saved there has a tab already.
         if self.position(&path, cx).is_none() {
-            let Some(store) = self.store.clone() else { return };
-            let editor = self.add_behind(Document::opened(path.clone(), text, stamp, store), None, cx);
+            self.add_file(path.clone(), text, stamp, window, cx);
             self.sync_now(cx);
-            // News of a change since then may have come before the tab was there.
-            self.look(&editor, cx);
         }
-        if self.wanted.as_ref() == Some(&path) {
-            self.open_file(path, window, cx);
+        if let Some((_, place)) = self.wanted.take_if(|(wanted, _)| *wanted == path) {
+            self.open_file(path, place, window, cx);
         }
+    }
+
+    /// Adds a tab for a file that was just read, behind the others.
+    pub(crate) fn add_file(
+        &mut self,
+        path: String,
+        text: &str,
+        stamp: Stamp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
+        let store = self.store.clone().expect("files are read only in an open folder");
+        let editor = self.add_behind(Document::opened(path, text, stamp, store), None, window, cx);
+        // News of a change since then may have come before the tab was there.
+        self.look(&editor, cx);
+        editor
     }
 
     pub(crate) fn new_file(&mut self, _: &NewFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -276,24 +349,36 @@ impl Workspace {
 
     /// Adds a tab and shows it. The language is that of the file, unless there is none.
     fn add(&mut self, document: Document, language: Option<Language>, window: &mut Window, cx: &mut Context<Self>) {
-        self.add_behind(document, language, cx);
+        self.add_behind(document, language, window, cx);
         self.activate(self.editors.len() - 1, window, cx);
     }
 
     /// Adds a tab, and leaves the front and the keyboard as they are. Only the first tab is in front at once.
-    fn add_behind(&mut self, document: Document, language: Option<Language>, cx: &mut Context<Self>) -> Entity<Editor> {
+    fn add_behind(
+        &mut self,
+        document: Document,
+        language: Option<Language>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Editor> {
         let language = document.path().map_or(language, Language::of);
         let editor = cx.new(|cx| Editor::new(document, language, cx));
-        cx.subscribe(&editor, |workspace, editor, _: &Edited, cx| {
+        cx.subscribe(&editor, |workspace, editor, Edited(change), cx| {
+            workspace.keep_way_back(editor.read(cx), &change.edits);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
-                workspace.wanted = None; // Input methods write without a key.
+                workspace.user_acted(); // Input methods write without a key.
             }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);
         })
         .detach();
+        cx.subscribe_in(&editor, window, |workspace, editor, typed: &Typed, window, cx| {
+            workspace.typed(editor, *typed, window, cx);
+        })
+        .detach();
+        self.mark_problems(&editor, None, cx);
         self.editors.push(editor.clone());
         cx.notify();
         editor
@@ -331,7 +416,7 @@ impl Workspace {
     }
 
     /// The tab of a file, if it is open.
-    fn position(&self, path: &str, cx: &App) -> Option<usize> {
+    pub(crate) fn position(&self, path: &str, cx: &App) -> Option<usize> {
         self.editors.iter().position(|editor| editor.read(cx).document.path() == Some(path))
     }
 
@@ -456,16 +541,28 @@ impl Workspace {
                     self.forget_place(editor, cx);
                 }
             }
-            Ok(_) => match next {
-                Some(request) => self.ask(request, Asked::Save(editor.entity_id()), cx),
-                None => self.go_on_closing(editor, window, cx),
-            },
+            Ok(_) => {
+                // A save that began before a rename has not written the new name.
+                if !editor.read(cx).document.is_unsaved() {
+                    self.renamed.retain(|id| *id != editor.entity_id());
+                }
+                match next {
+                    Some(request) => self.ask(request, Asked::Save(editor.entity_id()), cx),
+                    None => self.go_on_closing(editor, window, cx),
+                }
+            }
         }
     }
 
     /// If a document is not in its place yet, that did not work, and the next save asks for another one.
     fn forget_place(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let path = editor.update(cx, |editor, _| editor.document.forget_place());
+        let path = editor.update(cx, |editor, _| {
+            let path = editor.document.forget_place();
+            if path.is_some() {
+                editor.marks.clear(); // They belong to the place.
+            }
+            path
+        });
         self.tell_closed(path);
         self.watch_journals(cx);
         cx.notify();
@@ -654,6 +751,9 @@ impl Workspace {
     fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
         self.editors.remove(index);
+        if self.renaming.is_some() {
+            self.closed_while_renaming.push(editor.clone());
+        }
         let had_keyboard =
             [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         let path = editor.update(cx, |editor, _| {

@@ -8,12 +8,14 @@
 
 use crate::address::{self, HERE};
 use crate::answer::{self, Refusal, Source, unreadable};
+use crate::change;
 use crate::message::{self, DiagnosticReport, Message, PublishedDiagnostics, ServerError, position};
 use crate::process::Process;
 use crate::server::{Loading, Server};
 use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Place};
 use protocol::{Response, Snapshot, Stamp, ToUi, ToolState};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -108,10 +110,14 @@ struct Document {
 }
 
 /// The problems of one file. Some servers send them, some must be asked, and rust-analyzer does both.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Default)]
 struct Problems {
     sent: Vec<Diagnostic>,
+    /// The saved text at the time when `sent` came, if that is what those are about.
+    saved_text: Option<String>,
     asked: Vec<Diagnostic>,
+    /// What the interface was told last, and which version of the document was open then.
+    told: (Vec<Diagnostic>, u64),
 }
 
 /// A question from the interface.
@@ -274,8 +280,8 @@ impl Session {
     }
 
     fn saved(&mut self, path: &str) {
-        let address = address::from_path(path, HERE).filter(|address| self.documents.contains_key(address));
-        if let Some(address) = address {
+        let Some(address) = address::from_path(path, HERE) else { return };
+        if self.documents.contains_key(&address) {
             self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
         }
     }
@@ -287,6 +293,10 @@ impl Session {
             if let Some(address) = self.note_change(path) {
                 // Some servers ignore "changed" for files they have not seen, so every file that exists counts as created.
                 let kind = if Path::new(path).exists() { CREATED } else { DELETED };
+                // Some servers never say that a file without a document has no problems any more.
+                if kind == DELETED && !self.documents.contains_key(&address) {
+                    self.forget_problems(&address);
+                }
                 self.changes_on_disk.push(json!({ "uri": address, "type": kind }));
             }
         }
@@ -304,9 +314,13 @@ impl Session {
 
     fn close(&mut self, path: &str) {
         let Some(address) = self.note_change(path) else { return };
-        if self.documents.contains_key(&address) {
-            self.change_problems(&address, |problems| problems.asked.clear());
-            self.documents.remove(&address);
+        // Taken out first, because now the problems are where they are in the saved text.
+        if self.documents.remove(&address).is_some() {
+            if Path::new(path).exists() {
+                self.change_problems(&address, |problems| problems.asked.clear());
+            } else {
+                self.forget_problems(&address);
+            }
             self.edited = self.clock; // From here on, the server knows only the text on disk.
             self.notify("textDocument/didClose", json!({ "textDocument": { "uri": address } }));
             self.ask_for_all_problems();
@@ -407,9 +421,13 @@ impl Session {
     }
 
     fn notice(&mut self, method: &str, params: Value) -> Result<(), serde_json::Error> {
+        let was_loading = self.loading.is_going_on();
         self.loading.hear(self.server, method, &params)?;
         if self.loading.must_start_again() {
             self.load_again();
+        }
+        if self.loading.is_going_on() != was_loading {
+            self.show_loading();
         }
         if method == "textDocument/publishDiagnostics" {
             let published: PublishedDiagnostics = serde_json::from_value(params)?;
@@ -420,7 +438,10 @@ impl Session {
                     document.checked = true;
                 }
                 let found = self.readable(published.diagnostics);
-                self.change_problems(&address, |problems| problems.sent = found);
+                // A server that is asked sends only what an outside tool found in the saved text.
+                let is_about_saved_text = self.reports_when_asked && !found.is_empty();
+                let saved_text = is_about_saved_text.then(|| saved_text(&address)).flatten();
+                self.change_problems(&address, |problems| (problems.sent, problems.saved_text) = (found, saved_text));
             }
         }
         Ok(())
@@ -439,7 +460,7 @@ impl Session {
         let builds: BTreeSet<_> =
             folders.map(|folder| folder.join("build.zig")).filter(|build| build.is_file()).collect();
         for address in builds.iter().filter_map(|build| address::from_path(build.to_str()?, HERE)) {
-            self.loading.finished = false;
+            self.loading.finished = Some(false);
             self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
         }
     }
@@ -474,7 +495,11 @@ impl Session {
         }
         self.documents = documents;
         self.ask_for_all_problems();
-        self.show_state(ToolState::Ready);
+        self.show_loading();
+    }
+
+    fn show_loading(&self) {
+        self.show_state(if self.loading.is_going_on() { ToolState::Starting } else { ToolState::Ready });
     }
 }
 
@@ -563,7 +588,7 @@ impl Session {
             return Ok(());
         }
         // The answer can also be from before, and come only after the news that the project is loaded.
-        let was_loaded = self.loading.finished && self.loading.times == question.loaded_times;
+        let was_loaded = self.loading.finished == Some(true) && self.loading.times == question.loaded_times;
         match self.read_answer(&question, answer) {
             // rust-analyzer finds nothing until it has loaded the project, and does not say that this is why.
             Ok(Response::Locations(found))
@@ -772,20 +797,38 @@ impl Session {
     /// Takes all problems off the screen. The next server does not know of them, so it would never say that one is solved.
     fn clear_problems(&mut self) {
         for address in self.problems.keys().cloned().collect::<Vec<_>>() {
-            self.change_problems(&address, |problems| *problems = Problems::default());
+            self.forget_problems(&address);
         }
     }
 
-    /// Changes the problems of one file, and tells the interface if that made a difference.
+    fn forget_problems(&mut self, address: &str) {
+        self.change_problems(address, |problems| {
+            (problems.sent, problems.saved_text, problems.asked) = Default::default()
+        });
+    }
+
+    /// Changes the problems of one file, and tells the interface if there is news.
+    ///
+    /// The same problems are news after an edit: the interface takes a problem off the screen when its text is replaced, as when
+    /// `x: str = 1` becomes `y: str = 1`.
     fn change_problems(&mut self, address: &str, change: impl FnOnce(&mut Problems)) {
+        let document = self.documents.get(address);
         let problems = self.problems.entry(address.to_owned()).or_default();
-        let before = problems.clone();
         change(problems);
-        if *problems != before {
-            let items = [problems.sent.as_slice(), &problems.asked].concat();
-            let open = self.documents.get(address).map(|document| document.path.clone());
-            let path = open.or_else(|| address::to_path(address, HERE)).unwrap_or_default();
-            self.tell(ToUi::Event(Event::Diagnostics { tool: self.server.name().into(), path, items }));
+        let mut items = problems.sent.clone();
+        if let Some(old) = &problems.saved_text
+            && !items.is_empty()
+        {
+            let new = document.map(|document| Cow::from(&document.text)).or_else(|| saved_text(address).map(Cow::from));
+            items = change::follow(items, old, new.as_deref().unwrap_or(old));
+        }
+        items.extend_from_slice(&problems.asked);
+        let news = (items, document.map_or(problems.told.1, |document| document.version));
+        if problems.told != news && !(problems.told.0.is_empty() && news.0.is_empty()) {
+            problems.told = news.clone();
+            let path = document.map(|document| document.path.clone());
+            let path = path.or_else(|| address::to_path(address, HERE)).unwrap_or_default();
+            self.tell(ToUi::Event(Event::Diagnostics { tool: self.server.name().into(), path, items: news.0 }));
         }
     }
 }
@@ -891,7 +934,7 @@ fn hello(folder_address: &str) -> Value {
     })
 }
 
-/// Reads a file that is not open.
+/// Reads a file from the disk.
 fn read_file(path: &str) -> Result<Source, Failure> {
     let refused = |reason: io::Error| Failure::Failed(format!("{path} cannot be read: {reason}"));
     // Opening a pipe would wait until another program writes to it.
@@ -906,6 +949,11 @@ fn read_file(path: &str) -> Result<Source, Failure> {
     let base = Base::Disk(Stamp::of(&bytes));
     let text = String::from_utf8(bytes).map_err(|_| Failure::Failed(format!("{path} is not UTF-8 text.")))?;
     Ok(Source { path: path.to_owned(), text, base })
+}
+
+/// The text of a file as it is on the disk, if it can be read.
+fn saved_text(address: &str) -> Option<String> {
+    Some(read_file(&address::to_path(address, HERE)?).ok()?.text)
 }
 
 /// A path as it is, and with links followed. An answer may name a link to a file that changed, and a link can itself change.

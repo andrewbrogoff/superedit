@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use protocol::{Event, Request, ToBackend, ToolState};
+use protocol::{Request, ToBackend};
 use std::fs;
 
 /// What the last message about the folder said.
@@ -112,22 +112,6 @@ fn buttons_are_reached_with_the_keyboard() {
     assert!(screen.sees("button:Trust"));
     screen.press("escape").press("tab shift-tab").press_button();
     assert!(screen.sees("button:Trust"));
-}
-
-#[test]
-fn problems_of_tools_stay_until_they_are_over() {
-    let fake = Fake::default();
-    let mut screen = fake.open(&empty_folder("tools"));
-    let tool = |name: &str, state| Event::Tool { name: name.into(), state };
-    let stopped = ToolState::Stopped { last_error: "changes may be missed".into() };
-    fake.say(tool("file watcher", stopped), &mut screen);
-    fake.say(tool("ty", ToolState::Missing { hint: "install it".into() }), &mut screen);
-    let (watcher, ty) = ("notice:file watcher: changes may be missed", "notice:ty: install it");
-    assert!(screen.wait(100_000).sees(watcher) && screen.sees(ty));
-    fake.say(tool("ty", ToolState::Ready), &mut screen);
-    assert!(screen.sees(watcher) && !screen.sees(ty));
-    fake.say(tool("file watcher", ToolState::Starting), &mut screen);
-    assert!(!screen.sees(watcher));
 }
 
 #[test]

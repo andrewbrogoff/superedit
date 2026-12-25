@@ -1,13 +1,14 @@
 //! The themes: that the window follows the user and the system, and that everything in it can be read.
 
-use crate::fake::{FOLDER, Fake, NOT_TEXT};
+use crate::fake::{FOLDER, Fake, NOT_TEXT, path};
 use crate::picture::{Glyph, ICON, Picture, Studio, all_themes, contrast};
 use crate::screen::{Screen, empty_folder};
 use gpui::{
-    AnyWindowHandle, Corners, Decorations, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    AnyWindowHandle, Corners, Decorations, InputEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
     point, px, rgb, size,
 };
+use protocol::{Completion, Diagnostic, Event, Response, Severity, TextEdit};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -57,8 +58,11 @@ impl Window {
         for key in keys.split(' ') {
             let key = match key {
                 "alt-1" if cfg!(target_os = "macos") => "cmd-1",
+                "alt-6" if cfg!(target_os = "macos") => "cmd-6",
                 "alt-insert" if cfg!(target_os = "macos") => "cmd-n",
-                "alt-1" if cfg!(windows) => "alt-1->1", // The one above the letters has a character there.
+                // The digits above the letters have a character there.
+                "alt-1" if cfg!(windows) => "alt-1->1",
+                "alt-6" if cfg!(windows) => "alt-6->6",
                 "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
                 _ => key,
             };
@@ -67,6 +71,36 @@ impl Window {
             self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
             self.fake.work_with(|| self.studio.cx.run_until_parked());
         }
+    }
+
+    /// Shows the panel with one problem of each kind that it shows.
+    fn find_problems(&mut self) {
+        let place = |utf16| text::Point { line: 1, utf16 };
+        let severities = [Severity::Error, Severity::Warning, Severity::Info];
+        let items = severities.map(|severity| {
+            let message = "it is wrong".into();
+            Diagnostic { start: place(0), end: place(2), severity, message, source: "rustc".into() }
+        });
+        let found = Event::Diagnostics { tool: "rust-analyzer".into(), path: path("a.rs"), items: items.into() };
+        self.fake.send(found);
+        self.press("alt-6");
+    }
+
+    /// Trusts the folder, opens a file and shows what could be typed there.
+    fn find_suggestions(&mut self) {
+        self.press("tab enter");
+        let keystroke = Keystroke::parse("enter").unwrap();
+        self.send(KeyUpEvent { keystroke });
+        self.fake.work_with(|| self.studio.cx.run_until_parked());
+        self.press("down down enter ctrl-space");
+        let start = text::Point { line: 0, utf16: 0 };
+        let suggestion = |label: &str| Completion {
+            label: label.into(),
+            detail: Some("fn(Shape)".into()),
+            edits: vec![TextEdit { start, end: start, insert: label.into() }],
+        };
+        self.fake.send_answer(Ok(Response::Completions(vec![suggestion("measure"), suggestion("scale")])));
+        self.studio.cx.run_until_parked();
     }
 
     /// Goes from the question to a window with a coloured, unsaved document, a chosen file in the tree, and lines at the bottom.
@@ -130,10 +164,19 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName) {
         ]);
         window.fill();
         window.is_easy_to_read(&["●", "×", "only text can be opened", "Dismiss", "fn area"]);
+        window.find_problems();
+        window.is_easy_to_read(&["Problems", "Error", "Warning", "Info", "it is wrong", "a.rs:2"]);
+        window.press("alt-6");
         let sign = window.picture().glyphs.iter().find(|glyph| glyph.character == '×').unwrap().place;
         window.point_at(sign);
         window.studio.cx.advance_clock(Duration::from_secs(1));
         window.is_easy_to_read(&["Close ("]);
+
+        let mut window = Window::open(choice);
+        window.find_suggestions();
+        window.is_easy_to_read(&["measure", "scale", "fn(Shape)"]);
+        window.press("escape end shift-f6");
+        window.is_easy_to_read(&["New name"]);
     }
 }
 
@@ -209,6 +252,14 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
     window.fill();
     follows(&mut window);
     window.press("escape ctrl-a");
+    follows(&mut window);
+    window.find_problems();
+    follows(&mut window);
+    let mut window = Window::open(Choice::default());
+    window.want(WindowAppearance::Dark);
+    window.find_suggestions();
+    follows(&mut window);
+    window.press("escape end shift-f6");
     follows(&mut window);
 }
 
@@ -461,17 +512,21 @@ fn icons_are_painted_on_their_buttons() {
     let mut window = Window::open(Choice::default());
     window.press("escape");
     let glyphs = window.picture().glyphs;
-    let mut icons: Vec<_> = glyphs.iter().filter(|glyph| glyph.character == ICON).map(|glyph| glyph.place).collect();
-    icons.sort_by(|one, other| f32::from(one.x).total_cmp(&other.x.into()));
+    let icons: Vec<_> = glyphs.iter().filter(|glyph| glyph.character == ICON).map(|glyph| glyph.place).collect();
     // Only GPUI's other test window tells where the buttons are.
-    let mut screen = window.fake.open(&empty_folder("themes"));
+    let mut screen = Screen::open(window.fake.connect(), &empty_folder("themes"), FOLDER);
+    screen.click("button:Do not trust");
+    window.fake.work(&mut screen);
     screen.cx.simulate_resize(WINDOW);
-    let buttons = ["button:Files", "arrow:src", "button:New file"];
+    let buttons = ["button:Files", "button:Problems", "arrow:src", "button:New file"];
     assert_eq!(icons.len(), buttons.len());
-    for (icon, name) in icons.into_iter().zip(buttons) {
+    for name in buttons {
         let button = screen.cx.debug_bounds(name).unwrap();
         // The arrow is at the left end of its room, so that it is near the name when it is small.
-        assert!((icon - button.center()).magnitude() < 4.0, "{name}: {icon:?} on {button:?}");
+        assert!(
+            icons.iter().any(|icon| (*icon - button.center()).magnitude() < 4.0),
+            "{name}: {icons:?} on {button:?}"
+        );
     }
 }
 

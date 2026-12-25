@@ -13,6 +13,7 @@ use crate::font::code_font;
 use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
 use crate::mouse::Drag;
+use crate::problems::{Mark, hints};
 use crate::theme::theme;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyContext, ModifiersChangedEvent,
@@ -25,6 +26,9 @@ use std::{
     time::{Duration, Instant},
 };
 use text::{Buffer, Change, Edit, Group, MAX_BYTES, Motion, Point, Selection};
+
+/// A place out of view that the caret jumps to is shown below this many other lines, so that what follows it can be read too.
+const LINES_ABOVE: f64 = 6.0;
 
 /// Typing goes into one undo step until there is a pause this long.
 const PAUSE: Duration = Duration::from_secs(1);
@@ -60,12 +64,24 @@ pub struct Editor {
     /// What was drawn last. The mouse needs it to know what it points at.
     pub(crate) screen: Screen,
     pub(crate) drag: Option<Drag>,
+    /// The problems of this document.
+    pub(crate) marks: Vec<Mark>,
 }
 
-/// Tells the workspace that the text of an editor has changed.
-pub(crate) struct Edited;
+/// Tells the workspace that the text of an editor has changed, and how.
+pub(crate) struct Edited(pub Change);
 
 impl EventEmitter<Edited> for Editor {}
+
+/// Tells the workspace that the user has edited at the carets with a key or an input method. This comes after [`Edited`].
+/// A bracket or a quote that does more than a letter, and Enter, only bring [`Edited`]: they end the name that is typed.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Typed {
+    Text,
+    Deletion,
+}
+
+impl EventEmitter<Typed> for Editor {}
 
 /// Edits that are done many times in a row.
 #[derive(Clone, Copy, PartialEq)]
@@ -102,6 +118,7 @@ impl Editor {
             reveal: false,
             screen: Screen::default(),
             drag: None,
+            marks: Vec::new(),
         };
         editor.parse(cx);
         editor
@@ -124,13 +141,14 @@ impl Editor {
 /// What follows each change.
 impl Editor {
     /// Must be called with every change of the text.
-    pub(crate) fn changed(&mut self, change: &Change, cx: &mut Context<Self>) {
+    pub(crate) fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
         if !change.edits.is_empty() {
             if let Some(highlighter) = &mut self.highlighter {
-                highlighter.follow(change);
+                highlighter.follow(&change);
             }
+            self.marks.retain_mut(|mark| mark.follow(&change.edits));
             self.parse(cx);
-            cx.emit(Edited);
+            cx.emit(Edited(change));
         }
         self.moved(cx);
     }
@@ -159,7 +177,7 @@ impl Editor {
                     && !change.edits.is_empty()
                 {
                     let reveal = self.reveal;
-                    self.changed(&change, cx);
+                    self.changed(change, cx);
                     self.reveal = reveal;
                 }
             }
@@ -175,6 +193,11 @@ impl Editor {
         self.parse(cx);
         self.document.set_path(path);
         cx.notify();
+    }
+
+    /// Whether the document is in a programming language that we know.
+    pub(crate) fn is_code(&self) -> bool {
+        self.highlighter.is_some()
     }
 
     /// Whether everything that can have a colour has it.
@@ -233,6 +256,15 @@ impl Editor {
     pub(crate) fn select(&mut self, selections: Vec<Selection>) {
         self.composing.clear();
         self.document.set_selections(selections).expect("the places come from the document itself");
+    }
+
+    /// Puts the caret at a place that is far from where the user was.
+    pub(crate) fn go_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.select(vec![caret(offset)]);
+        if self.screen.place_of(offset).is_none() {
+            self.top = f64::from(self.line_of(offset)) - LINES_ABOVE;
+        }
+        self.moved(cx);
     }
 
     fn move_carets(&mut self, action: &Move, _: &mut Window, cx: &mut Context<Self>) {
@@ -334,6 +366,7 @@ impl Editor {
         let group = self.group(Burst::Typing, cx);
         let change = self.document.edit(|buffer| buffer.insert(text, group).ok());
         self.finish_edit(change, window, cx);
+        cx.emit(Typed::Text);
     }
 
     fn delete(&mut self, action: &Delete, _: &mut Window, cx: &mut Context<Self>) {
@@ -346,18 +379,19 @@ impl Editor {
         if change.edits.is_empty() {
             self.burst = None;
         }
-        self.changed(&change, cx);
+        self.changed(change, cx);
+        cx.emit(Typed::Deletion);
     }
 
-    fn undo(&mut self, _: &keys::Undo, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn undo(&mut self, _: &keys::Undo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(change) = self.document.edit(Buffer::undo) {
-            self.changed(&change, cx);
+            self.changed(change, cx);
         }
     }
 
     fn redo(&mut self, _: &keys::Redo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(change) = self.document.edit(Buffer::redo) {
-            self.changed(&change, cx);
+            self.changed(change, cx);
         }
     }
 
@@ -379,7 +413,7 @@ impl Editor {
 
     pub(crate) fn finish_edit(&mut self, change: Option<Change>, window: &mut Window, cx: &mut Context<Self>) {
         match change {
-            Some(change) => self.changed(&change, cx),
+            Some(change) => self.changed(change, cx),
             // Every place comes from the document itself, so size is the only possible reason.
             None => {
                 self.burst = None;
@@ -506,6 +540,7 @@ impl Render for Editor {
             context.add(keys::ADDING_CARETS);
         }
         div()
+            .debug_selector(|| "text".into())
             .size_full()
             .overflow_hidden() // The first line can be partly scrolled out, and would then cover the tabs.
             .bg(rgb(theme(cx).background))
@@ -542,6 +577,8 @@ impl Render for Editor {
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(Self::scroll))
+            .relative()
             .child(drawing::text_area(cx.entity()))
+            .child(hints(cx.entity()))
     }
 }

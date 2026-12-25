@@ -77,8 +77,8 @@ fn completion(item: CompletionItem, word: Point, caret: Point) -> Result<Complet
         Some(edit) => text_edit(edit),
         None => TextEdit { start: word, end: caret, insert: item.insert_text.unwrap_or_else(|| item.label.clone()) },
     };
-    let mut edits = vec![main];
-    edits.extend(item.additional_text_edits.into_iter().map(text_edit));
+    // In an empty file, all of them are at the same place, and an import must come first.
+    let edits = item.additional_text_edits.into_iter().map(text_edit).chain([main]).collect();
     Ok(Completion { label: item.label, detail: item.detail, edits: in_order(edits)? })
 }
 

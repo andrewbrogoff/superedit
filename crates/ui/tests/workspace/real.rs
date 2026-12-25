@@ -10,7 +10,7 @@ use std::{fs, io, thread};
 use ui::Link;
 
 /// How long a test waits for something that must happen, however slow the machine is.
-const PATIENCE: Duration = Duration::from_secs(60);
+pub const PATIENCE: Duration = Duration::from_secs(60);
 
 /// The queue to the backend that was started last. Closing it ends that backend.
 type Last = Arc<Mutex<Option<Arc<Outbox>>>>;
@@ -43,9 +43,9 @@ fn connect(last: Last) -> impl Fn() -> io::Result<Link> {
     }
 }
 
-struct Story {
-    screen: Screen,
-    folder: PathBuf,
+pub struct Story {
+    pub screen: Screen,
+    pub folder: PathBuf,
     state_dir: PathBuf,
     last: Last,
 }
@@ -54,23 +54,25 @@ impl Story {
     fn begin() -> Self {
         let folder = empty_folder("project");
         fs::write(folder.join("main.rs"), "fn main() {}\n").unwrap();
-        Self::open(folder, empty_folder("state"))
+        Self::open(folder, empty_folder("state"), "Do not trust")
     }
 
-    fn open(folder: PathBuf, state_dir: PathBuf) -> Self {
+    /// Opens a folder, and answers whether to trust it if that is asked.
+    pub fn open(folder: PathBuf, state_dir: PathBuf, answer: &str) -> Self {
         let last = Last::default();
         let mut screen = Screen::open(connect(last.clone()), &state_dir, folder.to_str().unwrap());
         // The messages come from other threads, which the test window does not expect.
         screen.cx.executor().allow_parking();
-        if screen.sees("button:Do not trust") {
-            screen.click("button:Do not trust");
+        let button = format!("button:{answer}");
+        if screen.sees(&button) {
+            screen.click(&button);
         }
         Self { screen, folder, state_dir, last }
     }
 
     /// Waits until something is so.
     #[track_caller]
-    fn until(&mut self, what: &str, is_so: impl Fn(&mut Screen) -> bool) -> &mut Self {
+    pub fn until(&mut self, what: &str, is_so: impl Fn(&mut Screen) -> bool) -> &mut Self {
         let start = Instant::now();
         while !is_so(&mut self.screen) {
             assert!(start.elapsed() < PATIENCE, "this did not happen: {what}");
@@ -81,20 +83,20 @@ impl Story {
     }
 
     #[track_caller]
-    fn sees(&mut self, name: &str) -> &mut Self {
+    pub fn sees(&mut self, name: &str) -> &mut Self {
         self.until(name, |screen| screen.sees(name))
     }
 
     #[track_caller]
-    fn shows(&mut self, text: &str) -> &mut Self {
+    pub fn shows(&mut self, text: &str) -> &mut Self {
         self.until(text, |screen| screen.texts().contains(&text.into()))
     }
 
-    fn read(&self, name: &str) -> String {
+    pub fn read(&self, name: &str) -> String {
         fs::read_to_string(self.folder.join(name)).unwrap()
     }
 
-    fn end(self) {
+    pub fn end(self) {
         self.screen.kill();
     }
 }
@@ -139,7 +141,7 @@ fn a_folder_has_its_real_path_however_it_was_opened() {
     let link = empty_folder("links").join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let state_dir = empty_folder("state");
-    let mut story = Story::open(link.join("sub/.."), state_dir.clone());
+    let mut story = Story::open(link.join("sub/.."), state_dir.clone(), "Do not trust");
     story.screen.press("alt-insert").type_text("unsaved");
     story.end();
     // It is the same folder, so its text comes back, and nobody is asked again whether they trust it.
@@ -253,7 +255,7 @@ fn text_survives_the_end_of_the_backend_and_of_the_window() {
     let (folder, state_dir) = (story.folder.clone(), story.state_dir.clone());
     story.end();
 
-    let mut story = Story::open(folder, state_dir);
+    let mut story = Story::open(folder, state_dir, "Do not trust");
     story.shows(&format!("123{CODE}")).screen.press("ctrl-s");
     story.until("saved", |screen| {
         if screen.sees("button:Save mine") {

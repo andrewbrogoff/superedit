@@ -6,9 +6,9 @@
 use crate::Link;
 use crate::document::explain;
 use crate::workspace::Workspace;
-use futures::StreamExt;
+use futures::{StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
-use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi, ToolState};
+use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi};
 use std::{
     collections::HashMap,
     io, mem,
@@ -72,6 +72,8 @@ pub(crate) enum Asked {
         path: String,
     },
     Save(EntityId),
+    /// Something that a single task waits for.
+    Once(oneshot::Sender<Result<Response, Failure>>),
 }
 
 impl Workspace {
@@ -82,6 +84,17 @@ impl Workspace {
         let id = self.backend.last_id;
         self.backend.asked.insert(id, asked);
         outbox.push(ToBackend::Request { id, body });
+    }
+
+    /// Sends a request, and returns its answer once it is there. This is for whoever can go on with nothing else before that.
+    pub(crate) fn request(
+        &mut self,
+        body: Request,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = Result<Response, Failure>> + use<> {
+        let (send, receive) = oneshot::channel();
+        self.ask(body, Asked::Once(send), cx);
+        async { receive.await.unwrap_or_else(|_| Err(Failure::Failed("the backend ended".into()))) }
     }
 
     /// Starts a backend and tells it all it needs to know.
@@ -95,7 +108,8 @@ impl Workspace {
         };
         self.backend.start_error = None;
         self.backend.outbox = Some(outbox);
-        self.tool_problems.clear();
+        self.tools.clear();
+        self.forget_problems(cx); // The tools that found them ended too, and the new ones do not know what to take back.
         self.backend.listening = cx.spawn_in(window, async move |workspace, cx| {
             while let Some(message) = receive.next().await {
                 if workspace.update_in(cx, |workspace, window, cx| workspace.receive(message, window, cx)).is_err() {
@@ -162,7 +176,7 @@ impl Workspace {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
-            Asked::OpenFolder | Asked::List { .. } | Asked::Save(_) => {}
+            Asked::OpenFolder | Asked::List { .. } | Asked::Save(_) | Asked::Once(_) => {}
         }
     }
 
@@ -176,7 +190,8 @@ impl Workspace {
             ToUi::Event(Event::FileChanged { path, stamp }) => self.file_changed(&path, stamp, cx),
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
-            // The panels for languages and the debugger will use the others.
+            ToUi::Event(Event::Diagnostics { tool, path, items }) => self.problems_were_found(tool, path, items, cx),
+            // The debugger's panel will use the others.
             ToUi::Event(_) => {}
         }
     }
@@ -218,15 +233,7 @@ impl Workspace {
                     self.save_was_answered(&editor, result, window, cx);
                 }
             }
+            Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
         }
-    }
-
-    fn tool_changed(&mut self, name: String, state: ToolState, cx: &mut Context<Self>) {
-        match state {
-            ToolState::Starting | ToolState::Ready => self.tool_problems.remove(&name),
-            ToolState::Missing { hint } => self.tool_problems.insert(name, hint),
-            ToolState::Stopped { last_error } => self.tool_problems.insert(name, last_error),
-        };
-        cx.notify();
     }
 }
