@@ -49,8 +49,9 @@ pub fn sync_all(written: &mpsc::Receiver<Written>) {
             newest.insert(next.folder, (next.number, next.file));
         }
         for (folder, (number, file)) in newest {
-            // Before the sync, because what is written during it may need another one.
-            file.is_to_be_synced.store(false, Ordering::Release);
+            // Before the sync, because what is written during it may need another one. A `store` could still be on its way when the sync
+            // begins, and then the writer would not send what comes in between.
+            file.is_to_be_synced.swap(false, Ordering::AcqRel);
             if sync(&folder, &file.file).is_err() {
                 file.sync_failed.store(true, Ordering::Relaxed);
             }
