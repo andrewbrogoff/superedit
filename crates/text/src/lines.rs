@@ -32,6 +32,17 @@ pub struct CommentSigns {
     pub code: &'static [&'static str],
 }
 
+/// How deep the line is that a line break starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineBreak {
+    /// As deep as the line before it.
+    Level,
+    /// One unit deeper.
+    Deeper,
+    /// One unit deeper, and what stands behind the caret goes to one more line, which is not deeper. For Enter between two brackets.
+    Between,
+}
+
 /// Commands on the chosen lines. The only possible error is [`EditError::TooLarge`].
 impl Buffer {
     /// Puts a copy of each selected text behind it, and selects the copy. If nothing is selected, it puts a copy above each block of
@@ -47,7 +58,7 @@ impl Buffer {
                 edits.push(insertion(range.end, self.text.byte_slice(range).to_string()));
                 *selection = Selection { anchor: selection.anchor + added, head: selection.head + added };
             }
-            return self.edit_and_select(edits, selections);
+            return self.edit_and_select(edits, selections, Group::New);
         }
         for block in self.chosen_lines() {
             let place = self.start(block.start);
@@ -112,7 +123,7 @@ impl Buffer {
             edits.push(deletion(from));
             edits.push(insertion(self.start(to), line));
         }
-        self.edit_and_select(edits, selections)
+        self.edit_and_select(edits, selections, Group::New)
     }
 
     /// Puts `unit` in front of the chosen lines, except for empty ones.
@@ -195,46 +206,82 @@ impl Buffer {
 
     /// Presses Enter: each selection is replaced by a line break and the indentation of its line, as far as that is before the caret.
     /// If there is nothing else before the caret, the line break goes in front of the indentation, so that no line of blanks is left.
-    pub fn insert_line_break(&mut self, group: Group) -> Result<Change, EditError> {
-        let edits = self.line_breaks(self.selections().iter().map(Selection::range).collect())?;
-        let edits = self.check_edits(edits)?;
-        Ok(self.type_over(edits, group))
+    ///
+    /// `kind` says for each selection whether its new line goes one `unit` deeper.
+    pub fn insert_line_break(
+        &mut self,
+        unit: &str,
+        kind: impl Fn(&Self, Range<usize>) -> LineBreak,
+        group: Group,
+    ) -> Result<Change, EditError> {
+        let (edits, carets) = self.line_breaks(self.selections().iter().map(Selection::range).collect(), unit, kind)?;
+        self.type_and_select(edits, carets, group)
     }
 
-    /// Starts a new line below each line with a caret, with the same indentation, and moves the caret there.
-    pub fn start_line_below(&mut self) -> Result<Change, EditError> {
+    /// Starts a new line below each line with a caret, and moves the caret there. It is as deep as the one that Enter would start at
+    /// the end of the line.
+    pub fn start_line_below(
+        &mut self,
+        unit: &str,
+        kind: impl Fn(&Self, Range<usize>) -> LineBreak,
+    ) -> Result<Change, EditError> {
         let mut ends: Vec<_> = self.selections().iter().map(|one| self.end_of_line_at(one.head)).collect();
         ends.dedup();
-        let edits = self.line_breaks(ends.into_iter().map(|end| end..end).collect())?;
-        self.replace(edits, Group::New)
+        let (edits, carets) = self.line_breaks(ends.into_iter().map(|end| end..end).collect(), unit, kind)?;
+        self.edit_and_select(edits, carets, Group::New)
     }
 
-    /// Replaces each of these places with a line break and the indentation before it, as [`Buffer::insert_line_break`] says.
-    fn line_breaks(&self, mut places: Vec<Range<usize>>) -> Result<Vec<Edit>, EditError> {
+    /// Replaces each of these places as [`Buffer::insert_line_break`] says, and returns where the carets are then.
+    fn line_breaks(
+        &self,
+        places: Vec<Range<usize>>,
+        unit: &str,
+        kind: impl Fn(&Self, Range<usize>) -> LineBreak,
+    ) -> Result<(Vec<Edit>, Vec<Selection>), EditError> {
         let line_break = self.with_line_endings("\n");
-        let blanks_of = |line: usize| {
-            let blanks = self.text.line(line).chars().take_while(|character| BLANK.contains(character)).count();
-            self.start(line)..self.start(line) + blanks
-        };
         // Looked up once per line, because a single line can have many carets and an indentation of megabytes.
-        let mut blanks = blanks_of(0);
-        let mut indentations = Vec::with_capacity(places.len());
+        let mut blanks = self.indentation(0);
+        let mut found = Vec::with_capacity(places.len());
         let mut end_before = 0;
-        for place in &mut places {
+        for mut place in places {
+            let kind = kind(self, place.clone());
             let line = self.text.byte_to_line(place.start);
             if blanks.start != self.start(line) {
-                blanks = blanks_of(line);
+                blanks = self.indentation(line);
             }
-            indentations.push(blanks.start..blanks.end.min(place.start));
+            let indentation = blanks.start..blanks.end.min(place.start);
             if place.start <= blanks.end {
-                place.start = blanks.start.max(end_before); // Another caret can be in the same blanks.
+                place.start = blanks.start;
             }
+            if kind == LineBreak::Between {
+                place.end += self.characters_after(place.end).take_while(|next| BLANK.contains(next)).count();
+            }
+            // Another caret can be in the same blanks.
+            place.start = place.start.max(end_before);
+            place.end = place.end.max(place.start);
             end_before = place.end;
+            found.push((place, indentation, kind));
         }
         // Checked before they are copied: many carets in a line that is mostly indentation could need more memory than there is.
-        check_size(indentations.iter().map(Range::len).sum())?;
-        let copies = indentations.into_iter().map(|blanks| format!("{line_break}{}", self.text.byte_slice(blanks)));
-        Ok(places.into_iter().zip(copies).map(|(range, insert)| Edit { range, insert }).collect())
+        check_size(found.iter().map(|(_, indentation, _)| indentation.len()).sum())?;
+
+        let (mut edits, mut carets) = (Vec::with_capacity(found.len()), Vec::with_capacity(found.len()));
+        let (mut added, mut removed) = (0, 0);
+        for (range, indentation, kind) in found {
+            let outer = format!("{line_break}{}", self.text.byte_slice(indentation));
+            let (deeper, behind) = match kind {
+                LineBreak::Level => ("", ""),
+                LineBreak::Deeper => (unit, ""),
+                LineBreak::Between => (unit, outer.as_str()),
+            };
+            let insert = [&outer, deeper, behind].concat();
+            let caret = range.start + added - removed + insert.len() - behind.len();
+            carets.push(Selection { anchor: caret, head: caret });
+            added += insert.len();
+            removed += range.len();
+            edits.push(Edit { range, insert });
+        }
+        Ok((edits, carets))
     }
 
     /// The numbers of the chosen lines, as blocks that are sorted and never touch each other.
@@ -262,6 +309,12 @@ impl Buffer {
         self.text.line_to_byte(line)
     }
 
+    /// The blanks that a line starts with.
+    pub(crate) fn indentation(&self, line: usize) -> Range<usize> {
+        let start = self.start(line);
+        start..start + self.characters_after(start).take_while(|character| BLANK.contains(character)).count()
+    }
+
     fn end_of_line_at(&self, offset: usize) -> usize {
         line_end(&self.text, self.text.byte_to_line(offset))
     }
@@ -275,6 +328,16 @@ impl Buffer {
 
 /// What the text says about itself.
 impl Buffer {
+    /// The characters from an offset on. It must not be inside a character.
+    pub fn characters_after(&self, offset: usize) -> impl Iterator<Item = char> {
+        self.text.chars_at(self.text.byte_to_char(offset))
+    }
+
+    /// The characters before an offset, starting with the nearest one. It must not be inside a character.
+    pub fn characters_before(&self, offset: usize) -> impl Iterator<Item = char> {
+        self.text.chars_at(self.text.byte_to_char(offset)).reversed()
+    }
+
     /// What one level of indentation is in the lines around this one: a tab, or some spaces. It is `usual` if they do not say.
     ///
     /// Each line that is further in than the line before it is a vote for the difference. But if only one of the two is chosen, it has

@@ -14,7 +14,7 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use text::Buffer;
+use text::{Buffer, Selection};
 use ui::{Editor, Language};
 
 /// Most screens show 60 pictures in a second, which leaves this long for each.
@@ -22,13 +22,26 @@ const FRAME: Duration = Duration::from_millis(16);
 
 /// Presses each key in turn, and returns the time that 95% of them did not exceed.
 fn measure(name: &str, text: &str, language: Option<Language>, keys: &[&'static str], turns: usize) -> Duration {
+    measure_from(0, name, text, language, keys, turns)
+}
+
+/// The same with the caret at a place in the document.
+fn measure_from(
+    caret: usize,
+    name: &str,
+    text: &str,
+    language: Option<Language>,
+    keys: &[&'static str],
+    turns: usize,
+) -> Duration {
     let mut cx =
         HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), Arc::new(()), || {
             Ok(None)
         });
     cx.update(ui::bind_keys);
     cx.update(|cx| ui::load_font(cx));
-    let buffer = Buffer::new(text).unwrap();
+    let mut buffer = Buffer::new(text).unwrap();
+    buffer.set_selections(vec![Selection { anchor: caret, head: caret }]).unwrap();
     let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
         let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
         window.focus(&editor.focus_handle(cx), cx);
@@ -99,5 +112,26 @@ fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
     for command in ["ctrl-/", "tab", "shift-tab", "ctrl-d", "ctrl-y", "ctrl-w"] {
         let keys = ["ctrl-a", command, "ctrl-z"];
         assert!(measure(command, &text, Some(Language::Rust), &keys, 9) < Duration::from_secs(1), "{command}");
+    }
+}
+
+/// What the editor adds by itself needs the tree of the code, and must not be felt.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn typing_in_a_large_document_is_drawn_in_time() {
+    let code = lines_of_code(100_000);
+    let middle = code[..code.len() / 2].rfind("\n}\n").unwrap() + 3;
+    let flat = "x = 1\n".repeat(100_000);
+    let documents = [("code", &code, middle, Language::Rust), ("flat code", &flat, flat.len() / 2, Language::Python)];
+    for (name, text, caret, language) in documents {
+        for (what, keys) in [
+            ("a letter", &["x"][..]),
+            ("a bracket", &["(", "x", ")", ";"]),
+            ("a block", &["{", "enter", "x", "enter", "}", "enter"]),
+            ("home", &["home", "end"]),
+        ] {
+            let name = format!("{what} in {name}");
+            assert!(measure_from(caret, &name, text, Some(language), keys, 300) < FRAME, "{name}");
+        }
     }
 }

@@ -5,7 +5,7 @@
 
 use crate::editor::{Burst, Editor, range_of};
 use crate::highlight::Language;
-use crate::keys;
+use crate::{keys, typing};
 use gpui::{Context, Window};
 use std::ops::Range;
 use text::{Buffer, Change, CommentSigns, EditError, Point, Selection};
@@ -39,7 +39,12 @@ impl Editor {
     }
 
     pub(crate) fn start_line_below(&mut self, _: &keys::StartLineBelow, window: &mut Window, cx: &mut Context<Self>) {
-        self.on_lines(Buffer::start_line_below, window, cx);
+        let unit = self.indent_unit();
+        let highlighter = self.highlighter.as_ref();
+        let change = self.document.edit(|buffer| {
+            buffer.start_line_below(&unit, |buffer, place| typing::line_break(highlighter, buffer, place)).ok()
+        });
+        self.finish_single_edit(change, window, cx);
     }
 
     /// Without a language whose comments are known, this does nothing.
@@ -52,7 +57,11 @@ impl Editor {
 
     pub(crate) fn enter(&mut self, _: &keys::Enter, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.group(Burst::Typing, cx);
-        let change = self.document.edit(|buffer| buffer.insert_line_break(group).ok());
+        let unit = self.indent_unit();
+        let highlighter = self.highlighter.as_ref();
+        let change = self.document.edit(|buffer| {
+            buffer.insert_line_break(&unit, |buffer, place| typing::line_break(highlighter, buffer, place), group).ok()
+        });
         self.finish_edit(change, window, cx);
     }
 

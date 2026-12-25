@@ -92,7 +92,8 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 1. The system gives the typed text to `replace_text_in_range` in [`input`](../crates/ui/src/input.rs). Keys that type nothing, such as arrows,
    take another way: [`keys`](../crates/ui/src/keys.rs) lists what each one does.
-2. `Editor::type_text` calls `Buffer::insert`. It says whether this belongs to the same undo step as the last edit, because only
+2. `Editor::type_sign` in [`typing`](../crates/ui/src/typing.rs) looks whether it is a bracket. All other text goes on to `Editor::type_text`,
+   which calls `Buffer::insert`. It says whether this belongs to the same undo step as the last edit, because only
    the interface knows how much time passed. From here on, the text is the business of [`Buffer`](../crates/text/src/buffer.rs).
 3. `insert` makes one `Edit` for each caret. Enter becomes the line ending that the document already uses. If the document would grow past
    8 MiB, the edit is refused before the typed text is copied for each caret.
@@ -112,7 +113,11 @@ removed is inserted. That is then applied like any other change, and returned li
 An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crates/text/src/motion.rs) where each caret goes.
 Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
 
-Enter, Tab and the commands on lines take the same way, only with other edits. The next section follows one of them.
+For a bracket, `Highlighter::companion` in `typing` decides what comes with it, because that needs the tree of the code. `Buffer::type_sign`, in the
+[file of the same name](../crates/text/src/typing.rs) in the `text` crate, makes the edits. Enter works in the same way: `line_break` says whether the
+new line goes deeper, and `Buffer::insert_line_break` does it.
+
+Tab and the commands on lines take the same way too, only with other edits. The next section follows one of them.
 
 With a dead key or an input method, the system calls `replace_and_mark_text_in_range` instead. The text goes into the document at once, but it is
 underlined, and the next call replaces it. All of that is one undo step, and `Buffer::cancel` takes it back if the user gives up.

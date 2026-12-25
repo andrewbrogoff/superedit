@@ -57,6 +57,9 @@ Rules for all of it:
 - Ctrl+D copies what is selected behind itself, and selects the copy. Without a selection, it copies the line.
 - Tab indents the lines if anything is selected, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.
   So Shift+Tab does not leave the editor. One level is what the lines around have, or else what is usual for the language.
+- Enter goes one level deeper after an opening bracket, and after `:` in Python. Between two brackets, or between the tags of an element, the closing one goes to
+  a line of its own. A closing bracket that is typed as the first thing in its line goes back to the indentation of the line with its opening one, except in Python,
+  where the indentation says what belongs to a block. Brackets in strings and comments do not count. Shift+Enter does what Enter does at the end of the line.
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
@@ -107,7 +110,7 @@ so that columns do not line up and the caret has no place inside. Characters tha
 | look: Slate in dark and light, following the system; the font; the stripe with `Files`; the title, "+" and edge of the panel; tabs, the line of the caret, the status bar. One click in the tree selects, two open | keys | A coloured document goes from dark to light and back without an edit. All pairs have enough contrast. `a -> b` is as wide as six digits on each system |
 | themes: Paper and Dusk, the two buttons, remembering the choice | look | Each click changes the whole window. Dark stays dark when the desktop changes, and going back to System follows it at once. The choice is there after a restart, and a damaged file does no harm |
 | the three panels | look | As in [design.md](design.md). Language comes first and brings the place for panels at the bottom. Git also brings the name of the branch, and marks the lines that changed since the last commit. It compares the file with that commit directly, and hides the marks while the text differs from the file |
-| commands: those above, Enter keeps the indentation, Tab and Shift+Tab indent the chosen lines | keys | Each command is one step to undo, with several carets and in every line ending |
+| commands: those above, Tab and Shift+Tab indent the chosen lines | keys | Each command is one step to undo, with several carets and in every line ending |
 | find: in the open file, plain text | look | Replacing everything is one step to undo |
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
 

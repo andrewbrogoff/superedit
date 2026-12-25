@@ -7,16 +7,19 @@
 //! [`Point`] is the other way to name a place, used when talking to language servers.
 //!
 //! Start at [`Buffer`], which is an open document. It is built from three files of small functions: `selection` keeps selections
-//! apart, `motion` finds where the caret goes, and `history` makes changes and takes them back. `lines` adds commands on whole lines.
+//! apart, `motion` finds where the caret goes, and `history` makes changes and takes them back. `lines` adds commands on whole lines,
+//! and `typing` what comes with a typed bracket.
 
 mod buffer;
 mod history;
 mod lines;
 mod motion;
 mod selection;
+mod typing;
 
 pub use buffer::Buffer;
-pub use lines::CommentSigns;
+pub use lines::{CommentSigns, LineBreak};
+pub use typing::Companion;
 
 use serde::{Deserialize, Serialize};
 use std::ops::Range;

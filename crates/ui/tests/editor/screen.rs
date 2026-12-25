@@ -1,7 +1,7 @@
 //! A window with one editor, and a short way to write down a text with its carets.
 //!
 //! In such a text, `|` is a caret, and a selection goes from its `[` or `]` to its caret: `one [two|` was selected from left to right,
-//! and `one |two]` from right to left.
+//! and `one |two]` from right to left. The brackets of the text itself are written `‹` and `›`.
 //!
 //! In the test window every character is 7.8 pixels wide, an emoji twice that, and a line is 22 pixels high.
 
@@ -248,6 +248,8 @@ fn without_marks(marked: &str) -> (String, Vec<Selection>) {
         match character {
             '[' => anchor = Some(here),
             ']' => selections.last_mut().unwrap().anchor = here,
+            '‹' => text.push('['),
+            '›' => text.push(']'),
             '|' => selections.push(Selection { anchor: anchor.take().unwrap_or(here), head: here }),
             other => text.push(other),
         }
@@ -257,15 +259,16 @@ fn without_marks(marked: &str) -> (String, Vec<Selection>) {
 
 fn with_marks(text: &str, selections: &[Selection]) -> String {
     let mut marked = text.to_owned();
+    let [open, caret, close] = ['\u{1}', '\u{2}', '\u{3}']; // Until the brackets of the text are written as they should be.
     // From the last to the first, so that the offsets of the marks still to do stay right.
     for &Selection { anchor, head } in selections.iter().rev() {
         if anchor > head {
-            marked.insert(anchor, ']');
+            marked.insert(anchor, close);
         }
-        marked.insert(head, '|');
+        marked.insert(head, caret);
         if anchor < head {
-            marked.insert(anchor, '[');
+            marked.insert(anchor, open);
         }
     }
-    marked
+    marked.replace('[', "‹").replace(']', "›").replace(open, "[").replace(caret, "|").replace(close, "]")
 }

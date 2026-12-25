@@ -28,6 +28,7 @@ mod theme;
 mod title_bar;
 mod tree;
 mod trust;
+mod typing;
 mod workspace;
 
 pub use document::{Document, Store};

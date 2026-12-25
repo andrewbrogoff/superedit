@@ -207,13 +207,14 @@ impl Buffer {
         Ok(self.commit(edits, carets, group))
     }
 
-    /// Like [`Buffer::edit`] as a step of its own, but says where the selections are in the new text. Redo brings these back.
+    /// Like [`Buffer::edit`], but says where the selections are in the new text. Redo brings these back.
     pub(crate) fn edit_and_select(
         &mut self,
         edits: Vec<Edit>,
         selections: Vec<Selection>,
+        group: Group,
     ) -> Result<Change, EditError> {
-        let change = self.edit(edits, Group::New)?;
+        let change = self.edit(edits, group)?;
         if !change.edits.is_empty() {
             self.place_selections(selections);
             let step = self.undo.last_mut().expect("the edit made one");
@@ -300,6 +301,19 @@ impl Buffer {
         let change = self.undo()?;
         self.redo.clear();
         Some(change)
+    }
+
+    /// Like [`Buffer::edit_and_select`], but as typing does it: a step of its own if a caret was moved since the last edit, and
+    /// the next letter can join it.
+    pub(crate) fn type_and_select(
+        &mut self,
+        edits: Vec<Edit>,
+        selections: Vec<Selection>,
+        group: Group,
+    ) -> Result<Change, EditError> {
+        let change = self.edit_and_select(edits, selections, if self.burst_over { Group::New } else { group })?;
+        self.burst_over &= change.edits.is_empty();
+        Ok(change)
     }
 
     /// Makes edits that put a caret after each of them.
