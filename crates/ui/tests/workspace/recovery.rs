@@ -282,7 +282,9 @@ fn open_full(state_dir: &Path) -> (Fake, Screen, PathBuf, PathBuf) {
     let pipe = make_stuck(state_dir);
     screen.click("tab:b").type_text("1");
     let is_of_b = |folder: &PathBuf| folder.join("0").exists() && !pipe.starts_with(folder);
+    let start = std::time::Instant::now();
     let folder = std::iter::repeat_with(|| fs::read_dir(state_dir.join("journals")).unwrap())
+        .take_while(|_| start.elapsed().as_secs() < 60)
         .find_map(|folders| folders.map(|entry| entry.unwrap().path()).find(is_of_b))
         .unwrap();
     screen.click("tab:a").press("ctrl-s").type_text("2");
@@ -303,7 +305,9 @@ fn go_on(pipe: PathBuf) {
 /// Waits until the first file of a journal holds so many large texts.
 #[cfg(unix)]
 fn wait_until_written(folder: &Path, texts: usize) {
+    let start = std::time::Instant::now();
     while fs::metadata(folder.join("0")).unwrap().len() < (texts * LARGE) as u64 {
+        assert!(start.elapsed().as_secs() < 60, "the writer has stopped");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }

@@ -69,8 +69,8 @@ pub fn sync(folder: &Path, file: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// Deletes the files that the one called `number` replaces. If that one is not surely on the disk, the oldest one stays, because it is the
-/// only one that is. Those in between must go all the same: each new start of the journal adds one, until the disk is full.
+/// Deletes the files that the one called `number` replaces. If that one is not surely on the disk, the oldest one stays, because it may
+/// be the only one that is. Those in between must go all the same: each new start of the journal adds one, until the disk is full.
 fn delete_older(folder: &Path, number: u64, file: &OpenFile) {
     let numbers = file_numbers(folder).unwrap_or_default();
     // Linux reports a failed sync only once, so after one failure a later success proves nothing.

@@ -418,8 +418,10 @@ fn a_sync_that_fails_later_is_noticed_too() {
     let mut journal = journals.create(document("old".into()));
     let folder = only_journal(&journals, &state);
     journal.replace(document("new".into()));
+    let start = Instant::now();
     while folder.join("0").exists() {
-        thread::sleep(Duration::from_millis(20)); // Until the new file was synced once.
+        assert!(start.elapsed() < Duration::from_secs(15), "the new file is never synced");
+        thread::sleep(Duration::from_millis(20));
     }
     fs::rename(&folder, state.join("elsewhere")).unwrap();
     journal.append(&typed("x"));
@@ -459,7 +461,8 @@ fn while_no_sync_works_only_the_oldest_and_the_newest_file_stay() {
     let found = ["1", "2", "3"].map(|newest| {
         journal.replace(document("new".into()));
         let_write(&journals);
-        while journal.error().is_none() {
+        let start = Instant::now();
+        while journal.error().is_none() && start.elapsed() < Duration::from_secs(15) {
             thread::sleep(Duration::from_millis(20));
         }
         wait_for(&["0", newest])

@@ -121,6 +121,7 @@ fn text_that_waits_has_a_limit_and_nothing_follows_a_gap() {
     let (mut journal, folder) = create(&journals, &state, "kept");
     let (mut other, other_folder) = create(&journals, &state, "");
     make_pipe(&other_folder.join("1"));
+    other.replace(document(String::new())); // The disk is stuck from here on, so nothing gets away while this counts.
     let whole = document("x".repeat(MAX_BYTES));
     let large = "y".repeat(MAX_BYTES / 4);
     let edits = vec![Edit { range: 0..large.len(), insert: "also ".into() }];

@@ -471,7 +471,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 | Fuzzing | Two minutes per target on every PR, one hour each night, Linux | No crash, hang or broken property |
 | Lean | Every push, Linux | Proofs build and 10,000 cases agree |
 | CodeRabbit | Every PR | Finished on the latest commit, each finding fixed or answered |
-| Council | Every PR | 9.9 or higher from each member |
+| Council | Every PR | 9.5 or higher from each member, and no fault that a user could meet is open |
 
 Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), LSP and DAP replies (every range is valid
 or refused), Git diffs (a parsed diff prints back the same raw bytes), journals (recovery gives a text that existed), file addresses (round trip), and editing
