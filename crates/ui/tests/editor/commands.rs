@@ -307,9 +307,11 @@ fn occurrences_from_the_top_are_dropped_before_those_below() {
 
 #[test]
 fn the_next_occurrence_is_that_of_the_last_caret_also_if_two_were_in_its_word() {
-    let mut screen = Screen::open("f|oo bar| foo bar");
-    let place = screen.place(0, 2.0);
-    screen.click(place, Modifiers::alt()).press("alt-j alt-j").shows("[foo| [bar| [foo| bar");
+    for column in [2.0, 3.0] {
+        let mut screen = Screen::open("f|oo bar| foo bar");
+        let place = screen.place(0, column);
+        screen.click(place, Modifiers::alt()).press("alt-j alt-j").shows("[foo| [bar| [foo| bar");
+    }
 }
 
 #[test]

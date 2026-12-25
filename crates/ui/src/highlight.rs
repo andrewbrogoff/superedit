@@ -187,8 +187,8 @@ impl Highlighter {
             if self.language == Language::Html { self.embedded_code(&text, &lines, is_read) } else { vec![] };
 
         let mut agreed = None;
-        // Where the last line's block begins, which is a style or the page, how far it was looked at, and whether a comment is open there.
-        let (mut block, mut looked_until, mut is_inside) = (0, 0, false);
+        // Where the last line's block begins, which is a style or the page, and how far it was looked at. No comment is open there.
+        let (mut block, mut looked_until) = (0, 0);
         for line in lines {
             // The line with the end tag counts too: the tag ends a script even inside a comment of the page.
             let next = embedded.partition_point(|(code, _)| code.end < line.start);
@@ -203,16 +203,13 @@ impl Highlighter {
             }
             let start = around.map_or(0, |(code, _)| code.start);
             if block != start {
-                (block, looked_until, is_inside) = (start, start, false);
+                (block, looked_until) = (start, start);
             }
             // The last sign that opens a comment decides, also if its end is not typed yet. One in a string counts too. Then this may
             // see a comment where there is none, and nothing happens. The other way round, a sign would end a real comment too early.
             let before = &text[looked_until..line.start];
-            is_inside = match before.rfind(signs.start) {
-                // Behind the sign, because `/*/` opens a comment and does not close it.
-                Some(last) => !before[last + signs.start.len()..].contains(signs.end),
-                None => is_inside && !before.contains(signs.end),
-            };
+            // Behind the sign, because `/*/` opens a comment and does not close it.
+            let is_inside = before.rsplit_once(signs.start).is_some_and(|(_, behind)| !behind.contains(signs.end));
             looked_until = line.start;
             // Such as the end of a style in the same line as its last rule. The end sign would be outside.
             let reaches_out = around.is_some_and(|(code, _)| code.end < line.end);
