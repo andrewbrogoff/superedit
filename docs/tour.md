@@ -10,7 +10,7 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The backend uses language servers, Git and debuggers, but the window does not ask them anything yet.
+The window uses the language servers. It does not ask Git or the debuggers yet, although the backend can use them.
 
 ## Starting the program
 
@@ -130,21 +130,23 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 
 1. A tool of the backend reports all problems of a file, with a `Diagnostics` event. `problems_were_found` in [`problems`](../crates/ui/src/problems.rs)
    keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem.
-2. The problem is about the text that the tool knew, so `Mark::follow` moves its mark along with every edit. If its text is deleted, it is
-   hidden, and shown again if Undo brings that text back.
+2. The problem is about the text that the tool knew, so `Mark::follow` moves its mark along with every edit. If its text is replaced, the mark
+   is gone. The tool looks at the new text and reports again, and `show_problems` in [`session`](../crates/lsp/src/session.rs) passes that on after
+   each edit, also if the problems are still the same. What rustc finds is about the saved text, so it is passed on once for each save.
 3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
-   For a file without a tab it takes the places from the list.
+   For a file without a tab it takes the places from the list. Hints are not in the panel.
 4. When the mouse rests on a mark, one of the `hints` that lie over the text shows the message. Ctrl+F1 calls `show_problem`, which shows it at the caret.
 5. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
-6. When the backend ends, all problems are forgotten. The new backend finds them again.
+6. When the next backend starts, all problems are forgotten. Its tools find them again.
 
 ## Completing a name
 
 1. `Editor::type_text` tells the `Workspace` that the user typed. `typed` in [`completion`](../crates/ui/src/completion.rs) asks `is_worth_asking`
    whether suggestions are wanted here. Ctrl+Space always wants them.
-2. The wish is noted with its [`Spot`](../crates/ui/src/popup.rs): the document, the version of its text, and the caret. If no answer is awaited,
-   `ask_language` sends the newest text and then the question. Otherwise that happens after the answer, if the user is still at that spot.
-3. The answer arrives through `Workspace::request`. If the user is not at the spot of the question any more, it is dropped.
+2. The wish is noted with its [`Spot`](../crates/ui/src/popup.rs): the document, the version of its text, the caret, and how much the user had done
+   until then, which `user_acted` in [`workspace`](../crates/ui/src/workspace.rs) counts. If no answer about this document is awaited,
+   `ask_language` sends the newest text and then the question. Otherwise that happens after the answer, if the user still waits.
+3. The answer arrives through `Workspace::request`. If the user has gone elsewhere or done anything else, `is_waiting` says so, and it is dropped.
    Otherwise its edits become [`Suggestions`](../crates/ui/src/completion.rs), and those that fit the name are shown.
 4. `popup_canvas` in [`popup`](../crates/ui/src/popup.rs) puts the list below the name, or above it if there is no room.
    The document keeps the keyboard. While the list is there, a few keys have another meaning, which [`keys`](../crates/ui/src/keys.rs) lists.
@@ -153,8 +155,8 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
    carets behind the same name, and makes all of them as one step for Undo.
 
 Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks in the same way. If there is one place, `go_to` notes the way back and
-calls `open_file`, which also opens a file without a tab. The place then waits in `wanted`, as "Opening a file" says. If there are several, the small window lists them. Each edit moves the places on the way
-back along with their text, in `keep_way_back`.
+calls `open_file`, which also opens a file without a tab. The place then waits in `wanted`, as "Opening a file" says. If there are several, the
+small window lists them. Each edit moves the places on the way back along with their text, in `keep_way_back`.
 
 ## Renaming something
 
@@ -168,6 +170,7 @@ back along with their text, in `keep_way_back`.
    a copy of its text, it ends here and nothing was changed. The user may have opened and closed other tabs.
 5. Now all texts change, each as one step for Undo. A file without a tab gets one behind the others. Its text is unsaved, has a journal, and knows the stamp of the file.
 6. A line in the window offers to save all of them. That is the normal save, so a file that another program changed since is a conflict as always.
+   It also offers to undo the rename in all files. `undo_rename` leaves out each text that is not the renamed one any more.
 
 ## Colouring code
 
