@@ -164,6 +164,19 @@ fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
             assert!(failure_text(fake.answer_to(1)).contains("did not answer in time"));
             assert!(start.elapsed() < Duration::from_secs(38), "{:?}", start.elapsed());
         });
+        scope.spawn(|| {
+            // A rename that had to wait for the server still leaves it as much time to answer as any other question.
+            let mut fake = Fake::start("clangd", &folder);
+            fake.open(&path, 1, "old");
+            fake.ask(1, &path, (0, 0), rename());
+            thread::sleep(Duration::from_secs(10));
+            let address = folder.address("a.py");
+            fake.notify("textDocument/publishDiagnostics", json!({ "uri": address, "diagnostics": [] }));
+            let question = fake.expect("textDocument/rename");
+            thread::sleep(Duration::from_secs(21));
+            fake.reply(&question, json!({ "changes": { address: [edit(0, 0, 3)] } }));
+            assert!(fake.answer_to(1).is_ok());
+        });
         // These answer at once, but never get ahead. One never takes in what changed on disk, for the other it changes for ever.
         for (gone, reason) in [(false, "still loading"), (true, "Stale")] {
             let (folder, path) = (&folder, &path);
