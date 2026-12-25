@@ -18,8 +18,10 @@ use ui::{Choice, Mode, ThemeName, Workspace};
 
 const WINDOW: Size<Pixels> = size(px(1200.0), px(600.0));
 
+/// The whole window, of which pictures can be taken.
 pub struct Window {
     studio: Studio,
+    /// The backend and the files that it shows.
     pub fake: Fake,
     handle: AnyWindowHandle,
 }
@@ -69,6 +71,7 @@ impl Window {
         self.studio.cx.update(|cx| ui::set_appearance(appearance, cx));
     }
 
+    /// Presses keys one after another, and has the backend answer after each.
     pub fn press(&mut self, keys: &'static str) {
         for key in keys.split(' ') {
             self.studio.take_picture(self.handle); // Keys go to what was drawn last.
@@ -185,6 +188,7 @@ impl Window {
         self.send(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::none() });
     }
 
+    /// Sends what a mouse or another device does. The backend has not answered yet then.
     pub fn send(&mut self, event: impl InputEvent) {
         let event = event.to_platform_input();
         self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
@@ -200,6 +204,7 @@ impl Window {
         self.send(MouseUpEvent { position, button, modifiers, click_count });
     }
 
+    /// Draws the window as it is now.
     pub fn picture(&mut self) -> Picture {
         self.studio.take_picture(self.handle)
     }
