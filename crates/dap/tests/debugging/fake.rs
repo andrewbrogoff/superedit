@@ -167,6 +167,19 @@ fn breakpoints_that_come_too_late_are_no_failure() {
     assert_eq!(user.ask(request), failed("the program has ended"));
 }
 
+/// It may have taken the list and only answered too late.
+#[test]
+fn after_a_failure_the_debugger_is_told_the_breakpoints_again() {
+    let launch = Launch { breakpoints: vec![], ..program() };
+    let mut user = User::launch(fake(&["setBreakpoints:take one"]), launch).ok().unwrap();
+    let mut set = |lines| user.ask(DebugRequest::Breakpoints { path: "/a".into(), lines });
+    assert_eq!(set(vec![1]), Ok(Response::Done));
+    assert_eq!(set(vec![1]), Ok(Response::Done), "it has them already");
+    let refused = set(vec![1, 2]);
+    assert!(refused.is_err());
+    assert_eq!(set(vec![1]), refused, "it was asked");
+}
+
 /// All of them say it in another way, and some old versions do not say it at all.
 #[test]
 fn what_an_error_is_called_depends_on_the_debugger() {

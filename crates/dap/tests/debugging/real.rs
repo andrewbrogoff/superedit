@@ -119,9 +119,10 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     assert!(frames[0].name.contains("add"), "{frames:?}");
     assert_at(&frames[1], source, call);
 
-    let lines = vec![comment];
+    // An edit can bring two into the same line.
+    let lines = vec![comment, comment, call + 1];
     assert_eq!(user.ask(DebugRequest::Breakpoints { path: path.clone(), lines }), Ok(Response::Done));
-    user.wait_for_breakpoints(&path, &[Some(moved)]);
+    user.wait_for_breakpoints(&path, &[Some(moved), Some(moved), Some(call + 1)]);
     user.step(thread, Step::Continue);
     assert_at(&user.stack(thread)[0], source, moved);
     let locals = user.locals(thread);
@@ -135,7 +136,8 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     let frame = &user.stack(thread)[0];
     assert!(!frame.name.contains("add"), "{frame:?}");
 
-    assert_eq!(user.ask(DebugRequest::Breakpoints { path, lines: vec![] }), Ok(Response::Done));
+    // The program does not pause at the one that is no longer in the list.
+    assert_eq!(user.ask(DebugRequest::Breakpoints { path, lines: vec![comment] }), Ok(Response::Done));
     assert_eq!(user.ask(DebugRequest::Step { thread, step: Step::Continue }), Ok(Response::Done));
     assert_eq!(user.wait_for_end(), knows_exit.then_some(3));
     assert_eq!(user.ask(DebugRequest::Stack { thread }), Err(Failure::Failed("the program has ended".into())));

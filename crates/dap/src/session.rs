@@ -22,8 +22,9 @@ use crate::replies::{self, Breakpoint, Message};
 use protocol::{DebugRequest, Event, Failure, Launch, Response, Step, ToUi};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io;
+use std::iter;
 use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -312,19 +313,21 @@ impl Debugger {
     }
 
     fn set_breakpoints(&mut self, path: String, lines: &[u32]) -> Result<(), Failure> {
-        // js-debug has no place for any of them if it gets the lines that it already has, in whichever order. But we know the places.
-        let had = self.breakpoints.get(&path).filter(|had| had.iter().all(|(asked, _)| lines.contains(asked)));
-        let place_of = |line| had?.iter().find(|(asked, _)| asked == line).cloned();
-        let known: Option<Vec<_>> = lines.iter().map(place_of).collect();
-        let breakpoints = if let Some(known) = known.filter(|_| had.is_some() && self.over.is_none()) {
-            known
-        } else {
-            let wanted: Vec<_> = lines.iter().map(|line| json!({ "line": replies::to_adapter(*line) })).collect();
-            let body = self.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": wanted }))?;
-            let mut places = replies::breakpoints(body)?;
-            places.resize(lines.len(), Breakpoint::default());
-            lines.iter().copied().zip(places).collect()
+        // js-debug has a place for only one of two breakpoints in the same line. It has none at all if it gets the lines that it already
+        // has, in whichever order. But then we know the places.
+        let wanted: BTreeSet<u32> = lines.iter().copied().collect();
+        // If the question fails, nobody knows which ones the debugger has. So they are forgotten before.
+        let had = self.breakpoints.remove(&path).map(BTreeMap::from_iter);
+        let places = match had.filter(|had| had.keys().eq(&wanted)) {
+            Some(places) => places,
+            None => {
+                let lines: Vec<_> = wanted.iter().map(|line| json!({ "line": replies::to_adapter(*line) })).collect();
+                let body = self.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": lines }))?;
+                let answers = replies::breakpoints(body)?.into_iter().chain(iter::repeat(Breakpoint::default()));
+                wanted.into_iter().zip(answers).collect()
+            }
         };
+        let breakpoints: Vec<_> = lines.iter().map(|line| (*line, places[line].clone())).collect();
         self.tell(breakpoints_event(&path, &breakpoints));
         self.breakpoints.insert(path, breakpoints);
         Ok(())

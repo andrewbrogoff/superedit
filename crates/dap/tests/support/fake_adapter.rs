@@ -19,7 +19,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio, exit};
 use std::time::Duration;
-use std::{env, thread};
+use std::{env, mem, thread};
 
 /// Longer than any test waits, but not for ever, so that a failed test leaves nothing running.
 const FROZEN: Duration = Duration::from_secs(600);
@@ -50,7 +50,7 @@ pub fn main() {
     let tricks: HashMap<&str, &str> = arguments.iter().filter_map(|argument| argument.split_once(':')).collect();
     let _connected = tricks.get("program").map(|address| TcpStream::connect(address).unwrap());
     let _ = tricks.get("helper").map(|address| start(address, false));
-    let mut launch = 0;
+    let (mut launch, mut has_taken_one) = (0, false);
     while let Ok(Some(message)) = read_frame::<Value>(&mut io::stdin().lock()) {
         if message["type"] == "response" {
             let accept = message["command"] == "startDebugging" && tricks.contains_key("startDebugging");
@@ -63,7 +63,8 @@ pub fn main() {
         match tricks.get(command).copied().unwrap_or_default() {
             "twice" => say(json!({ "type": "response", "request_seq": number, "success": true, "body": body })),
             "shapeless" => body = json!({ "breakpoints": 1, "stackFrames": [{}], "scopes": "?", "variables": [null] }),
-            trick @ ("refuse" | "late") => {
+            "take one" if !mem::replace(&mut has_taken_one, true) => {}
+            trick @ ("refuse" | "late" | "take one") => {
                 // The launch is still unanswered when the adapter refuses to finish it.
                 let refused = if command == "configurationDone" { vec![number, launch] } else { vec![number] };
                 for number in refused {
