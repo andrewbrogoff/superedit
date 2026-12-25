@@ -4,10 +4,11 @@
 //! [`Change`], and deletes the journal when the document is saved. When a folder is opened, the interface calls
 //! [`Journals::recover`], which finds what an earlier window left behind.
 //!
-//! A disk can be stuck for seconds, and typing must go on. So nothing here waits for it, except [`Journals::recover`] and
-//! [`Journals::finish`]. All other calls only leave an order for a thread of our own, in `writer`, which does them one after the
-//! other. While the disk works, that takes far less than the 50 ms that the user is promised. Another thread, in `sync`, makes what
-//! was written safe from a power cut about once a second. That can take long, and what is typed must not wait behind it.
+//! A disk can be stuck for seconds, and typing must go on. So nothing here waits for it, except [`Journals::recover`],
+//! [`Journals::wait`] and [`Journals::finish`]. All other calls only leave an order for a thread of our own, in `writer`, which
+//! does them one after the other. While the disk works, that takes far less than the 50 ms that the user is promised. Another
+//! thread, in `sync`, makes what was written safe from a power cut about once a second. That can take long, and what is typed
+//! must not wait behind it.
 //!
 //! Each document has a folder of its own, named by a random number, so its path does not matter:
 //!
@@ -18,8 +19,9 @@
 //! ```
 //!
 //! The newest file with a complete first line counts. An older one is deleted only once a newer one is safely on disk, so there
-//! is a usable file at every moment. A damaged file is kept, as `journals/5d1f09c2ab734e60.<random number>.damaged`. Damage that
-//! still reads as a valid change is not noticed. `recovery` reads the files.
+//! is a usable file at every moment. While that fails, only the oldest and the newest stay. A damaged file is kept, as
+//! `journals/5d1f09c2ab734e60.<random number>.damaged`. Damage that still reads as a valid change is not noticed. `recovery`
+//! reads the files.
 
 mod recovery;
 mod sync;

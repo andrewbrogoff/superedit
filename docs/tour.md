@@ -29,8 +29,8 @@ The window uses the language servers. It does not ask Git or the debuggers yet, 
    All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
    except in full screen.
-5. Closing the window ends the program, but first the user is asked about unsaved text. Then the `Workspace` is dropped, which waits up to five
-   seconds until the journals are written. Last, `finish_cleanup` closes the outbox of each backend, which
+5. Closing the window ends the program, but first the user is asked about unsaved text. Then `Workspace::finish` waits up to
+   five seconds until the journals are written. Last, `finish_cleanup` closes the outbox of each backend, which
    asks it to end, and waits until it has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
 ## Opening a file
@@ -217,7 +217,8 @@ small window lists them. Each edit moves the places on the way back along with t
    a power cut. The writer does not wait for it.
    Every two seconds `look_at_journals` asks each journal how it is doing. If something could not be written or synced, or the disk takes longer than a
    second, a line in the window says that a crash would lose this text. A journal that has stopped starts again from the whole text, until that works.
-   While the disk is stuck, what waits for it is kept in memory, up to a limit. After that the journal has stopped too.
+   While the disk is stuck, what waits for it is kept in memory, up to a limit. A change for which there is no room is left out, and `append` says so.
+   Then the journal starts again too, with the next edit for which there is room, or when `look_at_journals` or the end of the window comes first.
 3. When the document is saved, `Journal::delete` removes all this. If the user typed on during the save, `Journal::replace` starts a second
    file from the current text instead. The sync thread deletes the first file once the second is on the disk.
 4. When the window closes, `Journals::finish` has all that waits written, and then the writer lets go of the locks. After a crash the system frees them.

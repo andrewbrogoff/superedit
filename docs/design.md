@@ -69,11 +69,12 @@ It is a small crate of its own, so that its tests and its fuzz target need not b
 - A line is written with `write_all`, ending in a newline. Recovery replays complete lines and stops at the first incomplete one.
 - **Typing never waits for the disk.** One thread writes all journals. The interface sends it orders to create, append, replace, delete and let go, which it carries out one after the other.
   So a journal is unlocked only after everything of it is written. Syncing has a thread of its own, because nothing that is typed may wait behind it.
-- What waits has a limit of 32 MiB for all documents together: the whole text of four of the largest, or hours of typing. Past it, the journal takes no more text and counts as failed.
-- The interface looks at its journals every two seconds. One that has failed starts again from the whole text once the disk has done what was still waiting. An order that is not done after a second counts as an error too.
-- When the window closes or the program quits, it waits up to five seconds for what is still to be written. A sleeping drive is mostly awake by then. After that the program ends, and a disk that is still stuck does not get the rest.
+- What waits has a limit of 32 MiB for all documents together: the whole text of three of the largest and hours of typing. A change that does not fit is left out, and the journal then needs the whole text. It gets that with the next edit for which there is room.
+- The interface looks at its journals every two seconds. One that has failed or left something out starts again from the whole text once the disk has done what was still waiting. An order that is not done after a second counts as an error too.
+- When the window closes or the program quits, it does the same once more, and waits up to five seconds for what is still to be written. A sleeping drive is mostly awake by then. After that the program ends, and a disk that is still stuck does not get the rest.
 - After `Saved`, the journal is deleted only if the buffer is clean. Otherwise it is atomically replaced by one based on the current text and new stamp:
   a second file is written beside the first, and counts as soon as its header is complete. The first is deleted once the second is synced, together with its folder, so a power cut finds one of them whole.
+  While no sync works, each new start leaves another file. Then only the oldest and the newest stay, so that they do not fill the disk.
 - If an append or a sync fails, appending stops and a warning says recovery is off, until a complete new journal has been written.
 - Journals are private to the user (0600 on Unix) and locked with `File::try_lock`, so a second window cannot take a live one.
 - A damaged journal is kept under another name, and the user is told where it is. There are no checksums: damage that still reads as a valid change is not noticed.
@@ -229,11 +230,13 @@ impl Journals {
     pub fn new(state_folder: &Path) -> Self;                       // starts the threads that write and sync
     pub fn create(&self, document: Document<Stamp>) -> Journal;
     pub fn recover(&self, folder: &str) -> io::Result<Recovery<Stamp>>; // waits for the disk, so only when a folder is opened
-    pub fn finish(&self, patience: Duration) -> bool;              // writes what waits and lets go of all journals
+    pub fn wait(&self, patience: Duration) -> bool;                // until all that waits is written
+    pub fn finish(&self, patience: Duration) -> bool;              // the same, and then lets go of all journals
 }
 pub struct Recovery<Stamp> { pub documents: Vec<(Document<Stamp>, Journal)>, pub damaged: Vec<PathBuf> }
 impl Journal {
-    pub fn append(&mut self, change: &Change);                     // after an error, does nothing until `replace` succeeds
+    pub fn append(&mut self, change: &Change) -> bool;             // after an error, does nothing until `replace` succeeds; false if there was no room
+    pub fn has_room(&mut self, bytes: usize) -> bool;              // ask before copying a whole text for `replace`
     pub fn replace(&mut self, document: Document<Stamp>);
     pub fn delete(self);
     pub fn error(&self) -> Option<String>;                         // why a crash would lose text at the moment
@@ -372,7 +375,7 @@ and document. Views hold no logic that can live in `text`. `app`: arguments, and
 **Highlighting** is one `ui` module using tree-sitter and each grammar's own query (C++ also uses C's). Every `Change` moves the old
 syntax tree at once, so colours follow the text. One reparse per document runs in the background. If the text changed meanwhile, the result
 is dropped and a new parse starts. A result for a closed tab has nowhere to go. Only visible lines are queried. A crash in a C grammar
-would end the interface; the journal means that at most the last moment of typing is lost.
+would end the interface; the journal means that at most the last moment of typing is lost, or what was typed while the disk is stuck.
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
 The debugged program's group is killed at once, if it is still running (`DebugStarted` without `DebugEnded`) and its first program is not

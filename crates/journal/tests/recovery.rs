@@ -442,30 +442,31 @@ fn while_no_sync_works_only_the_oldest_and_the_newest_file_stay() {
     let mut journal = journals.create(document("old".into()));
     let folder = only_journal(&journals, &state);
     let allow = |mode| fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+    // Waits for these files, but not for ever, and returns those that are there.
     let wait_for = |files: &[&str]| {
         let start = Instant::now();
         loop {
             let names = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
             let mut names: Vec<_> = names.filter(|name| name != "lock").collect();
             names.sort();
-            if names == files {
-                break;
+            if names == files || start.elapsed() > Duration::from_secs(15) {
+                return names;
             }
-            assert!(start.elapsed() < Duration::from_secs(60), "there are {names:?} instead of {files:?}");
             thread::sleep(Duration::from_millis(20));
         }
     };
     allow(0o300);
-    for newest in ["1", "2", "3"] {
+    let found = ["1", "2", "3"].map(|newest| {
         journal.replace(document("new".into()));
         let_write(&journals);
         while journal.error().is_none() {
             thread::sleep(Duration::from_millis(20));
         }
-        wait_for(&["0", newest]);
-    }
-    allow(0o700);
+        wait_for(&["0", newest])
+    });
+    allow(0o700); // Before anything can fail, or the next run could not delete the folder.
+    assert_eq!(found, [["0", "1"], ["0", "2"], ["0", "3"]]);
     journal.replace(document("newest".into()));
     let_write(&journals);
-    wait_for(&["4"]);
+    assert_eq!(wait_for(&["4"]), ["4"]);
 }
