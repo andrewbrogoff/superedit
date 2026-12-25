@@ -139,10 +139,15 @@ impl Paused {
         self.waiting = 0;
     }
 
-    /// Notes what the chosen function shows, before the program runs on.
+    /// Notes what the chosen function shows, before the program runs on. After quick steps, not all of it was told yet. What was told at
+    /// an earlier stop then stays, so what has changed since is still marked.
     fn remember_values(&mut self) {
-        let values = self.rows().into_iter().map(|row| (row.key, row.value)).collect();
-        self.before = Before { function: self.function(), values };
+        let function = self.function();
+        if function.is_some() && function != self.before.function {
+            self.before = Before { function, values: HashMap::new() };
+        }
+        let values = self.rows().into_iter().map(|row| (row.key, row.value));
+        self.before.values.extend(values);
     }
 
     fn function(&self) -> Option<(String, usize)> {
@@ -373,7 +378,13 @@ impl Workspace {
     ) {
         let node = |variable| Node { variable, inside: None };
         let inside = match result {
-            Ok(Response::Variables(variables)) => Inside::Known(variables.into_iter().map(node).collect()),
+            Ok(Response::Variables(mut variables)) => {
+                // Python's debugger puts groups such as "special variables" before the user's own variables.
+                if !place.is_empty() {
+                    variables.sort_by_key(|variable| variable.reference > 0 && variable.value.is_empty());
+                }
+                Inside::Known(variables.into_iter().map(node).collect())
+            }
             Err(failure) => Inside::Failed(explain(failure)),
             Ok(_) => return,
         };

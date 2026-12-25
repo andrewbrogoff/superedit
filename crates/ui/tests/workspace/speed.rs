@@ -131,7 +131,7 @@ fn a_program_that_prints_without_end_does_not_slow_typing_down() {
         press("x", &mut cx);
         times.push((start.elapsed(), taken_in));
     }
-    for key in if cfg!(target_os = "macos") { ["cmd-5", "cmd-a", "cmd-c"] } else { ["alt-5", "ctrl-a", "ctrl-c"] } {
+    for key in if cfg!(target_os = "macos") { ["cmd-5", "cmd-a", "cmd-c"] } else { ["alt-5->5", "ctrl-a", "ctrl-c"] } {
         press(key, &mut cx);
     }
     let shown = cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text()).unwrap();

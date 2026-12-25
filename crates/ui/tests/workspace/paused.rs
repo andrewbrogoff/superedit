@@ -203,6 +203,28 @@ fn a_slow_answer_after_a_step_does_not_keep_the_old_stop_on_the_screen() {
     assert!(story.sees("variable:a=1"));
 }
 
+/// Who presses F8 three times quickly wants to see what these three steps have changed.
+#[test]
+fn steps_faster_than_the_answers_still_mark_what_has_changed() {
+    let mut story = Story::stopped();
+    story.screen.press("f8");
+    story.answer(Response::Done);
+    story.stop("step");
+    // The functions are not known yet.
+    story.screen.press("f8");
+    story.answer(Response::Frames(two_frames()));
+    story.answer(Response::Done);
+    story.stop("step");
+    story.answer(Response::Frames(two_frames()));
+    // Now only the variables are missing.
+    story.screen.press("f8");
+    story.answer(Response::Variables(Vec::new()));
+    story.answer(Response::Done);
+    story.stop("step");
+    story.describe(two_frames(), vec![variable("a", "5", 0), variable("list", "[1, 2]", 7)]);
+    assert!(story.sees("changed:a=5") && story.sees("variable:list=[1, 2]"));
+}
+
 /// In another function, a variable with the same name is another variable.
 #[test]
 fn only_the_same_function_can_have_changed_values() {
@@ -326,6 +348,19 @@ fn the_keyboard_opens_closes_and_copies_variables() {
     assert_eq!(story.asked(), [DebugRequest::Variables { reference: 101 }]);
     story.screen.press("escape").type_text("#");
     assert_ne!(story.screen.text(), TEXT);
+}
+
+#[test]
+fn groups_that_the_debugger_makes_come_after_the_variables() {
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    let names = [("special variables", "", 5), ("b", "", 0), ("a", "[1]", 7)];
+    story.describe(two_frames(), names.map(|(name, value, reference)| variable(name, value, reference)).to_vec());
+    let places = ["variable:b=", "variable:a=[1]", "variable:special variables=", "variable:Globals="];
+    let places = places.map(|name| story.screen.place(name).unwrap().y);
+    assert!(places.is_sorted(), "{places:?}");
+    story.screen.click("variable:special variables=");
+    assert_eq!(story.asked(), [DebugRequest::Variables { reference: 5 }]);
 }
 
 #[test]

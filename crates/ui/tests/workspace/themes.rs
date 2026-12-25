@@ -63,6 +63,7 @@ impl Window {
                 "alt-5" if cfg!(target_os = "macos") => "cmd-5",
                 "shift-f9" if cfg!(target_os = "macos") => "ctrl-d",
                 "alt-1" if cfg!(windows) => "alt-1->1", // The one above the letters has a character there.
+                "alt-5" if cfg!(windows) => "alt-5->5",
                 "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
                 "ctrl-f8" if cfg!(target_os = "macos") => "cmd-f8",
                 _ => key,
