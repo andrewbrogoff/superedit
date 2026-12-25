@@ -2,7 +2,7 @@
 
 use crate::fake::{Fake, path, stamp};
 use crate::screen::{Screen, empty_folder};
-use protocol::{Failure, ToBackend};
+use protocol::{Failure, Request, ToBackend};
 use std::path::Path;
 
 /// Opens a window with the open file `a.txt`, which holds `old`.
@@ -322,7 +322,8 @@ fn the_backend_gets_the_text_after_a_pause_and_before_a_save() {
     let (fake, mut screen) = open_file();
     let synced = |fake: &Fake| {
         fake.take_messages();
-        let received = std::mem::take(&mut fake.state().received);
+        let mut received = std::mem::take(&mut fake.state().received);
+        received.retain(|message| !matches!(message, ToBackend::Request { body: Request::Git(_), .. }));
         let text = |message| match message {
             ToBackend::Sync(snapshot) => snapshot.text,
             other => format!("{other:?}").split(['{', '(']).next().unwrap().trim().to_owned(),

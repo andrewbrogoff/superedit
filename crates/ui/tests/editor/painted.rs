@@ -30,12 +30,29 @@ pub fn paint_after(
     language: Option<Language>,
     width: f32,
 ) -> Vec<Painted> {
+    paint_editor(keys, choice, text, language, width, false)
+}
+
+/// The same, with long lines in several rows.
+pub fn paint_wrapped(keys: &'static str, text: &str, language: Option<Language>, width: f32) -> Vec<Painted> {
+    paint_editor(keys, Choice::default(), text, language, width, true)
+}
+
+fn paint_editor(
+    keys: &'static str,
+    choice: Choice,
+    text: &str,
+    language: Option<Language>,
+    width: f32,
+    wraps: bool,
+) -> Vec<Painted> {
     let mut studio = Studio::new();
     studio.cx.update(ui::bind_keys);
     studio.cx.update(|cx| ui::choose(choice, cx));
     let buffer = Buffer::new(text).unwrap();
     let window = studio.cx.open_window(size(px(width), px(10.0 * LINE)), |window, cx| {
         let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
+        editor.update(cx, |editor, _| editor.wraps = wraps);
         window.focus(&editor.focus_handle(cx), cx);
         editor
     });

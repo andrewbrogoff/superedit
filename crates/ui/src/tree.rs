@@ -143,6 +143,7 @@ impl Workspace {
 impl Workspace {
     /// Shows the tree and gives it the keyboard.
     pub(crate) fn show_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes.is_shown = false;
         self.tree.is_shown = true;
         window.focus(&self.tree.focus, cx);
         cx.notify();
@@ -234,7 +235,7 @@ impl Workspace {
 }
 
 impl Workspace {
-    pub(crate) fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_tree(&self, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let rows = cx.processor(|workspace, range: std::ops::Range<usize>, window, cx| {
             range.map(|index| workspace.render_row(index, window, cx)).collect()
         });

@@ -44,7 +44,7 @@ We do not build ahead: no crates, message fields, empty columns or general frame
 | Place | The last folder, its tabs and carets, the sizes of the window and the panel, and the size of the text come back. Recent folders, with the worktrees of one repository together. "Open folder" also while one is open. `superedit file:12`, also into a window that runs already. The question of trust has a second choice, off at first: trust the other worktrees of this repository too, also later ones. Without it, each worktree asks once. Trust can be taken back |
 | Files | New file and folder, rename, delete to the trash and copy the path, in the tree and by keyboard. Typing a name finds it, the row of the open file is chosen, and what Git ignores is dimmed. An empty folder offers a new file. Colours for JSON, TOML, YAML, Markdown and shell. TypeScript |
 | Moving | Find and replace, go to file with the recent ones first, go to line, search in the whole project |
-| Changed outside | A comparison when a file has changed on disk, because agents do that all day. A Git hook that hangs can be stopped, and what it prints is kept only up to a limit |
+| Changed outside | A comparison when a file has changed on disk, because agents do that all day. Lines can be copied from the view of differences. A Git hook that hangs can be stopped, and what it prints is kept only up to a limit |
 | Code | The message and the documentation at the caret, where something is used, reformat. Soft wrap, on at first for Markdown. A slow question can be cancelled, and a server started again |
 | Environments | One place finds the right Python environment, Rust toolchain, Zig version and C or C++ build settings. Servers, debuggers, tests and the terminal all ask it. The window shows what was found, and the user can choose another |
 | Tests | Run all, one file or one test, run the failed ones again, debug one. Results beside each test for Rust, Python and JavaScript, and for the whole run in C, C++ and Zig. A run that found no test is not a success. Before a run, the user knows which unsaved changes it will miss, and a changed file makes earlier results out of date |
@@ -61,7 +61,7 @@ What the owner noted comes first. Then, unless those notes say otherwise:
 
 | Part | What comes |
 | --- | --- |
-| Git | Push, pull without a merge, branches, staging single lines, undoing one change from the margin |
+| Git | Push, pull without a merge, branches, staging single lines, undoing one change from the margin or a whole file, changing the last commit |
 | Debugger | Arguments for the program, evaluating an expression, running without the debugger, pausing, attaching to a program, which keeps running when superedit or its backend ends |
 | Language | Quick fixes, also those of Ruff, hints for parameters, completion and checks for HTML and CSS, the colours of scripts and styles in a page. Indentation from `.editorconfig` |
 | Window | A start screen with the recent folders, "Open", "Clone" and "New", from which nothing in a folder runs. One list of the programs that superedit has started and the addresses it has contacted. A list of all commands, which also fills the menu on macOS. A scrollbar with marks for problems and changes. Split panes, and one small page of settings once there are enough to need it |

@@ -21,12 +21,14 @@ one part for each change that was made, which is what the journal holds:
     selections | 7 7, 4 2, 3 5, 7 7
     2 5,7 7
 
-**`stage | file | chosen | hunk | hunk ...`** stages the chosen hunks. They are counted from 0. A hunk has three lists:
-its old and new start, its old lines, and its new lines. The answer is the corrected new start of each chosen hunk, and the
-resulting file. It is `not a diff` if the hunks do not fit the file, because `stage_exact` promises nothing then:
+**`stage | file | chosen | hunk | hunk ...`** cuts the hunks between their edits, and stages the chosen pieces, counted from 0.
+A hunk has a list with its old and new start, and one with its lines, each as two numbers: 0 for a line that is in both files,
+1 for a removed one or 2 for an added one, and then the line. The answer has the old and new start and the old and new number
+of lines of each piece, the corrected new start of each chosen one, and the resulting file. It is `not a diff` if the hunks do
+not fit the file, because `stage_exact` promises nothing then:
 
-    stage | 1 2 3 4 | 1 | 0 0, , 24 25 | 2 4, 3, 26
-    2 | 1 2 26 4
+    stage | 1 2 3 4 | 1 | 0 0, 2 24 2 25 0 1 0 2 1 3 2 26 0 4
+    0 0 2 4,2 4 2 2 | 2 | 1 2 26 4
 
 A line that cannot be read stops the program with an error.
 -/
@@ -55,9 +57,16 @@ def readSelection : List Nat → Option Sel
   | [anchor, head] => some { anchor, head }
   | _ => none
 
-def readHunk (part : String) : Option Hunk := do
+def readLines : List Nat → Option (List Line)
+  | [] => some []
+  | 0 :: line :: rest => (.same line :: ·) <$> readLines rest
+  | 1 :: line :: rest => (.removed line :: ·) <$> readLines rest
+  | 2 :: line :: rest => (.added line :: ·) <$> readLines rest
+  | _ => none
+
+def readHunk (part : String) : Option GitHunk := do
   match ← (part.splitOn ",").mapM readNumbers with
-  | [[oldStart, newStart], old, new] => some { oldStart, newStart, old, new }
+  | [[oldStart, newStart], lines] => some { oldStart, newStart, lines := ← readLines lines }
   | _ => none
 
 def writeNumbers (numbers : List Nat) : String :=
@@ -74,10 +83,13 @@ def answerEdits (text : Text) (ops : List Op) : String :=
 def answerSelections (selections : List Sel) : String :=
   ",".intercalate ((normalize selections).map fun s => writeNumbers [s.first, s.last])
 
-def answerStage (file : File) (chosen : List Nat) (hunks : List Hunk) : String :=
-  let selected := select chosen.contains hunks
-  match decide (Hunks file hunks), gitApply file selected with
-  | true, some result => s!"{writeNumbers (selected.map (·.newStart))} | {writeNumbers result}"
+def answerStage (file : File) (chosen : List Nat) (hunks : List GitHunk) : String :=
+  let pieces := hunks.flatMap GitHunk.cut
+  let selected := select chosen.contains pieces
+  let cuts := pieces.map fun h => writeNumbers [h.oldStart, h.newStart, h.old.length, h.new.length]
+  match decide (Hunks file (hunks.map GitHunk.whole)), gitApply file selected with
+  | true, some result =>
+    s!"{",".intercalate cuts} | {writeNumbers (selected.map (·.newStart))} | {writeNumbers result}"
   | _, _ => "not a diff"
 
 /-- Answers one case, or gives `none` if it cannot be read. -/
@@ -94,7 +106,7 @@ def answer (case : String) : Option String := do
 -- The examples from the top of this file.
 #guard answer "edits | 97 98 99 | 0 1 120 121, 2 3 | undo" = some "2 | 97 98 99 | 0 1 120 121,2 3 | 0 2 97,3 3 99"
 #guard answer "selections | 7 7, 4 2, 3 5, 7 7" = some "2 5,7 7"
-#guard answer "stage | 1 2 3 4 | 1 | 0 0, , 24 25 | 2 4, 3, 26" = some "2 | 1 2 26 4"
+#guard answer "stage | 1 2 3 4 | 1 | 0 0, 2 24 2 25 0 1 0 2 1 3 2 26 0 4" = some "0 0 2 4,2 4 2 2 | 2 | 1 2 26 4"
 
 partial def main : IO Unit := do
   let line ← (← IO.getStdin).getLine

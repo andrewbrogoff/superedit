@@ -6,7 +6,7 @@ use std::ops::Range;
 
 impl Screen {
     /// Calls the editor as the system does.
-    fn system<R>(&mut self, call: impl FnOnce(&mut PlatformInputHandler) -> R) -> R {
+    pub fn system<R>(&mut self, call: impl FnOnce(&mut PlatformInputHandler) -> R) -> R {
         let editor = self.editor.clone();
         let mut handler = self.cx.update(|window, cx| {
             let input = ElementInputHandler::new(window.bounds(), editor);
@@ -17,7 +17,7 @@ impl Screen {
         result
     }
 
-    fn compose(&mut self, text: &str, selected: Option<Range<usize>>) -> &mut Self {
+    pub fn compose(&mut self, text: &str, selected: Option<Range<usize>>) -> &mut Self {
         self.system(|system| system.replace_and_mark_text_in_range(None, text, selected));
         self
     }
@@ -27,7 +27,7 @@ impl Screen {
         self
     }
 
-    fn underlined(&mut self) -> usize {
+    pub fn underlined(&mut self) -> usize {
         self.cx.update(|window, _| window.painted_underlines().len())
     }
 }

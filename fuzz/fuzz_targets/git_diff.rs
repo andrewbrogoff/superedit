@@ -1,5 +1,6 @@
 //! Feeds random bytes to the reader of Git's diffs.
 //! Every diff it accepts must be written back as the same bytes, because Git gets those to stage the user's choice.
+//! Cutting its hunks must lose no line and leave nothing to cut.
 
 #![no_main]
 
@@ -15,5 +16,10 @@ fuzz_target!(|bytes: &[u8]| {
 fn check(diff: &[u8]) {
     if let Some(patch) = Patch::parse(diff) {
         assert_eq!(patch.to_bytes(), diff);
+        for hunk in &patch.hunks {
+            let pieces = hunk.cut();
+            assert_eq!(pieces.iter().flat_map(|piece| piece.lines.clone()).collect::<Vec<_>>(), hunk.lines);
+            assert!(pieces.iter().all(|piece| piece.cut() == [piece.clone()]));
+        }
     }
 }

@@ -26,6 +26,7 @@ impl Workspace {
         bar.child(path.whitespace_nowrap().overflow_hidden().text_ellipsis_start())
             .children(starting)
             .children(renaming)
+            .children(self.commit.news(cx).map(|news| part("work", news)))
             .children(editor.map(|editor| part("caret", editor.caret_position())))
             .children(editor.map(|editor| part("ending", editor.line_ending().into())))
             .child(choice_button("theme", "Theme", format!("{theme:?}"), Choice::with_next_theme, cx))

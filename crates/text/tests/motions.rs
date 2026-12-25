@@ -3,6 +3,7 @@
 //! In these examples `|` is a caret, `[ab>` is a selection made forwards and `<ab]` one made backwards.
 
 use Motion::*;
+use proptest::prelude::*;
 use text::{Buffer, Group, Motion, Selection};
 
 /// Makes a document from an example.
@@ -290,4 +291,95 @@ fn a_word_motion_over_a_very_long_row_of_flags_is_fast() {
     assert_eq!(buffer.selections()[0].head, buffer.len());
     buffer.move_selections(WordLeft, false);
     assert_eq!(buffer.selections()[0].head, 0);
+}
+
+/// Moves in a text that is shown in rows. In these examples `/` stands where a row starts in the middle of a line.
+#[test]
+fn a_long_line_is_moved_through_by_rows() {
+    let check_rows = |start: &str, extend: bool, steps: &[(Motion, &str)]| {
+        let is_mark = |character: &char| "|[]<>".contains(*character);
+        let plain: String = start.chars().filter(|character| !is_mark(character)).collect();
+        let breaks: Vec<_> = plain.match_indices('/').enumerate().map(|(before, (at, _))| at - before).collect();
+        let mut buffer = open(&start.replace('/', ""));
+        for (motion, after) in steps {
+            // Only those of the line that is asked for, as an editor would.
+            buffer.move_selections_in_rows(*motion, extend, |buffer, line| {
+                let is_there = |at: &usize| buffer.point(*at).unwrap().line == line;
+                breaks.iter().copied().filter(is_there).collect()
+            });
+            assert_eq!(show(&buffer), after.replace('/', ""), "after {motion:?}");
+        }
+    };
+    check_rows(
+        "ab|c /def /g\nhij /kl",
+        false,
+        &[
+            (Down, "abc /de|f /g\nhij /kl"),
+            (Down, "abc /def /g|\nhij /kl"),
+            (Down, "abc /def /g\nhi|j /kl"),
+            (Down, "abc /def /g\nhij /kl|"),
+            (Up, "abc /def /g\nhi|j /kl"),
+            (PageUp(2), "abc /de|f /g\nhij /kl"),
+            (PageUp(9), "ab|c /def /g\nhij /kl"),
+            (Up, "|abc /def /g\nhij /kl"),
+            (PageDown(9), "abc /def /g\nhij /kl|"),
+            (LineStart, "abc /def /g\nhij /|kl"),
+            (LineStart, "abc /def /g\nhij /|kl"),
+            (Left, "abc /def /g\nhij| /kl"),
+            (LineEnd, "abc /def /g\nhij| /kl"),
+            (LineStart, "abc /def /g\n|hij /kl"),
+            // Behind the space would be the next row already.
+            (LineEnd, "abc /def /g\nhij| /kl"),
+            (Up, "abc /def /g|\nhij /kl"),
+            (Up, "abc /def| /g\nhij /kl"),
+            (Start, "|abc /def /g\nhij /kl"),
+        ],
+    );
+    check_rows("ab|c /def", true, &[(Down, "ab[c /de>f"), (LineEnd, "ab[c /def>"), (LineStart, "ab[c />def")]);
+}
+
+/// A row and a line differ in one thing: the caret does not go to the end of a row, because the next one starts there.
+fn rows_are_like_lines(pieces: &[(usize, bool)], from: usize, motions: &[Motion]) {
+    const PIECES: [&str; 6] = ["a", " ", "e\u{301}", "👨‍👩‍👧", "\n", "\r\n"];
+    let (mut text, mut lines) = (String::new(), String::new());
+    let (mut places, mut breaks) = (vec![(0, 0)], Vec::new());
+    let mut can_break = false; // Both rows need something in them.
+    for &(piece, breaks_before) in pieces {
+        let is_ending = piece >= 4;
+        if can_break && breaks_before && !is_ending {
+            breaks.push(text.len());
+            lines.push('\n');
+            places.pop(); // The place at a break is the one after it.
+            places.push((text.len(), lines.len()));
+        }
+        text += PIECES[piece];
+        lines += PIECES[piece];
+        places.push((text.len(), lines.len()));
+        can_break = !is_ending;
+    }
+    let caret = |offset| vec![Selection { anchor: offset, head: offset }];
+    let (mut in_rows, mut in_lines) = (Buffer::new(&text).unwrap(), Buffer::new(&lines).unwrap());
+    let start = places[from % places.len()];
+    in_rows.set_selections(caret(start.0)).unwrap();
+    in_lines.set_selections(caret(start.1)).unwrap();
+    for &motion in motions {
+        in_rows.move_selections_in_rows(motion, false, |buffer, line| {
+            breaks.iter().copied().filter(|&at| buffer.point(at).unwrap().line == line).collect()
+        });
+        in_lines.move_selections(motion, false);
+        let reached = in_lines.selections()[0].head;
+        let last = places.partition_point(|place| place.1 <= reached) - 1;
+        assert_eq!(in_rows.selections()[0].head, places[last].0, "{motion:?} in {lines:?}");
+    }
+}
+
+proptest! {
+    #[test]
+    fn moving_by_rows_is_like_moving_by_lines(
+        pieces in prop::collection::vec((0..6_usize, prop::bool::weighted(0.3)), 0..40),
+        from in any::<usize>(),
+        motions in prop::collection::vec(prop_oneof![Just(Up), Just(Down), (1..5_u32).prop_map(PageUp), (1..5_u32).prop_map(PageDown)], 1..12),
+    ) {
+        rows_are_like_lines(&pieces, from, &motions);
+    }
 }

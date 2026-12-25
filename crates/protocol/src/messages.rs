@@ -129,20 +129,25 @@ pub enum Response {
         branch: String,
         /// The files Git sees as changed.
         files: Vec<FileStatus>,
+        /// The stamp of all that a commit would depend on: the branch, its last commit and what is staged. To pass to
+        /// [`GitRequest::Commit`].
+        stamp: Stamp,
     },
+    /// The files that are still where they were, each with the reason.
+    LeftOut(Vec<(String, String)>),
     /// The changes in one file.
     Diff {
-        /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`].
+        /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`] and [`GitRequest::ApplyFile`].
         stamp: Stamp,
-        /// The changed parts, from top to bottom.
+        /// The changed parts, from top to bottom. If they have more than [`MOST_SHOWN_LINES`], they end soon after that.
         hunks: Vec<Hunk>,
     },
-    /// Where one file on disk differs from the last commit, from top to bottom.
-    ChangedLines(Vec<LineChange>),
-    /// A commit was made.
-    Committed {
-        /// The new commit's hash.
-        id: String,
+    /// Where one file on disk differs from the last commit.
+    ChangedLines {
+        /// The stamp of the file that was compared. `None` if there was nothing to compare.
+        stamp: Option<Stamp>,
+        /// The changes, from top to bottom.
+        changes: Vec<LineChange>,
     },
     /// The functions being run, innermost first.
     Frames(Vec<Frame>),
@@ -396,7 +401,7 @@ pub enum GitRequest {
     /// Which files changed? Answered with `Status`. If the open folder is in no repository, that is `Unsupported`. In a bare
     /// repository, or in a folder `.git`, it is `Failed`.
     Status,
-    /// What changed in one file? Answered with `Diff`.
+    /// What changed in one file? Answered with `Diff`. If Git does not follow the file yet, all of it is one change.
     Diff {
         /// The file's path.
         path: String,
@@ -421,17 +426,33 @@ pub enum GitRequest {
         /// The chosen hunks, by their position in that diff.
         hunks: Vec<usize>,
     },
-    /// Move a whole file to the other side. Answered with `Done`.
+    /// Move all changes of a file that the user looks at to the other side. Answered with `Done`.
     ApplyFile {
         /// The file's path.
         path: String,
         /// Where its changes are now.
         side: Side,
+        /// The stamp of the diff the user has seen. If it is another one by now, nothing happens.
+        diff: Stamp,
     },
-    /// Commit what is staged. Answered with `Committed`.
+    /// Move whole files to the other side, as they are by then. For files of which the user has seen only the names.
+    /// Answered with `LeftOut`.
+    ApplyFiles {
+        /// The paths of the files.
+        paths: Vec<String>,
+        /// Where their changes are now.
+        side: Side,
+        /// Whether the user knows that there may be files in conflict among them, and says that they are solved. Otherwise nothing
+        /// happens if there are.
+        solved: bool,
+    },
+    /// Commit what is staged. Answered with `Done`.
     Commit {
         /// The commit message.
         message: String,
+        /// The stamp of the `Status` the user has seen. If the branch, its last commit or what is staged is not like that any more,
+        /// this is refused as `Stale`. After that, the user's hooks may still change what is staged.
+        seen: Stamp,
     },
 }
 
@@ -481,7 +502,11 @@ pub struct LineChange {
     pub removed: u32,
 }
 
-/// One changed part of a file, with a few unchanged lines around it.
+/// A diff with more lines than this is not shown, and the user can only stage all of it. Nobody would read it, and it would need a lot
+/// of memory.
+pub const MOST_SHOWN_LINES: usize = 100_000;
+
+/// One changed part of a file: some lines that were removed or added together, with a few unchanged lines around them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hunk {
     /// Its first line in the old file.
@@ -499,6 +524,8 @@ pub struct HunkLine {
     pub kind: LineKind,
     /// The line, for showing only: bytes that are not valid Unicode became replacement marks.
     pub text: String,
+    /// Whether a line ending follows it. Only the last line of a file can be without one.
+    pub ends: bool,
 }
 
 /// What happened to a line.

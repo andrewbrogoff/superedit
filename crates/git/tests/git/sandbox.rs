@@ -4,7 +4,7 @@
 //! the test program again, for itself alone, with a home folder and an environment made for it.
 
 use git::Repo;
-use protocol::{ChangeKind, Failure, GitRequest, Hunk, LineChange, Response, Side, Stamp};
+use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Hunk, LineChange, Response, Side, Stamp};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -156,25 +156,34 @@ impl Sandbox {
         self.git(&["cat-file", "blob", &format!(":{name}")])
     }
 
-    pub fn status(&self) -> Vec<(String, Option<ChangeKind>, Option<ChangeKind>)> {
+    fn whole_status(&self) -> (String, Vec<FileStatus>, Stamp) {
         match self.run(GitRequest::Status) {
-            Ok(Response::Status { files, .. }) => {
-                files.into_iter().map(|file| (file.path, file.staged, file.unstaged)).collect()
-            }
+            Ok(Response::Status { branch, files, stamp }) => (branch, files, stamp),
             other => panic!("{other:?}"),
         }
     }
 
+    pub fn status(&self) -> Vec<(String, Option<ChangeKind>, Option<ChangeKind>)> {
+        self.whole_status().1.into_iter().map(|file| (file.path, file.staged, file.unstaged)).collect()
+    }
+
     pub fn branch(&self) -> String {
-        match self.run(GitRequest::Status) {
-            Ok(Response::Status { branch, .. }) => branch,
-            other => panic!("{other:?}"),
-        }
+        self.whole_status().0
+    }
+
+    /// What a commit would take now.
+    pub fn stamp(&self) -> Stamp {
+        self.whole_status().2
     }
 
     pub fn changed_lines(&self, name: &str) -> Vec<LineChange> {
         match self.run(GitRequest::ChangedLines { path: self.path(name) }) {
-            Ok(Response::ChangedLines(changes)) => changes,
+            Ok(Response::ChangedLines { stamp, changes }) => {
+                let file = stamp.map(|_| Stamp::of(&fs::read(self.root.join(name)).unwrap()));
+                assert_eq!(stamp, file);
+                assert!(stamp.is_some() || changes.is_empty());
+                changes
+            }
             other => panic!("{other:?}"),
         }
     }
@@ -194,8 +203,19 @@ impl Sandbox {
     }
 
     pub fn apply_file(&self, name: &str, side: Side) {
-        let request = GitRequest::ApplyFile { path: self.path(name), side };
-        assert_eq!(self.run(request), Ok(Response::Done));
+        assert_eq!(self.apply_files(&[name], side), []);
+    }
+
+    /// Moves whole files. Returns the names of those that Git has left out, with the reasons.
+    pub fn apply_files(&self, names: &[&str], side: Side) -> Vec<(String, String)> {
+        let paths = names.iter().map(|name| self.path(name)).collect();
+        match self.run(GitRequest::ApplyFiles { paths, side, solved: true }) {
+            Ok(Response::LeftOut(left)) => {
+                let name = |path: &String| names.iter().find(|name| self.path(name) == *path).unwrap().to_string();
+                left.into_iter().map(|(path, reason)| (name(&path), reason)).collect()
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// Runs a request that must fail, and returns the text for the user.

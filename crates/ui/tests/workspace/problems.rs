@@ -475,9 +475,9 @@ fn a_jump_far_away_shows_what_is_around_the_place() {
     let (fake, mut screen) = open(&[("a", &text)]);
     report(&fake, &mut screen, "ty", "a", (240..260).map(|line| error(line, (0, 1), "x")).collect());
     screen.press("f2");
-    assert_eq!(waves_in_view(&mut screen), 6..=23, "the first problem is the seventh line in view");
+    assert_eq!(waves_in_view(&mut screen), 6..=21, "the first problem is the seventh line in view");
     screen.press("f2");
-    assert_eq!(waves_in_view(&mut screen), 6..=23, "the next one was in view already");
+    assert_eq!(waves_in_view(&mut screen), 6..=21, "the next one was in view already");
 }
 
 /// The lines in view that have a problem, counted from the upper end.
@@ -525,13 +525,13 @@ fn height(screen: &mut Screen) -> Pixels {
     screen.cx.debug_bounds("lower panel").unwrap().size.height
 }
 
-/// The window is 600 high, and the status bar 30. The text and the bars keep 160.
+/// The window is 600 high, and the status bar 30. The text and the bars keep 192.
 #[test]
 fn the_edge_can_be_dragged_within_limits() {
     let (_, mut screen) = open(&[("a", "a")]);
     screen.press("alt-6 escape");
     assert_eq!(height(&mut screen), px(170.0));
-    for (mouse, expected) in [(270.0, 300.0), (1.0, 440.0), (599.0, 80.0), (370.0, 200.0)] {
+    for (mouse, expected) in [(270.0, 300.0), (1.0, 408.0), (599.0, 80.0), (370.0, 200.0)] {
         let start = screen.place("edge of the lower panel").unwrap();
         screen.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
         for y in [f32::from(start.y) + 5.0, mouse] {
@@ -542,7 +542,7 @@ fn the_edge_can_be_dragged_within_limits() {
     }
     screen.type_text("1").shows("1a");
     screen.cx.simulate_resize(size(px(400.0), px(300.0)));
-    assert_eq!(height(&mut screen), px(140.0));
+    assert_eq!(height(&mut screen), px(108.0));
     screen.cx.simulate_resize(size(px(400.0), px(600.0)));
     assert_eq!(height(&mut screen), px(200.0), "a small window only borrows from it");
 }

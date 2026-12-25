@@ -8,6 +8,15 @@ use protocol::{Event, ToolState};
 const FREE: Decorations =
     Decorations::Client { tiling: Tiling { top: false, left: false, right: false, bottom: false } };
 
+/// What a screen reader is told about everything of this kind.
+pub fn hears(screen: &mut Screen, role: &str) -> Vec<serde_json::Value> {
+    screen.cx.simulate_accessibility_activation();
+    let nodes = screen.cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    let nodes: serde_json::Value = serde_json::from_str(&nodes).unwrap();
+    let nodes = nodes["nodes"].as_object().unwrap().values().map(|node| node["aria"].clone());
+    nodes.filter(|aria| aria["role"] == role).collect()
+}
+
 /// Opens two files in a window that has to draw its own title bar.
 fn open_two(os: OperatingSystem) -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a", "a"), ("b", "b")]);
@@ -47,16 +56,13 @@ fn a_sign_says_its_name_and_its_shortcut_when_the_mouse_rests_on_it() {
 #[test]
 fn a_screen_reader_hears_the_name_of_every_button() {
     let (_, mut screen) = open_two(OperatingSystem::Linux);
-    screen.cx.simulate_accessibility_activation();
-    let nodes = screen.cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
-    let nodes: serde_json::Value = serde_json::from_str(&nodes).unwrap();
-    let nodes = nodes["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
-    let buttons: Vec<_> = nodes.filter(|aria| aria["role"] == "Button").collect();
+    let buttons = hears(&mut screen, "Button");
     let mut names: Vec<_> = buttons.iter().map(|aria| aria["label"].as_str().unwrap()).collect();
     names.sort();
     assert_eq!(
         names,
         [
+            "Changes",
             "Close",
             "Close",
             "Close",
@@ -77,12 +83,8 @@ fn a_screen_reader_hears_the_name_of_every_button() {
 #[test]
 fn a_screen_reader_hears_whether_the_panel_is_open() {
     let (_, mut screen) = open_two(OperatingSystem::Linux);
-    screen.cx.simulate_accessibility_activation();
     for is_open in ["True", "False"] {
-        let nodes = screen.cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
-        let nodes: serde_json::Value = serde_json::from_str(&nodes).unwrap();
-        let mut nodes = nodes["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
-        let button = nodes.find(|aria| aria["role"] == "Button" && aria["label"] == "Files").unwrap();
+        let button = hears(&mut screen, "Button").into_iter().find(|aria| aria["label"] == "Files").unwrap();
         assert_eq!(button["toggled"], is_open);
         screen.press("alt-1 alt-1");
     }

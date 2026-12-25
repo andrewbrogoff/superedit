@@ -6,7 +6,9 @@ import Superedit.Slice
 This file proves one promise, `stage_exact`: when the user stages some hunks of a diff, Git's copy of the file gets
 exactly those hunks and nothing else changes.
 
-It models `select_hunks` in the Rust crate `git`, and what `git apply` does with the result.
+It models `select_hunks` in the Rust crate `git`, and what `git apply` does with the result. The hunks come from
+`RawHunk::cut`, which cuts those of Git between two edits. `cut_hunks` proves that the pieces are a correct diff too,
+so the promise holds for them.
 
 A small example. The old file has the lines `a b c d`. The diff has two hunks: `x y` goes in before `a`, and `c` becomes `z`.
 
@@ -24,6 +26,10 @@ Where the model is simpler than the real thing:
 - Lines count from 0 everywhere. A Git diff counts from 1, except that a side without lines has the line before it.
 - When the old lines of a hunk are not at its new line, real Git looks for them nearby. The model gives `none` instead.
   `stage_exact` proves that this never happens, so Git has no reason to look elsewhere.
+- Real Git also refuses a hunk that it takes for the top or the end of the file, if the file has other lines there. For the top it
+  goes by an old start of 0 or 1, and for the end by there being no unchanged lines below the last edit. The model has neither rule. Our
+  hunks fit both: `RawHunk::cut` leaves the unchanged lines with the edit above them, and `Repo::apply_hunks` writes the old
+  start 2 for lines that go in right below line 1. A test in `git` stages each change of every small file with the real Git.
 -/
 
 namespace Superedit
@@ -65,6 +71,48 @@ instance decideHunksFrom (file : File) : (line removed added : Nat) → (hs : Li
 instance (file : File) (hs : List Hunk) : Decidable (Hunks file hs) :=
   decideHunksFrom file 0 0 0 hs
 
+/-- A line of a hunk as Git prints it: in both files, only in the old one, or only in the new one. -/
+inductive Line where
+  | same (line : Nat)
+  | removed (line : Nat)
+  | added (line : Nat)
+
+def oldLines : List Line → List Nat
+  | [] => []
+  | .same line :: rest | .removed line :: rest => line :: oldLines rest
+  | .added _ :: rest => oldLines rest
+
+def newLines : List Line → List Nat
+  | [] => []
+  | .same line :: rest | .added line :: rest => line :: newLines rest
+  | .removed _ :: rest => newLines rest
+
+/-- Cuts the lines of a hunk above each edit but the first, so that a piece has one edit and the unchanged lines below it.
+`piece` is what the current one has so far. `edited` says whether that has an edit, and `passed` whether it is over. -/
+def cutLines (piece : List Line) (edited passed : Bool) : List Line → List (List Line)
+  | [] => [piece]
+  | .same line :: rest => cutLines (piece ++ [.same line]) edited edited rest
+  | line :: rest =>
+    if passed then piece :: cutLines [line] true false rest else cutLines (piece ++ [line]) true false rest
+
+/-- Makes hunks of pieces that follow each other. -/
+def hunksOf (oldStart newStart : Nat) : List (List Line) → List Hunk
+  | [] => []
+  | piece :: rest =>
+    ⟨oldStart, newStart, oldLines piece, newLines piece⟩ ::
+      hunksOf (oldStart + (oldLines piece).length) (newStart + (newLines piece).length) rest
+
+/-- A hunk as Git prints it. It can have several edits. -/
+structure GitHunk where
+  oldStart : Nat
+  newStart : Nat
+  lines : List Line
+
+def GitHunk.whole (g : GitHunk) : Hunk := ⟨g.oldStart, g.newStart, oldLines g.lines, newLines g.lines⟩
+
+/-- Cuts a hunk between its edits. -/
+def GitHunk.cut (g : GitHunk) : List Hunk := hunksOf g.oldStart g.newStart (cutLines [] false false g.lines)
+
 /-- `select`, from the hunk number `position` on. The other two numbers count the old and new lines of the hunks left out so far. -/
 def selectFrom (keep : Nat → Bool) (position leftOutRemoved leftOutAdded : Nat) : List Hunk → List Hunk
   | [] => []
@@ -97,6 +145,75 @@ def rebuildFrom (file : File) (keep : Nat → Bool) (position line : Nat) : List
 number, so it cannot share a mistake with `select`. -/
 def rebuild (file : File) (keep : Nat → Bool) (hs : List Hunk) : File :=
   rebuildFrom file keep 0 0 hs
+
+/-- Two edits with one unchanged line between them, which goes to the upper piece. -/
+example : GitHunk.cut ⟨0, 0, [.same 1, .removed 2, .added 3, .same 4, .added 5, .same 6]⟩ =
+    [⟨0, 0, [1, 2, 4], [1, 3, 4]⟩, ⟨3, 3, [6], [5, 6]⟩] := by
+  decide
+
+theorem oldLines_append (above below : List Line) : oldLines (above ++ below) = oldLines above ++ oldLines below := by
+  induction above with
+  | nil => rfl
+  | cons line _ ih => cases line <;> simp [oldLines, ih]
+
+theorem newLines_append (above below : List Line) : newLines (above ++ below) = newLines above ++ newLines below := by
+  induction above with
+  | nil => rfl
+  | cons line _ ih => cases line <;> simp [newLines, ih]
+
+/-- Cutting loses no line and changes no order. -/
+theorem flatten_cutLines (piece : List Line) (edited passed : Bool) (lines : List Line) :
+    (cutLines piece edited passed lines).flatten = piece ++ lines := by
+  induction lines generalizing piece edited passed with
+  | nil => simp [cutLines]
+  | cons line _ ih => cases line <;> cases passed <;> simp [cutLines, ih]
+
+theorem cutLines_ne_nil (piece : List Line) (edited passed : Bool) (lines : List Line) :
+    cutLines piece edited passed lines ≠ [] := by
+  induction lines generalizing piece edited passed with
+  | nil => simp [cutLines]
+  | cons line _ ih => cases line <;> cases passed <;> simp [cutLines, ih]
+
+/-- One hunk is as good as two that follow each other. -/
+theorem split_hunk {file : File} {line removed added oldStart newStart : Nat} {hs : List Hunk} (above below : List Line)
+    (whole : HunksFrom file line removed added
+      (⟨oldStart, newStart, oldLines (above ++ below), newLines (above ++ below)⟩ :: hs)) :
+    HunksFrom file line removed added (⟨oldStart, newStart, oldLines above, newLines above⟩ ::
+      ⟨oldStart + (oldLines above).length, newStart + (newLines above).length, oldLines below, newLines below⟩ :: hs) := by
+  simp only [HunksFrom, Hunk.oldEnd, oldLines_append, newLines_append, List.length_append, ← Nat.add_assoc] at whole ⊢
+  obtain ⟨ahead, fits, matching, newStart, rest⟩ := whole
+  obtain ⟨first, second⟩ := slice_of_append matching
+  exact ⟨ahead, by omega, first, newStart, Nat.le_refl _, fits, second, by omega, rest⟩
+
+/-- Pieces that follow each other are as good as one hunk with all their lines. -/
+theorem split_hunks {file : File} {line removed added oldStart newStart : Nat} {hs : List Hunk} (pieces : List (List Line))
+    (some : pieces ≠ []) (whole : HunksFrom file line removed added
+      (⟨oldStart, newStart, oldLines pieces.flatten, newLines pieces.flatten⟩ :: hs)) :
+    HunksFrom file line removed added (hunksOf oldStart newStart pieces ++ hs) := by
+  induction pieces generalizing line removed added oldStart newStart with
+  | nil => contradiction
+  | cons piece rest ih =>
+    cases rest with
+    | nil => simpa [hunksOf] using whole
+    | cons next rest =>
+      obtain ⟨ahead, fits, matching, newStart, below⟩ := split_hunk piece (next :: rest).flatten whole
+      exact ⟨ahead, fits, matching, newStart, ih (by simp) below⟩
+
+theorem cut_hunks_from {file : File} {gs : List GitHunk} (line removed added : Nat)
+    (whole : HunksFrom file line removed added (gs.map GitHunk.whole)) :
+    HunksFrom file line removed added (gs.flatMap GitHunk.cut) := by
+  induction gs generalizing line removed added with
+  | nil => trivial
+  | cons g gs ih =>
+    obtain ⟨ahead, fits, matching, newStart, below⟩ := whole
+    refine split_hunks _ (cutLines_ne_nil _ _ _ _) ?_
+    rw [flatten_cutLines]
+    exact ⟨ahead, fits, matching, newStart, ih _ _ _ below⟩
+
+/-- If Git's diff is correct, so is the one with all its hunks cut. So `stage_exact` holds for the changes that the user sees. -/
+theorem cut_hunks {file : File} {gs : List GitHunk} (whole : Hunks file (gs.map GitHunk.whole)) :
+    Hunks file (gs.flatMap GitHunk.cut) :=
+  cut_hunks_from 0 0 0 whole
 
 /-- The example from the top of this file, with 1 for `a`. It also shows a real diff that `Hunks` allows. -/
 example :

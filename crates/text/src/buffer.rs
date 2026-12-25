@@ -6,7 +6,7 @@
 //! The text is kept in a rope, a tree of small pieces, so an edit in a large document does not move the rest of it.
 
 use crate::history::{Step, apply, invert, join};
-use crate::motion::{column, destination, line_end, outside_crlf};
+use crate::motion::{column, destination, destination_in_rows, line_end, outside_crlf, row};
 use crate::selection::{follow, normalize};
 use crate::{Change, Edit, EditError, Group, MAX_BYTES, Motion, Point, Selection};
 use ropey::Rope;
@@ -145,6 +145,39 @@ impl Buffer {
     /// shorter line. The column counts characters (`char`s), and a tab counts as one. Any other motion or edit forgets it.
     /// Going up from the first line leads to its start, and going down from the last line leads to its end.
     pub fn move_selections(&mut self, motion: Motion, extend: bool) {
+        let to = |text: &Self, from, column| destination(&text.text, from, motion, column);
+        self.move_heads(motion, extend, Self::column, to);
+    }
+
+    /// The same for a text whose lines are shown in several rows, if they are too long for the window. Up, Down, Page Up and Page Down
+    /// go by rows then, and the start and the end of a line are those of the row.
+    ///
+    /// `breaks` returns where the rows of a line start, except for the first one.
+    pub fn move_selections_in_rows(&mut self, motion: Motion, extend: bool, breaks: impl Fn(&Self, u32) -> Vec<usize>) {
+        let around = |text: &Self, offset| {
+            let line = text.text.byte_to_line(offset) as u32; // A document has at most 8 Mi lines.
+            row(&text.text, &breaks(text, line), offset)
+        };
+        let column =
+            |text: &Self, from| text.text.byte_to_char(from) - text.text.byte_to_char(around(text, from).start);
+        let to = |text: &Self, from, column| {
+            destination_in_rows(&text.text, from, motion, column, |offset| around(text, offset))
+        };
+        self.move_heads(motion, extend, column, to);
+    }
+
+    fn column(&self, offset: usize) -> usize {
+        column(&self.text, offset)
+    }
+
+    /// Moves each caret to where `to` leads from a place and the column it aims for.
+    fn move_heads(
+        &mut self,
+        motion: Motion,
+        extend: bool,
+        column: impl Fn(&Self, usize) -> usize,
+        to: impl Fn(&Self, usize, usize) -> usize,
+    ) {
         let mut moved = Vec::with_capacity(self.selections.len());
         let mut columns = BTreeMap::new();
         for selection in &self.selections {
@@ -155,11 +188,11 @@ impl Buffer {
                 Motion::Down | Motion::PageDown(_) if collapse => range.end,
                 _ => selection.head,
             };
-            let column = self.aimed_column(from);
+            let column = self.aimed_column(from, &column);
             let head = match motion {
                 Motion::Left if collapse => range.start,
                 Motion::Right if collapse => range.end,
-                _ => destination(&self.text, from, motion, column),
+                _ => to(self, from, column),
             };
             if matches!(motion, Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_)) {
                 columns.insert(head, column);
@@ -170,9 +203,9 @@ impl Buffer {
         self.columns = columns;
     }
 
-    /// The column that a caret at `from` aims for when it moves up or down.
-    fn aimed_column(&self, from: usize) -> usize {
-        self.columns.get(&from).copied().unwrap_or_else(|| column(&self.text, from))
+    /// The column that a caret at `from` aims for when it moves up or down. `column` returns the one that it is in.
+    fn aimed_column(&self, from: usize, column: impl Fn(&Self, usize) -> usize) -> usize {
+        self.columns.get(&from).copied().unwrap_or_else(|| column(self, from))
     }
 
     fn place_selections(&mut self, mut selections: Vec<Selection>) {
@@ -279,7 +312,7 @@ impl Buffer {
         for selection in &mut doomed {
             if selection.range().is_empty() {
                 let from = selection.head;
-                selection.head = destination(&self.text, from, motion, self.aimed_column(from));
+                selection.head = destination(&self.text, from, motion, self.aimed_column(from, Self::column));
             }
         }
         // Two carets in one word may both reach its start, so the ranges can overlap.

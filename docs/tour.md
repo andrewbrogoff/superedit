@@ -10,7 +10,7 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The window uses the language servers. It does not ask Git or the debuggers yet, although the backend can use them.
+The window uses the language servers and Git. It does not ask the debuggers yet, although the backend can use them.
 
 ## Starting the program
 
@@ -24,7 +24,8 @@ The window uses the language servers. It does not ask Git or the debuggers yet, 
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
-   [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
+   [`bar`](../crates/ui/src/bar.rs) with the folder and the branch, the [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs)
+   or the [`changes`](../crates/ui/src/changes.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
    the list of [`problems`](../crates/ui/src/problems.rs) below them, the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
    All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
@@ -110,7 +111,8 @@ Undo takes the last `Step`, and [`invert`](../crates/text/src/history.rs) turns 
 removed is inserted. That is then applied like any other change, and returned like any other change.
 
 An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crates/text/src/motion.rs) where each caret goes.
-Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
+Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs). Where long lines are wrapped, it is `move_selections_in_rows` instead: the interface
+tells it where the rows of a line start, because `text` knows no widths.
 
 Enter, Tab and the commands on lines take the same way, only with other edits. The next section follows one of them.
 
@@ -132,10 +134,12 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 ## Drawing the document
 
 1. GPUI calls `lay_out` in [`drawing`](../crates/ui/src/drawing.rs) with the size of the window. If a caret was moved, it scrolls there first.
-2. For each line in view, `lay_out_row` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
+2. For each line in view, `lay_out_line` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start.
+   If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
+   its part of the line, and everything after this step looks at rows only.
 3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
@@ -248,19 +252,40 @@ Language servers and debuggers use a slightly different format, in [`content_len
 3. The folders in the tree are listed again at once. When the new backend says that it notices changes, every folder and file on the screen is read
    again, because some may have been missed. A file that was about to be opened is not, and the window says so.
 
+## Showing what has changed
+
+1. [`git_changed`](../crates/ui/src/git.rs) is called whenever Git may answer differently than before: after a save, after news of a file or of Git, when
+   another tab comes to the front, and when the window gets the keyboard. It starts a round of questions. If there is a round already, it only
+   notes that there must be another one after it. So a rebase with hundreds of steps never makes the questions pile up.
+2. A round asks first for the branch and the changed files, and then for the view of differences. Only when the view shows its answer does `show_status`
+   show the other one. The view is asked about only while it is in front, so it keeps the stamp of the status that it came with. A commit is checked against
+   both, so it takes nothing newer than what the view shows, apart from the few milliseconds that [design.md](design.md) names. Last come the lines that have changed in the document in front. What was on the screen stays there until the new answer has come, so nothing flickers.
+3. [`changed_lines`](../crates/ui/src/changed_lines.rs) keeps the changed lines together with the text that they are about. They are only drawn while the editor
+   shows exactly that text, so they are never beside a wrong line. The answer brings the stamp of the text that Git compared, and the lines count only if
+   that is the text in the editor.
+4. `Changes::arrange` in [`changes`](../crates/ui/src/changes.rs) makes the list of the panel, and finds the line again that was chosen before.
+
 ## Staging part of a file
 
-The window has no Git panel yet, but the backend already answers it.
+In the window, this starts in [`staging`](../crates/ui/src/staging.rs). `open_difference` shows a tab with the [`Differences`](../crates/ui/src/differences.rs) of a file, and
+`ask` fills it with the answer to `Diff`. [`rows`](../crates/ui/src/compared.rs) makes lines with colours of that, on another thread. The view knows nothing
+about Git: it gets lines and names for its buttons, and says which button was pressed. `move_seen` then sends step 3 below, or `ApplyFile` for the whole
+file, also with the stamp. If the answer is `Stale`, nothing was staged. The window says so, and the next round of questions shows what the file is like now.
 
 1. A thread of the backend does one Git request after the other, in [`git::run`](../crates/backend/src/git.rs). So a slow commit hook holds up only Git.
    [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out the request by
    starting the user's own `git`.
 2. For `Diff`, it runs `git diff` with options that keep the user's settings from changing its format. [`Patch::parse`](../crates/git/src/patch.rs) takes the
-   output apart into hunks. The interface gets them together with a stamp of the exact output.
-3. The user picks some hunks, and the interface sends `ApplyHunks` with their positions and that stamp.
-4. `Repo` makes the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
-5. [`select_hunks`](../crates/git/src/patch.rs) drops the hunks that were not picked, and corrects the start lines of those below them.
+   output apart into hunks. Git makes one hunk of edits that are close together, so [`RawHunk::cut`](../crates/git/src/patch.rs) cuts it between them, and each
+   run of removed and added lines is a change of its own. The interface gets the changes together with a stamp of the exact output.
+3. The user picks a change, and the interface sends `ApplyHunks` with its position and that stamp.
+4. `Repo` makes and cuts the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
+5. [`select_hunks`](../crates/git/src/patch.rs) drops the changes that were not picked, and corrects the start lines of those below them.
 6. `git apply --cached` puts the result into what is staged. The file in the folder is not touched.
+
+From the list, `move_files` in [`changes`](../crates/ui/src/changes.rs) sends `ApplyFiles` with the paths of one file or of a group, and no stamp. `Repo::move_files`
+refuses if a file came into conflict meanwhile. `sort_out_losses` leaves out each file that would drop what is staged of another one. `move_once` calls Git once for each kind of file. If that fails, `sort_out_moved` asks Git which files are
+still where they were, and only those are tried again. The answer names what is left in the end, and the window says it.
 
 Unstaging takes the same steps. It only starts from another diff: the one that would take the staged changes back, which Git makes with `-R`.
 
@@ -268,7 +293,24 @@ The marks beside changed lines come from `Repo::changed_lines`, which compares t
 which can be a submodule.
 
 When Git is used elsewhere, such as in a terminal, `take_git_news` in [`watch.rs`](../crates/backend/src/watch.rs) sees that Git wrote one of its own files,
-and the interface hears `GitChanged`. The panel for Git, which comes later, will then ask again for what it shows.
+and the interface hears `GitChanged` and asks again.
+
+## Making a commit
+
+1. The message is a text field at the bottom of the panel, in [`commit`](../crates/ui/src/commit.rs). `keep_message` writes it to a file in the state folder with every edit.
+   Its long lines are wrapped, and `message_height` makes the field higher with each row, up to two fifths of the window.
+2. Ctrl+Enter or the button calls `commit`. If there is no message, or nothing is staged, it does not ask Git, and the panel says what is missing.
+   Nor does it while files are being staged. If `shows_older_than` says that the view in front is older than the list, everything is asked again instead. The request has the stamp of the status on the screen.
+3. `Repo::stamp` looks again at the branch, its commit and what is staged, but not at the files in the folder. If the stamp is another one, the answer is `Stale` and there is no commit. Otherwise it starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
+   for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.
+4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
+   (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
+   If the user closes the window all the same after `may_close` has asked, Git and its hooks are killed about three seconds later, so a hook that is still
+   running cannot tidy up, and there is no commit unless Git had already made it.
+5. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
+   line of the message for a moment.
+6. If it failed, [`show_output`](../crates/ui/src/output.rs) shows everything that Git and the hooks have said, and the message stays. If the backend ended meanwhile,
+   nobody knows whether there is a new commit, and the window says that.
 
 ## Debugging a program
 

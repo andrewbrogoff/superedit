@@ -139,6 +139,7 @@ impl Workspace {
     pub(crate) fn tell_folder(&mut self, cx: &mut Context<Self>) {
         let request = Request::OpenFolder { path: self.tree.root.clone(), trusted: self.trusted == Some(true) };
         self.ask(request, Asked::OpenFolder, cx);
+        self.git_changed(cx);
         cx.notify();
     }
 
@@ -193,6 +194,7 @@ impl Workspace {
             ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {
                 self.problems_were_found(tool, path, version, items, cx);
             }
+            ToUi::Event(Event::GitChanged) => self.git_changed(cx),
             // The debugger's panel will use the others.
             ToUi::Event(_) => {}
         }
@@ -226,6 +228,7 @@ impl Workspace {
                 }
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
                 self.watch_journals(cx);
+                self.git_changed(cx);
                 if editor.read(cx).document.outdated {
                     self.look(&editor, cx);
                 }

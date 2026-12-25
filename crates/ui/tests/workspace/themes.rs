@@ -1,14 +1,14 @@
 //! The themes: that the window follows the user and the system, and that everything in it can be read.
 
-use crate::fake::{FOLDER, Fake, NOT_TEXT, path};
+use crate::fake::{FOLDER, Fake, NOT_TEXT, Repo, hunk, path};
 use crate::picture::{Glyph, ICON, Picture, Studio, all_themes, contrast};
-use crate::screen::{Screen, empty_folder};
+use crate::screen::{BAR, Screen, empty_folder, on_this_system};
 use gpui::{
     AnyWindowHandle, Corners, Decorations, InputEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
     point, px, rgb, size,
 };
-use protocol::{Completion, Diagnostic, Event, Response, Severity, TextEdit};
+use protocol::{ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Response, Severity, Side, TextEdit};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -16,27 +16,38 @@ use ui::{Choice, Mode, ThemeName, Workspace};
 
 const WINDOW: Size<Pixels> = size(px(1200.0), px(600.0));
 
-struct Window {
+/// The whole window, of which pictures can be taken.
+pub struct Window {
     studio: Studio,
-    fake: Fake,
+    /// The backend and the files that it shows.
+    pub fake: Fake,
     handle: AnyWindowHandle,
 }
 
 impl Window {
     /// Opens a folder in which everything there is to see is a few keys away. The question about trust is open.
-    fn open(choice: Choice) -> Self {
-        let files = [
+    pub fn open(choice: Choice) -> Self {
+        let fake = Fake::with_files(&[
             ("src/lib.rs", ""),
             ("a.rs", "// note\nfn area(r: Shape) { let s = \"\\n\"; r.x + 1 }\n"),
             ("photo.png", NOT_TEXT),
-        ];
-        let mut window = Self::with_files(&files, Studio::new());
+        ]);
+        let kinds = [ChangeKind::Untracked, ChangeKind::Modified, ChangeKind::Deleted, ChangeKind::Conflicted];
+        let changed =
+            |(index, kind)| FileStatus { path: path(&format!("src/{index}.rs")), staged: None, unstaged: Some(kind) };
+        let files = kinds.into_iter().enumerate().map(changed).collect();
+        let mut repo = Repo { branch: "main".into(), files, ..Repo::default() };
+        // Every colour of code stands behind both kinds of lines, once as a whole line and once as a word that differs.
+        let code = r#"fn f(r: S) { "\n"; r.x + 1 } /*n*/"#;
+        let lines = format!("-{code}\n-x = {code};\n-x = y;\n-z!\n+z!\n+x = y;\n+x = {code};\n+{code}");
+        *repo.hunks(&path("src/1.rs"), Side::Unstaged) = vec![hunk(0, 0, &lines), hunk(20, 20, "+z")];
+        fake.state().repo = Some(repo);
+        let mut window = Self::show(fake, Studio::new());
         window.choose(choice);
         window
     }
 
-    fn with_files(files: &[(&str, &str)], mut studio: Studio) -> Self {
-        let fake = Fake::with_files(files);
+    fn show(fake: Fake, mut studio: Studio) -> Self {
         studio.cx.update(ui::bind_keys);
         let (connect, state_dir) = (fake.connect(), empty_folder("themes"));
         let window = studio.cx.open_window(WINDOW, |window, cx| {
@@ -58,20 +69,11 @@ impl Window {
         self.studio.cx.update(|cx| ui::set_appearance(appearance, cx));
     }
 
-    fn press(&mut self, keys: &'static str) {
+    /// Presses keys one after another, and has the backend answer after each.
+    pub fn press(&mut self, keys: &'static str) {
         for key in keys.split(' ') {
-            let key = match key {
-                "alt-1" if cfg!(target_os = "macos") => "cmd-1",
-                "alt-6" if cfg!(target_os = "macos") => "cmd-6",
-                "alt-insert" if cfg!(target_os = "macos") => "cmd-n",
-                // The digits above the letters have a character there.
-                "alt-1" if cfg!(windows) => "alt-1->1",
-                "alt-6" if cfg!(windows) => "alt-6->6",
-                "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
-                _ => key,
-            };
             self.studio.take_picture(self.handle); // Keys go to what was drawn last.
-            let key = Keystroke::parse(key).unwrap();
+            let key = Keystroke::parse(on_this_system(key).leak()).unwrap(); // GPUI wants names that live long.
             self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
             self.fake.work_with(|| self.studio.cx.run_until_parked());
         }
@@ -102,12 +104,34 @@ impl Window {
         self.press("alt-6");
     }
 
-    /// Trusts the folder, opens a file and shows what could be typed there.
-    fn find_suggestions(&mut self) {
+    /// Does everything there is to do, also what waits for a pause.
+    pub fn settle(&mut self) {
+        for _ in 0..3 {
+            self.studio.cx.advance_clock(Duration::from_millis(100));
+            self.fake.work_with(|| self.studio.cx.run_until_parked());
+        }
+    }
+
+    /// Answers the question.
+    pub fn trust(&mut self) {
         self.press("tab enter");
         let keystroke = Keystroke::parse("enter").unwrap();
         self.send(KeyUpEvent { keystroke });
         self.fake.work_with(|| self.studio.cx.run_until_parked());
+    }
+
+    /// Commits what is staged, which a hook does not let through.
+    fn fail_to_commit(&mut self) {
+        self.press("ctrl-k x");
+        self.fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("a.rs: too long".into()));
+        self.press("ctrl-enter");
+        self.fake.state().repo.as_mut().unwrap().failure = None;
+        self.settle();
+    }
+
+    /// Trusts the folder, opens a file and shows what could be typed there.
+    fn find_suggestions(&mut self) {
+        self.trust();
         self.press("down down enter ctrl-space");
         let start = text::Point { line: 0, utf16: 0 };
         let suggestion = |label: &str| Completion {
@@ -128,7 +152,8 @@ impl Window {
         self.send(MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::none() });
     }
 
-    fn send(&mut self, event: impl InputEvent) {
+    /// Sends what a mouse or another device does. The backend has not answered yet then.
+    pub fn send(&mut self, event: impl InputEvent) {
         let event = event.to_platform_input();
         self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
     }
@@ -143,7 +168,8 @@ impl Window {
         self.send(MouseUpEvent { position, button, modifiers, click_count });
     }
 
-    fn picture(&mut self) -> Picture {
+    /// Draws the window as it is now.
+    pub fn picture(&mut self) -> Picture {
         self.studio.take_picture(self.handle)
     }
 
@@ -166,34 +192,59 @@ impl Window {
 }
 
 /// The contrast that the accessibility guidelines ask for.
-fn everything_in_the_window_is_easy_to_read(theme: ThemeName) {
-    for choice in all_themes().filter(|choice| choice.theme == theme) {
-        let mut window = Window::open(choice);
-        window.is_easy_to_read(&["Do you trust", "If you do not trust it", "Do not trust"]);
-        window.press("escape");
-        window.is_easy_to_read(&[
-            "Choose a file on the left.",
-            "until you trust this folder",
-            "Trust…",
-            &ICON.to_string(),
-            "a.rs",
-        ]);
-        window.fill();
-        window.is_easy_to_read(&["●", "×", "only text can be opened", "Dismiss", "fn area"]);
-        window.find_problems();
-        window.is_easy_to_read(&["Problems", "Error", "Warning", "Info", "it is wrong", "a.rs:2"]);
-        window.press("alt-6");
-        let sign = window.picture().glyphs.iter().find(|glyph| glyph.character == '×').unwrap().place;
-        window.point_at(sign);
-        window.studio.cx.advance_clock(Duration::from_secs(1));
-        window.is_easy_to_read(&["Close ("]);
+fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
+    let choice = Choice { theme, mode };
+    let mut window = Window::open(choice);
+    window.is_easy_to_read(&["Do you trust", "If you do not trust it", "Do not trust"]);
+    window.press("escape");
+    window.is_easy_to_read(&[
+        "Choose a file on the left.",
+        "until you trust this folder",
+        "Trust…",
+        &ICON.to_string(),
+        "a.rs",
+    ]);
+    window.fill();
+    window.is_easy_to_read(&["●", "×", "only text can be opened", "Dismiss", "fn area"]);
+    window.find_problems();
+    window.is_easy_to_read(&["Problems", "Error", "Warning", "Info", "it is wrong", "a.rs:2"]);
+    window.press("alt-6");
+    let sign = window.picture().glyphs.iter().find(|glyph| glyph.character == '×').unwrap().place;
+    window.point_at(sign);
+    window.studio.cx.advance_clock(Duration::from_secs(1));
+    window.is_easy_to_read(&["Close ("]);
 
-        let mut window = Window::open(choice);
-        window.find_suggestions();
-        window.is_easy_to_read(&["measure", "scale", "fn(Shape)"]);
-        window.press("escape end shift-f6");
-        window.is_easy_to_read(&["New name"]);
-    }
+    let mut window = Window::open(choice);
+    window.find_suggestions();
+    window.is_easy_to_read(&["measure", "scale", "fn(Shape)"]);
+    window.press("escape end shift-f6");
+    window.is_easy_to_read(&["New name"]);
+
+    let mut window = Window::open(choice);
+    window.trust();
+    window.settle();
+    window.press("alt-0 down down down down");
+    window.is_easy_to_read(&[
+        "main",
+        "Staged",
+        "0.rs",
+        "src",
+        "A",
+        "M",
+        "D",
+        "!",
+        "Message",
+        "Nothing is staged",
+        "Stage all",
+    ]);
+    window.press("enter");
+    window.settle();
+    window.is_easy_to_read(&["Change 1 of 2, line 1", "Stage file", "Open file", "+", "-"]);
+    window.press("space");
+    window.settle();
+    window.press("ctrl-f4");
+    window.fail_to_commit();
+    window.is_easy_to_read(&["The commit was not made", "too long", "Copy", "Commit"]);
 }
 
 /// Three dots stand for the folders that have no room.
@@ -211,20 +262,35 @@ fn a_long_path_keeps_the_name_of_the_file() {
     assert!(!text.contains("project"), "{text}");
 }
 
-// Three tests, because they are slow and can run at the same time.
+// A test for each theme, because they are slow and can run at the same time.
 #[test]
-fn slate_is_easy_to_read() {
-    everything_in_the_window_is_easy_to_read(ThemeName::Slate);
+fn dark_slate_is_easy_to_read() {
+    everything_in_the_window_is_easy_to_read(ThemeName::Slate, Mode::Dark);
 }
 
 #[test]
-fn paper_is_easy_to_read() {
-    everything_in_the_window_is_easy_to_read(ThemeName::Paper);
+fn light_slate_is_easy_to_read() {
+    everything_in_the_window_is_easy_to_read(ThemeName::Slate, Mode::Light);
 }
 
 #[test]
-fn dusk_is_easy_to_read() {
-    everything_in_the_window_is_easy_to_read(ThemeName::Dusk);
+fn dark_paper_is_easy_to_read() {
+    everything_in_the_window_is_easy_to_read(ThemeName::Paper, Mode::Dark);
+}
+
+#[test]
+fn light_paper_is_easy_to_read() {
+    everything_in_the_window_is_easy_to_read(ThemeName::Paper, Mode::Light);
+}
+
+#[test]
+fn dark_dusk_is_easy_to_read() {
+    everything_in_the_window_is_easy_to_read(ThemeName::Dusk, Mode::Dark);
+}
+
+#[test]
+fn light_dusk_is_easy_to_read() {
+    everything_in_the_window_is_easy_to_read(ThemeName::Dusk, Mode::Light);
 }
 
 /// The guidelines ask for 3 for what is not text.
@@ -276,6 +342,11 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
     window.find_suggestions();
     follows(&mut window);
     window.press("escape end shift-f6");
+    follows(&mut window);
+    window.press("escape alt-0 down down down down");
+    follows(&mut window);
+    window.press("enter");
+    window.settle();
     follows(&mut window);
 }
 
@@ -463,9 +534,12 @@ fn only_the_tab_in_front_of_paper_has_a_line_under_it() {
             assert_eq!(place(format!("front:{front}")).top(), place(format!("behind:{behind}")).top());
 
             let quads = screen.cx.update(|window, _| window.painted_quads());
-            let row = px(36.0).scale(2.0);
-            let is_line =
-                |quad: &&gpui::Quad| quad.bounds.bottom() < row && quad.bounds.size.height <= px(1.0).scale(2.0);
+            let row = px(BAR).scale(2.0)..px(BAR + 36.0).scale(2.0);
+            let is_line = |quad: &&gpui::Quad| {
+                row.contains(&quad.bounds.bottom())
+                    && row.contains(&quad.bounds.top())
+                    && quad.bounds.size.height <= px(1.0).scale(2.0)
+            };
             let lines: Vec<_> = quads.iter().filter(is_line).collect();
             if choice.theme != ThemeName::Paper {
                 assert!(lines.is_empty(), "{choice:?}");
@@ -499,7 +573,7 @@ fn a_joined_tab_runs_into_the_text() {
     screen.cx.update(|_, cx| ui::choose(Choice { theme: ThemeName::Dusk, mode: Mode::Dark }, cx));
     screen.cx.run_until_parked();
     let tab = screen.cx.debug_bounds("tab:a").unwrap();
-    assert_eq!(tab.bottom(), px(36.0), "the height of the row of tabs");
+    assert_eq!(tab.bottom(), px(BAR + 36.0), "the height of the row of tabs");
     let corners = screen.cx.update(|window, _| {
         // The last one, because GPUI first paints the inside of a box with round corners, as a box without them.
         let is_tab = |quad: &gpui::Quad| quad.bounds == tab.scale(window.scale_factor());
@@ -534,7 +608,7 @@ fn icons_are_painted_on_their_buttons() {
     screen.click("button:Do not trust");
     window.fake.work(&mut screen);
     screen.cx.simulate_resize(WINDOW);
-    let buttons = ["button:Files", "button:Problems", "arrow:src", "button:New file"];
+    let buttons = ["button:Files", "button:Changes", "button:Problems", "arrow:src", "button:New file"];
     assert_eq!(icons.len(), buttons.len());
     for name in buttons {
         let button = screen.cx.debug_bounds(name).unwrap();
@@ -554,7 +628,7 @@ fn what_is_chosen_looks_chosen_under_the_mouse_too() {
         window.press("escape down down enter");
         let picture = window.picture();
         let find = |character, x: std::ops::Range<f32>, y: std::ops::Range<f32>| {
-            let is_there = |place: Point<Pixels>| x.contains(&place.x.into()) && y.contains(&place.y.into());
+            let is_there = |place: Point<Pixels>| x.contains(&place.x.into()) && y.contains(&(place.y.as_f32() - BAR));
             picture.glyphs.iter().position(|glyph| glyph.character == character && is_there(glyph.place)).unwrap()
         };
         let icon = find(ICON, 0.0..44.0, 0.0..60.0);
@@ -579,11 +653,11 @@ fn nothing_of_the_text_is_painted_over_the_tabs() {
     window.press("escape down down enter");
     let mut above_the_text = || {
         let mut glyphs = window.picture().glyphs;
-        glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y < px(42.0));
+        glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y < px(BAR + 42.0));
         let quads = window.studio.cx.update_window(window.handle, |_, window, _| window.painted_quads()).unwrap();
         let boxes = quads.into_iter().map(|quad| (quad.bounds.intersect(&quad.content_mask.bounds), quad.background));
         // The window has two real pixels for each of ours.
-        let boxes: Vec<_> = boxes.filter(|(visible, _)| visible.top().as_f32() < 84.0).collect();
+        let boxes: Vec<_> = boxes.filter(|(visible, _)| visible.top().as_f32() < 2.0 * (BAR + 42.0)).collect();
         let (position, delta) = (point(px(600.0), px(300.0)), ScrollDelta::Pixels(point(px(0.0), px(-5.0))));
         window.send(ScrollEvent { position, delta, ..Default::default() });
         (glyphs, boxes)
@@ -598,7 +672,7 @@ fn nothing_of_the_text_is_painted_over_the_tabs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
-    let mut window = Window::with_files(&[("🎉.rs", "🎉\n")], Studio::with_real_fonts());
+    let mut window = Window::show(Fake::with_files(&[("🎉.rs", "🎉\n")]), Studio::with_real_fonts());
     // No usual font for text has this one.
     let party = window.studio.sign("🎉", window.handle);
     let places = |window: &mut Window| -> Vec<_> {

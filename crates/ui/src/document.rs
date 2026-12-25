@@ -6,6 +6,7 @@
 //! A document also knows which state of its file it is based on. If another program changes the file, that shows here, and
 //! nothing is overwritten before the user has chosen. This file never talks to the backend. `workspace` does, and reports here.
 
+use crate::wrap::Wrap;
 use journal::{Journal, Journals, Recovery};
 use protocol::{Failure, Request, Snapshot, Stamp, TextEdit};
 use std::{cell::OnceCell, io, ops::Deref, path::Path, path::PathBuf, rc::Rc};
@@ -256,8 +257,12 @@ impl Document {
         self.buffer.set_selections(selections)
     }
 
-    pub(crate) fn move_selections(&mut self, motion: Motion, extend: bool) {
-        self.buffer.move_selections(motion, extend);
+    /// `wrap` says which rows the lines are shown in, if there is more than one for each.
+    pub(crate) fn move_selections(&mut self, motion: Motion, extend: bool, wrap: Option<&Wrap>) {
+        match wrap {
+            Some(wrap) => self.buffer.move_selections_in_rows(motion, extend, |text, line| wrap.breaks(text, line)),
+            None => self.buffer.move_selections(motion, extend),
+        }
     }
 }
 
@@ -396,7 +401,7 @@ fn follow_file(buffer: &mut Buffer, text: &str) -> Change {
 }
 
 /// Returns the shortest single edit that turns `old` into `new`.
-fn difference(old: &str, new: &str) -> Edit {
+pub(crate) fn difference(old: &str, new: &str) -> Edit {
     let same = |(one, other): &(char, char)| one == other;
     let length = |pair: (char, char)| pair.0.len_utf8();
     let start = old.chars().zip(new.chars()).take_while(same).map(length).sum();
