@@ -77,8 +77,11 @@ async fn ask_status(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> Opt
                 Err(failure) if !workspace.git.is_outdated => Err(failure),
                 _ => return, // It is asked again anyway, such as after the end of the backend.
             };
-            workspace.git.status = Some(status);
-            cx.notify();
+            if workspace.git.status.as_ref() != Some(&status) {
+                workspace.changes.arrange(&status);
+                workspace.git.status = Some(status);
+                cx.notify();
+            }
         })
         .ok()
 }

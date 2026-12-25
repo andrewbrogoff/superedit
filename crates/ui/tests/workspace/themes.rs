@@ -1,6 +1,6 @@
 //! The themes: that the window follows the user and the system, and that everything in it can be read.
 
-use crate::fake::{FOLDER, Fake, NOT_TEXT, path};
+use crate::fake::{FOLDER, Fake, NOT_TEXT, Repo, path};
 use crate::picture::{Glyph, ICON, Picture, Studio, all_themes, contrast};
 use crate::screen::{BAR, Screen, empty_folder};
 use gpui::{
@@ -8,7 +8,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
     point, px, rgb, size,
 };
-use protocol::{Completion, Diagnostic, Event, Response, Severity, TextEdit};
+use protocol::{ChangeKind, Completion, Diagnostic, Event, FileStatus, Response, Severity, TextEdit};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -30,6 +30,11 @@ impl Window {
             ("a.rs", "// note\nfn area(r: Shape) { let s = \"\\n\"; r.x + 1 }\n"),
             ("photo.png", NOT_TEXT),
         ]);
+        let kinds = [ChangeKind::Untracked, ChangeKind::Modified, ChangeKind::Deleted, ChangeKind::Conflicted];
+        let changed =
+            |(index, kind)| FileStatus { path: path(&format!("src/{index}.rs")), staged: None, unstaged: Some(kind) };
+        let files = kinds.into_iter().enumerate().map(changed).collect();
+        fake.state().repo = Some(Repo { branch: "main".into(), files, ..Repo::default() });
         let mut studio = Studio::new();
         studio.cx.update(ui::bind_keys);
         let (connect, state_dir) = (fake.connect(), empty_folder("themes"));
@@ -59,6 +64,8 @@ impl Window {
             let key = match key {
                 "alt-1" if cfg!(target_os = "macos") => "cmd-1",
                 "alt-6" if cfg!(target_os = "macos") => "cmd-6",
+                "alt-0" if cfg!(target_os = "macos") => "cmd-0",
+                "alt-0" if cfg!(windows) => "alt-0->0",
                 "alt-insert" if cfg!(target_os = "macos") => "cmd-n",
                 "alt-1" if cfg!(windows) => "alt-1->1", // The one above the letters has a character there.
                 "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
@@ -84,12 +91,17 @@ impl Window {
         self.press("alt-6");
     }
 
-    /// Trusts the folder, opens a file and shows what could be typed there.
-    fn find_suggestions(&mut self) {
+    /// Answers the question.
+    fn trust(&mut self) {
         self.press("tab enter");
         let keystroke = Keystroke::parse("enter").unwrap();
         self.send(KeyUpEvent { keystroke });
         self.fake.work_with(|| self.studio.cx.run_until_parked());
+    }
+
+    /// Trusts the folder, opens a file and shows what could be typed there.
+    fn find_suggestions(&mut self) {
+        self.trust();
         self.press("down down enter ctrl-space");
         let start = text::Point { line: 0, utf16: 0 };
         let suggestion = |label: &str| Completion {
@@ -175,6 +187,11 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName) {
         window.is_easy_to_read(&["measure", "scale", "fn(Shape)"]);
         window.press("escape end shift-f6");
         window.is_easy_to_read(&["New name"]);
+
+        let mut window = Window::open(choice);
+        window.trust();
+        window.press("alt-0 down down down");
+        window.is_easy_to_read(&["main", "Staged", "0.rs", "src", "A", "M", "D", "!"]);
     }
 }
 
@@ -258,6 +275,8 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
     window.find_suggestions();
     follows(&mut window);
     window.press("escape end shift-f6");
+    follows(&mut window);
+    window.press("escape alt-0 down down down");
     follows(&mut window);
 }
 
@@ -519,7 +538,7 @@ fn icons_are_painted_on_their_buttons() {
     screen.click("button:Do not trust");
     window.fake.work(&mut screen);
     screen.cx.simulate_resize(WINDOW);
-    let buttons = ["button:Files", "button:Problems", "arrow:src", "button:New file"];
+    let buttons = ["button:Files", "button:Changes", "button:Problems", "arrow:src", "button:New file"];
     assert_eq!(icons.len(), buttons.len());
     for name in buttons {
         let button = screen.cx.debug_bounds(name).unwrap();

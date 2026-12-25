@@ -75,9 +75,10 @@ impl Screen {
         self
     }
 
-    /// Presses these keys on whichever system the test runs. `alt-1` is the one above the letters, which has a character on Windows.
+    /// Presses these keys on whichever system the test runs. `alt-1` and `alt-0` are above the letters, where
+    /// they have a character on Windows.
     pub fn press_exactly(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(&keys.replace("alt-1", "alt-1->1"));
+        self.cx.simulate_keystrokes(&keys.replace("alt-1", "alt-1->1").replace("alt-0", "alt-0->0"));
     }
 
     /// Presses and releases Enter on a button that has the focus.
@@ -192,6 +193,7 @@ fn on_mac(key: &str) -> String {
         "alt-insert" => "cmd-n".into(),
         "alt-1" => "cmd-1".into(),
         "alt-6" => "cmd-6".into(),
+        "alt-0" => "cmd-0".into(),
         "ctrl-space" => key.into(),
         "ctrl-alt-left" => "cmd-[".into(),
         "ctrl-end" => "cmd-down".into(),

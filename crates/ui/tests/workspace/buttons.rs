@@ -57,6 +57,7 @@ fn a_screen_reader_hears_the_name_of_every_button() {
     assert_eq!(
         names,
         [
+            "Changes",
             "Close",
             "Close",
             "Close",

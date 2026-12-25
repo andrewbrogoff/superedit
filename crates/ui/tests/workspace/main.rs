@@ -5,6 +5,7 @@
 
 mod bar;
 mod buttons;
+mod changed_files;
 mod changes;
 mod closing;
 mod completion;

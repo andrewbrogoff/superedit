@@ -14,6 +14,7 @@ pub(crate) const EDITOR: &str = "Editor";
 pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
 pub(crate) const PROBLEMS: &str = "Problems";
+pub(crate) const CHANGES: &str = "Changes";
 // Around the document while there is a small window at the caret. The document still has the focus then.
 pub(crate) const POPUP: &str = "Popup";
 pub(crate) const WORKSPACE: &str = "Workspace";
@@ -26,6 +27,7 @@ actions!(language, [Complete, GoToDefinition, GoBack, Rename]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
+actions!(git, [ChangesPanel, StageSelected]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
@@ -86,7 +88,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    for panel in [TREE, PROBLEMS] {
+    for panel in [TREE, PROBLEMS, CHANGES] {
         bind_in(panel, "up", SelectAbove, cx);
         bind_in(panel, "down", SelectBelow, cx);
         bind_in(panel, "enter", OpenSelected, cx);
@@ -103,6 +105,7 @@ pub fn bind_keys(cx: &mut App) {
 
     bind_in(TREE, "right", OpenFolder, cx);
     bind_in(TREE, "left", CloseFolder, cx);
+    bind_in(CHANGES, "space", StageSelected, cx);
 
     for (key, back_key) in [("tab", "shift-tab"), ("right", "left"), ("down", "up")] {
         bind_in(QUESTION, key, NextAnswer, cx);
@@ -211,6 +214,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-}", NextTab, cx);
         bind_in(WORKSPACE, "cmd-{", PreviousTab, cx);
         bind_in(WORKSPACE, "cmd-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "cmd-0", ChangesPanel, cx);
         bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
         bind_in(WORKSPACE, "cmd-[", GoBack, cx);
@@ -221,6 +225,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-right", NextTab, cx);
         bind_in(WORKSPACE, "alt-left", PreviousTab, cx);
         bind_in(WORKSPACE, "alt-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "alt-0", ChangesPanel, cx);
         bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
         bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);

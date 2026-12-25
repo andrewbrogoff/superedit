@@ -44,13 +44,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Gives the keyboard to the document in front. If there is none, the tree gets it, or else the window itself.
+    /// Gives the keyboard to the document in front. If there is none, the panel beside it gets it, or else the window itself.
     /// A question keeps it as long as it is open.
     pub(crate) fn focus_document(&self, window: &mut Window, cx: &mut Context<Self>) {
         if !window.has_active_prompt() {
             let focus = match self.editor() {
                 Some(editor) => editor.focus_handle(cx),
                 None if self.tree.is_shown => self.tree.focus.clone(),
+                None if self.changes.is_shown => self.changes.focus.clone(),
                 None => self.focus.clone(),
             };
             window.focus(&focus, cx);
@@ -90,6 +91,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::files_panel))
+            .on_action(cx.listener(Self::changes_panel))
             .on_action(cx.listener(Self::problems_panel))
             .on_action(cx.listener(Self::next_problem))
             .on_action(cx.listener(Self::previous_problem))
@@ -101,7 +103,9 @@ impl Render for Workspace {
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // Otherwise a click beside the document would take the keyboard away from it.
-            .when(self.editor().is_none() && !self.tree.is_shown, |window| window.track_focus(&self.focus))
+            .when(self.editor().is_none() && self.panel_width(window).is_none(), |window| {
+                window.track_focus(&self.focus)
+            })
             .children(self.render_title_bar(window, cx))
             .when(self.store.is_some(), |window| window.child(self.render_bar(cx)))
             .child(
@@ -121,7 +125,7 @@ impl Render for Workspace {
                                     .flex_1()
                                     .min_h_0()
                                     .flex()
-                                    .when(self.tree.is_shown, |row| row.child(self.render_panel(window, cx)))
+                                    .children(self.render_panel(window, cx))
                                     .child(self.render_documents(window, cx)),
                             )
                             .when(self.problems.is_shown, |column| column.child(self.render_problems(window, cx))),

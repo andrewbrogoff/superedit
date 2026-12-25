@@ -10,6 +10,7 @@ mod backend;
 mod bar;
 mod button;
 mod changed_lines;
+mod changes;
 mod commands;
 mod completion;
 mod definition;

@@ -9,6 +9,7 @@
 //! So news may be late, repeated or wrong for a moment, and nothing on the screen flickers.
 
 use crate::backend::{Asked, Backend};
+use crate::changes::Changes;
 use crate::completion::Wishes;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Typed};
@@ -52,6 +53,7 @@ pub struct Workspace {
     pub(crate) tree: Tree,
     pub(crate) problems: Problems,
     pub(crate) git: Git,
+    pub(crate) changes: Changes,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -150,6 +152,7 @@ impl Workspace {
             tree: Tree::new(cx),
             problems: Problems::new(cx),
             git: Git::default(),
+            changes: Changes::new(cx),
             lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,

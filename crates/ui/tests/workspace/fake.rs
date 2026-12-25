@@ -3,13 +3,13 @@
 //! It keeps the rules of the real one. One worker reads and writes files in the order asked. Another looks at what changed. Each
 //! sends its own messages in order, but nothing is said about the order between the two. Its disk is a list of texts.
 //!
-//! A third worker is Git. It answers what the test has put into a [`Repo`], and changes nothing there by itself.
+//! A third worker is Git. It answers what the test has put into a [`Repo`].
 
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    Entry, Event, Failure, FileStatus, GitRequest, LanguageAsk, LineChange, Outbox, Place, Request, Response, Snapshot,
-    Stamp, ToBackend, ToUi,
+    ChangeKind, Entry, Event, Failure, FileStatus, GitRequest, LanguageAsk, LineChange, Outbox, Place, Request,
+    Response, Side, Snapshot, Stamp, ToBackend, ToUi,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -198,7 +198,7 @@ impl Fake {
         let state = &mut *self.state();
         let Some(running) = state.running.as_mut().filter(|_| !state.git_waits) else { return false };
         let Some((id, request)) = running.git_work.pop_front() else { return false };
-        let result = match (&state.repo, request) {
+        let result = match (&mut state.repo, request) {
             (Some(repo), request) => repo.answer(request),
             (None, GitRequest::ChangedLines { .. }) => Ok(Response::ChangedLines(Vec::new())),
             (None, _) => Err(no_repository()),
@@ -383,7 +383,7 @@ pub fn no_repository() -> Failure {
 }
 
 impl Repo {
-    fn answer(&self, request: GitRequest) -> Result<Response, Failure> {
+    fn answer(&mut self, request: GitRequest) -> Result<Response, Failure> {
         if let Some(failure) = &self.failure {
             return Err(failure.clone());
         }
@@ -391,6 +391,21 @@ impl Repo {
             GitRequest::Status => Ok(Response::Status { branch: self.branch.clone(), files: self.files.clone() }),
             GitRequest::ChangedLines { path } => {
                 Ok(Response::ChangedLines(self.changed_lines.get(&path).cloned().unwrap_or_default()))
+            }
+            GitRequest::ApplyFile { path, side } => {
+                let file = self.files.iter_mut().find(|file| file.path == path).expect("only what changed is moved");
+                match side {
+                    Side::Unstaged => {
+                        let is_new = file.unstaged == Some(ChangeKind::Untracked);
+                        file.staged = file.unstaged.take().map(|kind| if is_new { ChangeKind::Added } else { kind });
+                    }
+                    Side::Staged => {
+                        let is_new = file.staged == Some(ChangeKind::Added);
+                        file.unstaged =
+                            file.staged.take().map(|kind| if is_new { ChangeKind::Untracked } else { kind });
+                    }
+                }
+                Ok(Response::Done)
             }
             other => panic!("nothing asks for this yet: {other:?}"),
         }
