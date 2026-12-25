@@ -206,8 +206,11 @@ fn problems_follow_their_text_through_changes_in_many_places() {
         ("a\n  x [wrong]", "  x [wrong]\na"),
         ("a\n[b\nwrong]\nc\nd\n", "c\nd\na\n[b\nwrong]\n"),
         // The problem is a whole line with its end.
-        ("a\nb\n[bad\n]", "[bad]\na\nb\n"),
-        ("a\r\n[bad\r\n]b\r\n", "b\r\na\r\n[bad]\r\n"),
+        ("a\nb\n[bad\n]", "[bad\n]a\nb\n"),
+        ("a\r\n[bad\r\n]b\r\n", "b\r\na\r\n[bad\r\n]"),
+        ("[bad\n]a\n", "a\n[bad]"),
+        // It is only the end of a line.
+        ("a[\n]b\n", "1\na[\n]b\n"),
         // Its first and its last line change places, so only one of them can be followed.
         ("a\n[b\nc\nd]\ne\n", "a\nd\nc\n[b\n]e\n"),
         // Of several lines that are the same, it is the one with the same lines around it.
