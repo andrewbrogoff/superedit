@@ -41,6 +41,19 @@ fn measure(
     turns: usize,
     pause: usize,
 ) -> Duration {
+    measure_both(name, text, &[caret], language, keys, turns, pause)[1]
+}
+
+/// Like `measure`, but with several carets, and it also returns the time that half of the keys did not exceed.
+fn measure_both(
+    name: &str,
+    text: &str,
+    carets: &[usize],
+    language: Option<Language>,
+    keys: &[&'static str],
+    turns: usize,
+    pause: usize,
+) -> [Duration; 2] {
     let mut cx =
         HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), Arc::new(()), || {
             Ok(None)
@@ -48,7 +61,7 @@ fn measure(
     cx.update(ui::bind_keys);
     cx.update(|cx| ui::load_font(cx));
     let mut buffer = Buffer::new(text).unwrap();
-    buffer.set_selections(vec![Selection { anchor: caret, head: caret }]).unwrap();
+    buffer.set_selections(carets.iter().map(|caret| Selection { anchor: *caret, head: *caret }).collect()).unwrap();
     let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
         let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
         window.focus(&editor.focus_handle(cx), cx);
@@ -72,13 +85,13 @@ fn measure(
             cx.run_until_parked(); // Reads the changed code. In between, the old colours are moved along.
         }
     }
-    let [(_, most), _] = [(times, "at work"), (by_clock, "by the clock")].map(|(mut times, which)| {
+    let [at_work, _] = [(times, "at work"), (by_clock, "by the clock")].map(|(mut times, which)| {
         times.sort();
         let [middle, most] = [50, 95].map(|percent| times[times.len() * percent / 100]);
         println!("{name}, {which}: middle {middle:.1?}, 95% {most:.1?}, slowest {:.1?}", times[times.len() - 1]);
-        (which, most)
+        [middle, most]
     });
-    most
+    at_work
 }
 
 /// What a user may do, all over the document.
@@ -164,7 +177,9 @@ fn typing_in_a_large_document_is_drawn_in_time() {
             ("home", &["home", "end"]),
         ] {
             let name = format!("{what} in {name}");
-            assert!(measure(&name, text, caret, Some(language), keys, 300, 20) < FRAME, "{name}");
+            let [middle, most] = measure_both(&name, text, &[caret], Some(language), keys, 300, 20);
+            // Only one key in a burst is slow, because the document is not tried again after the first.
+            assert!(middle < FRAME / 4 && most < FRAME, "{name}");
         }
     }
 }

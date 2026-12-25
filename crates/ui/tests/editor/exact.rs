@@ -47,6 +47,10 @@ const LINES: &[(Language, &[&str])] = &[
             "}, [open, () => { stop(\"\\\"\") }]);",
             "a = b / (c) / d(\"e\");",
             "return <p className=\"a\">{b(\"c\")}</p>;",
+            "const a = <p>Total (net)</p>;",
+            "const A = () => <b>say \"hi\" now</b>;",
+            "return <div>{a && <b>Say \"hi\" now</b>}</div>;",
+            "return <div>{a ? <b>x (y)</b> : <i>\"z\"</i>}</div>;",
             "x = \"\" + '' + ``;",
             "// don't (do [",
             "/* \"a */ b(c);",
@@ -79,6 +83,9 @@ const LINES: &[(Language, &[&str])] = &[
             "let f = |(a, b): (u8, [u8; 2])| { a };",
             r#"let s = "\"" + "\\";"#,
             "#[derive(Debug, Clone(a))]",
+            "#![allow(a)]",
+            "s.split(')').any(|c| ['(', ')'].contains(&c));",
+            r##"f(b')', r#")"#, [']'], /* ) */ '(')"##,
         ],
     ),
     (
@@ -408,7 +415,7 @@ fn a_sign_is_added_where_one_is_missing() {
     check(Rust, "foo(bar(1|), g(2);", &["", ")"], "foo(bar(1)|), g(2);");
     check(Rust, "{ foo(bar(1|) }", &["", ")"], "{ foo(bar(1)|) }");
     check(Rust, "foo(bar(1|) + \"(\");", &["", ")"], "foo(bar(1)| + \"(\");");
-    check(Rust, "a|);", &["", ")"], "a)|);");
+    check(Rust, "a|);", &["", ")"], "a)|;");
     check(C, "#define A (\nb(1|);", &["", ")"], "#define A (\nb(1)|;");
     check(Rust, "a|);", &["", "("], "a(|);");
     check(Rust, "x = foo|) + 1;", &["", "(a"], "x = foo(a|) + 1;");
@@ -423,6 +430,15 @@ fn a_sign_is_added_where_one_is_missing() {
         check(language, "a = \"b'|'\"", &["backspace"], "a = \"b|'\"");
         check(language, "a = \"b\\|\"", &["", "\""], "a = \"b\\\"|\"");
     }
+    // Nor the first quote of a text.
+    check(Rust, "a = b|\"\";", &["", "\""], "a = b\"|\"\";");
+    check(JavaScript, "|\"\";", &["", "\""], "\"|\"\";");
+    // One that is missing in a line does not matter in the lines below.
+    for language in [Python, JavaScript, Rust, C] {
+        check(language, "x = foo(bar(1)\ny = |\n", &["", "g(2)"], "x = foo(bar(1)\ny = g(2)|\n");
+        check(language, "x = foo(bar(1)\ny = g(h(2|)\n", &["", ")"], "x = foo(bar(1)\ny = g(h(2)|)\n");
+    }
+    check(JavaScript, "f(g(() => {\n  a;\n}|);\n", &["", ")"], "f(g(() => {\n  a;\n})|);\n");
     check(Python, "print(\"abc\\|\")", &["", "\""], "print(\"abc\\\"|\")");
     check(JavaScript, "// \"a|\"", &["", "\""], "// \"a\"|\"");
 }
@@ -437,13 +453,13 @@ fn the_other_bracket_can_be_far_away() {
     let near = "a;\n".repeat(5_000);
     check(Rust, &format!("b {{\n{near}  |"), &["", "}"], &format!("b {{\n{near}}}|"));
     check(Rust, &format!("b {{\n{far}  |"), &["", "}"], &format!("b {{\n{far}  }}|"));
-    // Several carets share the search. What the first one does not need is for the second one, but not more.
-    check(Rust, &format!("|\nb {{\n{near}{near}  |"), &["", "}"], &format!("}}|\nb {{\n{near}{near}}}|"));
-    let both = |line| format!("b {{\n{near}{line}\nc {{\n{near}{near}{line}");
-    check(Rust, &both("  |"), &["", "}"], &format!("b {{\n{near}}}|\nc {{\n{near}{near}  }}|"));
-    let comment = |line| format!("{line};\n/*\n{near}{near}{line}");
-    check(Rust, &comment("a |"), &["", "("], &format!("a (|);\n/*\n{near}{near}a (|)"));
-    check(Rust, &format!("/*\n{near}{near}a |"), &["", "("], &format!("/*\n{near}{near}a (|"));
+    // Several carets share the search.
+    let more = "a;\n".repeat(3_000);
+    check(Rust, &format!("|\nb {{\n{more}  |"), &["", "}"], &format!("}}|\nb {{\n{more}}}|"));
+    check(Rust, &format!("|\nb {{\n{near}  |"), &["", "}"], &format!("}}|\nb {{\n{near}  }}|"));
+    let comment = |line| format!("{line};\n/*\n{near}{line}");
+    check(Rust, &comment("a |"), &["", "("], &format!("a (|);\n/*\n{near}a (|)"));
+    check(Rust, &format!("/*\n{near}a |"), &["", "("], &format!("/*\n{near}a (|"));
 
     let lines = "x = 1\n".repeat(10_000);
     check(Python, &format!("y = foo(bar(1|)\n{lines}"), &["", ")"], &format!("y = foo(bar(1)|)\n{lines}"));
@@ -464,11 +480,17 @@ fn the_other_bracket_can_be_far_away() {
     }
 }
 
-/// It takes too long to read such a document for each key. Until another thread has done it, nothing is closed.
+/// It takes too long to read such a document for each key. Until another thread has done it, each line is read alone.
 #[test]
 fn quick_typing_in_a_huge_document_comes_out_as_it_was_typed() {
-    for (language, line) in [(Python, "x = 1\n"), (Rust, "a;\n")] {
-        let far = line.repeat(20_000);
+    let texts = [
+        (Python, "x = 1\n", vec!["print(\"x\")", "\"\"", "f(a.b())", "{ a }", "s = f(\"(\") + 'b'", "f'(' # ("]),
+        (Rust, "a;\n", vec!["f(a.b(), \"(\", '(')", "s.split(')');", "f(r#\")\"#);", "#[a(b)]", "f(r\"\\\", 1)"]),
+        (JavaScript, "a;\n", vec!["f(a.b(\")\"));", "a = <b>c (\"d</b>;"]),
+        (C, "a;\n", vec!["c = 'a' + f('(');", "#define A (("]),
+    ];
+    for (language, line, texts) in texts {
+        let far = line.repeat(8_000);
         let parts = [&*far, &["\n", &*far].concat()];
         let mut screen = open(language, parts);
         let mut check = |text: &str, wanted: &str| {
@@ -478,27 +500,60 @@ fn quick_typing_in_a_huge_document_comes_out_as_it_was_typed() {
             assert_eq!(result, wanted, "{text} in {language:?}");
             type_at_once(&mut screen, far.len()..far.len() + result.len() - 1, "");
         };
-        for text in ["print(\"x\")", "\"\"", "foo(bar[1])", "{ a }", "s = \"a(\" + 'b'"] {
+        for text in texts {
             check(text, &format!("{text}|"));
         }
-        // Letters alone do not change where a text or a bracket is.
-        check("print(", "print(|)");
-        check("print((", "print((|)");
+        // Whoever types slowly gets the closing signs too.
+        check("a(b(", "a(b(|))");
+        check("a(\"", "a(\"|\")");
     }
 }
 
-/// While the other thread reads, the user goes on typing. When it is done, its tree fits if only a word was typed since.
+/// The other thread has read the document before the text in the line was finished, or before a letter changed what it means.
 #[test]
-fn brackets_are_closed_again_without_a_pause_in_typing() {
-    let far = "x = 1\n".repeat(20_000);
+fn quick_typing_after_a_pause_in_a_huge_document_comes_out_as_it_was_typed() {
+    let far = "a;\n".repeat(8_000);
+    for (language, before, slow, quick, after) in [
+        (C, "char c = |;", &["", "'"][..], &["", "a'"][..], "char c = 'a'|;"),
+        (Rust, "let s = |\"C:\\\";", &[], &["", "r", "end left left", "\""], "let s = r\"C:\\\"|;"),
+        (Python, "s = |\"{n}\"", &[], &["", "f", "end left left", "("], "s = f\"{n(|)}\""),
+        (Python, "s = f|\"{n }\"", &[], &["backspace", "", "end left left", "("], "s = \"{n (|}\""),
+        (Python, "| a()", &[], &["", "#", "end left backspace"], "# a|)"),
+        (Python, "|a(", &[], &["", "#", "end enter"], "#a(\n|"),
+    ] {
+        let place = size(px(800.0), px(10.0 * LINE));
+        let mut screen = Screen::with(&format!("{far}{before}\n{far}"), Some(language), place);
+        for steps in [slow, quick] {
+            screen.at_once(|screen, now| {
+                for (number, step) in steps.iter().enumerate() {
+                    if number % 2 == 0 {
+                        step.split(' ').filter(|key| !key.is_empty()).for_each(|key| now.key(screen, key));
+                        continue;
+                    }
+                    now.editor(screen, |editor, window, cx| {
+                        step.chars().for_each(|sign| editor.replace_text_in_range(None, &sign.to_string(), window, cx));
+                    });
+                }
+            });
+        }
+        let [start, end] = around_caret(&screen);
+        let result = format!("{}|{}", &start[far.len()..], &end[..end.len() - far.len() - 1]);
+        assert_eq!(result, after, "{before} in {language:?}");
+    }
+}
+
+/// While the other thread reads, the user goes on typing. Its tree still says that the line begins in a text.
+#[test]
+fn a_text_over_several_lines_is_seen_without_a_pause_in_typing() {
+    let far = "x = 1\n".repeat(8_000);
     let mut screen = open(Python, [&far, &["\n", &*far].concat()]);
-    for sign in ["\"", "a", "\"", " "].into_iter().chain(["b"; 40]).chain(["("]) {
+    for sign in ["\"", "\"", "\"", "\n"].into_iter().chain(["b"; 40]).chain(["("]) {
         screen.before_a_step(|screen, now| {
             now.editor(screen, |editor, window, cx| editor.replace_text_in_range(None, sign, window, cx));
         });
     }
     let [before, behind] = around_caret(&screen);
-    assert!(before.ends_with("bbb(") && behind.starts_with(")\n"), "{:?}", &behind[..2]);
+    assert!(before.ends_with("bbb(") && behind.starts_with("\"\"\"\n"), "{:?}", &behind[..6]);
 }
 
 /// Some of the pieces cut out of finished code go wrong when they are typed again. Mostly, the cut goes through a text: its rest looks
@@ -517,6 +572,39 @@ fn a_piece_that_is_typed_again_comes_out_as_it_was() {
             if result != [&code[..end], &code[end..]].join("|") {
                 wrong += &format!("{language:?} {piece:?} after {:?}\n", &code[start.saturating_sub(20)..start]);
                 screen = open(*language, [code, ""]);
+            }
+        }
+    }
+    assert!(wrong.lines().count() <= 2, "\n{wrong}");
+}
+
+/// The same with a bracket missing somewhere, when one of the next lines is typed again. How many go wrong may only go down.
+#[test]
+fn a_missing_bracket_does_not_matter_in_other_lines() {
+    let mut wrong = String::new();
+    for (language, code) in PIECES.iter().filter(|(language, _)| *language != Html) {
+        for (place, sign) in code.char_indices().filter(|(_, sign)| "()[]{}".contains(*sign)).step_by(2) {
+            let broken = [&code[..place], &code[place + 1..]].concat();
+            let mut screen = open(*language, [&broken, ""]);
+            let mut start = place + broken[place..].find('\n').unwrap_or(0) + 1;
+            for line in broken[start.min(broken.len())..].split_inclusive('\n').take(4) {
+                let text = line.trim();
+                let count_of = |sign: &str| text.matches(sign).count();
+                let is_whole =
+                    [["(", ")"], ["[", "]"], ["{", "}"]].iter().all(|[open, close]| count_of(open) == count_of(close));
+                let begin = start + line.len() - line.trim_start().len();
+                start += line.len();
+                if !is_whole {
+                    continue; // Such as the start of a block, whose end is far away.
+                }
+                type_at_once(&mut screen, begin..begin + text.len(), text);
+                if screen.text() != broken {
+                    wrong += &format!(
+                        "{language:?} {text:?} without {sign} in {:?}\n",
+                        &code[place.saturating_sub(20)..place]
+                    );
+                    screen = open(*language, [&broken, ""]);
+                }
             }
         }
     }

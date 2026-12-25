@@ -217,7 +217,7 @@ impl Editor {
         let (version, text) = (self.document.version(), self.document.text());
         let parsed = cx.background_spawn(async move {
             let text_from = |offset| text.as_bytes().get(offset..).unwrap_or_default();
-            language.parse(text_from, old_tree.as_ref(), Duration::MAX)
+            language.parse(text_from, old_tree.as_ref(), usize::MAX)
         });
         cx.spawn(async move |editor, cx| {
             let tree = parsed.await;

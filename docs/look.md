@@ -80,12 +80,14 @@ Rules for all of it:
 - Backspace between two signs with nothing in them takes both. With only spaces before the caret, it goes back to the level before.
 - Known limits of typing:
   - Code that no language allows can end up with closing signs too many, as in `f(a b "c")`, where a comma is missing.
-  - After `{`, Enter and a line of code, a `}` that is typed in a new line comes on top of the one that is there already. Typed in the line of that one, it does not.
+  - After `{`, `(` or `[`, Enter and a line of code, the closing sign typed in a new line comes on top of the one that is there already. Typed in the line of that one, it does not.
   - In scripts and styles of a page, and in files without colours, nothing is closed.
-  - About 20,000 characters before and behind the caret are searched for the other bracket. If it is farther away, an opening one gets a new one.
+  - 20,000 characters before and behind the caret are searched for the other bracket, or with several carets, each its part of them.
+    If it is farther away, an opening one gets a new one.
   - A quote or accent that a dead key makes closes nothing.
-  - Some very large files, such as a list of 100,000 lines, take a fraction of a second to read again after each bracket, quote or Enter.
-    Until then nothing is closed, and a closing sign steps over the same sign right behind the caret.
+  - Some very large files, such as a list of 100,000 lines, take a fraction of a second to read again after each bracket, quote or Enter. Until then
+    only the line of the caret counts. So an opening bracket gets a closing one even if there is one in a line below, and a text over several
+    lines that was begun a moment ago is not known as one yet.
   - With thousands of carets in broken code, a key can take longer than a moment.
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
   With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.

@@ -92,8 +92,8 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 1. The system gives the typed text to `replace_text_in_range` in [`input`](../crates/ui/src/input.rs). Keys that type nothing, such as arrows,
    take another way: [`keys`](../crates/ui/src/keys.rs) lists what each one does.
-2. `Editor::type_sign` in [`typing`](../crates/ui/src/typing.rs) looks whether it is a bracket or a quote. If so, it reads the code again when that takes at most
-   8 ms, decides what comes with the sign, and calls `Buffer::type_sign`. All other text goes on to `Editor::type_text`,
+2. `Editor::type_sign` in [`typing`](../crates/ui/src/typing.rs) looks whether it is a bracket or a quote. If so, it reads the code again if that is
+   little work, decides what comes with the sign, and calls `Buffer::type_sign`. All other text goes on to `Editor::type_text`,
    which calls `Buffer::insert`. It says whether this belongs to the same undo step as the last edit, because only
    the interface knows how much time passed. From here on, the text is the business of [`Buffer`](../crates/text/src/buffer.rs).
 3. `insert` makes one `Edit` for each caret. Enter becomes the line ending that the document already uses. If the document would grow past
@@ -115,7 +115,8 @@ An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crat
 Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
 
 For a bracket or a quote, `type_sign` first lets `Highlighter::read` in [`highlight`](../crates/ui/src/highlight.rs) read what has changed in the code since
-the last time, for at most 8 ms. If that is too short, the tree from before counts. Then `Highlighter::typed` decides for each caret what the sign does: it
+the last time, but only up to a fixed amount of work. If that is too little, `Highlighter::in_line` reads just the line of the caret and
+asks there. `Highlighter::typed` decides for each caret what the sign does: it
 brings what closes it, steps over the same sign, or moves to the indentation of the line with its opening one. There is no memory of what was closed
 before, so all of that follows from the text and its tree. `Buffer::type_sign`, in the [file of the same name](../crates/text/src/typing.rs) in the `text`
 crate, makes the edits. Enter works in the same way: `line_break` says whether the new line goes deeper, and `Buffer::insert_line_break` does it.
