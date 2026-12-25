@@ -385,6 +385,7 @@ fn a_sign_is_added_where_one_is_missing() {
     check(Rust, "foo(bar(1|), g(2));", &["", ")"], "foo(bar(1)|, g(2));");
     check(Rust, "foo(bar(1|), g(2);", &["", ")"], "foo(bar(1)|), g(2);");
     check(Rust, "{ foo(bar(1|) }", &["", ")"], "{ foo(bar(1)|) }");
+    check(Rust, "foo(bar(1|) + \"(\");", &["", ")"], "foo(bar(1)| + \"(\");");
     check(Rust, "a|);", &["", ")"], "a)|);");
     check(JavaScript, "a = \"b '|' c\";", &["", "'"], "a = \"b ''|' c\";");
     check(JavaScript, "// \"a|\"", &["", "\""], "// \"a\"|\"");

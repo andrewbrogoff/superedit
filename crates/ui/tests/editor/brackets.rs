@@ -96,6 +96,7 @@ fn a_closing_bracket_goes_back_to_the_line_of_its_opening_one() {
     check(JavaScript, "]", "  a = ‹\n      b‹1›,\n      |\n", "  a = ‹\n      b‹1›,\n  ›|\n");
     // A selection is replaced, and each caret has its own bracket.
     check(Rust, "}", "a {\n    [b|\n  c {\n    |\n", "a {\n}|\n  c {\n  }|\n");
+    check(Rust, "}", "a {\n    |\"b\"\n", "a {\n}|\"b\"\n");
     // Brackets in strings and comments do not count.
     check(Rust, "}", "  a {\n    \"{\"; '{' // {\n    |\n", "  a {\n    \"{\"; '{' // {\n  }|\n");
 }
