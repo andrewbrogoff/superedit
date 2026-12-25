@@ -123,7 +123,7 @@ impl Buffer {
     pub fn undo(&mut self) -> Option<Change>;
     pub fn redo(&mut self) -> Option<Change>;
     pub fn cancel(&mut self) -> Option<Change>;      // undo that cannot be redone, for a cancelled composition
-    pub fn mark_saved(&mut self, version: u64);      // an older version than the current one leaves the buffer dirty
+    pub fn mark_saved(&mut self, state: u64);        // the state of an older text than the current one leaves the buffer dirty
     pub fn is_dirty(&self) -> bool;                  // by history position, so undoing to the saved state is clean
 }
 ```

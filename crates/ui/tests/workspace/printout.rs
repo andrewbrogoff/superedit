@@ -155,6 +155,19 @@ fn output_goes_on_if_the_panel_is_hidden_during_a_selection() {
     print(&fake, &mut screen, "second\n");
     screen.press("alt-5").wait(PAUSE);
     assert_eq!(copied(&mut screen, "ctrl-a"), "first\nsecond\n");
+
+    // In a narrow window, a stop hides it too.
+    screen.cx.simulate_resize(size(px(600.0), px(500.0)));
+    let start = screen.cx.debug_bounds("printout").unwrap().origin + point(px(19.0), px(10.0));
+    screen.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    fake.say(Event::Stopped { thread: 1, reason: "breakpoint".into() }, &mut screen);
+    let frame = Frame { id: 1, name: "main".into(), place: None };
+    fake.answer_debugging(Ok(Response::Frames(vec![frame])), &mut screen);
+    assert!(!screen.sees("printout"));
+    screen.cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+    print(&fake, &mut screen, "third\n");
+    screen.click("button:Show output");
+    assert_eq!(copied(&mut screen, "ctrl-a"), "first\nsecond\nthird\n");
 }
 
 #[test]

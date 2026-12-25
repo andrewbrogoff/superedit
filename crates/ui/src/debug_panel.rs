@@ -76,12 +76,17 @@ impl Workspace {
             self.hide_debug_panel(&HidePanel, window, cx);
         } else if self.store.is_some() {
             self.show_debug_panel(cx);
-            let editor = self.debug_panel.printout.read(cx).editor.clone();
-            editor.update(cx, |editor, _| editor.drag = None); // The mouse button may have been released while it was hidden.
-            let printout = editor.focus_handle(cx);
+            self.end_selecting(cx);
+            let printout = self.debug_panel.printout.read(cx).editor.focus_handle(cx);
             let focus = if self.paused.shown.frames.is_empty() { &printout } else { &self.debug_panel.focus };
             window.focus(focus, cx);
         }
+    }
+
+    /// Must be called when the output comes back or goes away. While it is hidden, it does not see that the mouse button is released.
+    fn end_selecting(&self, cx: &mut Context<Self>) {
+        let editor = self.debug_panel.printout.read(cx).editor.clone();
+        editor.update(cx, |editor, _| editor.drag = None);
     }
 
     /// There is one place below the text.
@@ -198,6 +203,9 @@ impl Workspace {
         let has_lists = is_paused && (is_wide || !self.debug_panel.prefers_output);
         let has_output = is_wide || !has_lists;
         self.keep_keyboard(has_lists, has_output, window, cx);
+        if !has_output {
+            self.end_selecting(cx);
+        }
         let border = rgb(theme(cx).border);
         let lists = div().flex_1().min_h_0().flex().when(has_lists, |lists| {
             let stack = div()

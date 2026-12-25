@@ -86,7 +86,7 @@ fn typing_after_the_caret_moved_is_a_new_step_even_if_asked_to_join() {
     let interruptions: [Interruption; 4] = [
         |buffer| buffer.move_selections(Motion::Left, false),
         |buffer| buffer.set_selections(vec![caret(0)]).unwrap(),
-        |buffer| buffer.mark_saved(buffer.version()),
+        |buffer| buffer.mark_saved(buffer.state()),
         |buffer| {
             buffer.undo();
             buffer.redo();

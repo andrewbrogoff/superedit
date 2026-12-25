@@ -228,7 +228,7 @@ fn a_new_document_can_have_them_and_keeps_them_when_it_gets_a_place() {
 /// Until the text of the new document is there, the file keeps its own.
 #[test]
 fn a_file_whose_text_is_not_replaced_keeps_them() {
-    for answer in ["Cancel", "Use theirs"] {
+    for answer in ["Cancel", "Use theirs", "Discard"] {
         let (fake, mut screen) = open(CODE);
         click_number(&mut screen, 1);
         screen.press("ctrl-f4");
@@ -236,9 +236,13 @@ fn a_file_whose_text_is_not_replaced_keeps_them() {
         screen.press("alt-insert").type_text("x").press("ctrl-s");
         screen.cx.simulate_new_path_selection(|_| Some(crate::fake::path("a.py").into()));
         fake.work(&mut screen);
-        screen.click("button:Choose").click(&format!("button:{answer}"));
+        if answer == "Discard" {
+            screen.press("ctrl-f8 ctrl-f4").click("button:Discard");
+        } else {
+            screen.click("button:Choose").click(&format!("button:{answer}"));
+        }
         fake.work(&mut screen);
-        if answer == "Cancel" {
+        if answer != "Use theirs" {
             screen.double_click("tree:a.py");
             fake.work(&mut screen);
         }

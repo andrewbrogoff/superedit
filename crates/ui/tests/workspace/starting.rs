@@ -738,6 +738,15 @@ fn what_is_typed_during_the_start_is_not_in_the_program() {
     assert!(screen.sees(&format!("{CHANGED}main.py")));
     screen.press("ctrl-z").shows("xone\ntwo\nthree\n");
     assert!(!screen.sees(&format!("{CHANGED}main.py")), "the program has this text");
+
+    // Undo can have made the text that is saved, too.
+    screen.press(STOP);
+    fake.work(&mut screen);
+    screen.type_text("y").press("right left").type_text("z").press("ctrl-z").press(START).press("enter");
+    fake.work(&mut screen);
+    assert!(screen.sees(&format!("{CHANGED}main.py")));
+    screen.press("ctrl-z").shows("xyone\ntwo\nthree\n");
+    assert!(!screen.sees(&format!("{CHANGED}main.py")), "the program has this text");
 }
 
 #[test]

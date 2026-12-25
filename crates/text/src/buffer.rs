@@ -406,17 +406,15 @@ impl Buffer {
 
 /// Knowing whether the text is on disk.
 impl Buffer {
-    /// Records that this version is now on disk. If the text was edited since, the document stays dirty.
+    /// Records that the text with this [`Buffer::state`] is now on disk. If the text was edited since, the document stays dirty.
     ///
     /// Typing after this starts a new undo step, so that undo can return to exactly what was saved.
-    /// If undo or redo made this version and the text changed again since, coming back to it does not make the document clean.
-    pub fn mark_saved(&mut self, version: u64) {
-        self.saved = if version == self.version { self.state() } else { version };
+    pub fn mark_saved(&mut self, state: u64) {
+        self.saved = state;
         self.burst_over = true;
     }
 
     /// Whether the text differs from the one on disk. Undoing or redoing back to the saved text makes it clean again.
-    /// The exception is a late save of a version that undo or redo made, see [`Buffer::mark_saved`]: it stays dirty, which is safe.
     pub fn is_dirty(&self) -> bool {
         self.state() != self.saved
     }
