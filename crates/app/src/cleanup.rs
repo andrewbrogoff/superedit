@@ -5,8 +5,8 @@
 //! (`connection.rs`), and the backend, as its last act, if the interface did.
 //!
 //! On Linux and macOS programs form groups, and a whole group can be killed at once. A program belongs to the group of the one that
-//! started it, unless it leaves. So two groups hold everything: the backend's own, and that of the debugged program, because
-//! debugpy and lldb-dap give it a group of its own. These can escape there:
+//! started it, unless it leaves. So two groups hold everything: the backend's own, and that of the debugged program. debugpy and
+//! lldb-dap give it a group of its own, and js-debug shares one with it. These can escape there:
 //!
 //! - a program in yet another group, if the tool that started it had to be killed. rust-analyzer does this with Cargo, but
 //!   it ends when it is asked to, and ends Cargo first;
@@ -15,7 +15,8 @@
 //!   stranger;
 //! - in the same way, the debugged program of a backend that someone started by hand, because that has no session of its own;
 //! - what a debugged program has started, if the program ends by itself. That is as in a terminal;
-//! - a debugged program whose start the interface has not heard of when the backend dies, if its debugger had to be killed;
+//! - a debugged program whose start the interface has not heard of when the backend dies, if its debugger had to be killed. For
+//!   JavaScript that is only the moment in which js-debug itself starts;
 //! - a tool that does not end when asked, if both our processes are killed within the same two seconds. If the user closes the
 //!   window in that time, `finish_cleanup` waits. On macOS closing it ends the process before that.
 //!

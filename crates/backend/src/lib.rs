@@ -86,7 +86,8 @@ fn write_messages(mut output: impl FnMut(&ToUi) -> io::Result<()>, messages: Rec
 struct Dispatcher {
     files: Worker,
     git: Worker,
-    debug: Sender<(u64, DebugRequest)>,
+    /// `None` tells the debugger that another folder is opened.
+    debug: Sender<Option<(u64, PathBuf, DebugRequest)>>,
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
@@ -140,6 +141,7 @@ impl Dispatcher {
     fn open_folder(&mut self, id: u64, path: String, trusted: bool) {
         let folder = PathBuf::from(path);
         self.trusted_folder = trusted.then(|| folder.clone());
+        self.debug.send(None).expect(WORKER_CRASHED);
         self.language.open_folder(&folder, trusted);
         // The old watching ends first. Only news that is being sent at this moment can still arrive after the answer.
         self.watch = None;
@@ -154,7 +156,7 @@ impl Dispatcher {
         };
         match body {
             Request::Git(request) => self.git.run(id, move || git::run(&folder, request)),
-            Request::Debug(request) => self.debug.send((id, request)).expect(WORKER_CRASHED),
+            Request::Debug(request) => self.debug.send(Some((id, folder, request))).expect(WORKER_CRASHED),
             Request::Language { at, ask } => {
                 if let Err(failure) = self.language.ask(id, at, ask) {
                     self.files.run(id, || Err(failure));

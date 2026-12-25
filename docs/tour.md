@@ -10,7 +10,7 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The backend uses language servers and Git, but the window does not ask them anything yet. The backend cannot use debuggers yet. The crate for them is ready.
+The backend uses language servers, Git and debuggers, but the window does not ask them anything yet.
 
 ## Starting the program
 
@@ -208,25 +208,30 @@ and the interface hears `GitChanged`. The panel for Git, which comes later, will
 
 ## Debugging a program
 
-The backend will call this crate when the user starts the debugger. It already works on its own.
-
-1. [`Session::launch`](../crates/dap/src/session.rs) starts a debug adapter, which is a separate program that does the real debugging:
-   debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. [`Process`](../crates/dap/src/adapter.rs) starts it and connects to it.
-2. `Debugger::start` introduces us, asks for the launch, sends the breakpoints and lets the program run. js-debug needs a second
-   connection for the program itself, so there this happens twice. `launch` returns once the program runs, or gives the reason why it cannot.
-3. From then on a thread owns everything and carries out one request at a time in `Debugger::carry_out`: it asks the adapter and waits.
+1. The interface sends `Launch` with the program and its breakpoints. The debugger's thread in the backend runs
+   [`debug`](../crates/backend/src/debug.rs). `find_adapter` sees by the ending of the name which debug adapter is needed. That is a separate
+   program that does the real debugging: debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. If it is not there, the answer
+   says how to get it. A Python program has its libraries in an environment, mostly its project's `.venv`, and `find_python` finds the Python in there.
+   If another program is being debugged, the answer is a refusal.
+2. [`Session::launch`](../crates/dap/src/session.rs) starts a thread that owns everything about this program, and returns at once. So `Stop`, or
+   another folder, can end a slow start. [`Process`](../crates/dap/src/adapter.rs) starts the adapter and connects to it.
+3. `Debugger::start` introduces us, asks for the launch, sends the breakpoints and lets the program run. js-debug needs a second
+   connection for the program itself, so there this happens twice. `Launch` is answered once the program runs, or with the reason why it cannot.
+   From then on the thread carries out one request at a time in `Debugger::carry_out`: it asks the adapter and waits.
    [`replies`](../crates/dap/src/replies.rs) turns the answer into our own types, and lines counted from one into lines counted from zero.
 4. When the program reaches a breakpoint, the adapter sends an event, and `Debugger::handle_event` passes it on as `Event::Stopped`. The interface then
    asks for the stack, the scopes of a frame, and the variables in them.
 5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.
    A program that has to be ended takes along what it has started. One that ends by itself may leave something running, as in a terminal.
-   There is one gap: js-debug never says which process it started, so if js-debug itself hangs, that program can live on.
+   js-debug never says which process it started, so it shares a process group with its program, and `Process::kill_program` ends both.
 
 ## Inside the backend
 
 1. [`run`](../crates/backend/src/lib.rs) reads one message after the other. The `Dispatcher` gives each to the thread that does that kind
    of work and never waits for it. So the backend always notices when the interface goes away.
 2. Requests to language servers, Git and the debugger can run code from the opened folder. The dispatcher refuses them until the user trusts it.
+   When another folder is opened, or the same one without trust, the language servers and the debugged program are stopped, and their open
+   questions are answered with that reason. Git still finishes what it was asked before. The answer to `OpenFolder` waits for none of this.
 3. All answers go through one queue to the writer thread, which puts them on the pipe.
 4. When the pipe from the interface ends, every thread finishes its work. After three seconds the backend stops waiting for them. Then `run_backend`
    ends what is left.

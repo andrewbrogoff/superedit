@@ -31,6 +31,19 @@ pub fn start_backend(path: Option<&Path>, change: impl FnOnce(&mut Command)) -> 
     (child, interface)
 }
 
+/// Waits for language servers to be started. They find the test by the port of this address, which `FAKE_SERVER_PORT` must tell them.
+pub fn fake_servers() -> (SocketAddr, Receiver<Fake>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, connections) = channel();
+    thread::spawn(move || {
+        for connection in listener.incoming() {
+            let _ = sender.send(Fake::new(connection.unwrap()));
+        }
+    });
+    (address, connections)
+}
+
 /// The interface, and what is around it.
 pub struct Editor {
     pub interface: Interface,
@@ -56,14 +69,7 @@ impl Editor {
         fs::create_dir(&folder).unwrap();
         fs::create_dir(&programs).unwrap();
 
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let (sender, connections) = channel();
-        thread::spawn(move || {
-            for connection in listener.incoming() {
-                let _ = sender.send(Fake::new(connection.unwrap()));
-            }
-        });
+        let (address, connections) = fake_servers();
         let (backend, interface) = start_backend(Some(&programs), |command| {
             command.env("FAKE_SERVER_PORT", address.port().to_string());
         });
@@ -80,7 +86,7 @@ impl Editor {
     }
 
     pub fn install(&self, name: &str) {
-        fs::hard_link(PROGRAM, self.program(name)).unwrap();
+        Fake::install(&self.programs, name);
     }
 
     pub fn program(&self, name: &str) -> PathBuf {
@@ -180,6 +186,13 @@ pub struct Fake {
 }
 
 impl Fake {
+    /// Puts a language server with this name into a folder.
+    pub fn install(folder: &Path, name: &str) -> PathBuf {
+        let program = folder.join(format!("{name}{EXE_SUFFIX}"));
+        fs::hard_link(PROGRAM, &program).unwrap();
+        program
+    }
+
     fn new(output: TcpStream) -> Self {
         output.set_read_timeout(Some(PATIENCE)).unwrap();
         let mut input = BufReader::new(output.try_clone().unwrap());

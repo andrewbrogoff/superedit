@@ -275,7 +275,7 @@ fn group_exists(group: &str) -> bool {
 }
 
 /// Ends a process at once, as the system does when it runs out of memory.
-pub fn kill(process: &str) {
+fn kill(process: &str) {
     let (program, args) =
         if cfg!(windows) { ("taskkill", ["/F", "/PID", process]) } else { ("kill", ["-s", "KILL", process]) };
     assert!(Command::new(program).args(args).stdout(Stdio::null()).status().unwrap().success());
