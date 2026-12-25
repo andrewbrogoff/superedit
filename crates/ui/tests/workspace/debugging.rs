@@ -4,11 +4,12 @@
 //! `ci/install-debuggers.sh` installs them. A missing one fails the tests.
 
 use crate::breakpoints::click_number;
-use crate::real::Story;
+use crate::real::{PATIENCE, Story};
 use crate::screen::empty_folder;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::{env, fs};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
 
 #[test]
 fn python() {
@@ -157,7 +158,12 @@ fn script(source: &str) {
     story.screen.click("button:Stop");
     nothing_is_left(&mut story);
     story.end();
-    fs::remove_dir_all(folder).unwrap();
+    // The language server works in the folder until the backend has ended it, and Windows deletes no folder that is in use.
+    let start = Instant::now();
+    while let Err(error) = fs::remove_dir_all(&folder) {
+        assert!(start.elapsed() < PATIENCE, "{error}");
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Waits until no debugger and no debugged program is left. Language servers may stay: they belong to the open folder.

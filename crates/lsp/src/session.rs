@@ -816,7 +816,9 @@ impl Session {
         let problems = self.problems.entry(address.to_owned()).or_default();
         change(problems);
         let mut items = problems.sent.clone();
-        if let Some(old) = &problems.saved_text {
+        if let Some(old) = &problems.saved_text
+            && !items.is_empty()
+        {
             let new = document.map(|document| Cow::from(&document.text)).or_else(|| saved_text(address).map(Cow::from));
             items = change::follow(items, old, new.as_deref().unwrap_or(old));
         }

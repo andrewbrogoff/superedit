@@ -178,6 +178,36 @@ pub fn run(bytes: &[u8]) {
     assert_eq!(buffer.text(), end, "redoing everything");
 }
 
+/// Compares [`Buffer::select_and_edit`] with the two steps that it stands for.
+fn select_and_edit(
+    choices: &mut Choices,
+    buffer: &mut Buffer,
+    model: &mut Model,
+    before: Vec<Selection>,
+    edits: Vec<Edit>,
+) {
+    let selections: Vec<_> = (0..choices.byte() % 4)
+        .map(|_| Selection { anchor: choices.offset(&model.text), head: choices.offset(&model.text) })
+        .collect();
+    let mut other = Buffer::new(&model.text).unwrap();
+    other.set_selections(before.clone()).unwrap();
+    let in_two_steps = other
+        .set_selections(selections.clone())
+        .and_then(|()| other.edit(edits.clone(), Group::New).map(|change| change.edits));
+    match buffer.select_and_edit(selections, edits) {
+        Ok(change) => {
+            assert_eq!(Ok(&change.edits), in_two_steps.as_ref());
+            assert_eq!(buffer.selections(), other.selections());
+            model.record(buffer, &change, before, false);
+            // As in the window, typing does not join this step.
+            buffer.set_selections(buffer.selections().to_vec()).unwrap();
+            model.burst_over = true;
+            model.moves.clear();
+        }
+        Err(_) => assert!(in_two_steps.is_err()),
+    }
+}
+
 fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
     let before = buffer.selections().to_vec();
     if model.moves.is_empty() {
@@ -238,7 +268,11 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
             sorted.sort_by_key(|edit| (edit.range.start, edit.range.end));
             let valid = edits.iter().all(|edit| model.text.get(edit.range.clone()).is_some())
                 && sorted.is_sorted_by(|one, next| one.range.end <= next.range.start);
-            let puts_carets = choices.byte().is_multiple_of(2);
+            let way = choices.byte() % 3;
+            let puts_carets = way == 0;
+            if way == 2 {
+                return select_and_edit(choices, buffer, model, before, edits);
+            }
             let result = if puts_carets { buffer.replace(edits, group) } else { buffer.edit(edits, group) };
             match result {
                 Ok(change) => {

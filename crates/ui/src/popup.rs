@@ -214,6 +214,7 @@ impl Workspace {
     }
 
     fn take_chosen(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_old_popup(window, cx); // A click can come after the caret has moved and before the next drawing.
         let Some(Popup { content, chosen, .. }) = self.popup.take() else { return cx.propagate() };
         cx.notify();
         match content {

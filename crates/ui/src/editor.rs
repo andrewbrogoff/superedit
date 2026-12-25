@@ -81,7 +81,7 @@ pub(crate) struct Edited(pub Change);
 
 impl EventEmitter<Edited> for Editor {}
 
-/// Tells the workspace that the user has edited at the carets with a key. This comes after [`Edited`].
+/// Tells the workspace that the user has edited at the carets with a key or an input method. This comes after [`Edited`].
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Typed {
     Text,

@@ -13,8 +13,8 @@ use crate::popup::{Content, Popup, Spot};
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, EntityId, Window};
 use protocol::{Completion, Failure, LanguageAsk, Response};
-use std::collections::HashSet;
-use text::{Edit, Group, MAX_BYTES};
+use std::{cmp::Ordering, collections::HashSet, ops::Range};
+use text::{Edit, MAX_BYTES};
 
 /// The questions that are still to be asked.
 #[derive(Default)]
@@ -37,8 +37,9 @@ pub(crate) struct Suggestions {
     asked_at: usize,
     /// How long the text was then.
     asked_length: usize,
-    /// Where the name starts that is to be completed.
+    /// Where the name starts that is to be completed, and what it was then.
     name_start: usize,
+    asked_name: String,
     all: Vec<Suggestion>,
     /// What to show, as positions in `all`. The best is the first.
     fitting: Vec<usize>,
@@ -47,7 +48,7 @@ pub(crate) struct Suggestions {
 struct Suggestion {
     label: String,
     detail: String,
-    /// In the text that the question was asked about.
+    /// In the text that the question was asked about, from top to bottom.
     edits: Vec<Edit>,
     /// Which of the edits is the one at the caret. Another one can add an import.
     main: usize,
@@ -56,28 +57,28 @@ struct Suggestion {
 impl Suggestions {
     /// Takes in an answer about the text as it is now.
     fn new(found: Vec<Completion>, name: &str, at: usize, document: &Document) -> Self {
+        let name_start = at - name.len();
         let suggestion = |Completion { label, detail, edits }| {
             let edits: Option<Vec<_>> = edits.into_iter().map(|edit| edit_of(document, edit)).collect();
-            let edits = edits?;
-            let mut places: Vec<_> = edits.iter().map(|edit| (edit.range.start, edit.range.end)).collect();
-            places.sort();
-            if places.windows(2).any(|pair| pair[0].1 > pair[1].0) {
-                return None; // Such edits cannot all be made.
-            }
+            let edits = document.check_edits(edits?).ok()?;
             let main = edits.iter().rposition(|edit| edit.range.start <= at && at <= edit.range.end)?;
             let detail = detail.unwrap_or_default();
             Some(Suggestion { label, detail, edits, main })
         };
         let all = found.into_iter().filter_map(suggestion).collect();
-        let (asked_length, name_start) = (document.len(), at - name.len());
-        let mut suggestions = Self { asked_at: at, asked_length, name_start, all, fitting: Vec::new() };
+        let (asked_length, asked_name) = (document.len(), name.into());
+        let mut suggestions = Self { asked_at: at, asked_length, name_start, asked_name, all, fitting: Vec::new() };
         suggestions.filter(name);
         suggestions
     }
 
     /// Keeps what fits a name. What fits equally well stays in the order of the server.
     fn filter(&mut self, name: &str) {
-        let fits = self.all.iter().enumerate().filter_map(|(index, one)| Some((fit(&one.label, name)?, index)));
+        // An edit that starts inside the name needs the letters before it.
+        let kept = self.asked_name.bytes().zip(name.bytes()).take_while(|(asked, now)| asked == now).count();
+        let can_be_made = |one: &Suggestion| one.edits[one.main].range.start <= self.name_start + kept;
+        let all = self.all.iter().enumerate().filter(|(_, one)| can_be_made(one));
+        let fits = all.filter_map(|(index, one)| Some((fit(&one.label, name)?, index)));
         let mut fits: Vec<_> = fits.collect();
         fits.sort();
         self.fitting = fits.into_iter().map(|(_, index)| index).collect();
@@ -285,7 +286,7 @@ impl Workspace {
 impl Editor {
     /// Makes the edits of a suggestion as one undo step. Returns false if they would change nothing.
     ///
-    /// Other carets get the same text if the same name is before them. The import is added only once.
+    /// Other carets get the same text if they are at the same place in the same name. The import is added only once.
     fn complete(
         &mut self,
         suggestion: &Suggestion,
@@ -295,44 +296,62 @@ impl Editor {
     ) -> bool {
         let document = &self.document;
         let at = self.lead().head;
-        // What was typed since the question moved everything behind it.
-        let moved = |offset: usize| if offset < asked_at { offset } else { offset - asked_at + at };
-        let edit_now = |edit: &Edit| {
-            let range = moved(edit.range.start)..moved(edit.range.end);
-            Edit { range, insert: document.with_line_endings(&edit.insert) }
+        // What was typed since the question belongs to the main edit, and moved everything behind it.
+        let moved = |offset: usize| offset + at - asked_at;
+        let edit_now = |(index, Edit { range, insert }): (usize, &Edit)| {
+            let range = match index.cmp(&suggestion.main) {
+                Ordering::Less => range.clone(),
+                Ordering::Equal => range.start..moved(range.end),
+                Ordering::Greater => moved(range.start)..moved(range.end),
+            };
+            Edit { range, insert: document.with_line_endings(insert) }
         };
-        let mut edits: Vec<_> = suggestion.edits.iter().map(edit_now).collect();
-        let main = &mut edits[suggestion.main];
-        main.range.start = suggestion.edits[suggestion.main].range.start.min(at); // It replaces what was typed since.
-        let main = main.clone();
+        let mut edits: Vec<_> = suggestion.edits.iter().enumerate().map(edit_now).collect();
+        let main = edits[suggestion.main].clone();
         if edits.iter().all(|edit| document.slice(edit.range.clone()).as_ref() == Some(&edit.insert)) {
             return false;
         }
 
-        let selections = document.selections();
-        if main.insert.len().saturating_mul(selections.len()) > MAX_BYTES {
-            self.finish_single_edit(None, window, cx); // Before it is copied for each caret.
-            return true;
-        }
+        // An import is a line of its own. If anything else in this line changes, all of it is about this place only, such as `if x {}`
+        // for `x.if`, which also deletes the `x.` before the name.
+        let line = self.line_of(at);
+        let line_start = self.whole_line(line).start;
+        let is_above =
+            |Edit { range, insert }: &Edit| range.end < line_start || range.end == line_start && insert.ends_with('\n');
+        let is_here = |edit: &Edit| !is_above(edit) && self.line_of(edit.range.start) <= line;
+        let is_about_name = !edits.iter().enumerate().any(|(index, edit)| index != suggestion.main && is_here(edit));
         let old = document.slice(main.range.clone());
-        let mut carets = selections.to_vec();
-        let given = edits.len();
+        let in_name = |caret: usize| {
+            let name = self.name_at(caret);
+            (caret - name.start, document.slice(name))
+        };
+        let main_in_name = in_name(at);
+        let mut carets = document.selections().to_vec();
+        let mut places: Vec<Range<usize>> = Vec::new();
         for selection in &mut carets {
             let (before, after) = (at - main.range.start, main.range.end - at);
             let Some(start) = selection.head.checked_sub(before) else { continue };
             let range = start..selection.head + after;
-            // The carets are sorted, so of the edits at other carets only the last one can reach this one.
-            let mut near = edits[..given].iter().chain(edits.last());
-            let is_free = near.all(|edit| edit.range.end <= range.start || range.end <= edit.range.start);
-            if selection.head == at {
-                *selection = caret(main.range.end);
-            } else if selection.anchor == selection.head && is_free && document.slice(range.clone()) == old {
+            // The carets are sorted, so of the places so far only the last one can reach this one.
+            let mut near = edits.iter().map(|edit| &edit.range).chain(places.last());
+            let is_free = near.all(|near| near.end <= range.start || range.end <= near.start);
+            let is_same = is_about_name
+                && selection.anchor == selection.head
+                && is_free
+                && document.slice(range.clone()) == old
+                && in_name(selection.head) == main_in_name;
+            if selection.head == at || is_same {
                 *selection = caret(range.end);
-                edits.push(Edit { range, insert: main.insert.clone() });
+                places.push(range);
             }
         }
-        self.select(carets);
-        let change = self.document.edit(|buffer| buffer.edit(edits, Group::New).ok());
+        if main.insert.len().saturating_mul(places.len()) > MAX_BYTES {
+            self.finish_single_edit(None, window, cx); // Before it is copied for each caret.
+            return true;
+        }
+        edits.remove(suggestion.main);
+        edits.extend(places.into_iter().map(|range| Edit { range, insert: main.insert.clone() }));
+        let change = self.document.edit(|buffer| buffer.select_and_edit(carets, edits).ok());
         self.finish_single_edit(change, window, cx);
         true
     }

@@ -207,6 +207,18 @@ impl Buffer {
         Ok(self.commit(edits, carets, group))
     }
 
+    /// Like [`Buffer::set_selections`] and then [`Buffer::edit`], as one step: undo brings back the selections from before both.
+    pub fn select_and_edit(&mut self, selections: Vec<Selection>, edits: Vec<Edit>) -> Result<Change, EditError> {
+        let edits = self.check_edits(edits)?;
+        let before = self.selections.clone();
+        self.set_selections(selections)?;
+        let change = self.commit(edits, self.selections.clone(), Group::New);
+        if !change.edits.is_empty() {
+            self.undo.last_mut().expect("the edit made one").selections_before = before;
+        }
+        Ok(change)
+    }
+
     /// Like [`Buffer::edit`] as a step of its own, but says where the selections are in the new text. Redo brings these back.
     pub(crate) fn edit_and_select(
         &mut self,
@@ -223,7 +235,7 @@ impl Buffer {
     }
 
     /// Sorts edits, and refuses them if they cannot all be made.
-    pub(crate) fn check_edits(&self, mut edits: Vec<Edit>) -> Result<Vec<Edit>, EditError> {
+    pub fn check_edits(&self, mut edits: Vec<Edit>) -> Result<Vec<Edit>, EditError> {
         for Edit { range, .. } in &edits {
             if range.start > range.end {
                 return Err(EditError::OutOfBounds);
