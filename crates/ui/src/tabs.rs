@@ -3,6 +3,7 @@
 use crate::button::{button, choosable, sign_button};
 use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
+use crate::font::window_font;
 use crate::icon::{BACK, icon};
 use crate::keys::{self, CloseTab, FilesPanel, GoBack, NextButton, NextTab, PreviousButton, PreviousTab};
 use crate::staging::Difference;
@@ -86,6 +87,7 @@ impl Render for Workspace {
             .flex_col()
             .bg(rgb(theme.panel))
             .text_color(rgb(theme.text))
+            .font(window_font(cx))
             .text_size(px(13.0))
             .key_context(keys::WORKSPACE)
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.

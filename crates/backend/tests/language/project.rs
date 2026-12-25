@@ -1,4 +1,4 @@
-//! A small project for each of the five real language servers. The tests of the backend and of the window work in the same ones.
+//! A small project for each language. The tests of the backend and of the window work in the same ones.
 
 use std::path::PathBuf;
 use std::{env, fs, process};
@@ -14,9 +14,10 @@ pub struct Project {
     pub wrong: &'static str,
 }
 
+/// Ruff looks at it too. It wants an empty line after the imports.
 pub const PYTHON: Project = Project {
     server: "ty",
-    files: &[("a.py", "def foo(): return 1\n"), ("sub/b.py", "from a import foo\nfoo()\n")],
+    files: &[("a.py", "def foo(): return 1\n"), ("sub/b.py", "from a import foo\n\nfoo()\n")],
     definition: "a.py",
     user: "sub/b.py",
     wrong: "x: str = 1\n",

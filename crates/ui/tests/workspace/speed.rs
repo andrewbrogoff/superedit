@@ -29,7 +29,7 @@ fn open(fake: &Fake) -> (HeadlessAppContext, AnyWindowHandle) {
     let platform = gpui_platform::current_platform(true);
     let mut cx = HeadlessAppContext::with_platform(platform.text_system(), Arc::new(()), || Ok(None));
     cx.update(ui::bind_keys);
-    cx.update(|cx| ui::load_font(cx));
+    cx.update(|cx| ui::load_fonts(cx));
     let connect = fake.connect();
     let window = cx.open_window(size(px(1920.0), px(1200.0)), |window, cx| {
         gpui::AppContext::new(cx, |cx| {

@@ -23,7 +23,7 @@ and [docs/plan.md](docs/plan.md) says what comes in which phase and which promis
 rustup installs the right Rust by itself. On Ubuntu, install the packages that `LINUX_PACKAGES` lists in
 [ci.yml](.github/workflows/ci.yml). macOS needs Xcode, and Windows needs the Visual Studio C++ build tools.
 The tests of `dap` and `backend` run real debuggers, which `ci/install-debuggers.sh FOLDER` downloads. It prints what to set so the tests find them.
-The tests of `lsp` and `backend` talk to five real language servers, which `ci/install-language-servers.sh FOLDER` installs.
+The tests of `lsp` and `backend` talk to six real language servers, which `ci/install-language-servers.sh FOLDER` installs.
 
 ## Commands
 

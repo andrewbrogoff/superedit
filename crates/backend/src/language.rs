@@ -1,13 +1,13 @@
 //! Passes on what happens in the editor and on the disk to the language servers, so that they can answer questions about code.
 //!
-//! Each language has a [`Server`](server::Server) with a thread of its own, because a server can need two seconds to stop, and
-//! the other languages must not wait for that. What a thread has not taken yet stands in its [`Inbox`]. Putting something
-//! there never waits.
+//! Each language server has a [`Server`](server::Server) with a thread of its own, because it can need two seconds to stop, and
+//! the others must not wait for that. Python has two of them: ty is asked questions, and Ruff only looks for problems.
+//! What a thread has not taken yet stands in its [`Inbox`]. Putting something there never waits.
 
 mod known_files;
 mod server;
 
-use protocol::{Failure, LanguageAsk, Place, Snapshot, ToUi};
+use protocol::{Failure, LanguageAsk, Place, Snapshot, ToUi, language_servers};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -15,64 +15,54 @@ use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
-/// How to start the server for one language.
+/// How to start a language server. `language_servers` in the crate `protocol` says which files it is for.
 struct Tool {
     name: &'static str,
     args: &'static [&'static str],
-    /// The files it is for, by the endings of their names.
-    endings: &'static [&'static str],
     /// What to do if it is missing.
     how_to_install: &'static str,
 }
 
 /// The opening note of the crate `lsp` says why the arguments must be these.
-const TOOLS: [Tool; 5] = [
+const TOOLS: [Tool; 6] = [
+    Tool { name: "ty", args: &["server"], how_to_install: "Install it with `uv tool install ty` or `pip install ty`." },
     Tool {
-        name: "ty",
+        name: "ruff",
         args: &["server"],
-        endings: &["py", "pyi"],
-        how_to_install: "Install it with `uv tool install ty` or `pip install ty`.",
+        how_to_install: "Install it with `uv tool install ruff` or `pip install ruff`.",
     },
     Tool {
         name: "tsc",
         args: &["--lsp", "--stdio"],
-        endings: &["js", "mjs", "cjs", "jsx"],
         how_to_install: "Install TypeScript 7 or newer with `npm install --global typescript`.",
     },
-    Tool {
-        name: "rust-analyzer",
-        args: &[],
-        endings: &["rs"],
-        how_to_install: "Install it with `rustup component add rust-analyzer`.",
-    },
+    Tool { name: "rust-analyzer", args: &[], how_to_install: "Install it with `rustup component add rust-analyzer`." },
     Tool {
         name: "clangd",
         args: &["--background-index", "--rename-file-limit=0"],
-        endings: &["c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx"],
         how_to_install: "https://clangd.llvm.org/installation says how to install it.",
     },
     Tool {
         name: "zls",
         args: &[],
-        endings: &["zig"],
         how_to_install: "Install the version that belongs to your version of Zig, from https://zigtools.org/zls/install.",
     },
 ];
 
 /// The language servers of the open folder.
 pub struct Language {
-    /// One for each of the [`TOOLS`], in the same order.
-    inboxes: Vec<Arc<Inbox>>,
+    /// One for each of the [`TOOLS`], by its name.
+    inboxes: BTreeMap<&'static str, Arc<Inbox>>,
 }
 
 impl Language {
-    /// Starts a thread for each language. No server runs until a document of its language is open in a trusted folder.
+    /// Starts a thread for each server. No server runs until a document of its language is open in a trusted folder.
     pub fn start(send: &SyncSender<ToUi>) -> Self {
-        let start = |tool| {
+        let start = |tool: &'static Tool| {
             let inbox = Arc::new(Inbox::default());
             let server = server::Server::new(tool, Arc::clone(&inbox), send.clone());
             thread::spawn(move || server.run());
-            inbox
+            (tool.name, inbox)
         };
         Self { inboxes: TOOLS.iter().map(start).collect() }
     }
@@ -83,20 +73,20 @@ impl Language {
     }
 
     /// Passes on the newest text of an open document.
-    pub fn sync(&self, snapshot: Snapshot) {
-        if let Some(inbox) = self.inbox_for(&snapshot.path) {
+    pub fn sync(&self, snapshot: &Snapshot) {
+        for inbox in self.inboxes_for(&snapshot.path) {
             inbox.put(|news| {
-                news.texts.insert(snapshot.path.clone(), snapshot);
+                news.texts.insert(snapshot.path.clone(), snapshot.clone());
             });
         }
     }
 
     /// The document's tab was closed.
-    pub fn close(&self, path: String) {
-        if let Some(inbox) = self.inbox_for(&path) {
+    pub fn close(&self, path: &str) {
+        for inbox in self.inboxes_for(path) {
             inbox.put(|news| {
-                news.texts.remove(&path);
-                news.closed.insert(path);
+                news.texts.remove(path);
+                news.closed.insert(path.to_owned());
             });
         }
     }
@@ -104,14 +94,14 @@ impl Language {
     /// Asks about a place in a document. The answer goes to the interface, unless there is no server for this kind of file.
     pub fn ask(&self, id: u64, at: Place, ask: LanguageAsk) -> Result<(), Failure> {
         let no_server = || Failure::Unsupported(format!("superedit has no language server for {}", at.path));
-        let inbox = self.inbox_for(&at.path).ok_or_else(no_server)?;
+        let inbox = self.inboxes_for(&at.path).next().ok_or_else(no_server)?;
         inbox.put(|news| news.questions.push((id, at, ask)));
         Ok(())
     }
 
     /// Our own save changed this file. The watcher tells it too, but later, and not if the file is outside the open folder.
     pub fn saved(&self, path: &str) {
-        if let Some(inbox) = self.inbox_for(path) {
+        for inbox in self.inboxes_for(path) {
             inbox.put(|news| {
                 news.saved.insert(path.to_owned());
             });
@@ -135,14 +125,13 @@ impl Language {
         self.tell_all(|news| news.is_over = true);
     }
 
-    fn inbox_for(&self, path: &str) -> Option<&Inbox> {
-        let ending = Path::new(path).extension()?.to_str()?;
-        let index = TOOLS.iter().position(|tool| tool.endings.contains(&ending))?;
-        Some(&self.inboxes[index])
+    /// The inboxes of the servers for a file. The first one is that of the server to ask.
+    fn inboxes_for(&self, path: &str) -> impl Iterator<Item = &Inbox> {
+        language_servers(path).iter().map(|name| &*self.inboxes[name])
     }
 
     fn tell_all(&self, change: impl Fn(&mut News)) {
-        self.inboxes.iter().for_each(|inbox| inbox.put(&change));
+        self.inboxes.values().for_each(|inbox| inbox.put(&change));
     }
 }
 

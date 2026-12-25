@@ -23,6 +23,7 @@ use gpui::{
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     ops::Range,
     time::{Duration, Instant},
 };
@@ -69,6 +70,8 @@ pub struct Editor {
     pub(crate) drag: Option<Drag>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
+    /// The newest version of the text that each tool has reported on, by the name of the tool.
+    pub(crate) reported: BTreeMap<String, Option<u64>>,
     /// `None` as long as Git has not said it.
     pub(crate) changed_lines: Option<ChangedLines>,
 }
@@ -124,6 +127,7 @@ impl Editor {
             screen: Screen::default(),
             drag: None,
             marks: Vec::new(),
+            reported: BTreeMap::new(),
             changed_lines: None,
         };
         editor.parse(cx);

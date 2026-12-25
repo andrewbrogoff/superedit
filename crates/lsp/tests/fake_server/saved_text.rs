@@ -24,6 +24,7 @@ impl Rust {
         let fake = Fake::start_with("rust-analyzer", &folder, json!({ "diagnosticProvider": {} }));
         let mut rust = Self { folder, fake, version: 0, news: 0 };
         rust.edit(open);
+        assert!(rust.items().is_empty());
         rust.send_problems(&[(2, 0, 5)]);
         rust
     }
@@ -270,6 +271,7 @@ fn another_program_can_change_the_saved_text() {
     rust.fake.expect("workspace/didChangeWatchedFiles");
     let question = rust.fake.expect("textDocument/diagnostic");
     rust.fake.reply(&question, json!({ "kind": "full", "items": [] }));
+    assert!(rust.fake.read_until_silence().is_empty());
     rust.edit(&text);
     assert_eq!(rust.shown(), [[3, 0, 3, 5]]);
     rust.send_problems(&[(3, 0, 5), (3, 0, 1)]);
@@ -281,9 +283,10 @@ fn another_program_can_change_the_saved_text() {
 fn problems_of_the_newest_text_are_not_moved() {
     let folder = Folder::with(&[("a.c", WRONG)]);
     let mut fake = Fake::start("clangd", &folder);
-    fake.open(&folder.path("a.c"), 1, &format!("\n{WRONG}"));
+    let opened = fake.open(&folder.path("a.c"), 1, &format!("\n{WRONG}"));
     let problem = json!({ "range": range(3, 0, 5), "message": "" });
-    let sent = json!({ "uri": folder.address("a.c"), "diagnostics": [problem] });
+    let number = &opened["params"]["textDocument"]["version"];
+    let sent = json!({ "uri": folder.address("a.c"), "version": number, "diagnostics": [problem] });
     fake.notify("textDocument/publishDiagnostics", sent);
     let ToUi::Event(Event::Diagnostics { items, .. }) = fake.next_news() else { panic!("no problems") };
     assert_eq!(items.iter().map(place).collect::<Vec<_>>(), [[3, 0, 3, 5]]);
