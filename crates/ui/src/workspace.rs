@@ -11,6 +11,7 @@
 use crate::backend::{Asked, Backend};
 use crate::breakpoints::{BreakpointsChanged, Closed};
 use crate::completion::Wishes;
+use crate::debug_panel::DebugPanel;
 use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Typed};
@@ -18,6 +19,7 @@ use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
 use crate::panel::FIRST_HEIGHT;
+use crate::paused::Paused;
 use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::rename::LastRename;
@@ -55,6 +57,8 @@ pub struct Workspace {
     /// The breakpoints of files without a tab, by path.
     pub(crate) closed_breakpoints: BTreeMap<String, Closed>,
     pub(crate) debugger: Debugger,
+    pub(crate) paused: Paused,
+    pub(crate) debug_panel: DebugPanel,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -147,6 +151,8 @@ impl Workspace {
             problems: Problems::new(cx),
             closed_breakpoints: BTreeMap::new(),
             debugger: Debugger::new(),
+            paused: Paused::new(),
+            debug_panel: DebugPanel::new(cx),
             lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
@@ -383,12 +389,14 @@ impl Workspace {
         })
         .detach();
         cx.subscribe_in(&editor, window, |workspace, editor, typed: &Typed, window, cx| {
+            workspace.paused.typed = Some(cx.background_executor().now());
             workspace.typed(editor, *typed, window, cx);
         })
         .detach();
         cx.subscribe(&editor, |workspace, editor, _: &BreakpointsChanged, cx| workspace.send_breakpoints(&editor, cx))
             .detach();
         self.mark_problems(&editor, None, cx);
+        self.mark_paused_line(&editor, cx);
         self.editors.push(editor.clone());
         cx.notify();
         editor

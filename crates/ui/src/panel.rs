@@ -1,8 +1,8 @@
 //! The stripe at the left edge of the window, with an icon for each panel, the panel beside it, and the place for panels below the text.
 
 use crate::button::sign_button;
-use crate::icon::{FOLDER, Icon, PLUS, WARNING, icon};
-use crate::keys::{FilesPanel, NewFile, ProblemsPanel};
+use crate::icon::{DEBUG, FOLDER, Icon, PLUS, WARNING, icon};
+use crate::keys::{DebugPanel, FilesPanel, NewFile, ProblemsPanel};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -68,8 +68,11 @@ impl Workspace {
             .on_click(cx.listener(|workspace, _, window, cx| workspace.files_panel(&FilesPanel, window, cx)));
         let problems = stripe_button("problems", "Problems", &ProblemsPanel, WARNING, self.problems.is_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.problems_panel(&ProblemsPanel, window, cx)));
+        let debug = stripe_button("debug panel", "Debug panel", &DebugPanel, DEBUG, self.debug_panel.is_shown, cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.debug_panel(&DebugPanel, window, cx)));
+        let below = div().flex().flex_col().gap_1().child(debug).child(problems);
         let stripe = div().w(STRIPE).flex_none().flex().flex_col().justify_between().items_center().py(px(6.0));
-        stripe.border_r_1().border_color(rgb(theme(cx).border)).child(files).child(problems)
+        stripe.border_r_1().border_color(rgb(theme(cx).border)).child(files).child(below)
     }
 
     pub(crate) fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {

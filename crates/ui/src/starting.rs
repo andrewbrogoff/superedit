@@ -188,6 +188,8 @@ impl Workspace {
 
     fn launch(&mut self, cx: &mut Context<Self>) {
         self.debugger.state = State::Starting;
+        self.paused.typed = None;
+        self.show_debug_panel(cx);
         for editor in &self.editors {
             editor.update(cx, |editor, _| {
                 // What was typed since the save is not in the file.
@@ -244,7 +246,8 @@ impl Workspace {
             .size(px(24.0))
             .rounded_md()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.start_debugging(&StartDebugging, window, cx)));
-        let doing = self.debugger.doing().to_owned();
+        // For the short time of a step, this would only flicker.
+        let doing = if self.looks_paused() { "Paused" } else { self.debugger.doing() }.to_owned();
         let doing = div().debug_selector(|| format!("program is:{doing}")).min_w_0().truncate().child(doing);
         // Its left part gives way first if there is little room.
         let row = div().flex_1().min_w(px(120.0)).flex().justify_end().items_center().gap_1();

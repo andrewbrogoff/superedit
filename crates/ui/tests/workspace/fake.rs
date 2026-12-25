@@ -261,10 +261,16 @@ impl Fake {
     /// Answers the first of them.
     #[track_caller]
     pub fn answer_debugging(&self, result: Result<Response, Failure>, screen: &mut Screen) {
+        self.send_from_debugger(result);
+        screen.cx.run_until_parked();
+    }
+
+    /// The same, for a window that is not a [`Screen`].
+    #[track_caller]
+    pub fn send_from_debugger(&self, result: Result<Response, Failure>) {
         self.take_messages();
         let id = self.state().running.as_mut().unwrap().debugging.pop_front().expect("nothing was asked").0;
         self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
-        screen.cx.run_until_parked();
     }
 
     /// Another program writes a file, or deletes it.

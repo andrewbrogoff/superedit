@@ -4,14 +4,18 @@ use crate::button::{button, choosable, sign_button};
 use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
 use crate::icon::{BACK, icon};
-use crate::keys::{self, CloseTab, FilesPanel, GoBack, NextButton, NextTab, PreviousButton, PreviousTab};
+use crate::keys::{
+    self, CloseTab, FilesPanel, GoBack, NextButton, NextTab, PreviousButton, PreviousTab, Resume, StepInto, StepOut,
+    StepOver,
+};
 use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{
-    App, ClickEvent, Context, Entity, Focusable, FontWeight, Pixels, Render, Role, Stateful, Window, div, prelude::*,
-    px, rgb,
+    App, ClickEvent, Context, Entity, Focusable, FontWeight, KeyContext, Pixels, Render, Role, Stateful, Window, div,
+    prelude::*, px, rgb,
 };
+use protocol::Step;
 use std::mem;
 
 /// Everything that decides which tabs can be seen, as long as the user does not scroll them.
@@ -71,6 +75,11 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.close_old_popup(window, cx);
         let theme = theme(cx);
+        let mut context = KeyContext::default();
+        context.add(keys::WORKSPACE);
+        if self.looks_paused() {
+            context.add(keys::PAUSED);
+        }
         div()
             .size_full()
             .flex()
@@ -78,7 +87,7 @@ impl Render for Workspace {
             .bg(rgb(theme.panel))
             .text_color(rgb(theme.text))
             .text_size(px(13.0))
-            .key_context(keys::WORKSPACE)
+            .key_context(context)
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
             .capture_key_down(|_, _, cx| cx.propagate())
             .on_modifiers_changed(keys::end_alt_code)
@@ -99,6 +108,11 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::stop_debugging))
+            .on_action(cx.listener(Self::debug_panel))
+            .on_action(cx.listener(|workspace, _: &Resume, _, cx| workspace.step(Step::Continue, cx)))
+            .on_action(cx.listener(|workspace, _: &StepOver, _, cx| workspace.step(Step::Over, cx)))
+            .on_action(cx.listener(|workspace, _: &StepInto, _, cx| workspace.step(Step::Into, cx)))
+            .on_action(cx.listener(|workspace, _: &StepOut, _, cx| workspace.step(Step::Out, cx)))
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // Otherwise a click beside the document would take the keyboard away from it.
@@ -125,7 +139,10 @@ impl Render for Workspace {
                                     .when(self.tree.is_shown, |row| row.child(self.render_panel(window, cx)))
                                     .child(self.render_documents(window, cx)),
                             )
-                            .when(self.problems.is_shown, |column| column.child(self.render_problems(window, cx))),
+                            .when(self.problems.is_shown, |column| column.child(self.render_problems(window, cx)))
+                            .when(self.debug_panel.is_shown, |column| {
+                                column.child(self.render_debug_panel(window, cx))
+                            }),
                     ),
             )
             .child(self.render_notices(cx))

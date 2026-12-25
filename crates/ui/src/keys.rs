@@ -18,13 +18,17 @@ pub(crate) const PROBLEMS: &str = "Problems";
 pub(crate) const POPUP: &str = "Popup";
 // Around the field for a new name.
 pub(crate) const NEW_NAME: &str = "NewName";
+pub(crate) const DEBUG: &str = "Debug";
+// The whole window has this name too while a program is paused.
+pub(crate) const PAUSED: &str = "Paused";
 pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
-actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging]);
+actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, DebugPanel]);
+actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
@@ -89,7 +93,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    for panel in [TREE, PROBLEMS] {
+    for panel in [TREE, PROBLEMS, DEBUG] {
         bind_in(panel, "up", SelectAbove, cx);
         bind_in(panel, "down", SelectBelow, cx);
         bind_in(panel, "enter", OpenSelected, cx);
@@ -106,8 +110,11 @@ pub fn bind_keys(cx: &mut App) {
     // Shift is often still held after a capital letter. A name has no line below.
     bind_in(&format!("{NEW_NAME} > {EDITOR}"), "shift-enter", OpenSelected, cx);
 
-    bind_in(TREE, "right", OpenFolder, cx);
-    bind_in(TREE, "left", CloseFolder, cx);
+    for tree in [TREE, DEBUG] {
+        bind_in(tree, "right", OpenFolder, cx);
+        bind_in(tree, "left", CloseFolder, cx);
+    }
+    bind_in(DEBUG, "secondary-c", Copy, cx);
 
     for (key, back_key) in [("tab", "shift-tab"), ("right", "left"), ("down", "up")] {
         bind_in(QUESTION, key, NextAnswer, cx);
@@ -117,6 +124,7 @@ pub fn bind_keys(cx: &mut App) {
 
     // The last of several bindings for a key wins, and Option+Up on a Mac also extends the selection.
     bind_caret_keys(cx);
+    bind_step_keys(cx);
     if cx.platform_info().os == OperatingSystem::Windows {
         leave_alt_codes_to_windows(cx);
     }
@@ -220,6 +228,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-{", PreviousTab, cx);
         bind_in(WORKSPACE, "cmd-1", FilesPanel, cx);
         bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
+        bind_in(WORKSPACE, "cmd-5", DebugPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
         bind_in(WORKSPACE, "cmd-[", GoBack, cx);
         bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
@@ -231,6 +240,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-left", PreviousTab, cx);
         bind_in(WORKSPACE, "alt-1", FilesPanel, cx);
         bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
+        bind_in(WORKSPACE, "alt-5", DebugPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
         bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);
         bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
@@ -257,6 +267,20 @@ fn bind_caret_keys(cx: &mut App) {
     bind(&format!("{held} {held}-down"), AddCaretBelow, cx);
     bind_in(ADDING_CARETS, &format!("{held}-up"), AddCaretAbove, cx);
     bind_in(ADDING_CARETS, &format!("{held}-down"), AddCaretBelow, cx);
+}
+
+/// While a program is paused, these keys go through it, whatever has the keyboard and whatever else they do there.
+fn bind_step_keys(cx: &mut App) {
+    // Of two elements inside each other, the inner one wins. The second name means everything inside, down to the innermost.
+    for context in [PAUSED, &format!("{PAUSED} > !Nothing")] {
+        bind_in(context, "f9", Resume, cx);
+        if cx.platform_info().is_mac() {
+            bind_in(context, "cmd-alt-r", Resume, cx);
+        }
+        bind_in(context, "f8", StepOver, cx);
+        bind_in(context, "f7", StepInto, cx);
+        bind_in(context, "shift-f8", StepOut, cx);
+    }
 }
 
 fn bind(key: &str, action: impl Action, cx: &mut App) {

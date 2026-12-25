@@ -70,6 +70,8 @@ pub struct Editor {
     pub(crate) breakpoints: Vec<Breakpoint>,
     /// The state of the text that the debugged program was started with, see [`Buffer::state`].
     pub(crate) started_with: Option<u64>,
+    /// The first letter of the line at which the program is paused.
+    pub(crate) paused_at: Option<usize>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -124,6 +126,7 @@ impl Editor {
             marks: Vec::new(),
             breakpoints: Vec::new(),
             started_with: None,
+            paused_at: None,
         };
         editor.parse(cx);
         editor
@@ -152,7 +155,9 @@ impl Editor {
                 highlighter.follow(&change);
             }
             self.marks.retain_mut(|mark| mark.follow(&change.edits));
-            Moves::new(&change, &self.document).follow_all(&mut self.breakpoints);
+            let moves = Moves::new(&change, &self.document);
+            moves.follow_all(&mut self.breakpoints);
+            self.paused_at = self.paused_at.and_then(|place| moves.follow(place));
             self.parse(cx);
             cx.emit(Edited(change));
         }

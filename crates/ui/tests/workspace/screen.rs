@@ -77,7 +77,7 @@ impl Screen {
 
     /// Presses these keys on whichever system the test runs. `alt-1` is the one above the letters, which has a character on Windows.
     pub fn press_exactly(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(&keys.replace("alt-1", "alt-1->1"));
+        self.cx.simulate_keystrokes(&keys.replace("alt-1", "alt-1->1").replace("alt-5", "alt-5->5"));
     }
 
     /// Presses and releases Enter on a button that has the focus.
@@ -171,6 +171,12 @@ impl Screen {
         self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).breakpoints())
     }
 
+    /// The line at which the program is paused, in the document in front.
+    #[track_caller]
+    pub fn paused_line(&self) -> Option<u32> {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).paused_line())
+    }
+
     /// Where the caret is in the document in front.
     #[track_caller]
     pub fn caret(&self) -> usize {
@@ -205,7 +211,9 @@ fn on_mac(key: &str) -> String {
         "ctrl-f4" => "cmd-w".into(),
         "alt-insert" => "cmd-n".into(),
         "alt-1" => "cmd-1".into(),
+        "alt-5" => "cmd-5".into(),
         "alt-6" => "cmd-6".into(),
+        "shift-f9" => "ctrl-d".into(),
         "ctrl-space" => key.into(),
         "ctrl-alt-left" => "cmd-[".into(),
         "ctrl-end" => "cmd-down".into(),

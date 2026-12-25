@@ -61,6 +61,7 @@ fn a_screen_reader_hears_the_name_of_every_button() {
             "Close",
             "Close",
             "Debug",
+            "Debug panel",
             "Files",
             "Maximise or restore",
             "Minimise",

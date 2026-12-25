@@ -1,0 +1,550 @@
+//! A paused program: its line, the functions, the variables and the steps. And what happens when any of that ends or comes too late.
+
+use crate::fake::{FOLDER, Fake, path};
+use crate::screen::{Screen, empty_folder};
+use gpui::{Modifiers, px, size};
+use protocol::{DebugRequest, Diagnostic, Event, Failure, Frame, Response, Severity, Step, Variable};
+use std::path::Path;
+
+const TEXT: &str = "def add(a, b):\n    total = a + b\n    return total\n\nprint(add(1, 2))\n";
+const PANEL: &str = "alt-5";
+
+/// A program that runs, and the window that shows it.
+struct Story {
+    fake: Fake,
+    screen: Screen,
+}
+
+fn variable(name: &str, value: &str, reference: i64) -> Variable {
+    Variable { name: name.into(), value: value.into(), reference }
+}
+
+fn frame(id: i64, name: &str, place: Option<(&str, u32)>) -> Frame {
+    Frame { id, name: name.into(), place: place.map(|(name, line)| (path(name), line)) }
+}
+
+/// `add` in `a.py`, called by `main` in `b.py`.
+fn two_frames() -> Vec<Frame> {
+    vec![frame(10, "add", Some(("a.py", 1))), frame(11, "main", Some(("b.py", 4)))]
+}
+
+impl Story {
+    /// `a.py` is in front.
+    fn new() -> Self {
+        let fake = Fake::with_files(&[("a.py", TEXT), ("b.py", TEXT)]);
+        let mut screen = fake.open(&empty_folder("paused"));
+        screen.double_click("tree:a.py");
+        fake.work(&mut screen);
+        let mut story = Self { fake, screen };
+        story.start();
+        story
+    }
+
+    fn start(&mut self) {
+        self.screen.press("shift-f9");
+        self.say(Event::DebugStarted { pid: Some(7) });
+        self.answer(Response::Done);
+        assert!(self.sees("program is:Running"));
+    }
+
+    fn say(&mut self, event: Event) {
+        self.fake.say(event, &mut self.screen);
+    }
+
+    fn stop(&mut self, reason: &str) {
+        self.say(Event::Stopped { thread: 1, reason: reason.into() });
+    }
+
+    #[track_caller]
+    fn answer(&mut self, response: Response) {
+        self.fake.answer_debugging(Ok(response), &mut self.screen);
+    }
+
+    /// Answers what a stop asks for, if the first function has source.
+    #[track_caller]
+    fn describe(&mut self, frames: Vec<Frame>, variables: Vec<Variable>) {
+        assert_eq!(self.asked(), [DebugRequest::Stack { thread: 1 }]);
+        self.answer(Response::Frames(frames));
+        self.fake.work(&mut self.screen);
+        self.describe_function(variables);
+    }
+
+    /// Answers with one group of variables.
+    #[track_caller]
+    fn describe_function(&mut self, variables: Vec<Variable>) {
+        assert!(matches!(self.asked()[..], [DebugRequest::Scopes { .. }]));
+        self.answer(Response::Variables(vec![variable("Locals", "", 100), variable("Globals", "", 101)]));
+        assert_eq!(self.asked(), [DebugRequest::Variables { reference: 100 }]);
+        self.answer(Response::Variables(variables));
+    }
+
+    /// Stops at the second line of `a.py`.
+    fn stopped() -> Self {
+        let mut story = Self::new();
+        story.stop("breakpoint");
+        story.describe(two_frames(), vec![variable("a", "1", 0), variable("list", "[1, 2]", 7)]);
+        story
+    }
+
+    fn asked(&self) -> Vec<DebugRequest> {
+        self.fake.debugging()
+    }
+
+    fn sees(&mut self, name: &str) -> bool {
+        self.screen.sees(name)
+    }
+
+    /// Checks that nothing looks as if there was a paused program, and that no step can be made.
+    #[track_caller]
+    fn is_not_paused(&mut self) {
+        assert_eq!(self.screen.paused_line(), None);
+        assert!(!self.sees("stack") && !self.sees("variables"));
+        let before = self.asked().len();
+        self.screen.press("f8 f9").click("button:Step into");
+        assert_eq!(self.asked().len(), before);
+    }
+}
+
+fn step(step: Step) -> DebugRequest {
+    DebugRequest::Step { thread: 1, step }
+}
+
+#[test]
+fn a_stop_shows_its_line_the_functions_and_the_variables() {
+    let mut story = Story::stopped();
+    assert!(story.sees("lower panel"), "it opened when the program started");
+    assert!(story.sees("why:Stopped at a breakpoint") && story.sees("program is:Paused"));
+    assert!(story.sees(&format!("chosen function:add:a.py:{}", 2)) && story.sees("function:main:b.py:5"));
+    for name in ["variable:Locals=", "variable:a=1", "variable:list=[1, 2]", "variable:Globals="] {
+        assert!(story.sees(name), "{name}");
+    }
+    assert_eq!((story.screen.paused_line(), story.screen.caret()), (Some(1), 15));
+    story.screen.type_text("#").shows(&TEXT.replacen("    total", "#    total", 1));
+}
+
+#[test]
+fn a_file_that_is_not_open_is_opened_at_the_line() {
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    story.describe(vec![frame(1, "main", Some(("b.py", 4)))], vec![]);
+    assert!(story.sees("front:b.py") && story.sees("variable:=Nothing is in here"));
+    assert_eq!((story.screen.paused_line(), story.screen.caret()), (Some(4), TEXT.find("print").unwrap()));
+    story.screen.click("tab:a.py");
+    assert_eq!(story.screen.paused_line(), None);
+}
+
+#[test]
+fn the_keys_and_the_buttons_go_through_the_program_whatever_has_the_keyboard() {
+    let keys = [("f9", Step::Continue), ("f8", Step::Over), ("f7", Step::Into), ("shift-f8", Step::Out)];
+    for before in ["escape", "alt-1", PANEL, "alt-1 tab"] {
+        for (key, expected) in keys {
+            let mut story = Story::stopped();
+            story.screen.press(before).press(key);
+            assert_eq!(story.asked(), [step(expected)], "{key} after {before}");
+        }
+    }
+    for (button, expected) in ["Resume", "Step over", "Step into", "Step out"].iter().zip(keys) {
+        let mut story = Story::stopped();
+        story.screen.click(&format!("button:{button}"));
+        assert_eq!(story.asked(), [step(expected.1)]);
+    }
+}
+
+#[test]
+fn while_it_runs_no_line_is_marked_and_no_step_can_be_made() {
+    let mut story = Story::new();
+    story.is_not_paused();
+    let mut story = Story::stopped();
+    story.screen.press("f9");
+    assert_eq!(story.screen.paused_line(), None);
+    story.answer(Response::Done);
+    assert!(story.sees("variable:a=1") && story.sees("program is:Paused"), "a short step does not flicker");
+    story.screen.press("f8 f8").click("function:main:b.py:5").click("variable:list=[1, 2]");
+    assert_eq!(story.asked(), [], "but what is still shown cannot be used");
+    story.screen.wait(200);
+    assert!(story.sees("why:Running") && story.sees("program is:Running"));
+    story.is_not_paused();
+}
+
+#[test]
+fn after_a_step_all_of_the_new_stop_appears_at_once() {
+    let mut story = Story::stopped();
+    story.screen.click("variable:list=[1, 2]");
+    assert_eq!(story.asked(), [DebugRequest::Variables { reference: 7 }]);
+    story.answer(Response::Variables(vec![variable("0", "1", 0), variable("1", "2", 0)]));
+    assert!(story.sees("variable:0=1") && story.sees("variable:1=2"));
+
+    story.screen.press("f8");
+    story.answer(Response::Done);
+    story.stop("step");
+    story.answer(Response::Frames(vec![frame(20, "add", Some(("a.py", 2))), frame(21, "main", Some(("b.py", 4)))]));
+    assert!(story.sees("why:Stopped at a breakpoint") && story.sees("variable:a=1"), "not all is known yet");
+    story.describe_function(vec![variable("a", "5", 0), variable("list", "[1, 3]", 9)]);
+    assert!(story.sees("variable:a=1"));
+    assert_eq!(story.asked(), [DebugRequest::Variables { reference: 9 }], "what was open stays open");
+    story.answer(Response::Variables(vec![variable("0", "1", 0), variable("1", "3", 0), variable("2", "4", 0)]));
+
+    assert!(story.sees("why:Stopped after a step") && story.sees("chosen function:add:a.py:3"));
+    for name in ["changed:a=5", "changed:list=[1, 3]", "variable:0=1", "changed:1=3", "variable:2=4"] {
+        assert!(story.sees(name), "{name}");
+    }
+    assert_eq!(story.screen.paused_line(), Some(2));
+}
+
+#[test]
+fn a_slow_answer_after_a_step_does_not_keep_the_old_stop_on_the_screen() {
+    let mut story = Story::stopped();
+    story.screen.press("f8");
+    story.answer(Response::Done);
+    story.stop("step");
+    story.screen.wait(200);
+    assert!(story.sees("why:Stopped after a step") && !story.sees("variable:a=1"));
+    story.describe(two_frames(), vec![variable("a", "1", 0)]);
+    assert!(story.sees("variable:a=1"));
+}
+
+/// In another function, a variable with the same name is another variable.
+#[test]
+fn only_the_same_function_can_have_changed_values() {
+    let mut story = Story::stopped();
+    story.screen.press("f7");
+    story.answer(Response::Done);
+    story.stop("step");
+    let mut frames = two_frames();
+    frames.insert(0, frame(9, "add", Some(("a.py", 1))));
+    story.describe(frames, vec![variable("a", "9", 0)]);
+    assert!(story.sees("variable:a=9"));
+}
+
+#[test]
+fn a_place_without_source_shows_the_function_that_has_some() {
+    let mut story = Story::new();
+    story.stop("pause");
+    let frames =
+        vec![frame(1, "sleep", None), frame(2, "wait", Some(("gone.py", 3))), frame(3, "main", Some(("b.py", 4)))];
+    story.describe(frames, vec![variable("x", "1", 0)]);
+    assert!(story.sees("why:Paused") && story.sees("front:b.py"));
+    assert!(story.sees("note:There is no source code for sleep. The line shown is the one that led there."));
+    assert!(story.sees("function:sleep:") && story.sees("function:wait:") && story.sees("chosen function:main:b.py:5"));
+    assert_eq!(story.screen.paused_line(), Some(4));
+
+    story.screen.click("function:sleep:");
+    assert_eq!(story.asked(), [DebugRequest::Scopes { frame: 1 }]);
+    assert_eq!(story.screen.paused_line(), None);
+    story.answer(Response::Variables(vec![]));
+    assert!(story.sees("chosen function:sleep:") && !story.sees("button:Dismiss"));
+}
+
+#[test]
+fn a_program_without_any_source_still_shows_its_functions() {
+    let mut story = Story::new();
+    story.stop("");
+    story.describe(vec![frame(1, "poll", None), frame(2, "start", Some(("gone.py", 3)))], vec![]);
+    assert!(story.sees("note:There is no source code for this place.") && story.sees("chosen function:poll:"));
+    assert_eq!(story.screen.paused_line(), None);
+    story.screen.press("f9");
+    assert_eq!(story.asked(), [step(Step::Continue)]);
+}
+
+#[test]
+fn an_error_is_told_in_full() {
+    let mut story = Story::new();
+    story.stop("ZeroDivisionError: division by zero");
+    story.describe(two_frames(), vec![]);
+    assert!(story.sees("why:Stopped because of an error"));
+    assert!(story.sees("note:ZeroDivisionError: division by zero"));
+}
+
+#[test]
+fn the_reason_is_in_plain_words() {
+    for (reason, words) in [
+        ("function breakpoint", "Stopped at a breakpoint"),
+        ("instruction breakpoint", "Stopped at a breakpoint"),
+        ("entry", "Stopped at the start"),
+        ("", "Paused"),
+    ] {
+        let mut story = Story::new();
+        story.stop(reason);
+        assert!(story.sees(&format!("why:{words}")), "{reason}");
+        assert!(!story.sees(&format!("note:{reason}")));
+    }
+}
+
+#[test]
+fn choosing_a_function_shows_its_line_and_its_variables() {
+    let mut story = Story::stopped();
+    story.screen.click("function:main:b.py:5");
+    story.fake.work(&mut story.screen);
+    assert_eq!(story.asked(), [DebugRequest::Scopes { frame: 11 }]);
+    story.describe_function(vec![variable("result", "3", 0)]);
+    assert!(story.sees("front:b.py") && story.sees("variable:result=3") && !story.sees("variable:a=1"));
+    assert_eq!(story.screen.paused_line(), Some(4));
+
+    // The keyboard is still in the list.
+    story.screen.press("up");
+    assert_eq!(story.asked(), [DebugRequest::Scopes { frame: 10 }]);
+    assert!(story.sees("front:a.py"));
+    story.screen.press("up").type_text("x").shows(TEXT);
+    story.screen.press("down down enter");
+    assert!(story.sees("front:b.py"));
+    story.screen.type_text("x").shows(&TEXT.replace("print", "xprint"));
+}
+
+#[test]
+fn a_chosen_function_whose_file_is_gone_says_so() {
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    let frames = vec![frame(1, "add", Some(("a.py", 1))), frame(2, "main", Some(("gone.py", 3)))];
+    story.describe(frames, vec![]);
+    story.screen.click("function:main:gone.py:4");
+    story.fake.work(&mut story.screen);
+    assert!(story.sees("button:Dismiss") && story.sees("chosen function:main:gone.py:4"));
+    assert_eq!(story.asked(), [DebugRequest::Scopes { frame: 2 }]);
+    assert_eq!(story.screen.paused_line(), None);
+}
+
+#[test]
+fn the_keyboard_opens_closes_and_copies_variables() {
+    let mut story = Story::stopped();
+    // The first list has the functions. The keyboard starts at the group.
+    story.screen.press(PANEL).press("tab right right");
+    assert_eq!(story.asked(), [], "there is nothing inside a number");
+    story.screen.press("down right");
+    assert_eq!(story.asked(), [DebugRequest::Variables { reference: 7 }]);
+    story.answer(Response::Variables(vec![variable("0", "one\ntwo", 0)]));
+    story.screen.press("right ctrl-c");
+    let copied = story.screen.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("one\ntwo"));
+    story.screen.press("left left");
+    assert!(!story.sees("variable:0=one\ntwo"), "first to the list around it, then that is closed");
+    story.screen.press("enter");
+    assert!(story.sees("variable:0=one\ntwo"));
+    assert_eq!(story.asked(), [], "it is known already");
+    story.screen.press("up up up up enter");
+    assert!(!story.sees("variable:a=1") && story.sees("variable:Locals="));
+    story.screen.press("left enter down down down down down enter");
+    assert_eq!(story.asked(), [DebugRequest::Variables { reference: 101 }]);
+    story.screen.press("escape").type_text("#");
+    assert_ne!(story.screen.text(), TEXT);
+}
+
+#[test]
+fn what_is_inside_a_variable_may_not_be_there() {
+    let mut story = Story::stopped();
+    story.screen.click("variable:list=[1, 2]");
+    story.fake.answer_debugging(Err(Failure::Failed("it is gone".into())), &mut story.screen);
+    assert!(story.sees("variable:=it is gone"));
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    story.answer(Response::Frames(two_frames()));
+    story.fake.answer_debugging(Err(Failure::Failed("not now".into())), &mut story.screen);
+    assert!(story.sees("note:There are no variables to see: not now"));
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    story.fake.answer_debugging(Err(Failure::Failed("not now".into())), &mut story.screen);
+    assert!(story.sees("note:The debugger cannot say where: not now"));
+}
+
+/// Such as in a Rust function that has two variables `x`, one after the other.
+#[test]
+fn two_variables_of_the_same_name_are_opened_one_by_one() {
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    story.describe(two_frames(), vec![variable("x", "[1]", 1), variable("x", "[2]", 2)]);
+    story.screen.click("variable:x=[2]");
+    assert_eq!(story.asked(), [DebugRequest::Variables { reference: 2 }]);
+}
+
+/// JavaScript puts the variables of the block before those of the function.
+#[test]
+fn the_groups_up_to_the_local_one_are_open() {
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    story.answer(Response::Frames(two_frames()));
+    let groups = ["Block: add", "Local: add", "Global"].iter().zip(1..);
+    story.answer(Response::Variables(groups.map(|(name, reference)| variable(name, "", reference)).collect()));
+    assert_eq!(story.asked(), [1, 2].map(|reference| DebugRequest::Variables { reference }));
+}
+
+#[test]
+fn a_long_value_is_cut_in_its_line_and_whole_at_the_mouse() {
+    let mut story = Story::new();
+    let long = "word ".repeat(1000);
+    story.stop("breakpoint");
+    story.describe(two_frames(), vec![variable("short", "1", 0), variable("long", &long, 0)]);
+    let height = |story: &mut Story, name: String| story.screen.cx.debug_bounds(name.leak()).unwrap().size.height;
+    assert_eq!(height(&mut story, format!("variable:long={long}")), height(&mut story, "variable:short=1".into()));
+    for (name, is_shown) in [("variable:short=1".into(), false), (format!("variable:long={long}"), true)] {
+        let place = story.screen.place(&name).unwrap();
+        story.screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+        story.screen.wait(600);
+        assert_eq!(story.sees("whole value"), is_shown);
+    }
+}
+
+#[test]
+fn the_panel_says_that_lines_may_be_wrong_after_a_change() {
+    let mut story = Story::stopped();
+    let note = "note:Changed since the start, so lines may be wrong: a.py";
+    assert!(!story.sees(note));
+    story.screen.press("up enter");
+    assert!(story.sees(note));
+    assert_eq!(story.screen.paused_line(), Some(2), "the mark goes where its line goes");
+    story.screen.press("ctrl-z");
+    assert!(!story.sees(note));
+}
+
+/// What they type next would go into another file.
+#[test]
+fn a_stop_does_not_interrupt_somebody_who_types() {
+    let mut story = Story::new();
+    let frames = || vec![frame(1, "main", Some(("b.py", 4)))];
+    story.screen.type_text("#");
+    story.stop("breakpoint");
+    story.describe(frames(), vec![]);
+    assert!(story.sees("front:a.py") && story.sees("behind:b.py"));
+    story.screen.wait(2000).press("f8");
+    story.answer(Response::Done);
+    story.stop("step");
+    story.describe(frames(), vec![]);
+    assert!(story.sees("front:b.py"));
+
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    story.answer(Response::Frames(frames()));
+    story.fake.take_messages();
+    story.screen.press("down");
+    story.fake.work(&mut story.screen);
+    assert!(story.sees("front:a.py") && story.sees("behind:b.py"), "the user went on before the file was read");
+}
+
+#[test]
+fn who_works_in_the_panel_keeps_the_keyboard_there() {
+    let mut story = Story::stopped();
+    story.screen.press(PANEL).press("tab down f8");
+    story.answer(Response::Done);
+    story.screen.wait(200);
+    story.screen.check_keyboard();
+    story.screen.type_text("x").shows(TEXT);
+    story.stop("step");
+    story.describe(two_frames(), vec![variable("a", "1", 0), variable("list", "[1, 2]", 7)]);
+    story.screen.press("ctrl-c down right");
+    assert_eq!(story.asked(), [DebugRequest::Variables { reference: 7 }], "in the same list, at the same line");
+    story.screen.press("shift-escape").type_text("x");
+    assert!(!story.sees("lower panel") && story.screen.text() != TEXT);
+}
+
+#[test]
+fn the_panel_has_an_icon_and_a_shortcut_and_shares_its_place() {
+    let mut story = Story::stopped();
+    story.screen.press("alt-6");
+    assert!(story.sees("problems list") || story.sees("problems:0"));
+    assert!(!story.sees("stack"));
+    story.screen.press(PANEL);
+    assert!(story.sees("stack") && !story.sees("problems:0"));
+    story.screen.press(PANEL);
+    assert!(!story.sees("lower panel"));
+    story.screen.type_text("x");
+    assert_ne!(story.screen.text(), TEXT);
+    story.screen.click("button:Debug panel");
+    assert!(story.sees("stack"));
+    let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("paused"));
+    screen.press(PANEL);
+    assert!(!screen.sees("lower panel"));
+}
+
+#[test]
+fn when_the_program_ends_nothing_looks_paused() {
+    let mut story = Story::stopped();
+    story.say(Event::DebugEnded { exit: Some(3) });
+    assert!(story.sees("why:Ended with exit code 3") && story.sees("program is:Ended with exit code 3"));
+    story.is_not_paused();
+
+    let mut story = Story::stopped();
+    story.screen.press("f8");
+    story.say(Event::DebugEnded { exit: None });
+    story.answer(Response::Done);
+    assert!(story.sees("program is:Ended"));
+    story.is_not_paused();
+
+    let mut story = Story::stopped();
+    story.screen.press("ctrl-f2");
+    assert!(story.sees("program is:Stopped"));
+    story.is_not_paused();
+    assert_eq!(story.asked(), [DebugRequest::Stop]);
+
+    let mut story = Story::stopped();
+    story.fake.end(&mut story.screen);
+    story.fake.work(&mut story.screen);
+    assert!(story.sees("program is:The backend ended, and the program with it"));
+    story.is_not_paused();
+
+    let mut story = Story::stopped();
+    story.fake.write("sub/c.py", Some(""));
+    story.screen.open_folder(Path::new(FOLDER).join("sub"));
+    assert!(story.sees("program is:"));
+    story.is_not_paused();
+}
+
+#[test]
+fn an_answer_that_comes_after_the_program_ran_on_is_dropped() {
+    let mut story = Story::stopped();
+    story.screen.click("variable:list=[1, 2]").press("f8");
+    story.answer(Response::Variables(vec![variable("late", "1", 0)]));
+    story.answer(Response::Done);
+    story.stop("step");
+    // A second thread stops before the first is described.
+    story.stop("breakpoint");
+    story.answer(Response::Frames(vec![frame(1, "late", Some(("b.py", 0)))]));
+    assert_eq!(story.asked(), [DebugRequest::Stack { thread: 1 }]);
+    story.describe(two_frames(), vec![variable("a", "1", 0)]);
+    assert!(story.sees("chosen function:add:a.py:2") && story.sees("front:a.py") && !story.sees("variable:late=1"));
+    assert!(story.sees("why:Stopped at a breakpoint"));
+}
+
+#[test]
+fn a_step_that_the_debugger_refuses_leaves_the_program_where_it_is() {
+    let mut story = Story::stopped();
+    story.screen.press("f8");
+    story.fake.answer_debugging(Err(Failure::Failed("busy".into())), &mut story.screen);
+    story.describe(two_frames(), vec![variable("a", "1", 0)]);
+    assert!(story.sees("button:Dismiss") && story.sees("why:Paused") && story.sees("variable:a=1"));
+    assert_eq!(story.screen.paused_line(), Some(1));
+    story.screen.press("f8");
+    assert_eq!(story.asked(), [step(Step::Over)]);
+}
+
+#[test]
+fn a_line_that_the_text_does_not_have_marks_nothing() {
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    story.describe(vec![frame(1, "add", Some(("a.py", 99)))], vec![]);
+    assert_eq!(story.screen.paused_line(), None);
+    assert!(story.sees("chosen function:add:a.py:100"));
+}
+
+#[test]
+fn everything_has_room_in_a_small_window() {
+    let mut story = Story::stopped();
+    story.screen.cx.simulate_resize(size(px(420.0), px(400.0)));
+    let edge = px(420.0);
+    for name in ["button:Resume", "button:Step out", "chosen function:add:a.py:2", "variable:a=1"] {
+        let place = story.screen.cx.debug_bounds(name).unwrap();
+        assert!(place.right() <= edge && place.size.width > px(20.0), "{name}: {place:?}");
+    }
+}
+
+/// The problems panel can have the keyboard when the program starts.
+#[test]
+fn starting_gives_the_place_of_the_problems_to_the_panel() {
+    let mut story = Story::stopped();
+    story.screen.press("ctrl-f2");
+    story.answer(Response::Done);
+    let start = text::Point { line: 0, utf16: 0 };
+    let item = Diagnostic { start, end: start, severity: Severity::Error, message: "x".into(), source: "y".into() };
+    story.say(Event::Diagnostics { tool: "ty".into(), path: path("a.py"), items: vec![item] });
+    story.screen.press("alt-6");
+    story.start();
+    assert!(!story.sees("problems:1") && story.sees("why:Running"));
+    story.screen.check_keyboard();
+}

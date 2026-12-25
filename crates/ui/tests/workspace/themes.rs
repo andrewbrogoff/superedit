@@ -8,7 +8,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
     point, px, rgb, size,
 };
-use protocol::{Completion, Diagnostic, Event, Response, Severity, TextEdit};
+use protocol::{Completion, Diagnostic, Event, Frame, Response, Severity, TextEdit, Variable};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -60,6 +60,8 @@ impl Window {
                 "alt-1" if cfg!(target_os = "macos") => "cmd-1",
                 "alt-6" if cfg!(target_os = "macos") => "cmd-6",
                 "alt-insert" if cfg!(target_os = "macos") => "cmd-n",
+                "alt-5" if cfg!(target_os = "macos") => "cmd-5",
+                "shift-f9" if cfg!(target_os = "macos") => "ctrl-d",
                 "alt-1" if cfg!(windows) => "alt-1->1", // The one above the letters has a character there.
                 "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
                 "ctrl-f8" if cfg!(target_os = "macos") => "cmd-f8",
@@ -85,12 +87,16 @@ impl Window {
         self.press("alt-6");
     }
 
-    /// Trusts the folder, opens a file and shows what could be typed there.
-    fn find_suggestions(&mut self) {
+    fn trust(&mut self) {
         self.press("tab enter");
         let keystroke = Keystroke::parse("enter").unwrap();
         self.send(KeyUpEvent { keystroke });
         self.fake.work_with(|| self.studio.cx.run_until_parked());
+    }
+
+    /// Trusts the folder, opens a file and shows what could be typed there.
+    fn find_suggestions(&mut self) {
+        self.trust();
         self.press("down down enter ctrl-space");
         let start = text::Point { line: 0, utf16: 0 };
         let suggestion = |label: &str| Completion {
@@ -99,6 +105,40 @@ impl Window {
             edits: vec![TextEdit { start, end: start, insert: label.into() }],
         };
         self.fake.send_answer(Ok(Response::Completions(vec![suggestion("measure"), suggestion("scale")])));
+        self.studio.cx.run_until_parked();
+    }
+
+    /// Trusts the folder, opens a file and pauses a program in it, after a step that has changed a value. The caret is in another line.
+    fn pause(&mut self) {
+        self.trust();
+        self.fake.write("a.py", Some("def f(x):\n    # note\n    return x + 1\n"));
+        self.fake.work_with(|| self.studio.cx.run_until_parked());
+        self.press("down down enter ctrl-f8 down ctrl-f8 shift-f9");
+        self.fake.send(Event::DebugStarted { pid: None });
+        self.debugger_says(Response::Done);
+        for (reason, value) in [("breakpoint", "1"), ("ValueError: it is wrong", "2")] {
+            self.fake.send(Event::Stopped { thread: 1, reason: reason.into() });
+            self.studio.cx.run_until_parked();
+            let frame = |id, name: &str, place: Option<u32>| Frame {
+                id,
+                name: name.into(),
+                place: place.map(|line| (path("a.py"), line)),
+            };
+            self.debugger_says(Response::Frames(vec![frame(1, "f", Some(1)), frame(2, "launcher", None)]));
+            let variable =
+                |name: &str, value: &str, reference| Variable { name: name.into(), value: value.into(), reference };
+            self.debugger_says(Response::Variables(vec![variable("Locals", "", 1), variable("Globals", "", 2)]));
+            self.debugger_says(Response::Variables(vec![variable("x", value, 0), variable("same", "[3]", 3)]));
+            if value == "1" {
+                self.press("f8");
+                self.debugger_says(Response::Done);
+            }
+        }
+        self.press("up");
+    }
+
+    fn debugger_says(&mut self, response: Response) {
+        self.fake.send_from_debugger(Ok(response));
         self.studio.cx.run_until_parked();
     }
 
@@ -176,6 +216,18 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName) {
         window.is_easy_to_read(&["measure", "scale", "fn(Shape)"]);
         window.press("escape end shift-f6");
         window.is_easy_to_read(&["New name"]);
+
+        let mut window = Window::open(choice);
+        window.pause();
+        window.is_easy_to_read(&[
+            "Stopped because of an error",
+            "ValueError: it is wrong",
+            "launcher",
+            "a.py:2",
+            "same",
+        ]);
+        window.press("alt-5 tab down enter");
+        window.is_easy_to_read(&["Locals"]);
     }
 }
 
@@ -259,6 +311,10 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
     window.find_suggestions();
     follows(&mut window);
     window.press("escape end shift-f6");
+    follows(&mut window);
+    let mut window = Window::open(Choice::default());
+    window.want(WindowAppearance::Dark);
+    window.pause();
     follows(&mut window);
 }
 
@@ -509,6 +565,26 @@ fn the_window_asks_the_system_again_when_that_has_changed() {
     assert_eq!(background(&mut screen), light);
 }
 
+/// The caret is in the line above it.
+#[test]
+fn the_line_at_which_a_program_is_paused_has_a_colour_of_its_own_from_edge_to_edge() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
+        window.pause();
+        let glyphs = window.picture().glyphs;
+        let start_of = |word: &str| {
+            let is_here = |glyphs: &&[Glyph]| glyphs.iter().map(|glyph| glyph.character).eq(word.chars());
+            glyphs.windows(word.len()).find(is_here).unwrap()[0].clone()
+        };
+        let [caret, paused, other] = ["def", "# note", "return"].map(|word| start_of(word).behind);
+        assert!(caret != other && paused != caret && paused != other, "{choice:?}");
+        let quads = window.studio.cx.update_window(window.handle, |_, window, _| window.painted_quads()).unwrap();
+        let line = quads.iter().find(|quad| quad.background.as_solid().map(Rgba::from) == Some(paused)).unwrap();
+        assert_eq!(line.bounds.right(), WINDOW.width.scale(2.0));
+        assert!(line.bounds.left() < px(222.0).scale(2.0), "it starts before the numbers: {:?}", line.bounds);
+    }
+}
+
 /// An icon must not be painted beside its button.
 #[test]
 fn icons_are_painted_on_their_buttons() {
@@ -521,7 +597,15 @@ fn icons_are_painted_on_their_buttons() {
     screen.click("button:Do not trust");
     window.fake.work(&mut screen);
     screen.cx.simulate_resize(WINDOW);
-    let buttons = ["button:Files", "button:Problems", "arrow:src", "button:New file", "button:Debug", "button:Stop"];
+    let buttons = [
+        "button:Files",
+        "button:Debug panel",
+        "button:Problems",
+        "arrow:src",
+        "button:New file",
+        "button:Debug",
+        "button:Stop",
+    ];
     assert_eq!(icons.len(), buttons.len());
     for name in buttons {
         let button = screen.cx.debug_bounds(name).unwrap();

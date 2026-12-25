@@ -15,6 +15,7 @@ mod keys;
 mod languages;
 mod late;
 mod panel;
+mod paused;
 #[path = "../shared/picture.rs"]
 mod picture;
 mod problems;

@@ -258,12 +258,15 @@ impl Editor {
         });
     }
 
-    /// Draws the line numbers, and a background for the line of the caret.
+    /// Draws the line numbers, and a background for the line of the caret and for the one at which the program is paused.
     fn paint_line_numbers(&self, bounds: Bounds<Pixels>, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.line_of(self.lead().head);
-        if let Some(row) = self.screen.rows.iter().find(|row| row.number == current) {
-            let whole_width = size(bounds.size.width, self.screen.line_height);
-            window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(theme.caret_line)));
+        let paused = self.paused_line();
+        for (number, colour) in [(Some(current), theme.caret_line), (paused, theme.paused_line)] {
+            if let Some(row) = self.screen.rows.iter().find(|row| Some(row.number) == number) {
+                let whole_width = size(bounds.size.width, self.screen.line_height);
+                window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(colour)));
+            }
         }
         let right = self.screen.area.left() - column_width(window) * 2.0;
         let (breakpoints, refused) = (self.breakpoints(), self.refused_breakpoints());
@@ -273,7 +276,7 @@ impl Editor {
             let colour = match row.number {
                 _ if is_refused => theme.error,
                 _ if has_breakpoint => theme.background,
-                number if number == current => theme.text,
+                number if number == current || Some(number) == paused => theme.text,
                 _ => theme.line_number,
             };
             let number = plain_line(&(row.number + 1).to_string(), colour, window);

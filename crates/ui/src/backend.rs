@@ -183,10 +183,15 @@ impl Workspace {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
-            Asked::Debug(asked) => {
-                self.debugger_answered(asked, Err(Failure::Failed("the backend ended".into())), cx);
+            Asked::Debug(DebugAsk::Launch { run }) => {
+                self.launch_was_answered(run, Err(Failure::Failed("the backend ended".into())), cx);
             }
-            Asked::OpenFolder | Asked::List { .. } | Asked::Save(_) | Asked::Closed { .. } | Asked::Once(_) => {}
+            Asked::Debug(_)
+            | Asked::OpenFolder
+            | Asked::List { .. }
+            | Asked::Save(_)
+            | Asked::Closed { .. }
+            | Asked::Once(_) => {}
         }
     }
 
@@ -243,7 +248,7 @@ impl Workspace {
                 }
             }
             Asked::Closed { path } => self.closed_file_was_read(&path, result),
-            Asked::Debug(asked) => self.debugger_answered(asked, result, cx),
+            Asked::Debug(asked) => self.debugger_answered(asked, result, window, cx),
             Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
         }
     }
