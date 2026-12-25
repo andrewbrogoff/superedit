@@ -13,7 +13,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Editor | One window, one folder, lazy file tree, new file, tabs, mouse and keyboard editing, multiple cursors, clipboard, input methods, atomic save, syntax highlighting |
 | Look and feel | A window and shortcuts that are familiar from other IDEs, three themes of our own, find in the file, go to a file by its name. See [look.md](look.md) |
 | Backend | Second process for files, watching and tools; restart without losing text |
-| Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig |
+| Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig. Python also gets the problems that Ruff finds, and nothing else from it |
 | Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
@@ -149,10 +149,11 @@ pub enum Request {
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
 pub enum LanguageAsk { Complete, Definition, Rename { name: String } }
 pub enum GitRequest {
-    Status, Diff { path: String, side: Side }, Commit { message: String },
+    Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
     ApplyHunks { path: String, side: Side, diff: Stamp, hunks: Vec<usize> }, // stages Unstaged hunks, unstages Staged ones
-    ApplyFile { path: String, side: Side },
+    ApplyFile { path: String, side: Side, diff: Stamp },    // the whole file, if its diff is still the one that was seen
+    ApplyFiles { paths: Vec<String>, side: Side, solved: bool }, // whole files, as they are now. solved: the user knows of a conflict
 }
 pub enum Side { Unstaged, Staged }
 pub enum DebugRequest {
@@ -167,14 +168,17 @@ pub enum Response {
     Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
-    Status { branch: String, files: Vec<FileStatus> },           // branch: the short commit if none is checked out
-    ChangedLines(Vec<LineChange>), Diff { stamp: Stamp, hunks: Vec<Hunk> }, Committed { id: String },
+    Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
+    LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
+    ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
+    Diff { stamp: Stamp, hunks: Vec<Hunk> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
     GitChanged,                                                  // ask again: branch, last commit or staging area
-    Diagnostics { tool: String, path: String, items: Vec<Diagnostic> }, // replaces what this tool found in the file
+    // Replaces what this tool found in the file. `version` is the newest text of the open document that the tool has reported on.
+    Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },
     Tool { name: String, state: ToolState },
     DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
@@ -188,14 +192,15 @@ pub struct Completion { pub label: String, pub detail: Option<String>, pub edits
 pub struct Location { pub path: String, pub start: Point, pub end: Point }
 pub struct FileEdits { pub path: String, pub base: Base, pub edits: Vec<TextEdit> }
 pub enum Base { Version(u64), Disk(Stamp) }          // the text the edits are for: an open document, or an unopened file
-pub struct Diagnostic { pub start: Point, pub end: Point, pub severity: Severity, pub message: String, pub source: String }
+pub struct Diagnostic { pub start: Point, pub end: Point, pub severity: Severity, pub message: String, pub source: String, pub code: Option<String> }
 pub enum Severity { Error, Warning, Info, Hint }
 pub enum ToolState { Starting, Ready, Missing { hint: String }, Stopped { last_error: String } }
 pub struct FileStatus { pub path: String, pub staged: Option<ChangeKind>, pub unstaged: Option<ChangeKind> }
 pub enum ChangeKind { Added, Modified, Deleted, Untracked, Conflicted }
 pub struct LineChange { pub start: u32, pub added: u32, pub removed: u32 } // added 0: they were right above `start`
+pub const MOST_SHOWN_LINES: usize = 100_000;         // a larger diff is not shown
 pub struct Hunk { pub old_start: u32, pub new_start: u32, pub lines: Vec<HunkLine> }
-pub struct HunkLine { pub kind: LineKind, pub text: String }     // bytes that are not UTF-8 are shown as replacement marks
+pub struct HunkLine { pub kind: LineKind, pub text: String, pub ends: bool } // ends: with a line ending. Bytes that are not UTF-8 are replacement marks
 pub enum LineKind { Context, Added, Removed }
 pub struct Frame { pub id: i64, pub name: String, pub place: Option<(String, u32)> }
 pub struct Variable { pub name: String, pub value: String, pub reference: i64 } // 0: nothing inside
@@ -266,9 +271,21 @@ impl Repo {
 
 - **LSP types are a dozen small serde structs.** `lsp-types` has had no release since 2024, and server output needs tolerant parsing.
 - **Diagnostics:** pull from a server that offers it, accept pushes from any. The client joins both lists before sending.
+  After an edit it asks again about every open document, except where the server says that files do not depend on each other, as Ruff does.
   What rust-analyzer pushes, rustc found in the saved text. It is moved to where that text is now, by comparing the saved text with the
   newest one: first by lines, then by words. Known limit: if the only word of a problem is replaced, the problem goes
   away until the next save. The same happens if that word is only changed and lines are added or taken out right beside it.
+- **An empty list says only what was reported**, such as "ty and ruff report no problems." It cannot say that a file is checked, because a tool also reports none
+  for a file that its configuration leaves out. Each report must be about the text on the screen, or it does not count.
+  A pull is about the text at the time of the question. It does not count if the text has changed since or the tab was closed, or while the server loads the
+  project. When the server begins to load it again, what it reported before no longer counts either.
+  A push names the text by a number, and none is used twice, also if the tab was closed and opened again. It is shown only while its text is on the screen.
+  clangd skips a text that it knows already, so after a typo and Undo its last report is shown again, or shown at last if it arrives only then.
+- **ZLS names no text**, so its report counts for the newest one. After quick typing this can be wrong for a few milliseconds, until the next report.
+  Its reports cannot be counted instead: it sends one for each text, but one more when it has built a project whose `build.zig` has a `check` step.
+- **Python has two servers.** `language_servers` in `protocol` lists the servers of each kind of file. All of them get the texts, and only the first one is asked questions.
+  Ruff runs no other program for this, only its own rules with the user's configuration. A syntax error that both find is shown twice, each with the name of its tool. ty alone is not enough:
+  it can be missing, and reports nothing for a file that its configuration leaves out.
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
   "changed" for a file they have not seen, so `lsp` sends only "deleted" if the path is gone and "created" otherwise.
 - **clangd and ZLS are restarted before every rename** (section 2 shows why). They are asked to stop first, so they clean up after themselves.
@@ -308,7 +325,32 @@ impl Repo {
 - **To unstage, we ask Git for the diff that would undo what is staged** (`git diff --cached -R`). The panel shows that same diff with added
   and removed swapped, so hunk 2 on screen is hunk 2 in the patch. From there staging and unstaging are the same: one pure function drops the hunks
   the user did not choose, then corrects the start lines of the rest, because the dropped hunks no longer move them.
-  The diff is recomputed first and must match the stamp the user saw.
+  The diff is recomputed first and must match the stamp the user saw. That also holds for the button for the whole file in the view.
+- **From the list, a file is staged as it is now**, because the list shows only names. There is one call of Git for each kind:
+  `update-index --force-remove` for files that are gone, `update-index --remove` for folders in the place of a file, and `add --ignore-errors` for the rest. The last one
+  stages what it can and still fails if a file is ignored or cannot be read. So after a failure we ask `status` what is really left, sort again because an agent
+  may have deleted something, and try up to three times, but not at a lock. 5,000 files with 500 gone, 200 ignored and one that cannot be read take about 1.2 s.
+  If a filter that Git requires fails, such as Git LFS when it is not installed, Git stages none of the files. Neither do we: the reason names the file.
+- **A file that came into conflict unseen is not moved,** nor anything that was to be moved with it. Staging would tell Git that the conflict is solved.
+  If the conflict comes between two tries, only that file is left out.
+- **What is staged can be the only copy, so no other file takes it along.** Git cannot keep a file and a folder of the same name: with `folder` it drops what is
+  staged of `folder/file`, and the other way round. So `diff-index --cached --diff-filter=d` says which files have a staged version that no commit has. If one of
+  them is above or below the file to be moved, and was not chosen too, that file stays, and the reason says what to do first.
+  A file is gone only if the system says that there is none. If it may not look, or `ls-files -v` says that Git was told to leave the file alone, it stays too.
+- **Git has no diff for a file that it does not follow.** We make one in which every line is new, so that it is shown, and staged only as it was seen.
+- **A commit takes what the panel shows.** `Status` has a stamp of the branch, its commit and what is staged, and `Commit` brings it back.
+  Changes that are not staged do not count, and what a hook changes after the check is Git's business. The stamp comes from `diff-index --cached`, which does
+  not look at the files in the folder: a slow filter would hold up the check, and an agent could stage something meanwhile.
+  Each round asks for the status first and shows it after the diff in front. So a change in between makes the commit fail, and never slips into it.
+  The view keeps the stamp of the status that its content came with. If that is not the one of the list, because the view was behind another tab or its question
+  failed, there is no commit, and everything is asked again.
+- **Between checking a stamp and Git's own lock, another program can still change what is staged.** The gap is one or two starts of Git: about 2 ms,
+  and 3 to 4 ms with 20,000 files. A lock of our own would only stop our own program.
+- **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
+  the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
+  that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that
+  go in below line 1. So we write `-2,0` for that: Git finds the place by the new start. `-U0` is no way to get this. Without unchanged lines around the edits, Git staged
+  something else in 19 of 2,000 random files. A diff of more than 100,000 lines is not shown, so it is not cut either.
 - **The user's Git settings must not change what is staged.** Always run at the top of the work tree, with
   `--literal-pathspecs -c diff.suppressBlankEmpty=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --submodule=short --src-prefix=a/ --dst-prefix=b/ --inter-hunk-context=0 -U3`
   and `apply --cached --whitespace=nowarn`. `GIT_DIFF_OPTS` is removed from the environment, because it overrules `-U3`.
@@ -316,7 +358,7 @@ impl Repo {
   A diff must not lock the repository, and `GIT_OPTIONAL_LOCKS=0` alone does not stop that; `diff.autoRefreshIndex=false` does.
   `status --no-renames --untracked-files=all` shows a rename as a deletion and an addition, each staged on its own.
   File-mode changes are left out of a hunk patch, and a file that became a link is staged only whole. Whole files, also new and binary ones, are staged with
-  `git --literal-pathspecs add` and unstaged with `git --literal-pathspecs reset`. If a folder took the place of a deleted file, `git add` would also stage
+  `git --literal-pathspecs add` and unstaged with `git --literal-pathspecs reset`. (`update-index` is faster with thousands of files, but it also adds ignored ones.) If a folder took the place of a deleted file, `git add` would also stage
   what is in the folder, so there it gets `-u`, which stages only what Git already follows.
 - **Marks compare the disk with the last commit in one step** (`git diff -U0 HEAD`). Adding up the unstaged and the staged diff would need line numbers
   moved from one to the other. Before the first commit, Git's empty tree takes the place of `HEAD`.
@@ -337,7 +379,7 @@ impl Repo {
 
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
 One file each for language, Git and debug requests.
-Each language has a thread of its own. A language server that ended is started again for the next text or question, but not after three in a row that answered nothing.
+Each language server has a thread of its own. One that ended is started again for the next text or question, but not after three in a row that answered and reported nothing.
 One program is debugged at a time. A second start is refused, because the user may be looking at the first; `Stop` and then `Launch` start it again.
 Another folder, or the end of the backend, ends the program, also while it is still being started.
 The backend watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
@@ -434,13 +476,16 @@ theorem normalize_disjoint (ss : List Sel) : (normalize ss).Pairwise Before
 theorem normalize_covers (ss : List Sel) (p : Nat) : Covered (normalize ss) p ↔ Covered ss p
 theorem normalize_selects (ss : List Sel) (p : Nat) : Selected (normalize ss) p ↔ Selected ss p
 theorem recover_exact (ops : List Op) : replay (journal t ops) = (run (start t) ops).text
+theorem cut_hunks (h : Hunks old (gs.map whole)) : Hunks old (gs.flatMap cut)
 theorem stage_exact (h : Hunks old hs) : gitApply old (select keep hs) = some (rebuild old keep hs) -- milestone 6
 ```
 
 `gitApply` puts each hunk at its new start line, as Git does, so a wrong shift breaks the proof. It gives `none` if the hunk's old lines
-are not there, so the `some` says that Git never has to look for them elsewhere. `rebuild` is written separately:
+are not there, so the `some` says that Git never has to look for them elsewhere. Git's rules for the top and the end of a file are not in it;
+a test tries them on every file of up to three lines. `rebuild` is written separately:
 it walks the old file and swaps in exactly the chosen hunks. `Hunks` requires ordered, separate ranges whose old lines match the file,
 and each new start equal to its old start plus the net lines added by the hunks before it.
+`cut_hunks` says that cutting the hunks of a correct diff gives a correct diff, so `stage_exact` holds for what the user sees.
 One theorem serves both directions because Git reverses the diff.
 
 **Tie to Rust:** `lake exe oracle` runs the same definitions the theorems describe. On Linux CI a property test sends 10,000 random
@@ -465,7 +510,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 | Council | Every PR | 9.9 or higher from each member |
 
 Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), LSP and DAP replies (every range is valid
-or refused), Git diffs (a parsed diff prints back the same raw bytes), journals (recovery gives a text that existed), file addresses (round trip), and editing
+or refused, and no problem is lost because of the name of its rule), Git diffs (a parsed diff prints back the same raw bytes), journals (recovery gives a text that existed), file addresses (round trip), and editing
 sequences (same result as a plain `String`, and undo returns to the start). The interface is tested through GPUI's own test window with real
 keystrokes and mouse events, and the assembled program by scripts that start it.
 
@@ -480,7 +525,7 @@ The Macs are paused since 2026-12-24, because GitHub often has none free. They c
 | 1 Foundation: workspace, all of `protocol`, the data types of `text`, CI with every check above except Lean, `.coderabbit.yaml`, AGENTS.md, `docs/tour.md`, licence | | A real window draws a second frame; damaged and oversized frames return errors |
 | 2 text | 1 | 10,000 random edits undo to the original and redo to the end |
 | 3 git | 1 | Random files and hunk choices match real Git in both directions; part of a file is committed |
-| 4 lsp | 1 | A hostile fake server, then one script against all five real servers |
+| 4 lsp | 1 | A hostile fake server, then one script against the five real servers that are asked questions. Ruff's problems have a test of their own |
 | 5 dap | 1 | A fake adapter, then a breakpoint with variables in all six languages |
 | 6 backend | 1 | Save, watch, conflict and trust over in-memory pipes; killed mid-save leaves the old or new file |
 | 7 editor | 2 | Typing, input methods, mouse, colours. 100,000 lines: 95% of our layout and paint times under 16 ms, measured on Linux in release |

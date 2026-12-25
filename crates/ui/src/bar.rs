@@ -1,6 +1,8 @@
-//! The bar on top of the window: the name of the open folder, and at its right end what starts and stops a program.
+//! The bar on top of the window: the name of the open folder, the branch it is on, and at its right end what starts and stops a program.
 
 use crate::document::name_of;
+use crate::git::Status;
+use crate::icon::{BRANCH, icon};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Context, Div, FontWeight, Pixels, div, prelude::*, px, rgb};
@@ -17,8 +19,21 @@ impl Workspace {
             .truncate()
             .font_weight(FontWeight::SEMIBOLD)
             .child(folder);
+        let branch =
+            self.git.status.as_ref().and_then(|status| status.as_ref().ok()).map(|Status { branch, .. }| {
+                let name =
+                    div().debug_selector(|| format!("branch:{branch}")).min_w_0().truncate().child(branch.clone());
+                let sign = icon(BRANCH, px(14.0), theme.faint_text);
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_color(rgb(theme.faint_text))
+                    .child(sign)
+                    .child(name)
+            });
         let bar = div().h(HEIGHT).flex_none().flex().items_center().gap(px(14.0)).px(px(14.0));
-        let bar = bar.border_b_1().border_color(rgb(theme.border)).child(folder);
-        bar.child(self.render_starting(cx))
+        bar.border_b_1().border_color(rgb(theme.border)).child(folder).children(branch).child(self.render_starting(cx))
     }
 }

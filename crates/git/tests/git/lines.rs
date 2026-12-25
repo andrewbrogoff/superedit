@@ -136,6 +136,19 @@ fn a_file_that_cannot_be_compared_line_by_line_has_no_marks() {
     });
 }
 
+/// Then the numbers are about a text that nobody knows.
+#[test]
+fn a_file_that_changes_while_git_reads_it_has_no_marks() {
+    isolated("[filter \"agent\"]\nclean = \"cat; echo agent > file\"", &[], |sandbox| {
+        sandbox.commit("file", "a\nb\n");
+        sandbox.write(".gitattributes", "file filter=agent\n");
+        sandbox.write("file", "a\nB\n");
+        let answer = sandbox.run(GitRequest::ChangedLines { path: sandbox.path("file") });
+        assert_eq!(answer, Err(Failure::Stale));
+        assert_eq!(fs::read(sandbox.path("file")).unwrap(), b"agent\n");
+    });
+}
+
 /// The file on disk has other line ends than the commit, which is what Git wants on Windows.
 #[test]
 fn line_ends_that_git_converts_are_no_change() {

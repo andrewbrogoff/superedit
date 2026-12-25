@@ -211,7 +211,7 @@ fn script(source: &str) {
 
 /// Waits until no debugger and no debugged program is left. Language servers may stay: they belong to the open folder.
 fn nothing_is_left(story: &mut Story) {
-    const SERVERS: [&str; 5] = ["clangd", "rust-analyzer", "tsc", "ty", "zls"];
+    const SERVERS: [&str; 6] = ["clangd", "ruff", "rust-analyzer", "tsc", "ty", "zls"];
     let folder = story.folder.canonicalize().unwrap();
     let us = format!("PPid:\t{}\n", std::process::id());
     story.until("everything has ended", |_| {

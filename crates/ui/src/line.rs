@@ -2,12 +2,15 @@
 //!
 //! GPUI's own [`ShapedLine`] does most of this, but it does not know tabs. So a line is cut at its tabs into pieces.
 
-use gpui::{App, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, px, rgb};
+use crate::font::SIGNS;
+use gpui::{
+    App, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, font, px, rgb,
+};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The columns between one tab stop and the next.
-const TAB_COLUMNS: f32 = 4.0;
+pub(crate) const TAB_COLUMNS: f32 = 4.0;
 
 /// How to paint one character.
 #[derive(Clone, Copy, PartialEq)]
@@ -108,21 +111,39 @@ pub(crate) fn column_width(window: &Window) -> Pixels {
 /// Joins neighbours that look the same, which is how GPUI wants to be told.
 fn runs(text: &str, looks: &[Look], style: &TextStyle) -> Vec<TextRun> {
     let mut runs: Vec<TextRun> = Vec::new();
-    let mut last = None;
+    let (mut last, mut keycap_end) = (None, 0);
     for (start, character) in text.char_indices() {
-        let look = looks[start];
-        if last != Some(look) {
-            let colour = Hsla::from(rgb(look.colour));
-            let underline = UnderlineStyle { color: Some(colour), thickness: px(1.0), wavy: false };
-            let mut run = style.to_run(0);
-            run.color = colour;
-            run.underline = look.underlined.then_some(underline);
-            runs.push(run);
-            last = Some(look);
+        if start >= keycap_end {
+            let rest = after_keycap(&text[start..]);
+            keycap_end = rest.map_or(start, |rest| text.len() - rest.len());
+            let kind = (looks[start], rest.is_some());
+            if last != Some(kind) {
+                runs.push(run(kind.0, kind.1, style));
+                last = Some(kind);
+            }
         }
         if let Some(run) = runs.last_mut() {
             run.len += character.len_utf8();
         }
     }
     runs
+}
+
+fn run(look: Look, is_keycap: bool, style: &TextStyle) -> TextRun {
+    let colour = Hsla::from(rgb(look.colour));
+    let underline = UnderlineStyle { color: Some(colour), thickness: px(1.0), wavy: false };
+    let mut run = style.to_run(0);
+    run.color = colour;
+    run.underline = look.underlined.then_some(underline);
+    // GPUI looks for a font that has the first character of a sign, and every font has digits.
+    if let Some(signs) = SIGNS.filter(|_| is_keycap) {
+        run.font = font(signs);
+    }
+    run
+}
+
+/// What follows if a text starts with a keycap, such as `1\u{fe0f}\u{20e3}`.
+fn after_keycap(text: &str) -> Option<&str> {
+    let marks = text.strip_prefix(|key| "0123456789#*".contains(key))?;
+    marks.strip_prefix('\u{fe0f}').unwrap_or(marks).strip_prefix('\u{20e3}')
 }

@@ -8,6 +8,8 @@ use gpui::{
     PlatformHeadlessRenderer, PlatformTextSystem, Point, Quad, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene,
     ShapedGlyph, ShapedRun, Size, TextRenderingMode, TextStyle, TileId, point, px, rgba,
 };
+#[cfg(target_os = "linux")]
+use gpui::{App, Window};
 use image::RgbaImage;
 use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
 use ui::{Choice, Mode, ThemeName};
@@ -50,9 +52,34 @@ pub struct Picture {
 
 impl Studio {
     pub fn new() -> Self {
+        Self::with_fonts(Arc::new(Letters))
+    }
+
+    /// With the fonts that a user sees. Then the character of a glyph is only its number in its font.
+    #[cfg(target_os = "linux")]
+    pub fn with_real_fonts() -> Self {
+        let mut studio = Self::with_fonts(REAL_FONTS.with(Arc::clone));
+        studio.cx.update(|cx| ui::load_fonts(cx));
+        studio
+    }
+
+    /// The glyph of an emoji or a sign in our own font for them.
+    #[cfg(target_os = "linux")]
+    pub fn sign(&mut self, text: &str, window: AnyWindowHandle) -> char {
+        let mut run = TextStyle::default().to_run(text.len());
+        run.font = gpui::font("superedit signs");
+        let shape = |_, window: &mut Window, _: &mut App| {
+            assert!(window.text_system().all_font_names().contains(&run.font.family.to_string()));
+            window.text_system().shape_line(text.to_owned().into(), px(13.0), &[run], None)
+        };
+        let line = self.cx.update_window(window, shape).unwrap();
+        char::from_u32(line.runs[0].glyphs[0].id.0).unwrap()
+    }
+
+    fn with_fonts(fonts: Arc<dyn PlatformTextSystem>) -> Self {
         let picture = Rc::new(RefCell::new(Picture::default()));
         let recorder = picture.clone();
-        let cx = HeadlessAppContext::with_platform(Arc::new(Letters), Arc::new(()), move || {
+        let cx = HeadlessAppContext::with_platform(fonts, Arc::new(()), move || {
             Ok(Some(Box::new(Recorder(recorder.clone()))))
         });
         Self { cx, picture }
@@ -90,6 +117,11 @@ fn in_our_pixels(place: Point<ScaledPixels>) -> Point<Pixels> {
 /// Whether the part of a box that is not cut off is at this place.
 fn covers(quad: &Quad, place: Point<ScaledPixels>) -> bool {
     quad.bounds.intersect(&quad.content_mask.bounds).contains(&place)
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    pub static REAL_FONTS: Arc<dyn PlatformTextSystem> = gpui_platform::current_platform(true).text_system();
 }
 
 struct Recorder(Rc<RefCell<Picture>>);
@@ -154,9 +186,10 @@ impl PlatformHeadlessRenderer for Recorder {
 /// GPUI's font for tests, except that the number of each glyph is its character.
 struct Letters;
 
-const ONE_PIXEL: Bounds<DevicePixels> = Bounds {
-    origin: Point { x: DevicePixels(0), y: DevicePixels(0) },
-    size: Size { width: DevicePixels(1), height: DevicePixels(1) },
+/// Each letter has this size and stands on its line, so that its middle is clearly inside of the box behind it.
+const LETTER: Bounds<DevicePixels> = Bounds {
+    origin: Point { x: DevicePixels(0), y: DevicePixels(-4) },
+    size: Size { width: DevicePixels(4), height: DevicePixels(4) },
 };
 
 impl PlatformTextSystem for Letters {
@@ -171,7 +204,7 @@ impl PlatformTextSystem for Letters {
     }
 
     fn glyph_raster_bounds(&self, _: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
-        Ok(ONE_PIXEL)
+        Ok(LETTER)
     }
 
     fn rasterize_glyph(
@@ -179,7 +212,7 @@ impl PlatformTextSystem for Letters {
         _: &RenderGlyphParams,
         bounds: Bounds<DevicePixels>,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
-        Ok((bounds.size, vec![0; 4]))
+        Ok((bounds.size, vec![0; 16]))
     }
 
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
@@ -226,7 +259,7 @@ impl PlatformAtlas for Letters {
         let texture_id = AtlasTextureId { index: 0, kind: key.texture_kind() };
         let AtlasKey::Glyph(glyph) = key else { panic!("only text is painted") };
         let tile_id = TileId(glyph.glyph_id.0 + if glyph.font_id == FontId(1) { BOLD } else { 0 });
-        Ok(Some(AtlasTile { texture_id, tile_id, padding: 0, bounds: ONE_PIXEL }))
+        Ok(Some(AtlasTile { texture_id, tile_id, padding: 0, bounds: LETTER }))
     }
 
     fn remove(&self, _: &AtlasKey) {}

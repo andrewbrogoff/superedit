@@ -117,7 +117,10 @@ fn tools_need_trust() {
     interface.open(&trusted, true);
     let [language, git, debug] = answers(&mut interface);
     assert_eq!(language, Err(Failure::Stale), "the document is not open");
-    assert_eq!(git, Ok(Response::Status { branch: "main".into(), files: vec![] }));
+    assert!(
+        matches!(&git, Ok(Response::Status { branch, files, .. }) if branch == "main" && files.is_empty()),
+        "{git:?}"
+    );
     assert_eq!(debug, Ok(Response::Done));
     // Trust belongs to one folder. It does not carry over to the next.
     interface.open(&stranger, false);

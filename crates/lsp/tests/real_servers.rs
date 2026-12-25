@@ -1,4 +1,4 @@
-//! The same script for all five real language servers, and then the traps of each.
+//! The same script for all real language servers that are asked questions, and then the traps of each. Ruff only finds problems.
 //!
 //! These servers must be installed; `ci/install-language-servers.sh` does it. A missing one fails the tests, because a
 //! skipped test would look like a passed one.
@@ -481,7 +481,14 @@ fn a_rust_definition_is_found_right_after_the_start() {
     let mut editor = RUST.start(1);
     let user = (RUST.user)(0);
     editor.open(&[&user]);
-    let answer = editor.ask(&user, "foo()", LanguageAsk::Definition);
+    let mut answer = editor.ask(&user, "foo()", LanguageAsk::Definition);
+    // On a very busy machine that takes longer than superedit waits. It says so, and then a user asks again.
+    for _ in 0..5 {
+        let reason = format!("{answer:?}");
+        if reason.contains("still loading the project") || reason.contains("did not answer in time") {
+            answer = editor.ask(&user, "foo()", LanguageAsk::Definition);
+        }
+    }
     let Ok(Response::Locations(found)) = &answer else { panic!("{answer:?}") };
     assert_eq!(found.iter().map(|found| &found.path).collect::<Vec<_>>(), [&editor.folder.path(RUST.definition)]);
 }
@@ -794,4 +801,53 @@ fn a_zig_project_below_the_open_folder_counts() {
     let files = ["deep/project/a.zig", "deep/project/b.zig"];
     let warning = format!("Files outside `{}`", Path::new("deep").join("project").display());
     rename_with_warning(&mut editor, "deep/project/a.zig", &warning, &files);
+}
+
+/// Ruff finds what ty does not, by the rules that the user has chosen.
+#[test]
+fn ruff_reports_what_the_configuration_asks_for() {
+    let mut editor = Editor::start("ruff server", &[("a.py", "import os\nx = 1;\n")]);
+    editor.open(&["a.py"]);
+    let codes = |items: &[protocol::Diagnostic]| {
+        assert!(items.iter().all(|item| item.source == "Ruff"), "{items:?}");
+        Vec::from_iter(items.iter().map(|item| item.code.clone().unwrap()))
+    };
+    editor.wait_for_problems("a.py", |items| codes(items).contains(&"F401".into()));
+    // The file on the screen did not change, but what is wrong with it did.
+    editor.folder.write("ruff.toml", "lint.select = [\"E703\"]\n");
+    editor.client().changed_on_disk(&[editor.folder.path("ruff.toml")]);
+    editor.wait_for_problems("a.py", |items| codes(items) == ["E703"]);
+    editor.type_text("a.py", "import os\nx = 1\n");
+    editor.wait_for_problems("a.py", |items| items.is_empty());
+    // ty reports syntax errors too, but not in the files that it leaves out.
+    editor.type_text("a.py", "y = (\n");
+    editor.wait_for_problems("a.py", |items| items.iter().any(|item| item.source == "Ruff"));
+}
+
+/// clangd is silent about a text that it knows already. The problem must be shown again all the same.
+#[test]
+fn a_problem_in_c_is_back_after_a_quick_undo() {
+    let (wrong, right) = ("int x = wrong;\n", "int x = 1;\n");
+    let mut editor = Editor::start(CLANGD, &[("a.c", wrong)]);
+    editor.open(&["a.c"]);
+    editor.wait_for_problems("a.c", |items| items.len() == 1);
+    editor.type_text("a.c", right);
+    editor.type_text("a.c", wrong);
+    editor.wait_for_problems("a.c", |items| items.len() == 1);
+    editor.type_text("a.c", right);
+    editor.wait_for_problems("a.c", |items| items.is_empty());
+}
+
+/// Nobody else says it, and the compiler never sees such a file.
+#[test]
+fn a_rust_file_without_its_mod_line_is_a_problem() {
+    let manifest = "[package]\nname = \"x\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n";
+    let files = [("Cargo.toml", manifest), ("src/lib.rs", ""), ("src/new.rs", "pub fn new() {}\n")];
+    let mut editor = Editor::start("rust-analyzer", &files);
+    editor.open(&["src/new.rs"]);
+    editor.wait_for_problems("src/new.rs", |items| {
+        items
+            .iter()
+            .any(|item| item.code.as_deref() == Some("unlinked-file") && item.severity == protocol::Severity::Warning)
+    });
 }

@@ -1,9 +1,12 @@
 //! A paused program: its line, the functions, the variables and the steps. And what happens when any of that ends or comes too late.
 
-use crate::fake::{FOLDER, Fake, path};
+use crate::fake::{FOLDER, Fake, hunk, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{EntityInputHandler, Modifiers, px, size};
-use protocol::{DebugRequest, Diagnostic, Event, Failure, Frame, LanguageAsk, Response, Severity, Step, Variable};
+use protocol::{
+    ChangeKind, DebugRequest, Diagnostic, Event, Failure, FileStatus, Frame, LanguageAsk, Response, Severity, Side,
+    Step, Variable,
+};
 use std::path::Path;
 
 const TEXT: &str = "def add(a, b):\n    total = a + b\n    return total\n\nprint(add(1, 2))\n";
@@ -790,10 +793,46 @@ fn starting_gives_the_place_of_the_problems_to_the_panel() {
     story.screen.press("ctrl-f2");
     story.answer(Response::Done);
     let start = text::Point { line: 0, utf16: 0 };
-    let item = Diagnostic { start, end: start, severity: Severity::Error, message: "x".into(), source: "y".into() };
-    story.say(Event::Diagnostics { tool: "ty".into(), path: path("a.py"), items: vec![item] });
+    let item = Diagnostic {
+        start,
+        end: start,
+        severity: Severity::Error,
+        message: "x".into(),
+        source: "y".into(),
+        code: None,
+    };
+    story.say(Event::Diagnostics { tool: "ty".into(), path: path("a.py"), version: None, items: vec![item] });
     story.screen.press("alt-6");
     story.start();
     assert!(!story.sees("problems:1") && story.sees("why:Running"));
     story.screen.check_keyboard();
+}
+
+/// The view of differences has the key too, for the next change.
+#[test]
+fn f7_steps_only_while_a_program_is_paused() {
+    let mut story = Story::stopped();
+    let hunks = vec![hunk(0, 0, "-a\n+b"), hunk(40, 40, "-a\n+b")];
+    story.fake.change_repo(&mut story.screen, |repo| {
+        *repo.hunks(&path("a.py"), Side::Unstaged) = hunks;
+        repo.files = vec![FileStatus { path: path("a.py"), staged: None, unstaged: Some(ChangeKind::Modified) }];
+    });
+    story.screen.press("alt-0 down down down enter");
+    story.fake.settle(&mut story.screen);
+    assert!(story.sees("keyboard:Change 1 of 2, line 1"));
+
+    story.screen.press("f7");
+    assert_eq!(story.asked(), [step(Step::Into)]);
+    assert!(story.sees("keyboard:Change 1 of 2, line 1"));
+    // The next stop is most likely about to come, so a key that is pressed too early does not go anywhere else.
+    story.answer(Response::Done);
+    story.screen.press("f7");
+    assert!(story.sees("keyboard:Change 1 of 2, line 1") && story.asked().is_empty());
+    // The program runs on.
+    story.screen.wait(1000);
+    story.screen.press("f7");
+    assert!(story.sees("keyboard:Change 2 of 2, line 41"));
+    story.say(Event::DebugEnded { exit: Some(0) });
+    story.screen.press("shift-f7 shift-f7 f7");
+    assert!(story.sees("keyboard:Change 2 of 2, line 41") && story.asked().is_empty());
 }

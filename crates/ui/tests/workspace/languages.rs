@@ -1,5 +1,5 @@
 //! What a user does with a language server: see a problem, go to a definition and back, complete a name, and rename it. It is the
-//! same script for all five, with the real servers, the real backend and real files. Only the window is that of the tests.
+//! same script for all languages, with the real servers, the real backend and real files. Only the window is that of the tests.
 //!
 //! `ci/install-language-servers.sh` installs them. A missing one fails the tests.
 
@@ -7,6 +7,7 @@ use crate::project::{self, Project};
 use crate::real::{PATIENCE, Story};
 use crate::screen::{Screen, empty_folder};
 use gpui::ClipboardItem;
+use protocol::language_servers;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
@@ -36,8 +37,7 @@ fn zig() {
 }
 
 fn script(project: &Project) {
-    let folder = project.make("window");
-    let mut story = Story::open(folder.clone(), empty_folder("state"), "Trust");
+    let mut story = Story::open(project.make("window"), empty_folder("state"), "Trust");
     let (user, definition) = (project.text(project.user), project.text(project.definition));
     let name_of = |path: &'static str| path.rsplit('/').next().unwrap();
     let front = |path| format!("front:{}", name_of(path));
@@ -53,6 +53,12 @@ fn script(project: &Project) {
     assert!(!story.screen.sees("note:There is no problem here."));
     story.screen.press("escape ctrl-z").shows(user);
     story.sees("problems:0");
+    // Every server says in its own way that it has found nothing.
+    let report = match language_servers(project.user) {
+        [one] => format!("{one} reports no problems"),
+        several => format!("{} report no problems", several.join(" and ")),
+    };
+    story.sees(&format!("no problems:{report}."));
 
     // To the definition and back.
     let last_use = user.rfind("foo").unwrap();
@@ -121,6 +127,39 @@ fn script(project: &Project) {
     story.until("saved", |screen| !screen.sees("button:Save all"));
     assert_eq!([story.read(project.definition), story.read(project.user)], renamed);
 
+    end(story);
+}
+
+/// Python has two servers. What one of them finds has nothing to do with the other.
+#[test]
+fn ty_and_ruff_look_at_the_same_file() {
+    let mut story = Story::open(project::PYTHON.make("two"), empty_folder("state"), "Trust");
+    story.sees("tree:a.py").screen.double_click("tree:a.py");
+    story.shows(project::PYTHON.text("a.py")).screen.press("alt-6 escape");
+    let paste = |story: &mut Story, text: &str| {
+        story.screen.cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+        story.screen.press("ctrl-a ctrl-v").shows(text);
+    };
+    let (unused, wrong) = ("found by:Ruff F401", "found by:ty invalid-assignment");
+    let in_first_line = |screen: &mut Screen, what: &str| screen.press("escape ctrl-home end ctrl-f1").sees(what);
+    let in_last_line = |screen: &mut Screen, what: &str| screen.press("escape ctrl-end left ctrl-f1").sees(what);
+
+    paste(&mut story, "import os\n\nx: str = 1\n");
+    story.until("both have found something", |screen| {
+        screen.sees("problems:2") && in_first_line(screen, unused) && in_last_line(screen, wrong)
+    });
+    paste(&mut story, "import os\n\nx: str = \"1\"\n");
+    story.until("the type is right", |screen| screen.sees("problems:1") && in_first_line(screen, unused));
+    paste(&mut story, "x: str = 1\n");
+    story.until("nothing is unused", |screen| screen.sees("problems:1") && in_last_line(screen, wrong));
+    paste(&mut story, "x: str = \"1\"\n");
+    story.sees("no problems:ty and ruff report no problems.");
+    end(story);
+}
+
+/// Closes the window and deletes its project.
+fn end(story: Story) {
+    let folder = story.folder.clone();
     story.end();
     // The server works in the folder until the backend has ended it, and Windows deletes no folder that is in use.
     let start = Instant::now();

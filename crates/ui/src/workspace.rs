@@ -10,19 +10,24 @@
 
 use crate::backend::{Asked, Backend};
 use crate::breakpoints::{BreakpointsChanged, Closed};
+use crate::changes::Changes;
+use crate::commit::{Commit, kept_message};
 use crate::completion::Wishes;
 use crate::debug_panel::DebugPanel;
 use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Typed};
+use crate::git::Git;
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
+use crate::output::Output;
 use crate::panel::FIRST_HEIGHT;
 use crate::paused::Paused;
 use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::rename::LastRename;
+use crate::staging::Difference;
 use crate::tabs::TabsInView;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
@@ -54,6 +59,11 @@ pub struct Workspace {
     pub(crate) trusted: Option<bool>,
     pub(crate) tree: Tree,
     pub(crate) problems: Problems,
+    pub(crate) git: Git,
+    pub(crate) changes: Changes,
+    pub(crate) commit: Commit,
+    /// Shown instead of the problems, as long as it is there.
+    pub(crate) output: Option<Output>,
     /// The breakpoints of files without a tab, by path.
     pub(crate) closed_breakpoints: BTreeMap<String, Closed>,
     pub(crate) debugger: Debugger,
@@ -63,8 +73,9 @@ pub struct Workspace {
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
     pub(crate) editors: Vec<Entity<Editor>>,
-    /// The tab in front, as an index into `editors`. It means nothing while there are none.
+    /// The tab in front, as an index into `editors`. One past the end is the view of differences, or nothing if there is none.
     pub(crate) active: usize,
+    pub(crate) difference: Option<Difference>,
     /// The file that the user asked for last and where to go in it, as long as they have done nothing else since. See
     /// [`Workspace::open_file`].
     pub(crate) wanted: Option<(String, Option<Goal>)>,
@@ -136,6 +147,13 @@ impl Workspace {
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
+        // Not everything that Git may answer differently is told by the backend, such as a commit in a submodule.
+        cx.observe_window_activation(window, |workspace, window, cx| {
+            if window.is_window_active() {
+                workspace.git_changed(cx);
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("superedit"); // Until a folder is open.
@@ -151,6 +169,10 @@ impl Workspace {
             trusted: None,
             tree: Tree::new(cx),
             problems: Problems::new(cx),
+            git: Git::default(),
+            changes: Changes::new(cx),
+            commit: Commit::new("", cx),
+            output: None,
             closed_breakpoints: BTreeMap::new(),
             debugger: Debugger::new(),
             paused: Paused::new(),
@@ -158,6 +180,7 @@ impl Workspace {
             lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
+            difference: None,
             wanted: None,
             acts: 0,
             tabs_scroll: ScrollHandle::new(),
@@ -209,6 +232,7 @@ impl Workspace {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
         self.tree.root = folder.clone();
+        self.commit = Commit::new(&kept_message(&self.state_dir, &folder), cx);
         self.program_is_over("", cx);
         self.debugger = Debugger::new();
         let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
@@ -387,6 +411,8 @@ impl Workspace {
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
                 workspace.user_acted(); // Input methods write without a key.
+            } else {
+                workspace.git_changed(cx);
             }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);
@@ -401,6 +427,7 @@ impl Workspace {
         self.mark_problems(&editor, None, cx);
         self.mark_paused_line(&editor, cx);
         self.compare_with_start(&editor, cx);
+        self.active += usize::from(self.difference_in_front().is_some()); // It stays behind all documents.
         self.editors.push(editor.clone());
         cx.notify();
         editor
@@ -566,6 +593,7 @@ impl Workspace {
                 self.give_up_starting(&name, cx);
             }
             Ok(_) => {
+                self.git_changed(cx);
                 // A save that began before a rename has not written the new name.
                 if !editor.read(cx).document.is_unsaved() {
                     self.renamed.retain(|id| *id != editor.entity_id());
@@ -584,7 +612,7 @@ impl Workspace {
         let path = editor.update(cx, |editor, _| {
             let path = editor.document.forget_place();
             if path.is_some() {
-                editor.marks.clear(); // They belong to the place.
+                editor.forget_problems(); // They belong to the place.
             }
             path
         });
@@ -692,6 +720,7 @@ fn real_folder(folder: &Path) -> PathBuf {
 impl Workspace {
     /// Something happened to a file, or to the folder that holds it.
     pub(crate) fn file_changed(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
+        self.git_changed(cx);
         self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
         self.look_at_closed(path, cx);
         for editor in self.editors.clone() {
@@ -721,6 +750,7 @@ impl Workspace {
 
     /// Reads everything on the screen again, because changes may have been missed.
     pub(crate) fn look_at_everything(&mut self, cx: &mut Context<Self>) {
+        self.git_changed(cx);
         self.list_folders(cx);
         for editor in self.editors.clone() {
             self.look(&editor, cx);
@@ -733,6 +763,8 @@ impl Workspace {
     pub(crate) fn close_active(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor().cloned() {
             self.close_tab(&editor, window, cx);
+        } else {
+            self.close_difference(window, cx);
         }
     }
 
@@ -796,6 +828,7 @@ impl Workspace {
             self.focus_document(window, cx);
         }
         self.go_on_starting(window, cx); // Nobody waits for its save any more.
+        self.git_changed(cx); // About the one that is in front now.
         cx.notify();
     }
 
@@ -813,6 +846,23 @@ impl Workspace {
 
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.commit.started.is_none() {
+            return self.may_lose_texts(window, cx);
+        }
+        self.stop_closing();
+        let detail =
+            "If the window closes now, Git and its hooks are stopped after a few seconds, and there may be no commit.";
+        let answers = &["Keep the window open", "Close"];
+        self.ask_user("A commit is still running", detail, answers, window, cx, |workspace, answer, window, cx| {
+            if answer == 1 && workspace.may_lose_texts(window, cx) {
+                window.remove_window();
+            }
+        });
+        false
+    }
+
+    /// The same, when nothing else is in the way than texts that are not saved.
+    fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = self.unsaved(cx);
         if unsaved.is_empty() {
             return true;
@@ -862,9 +912,9 @@ impl Workspace {
         }
     }
 
-    /// Any edit, any failure, any other answer and a new question about closing end a pending close. Otherwise a later save would
-    /// close something, or would save a text that was not meant to be saved.
-    fn stop_closing(&mut self) {
+    /// Any edit, any failure, a commit, any other answer and a new question about closing end a pending close. Otherwise a later save
+    /// would close something, or would save a text that was not meant to be saved.
+    pub(crate) fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;
     }

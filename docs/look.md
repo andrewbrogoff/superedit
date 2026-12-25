@@ -7,12 +7,28 @@ All three council members approved this plan. [design.md](design.md) says how ev
 ## The window
 From top to bottom:
 - **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
-  A click on its name chooses another one. The branch comes with the panel for Git.
+  A click on the program's name chooses another one. Without a branch, the bar names the commit.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
 - **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
+- **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
+  changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
+  A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
+  In that tab, "Stage" and "Stage file" stage what it shows, or nothing if the file has changed since. In the list, which shows only names, staging a file means the
+  file as it is now. Files that could not be staged are named, also those that would drop what is staged of another file. A file in conflict asks first if it
+  still has the marks in it, or cannot be read.
+  If a file came into conflict and the list did not show that yet, nothing is staged or unstaged, and the window says why.
+  A commit takes what the panel shows, or is not made: if the branch or what is staged has changed, the window says so and keeps the message.
+  It does the same if the tab in front still shows something older than the list. While files are
+  being staged, the panel says "Changing what is staged…" and does not commit. "Stage all" is above its text, so that a second click never hits "Commit", which comes below it.
+  A click counts only if the list, or the content of the tab, is still the one that was there when the button went down.
+  A click on "Commit" counts as long as the branch and what is staged are the same. After a commit, the status bar shows the first line of its message.
+  The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
+- **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
+  new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
-- **Problems** and **Debug** below the text. They share one place, so opening one hides the other.
+- **Problems** and **Debug** below the text. They share one place, so opening one hides the other. What a hook says when it stops a commit is shown there too,
+  until it is closed or one of the two is opened.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
@@ -49,6 +65,11 @@ Rules for all of it:
 | Next, previous problem | F2, Shift+F2 | F2, Shift+F2 | panels |
 | What is wrong at the caret | Ctrl+F1 | Cmd+F1 | panels |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
+| Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
+| Stage or unstage the chosen file, group or change | Space | Space | panels |
+| Show what has changed in the chosen file | Enter | Enter | panels |
+| Next, previous change, while they are shown | F7, Shift+F7 | F7, Shift+F7 | panels |
+| Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
 | Breakpoint | Ctrl+F8, Ctrl+8 | Cmd+F8 | panels |
 | Step over, into, out | F8, F7, Shift+F8 | F8, F7, Shift+F8 | panels |
@@ -70,6 +91,12 @@ Rules for all of it:
   In Rust, a panic that the program catches pauses it as well, and in JavaScript an error in a promise that the program handles only later.
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
+- F7 means "step into" everywhere else. Only where changes are shown, and nobody steps through a program, does it go to the next one. The two signs above the
+  changes do the same.
+- Shift+Escape in the commit message hides the panel, as in its list. Escape only goes back to the text.
+- In the view of changes, Space and Enter work on the chosen line. On a button that has the keyboard, they press the button.
+- Enter on a staged change goes to that line in the file as it is now, also if there are newer changes above it.
+- In the commit message, Tab goes on to the button, because there is no other way to it with the keyboard.
 - A command on lines takes the lines that hold a caret or a part of a selection. Lines next to each other move and are copied as one block.
 - Ctrl+D copies what is selected behind itself, and selects the copy. Without a selection, it copies the line.
 - Tab indents the lines if anything is selected, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.
@@ -116,6 +143,8 @@ There are three themes, each dark and light:
 
 Code is shown in Geist Mono Regular, which is part of the program under its own licence (OFL 1.1). That licence is in the repository and in every release package. Size 13, lines 22 high. Its ligatures are switched off (`calt` and `liga`): they draw `!=` as one sign,
 so that columns do not line up and the caret has no place inside. Characters that it lacks, such as most of Greek, come from a font of the system.
+On Linux, emoji and signs that the font of the text lacks, such as `⚠` and `❄`, come from Noto Emoji first, which is also part of the program. That holds for the whole window. They have
+one colour, that of the text. The coloured emoji font of some systems, such as Fedora, cannot be drawn by GPUI, which then leaves a gap.
 
 ## Pull requests
 

@@ -26,6 +26,7 @@ const SHORTCUTS: &[Shortcut] = &[
         "a [b] c: 1/!2/3",
     ),
     ("show the files", &["alt-1 alt-1 alt-1"], &["cmd-1 cmd-1 cmd-1"], "tree, a [b] c: 1/2/3"),
+    ("go to the changes and hide them", &["alt-0 alt-0"], &["cmd-0 cmd-0"], "a [b] c: 1/!2/3"),
     ("redo", &["ctrl-shift-z"], &["cmd-shift-z"], "tree, a [b] c: 1/x!2/3"),
     ("new file", &["alt-insert"], &["cmd-n"], "tree, a b c [Untitled]: !"),
     ("caret above", &["+ctrl -ctrl +ctrl ctrl-up -ctrl"], &["+alt -alt +alt alt-up -alt"], "tree, a [b] c: !1/!2/3"),
@@ -38,7 +39,7 @@ const SHORTCUTS: &[Shortcut] = &[
     (
         "nothing",
         &["ctrl-n", "ctrl-0", "ctrl-up", "ctrl-down", "ctrl-alt-up", "ctrl-alt-down", "shift-escape"],
-        &["ctrl-w", "ctrl-y", "cmd-y", "cmd-0", "cmd-alt-up", "cmd-alt-down", "shift-escape"],
+        &["ctrl-w", "ctrl-y", "cmd-y", "cmd-alt-up", "cmd-alt-down", "shift-escape"],
         BEFORE,
     ),
 ];

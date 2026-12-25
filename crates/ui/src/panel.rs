@@ -1,8 +1,8 @@
 //! The stripe at the left edge of the window, with an icon for each panel, the panel beside it, and the place for panels below the text.
 
 use crate::button::sign_button;
-use crate::icon::{DEBUG, FOLDER, Icon, PLUS, WARNING, icon};
-use crate::keys::{DebugPanel, FilesPanel, NewFile, ProblemsPanel};
+use crate::icon::{DEBUG, FOLDER, Icon, PLUS, PLUS_MINUS, WARNING, icon};
+use crate::keys::{ChangesPanel, DebugPanel, FilesPanel, NewFile, ProblemsPanel};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -60,29 +60,41 @@ fn stripe_button(
 impl Workspace {
     /// How wide the panel is, or `None` while it is hidden.
     pub(crate) fn panel_width(&self, window: &Window) -> Option<Pixels> {
-        self.tree.is_shown.then(|| within_limits(self.tree.width, window))
+        (self.tree.is_shown || self.changes.is_shown).then(|| within_limits(self.tree.width, window))
     }
 
     pub(crate) fn render_stripe(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let files = stripe_button("files", "Files", &FilesPanel, FOLDER, self.tree.is_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.files_panel(&FilesPanel, window, cx)));
-        let problems = stripe_button("problems", "Problems", &ProblemsPanel, WARNING, self.problems.is_shown, cx)
+        let changes = stripe_button("changes", "Changes", &ChangesPanel, PLUS_MINUS, self.changes.is_shown, cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.changes_panel(&ChangesPanel, window, cx)));
+        let are_problems_shown = self.problems.is_shown && self.output.is_none();
+        let problems = stripe_button("problems", "Problems", &ProblemsPanel, WARNING, are_problems_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.problems_panel(&ProblemsPanel, window, cx)));
-        let debug = stripe_button("debug panel", "Debug panel", &DebugPanel, DEBUG, self.debug_panel.is_shown, cx)
+        let is_debugger_shown = self.debug_panel.is_shown && self.output.is_none();
+        let debug = stripe_button("debug panel", "Debug panel", &DebugPanel, DEBUG, is_debugger_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.debug_panel(&DebugPanel, window, cx)));
         let below = div().flex().flex_col().gap_1().child(debug).child(problems);
         let stripe = div().w(STRIPE).flex_none().flex().flex_col().justify_between().items_center().py(px(6.0));
-        stripe.border_r_1().border_color(rgb(theme(cx).border)).child(files).child(below)
+        stripe
+            .border_r_1()
+            .border_color(rgb(theme(cx).border))
+            .child(div().flex().flex_col().gap_1().child(files).child(changes))
+            .child(below)
     }
 
-    pub(crate) fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The panel beside the text: the files, or what has changed.
+    pub(crate) fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let width = self.panel_width(window)?;
         let theme = theme(cx);
-        let new_file =
+        let new_file = self.tree.is_shown.then(|| {
             sign_button("new file", "New file", Some(&NewFile), icon(PLUS, ICON, theme.faint_text), false, cx)
                 .size(px(24.0))
                 .rounded_md()
-                .on_click(cx.listener(|workspace, _, window, cx| workspace.new_file(&NewFile, window, cx)));
-        let title = div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child("Files");
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.new_file(&NewFile, window, cx)))
+        });
+        let title = if self.tree.is_shown { "Files" } else { "Changes" };
+        let title = div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title);
         let head = div().h(px(36.0)).flex_none().flex().items_center().pl(px(14.0)).pr(px(8.0));
         let edge = div()
             .id("edge")
@@ -99,18 +111,25 @@ impl Workspace {
                 workspace.tree.width = within_limits(event.event.position.x - STRIPE, window);
                 cx.notify();
             }));
-        div()
+        let commit = if self.changes.is_shown { self.render_commit(window, cx) } else { None };
+        let drawn = self.changes.version();
+        let panel = div()
             .debug_selector(|| "panel".into())
+            .capture_any_mouse_down(cx.listener(move |workspace, _, _, _| workspace.changes.press(drawn)))
+            .capture_key_down(cx.listener(move |workspace, _, _, _| workspace.changes.press(drawn)))
+            .on_action(cx.listener(Self::commit))
             .relative()
-            .w(within_limits(self.tree.width, window))
+            .w(width)
             .flex_none()
             .flex()
             .flex_col()
             .border_r_1()
             .border_color(rgb(theme.border))
-            .child(head.child(title).child(new_file))
-            .child(self.render_tree(cx))
-            .child(edge)
+            .child(head.child(title).children(new_file))
+            .child(if self.tree.is_shown { self.render_tree(cx) } else { self.render_changes(window, cx) })
+            .children(commit)
+            .child(edge);
+        Some(panel)
     }
 
     /// Puts a panel in the place below the text, with an edge to drag.

@@ -1,17 +1,20 @@
 //! Lists, boxes and panels come and go, and many of them because of an answer that nobody waits for any more. After each step,
 //! something on the screen must have the keyboard.
 
-use crate::fake::{Fake, path, stamp};
+use crate::fake::{Fake, Repo, hunk, path, stamp};
 use crate::screen::empty_folder;
 use gpui::{ScrollDelta, ScrollEvent, point, px};
 use proptest::prelude::*;
 use protocol::{
-    Base, Completion, DebugRequest, Diagnostic, Event, Failure, FileEdits, Frame, LanguageAsk, Location, Place,
-    Response, Severity, TextEdit, Variable,
+    Base, ChangeKind, Completion, DebugRequest, Diagnostic, Event, Failure, FileEdits, FileStatus, Frame, LanguageAsk,
+    Location, Place, Response, Severity, Side, TextEdit, Variable,
 };
 use text::Point;
 
-const KEYS: [&str; 23] = [
+const KEYS: [&str; 26] = [
+    "alt-0",
+    "ctrl-k",
+    "ctrl-enter",
     "x",
     "backspace",
     "enter",
@@ -37,7 +40,11 @@ const KEYS: [&str; 23] = [
     "home",
 ];
 
-const PLACES: [&str; 24] = [
+const PLACES: [&str; 28] = [
+    "button:Commit",
+    "button:Stage all",
+    "change:Changes:a.py:M",
+    "output",
     "tree:a.py",
     "tree:b.py",
     "front:a.py",
@@ -83,6 +90,8 @@ enum Step {
     Work,
     /// Another program writes the file. A text without unsaved changes follows it.
     Write(&'static str),
+    /// From now on, Git works or it does not.
+    Git(bool),
     BackendDies,
 }
 
@@ -122,6 +131,7 @@ fn step() -> impl Strategy<Value = Step> {
         4 => prop::sample::select(debug_events()).prop_map(Step::Debug),
         10 => Just(Step::Tell),
         1 => file().prop_map(Step::Write),
+        2 => any::<bool>().prop_map(Step::Git),
         1 => Just(Step::BackendDies),
     ]
 }
@@ -161,6 +171,10 @@ proptest! {
     fn something_always_has_the_keyboard(steps in prop::collection::vec(step(), 1..60)) {
         let text = "name\n".repeat(100);
         let fake = Fake::with_files(&[("a.py", &text), ("b.py", &text)]);
+        let changed = |name| FileStatus { path: path(name), staged: None, unstaged: Some(ChangeKind::Modified) };
+        let mut repo = Repo { files: vec![changed("a.py"), changed("b.py")], ..Repo::default() };
+        *repo.hunks(&path("a.py"), Side::Unstaged) = vec![hunk(0, 0, "-old\n+name"), hunk(9, 9, "+name")];
+        fake.state().repo = Some(repo);
         let mut screen = fake.open(&empty_folder("keyboard"));
         screen.double_click("tree:a.py");
         fake.work(&mut screen);
@@ -191,13 +205,17 @@ proptest! {
                 }
                 Step::Report(file, is_there) => {
                     let place = Point { line: 0, utf16: 0 };
-                    let (message, source) = ("wrong".into(), "ty".into());
-                    let found = Diagnostic { start: place, end: place, severity: Severity::Error, message, source };
+                    let (message, source, code) = ("wrong".into(), "ty".into(), Some("a-rule".into()));
+                    let found = Diagnostic { start: place, end: place, severity: Severity::Error, message, source, code };
                     let items = is_there.then_some(found).into_iter().collect();
-                    fake.say(Event::Diagnostics { tool: "ty".into(), path: path(file), items }, &mut screen);
+                    fake.say(Event::Diagnostics { tool: "ty".into(), path: path(file), version: Some(1), items }, &mut screen);
                 }
                 Step::Work => fake.work(&mut screen),
                 Step::Write(file) => fake.write(file, Some(&format!("{count}\n{text}"))),
+                Step::Git(works) => {
+                    let failure = (!works).then(|| Failure::Failed("a hook says no".into()));
+                    fake.change_repo(&mut screen, |repo| repo.failure = failure);
+                }
                 Step::BackendDies => {
                     fake.end(&mut screen);
                     if screen.sees("button:Restart") {

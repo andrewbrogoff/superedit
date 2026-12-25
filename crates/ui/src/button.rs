@@ -4,11 +4,12 @@
 //! GPUI knows by the `id` of a button whether it is still the same one in the next frame. So it must not depend on what can change,
 //! such as the text. Otherwise the button would lose the keyboard.
 
+use crate::font::window_font;
 use crate::keys;
 use crate::theme::theme;
 use gpui::{
-    Action, App, Context, Div, ElementId, MouseButton, Render, Role, SharedString, Stateful, Window, div, prelude::*,
-    px, rgb, transparent_black,
+    Action, AnyView, App, Context, Div, ElementId, MouseButton, Render, Role, SharedString, Stateful, Window, div,
+    prelude::*, px, rgb, transparent_black,
 };
 
 /// A button with a text on it.
@@ -51,7 +52,7 @@ pub(crate) fn sign_button(
         .items_center()
         .justify_center()
         .border_color(transparent_black())
-        .tooltip(move |_, cx| cx.new(|_| Tooltip(hint.clone())).into())
+        .tooltip(move |_, cx| tooltip(hint.clone(), cx))
         .child(sign)
 }
 
@@ -80,7 +81,13 @@ pub(crate) fn floating(cx: &App) -> Div {
         .border_color(rgb(theme.border))
         .bg(rgb(theme.panel))
         .text_color(rgb(theme.text))
+        .font(window_font(cx))
         .text_size(px(13.0))
+}
+
+/// What appears when the mouse rests somewhere.
+pub(crate) fn tooltip(text: String, cx: &mut App) -> AnyView {
+    cx.new(|_| Tooltip(text)).into()
 }
 
 struct Tooltip(String);

@@ -1,8 +1,9 @@
 //! The status bar, and that everything fits into a small window.
 
-use crate::fake::Fake;
+use crate::fake::{Fake, path};
 use crate::screen::{BAR, Screen, empty_folder};
 use gpui::{Modifiers, Pixels, ScrollDelta, ScrollEvent, point, px, size};
+use protocol::{ChangeKind, Event, FileStatus, Response, ToolState};
 
 fn open(name: &str, text: &str) -> (Fake, Screen) {
     let fake = Fake::with_files(&[(name, text)]);
@@ -256,4 +257,56 @@ fn a_question_fits_into_a_small_window() {
     screen.cx.simulate_resize(size(px(300.0), px(260.0)));
     let question = screen.cx.debug_bounds("question:Do you trust the files in this folder?").unwrap();
     assert!(question.left() >= px(0.0) && question.right() <= px(300.0), "{question:?}");
+}
+
+/// The Git panel, the debugger and the tools have something to say in both bars at the same time. What they say is cut before anything
+/// that the user can press.
+#[test]
+fn everything_at_once_has_room_in_both_bars() {
+    let name = format!("{}.py", "long".repeat(20));
+    let (fake, mut screen) = open(&name, "one\n");
+    let branch = "feature/".repeat(10);
+    fake.change_repo(&mut screen, |repo| {
+        repo.branch = branch.clone();
+        repo.files = vec![FileStatus { path: path(&name), staged: Some(ChangeKind::Modified), unstaged: None }];
+    });
+    screen.press("ctrl-f8 shift-f9");
+    fake.say(Event::DebugStarted { pid: None }, &mut screen);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    fake.say(Event::Breakpoints { path: path(&name), lines: vec![None] }, &mut screen);
+    for tool in ["clangd", "typescript-language-server"] {
+        fake.say(Event::Tool { name: tool.into(), state: ToolState::Starting }, &mut screen);
+    }
+    // The panel has a button to stop too.
+    screen.press("alt-5 alt-5 ctrl-k").type_text(&"a".repeat(60)).press("ctrl-enter");
+    fake.settle(&mut screen);
+    let top = [
+        "folder:project",
+        &format!("branch:{branch}"),
+        "program is:Running",
+        &format!("button:What to debug: {name}"),
+        "button:Debug",
+        "button:Stop",
+    ];
+    let bottom = [
+        &format!("path:project / {name}"),
+        "work:Loading clangd, typescript-language-server…",
+        &format!("work:Committed: {}…", "a".repeat(50)),
+        "breakpoint:The debugger has no place for this breakpoint yet",
+        "caret:1:1",
+        "ending:LF",
+        "button:Theme: Slate",
+        "button:Mode: System",
+    ];
+    for width in [px(1200.0), px(640.0), ui::LEAST_SIZE.width] {
+        screen.cx.simulate_resize(size(width, px(400.0)));
+        for bar in [&top[..], &bottom[..]] {
+            let mut free_from = px(0.0);
+            for part in bar {
+                let place = screen.cx.debug_bounds(part.to_string().leak()).unwrap_or_else(|| panic!("no {part}"));
+                assert!(place.left() >= free_from && place.right() <= width, "{part} is at {place:?} of {width}");
+                free_from = place.right();
+            }
+        }
+    }
 }

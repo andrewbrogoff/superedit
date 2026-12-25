@@ -40,8 +40,14 @@ enum Step {
     WindowDies,
 }
 
-const PARTS: [fn(&Fake) -> bool; 5] =
-    [Fake::take_messages, Fake::do_file_work, Fake::look_for_changes, |fake| fake.tell(true), |fake| fake.tell(false)];
+const PARTS: [fn(&Fake) -> bool; 6] = [
+    Fake::take_messages,
+    Fake::do_file_work,
+    Fake::do_git_work,
+    Fake::look_for_changes,
+    |fake| fake.tell(true),
+    |fake| fake.tell(false),
+];
 
 fn step() -> impl Strategy<Value = Step> {
     let file = || prop::sample::select(&FILES[..]);
@@ -129,7 +135,9 @@ impl World {
                     }
                     Step::WriteOld(file) => self.fake.write(file, Some("first one")),
                     Step::Delete(file) => self.fake.write(file, None),
-                    Step::Backend(part) => drop((part..part + 5).any(|part| PARTS[part % 5](&self.fake))),
+                    Step::Backend(part) => {
+                        PARTS.iter().cycle().skip(part).take(PARTS.len()).any(|part| part(&self.fake));
+                    }
                     Step::SavesFail(fail) => {
                         self.fake.state().save_failure = fail.then(|| Failure::Failed("no access".into()));
                     }

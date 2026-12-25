@@ -14,6 +14,10 @@ pub(crate) const EDITOR: &str = "Editor";
 pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
 pub(crate) const PROBLEMS: &str = "Problems";
+pub(crate) const CHANGES: &str = "Changes";
+pub(crate) const COMMIT: &str = "Commit";
+pub(crate) const OUTPUT: &str = "Output";
+pub(crate) const DIFFERENCES: &str = "Differences";
 // Around the document while there is a small window at the caret. The document still has the focus then.
 pub(crate) const POPUP: &str = "Popup";
 // Around the field for a new name.
@@ -35,6 +39,8 @@ actions!(language, [Complete, GoToDefinition, GoBack, Rename]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
+actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
+actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
@@ -95,7 +101,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    for panel in [TREE, PROBLEMS, DEBUG] {
+    for panel in [TREE, PROBLEMS, CHANGES, OUTPUT, DEBUG] {
         bind_in(panel, "up", SelectAbove, cx);
         bind_in(panel, "down", SelectBelow, cx);
         bind_in(panel, "enter", OpenSelected, cx);
@@ -117,6 +123,27 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(tree, "left", CloseFolder, cx);
     }
     bind_in(DEBUG, "secondary-c", Copy, cx);
+    bind_in(CHANGES, "space", StageSelected, cx);
+    bind_in(CHANGES, "secondary-enter", MakeCommit, cx);
+    bind_in(COMMIT, "secondary-enter", MakeCommit, cx);
+    bind_in(COMMIT, "shift-escape", HidePanel, cx);
+    // Nobody needs a tab in a commit message, and there is no other way to its button.
+    let in_message = format!("{COMMIT} > {EDITOR}");
+    bind_in(&in_message, "tab", NextButton, cx);
+    bind_in(&in_message, "shift-tab", PreviousButton, cx);
+    bind_in(&in_message, "escape", LeavePanel, cx);
+
+    bind_in(DIFFERENCES, "up", SelectAbove, cx);
+    bind_in(DIFFERENCES, "down", SelectBelow, cx);
+    bind_in(DIFFERENCES, "pageup", PageAbove, cx);
+    bind_in(DIFFERENCES, "pagedown", PageBelow, cx);
+    bind_in(DIFFERENCES, "left", ScrollLeft, cx);
+    bind_in(DIFFERENCES, "right", ScrollRight, cx);
+    bind_in(DIFFERENCES, "enter", OpenSelected, cx);
+    bind_in(DIFFERENCES, "space", TakeChange, cx);
+    // F7 steps into a function while a program is paused, see `bind_step_keys`.
+    bind_in(DIFFERENCES, "f7", NextChange, cx);
+    bind_in(DIFFERENCES, "shift-f7", PreviousChange, cx);
 
     for (key, back_key) in [("tab", "shift-tab"), ("right", "left"), ("down", "up")] {
         bind_in(QUESTION, key, NextAnswer, cx);
@@ -233,6 +260,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-}", NextTab, cx);
         bind_in(WORKSPACE, "cmd-{", PreviousTab, cx);
         bind_in(WORKSPACE, "cmd-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "cmd-0", ChangesPanel, cx);
         bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "cmd-5", DebugPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
@@ -245,6 +273,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-right", NextTab, cx);
         bind_in(WORKSPACE, "alt-left", PreviousTab, cx);
         bind_in(WORKSPACE, "alt-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "alt-0", ChangesPanel, cx);
         bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "alt-5", DebugPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
@@ -257,6 +286,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-2", StopDebugging, cx);
     }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
+    bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);
     bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
     bind_in(WORKSPACE, "shift-f2", PreviousProblem, cx);

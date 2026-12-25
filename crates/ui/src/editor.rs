@@ -8,6 +8,7 @@
 //! and what selects a large part of the text do not, because there the view should stay where it is.
 
 use crate::breakpoints::{Breakpoint, Earlier};
+use crate::changed_lines::ChangedLines;
 use crate::document::Document;
 use crate::drawing::{self, Screen};
 use crate::font::code_font;
@@ -24,6 +25,7 @@ use gpui::{
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     ops::Range,
     time::{Duration, Instant},
 };
@@ -61,6 +63,8 @@ pub struct Editor {
     pub(crate) top: f64,
     /// How far the text is scrolled sideways.
     pub(crate) left: Pixels,
+    /// Whether a line that is too long for the window is shown in several rows.
+    pub wraps: bool,
     /// Whether the next drawing must scroll to the lead caret.
     pub(crate) reveal: bool,
     /// What was drawn last. The mouse needs it to know what it points at.
@@ -76,6 +80,10 @@ pub struct Editor {
     pub(crate) paused_at: Option<usize>,
     /// `None` for a text that the user can change. Otherwise, whether its end stays in view when it gets longer.
     pub(crate) follows_end: Option<bool>,
+    /// The newest version of the text that each tool has reported on, by the name of the tool.
+    pub(crate) reported: BTreeMap<String, Option<u64>>,
+    /// `None` as long as Git has not said it.
+    pub(crate) changed_lines: Option<ChangedLines>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -130,6 +138,7 @@ impl Editor {
             composing: Vec::new(),
             top: 0.0,
             left: px(0.0),
+            wraps: false,
             reveal: false,
             screen: Screen::default(),
             drag: None,
@@ -139,6 +148,8 @@ impl Editor {
             started_with: None,
             paused_at: None,
             follows_end: None,
+            reported: BTreeMap::new(),
+            changed_lines: None,
         };
         editor.parse(cx);
         editor
@@ -299,7 +310,7 @@ impl Editor {
             Motion::PageDown(_) => Motion::PageDown(self.screen.page()),
             other => other,
         };
-        self.document.move_selections(motion, action.extend);
+        self.document.move_selections(motion, action.extend, self.screen.wrap.as_ref());
         self.moved(cx);
     }
 
@@ -368,7 +379,7 @@ impl Editor {
     fn add_caret(&mut self, from: Selection, motion: Motion, cx: &mut Context<Self>) {
         let mut selections = self.document.selections().to_vec();
         self.select(vec![Selection { anchor: from.head, head: from.head }]);
-        self.document.move_selections(motion, false);
+        self.document.move_selections(motion, false, None);
         selections.extend(self.document.selections());
         self.select(selections);
         self.moved(cx);

@@ -300,6 +300,8 @@ impl Workspace {
         let choose = sign_button("program", format!("What to debug: {name}"), None, label, false, cx)
             .h(px(24.0))
             .px_2()
+            .min_w_0()
+            .flex_shrink(1.0)
             .rounded_md()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.ask_for_program(window, cx)));
         let start = sign_button("debug", "Debug", Some(&StartDebugging), icon(START, ICON, theme.accent), false, cx)
@@ -309,8 +311,9 @@ impl Workspace {
         // For the short time of a step, this would only flicker.
         let doing = if self.looks_paused() { "Paused" } else { self.debugger.doing() }.to_owned();
         let doing = div().debug_selector(|| format!("program is:{doing}")).min_w_0().truncate().child(doing);
-        // Its left part gives way first if there is little room.
-        let row = div().flex_1().min_w(px(120.0)).flex().justify_end().items_center().gap_1();
+        // Gives way before the name of the program if there is little room.
+        let doing = doing.flex_shrink(100.0);
+        let row = div().flex_auto().min_w(px(120.0)).flex().justify_end().items_center().gap_1();
         row.text_color(rgb(theme.faint_text))
             .child(doing)
             .child(choose)

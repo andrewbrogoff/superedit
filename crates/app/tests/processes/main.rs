@@ -450,7 +450,7 @@ fn frozen_backend() {
     superedit.wait_for(|event| matches!(event, Event::DebugStarted { .. }));
     witnesses[0].freeze();
     // More than fits into a pipe, so the thread that writes is stuck too.
-    superedit.request(Request::Git(protocol::GitRequest::Commit { message: "x".repeat(1 << 20) }));
+    superedit.request(Request::ReadDir { path: "x".repeat(1 << 20) });
     superedit.close_input();
     for witness in witnesses {
         witness.wait_until_gone();

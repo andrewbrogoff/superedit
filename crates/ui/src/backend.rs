@@ -123,8 +123,6 @@ impl Workspace {
         };
         self.backend.start_error = None;
         self.backend.outbox = Some(outbox);
-        self.tools.clear();
-        self.forget_problems(cx); // The tools that found them ended too, and the new ones do not know what to take back.
         self.backend.listening = cx.spawn_in(window, async move |workspace, cx| {
             let executor = cx.background_executor().clone();
             let mut busy_since = executor.now();
@@ -169,6 +167,7 @@ impl Workspace {
     pub(crate) fn tell_folder(&mut self, cx: &mut Context<Self>) {
         let request = Request::OpenFolder { path: self.tree.root.clone(), trusted: self.trusted == Some(true) };
         self.ask(request, Asked::OpenFolder, cx);
+        self.git_changed(cx);
         cx.notify();
     }
 
@@ -181,6 +180,8 @@ impl Workspace {
             self.has_no_answer(asked, cx);
         }
         self.debugger_is_gone(cx);
+        self.tools.clear();
+        self.forget_problems(cx); // The tools that found them ended too, and the next ones do not know what to take back.
         let now = cx.background_executor().now();
         self.backend.restarts.retain(|start| now.duration_since(*start) < RESTART_PERIOD);
         if self.backend.restarts.len() < MOST_RESTARTS {
@@ -227,7 +228,10 @@ impl Workspace {
             ToUi::Event(Event::FileChanged { path, stamp }) => self.file_changed(&path, stamp, cx),
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
-            ToUi::Event(Event::Diagnostics { tool, path, items }) => self.problems_were_found(tool, path, items, cx),
+            ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {
+                self.problems_were_found(tool, path, version, items, cx);
+            }
+            ToUi::Event(Event::GitChanged) => self.git_changed(cx),
             ToUi::Event(event) => self.debugger_said(event, cx),
         }
     }
@@ -260,6 +264,7 @@ impl Workspace {
                 }
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
                 self.watch_journals(cx);
+                self.git_changed(cx);
                 if editor.read(cx).document.outdated {
                     self.look(&editor, cx);
                 }

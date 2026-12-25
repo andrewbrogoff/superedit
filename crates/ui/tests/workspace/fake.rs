@@ -2,19 +2,21 @@
 //!
 //! It keeps the rules of the real one. One worker reads and writes files in the order asked. Another looks at what changed. Each
 //! sends its own messages in order, but nothing is said about the order between the two. Its disk is a list of texts.
+//!
+//! A third worker is Git. It answers what the test has put into a [`Repo`].
 
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    DebugRequest, Entry, Event, Failure, LanguageAsk, Outbox, Place, Request, Response, Snapshot, Stamp, ToBackend,
-    ToUi,
+    ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LanguageAsk, LineChange,
+    LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, ToBackend, ToUi,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io;
 use std::path::{MAIN_SEPARATOR_STR, Path};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::{io, mem};
 use ui::Link;
 
 pub const FOLDER: &str = if cfg!(windows) { "C:\\project" } else { "/project" };
@@ -52,6 +54,45 @@ pub struct State {
     pub overwritten: Vec<(String, String)>,
     /// Every text that a save has put into a file, or found there already.
     pub saved: BTreeSet<String>,
+    /// What Git says. `None` if the folder is in no repository.
+    pub repo: Option<Repo>,
+    /// Lets all requests to Git wait, as behind a commit with a slow hook.
+    pub git_waits: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Repo {
+    pub branch: String,
+    pub files: Vec<FileStatus>,
+    /// The lines that changed in each file, by its path.
+    pub changed_lines: BTreeMap<String, Vec<LineChange>>,
+    /// What changed in each file, by its path and whether that is staged.
+    pub diffs: BTreeMap<(String, bool), Vec<Hunk>>,
+    /// The names of the files that cannot be moved.
+    pub stuck: BTreeSet<String>,
+    /// The messages of all commits.
+    pub commits: Vec<String>,
+    /// Git says this to everything.
+    pub failure: Option<Failure>,
+}
+
+/// Makes a hunk from lines that start with ` `, `+` or `-`, as Git writes them. A line with a `\` says that the one above it does not
+/// end.
+pub fn hunk(old_start: u32, new_start: u32, text: &str) -> Hunk {
+    let mut lines: Vec<HunkLine> = Vec::new();
+    for line in text.split('\n') {
+        let kind = match &line[..1] {
+            "+" => LineKind::Added,
+            "-" => LineKind::Removed,
+            "\\" => {
+                lines.last_mut().unwrap().ends = false;
+                continue;
+            }
+            _ => LineKind::Context,
+        };
+        lines.push(HunkLine { kind, text: line[1..].into(), ends: true });
+    }
+    Hunk { old_start, new_start, lines }
 }
 
 struct Running {
@@ -63,6 +104,7 @@ struct Running {
     questions: VecDeque<(u64, Place, LanguageAsk)>,
     /// What the debugger was asked, until the test answers it.
     debugging: VecDeque<(u64, DebugRequest)>,
+    git_work: VecDeque<(u64, GitRequest)>,
     /// What the watcher has to look at. `None` until a folder is open.
     changed: Option<BTreeSet<String>>,
     /// Each with the path that it is about.
@@ -107,6 +149,7 @@ impl Fake {
                 file_work: VecDeque::new(),
                 questions: VecDeque::new(),
                 debugging: VecDeque::new(),
+                git_work: VecDeque::new(),
                 changed: None,
                 from_files: VecDeque::new(),
                 from_watcher: VecDeque::new(),
@@ -123,9 +166,17 @@ impl Fake {
     /// The same, for a window that is not a [`Screen`]. `let_work` lets the interface do everything it can.
     pub fn work_with(&self, mut let_work: impl FnMut()) {
         let_work();
-        while self.take_messages() | self.do_file_work() | self.look_for_changes() | self.tell(true) | self.tell(false)
+        let mut steps = 0;
+        while self.take_messages()
+            | self.do_file_work()
+            | self.do_git_work()
+            | self.look_for_changes()
+            | self.tell(true)
+            | self.tell(false)
         {
             let_work();
+            steps += 1;
+            assert!(steps < 5000, "the window and the backend never come to rest");
         }
     }
 
@@ -146,6 +197,8 @@ impl Fake {
                     running.questions.push_back((*id, at.clone(), ask.clone()));
                 } else if let Request::Debug(request) = body {
                     running.debugging.push_back((*id, request.clone()));
+                } else if let Request::Git(request) = body {
+                    running.git_work.push_back((*id, request.clone()));
                 } else {
                     running.file_work.push_back((*id, body.clone()));
                 }
@@ -171,6 +224,36 @@ impl Fake {
         };
         state.running.as_mut().unwrap().from_files.push_back((path, ToUi::Response { id, result }));
         true
+    }
+
+    /// Asks Git one thing, and says at once what it answered.
+    pub fn do_git_work(&self) -> bool {
+        let state = &mut *self.state();
+        let Some(running) = state.running.as_mut().filter(|_| !state.git_waits) else { return false };
+        let Some((id, request)) = running.git_work.pop_front() else { return false };
+        let result = match (&mut state.repo, request) {
+            (Some(repo), request) => repo.answer(request, &state.disk),
+            (None, GitRequest::ChangedLines { .. }) => Ok(Response::ChangedLines { stamp: None, changes: Vec::new() }),
+            (None, _) => Err(no_repository()),
+        };
+        let _ = running.send.try_send(ToUi::Response { id, result });
+        true
+    }
+
+    /// Changes what Git says, and lets the window know that something has changed.
+    pub fn change_repo(&self, screen: &mut Screen, change: impl FnOnce(&mut Repo)) {
+        change(self.state().repo.get_or_insert_default());
+        self.say(Event::GitChanged, screen);
+        self.settle(screen);
+    }
+
+    /// Does everything there is to do, also what waits for a pause.
+    pub fn settle(&self, screen: &mut Screen) {
+        for _ in 0..2 {
+            self.work(screen);
+            screen.wait(100);
+        }
+        self.work(screen);
     }
 
     /// Looks at each file that changed, and notes what to say about it.
@@ -346,6 +429,109 @@ impl State {
             Some(text) => self.disk.insert(path, text),
             None => self.disk.remove(&path),
         };
+    }
+}
+
+/// What the backend says about a folder that is in no repository.
+pub fn no_repository() -> Failure {
+    Failure::Unsupported(format!("{FOLDER} is not in a Git repository."))
+}
+
+impl Repo {
+    /// What a commit would depend on.
+    fn stamp(&self) -> Stamp {
+        let staged: Vec<_> = self.files.iter().filter(|file| file.staged.is_some()).map(|file| &file.path).collect();
+        let hunks: Vec<_> =
+            self.diffs.iter().filter(|((_, is_staged), hunks)| *is_staged && !hunks.is_empty()).collect();
+        stamp(&format!("{} {} {staged:?} {hunks:?}", self.branch, self.commits.len()))
+    }
+
+    /// Moves all of a file to the other side. Doing it twice is harmless.
+    fn move_file(&mut self, path: &str, side: Side) {
+        let moved = mem::take(self.hunks(path, side));
+        self.hunks(path, if side == Side::Staged { Side::Unstaged } else { Side::Staged }).extend(moved);
+        for file in self.files.iter_mut().filter(|file| file.path == path) {
+            match side {
+                Side::Unstaged => {
+                    let moved = file.unstaged.take();
+                    let is_new = moved == Some(ChangeKind::Untracked);
+                    file.staged = if is_new { Some(ChangeKind::Added) } else { moved }.or(file.staged);
+                }
+                Side::Staged => {
+                    let moved = file.staged.take();
+                    let is_new = moved == Some(ChangeKind::Added);
+                    file.unstaged = if is_new { Some(ChangeKind::Untracked) } else { moved }.or(file.unstaged);
+                }
+            }
+        }
+    }
+
+    fn answer(&mut self, request: GitRequest, disk: &BTreeMap<String, String>) -> Result<Response, Failure> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        match request {
+            GitRequest::Status => {
+                let (branch, files) = (self.branch.clone(), self.files.clone());
+                Ok(Response::Status { branch, files, stamp: self.stamp() })
+            }
+            GitRequest::ChangedLines { path } => Ok(Response::ChangedLines {
+                stamp: disk.get(&path).map(|text| stamp(text)),
+                changes: self.changed_lines.get(&path).cloned().unwrap_or_default(),
+            }),
+            GitRequest::ApplyFiles { paths, side, solved } => {
+                let is_in_conflict = |file: &&FileStatus| file.unstaged == Some(ChangeKind::Conflicted);
+                let mut conflicts = self.files.iter().filter(is_in_conflict).map(|file| &file.path);
+                if !solved && conflicts.any(|path| paths.contains(path)) {
+                    return Err(Failure::Failed("clash is in conflict by now".into()));
+                }
+                let (stuck, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| self.stuck.contains(path));
+                paths.iter().for_each(|path| self.move_file(path, side));
+                Ok(Response::LeftOut(stuck.into_iter().map(|path| (path, "Git ignores it".into())).collect()))
+            }
+            GitRequest::ApplyFile { path, side, diff } => {
+                if stamp(&format!("{:?}", self.hunks(&path, side))) != diff {
+                    return Err(Failure::Stale);
+                }
+                self.move_file(&path, side);
+                Ok(Response::Done)
+            }
+            GitRequest::Diff { path, side } => {
+                let hunks = self.hunks(&path, side).clone();
+                Ok(Response::Diff { stamp: stamp(&format!("{hunks:?}")), hunks })
+            }
+            GitRequest::ApplyHunks { path, side, diff, hunks } => {
+                let own = self.hunks(&path, side);
+                if stamp(&format!("{own:?}")) != diff {
+                    return Err(Failure::Stale);
+                }
+                let moved: Vec<_> = hunks.iter().map(|index| own[*index].clone()).collect();
+                own.retain(|hunk| !moved.contains(hunk));
+                let is_empty = own.is_empty();
+                let other = if side == Side::Staged { Side::Unstaged } else { Side::Staged };
+                self.hunks(&path, other).extend(moved);
+                let file = self.files.iter_mut().find(|file| file.path == path).expect("only what changed is moved");
+                let (from, to) = match side {
+                    Side::Unstaged => (&mut file.unstaged, &mut file.staged),
+                    Side::Staged => (&mut file.staged, &mut file.unstaged),
+                };
+                *to = *from;
+                from.take_if(|_| is_empty);
+                Ok(Response::Done)
+            }
+            GitRequest::Commit { seen, .. } if seen != self.stamp() => Err(Failure::Stale),
+            GitRequest::Commit { message, .. } => {
+                self.diffs.retain(|(_, is_staged), _| !is_staged);
+                self.files.iter_mut().for_each(|file| file.staged = None);
+                self.files.retain(|file| file.unstaged.is_some());
+                self.commits.push(message);
+                Ok(Response::Done)
+            }
+        }
+    }
+
+    pub fn hunks(&mut self, path: &str, side: Side) -> &mut Vec<Hunk> {
+        self.diffs.entry((path.into(), side == Side::Staged)).or_default()
     }
 }
 

@@ -138,7 +138,7 @@ impl Editor {
     /// Scrolls by a distance. The next drawing makes sure that it does not go past the end of the text.
     fn scroll_by(&mut self, x: Pixels, y: Pixels) {
         self.left += x;
-        self.top += f64::from(y / self.screen.line_height);
+        self.top = self.below(self.top, f64::from(y / self.screen.line_height));
     }
 
     /// Returns what a click selects: a place between two characters, a word or a line.
@@ -157,7 +157,7 @@ impl Editor {
 
     /// Returns the place for a caret that is nearest to the mouse.
     pub(crate) fn offset_at(&self, pointer: Point<Pixels>) -> usize {
-        let nearest = |row: &Row| row.start + row.line.nearest(pointer.x - self.screen.text_left());
+        let nearest = |row: &Row| row.nearest(pointer.x - self.screen.text_left());
         self.screen.row_at(pointer.y).map_or(0, nearest)
     }
 
@@ -165,8 +165,8 @@ impl Editor {
     fn word_at(&mut self, character: usize) -> Range<usize> {
         let before = self.document.selections().to_vec();
         self.select(vec![caret(character)]);
-        self.document.move_selections(Motion::WordRight, false);
-        self.document.move_selections(Motion::WordLeft, true);
+        self.document.move_selections(Motion::WordRight, false, None);
+        self.document.move_selections(Motion::WordLeft, true, None);
         let word = range_of(&self.document.selections()[0]);
         self.select(before);
         word

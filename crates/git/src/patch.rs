@@ -1,4 +1,4 @@
-//! Takes the diff of one file apart into hunks, and builds a smaller diff from the hunks the user chose.
+//! Takes the diff of one file apart into hunks, cuts these into single edits, and builds a smaller diff from the ones the user chose.
 //!
 //! This is what lets the user stage part of a file. Nothing here runs Git or touches files.
 //! Everything is raw bytes, because a file under Git may hold any bytes, not only valid Unicode.
@@ -85,6 +85,33 @@ impl<'a> RawHunk<'a> {
         let (old, new) = str::from_utf8(spans).ok()?.strip_prefix("@@ -")?.split_once(" +")?;
         Some(Self { old: Span::parse(old)?, new: Span::parse(new)?, title, lines: Vec::new() })
     }
+
+    /// Cuts a hunk between its edits, so that the user can stage each of them alone. An edit is a run of lines that were removed or added.
+    ///
+    /// Git makes one hunk of edits that have fewer than seven unchanged lines between them. Those lines go to the upper piece, because
+    /// Git takes a hunk that ends with its edit for the end of the file.
+    pub fn cut(&self) -> Vec<Self> {
+        let is_edit = |line: &[u8]| matches!(line[0], b'+' | b'-');
+        let mut edited = false;
+        let pieces = self.lines.chunk_by(|above, below| {
+            edited |= is_edit(above);
+            !(edited && above[0] == b' ' && is_edit(below))
+        });
+        let (mut old, mut new) = (self.old.lines_above(), self.new.lines_above());
+        let piece = |lines: &[&'a [u8]]| {
+            let count = |sign| lines.iter().filter(|line| [b' ', sign].contains(&line[0])).count() as u32;
+            let piece = Self {
+                old: Span::below(old, count(b'-')),
+                new: Span::below(new, count(b'+')),
+                title: self.title,
+                lines: lines.into(),
+            };
+            old = old.saturating_add(piece.old.count);
+            new = new.saturating_add(piece.new.count);
+            piece
+        };
+        pieces.map(piece).collect()
+    }
 }
 
 impl Span {
@@ -93,6 +120,16 @@ impl Span {
         let (start, count) = text.split_once(',').unwrap_or((text, "1"));
         let span = Self { start: start.parse().ok()?, count: count.parse().ok()? };
         (span.to_string() == text).then_some(span)
+    }
+
+    /// Git counts from 1, but if there are no lines, it names the line above.
+    fn below(lines_above: u32, count: u32) -> Self {
+        Self { start: lines_above.saturating_add(u32::from(count > 0)), count }
+    }
+
+    /// How many lines the file has above these. That is also the number of the first of these, if one counts from 0.
+    pub fn lines_above(self) -> u32 {
+        self.start.saturating_sub(u32::from(self.count > 0))
     }
 }
 

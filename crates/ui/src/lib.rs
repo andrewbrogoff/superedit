@@ -10,15 +10,21 @@ mod backend;
 mod bar;
 mod breakpoints;
 mod button;
+mod changed_lines;
+mod changes;
 mod commands;
+mod commit;
+mod compared;
 mod completion;
 mod debug_panel;
 mod debugger;
 mod definition;
+mod differences;
 mod document;
 mod drawing;
 mod editor;
 mod font;
+mod git;
 mod highlight;
 mod icon;
 mod input;
@@ -26,12 +32,14 @@ mod keys;
 mod line;
 mod mouse;
 mod notice;
+mod output;
 mod panel;
 mod paused;
 mod popup;
 mod printout;
 mod problems;
 mod rename;
+mod staging;
 mod starting;
 mod state_file;
 mod status;
@@ -42,10 +50,11 @@ mod tools;
 mod tree;
 mod trust;
 mod workspace;
+mod wrap;
 
 pub use document::{Document, Store};
 pub use editor::Editor;
-pub use font::load_font;
+pub use font::load_fonts;
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
 pub use theme::{Choice, Mode, ThemeName, choose, set_appearance};
@@ -113,7 +122,7 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
         // By default a Mac program stays open without windows. This one has a single window, so closing it is quitting.
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         bind_keys(cx);
-        load_font(cx);
+        load_fonts(cx);
         let visible = cx.primary_display().map(|display| display.visible_bounds());
         let window = cx.open_window(window_options(visible), move |window, cx| {
             cx.new(|cx| {
