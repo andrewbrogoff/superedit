@@ -56,9 +56,10 @@ impl Buffer {
                 added += closing.len();
                 continue;
             }
-            let blanks = self.characters_after(range.end).take_while(|next| *next == ' ' || *next == '\t').count();
-            let is_there =
-                typed.companion == Companion::Itself && self.characters_after(range.end + blanks).next() == Some(sign);
+            let is_itself = typed.companion == Companion::Itself;
+            let is_blank = |next: &char| is_itself && (*next == ' ' || *next == '\t');
+            let blanks = self.characters_after(range.end).take_while(is_blank).count();
+            let is_there = is_itself && self.characters_after(range.end + blanks).next() == Some(sign);
             let mut stepped = if is_there { blanks + sign.len_utf8() } else { 0 };
             done = range.end + stepped;
             if typed.indentation_of.is_some() {
