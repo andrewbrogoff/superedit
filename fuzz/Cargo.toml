@@ -55,6 +55,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "printed"
+path = "fuzz_targets/printed.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "dap_reply"
 path = "fuzz_targets/dap_reply.rs"
 test = false
