@@ -4,6 +4,7 @@ use crate::fake::Fake;
 use crate::screen::{Screen, empty_folder};
 use gpui::{Bounds, Modifiers, Pixels, point, px};
 use proptest::prelude::*;
+use protocol::{DebugRequest, Event, Response};
 
 const CODE: &str = "one\ntwo\nthree\nfour\nfive\n";
 
@@ -247,6 +248,30 @@ fn a_file_whose_text_is_not_replaced_keeps_them() {
             fake.work(&mut screen);
         }
         assert_eq!(marked(&screen), ["two"], "{answer}");
+    }
+}
+
+/// Until then, the program runs with the file as it was.
+#[test]
+fn the_debugger_hears_of_a_new_document_when_it_has_replaced_the_file() {
+    for answer in ["Discard", "Save mine", "Use theirs"] {
+        let (fake, mut screen) = open(CODE);
+        screen.press("shift-f9");
+        fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+        fake.answer_debugging(Ok(Response::Done), &mut screen);
+        screen.press("alt-insert").type_text("x").press("ctrl-s");
+        screen.cx.simulate_new_path_selection(|_| Some(crate::fake::path("b.py").into()));
+        fake.work(&mut screen);
+        screen.press("ctrl-f8");
+        if answer == "Discard" {
+            screen.press("ctrl-f4").click("button:Discard");
+        } else {
+            assert_eq!(fake.debugging(), []);
+            screen.click("button:Choose").click(&format!("button:{answer}"));
+        }
+        fake.work(&mut screen);
+        let sent = DebugRequest::Breakpoints { path: crate::fake::path("b.py"), lines: vec![0] };
+        assert_eq!(fake.debugging(), if answer == "Discard" { vec![] } else { vec![sent] }, "{answer}");
     }
 }
 

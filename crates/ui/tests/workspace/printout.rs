@@ -1,9 +1,9 @@
 //! What a program prints: how it is shown, read and copied.
 
-use crate::fake::Fake;
+use crate::fake::{Fake, Repo, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
-use protocol::{Event, Frame, Response, ToolState};
+use protocol::{ChangeKind, Event, Failure, FileStatus, Frame, Response, ToolState};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -168,6 +168,31 @@ fn output_goes_on_if_the_panel_is_hidden_during_a_selection() {
     print(&fake, &mut screen, "third\n");
     screen.click("button:Show output");
     assert_eq!(copied(&mut screen, "ctrl-a"), "first\nsecond\nthird\n");
+}
+
+/// What a hook says takes the place of the output.
+#[test]
+fn output_goes_on_if_a_failed_commit_covers_it_during_a_selection() {
+    let fake = Fake::with_files(&[("a.py", "print()\n")]);
+    let staged = FileStatus { path: path("a.py"), staged: Some(ChangeKind::Modified), unstaged: None };
+    fake.state().repo = Some(Repo { files: vec![staged], ..Repo::default() });
+    let mut screen = fake.open(&empty_folder("printout"));
+    screen.double_click("tree:a.py");
+    fake.settle(&mut screen);
+    start(&fake, &mut screen);
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+    let start = screen.cx.debug_bounds("printout").unwrap().origin + point(px(19.0), px(10.0));
+    screen.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("no".into()));
+    fake.take_messages();
+    fake.do_git_work();
+    fake.state().repo.as_mut().unwrap().failure = None;
+    fake.settle(&mut screen);
+    assert!(screen.sees("output:The commit was not made") && !screen.sees("printout"));
+    screen.cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+    print(&fake, &mut screen, "printed");
+    screen.press("alt-5").wait(PAUSE);
+    assert_eq!(copied(&mut screen, "ctrl-a"), "printed");
 }
 
 #[test]

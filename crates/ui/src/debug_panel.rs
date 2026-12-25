@@ -76,15 +76,14 @@ impl Workspace {
             self.hide_debug_panel(&HidePanel, window, cx);
         } else if self.store.is_some() {
             self.show_debug_panel(cx);
-            self.end_selecting(cx);
             let printout = self.debug_panel.printout.read(cx).editor.focus_handle(cx);
             let focus = if self.paused.shown.frames.is_empty() { &printout } else { &self.debug_panel.focus };
             window.focus(focus, cx);
         }
     }
 
-    /// Must be called when the output comes back or goes away. While it is hidden, it does not see that the mouse button is released.
-    fn end_selecting(&self, cx: &mut Context<Self>) {
+    /// Must be called when the output is not drawn. It then does not see that the mouse button is released.
+    pub(crate) fn end_selecting(&self, cx: &mut Context<Self>) {
         let editor = self.debug_panel.printout.read(cx).editor.clone();
         editor.update(cx, |editor, _| editor.drag = None);
     }

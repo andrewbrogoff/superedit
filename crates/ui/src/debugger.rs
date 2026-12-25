@@ -262,7 +262,8 @@ impl Workspace {
     /// Tells the debugger about the breakpoints of a document, if there is a program.
     pub(crate) fn send_breakpoints(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let editor = editor.read(cx);
-        if let Some(path) = editor.document.path().map(String::from) {
+        // The program knows nothing of a new document, but it may use the file that is at its place.
+        if let Some(path) = editor.document.path().filter(|_| !editor.document.is_new).map(String::from) {
             self.send_lines(path, editor.breakpoints(), cx);
         }
     }

@@ -6,6 +6,7 @@
 use crate::breakpoints::click_number;
 use crate::real::{PATIENCE, Story};
 use crate::screen::{ALONE, empty_folder};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -76,7 +77,7 @@ fn an_error_in_rust() {
 
 /// An error that nobody handles pauses the program, and the line is that of the user's own function, not where the library found it.
 fn error(source: &str, line: &str, reason: &str) {
-    let folder = empty_folder(&format!("debugging-{source}")).canonicalize().unwrap();
+    let folder = real_folder(&format!("debugging-{source}"));
     fs::copy(programs().join(source), folder.join(source)).unwrap();
     let built = build(source, &folder);
     let mut story = Story::open(folder, empty_folder("state"), "Trust");
@@ -96,6 +97,12 @@ fn error(source: &str, line: &str, reason: &str) {
     story.screen.press("ctrl-f2");
     nothing_is_left(&mut story);
     story.end();
+}
+
+/// An empty folder without links in its name. Windows would give it a name that debuggers do not understand.
+fn real_folder(name: &str) -> PathBuf {
+    let folder = empty_folder(name);
+    if cfg!(windows) { folder } else { folder.canonicalize().unwrap() }
 }
 
 fn programs() -> PathBuf {
@@ -148,12 +155,15 @@ fn in_own_process(test: &str, body: impl FnOnce()) {
         fs::write(settings.join("tools.json"), tools.to_string()).unwrap();
         command.env("HOME", &home).env("USERPROFILE", &home);
     }
-    let output = command.output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    // Not through a pipe: after a failure, a debugger that stayed behind could keep that open for ever.
+    let log = empty_folder(&format!("log-{test}")).join("log.txt");
+    let file = File::create(&log).unwrap();
+    let status = command.stdout(file.try_clone().unwrap()).stderr(file).status().unwrap();
+    assert!(status.success(), "{}", fs::read_to_string(&log).unwrap());
 }
 
 fn script(source: &str) {
-    let folder = empty_folder(&format!("debugging-{source}")).canonicalize().unwrap();
+    let folder = real_folder(&format!("debugging-{source}"));
     for name in [source, "neighbour.py"] {
         fs::copy(programs().join(name), folder.join(name)).unwrap();
     }

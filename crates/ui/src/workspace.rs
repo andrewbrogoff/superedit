@@ -569,6 +569,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let was_new = editor.read(cx).document.is_new;
         let next = editor.update(cx, |editor, cx| {
             cx.notify();
             let saved = match result {
@@ -595,8 +596,9 @@ impl Workspace {
             }
             Ok(_) => {
                 self.git_changed(cx);
-                if let Some(path) = editor.read(cx).document.path() {
+                if was_new && let Some(path) = editor.read(cx).document.path() {
                     self.closed_breakpoints.remove(path); // This text has replaced the one that had them.
+                    self.send_breakpoints(editor, cx);
                 }
                 // A save that began before a rename has not written the new name.
                 if !editor.read(cx).document.is_unsaved() {

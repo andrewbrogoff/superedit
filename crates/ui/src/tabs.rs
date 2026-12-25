@@ -83,6 +83,9 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.close_old_popup(window, cx);
+        if !self.debug_panel.is_shown || self.output.is_some() {
+            self.end_selecting(cx);
+        }
         let has_content = self.editor().is_some() || self.difference_in_front().is_some();
         let theme = theme(cx);
         let mut context = KeyContext::default();

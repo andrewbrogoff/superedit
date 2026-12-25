@@ -162,13 +162,10 @@ impl Workspace {
         closed.breakpoints
     }
 
-    /// A new document can take the text of the file at its place. Then it takes the breakpoints there too.
-    pub(crate) fn follow_breakpoints(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        editor.update(cx, |editor, _| {
-            if !editor.document.is_new {
-                editor.breakpoints.extend(self.take_breakpoints(&editor.document));
-            }
-        });
+    /// A new document has taken the text of the file at its place. So it gets the breakpoints of that file too.
+    pub(crate) fn give_breakpoints(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        editor.update(cx, |editor, _| editor.breakpoints.extend(self.take_breakpoints(&editor.document)));
+        self.send_breakpoints(editor, cx);
     }
 
     /// Keeps the breakpoints of a document whose tab is closed.
