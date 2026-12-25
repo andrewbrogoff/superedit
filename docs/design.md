@@ -275,11 +275,13 @@ impl Repo {
   for a file that its configuration leaves out. Each report must be about the text on the screen, or it does not count.
   A pull is about the text at the time of the question. It does not count if the text has changed since or the tab was closed, or while the server loads the
   project. When the server begins to load it again, what it reported before no longer counts either.
-  A push names the text by a number. Each text gets a new one, also if the tab was closed and opened again, and a push with any other number does not count.
+  A push names the text by a number, and none is used twice, also if the tab was closed and opened again. It is shown only while its text is on the screen.
+  clangd skips a text that it knows already, so after a typo and Undo its last report is shown again, or shown at last if it arrives only then.
 - **ZLS names no text**, so its report counts for the newest one. After quick typing this can be wrong for a few milliseconds, until the next report.
   Its reports cannot be counted instead: it sends one for each text, but one more when it has built a project whose `build.zig` has a `check` step.
 - **Python has two servers.** `language_servers` in `protocol` lists the servers of each kind of file. All of them get the texts, and only the first one is asked questions.
-  Ruff runs no other program for this, only its own rules with the user's configuration. It is told to leave syntax errors to ty, so that none is shown twice.
+  Ruff runs no other program for this, only its own rules with the user's configuration. A syntax error that both find is shown twice, each with the name of its tool. ty alone is not enough:
+  it can be missing, and reports nothing for a file that its configuration leaves out.
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
   "changed" for a file they have not seen, so `lsp` sends only "deleted" if the path is gone and "created" otherwise.
 - **clangd and ZLS are restarted before every rename** (section 2 shows why). They are asked to stop first, so they clean up after themselves.

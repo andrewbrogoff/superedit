@@ -819,12 +819,23 @@ fn ruff_reports_what_the_configuration_asks_for() {
     editor.wait_for_problems("a.py", |items| codes(items) == ["E703"]);
     editor.type_text("a.py", "import os\nx = 1\n");
     editor.wait_for_problems("a.py", |items| items.is_empty());
-    // ty reports the syntax errors, with a configuration of Ruff's and without one.
-    editor.type_text("a.py", "x = 1;\ny = (\n");
-    editor.wait_for_problems("a.py", |items| codes(items) == ["E703"]);
-    fs::remove_file(editor.folder.path("ruff.toml")).unwrap();
-    editor.client().changed_on_disk(&[editor.folder.path("ruff.toml")]);
-    editor.wait_for_problems("a.py", |items| codes(items).is_empty());
+    // ty reports syntax errors too, but not in the files that it leaves out.
+    editor.type_text("a.py", "y = (\n");
+    editor.wait_for_problems("a.py", |items| items.iter().any(|item| item.source == "Ruff"));
+}
+
+/// clangd is silent about a text that it knows already. The problem must be shown again all the same.
+#[test]
+fn a_problem_in_c_is_back_after_a_quick_undo() {
+    let (wrong, right) = ("int x = wrong;\n", "int x = 1;\n");
+    let mut editor = Editor::start(CLANGD, &[("a.c", wrong)]);
+    editor.open(&["a.c"]);
+    editor.wait_for_problems("a.c", |items| items.len() == 1);
+    editor.type_text("a.c", right);
+    editor.type_text("a.c", wrong);
+    editor.wait_for_problems("a.c", |items| items.len() == 1);
+    editor.type_text("a.c", right);
+    editor.wait_for_problems("a.c", |items| items.is_empty());
 }
 
 /// Nobody else says it, and the compiler never sees such a file.

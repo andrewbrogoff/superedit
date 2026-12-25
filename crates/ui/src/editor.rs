@@ -68,7 +68,7 @@ pub struct Editor {
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
     /// The newest version of the text that each tool has reported on, by the name of the tool.
-    pub(crate) looked: BTreeMap<String, Option<u64>>,
+    pub(crate) reported: BTreeMap<String, Option<u64>>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -121,7 +121,7 @@ impl Editor {
             screen: Screen::default(),
             drag: None,
             marks: Vec::new(),
-            looked: BTreeMap::new(),
+            reported: BTreeMap::new(),
         };
         editor.parse(cx);
         editor

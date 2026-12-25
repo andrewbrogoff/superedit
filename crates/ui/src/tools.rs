@@ -87,7 +87,7 @@ impl Workspace {
             Some(ToolState::Starting) => ["is still starting", "are still starting"],
             Some(ToolState::Missing { .. }) => MISSING,
             Some(ToolState::Stopped { .. }) => STOPPED,
-            _ if editor.looked.get(tool) == Some(&Some(editor.document.version())) => NONE,
+            _ if editor.reported.get(tool) == Some(&Some(editor.document.version())) => NONE,
             _ => ["has not reported on this text yet", "have not reported on this text yet"],
         };
         let mut said = BTreeMap::<_, Vec<_>>::new();
@@ -98,9 +98,9 @@ impl Workspace {
         let text = said.iter().map(sentence).collect::<Vec<_>>().join(". ");
         match said.keys().collect::<Vec<_>>()[..] {
             [&MISSING | &STOPPED] => format!("{text}, so nothing has checked this."),
-            // rust-analyzer runs it, and it reads the file on the disk.
+            // rust-analyzer runs it, if the file belongs to a project.
             [&NONE] if tools == ["rust-analyzer"] && editor.document.is_unsaved() => {
-                format!("{text}. rustc looks at it when you save.")
+                format!("{text}. rustc checks only saved text.")
             }
             _ => format!("{text}."),
         }

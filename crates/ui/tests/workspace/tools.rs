@@ -229,14 +229,14 @@ fn a_tool_that_has_reported_is_named_beside_one_that_cannot() {
 
 /// rustc is a tool of its own, which rust-analyzer runs. It reads the file on the disk.
 #[test]
-fn an_empty_list_says_that_rustc_waits_for_a_save() {
+fn an_empty_list_says_that_rustc_has_not_seen_unsaved_text() {
     let (fake, mut screen) = open_file("a.rs");
     finds_nothing(&fake, &mut screen, "rust-analyzer", "a.rs", newest(&fake, "a.rs"));
     says(&mut screen, "rust-analyzer reports no problems.");
     screen.type_text("x");
     says(&mut screen, "rust-analyzer has not reported on this text yet.");
     finds_nothing(&fake, &mut screen, "rust-analyzer", "a.rs", newest(&fake, "a.rs"));
-    says(&mut screen, "rust-analyzer reports no problems. rustc looks at it when you save.");
+    says(&mut screen, "rust-analyzer reports no problems. rustc checks only saved text.");
     screen.press("ctrl-s");
     fake.work(&mut screen);
     says(&mut screen, "rust-analyzer reports no problems.");

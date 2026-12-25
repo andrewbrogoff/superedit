@@ -490,51 +490,110 @@ fn how_bad_a_problem_is_who_found_it_and_the_name_of_the_rule_are_kept() {
     assert_eq!(items[0].severity, Severity::Warning);
 }
 
-/// ty finds them too, and nobody wants to read each one twice.
-#[test]
-fn ruff_leaves_syntax_errors_to_ty() {
-    let folder = Folder::with(&[]);
-    for (name, options) in [("ruff", json!({ "settings": { "showSyntaxErrors": false } })), ("ty", Value::Null)] {
-        let mut fake = Fake::silent(name, &folder, "");
-        assert_eq!(fake.expect("initialize")["params"]["initializationOptions"], options);
+/// Plays clangd for `a.c`, which says about each text what the test wants. A text is known by the number that it was sent with.
+struct Clangd {
+    folder: Folder,
+    fake: Fake,
+    version: u64,
+}
+
+impl Clangd {
+    fn start() -> Self {
+        let folder = Folder::with(&[("a.c", "")]);
+        let fake = Fake::start("clangd", &folder);
+        Self { folder, fake, version: 0 }
+    }
+
+    /// Changes the text, and returns its number.
+    fn sync(&mut self, text: &str) -> Value {
+        self.version += 1;
+        self.fake.sync(&self.folder.path("a.c"), self.version, text);
+        let message =
+            self.fake.expect(if self.version == 1 { "textDocument/didOpen" } else { "textDocument/didChange" });
+        message["params"]["textDocument"]["version"].clone()
+    }
+
+    fn close(&mut self) {
+        self.fake.client().close(&self.folder.path("a.c"));
+        self.fake.expect("textDocument/didClose");
+        self.version = 0;
+    }
+
+    fn report(&mut self, number: &Value, messages: &[&str]) {
+        let problems: Vec<_> = messages.iter().map(|message| problem(0, message)).collect();
+        let sent = json!({ "uri": self.folder.address("a.c"), "version": number, "diagnostics": problems });
+        self.fake.notify("textDocument/publishDiagnostics", sent);
+    }
+
+    /// The interface hears this about the newest text, and nothing else.
+    #[track_caller]
+    fn shows(&mut self, messages: &[&str]) {
+        let expected = shown("clangd", &self.folder.path("a.c"), Some(self.version), messages);
+        assert_eq!(self.fake.next_news(), expected);
+        self.shows_nothing_new();
+    }
+
+    #[track_caller]
+    fn shows_nothing_new(&mut self) {
+        self.fake.read_until_silence();
+        assert_eq!(self.fake.news.try_recv().ok(), None);
     }
 }
 
 /// The window says which tools have reported on the newest text, so a report about any other one must not count as such.
 #[test]
-fn a_report_counts_only_for_the_text_that_it_names() {
-    let folder = Folder::with(&[("a.c", "")]);
-    let path = folder.path("a.c");
-    let mut fake = Fake::start("clangd", &folder);
-    let number = |message: Value| message["params"]["textDocument"]["version"].clone();
-    let publish = |fake: &mut Fake, version: Value| {
-        let sent = json!({ "uri": folder.address("a.c"), "version": version, "diagnostics": [] });
-        fake.notify("textDocument/publishDiagnostics", sent);
-    };
-    let first = number(fake.open(&path, 1, "1"));
-    fake.sync(&path, 2, "2");
-    let second = number(fake.expect("textDocument/didChange"));
+fn a_report_is_shown_only_with_the_text_that_it_names() {
+    let mut clangd = Clangd::start();
+    let first = clangd.sync("1");
+    let second = clangd.sync("2");
     // The older text, numbers that are none of ours, and none at all, which clangd sends when a tab is closed.
-    for version in [first.clone(), json!(-1), json!(i64::MAX), Value::Null] {
-        publish(&mut fake, version);
+    for number in [&first, &json!(-1), &json!(i64::MAX), &Value::Null] {
+        clangd.report(number, &["other text"]);
     }
-    fake.read_until_silence();
-    assert!(fake.news.try_recv().is_err());
-    publish(&mut fake, second.clone());
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(2), &[]));
+    clangd.shows_nothing_new();
+    clangd.report(&second, &["wrong"]);
+    clangd.shows(&["wrong"]);
+    // One that comes too late does not take the newer one off the screen.
+    clangd.report(&first, &[]);
+    clangd.shows_nothing_new();
 
     // The next one who opens the file has a new text, about which nothing is known. What was said about the closed one can still arrive.
-    fake.client().close(&path);
-    assert_eq!(fake.next_news(), shown("clangd", &path, None, &[]));
-    fake.expect("textDocument/didClose");
-    let third = number(fake.open(&path, 1, "1"));
-    for version in [first, second, Value::Null] {
-        publish(&mut fake, version);
+    clangd.close();
+    assert_eq!(clangd.fake.next_news(), shown("clangd", &clangd.folder.path("a.c"), None, &["wrong"]));
+    let third = clangd.sync("1");
+    for number in [&first, &second, &Value::Null] {
+        clangd.report(number, &[]);
     }
-    fake.read_until_silence();
-    assert!(fake.news.try_recv().is_err());
-    publish(&mut fake, third);
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(1), &[]));
+    clangd.shows_nothing_new();
+    clangd.report(&third, &[]);
+    clangd.shows(&[]);
+}
+
+/// clangd says nothing about a text that is the same as the last one it has read, such as after a typo and Undo.
+#[test]
+fn a_report_counts_again_when_its_text_is_back() {
+    let mut clangd = Clangd::start();
+    let first = clangd.sync("one");
+    clangd.report(&first, &["wrong"]);
+    clangd.shows(&["wrong"]);
+    clangd.sync("one!");
+    clangd.shows_nothing_new();
+    clangd.sync("one");
+    clangd.shows(&["wrong"]);
+
+    // It can also arrive only after Undo, and then names the text as it was called before.
+    let second = clangd.sync("two");
+    clangd.sync("two!");
+    clangd.sync("two");
+    clangd.report(&second, &["also wrong"]);
+    clangd.shows(&["also wrong"]);
+    // Or in between.
+    let third = clangd.sync("three");
+    clangd.sync("three!");
+    clangd.report(&third, &[]);
+    clangd.shows_nothing_new();
+    clangd.sync("three");
+    clangd.shows(&[]);
 }
 
 /// An answer about the closed document says nothing about the new one.

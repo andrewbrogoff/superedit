@@ -143,7 +143,7 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 ## Showing the problems in the code
 
 1. A tool of the backend reports all problems of a file, with a `Diagnostics` event. `problems_were_found` in [`problems`](../crates/ui/src/problems.rs)
-   keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem, and notes in `looked` which text the
+   keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem, and notes in `reported` which text the
    tool has reported on.
 2. The problem is about the text that the tool knew, so `Mark::follow` moves its mark along with every edit. If its text is replaced, the mark
    is gone. The tool looks at the new text and reports again, and `change_problems` in [`session`](../crates/lsp/src/session.rs) passes that on after

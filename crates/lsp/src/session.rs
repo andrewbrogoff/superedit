@@ -16,7 +16,7 @@ use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Place};
 use protocol::{Response, Snapshot, Stamp, ToUi, ToolState};
 use serde_json::{Value, json};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -104,12 +104,16 @@ pub(crate) struct Session {
 struct Document {
     path: String,
     version: u64,
-    /// What the server knows this text by. No other text ever gets the same number. `version` starts anew when a tab is opened again.
+    /// What the server knows this text by. `version` starts anew when a tab is opened again, but no number is ever used twice.
     number: i64,
     text: String,
     /// The newest version of which the server has reported the problems, or that there are none.
-    looked: Option<u64>,
-    /// Whether the server has reported on any version. clangd says nothing about a text that is the same as the last one.
+    reported: Option<u64>,
+    /// Which texts the server was sent, by their numbers, back to the one in `last_report`. Only for a server that is not asked.
+    sent: BTreeMap<i64, Stamp>,
+    /// What such a server said last, and about which text. See [`Session::show_last_report`].
+    last_report: Option<(Stamp, Vec<Diagnostic>)>,
+    /// Whether the server has reported on any version.
     checked: bool,
     /// Whether we have asked for its problems and wait for the answer.
     asked: bool,
@@ -124,7 +128,7 @@ struct Problems {
     /// The saved text at the time when `sent` came, if that is what those are about.
     saved_text: Option<String>,
     asked: Vec<Diagnostic>,
-    /// What the interface was told last, and which version of the document the server had looked at then.
+    /// What the interface was told last, and which version of the document the server had reported on then.
     told: (Vec<Diagnostic>, Option<u64>),
 }
 
@@ -151,7 +155,8 @@ struct Question {
 /// Something we asked the server.
 struct Call {
     purpose: Purpose,
-    deadline: Instant,
+    /// When we give up, unless nobody waits for the answer.
+    deadline: Option<Instant>,
 }
 
 enum Purpose {
@@ -199,7 +204,7 @@ impl Session {
     /// Runs until [`Input::Stop`]. If the server fails, every later question is answered with the reason.
     pub fn run(mut self, folder_address: &str) {
         self.show_state(ToolState::Starting);
-        self.call("initialize", hello(self.server, folder_address), Purpose::Initialize);
+        self.call("initialize", hello(folder_address), Purpose::Initialize);
         loop {
             let outcome = match self.next_input() {
                 Some(Input::Stop) => return self.stop(),
@@ -215,7 +220,7 @@ impl Session {
 
     /// Waits for the next input. Returns `None` once a deadline has passed.
     fn next_input(&self) -> Option<Input> {
-        let calls = self.calls.values().map(|call| call.deadline);
+        let calls = self.calls.values().filter_map(|call| call.deadline);
         let questions = self.waiting.iter().map(Question::deadline);
         let pauses = self.waiting.iter().filter_map(|question| question.ask_again_at);
         let received = match calls.chain(questions).chain(pauses).min() {
@@ -273,9 +278,25 @@ impl Session {
             self.notify("textDocument/didChange", params);
         } else {
             self.open(&address, number, &text);
-            let (looked, checked, asked, ask_again) = (None, false, false, false);
-            let document = Document { path, version, number, text, looked, checked, asked, ask_again };
+            let document = Document {
+                path,
+                version,
+                number,
+                text,
+                reported: None,
+                sent: BTreeMap::new(),
+                last_report: None,
+                checked: false,
+                asked: false,
+                ask_again: false,
+            };
             self.documents.insert(address.clone(), document);
+        }
+        if !self.reports_when_asked
+            && let Some(document) = self.documents.get_mut(&address)
+        {
+            document.sent.insert(number, Stamp::of(document.text.as_bytes()));
+            self.show_last_report(&address);
         }
         if self.files_depend {
             self.ask_for_all_problems();
@@ -472,13 +493,15 @@ impl Session {
                     document.checked = true;
                     // ZLS does not say which text this is about. It looks at each one, so if this was not the newest, more comes at once.
                     // clangd says it, except when it takes back the problems of a document that was closed.
-                    let is_newest = match published.version {
-                        Some(number) => number == document.number,
-                        None => self.server != Server::Clangd,
-                    };
-                    if is_newest {
-                        document.looked = Some(document.version);
+                    let newest = (self.server != Server::Clangd).then_some(document.number);
+                    if let Some(number) = published.version.or(newest)
+                        && let Some(stamp) = document.sent.get(&number)
+                    {
+                        document.last_report = Some((*stamp, found));
+                        document.sent = document.sent.split_off(&number);
+                        self.show_last_report(&address);
                     }
+                    return Ok(());
                 }
                 // A server that is asked sends only what an outside tool found in the saved text.
                 let is_about_saved_text = self.reports_when_asked && !found.is_empty();
@@ -739,8 +762,12 @@ impl Session {
     fn give_up_late_calls(&mut self) -> Result<(), String> {
         let now = Instant::now();
         let is_over = |deadline: Instant| now.checked_duration_since(deadline).is_some();
-        let late: Vec<u64> =
-            self.calls.iter().filter(|(_, call)| is_over(call.deadline)).map(|(number, _)| *number).collect();
+        let late: Vec<u64> = self
+            .calls
+            .iter()
+            .filter(|(_, call)| call.deadline.is_some_and(is_over))
+            .map(|(number, _)| *number)
+            .collect();
         for number in late {
             let Some(call) = self.calls.remove(&number) else { continue };
             self.abandoned.insert(number);
@@ -753,10 +780,7 @@ impl Session {
                         Err(Failure::Failed(format!("{} did not answer in time.", self.server.name()))),
                     );
                 }
-                Purpose::Problems(address) => {
-                    self.problems_answered(address, None).map_err(|error| unreadable(&error))?;
-                }
-                Purpose::Shutdown => {}
+                Purpose::Shutdown | Purpose::Problems(_) => {}
             }
         }
         for question in std::mem::take(&mut self.waiting) {
@@ -821,9 +845,9 @@ impl Session {
         if let Some(answer) = answer {
             let report: DiagnosticReport = serde_json::from_value(answer)?;
             let found = answer::problems(report.items, self.server.name())?;
-            // Otherwise the server has looked at an older text, or not at the whole project.
+            // Otherwise this is about an older text, or not about the whole project.
             if !ask_again && !self.loading.is_going_on() {
-                document.looked = Some(document.version);
+                document.reported = Some(document.version);
             }
             self.change_problems(&address, |problems| problems.asked = found);
         }
@@ -833,11 +857,26 @@ impl Session {
         Ok(())
     }
 
+    /// Shows what a server that is not asked has said last, if it was about a text that is the same as the newest one.
+    ///
+    /// clangd skips a text that it knows already. After a typo and Undo, its only report can be from before both, or arrive after them.
+    fn show_last_report(&mut self, address: &str) {
+        let Some(document) = self.documents.get_mut(address) else { return };
+        let newest = document.sent.get(&document.number);
+        if let Some((stamp, found)) = &document.last_report
+            && newest == Some(stamp)
+        {
+            document.reported = Some(document.version);
+            let found = found.clone();
+            self.change_problems(address, |problems| problems.sent = found);
+        }
+    }
+
     /// The server loads the project again, so what it reported may be wrong by now. One that is not asked does not say it again, so what
     /// that one said still counts.
     fn forget_reports(&mut self) {
         if self.reports_when_asked {
-            self.documents.values_mut().for_each(|document| document.looked = None);
+            self.documents.values_mut().for_each(|document| document.reported = None);
             for address in self.documents.keys().cloned().collect::<Vec<_>>() {
                 self.change_problems(&address, |_| {});
             }
@@ -853,7 +892,7 @@ impl Session {
 
     fn forget_problems(&mut self, address: &str) {
         if let Some(document) = self.documents.get_mut(address) {
-            document.looked = None;
+            document.reported = None;
         }
         self.change_problems(address, |problems| {
             (problems.sent, problems.saved_text, problems.asked) = Default::default()
@@ -863,7 +902,7 @@ impl Session {
     /// Changes the problems of one file, and tells the interface if there is news.
     ///
     /// The same problems, or that there are still none, are news after an edit: the interface takes a problem off the screen when its text
-    /// is replaced, as when `x: str = 1` becomes `y: str = 1`. It also shows whether the newest text was looked at.
+    /// is replaced, as when `x: str = 1` becomes `y: str = 1`. It also shows whether the server has reported on the newest text.
     fn change_problems(&mut self, address: &str, change: impl FnOnce(&mut Problems)) {
         let document = self.documents.get(address);
         let problems = self.problems.entry(address.to_owned()).or_default();
@@ -876,7 +915,7 @@ impl Session {
             items = change::follow(items, old, new.as_deref().unwrap_or(old));
         }
         items.extend_from_slice(&problems.asked);
-        let news = (items, document.and_then(|document| document.looked));
+        let news = (items, document.and_then(|document| document.reported));
         if problems.told != news {
             problems.told = news.clone();
             let path = document.map(|document| document.path.clone());
@@ -905,11 +944,12 @@ impl Session {
             message["params"] = params;
         }
         let deadline = match &purpose {
-            Purpose::Shutdown => Instant::now() + PATIENCE_AT_END,
-            Purpose::Prepare(question) => question.deadline(),
+            Purpose::Shutdown => Some(Instant::now() + PATIENCE_AT_END),
+            Purpose::Prepare(question) => Some(question.deadline()),
             // It may have been asked before. Only a rename has waited for the project first.
-            Purpose::Answer(question) if !question.is_rename() => question.deadline(),
-            _ => Instant::now() + PATIENCE,
+            Purpose::Answer(question) if !question.is_rename() => Some(question.deadline()),
+            Purpose::Problems(_) => None,
+            _ => Some(Instant::now() + PATIENCE),
         };
         self.calls.insert(self.last_call, Call { purpose, deadline });
         self.send(message);
@@ -966,8 +1006,8 @@ impl Question {
 }
 
 /// The first message. It says who we are and what we understand, which decides what the server will send us.
-fn hello(server: Server, folder_address: &str) -> Value {
-    let mut hello = json!({
+fn hello(folder_address: &str) -> Value {
+    json!({
         "processId": std::process::id(),
         "rootUri": folder_address,
         "workspaceFolders": [{ "uri": folder_address, "name": "folder" }],
@@ -985,12 +1025,7 @@ fn hello(server: Server, folder_address: &str) -> Value {
             // rust-analyzer reports on its loading only with this.
             "experimental": { "serverStatusNotification": true },
         },
-    });
-    if server == Server::Ruff {
-        // ty reports them too.
-        hello["initializationOptions"] = json!({ "settings": { "showSyntaxErrors": false } });
-    }
-    hello
+    })
 }
 
 /// Reads a file from the disk.

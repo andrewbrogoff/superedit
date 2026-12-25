@@ -127,7 +127,7 @@ impl Workspace {
         if let Some(index) = self.position(&path, cx) {
             let editor = self.editors[index].clone();
             self.mark_problems(&editor, Some(&tool), cx);
-            editor.update(cx, |editor, _| editor.looked.insert(tool, version));
+            editor.update(cx, |editor, _| editor.reported.insert(tool, version));
         }
         cx.notify();
     }
@@ -293,7 +293,7 @@ impl Editor {
     /// Forgets what the tools have said about the document.
     pub(crate) fn forget_problems(&mut self) {
         self.marks.clear();
-        self.looked.clear();
+        self.reported.clear();
     }
 
     /// The problems that a caret is in or beside.
