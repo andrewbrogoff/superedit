@@ -172,14 +172,16 @@ fn breakpoints_that_come_too_late_are_no_failure() {
 /// It may have taken the list and only answered too late.
 #[test]
 fn after_a_failure_the_debugger_is_told_the_breakpoints_again() {
-    let launch = Launch { breakpoints: vec![], ..program() };
-    let mut user = User::launch(fake(&["setBreakpoints:take one"]), launch).ok().unwrap();
-    let mut set = |lines| user.ask(DebugRequest::Breakpoints { path: "/a".into(), lines });
-    assert_eq!(set(vec![1]), Ok(Response::Done));
-    assert_eq!(set(vec![1]), Ok(Response::Done), "it has them already");
-    let refused = set(vec![]);
-    assert!(refused.is_err(), "it was asked to take the last one away");
-    assert_eq!(set(vec![1]), refused, "it was asked again");
+    for other in [vec![], vec![1, 2], vec![2]] {
+        let launch = Launch { breakpoints: vec![], ..program() };
+        let mut user = User::launch(fake(&["setBreakpoints:take one"]), launch).ok().unwrap();
+        let mut set = |lines| user.ask(DebugRequest::Breakpoints { path: "/a".into(), lines });
+        assert_eq!(set(vec![1]), Ok(Response::Done));
+        assert_eq!(set(vec![1]), Ok(Response::Done), "it has them already");
+        let refused = set(other);
+        assert!(refused.is_err(), "it was told about the change");
+        assert_eq!(set(vec![1]), refused, "it was asked again");
+    }
 }
 
 /// All of them say it in another way, and some old versions do not say it at all.
