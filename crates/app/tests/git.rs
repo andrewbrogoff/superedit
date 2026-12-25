@@ -207,7 +207,8 @@ fn the_window_works_on_during_a_slow_hook_and_shows_what_a_hook_says() {
     window.sees("work:Committing… 0 s").press("alt-1").double_click("tree:file");
     window.until("the file", |screen| !screen.texts().is_empty()).type_text("typed").press("ctrl-s");
     let file = project.folder.join("file");
-    window.until("the save", |_| fs::read_to_string(&file).unwrap().starts_with("typed1\n"));
+    // Windows lets nobody read a file at the moment in which it is replaced.
+    window.until("the save", |_| fs::read_to_string(&file).is_ok_and(|text| text.starts_with("typed1\n")));
     window.0.wait(3000);
     assert!(window.0.sees("work:Committing… 3 s"));
     assert_eq!(project.git(&["log", "--format=%s"]).trim(), "first");

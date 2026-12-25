@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, NOT_TEXT, Repo, hunk, path};
 use crate::picture::{Glyph, ICON, Picture, Studio, all_themes, contrast};
-use crate::screen::{BAR, Screen, empty_folder};
+use crate::screen::{BAR, Screen, empty_folder, on_this_system};
 use gpui::{
     AnyWindowHandle, Corners, Decorations, InputEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
@@ -66,23 +66,8 @@ impl Window {
 
     pub fn press(&mut self, keys: &'static str) {
         for key in keys.split(' ') {
-            let key = match key {
-                "alt-1" if cfg!(target_os = "macos") => "cmd-1",
-                "alt-6" if cfg!(target_os = "macos") => "cmd-6",
-                "alt-0" if cfg!(target_os = "macos") => "cmd-0",
-                "alt-0" if cfg!(windows) => "alt-0->0",
-                "alt-insert" if cfg!(target_os = "macos") => "cmd-n",
-                // The digits above the letters have a character there.
-                "alt-1" if cfg!(windows) => "alt-1->1",
-                "alt-6" if cfg!(windows) => "alt-6->6",
-                "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
-                "ctrl-k" if cfg!(target_os = "macos") => "cmd-k",
-                "ctrl-f4" if cfg!(target_os = "macos") => "cmd-w",
-                "ctrl-enter" if cfg!(target_os = "macos") => "cmd-enter",
-                _ => key,
-            };
             self.studio.take_picture(self.handle); // Keys go to what was drawn last.
-            let key = Keystroke::parse(key).unwrap();
+            let key = Keystroke::parse(on_this_system(key).leak()).unwrap(); // GPUI wants names that live long.
             self.studio.cx.update_window(self.handle, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
             self.fake.work_with(|| self.studio.cx.run_until_parked());
         }

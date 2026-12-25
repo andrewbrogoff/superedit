@@ -70,17 +70,15 @@ impl Screen {
 
     /// Presses keys, such as `ctrl-z`. Several are separated by spaces. On a Mac, it presses those that do the same there.
     pub fn press(&mut self, keys: &str) -> &mut Self {
-        let keys: Vec<_> =
-            keys.split(' ').map(|key| if cfg!(target_os = "macos") { on_mac(key) } else { key.into() }).collect();
-        self.press_exactly(&keys.join(" "));
+        let keys: Vec<_> = keys.split(' ').map(on_this_system).collect();
+        self.cx.simulate_keystrokes(&keys.join(" "));
         self
     }
 
-    /// Presses these keys on whichever system the test runs. The digits are those above the letters, which have a character on Windows.
+    /// Presses these keys on whichever system the test runs.
     pub fn press_exactly(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(
-            &keys.replace("alt-1", "alt-1->1").replace("alt-6", "alt-6->6").replace("alt-0", "alt-0->0"),
-        );
+        let keys: Vec<_> = keys.split(' ').map(above_the_letters).collect();
+        self.cx.simulate_keystrokes(&keys.join(" "));
     }
 
     /// Presses and releases Enter on a button that has the focus.
@@ -204,6 +202,19 @@ impl Screen {
     /// Whether the window is still there.
     pub fn is_open(&self) -> bool {
         !self.cx.windows().is_empty()
+    }
+}
+
+/// The key that does here what `key` does on Linux.
+pub fn on_this_system(key: &str) -> String {
+    above_the_letters(&if cfg!(target_os = "macos") { on_mac(key) } else { key.into() })
+}
+
+/// On Windows, a digit without a character is one of the number pad, where Alt and digits write a character by its number.
+fn above_the_letters(key: &str) -> String {
+    match key.strip_prefix("alt-") {
+        Some(digit) if digit.len() == 1 && digit.parse::<u8>().is_ok() => format!("{key}->{digit}"),
+        _ => key.into(),
     }
 }
 
