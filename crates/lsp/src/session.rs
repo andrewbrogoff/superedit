@@ -435,8 +435,10 @@ impl Session {
         }
         if self.loading.is_going_on() != was_loading {
             self.show_loading();
-            // What the server said of a project that it had not loaded was not worth much.
-            self.ask_for_all_problems();
+            // What the server said before it had loaded the project was not worth much.
+            if !self.loading.is_going_on() {
+                self.ask_for_all_problems();
+            }
         }
         if method == "textDocument/publishDiagnostics" {
             let published: PublishedDiagnostics = serde_json::from_value(params)?;

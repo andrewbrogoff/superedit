@@ -484,7 +484,8 @@ fn a_rust_definition_is_found_right_after_the_start() {
     let mut answer = editor.ask(&user, "foo()", LanguageAsk::Definition);
     // On a very busy machine that takes longer than superedit waits. It says so, and then a user asks again.
     for _ in 0..5 {
-        if format!("{answer:?}").contains("still loading the project") {
+        let reason = format!("{answer:?}");
+        if reason.contains("still loading the project") || reason.contains("did not answer in time") {
             answer = editor.ask(&user, "foo()", LanguageAsk::Definition);
         }
     }
