@@ -417,6 +417,8 @@ fn problems_of_the_saved_text_are_shown_where_that_text_is_now() {
         ("one\ntwo\nwroXYng\n", Some([2, 0, 2, 7])),
         ("one\ntwo\nwr\nong\n", Some([2, 0, 3, 3])),
         ("one\ntwo\nwr\n", Some([2, 0, 2, 2])),
+        ("one\ntwo\nwrought\n", Some([2, 0, 2, 7])),
+        ("one\ntwo\nwro!", Some([2, 0, 2, 3])),
         ("one\ntong\n", Some([1, 1, 1, 4])),
         ("one\ntwo\nright\n", None),
         ("one\ntwo\n", None),
