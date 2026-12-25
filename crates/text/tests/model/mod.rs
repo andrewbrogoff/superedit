@@ -3,7 +3,8 @@
 //! [`run`] turns bytes into an editing session, does it with both, and compares them after every action.
 //! The property tests and the fuzz target `edits` both use it, so a crash found by the fuzzer can be replayed as a test.
 
-use text::{Buffer, Change, CommentSigns, Edit, EditError, Group, LineBreak, Motion, Point, Selection};
+use std::ops::Range;
+use text::{Buffer, Change, CommentSigns, Companion, Edit, EditError, Group, LineBreak, Motion, Point, Selection};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Text that has caused trouble in editors: every line ending, characters made of several bytes, units or `char`s, and signs of comments.
@@ -34,11 +35,16 @@ const PIECES: &[&str] = &[
 
 type Command = fn(&mut Buffer) -> Result<Change, EditError>;
 
-/// The commands on lines. The model does not know what each should do, only that it is one step and does what it says.
+/// The commands on lines, and the keys that change more than their own place. The model does not know what each should do, only that
+/// it is one step and does what it says.
 const COMMANDS: &[Command] = &[
     Buffer::delete_lines,
     Buffer::duplicate,
-    |buffer| buffer.start_line_below("  ", |_, _| LineBreak::Level),
+    |buffer| buffer.start_line_below("  ", line_break),
+    |buffer| buffer.insert_line_break("\t", line_break, Group::New),
+    |buffer| type_sign(buffer, '(', &[Companion::Closing(")")]),
+    |buffer| type_sign(buffer, ')', &[Companion::IndentationOf(0), Companion::Nothing]),
+    |buffer| Ok(buffer.backspace(|buffer, caret| buffer.characters_after(caret).next() == Some(')'), Group::New)),
     |buffer| buffer.move_lines(true),
     |buffer| buffer.move_lines(false),
     |buffer| buffer.indent_lines("\t"),
@@ -46,6 +52,17 @@ const COMMANDS: &[Command] = &[
     |buffer| buffer.toggle_comments(CommentSigns { start: "//", end: "", code: &["///"] }),
     |buffer| buffer.toggle_comments(CommentSigns { start: "/*", end: "*/", code: &[] }),
 ];
+
+/// Goes through all kinds of line breaks, because the model knows no language.
+fn line_break(_: &Buffer, place: Range<usize>) -> LineBreak {
+    [LineBreak::Level, LineBreak::Deeper, LineBreak::Between][place.start % 3]
+}
+
+/// Gives the selections these companions in turn.
+fn type_sign(buffer: &mut Buffer, sign: char, companions: &[Companion]) -> Result<Change, EditError> {
+    let companions: Vec<_> = companions.iter().copied().cycle().take(buffer.selections().len()).collect();
+    buffer.type_sign(sign, &companions, Group::New)
+}
 
 /// The bytes that decide what happens. When they run out, the rest are zeros.
 struct Choices<'a>(&'a [u8]);
@@ -412,6 +429,14 @@ impl Model {
             let expected = match motion {
                 Motion::Left => stops.iter().rfind(|stop| **stop < old.head).copied().unwrap_or(0),
                 Motion::Right => stops.iter().find(|stop| **stop > old.head).copied().unwrap_or(self.text.len()),
+                Motion::LineStart => {
+                    let line = self.text[..old.head].rfind(['\r', '\n']).map_or(0, |end| end + 1);
+                    let words = self.text[line..].trim_start_matches([' ', '\t']);
+                    let blanks_end = self.text.len() - words.len();
+                    let first = *stops.iter().rfind(|stop| **stop <= blanks_end).unwrap();
+                    let has_words = !words.is_empty() && !words.starts_with(['\r', '\n']);
+                    if old.head > first || old.head == line && has_words { first } else { line }
+                }
                 _ => continue,
             };
             assert!(buffer.selections().iter().any(|new| (start(new)..=end(new)).contains(&expected)));

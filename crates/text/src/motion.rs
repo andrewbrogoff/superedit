@@ -21,7 +21,9 @@ pub(crate) fn destination(text: &Rope, from: usize, motion: Motion, column: usiz
         Motion::WordLeft => past_word(text, from, GraphemeCursor::prev_boundary),
         Motion::WordRight => past_word(text, from, GraphemeCursor::next_boundary),
         Motion::LineStart => {
-            let (start, first) = (text.line_to_byte(line), end_of_blanks(text, line));
+            let start = text.line_to_byte(line);
+            // An accent behind the last blank makes one visible character with it.
+            let first = in_column(text, line, end_of_blanks(text, line) - start);
             // A line of blanks has no letter to go to.
             if from > first || from == start && first < line_end(text, line) { first } else { start }
         }

@@ -136,6 +136,7 @@ fn line_and_document_motions() {
         ("a\n|  \nb", LineStart, "a\n|  \nb"),
         ("a\n  |", LineStart, "a\n|  "),
         ("  a|b\n c|\n|", LineStart, "  |ab\n |c\n|"),
+        ("  \u{301}a|", LineStart, " | \u{301}a"), // The accent belongs to the second blank.
         ("ab\r\n c|de\r\nf", LineEnd, "ab\r\n cde|\r\nf"),
         ("a|b\n", LineEnd, "ab|\n"),
         ("|\nx", LineEnd, "|\nx"),
