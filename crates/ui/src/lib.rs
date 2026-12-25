@@ -44,6 +44,7 @@ mod tools;
 mod tree;
 mod trust;
 mod workspace;
+mod wrap;
 
 pub use document::{Document, Store};
 pub use editor::Editor;

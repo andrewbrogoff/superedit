@@ -83,10 +83,62 @@ fn escape_leaves_the_message_for_the_document() {
 fn the_message_is_lower_in_a_low_window() {
     let (_, mut screen) = open(repo());
     screen.press("alt-0");
-    for (window, height) in [(1000.0, 118.0), (400.0, 80.0)] {
+    for (window, height) in [(1000.0, 120.0), (400.0, 80.0)] {
         screen.cx.simulate_resize(size(px(1000.0), px(window)));
-        assert_eq!(screen.cx.debug_bounds("commit message:").unwrap().size.height, px(height));
+        assert_eq!(height_of_message(&mut screen, ""), height);
     }
+}
+
+fn height_of_message(screen: &mut Screen, message: &str) -> f32 {
+    let name = format!("commit message:{message}").leak();
+    screen.cx.debug_bounds(name).unwrap().size.height.into()
+}
+
+/// The panel is narrow, and a message is mostly longer than five rows of it.
+#[test]
+fn all_of_a_long_message_can_be_read() {
+    let (_, mut screen) = open(repo());
+    screen.cx.simulate_resize(size(px(1000.0), px(1000.0)));
+    screen.press("ctrl-k").type_text("One line.");
+    assert_eq!(height_of_message(&mut screen, "One line."), 120.0);
+    let more = " Words that go on in the next row.".repeat(5);
+    screen.type_text(&more);
+    let grown = height_of_message(&mut screen, &format!("One line.{more}"));
+    assert!((142.0..400.0).contains(&grown) && (grown - 10.0) % 22.0 == 0.0, "{grown}");
+    screen.press("ctrl-a").type_text(&more.repeat(9));
+    assert_eq!(height_of_message(&mut screen, &more.repeat(9)), 400.0);
+    // Two fifths, also if that is not a whole number of rows.
+    screen.cx.simulate_resize(size(px(1000.0), px(600.0)));
+    assert_eq!(height_of_message(&mut screen, &more.repeat(9)), 240.0);
+    screen.cx.simulate_resize(size(px(1000.0), px(1000.0)));
+    screen.press("ctrl-a backspace");
+    assert_eq!(height_of_message(&mut screen, ""), 120.0);
+    screen.type_text("a").press("enter enter enter enter enter enter").type_text("b");
+    assert_eq!(height_of_message(&mut screen, "a\n\n\n\n\n\nb"), 7.0 * 22.0 + 10.0);
+}
+
+/// The width of the field is only known when it has been drawn once.
+#[test]
+fn a_long_message_from_last_time_can_be_read_after_the_next_frame() {
+    let state_dir = empty_folder("long-message");
+    let fake = Fake::with_files(&[("a", "a")]);
+    fake.state().repo = Some(repo());
+    let words = "Words that go on in the next row. ".repeat(6);
+    let mut screen = fake.open(&state_dir);
+    screen.press("ctrl-k").type_text(&words);
+    screen.kill();
+    let mut screen = fake.open(&state_dir);
+    screen.press("alt-0");
+    let next_frame = |screen: &mut Screen| {
+        screen.cx.update(|window, cx| window.simulate_next_frame(cx));
+        screen.cx.run_until_parked();
+    };
+    next_frame(&mut screen);
+    let height = height_of_message(&mut screen, &words);
+    assert!(height > 142.0, "{height}");
+    // Nothing asks for a frame after that, or the program would draw all the time.
+    next_frame(&mut screen);
+    assert_eq!(screen.cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
 
 #[test]

@@ -62,13 +62,14 @@ impl Editor {
     /// Draws a bar beside the lines that are new or changed, and a sign between two lines where others are gone.
     pub(crate) fn paint_changed_lines(&self, theme: &Theme, window: &mut Window) {
         let Some(ChangedLines { state, changes }) = &self.changed_lines else { return };
-        let (Some(first), Some(last)) = (self.screen.rows.first(), self.screen.rows.last()) else { return };
+        let rows = &self.screen.rows;
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return };
         if *state != self.document.state() || self.document.is_unsaved() {
             return;
         }
         let end = last.number + 1;
-        let top_of =
-            |line: u32| first.top + self.screen.line_height * (line.clamp(first.number, end) - first.number) as f32;
+        let below = last.top + self.screen.line_height;
+        let top_of = |line| rows.iter().find(|row| row.number >= line).map_or(below, |row| row.top);
         let right = self.screen.area.left() - GAP;
         let above = changes.partition_point(|change| change.start + change.added < first.number);
         for &LineChange { start, added, removed } in changes[above..].iter().take_while(|change| change.start <= end) {

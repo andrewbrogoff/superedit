@@ -111,7 +111,8 @@ Undo takes the last `Step`, and [`invert`](../crates/text/src/history.rs) turns 
 removed is inserted. That is then applied like any other change, and returned like any other change.
 
 An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crates/text/src/motion.rs) where each caret goes.
-Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
+Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs). Where long lines are wrapped, it is `move_selections_in_rows` instead: the interface
+tells it where the rows of a line start, because `text` knows no widths.
 
 Enter, Tab and the commands on lines take the same way, only with other edits. The next section follows one of them.
 
@@ -133,10 +134,12 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 ## Drawing the document
 
 1. GPUI calls `lay_out` in [`drawing`](../crates/ui/src/drawing.rs) with the size of the window. If a caret was moved, it scrolls there first.
-2. For each line in view, `lay_out_row` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
+2. For each line in view, `lay_out_line` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    The font is part of the program: [`font`](../crates/ui/src/font.rs) loads it at the start.
+   If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
+   its part of the line, and everything after this step looks at rows only.
 3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
@@ -287,6 +290,7 @@ and the interface hears `GitChanged` and asks again.
 ## Making a commit
 
 1. The message is a text field at the bottom of the panel, in [`commit`](../crates/ui/src/commit.rs). `keep_message` writes it to a file in the state folder with every edit.
+   Its long lines are wrapped, and `message_height` makes the field higher with each row, up to two fifths of the window.
 2. Ctrl+Enter or the button calls `commit`. If there is no message, or nothing is staged, it does not ask Git, and the panel says what is missing.
 3. `Repo::run` starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
    for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.

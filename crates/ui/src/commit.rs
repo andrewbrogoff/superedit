@@ -15,7 +15,7 @@ use crate::state_file;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use futures::channel::oneshot;
-use gpui::{App, Context, Div, Entity, Task, Window, div, prelude::*, px, rgb};
+use gpui::{App, Context, Div, Entity, Pixels, Task, Window, div, prelude::*, px, rgb};
 use protocol::{GitRequest, Request, Response, Side};
 use std::{
     collections::BTreeMap,
@@ -33,6 +33,9 @@ const NAMED: Duration = Duration::from_secs(8);
 /// After this time, the user may ask themselves what Git is waiting for.
 const LONG: Duration = Duration::from_secs(5);
 
+/// The height of a row of the message.
+const ROW: Pixels = px(22.0);
+
 pub(crate) struct Commit {
     pub message: Entity<Editor>,
     /// When the commit that is under way was started.
@@ -48,6 +51,7 @@ impl Commit {
         let message = cx.new(|cx| {
             let mut editor = Editor::new(Document::field(message), None, cx);
             editor.focus = editor.focus.tab_stop(true);
+            editor.wraps = true;
             editor
         });
         cx.subscribe(&message, |workspace, message, _: &Edited, cx| {
@@ -201,8 +205,7 @@ impl Workspace {
         let field = div()
             .debug_selector(|| format!("commit message:{}", self.commit.message.read(cx).document.text()))
             .relative()
-            // Five lines, or fewer in a low window.
-            .h((window.viewport_size().height * 0.2).min(px(118.0)))
+            .h(self.message_height(window, cx))
             .p_1()
             .border_1()
             .border_color(rgb(if has_keyboard { theme.accent } else { theme.border }))
@@ -227,6 +230,16 @@ impl Workspace {
         let part = div().key_context(keys::COMMIT).on_action(cx.listener(Self::leave_message));
         let part = part.flex_none().flex().flex_col().gap_2().p_2().border_t_1().border_color(rgb(theme.border));
         Some(part.child(field).children(text).children(next.map(|next| div().flex().child(next))))
+    }
+
+    /// Five rows, or fewer in a low window. With a longer message, the field grows until it has two fifths of the window.
+    fn message_height(&self, window: &Window, cx: &App) -> Pixels {
+        let height = window.viewport_size().height;
+        let border = px(10.0); // With the space inside of it.
+        let least = (height * 0.2).min(ROW * 5.0 + border);
+        let most = height * 0.4;
+        let rows = self.commit.message.read(cx).count_rows((most / ROW) as usize + 1);
+        (ROW * rows as f32 + border).clamp(least, most)
     }
 
     /// What the user should know before the next commit, and whether something must be staged first.

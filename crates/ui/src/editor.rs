@@ -60,6 +60,8 @@ pub struct Editor {
     pub(crate) top: f64,
     /// How far the text is scrolled sideways.
     pub(crate) left: Pixels,
+    /// Whether a line that is too long for the window is shown in several rows.
+    pub wraps: bool,
     /// Whether the next drawing must scroll to the lead caret.
     pub(crate) reveal: bool,
     /// What was drawn last. The mouse needs it to know what it points at.
@@ -117,6 +119,7 @@ impl Editor {
             composing: Vec::new(),
             top: 0.0,
             left: px(0.0),
+            wraps: false,
             reveal: false,
             screen: Screen::default(),
             drag: None,
@@ -270,7 +273,7 @@ impl Editor {
             Motion::PageDown(_) => Motion::PageDown(self.screen.page()),
             other => other,
         };
-        self.document.move_selections(motion, action.extend);
+        self.document.move_selections(motion, action.extend, self.screen.wrap.as_ref());
         self.moved(cx);
     }
 
@@ -339,7 +342,7 @@ impl Editor {
     fn add_caret(&mut self, from: Selection, motion: Motion, cx: &mut Context<Self>) {
         let mut selections = self.document.selections().to_vec();
         self.select(vec![Selection { anchor: from.head, head: from.head }]);
-        self.document.move_selections(motion, false);
+        self.document.move_selections(motion, false, None);
         selections.extend(self.document.selections());
         self.select(selections);
         self.moved(cx);
