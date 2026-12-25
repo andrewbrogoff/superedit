@@ -215,6 +215,7 @@ fn nothing_is_closed_in_a_text() {
     check(C, "(", "a = '' + |;\n", "a = '' + (|);\n");
     check(C, "(", "a = ''' + |;\n", "a = ''' + (|;\n");
     // Behind a text it is code again, also at the end of the document.
+    check(Rust, "(", "a = r#\"b\"#; c = |\n", "a = r#\"b\"#; c = (|)\n");
     for end in ["", "\n"] {
         check(Python, "(", &format!("a = 'b'|{end}"), &format!("a = 'b'(|){end}"));
     }
