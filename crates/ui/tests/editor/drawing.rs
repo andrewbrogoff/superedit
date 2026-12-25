@@ -7,7 +7,7 @@ use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use ui::Language;
 #[cfg(target_os = "linux")]
 use {
-    crate::picture::{REAL_FONTS, Studio},
+    crate::picture::{Glyph, REAL_FONTS, Studio},
     crate::screen::{CARET, document},
     gpui::{App, Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, Window, prelude::*},
     proptest::prelude::*,
@@ -294,16 +294,28 @@ fn signs_and_emoji_are_drawn_with_real_fonts() {
         "#\u{20e3}",
     ];
     for &sign in SIGNS {
-        let mut studio = Studio::with_real_fonts();
-        let open =
-            |_: &mut Window, cx: &mut App| cx.new(|cx| Editor::new(document(Buffer::new(sign).unwrap()), None, cx));
-        let window = studio.cx.open_window(size(px(200.0), px(LINE)), open).unwrap();
-        let glyphs = studio.take_picture(window.into()).glyphs;
-        let ours = studio.sign(sign, window.into());
+        let (glyphs, ours) = real_glyphs(sign);
         // The other one is the number of the line.
         assert_eq!(glyphs.len(), 2, "{sign}");
         assert!(glyphs.iter().any(|glyph| glyph.character == ours && glyph.colour.is_some()), "{sign}");
     }
+}
+
+/// The font for signs has no shape for letters.
+#[cfg(target_os = "linux")]
+#[test]
+fn letters_beside_a_keycap_are_drawn() {
+    // The fourth one is the number of the line.
+    assert_eq!(real_glyphs("m1\u{fe0f}\u{20e3}m").0.len(), 4);
+}
+
+/// What is drawn for a text of one line, and the glyph that its first character has in the font for signs.
+#[cfg(target_os = "linux")]
+fn real_glyphs(text: &str) -> (Vec<Glyph>, char) {
+    let mut studio = Studio::with_real_fonts();
+    let open = |_: &mut Window, cx: &mut App| cx.new(|cx| Editor::new(document(Buffer::new(text).unwrap()), None, cx));
+    let window = studio.cx.open_window(size(px(200.0), px(LINE)), open).unwrap();
+    (studio.take_picture(window.into()).glyphs, studio.sign(text, window.into()))
 }
 
 /// Characters that are invisible, combine with others, run from right to left or end a line in some programs.

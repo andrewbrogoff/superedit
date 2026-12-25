@@ -114,8 +114,9 @@ fn runs(text: &str, looks: &[Look], style: &TextStyle) -> Vec<TextRun> {
     let (mut last, mut keycap_end) = (None, 0);
     for (start, character) in text.char_indices() {
         if start >= keycap_end {
-            keycap_end = start + keycap_length(&text[start..]);
-            let kind = (looks[start], keycap_end > start);
+            let rest = after_keycap(&text[start..]);
+            keycap_end = rest.map_or(start, |rest| text.len() - rest.len());
+            let kind = (looks[start], rest.is_some());
             if last != Some(kind) {
                 runs.push(run(kind.0, kind.1, style));
                 last = Some(kind);
@@ -141,9 +142,8 @@ fn run(look: Look, is_keycap: bool, style: &TextStyle) -> TextRun {
     run
 }
 
-/// How many bytes at the start of a text are a keycap, such as `1\u{fe0f}\u{20e3}`.
-fn keycap_length(text: &str) -> usize {
-    let Some(marks) = text.strip_prefix(|key: char| key.is_ascii_digit() || key == '#' || key == '*') else { return 0 };
-    let marks = ["\u{fe0f}\u{20e3}", "\u{20e3}"].into_iter().find(|wanted| marks.starts_with(wanted));
-    marks.map_or(0, |marks| 1 + marks.len())
+/// What follows if a text starts with a keycap, such as `1\u{fe0f}\u{20e3}`.
+fn after_keycap(text: &str) -> Option<&str> {
+    let marks = text.strip_prefix(|key| "0123456789#*".contains(key))?;
+    marks.strip_prefix('\u{fe0f}').unwrap_or(marks).strip_prefix('\u{20e3}')
 }
