@@ -506,6 +506,26 @@ fn a_repository_inside_the_repository_is_one_line() {
     });
 }
 
+/// The list can be older than a commit of an agent. Then nobody has chosen what is in the folder by now.
+#[test]
+fn a_folder_that_was_a_file_in_the_list_is_not_staged_with_all_its_files() {
+    isolated("", &[], |sandbox| {
+        for name in ["by now a folder/a", "by now a folder/b", "deleted"] {
+            sandbox.commit(name, "old\n");
+            sandbox.write(name, "new\n");
+        }
+        std::fs::remove_file(sandbox.root.join("deleted")).unwrap();
+        sandbox.write("deleted/child", "new\n");
+        // A repository inside this one that was emptied, as `git submodule deinit` does it.
+        let head = String::from_utf8(sandbox.git(&["rev-parse", "HEAD"])).unwrap();
+        sandbox.git(&["update-index", "--add", "--cacheinfo", &format!("160000,{},emptied", head.trim())]);
+        sandbox.git(&["commit", "--quiet", "--message=inner"]);
+        std::fs::create_dir(sandbox.root.join("emptied")).unwrap();
+        assert_eq!(sandbox.apply_files(&["by now a folder", "deleted", "emptied"], Side::Unstaged), []);
+        assert_eq!(sandbox.git(&["diff", "--cached", "--name-status"]), b"D\tdeleted\n");
+    });
+}
+
 /// Git sees a folder with a damaged repository in it as a folder.
 #[test]
 fn a_folder_with_a_damaged_repository_is_not_staged_with_the_file_it_replaced() {
@@ -910,6 +930,29 @@ fn a_file_that_comes_into_conflict_between_two_tries_is_not_staged() {
         assert_eq!(left, Ok(Response::LeftOut(vec![(sandbox.path("file"), "it is in conflict by now".into())])));
         assert_eq!(sandbox.staged("filtered"), b"new\n");
         assert!(sandbox.status().contains(&(sandbox.path("file"), None, Some(ChangeKind::Conflicted))));
+    });
+}
+
+/// The file comes while Git stages what is in the folder of the same name, and that fails. The next try must not drop it.
+#[test]
+fn a_file_that_is_staged_between_two_tries_is_not_lost() {
+    isolated("", &[], |sandbox| {
+        let script = "if [ -e other ]; then mv other .git/index; exit 1; fi; cat";
+        sandbox.script("filter.sh", script);
+        sandbox.git(&["config", "filter.agent.clean", "sh filter.sh"]);
+        sandbox.git(&["config", "filter.agent.required", "true"]);
+        sandbox.commit("file", "content\n");
+        std::fs::copy(sandbox.root.join(".git/index"), sandbox.home.join("before")).unwrap();
+        sandbox.write("name", "staged\n");
+        sandbox.git(&["add", "name"]);
+        std::fs::rename(sandbox.root.join(".git/index"), sandbox.root.join("other")).unwrap();
+        std::fs::rename(sandbox.home.join("before"), sandbox.root.join(".git/index")).unwrap();
+        std::fs::remove_file(sandbox.root.join("name")).unwrap();
+        sandbox.write("name/child", "new\n");
+        sandbox.write(".git/info/attributes", "child filter=agent\n");
+        let left = sandbox.apply_files(&["name/child"], Side::Unstaged);
+        assert_eq!(left, [("name/child".into(), "what is staged of name would be lost. Stage that first".into())]);
+        assert_eq!(sandbox.staged("name"), b"staged\n");
     });
 }
 

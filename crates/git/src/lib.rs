@@ -58,6 +58,9 @@ const DIFF: [&str; 16] = [
     "-U3",
 ];
 
+/// Shows what is staged of a repository inside this one, even if the settings say `ignore = all`. A commit takes it too.
+const STAGED_REPOSITORIES: &str = "--ignore-submodules=dirty";
+
 /// Why Git is not asked about a file.
 const UNUSABLE: &str = "a name that may not be valid Unicode cannot be used";
 
@@ -171,7 +174,7 @@ impl Repo {
     /// What differs between a commit and what is staged, in one of Git's formats, each part with a zero byte at its end.
     fn staged(&self, commit: &str, format: &[&str]) -> Result<Vec<u8>, Failure> {
         // A file that Git was only told to expect is not in a commit yet.
-        let options = ["diff-index", "--cached", "-z", "--no-renames", "--ita-invisible-in-index"];
+        let options = ["diff-index", "--cached", "-z", "--no-renames", "--ita-invisible-in-index", STAGED_REPOSITORIES];
         self.git(&[&options, format, &[commit]].concat(), b"")
     }
 
@@ -224,7 +227,7 @@ impl Repo {
     fn diff(&self, path: &str, side: Side) -> Result<Vec<u8>, Failure> {
         let direction: &[&str] = match side {
             Side::Unstaged => &[],
-            Side::Staged => &["--cached", "-R"],
+            Side::Staged => &["--cached", "-R", STAGED_REPOSITORIES],
         };
         self.compare(path, direction)
     }
@@ -337,6 +340,8 @@ impl Repo {
             // Git may have moved some of them all the same. If it does not even answer this, nobody knows, and all are named.
             let Ok(others) = self.sort_out_moved(&mut paths, side, solved) else { break };
             left.extend(others);
+            let Ok(others) = self.sort_out_losses(&mut paths, side) else { break };
+            left.extend(others);
             if reason.contains("index.lock") {
                 break; // Another Git is at work, and that can take long.
             }
@@ -367,10 +372,11 @@ impl Repo {
         // `add` refuses all files if one is gone.
         let (gone, there): (Vec<_>, Vec<_>) =
             paths.into_iter().partition(|path| matches!(self.is_there(Path::new(path)), Ok(false)));
-        // A folder that took the place of a deleted file. Without `-u`, Git would also stage what is in the folder.
+        // A folder that took the place of a deleted file. `add` would also stage what is in the folder, and `--force-remove` would drop a
+        // repository that was emptied meanwhile.
         let (folders, files) = there.into_iter().partition(|path| self.is_plain_folder(Path::new(path)));
         let gone = run(&["update-index", "--force-remove", "-z", "--stdin"], gone);
-        let folders = run(&[&[LITERAL, "add", "-u"], &NAMES[..]].concat(), folders);
+        let folders = run(&["update-index", "--remove", "-z", "--stdin"], folders);
         let files = run(&[&[LITERAL, "add", "--ignore-errors"], &NAMES[..]].concat(), files);
         gone.and(folders).and(files)
     }

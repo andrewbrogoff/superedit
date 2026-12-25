@@ -327,7 +327,7 @@ impl Repo {
   the user did not choose, then corrects the start lines of the rest, because the dropped hunks no longer move them.
   The diff is recomputed first and must match the stamp the user saw. That also holds for the button for the whole file in the view.
 - **From the list, a file is staged as it is now**, because the list shows only names. There is one call of Git for each kind:
-  `update-index --force-remove` for files that are gone, `add -u` for folders in the place of a file, and `add --ignore-errors` for the rest. The last one
+  `update-index --force-remove` for files that are gone, `update-index --remove` for folders in the place of a file, and `add --ignore-errors` for the rest. The last one
   stages what it can and still fails if a file is ignored or cannot be read. So after a failure we ask `status` what is really left, sort again because an agent
   may have deleted something, and try up to three times, but not at a lock. 5,000 files with 500 gone, 200 ignored and one that cannot be read take about 1.2 s.
   If a filter that Git requires fails, such as Git LFS when it is not installed, Git stages none of the files. Neither do we: the reason names the file.

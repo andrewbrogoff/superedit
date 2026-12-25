@@ -125,6 +125,24 @@ fn the_check_before_a_commit_does_not_wait_for_filters() {
     });
 }
 
+/// `ignore = all` is about the files in the repository inside. What is staged of it goes into the commit all the same.
+#[test]
+fn a_repository_that_git_was_told_to_ignore_is_not_committed_unseen() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "old\n");
+        sandbox.git(&["clone", "--quiet", ".", "inner"]);
+        sandbox.git(&["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
+        sandbox.commit(".gitmodules", "[submodule \"inner\"]\npath = inner\nurl = ./inner\nignore = all\n");
+        let seen = sandbox.stamp();
+        sandbox.write("inner/file", "new\n");
+        sandbox.git(&["-C", "inner", "commit", "--quiet", "--all", "--message=new"]);
+        sandbox.git(&["add", "--force", "inner"]);
+        assert_eq!(sandbox.status(), [(sandbox.path("inner"), Some(ChangeKind::Modified), None)]);
+        assert_eq!(sandbox.diff("inner", Side::Staged).1.len(), 1);
+        assert_eq!(sandbox.run(GitRequest::Commit { message: "message".into(), seen }), Err(Failure::Stale));
+    });
+}
+
 #[test]
 fn a_commit_that_git_refuses_says_why() {
     isolated("", &[], |sandbox| {
