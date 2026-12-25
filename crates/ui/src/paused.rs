@@ -13,7 +13,7 @@ use crate::document::explain;
 use crate::editor::{Editor, LastEdit};
 use crate::popup::{Content, Popup};
 use crate::workspace::{Goal, Workspace};
-use gpui::{App, Context, Entity, Focusable, ScrollStrategy, Task, Window};
+use gpui::{App, Context, Entity, ScrollStrategy, Task, Window};
 use protocol::{DebugRequest, Failure, Frame, Request, Response, Step, Variable};
 use std::collections::HashMap;
 use std::path::Path;
@@ -520,14 +520,10 @@ impl Workspace {
         if self.is_typing(window, cx) {
             return;
         }
-        let document = match self.editor() {
-            Some(editor) => Some(editor.focus_handle(cx)),
-            None => self.difference_in_front().map(|difference| difference.view.focus_handle(cx)),
-        };
-        let keyboard = window.focused(cx).filter(|focus| *focus != self.focus && document.as_ref() != Some(focus));
+        let keyboard = window.focused(cx).filter(|focus| *focus != self.focus);
         self.open_paused_line(window, cx);
         if let Some(focus) = keyboard {
-            window.focus(&focus, cx);
+            window.focus(&focus, cx); // If that was in a document which is hidden now, `on_focus_lost` gives it to the one in front.
         }
     }
 

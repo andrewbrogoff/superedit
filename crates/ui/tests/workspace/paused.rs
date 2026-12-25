@@ -748,6 +748,15 @@ fn a_stop_takes_the_keyboard_only_from_a_document() {
         story.screen.type_text("Z");
         assert!(story.sees("front:b.py") && story.screen.text() != TEXT, "{has_differences}");
     }
+    // Also if there was nothing in the window that could have it.
+    let mut story = Story::new();
+    story.screen.press("ctrl-f4 alt-1");
+    story.answer(Response::Done); // The debugger was told that the breakpoints of the file are as they were.
+    assert!(!story.sees("tree:b.py") && !story.sees("tab:a.py"));
+    story.stop("breakpoint");
+    story.describe(vec![frame(1, "main", Some(("b.py", 4)))], vec![]);
+    story.screen.type_text("Z");
+    assert!(story.sees("front:b.py") && story.screen.text() != TEXT);
 }
 
 #[test]
