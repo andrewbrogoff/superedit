@@ -268,14 +268,14 @@ impl Repo {
 - **LSP types are a dozen small serde structs.** `lsp-types` has had no release since 2024, and server output needs tolerant parsing.
 - **Diagnostics:** pull from a server that offers it, accept pushes from any. The client joins both lists before sending.
   After an edit it asks again about every open document, except where the server says that files do not depend on each other, as Ruff does.
+  What rust-analyzer pushes, rustc found in the saved text. It is moved to where that text is now, by comparing the saved text with the
+  newest one: first by lines, then by words. Known limit: if the only word of a problem is replaced, the problem goes
+  away until the next save. The same happens if that word is only changed and lines are added or taken out right beside it.
 - **Who has looked:** an empty list must not look like "no problems" when nobody has looked, so each report says which text it is about.
   A pull is about the text at the time of the question. It does not count if the text has changed since, or while the server loads the project.
   A push says it itself. ZLS leaves it out, so for ZLS it is the newest text.
 - **Python has two servers.** `language_servers` in `protocol` lists the servers of each kind of file. All of them get the texts, and only the first one is asked questions.
   Ruff runs no other program for this, only its own rules with the user's configuration. A syntax error that both find is shown twice, each with the name of its tool.
-  What rust-analyzer pushes, rustc found in the saved text. It is moved to where that text is now, by comparing the saved text with the
-  newest one: first by lines, then by words. Known limit: if the only word of a problem is replaced, the problem goes
-  away until the next save. The same happens if that word is only changed and lines are added or taken out right beside it.
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
   "changed" for a file they have not seen, so `lsp` sends only "deleted" if the path is gone and "created" otherwise.
 - **clangd and ZLS are restarted before every rename** (section 2 shows why). They are asked to stop first, so they clean up after themselves.

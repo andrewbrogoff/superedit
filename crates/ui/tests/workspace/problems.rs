@@ -569,6 +569,19 @@ fn a_long_message_leaves_room_for_its_place() {
     assert!(place.right() <= px(420.0) && place.left() > px(200.0), "{place:?}");
 }
 
+#[test]
+fn the_list_has_no_room_for_empty_lines() {
+    let height_of = |message: &str| {
+        let (fake, mut screen) = open(&[("a", "one")]);
+        screen.press("alt-6");
+        report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 3), message)]);
+        let row = format!("problem:Error:{message}:ty:a:1");
+        screen.cx.debug_bounds(Box::leak(row.into_boxed_str())).unwrap().size.height
+    };
+    assert_eq!(height_of("unused\n\nhelp: remove it"), height_of("unused\nhelp: remove it"));
+    assert!(height_of("unused") < height_of("unused\nhelp: remove it"));
+}
+
 /// Some are whole sentences, and the message says more than they do.
 #[test]
 fn a_long_name_of_a_rule_leaves_room_for_the_message() {

@@ -412,6 +412,8 @@ impl Workspace {
         let Diagnostic { severity, message, .. } = &*row.found;
         let tool = found_by(&row.found);
         let how_bad = how_bad(*severity);
+        // Ruff puts an empty line before its advice.
+        let lines: Vec<_> = message.lines().filter(|line| !line.trim().is_empty()).collect();
         let (path, point) = (row.path.clone(), row.place);
         let place = format!("{}:{}", self.path_inside(&row.path), row.place.line + 1);
         let is_chosen = index == self.problems.chosen;
@@ -437,7 +439,7 @@ impl Workspace {
                     .debug_selector(|| format!("{}:{message}", if has_keyboard { "keyboard" } else { "message" }))
                     .min_w_0()
                     .flex_1()
-                    .child(message.clone()),
+                    .child(lines.join("\n")),
             )
             .child(
                 div()
