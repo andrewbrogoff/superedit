@@ -8,7 +8,7 @@
 
 use crate::editor::clip;
 use std::{cmp::Reverse, iter, ops::Range, path::Path, sync::OnceLock};
-use text::{Buffer, Change};
+use text::{Buffer, Change, CommentSigns};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 /// A language that the editor can colour.
@@ -145,13 +145,17 @@ impl Language {
 /// What gives one document its colours.
 pub(crate) struct Highlighter {
     pub language: Language,
-    /// `None` until the document has been read for the first time.
+    /// `None` until the document has been read for the first time, and after a change with [`MANY_EDITS`] until it is read again.
     pub tree: Option<Tree>,
 }
 
+/// So many edits at once are too slow for a tree. Each can take it as long as there are lines, also when the text is read again with it.
+const MANY_EDITS: usize = 1000;
+
 impl Highlighter {
-    /// Moves the tree along with an edit. It is only roughly right until the document has been read again.
+    /// Moves the tree along with a change. It is only roughly right until the document has been read again.
     pub fn follow(&mut self, change: &Change) {
+        self.tree.take_if(|_| change.edits.len() >= MANY_EDITS);
         let Some(tree) = &mut self.tree else { return };
         // Rows and columns are for grammars where indentation is counted by tree-sitter itself. None of ours needs them.
         let unused = Point::new(0, 0);
@@ -166,6 +170,76 @@ impl Highlighter {
                 new_end_position: unused,
             });
         }
+    }
+
+    /// How the chosen lines are made comments, or `None` if they cannot be: they need different signs, or one of them is inside a
+    /// comment over several lines whose end sign would then come too early.
+    ///
+    /// `is_read` says whether the tree fits the text.
+    pub fn comment_signs(&self, buffer: &Buffer, is_read: bool) -> Option<CommentSigns> {
+        let usual = self.language.comment_signs();
+        if usual.end.is_empty() {
+            return Some(usual);
+        }
+        let text = buffer.text();
+        let lines: Vec<_> = buffer.chosen_words().collect();
+        let embedded =
+            if self.language == Language::Html { self.embedded_code(&text, &lines, is_read) } else { vec![] };
+
+        let mut agreed = None;
+        // Where the last line's block begins, which is a style or the page, and how far it was looked at. No comment is open there.
+        let (mut block, mut looked_until) = (0, 0);
+        for line in lines {
+            // The line with the end tag counts too: the tag ends a script even inside a comment of the page.
+            let next = embedded.partition_point(|(code, _)| code.end < line.start);
+            let around = embedded.get(next).filter(|(code, _)| (code.start..=code.end).contains(&line.start));
+            let signs = around.map_or(usual, |(_, language)| language.comment_signs());
+            if agreed.is_some_and(|agreed| agreed != signs) {
+                return None;
+            }
+            agreed = Some(signs);
+            if signs.end.is_empty() {
+                continue;
+            }
+            let start = around.map_or(0, |(code, _)| code.start);
+            if block != start {
+                (block, looked_until) = (start, start);
+            }
+            // The last sign that opens a comment decides, also if its end is not typed yet. One in a string counts too. Then this may
+            // see a comment where there is none, and nothing happens. The other way round, a sign would end a real comment too early.
+            let before = &text[looked_until..line.start];
+            // Behind the sign, because `/*/` opens a comment and does not close it.
+            let is_inside = before.rsplit_once(signs.start).is_some_and(|(_, behind)| !behind.contains(signs.end));
+            looked_until = line.start;
+            // Such as the end of a style in the same line as its last rule. The end sign would be outside.
+            let reaches_out = around.is_some_and(|(code, _)| code.end < line.end);
+            if is_inside || reaches_out {
+                return None;
+            }
+        }
+        Some(agreed.unwrap_or(usual))
+    }
+
+    /// The scripts and styles of a page that these lines reach into. One whose start tag is in the lines too is a part of the page like
+    /// any other.
+    ///
+    /// If the tree does not fit the text, the page is read right here. After an edit that takes a moment.
+    fn embedded_code(&self, text: &str, lines: &[Range<usize>], is_read: bool) -> Vec<(Range<usize>, Language)> {
+        let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return vec![] };
+        let read_now = (!is_read).then(|| self.language.parse(text, self.tree.as_ref()));
+        let Some(tree) = read_now.as_ref().or(self.tree.as_ref()) else { return vec![] };
+        let mut embedded = Vec::new();
+        for code in outermost(tree, first.start..last.end, "raw_text") {
+            // Not from the element around both, because there is none before the end tag is typed.
+            let Some(tag) = code.prev_sibling() else { continue };
+            let next = lines.partition_point(|line| line.end <= tag.start_byte());
+            if lines.get(next).is_some_and(|line| line.start <= tag.start_byte()) {
+                continue;
+            }
+            let is_style = tag.named_child(0).is_some_and(|name| text[name.byte_range()].eq_ignore_ascii_case("style"));
+            embedded.push((code.byte_range(), if is_style { Language::Css } else { Language::JavaScript }));
+        }
+        embedded
     }
 
     /// Returns what each byte in a part of the document is.
@@ -192,6 +266,30 @@ impl Highlighter {
             syntax[clip(&range, part.clone())].fill(meaning);
         }
         syntax
+    }
+}
+
+/// Finds the nodes of a kind that reach into a part of the document or up to it, without those inside of others, from top to bottom.
+fn outermost<'tree>(tree: &'tree Tree, part: Range<usize>, kind: &str) -> Vec<Node<'tree>> {
+    let mut found = Vec::new();
+    let mut cursor = tree.walk();
+    loop {
+        let node = cursor.node();
+        if node.end_byte() >= part.start {
+            if node.kind() == kind {
+                found.push(node);
+            } else if cursor.goto_first_child() {
+                continue;
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return found;
+            }
+        }
+        if cursor.node().start_byte() >= part.end {
+            return found;
+        }
     }
 }
 

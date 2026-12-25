@@ -17,7 +17,7 @@ impl Selection {
     }
 
     /// Selects a new range in the same direction as this selection.
-    fn with_range(&self, range: Range<usize>) -> Self {
+    pub(crate) fn with_range(&self, range: Range<usize>) -> Self {
         if self.head < self.anchor { Self { anchor: range.end, head: range.start } } else { Self::over(range) }
     }
 }

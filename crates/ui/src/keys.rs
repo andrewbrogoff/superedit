@@ -3,7 +3,7 @@
 //! GPUI looks up a pressed key in these tables and sends the action to the editor that has the focus. A key that is not here
 //! types its character, see `input.rs`.
 //!
-//! An element inside another one comes first. So Tab types spaces in the editor, and moves to the next button everywhere else.
+//! An element inside another one comes first. So Tab indents in the editor, and moves to the next button everywhere else.
 
 use gpui::{Action, App, Global, KeyBinding, Modifiers, ModifiersChangedEvent, OperatingSystem, Window, actions};
 use text::Motion;
@@ -17,6 +17,8 @@ pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
+actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
+actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
 actions!(tree, [SelectAbove, SelectBelow, OpenSelected, OpenFolder, CloseFolder, LeavePanel, HidePanel]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
@@ -92,8 +94,7 @@ pub fn bind_keys(cx: &mut App) {
     }
     bind_in(QUESTION, "escape", NoAnswer, cx);
 
-    // The last of several bindings for a key wins. So the order matters as soon as Ctrl+Up, or Option+Up on a Mac, also does
-    // something else.
+    // The last of several bindings for a key wins, and Option+Up on a Mac also extends the selection.
     bind_caret_keys(cx);
     if cx.platform_info().os == OperatingSystem::Windows {
         leave_alt_codes_to_windows(cx);
@@ -153,8 +154,9 @@ fn bind_editor_keys(cx: &mut App) {
     bind(&format!("{word}-delete"), Delete(Motion::WordRight), cx);
 
     bind("enter", Enter, cx);
-    bind("shift-enter", Enter, cx);
+    bind("shift-enter", StartLineBelow, cx);
     bind("tab", Tab, cx);
+    bind("shift-tab", Unindent, cx);
     // "secondary" is Command on a Mac, and Ctrl elsewhere.
     bind("secondary-z", Undo, cx);
     bind("secondary-shift-z", Redo, cx);
@@ -163,6 +165,24 @@ fn bind_editor_keys(cx: &mut App) {
     bind("secondary-x", Cut, cx);
     bind("secondary-v", Paste, cx);
     bind("escape", KeepOneCaret, cx);
+
+    bind("secondary-d", Duplicate, cx);
+    bind("secondary-/", CommentLines, cx);
+    bind("alt-shift-up", MoveLinesUp, cx);
+    bind("alt-shift-down", MoveLinesDown, cx);
+    if mac {
+        bind("cmd-backspace", DeleteLines, cx);
+        bind("ctrl-g", AddOccurrence, cx);
+        bind("ctrl-shift-g", DropOccurrence, cx);
+        bind("alt-up", ExtendSelection, cx);
+        bind("alt-down", ShrinkSelection, cx);
+    } else {
+        bind("ctrl-y", DeleteLines, cx);
+        bind("alt-j", AddOccurrence, cx);
+        bind("alt-shift-j", DropOccurrence, cx);
+        bind("ctrl-w", ExtendSelection, cx);
+        bind("ctrl-shift-w", ShrinkSelection, cx);
+    }
 }
 
 fn bind_workspace_keys(cx: &mut App) {

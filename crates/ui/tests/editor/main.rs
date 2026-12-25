@@ -3,6 +3,7 @@
 mod carets;
 mod clipboard;
 mod colours;
+mod commands;
 mod composition;
 mod drawing;
 mod mouse;
