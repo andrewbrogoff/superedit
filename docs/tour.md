@@ -10,7 +10,7 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The window uses the language servers. It does not ask Git or the debuggers yet, although the backend can use them.
+The window uses the language servers and Git. It does not ask the debuggers yet, although the backend can use them.
 
 ## Starting the program
 
@@ -24,7 +24,8 @@ The window uses the language servers. It does not ask Git or the debuggers yet, 
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
-   [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
+   [`bar`](../crates/ui/src/bar.rs) with the folder and the branch, the [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs)
+   or the [`changes`](../crates/ui/src/changes.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
    the list of [`problems`](../crates/ui/src/problems.rs) below them, the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
    All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
@@ -246,9 +247,24 @@ Language servers and debuggers use a slightly different format, in [`content_len
 3. The folders in the tree are listed again at once. When the new backend says that it notices changes, every folder and file on the screen is read
    again, because some may have been missed. A file that was about to be opened is not, and the window says so.
 
+## Showing what has changed
+
+1. [`git_changed`](../crates/ui/src/git.rs) is called whenever Git may answer differently than before: after a save, after news of a file or of Git, when
+   another tab comes to the front, and when the window gets the keyboard. It starts a round of questions. If there is a round already, it only
+   notes that there must be another one after it. So a rebase with hundreds of steps never makes the questions pile up.
+2. A round asks first for the view of differences, then for the lines that have changed in the document in front, and then for the branch and the
+   changed files. What was on the screen stays there until the new answer has come, so nothing flickers.
+3. [`changed_lines`](../crates/ui/src/changed_lines.rs) keeps the changed lines together with the text that they are about. They are only drawn while the editor
+   shows exactly that text, so they are never beside a wrong line. The answer does not say which file it is about, so the file is read
+   once more after it, and the lines count only if that is the text in the editor.
+4. `Changes::arrange` in [`changes`](../crates/ui/src/changes.rs) makes the list of the panel, and finds the line again that was chosen before.
+
 ## Staging part of a file
 
-The window has no Git panel yet, but the backend already answers it.
+In the window, this starts in [`staging`](../crates/ui/src/staging.rs). `open_difference` shows a tab with the [`Differences`](../crates/ui/src/differences.rs) of a file, and
+`ask` fills it with the answer to `Diff`. [`rows`](../crates/ui/src/compared.rs) makes lines with colours of that, on another thread. The view knows nothing
+about Git: it gets lines and names for its buttons, and says which button was pressed. `move_hunk` then sends step 3 below. If the answer is
+`Stale`, nothing was staged. The window says so, and the next round of questions shows what the file is like now.
 
 1. A thread of the backend does one Git request after the other, in [`git::run`](../crates/backend/src/git.rs). So a slow commit hook holds up only Git.
    [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out the request by
@@ -266,7 +282,19 @@ The marks beside changed lines come from `Repo::changed_lines`, which compares t
 which can be a submodule.
 
 When Git is used elsewhere, such as in a terminal, `take_git_news` in [`watch.rs`](../crates/backend/src/watch.rs) sees that Git wrote one of its own files,
-and the interface hears `GitChanged`. The panel for Git, which comes later, will then ask again for what it shows.
+and the interface hears `GitChanged` and asks again.
+
+## Making a commit
+
+1. The message is a text field at the bottom of the panel, in [`commit`](../crates/ui/src/commit.rs). `keep_message` writes it to a file in the state folder with every edit.
+2. Ctrl+Enter or the button calls `commit`. If there is no message, or nothing is staged, it does not ask Git, and the panel says what is missing.
+3. `Repo::run` starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
+   for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.
+4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
+   (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
+5. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar names the commit for a moment.
+6. If it failed, [`show_output`](../crates/ui/src/output.rs) shows everything that Git and the hooks have said, and the message stays. If the backend ended meanwhile,
+   nobody knows whether there is a new commit, and the window says that.
 
 ## Debugging a program
 

@@ -6,12 +6,16 @@ All three council members approved this plan. [design.md](design.md) says how ev
 
 ## The window
 From top to bottom:
-- **Bar**: the project and the branch at the left, the debugger at the right. It appears once a panel has something to put there, so not in the first version.
+- **Bar**: the project and the branch at the left, the debugger at the right. Without a branch, it names the commit.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
 - **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
+- **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
+  changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
+- **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
+  new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
-- **Problems** and **Debug** below the text.
+- **Problems** and **Debug** below the text. What a hook says when it stops a commit is shown there too, until it is closed.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 Rules for all of it:
@@ -39,6 +43,11 @@ Rules for all of it:
 | Next, previous problem | F2, Shift+F2 | F2, Shift+F2 | panels |
 | What is wrong at the caret | Ctrl+F1 | Cmd+F1 | panels |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
+| Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
+| Stage or unstage the chosen file, group or change | Space | Space | panels |
+| Show what has changed in the chosen file | Enter | Enter | panels |
+| Next, previous change, while they are shown | F7, Shift+F7 | F7, Shift+F7 | panels |
+| Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
 | Breakpoint | Ctrl+F8, Ctrl+8 | Cmd+F8 | panels |
 | Step over, into, out | F8, F7, Shift+F8 | F8, F7, Shift+F8 | panels |
@@ -55,6 +64,9 @@ Rules for all of it:
 
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
+- F7 means "step into" everywhere else. Only where changes are shown, and nobody steps through a program, does it go to the next one. The two signs above the
+  changes do the same.
+- In the commit message, Tab goes on to the button, because there is no other way to it with the keyboard.
 - A command on lines takes the lines that hold a caret or a part of a selection. Lines next to each other move and are copied as one block.
 - Ctrl+D copies what is selected behind itself, and selects the copy. Without a selection, it copies the line.
 - Tab indents the lines if anything is selected, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.
