@@ -175,6 +175,8 @@ fn a_problem_beyond_all_places_does_no_harm() {
     const MAX: u32 = u32::MAX;
     rust.send_problems(&[(MAX, 0, MAX), (2, 0, MAX)]);
     assert_eq!(rust.shown(), [[MAX, 0, MAX, MAX], [3, 1, 3, 6]]);
+    // A CR alone also ends a line. Behind it there was a place in the saved text, but there is none any more.
+    assert_eq!(rust.follow("wrong\r", &[[1, 0, 1, 0], [0, 0, 0, 5]], "wrong"), [None, Some([0, 0, 0, 5])]);
 }
 
 /// Reads a text in which the wrong part is between `[` and `]`, and returns it without these signs and where that part is.
@@ -209,6 +211,13 @@ fn problems_follow_their_text_through_changes_in_many_places() {
         ("a\nb\n[bad\n]", "[bad\n]a\nb\n"),
         ("a\r\n[bad\r\n]b\r\n", "b\r\na\r\n[bad\r\n]"),
         ("[bad\n]a\n", "a\n[bad]"),
+        // The last line has no end, so moving another one there takes its end away.
+        ("[bad]\r\na\r\nb", "a\r\nb\r\n[bad]"),
+        ("[bad\r\n]a\r\nb", "a\r\nb\r\n[bad]"),
+        ("a\r\nb\r\n[bad]", "[bad]\r\na\r\nb"),
+        // All line endings are converted.
+        ("a\r\n[bad\r\n]b\r\n", "a\n[bad\n]b\n"),
+        ("a\r\nx [bad] y\r\n", "a\n1 [bad] 2\n"),
         // It is only the end of a line.
         ("a[\n]b\n", "1\na[\n]b\n"),
         // Its first and its last line change places, so only one of them can be followed.
@@ -297,6 +306,9 @@ fn closing_a_tab_shows_the_problems_where_they_are_on_the_disk() {
 /// Words and signs that have no character in common. So nothing of one is left when another takes its place.
 const WORDS: [&str; 7] = ["a", "b", "cc", "d", "é", "+", "😀"];
 
+/// The lines of a text and how each of them ends.
+type Lines = (Vec<String>, &'static str);
+
 fn length(text: &str) -> u32 {
     text.encode_utf16().count() as u32
 }
@@ -305,10 +317,12 @@ fn length(text: &str) -> u32 {
 fn a_problem_stays_with_its_line_and_goes_with_its_text() {
     let mut rust = Rust::start("", "");
     let line = || prop::collection::vec(prop::sample::select(&WORDS[..]), 1..4).prop_map(|words| words.join(" "));
-    let texts = (prop::collection::vec(line(), 1..7), prop::collection::vec(line(), 0..7));
-    let check = |(old, new): (Vec<String>, Vec<String>)| {
+    let line_end = || prop::sample::select(&["\n", "\r\n"][..]);
+    let old = (prop::collection::vec(line(), 1..7), line_end());
+    let new = (prop::collection::vec(line(), 0..7), line_end());
+    let check = |((old, old_end), (new, new_end)): (Lines, Lines)| {
         let whole_lines: Vec<_> = (0..).zip(&old).map(|(line, text)| [line, 0, line, length(text)]).collect();
-        let shown = rust.follow(&old.join("\n"), &whole_lines, &new.join("\n"));
+        let shown = rust.follow(&old.join(old_end), &whole_lines, &new.join(new_end));
         for (line, shown) in old.iter().zip(shown) {
             let places: Vec<_> = (0..).zip(&new).filter(|(_, text)| *text == line).map(|(place, _)| place).collect();
             if let [place] = places[..]
@@ -326,7 +340,7 @@ fn a_problem_stays_with_its_line_and_goes_with_its_text() {
         }
         Ok(())
     };
-    run(texts, check);
+    run((old, new), check);
 }
 
 /// Everything around the edited line has other words, and nothing changes its order. Otherwise there is more than one way to compare.

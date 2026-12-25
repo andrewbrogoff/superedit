@@ -25,7 +25,7 @@ pub(crate) fn follow(problems: Vec<Diagnostic>, old: &str, new: &str) -> Vec<Dia
         return problems;
     }
     let (Ok(old_buffer), Ok(new_buffer)) = (Buffer::new(old), Buffer::new(new)) else { return problems };
-    let moved_lines = MovedLines { old, old_lines: only_once(old), new_lines: only_once(new), new_length: new.len() };
+    let moved_lines = MovedLines { old, old_lines: only_once(old), new_lines: only_once(new), new };
     let changes = changes(old, new);
     let follow = |problem: Diagnostic| {
         let (start, end) = (old_buffer.offset(problem.start), old_buffer.offset(problem.end));
@@ -44,16 +44,22 @@ struct MovedLines<'a> {
     old: &'a str,
     old_lines: HashMap<&'a str, Option<usize>>,
     new_lines: HashMap<&'a str, Option<usize>>,
-    new_length: usize,
+    new: &'a str,
 }
 
 /// Where each line starts, or `None` for one that the text has several times.
 fn only_once(text: &str) -> HashMap<&str, Option<usize>> {
     let mut starts = HashMap::new();
     for (start, line) in lines(text) {
-        starts.entry(line).and_modify(|start| *start = None).or_insert(Some(start));
+        starts.entry(without_end(line)).and_modify(|start| *start = None).or_insert(Some(start));
     }
     starts
+}
+
+/// The last line of a text has no end, but it can get one when it is moved.
+fn without_end(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
 }
 
 impl MovedLines<'_> {
@@ -61,15 +67,17 @@ impl MovedLines<'_> {
     fn follow(&self, range: &Range<usize>) -> Option<Range<usize>> {
         // A whole line ends where the next one starts, and that one may be elsewhere now.
         let text = self.old.get(range.clone())?;
-        let line = text.strip_suffix('\n').unwrap_or(text);
+        let inside = without_end(text);
         let follow = |place: usize| {
             let start = self.old[..place].rfind('\n').map_or(0, |end| end + 1);
-            let line = self.old[start..].split('\n').next()?;
+            let line = without_end(self.old[start..].split('\n').next()?);
             self.old_lines[line]?;
             Some((*self.new_lines.get(line)?)? + place - start)
         };
-        let (start, end) = (follow(range.start)?, follow(range.start + line.len())?);
-        let end = if line == text { end } else { self.new_length.min(end + 1) }; // The last line may have no end.
+        let (start, end) = (follow(range.start)?, follow(range.start + inside.len())?);
+        let behind = self.new.get(end..)?;
+        let line_end = ["\r\n", "\n"].into_iter().find(|line_end| behind.starts_with(line_end));
+        let end = if inside == text { end } else { end + line_end.map_or(0, str::len) };
         (start <= end).then_some(start..end)
     }
 }

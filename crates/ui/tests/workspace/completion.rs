@@ -465,6 +465,15 @@ fn another_name_is_left_alone() {
     }
 }
 
+#[test]
+fn an_import_can_be_added_to_an_empty_file() {
+    let (fake, mut screen) = open("");
+    screen.press("ctrl-space");
+    let edits = vec![edit(0, (0, 0), "from os import path\n"), edit(0, (0, 0), "path")];
+    fake.answer(Ok(Response::Completions(vec![Completion { edits, ..suggestion(0, (0, 0), "path") }])), &mut screen);
+    screen.press("enter").shows("from os import path\npath").type_text(".").shows("from os import path\npath.");
+}
+
 /// The caret is elsewhere already, so the edits of the list would change the wrong text.
 #[test]
 fn a_click_after_the_caret_has_moved_changes_nothing() {
