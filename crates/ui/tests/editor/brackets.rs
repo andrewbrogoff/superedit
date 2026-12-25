@@ -202,6 +202,7 @@ fn nothing_is_closed_in_a_text() {
     check(JavaScript, "(", "a = <p>|</p>;", "a = <p>(|</p>;");
     check(JavaScript, "{", "a = <p>b |</p>;", "a = <p>b {|}</p>;");
     check(JavaScript, "'", "a = <p>b | c</p>;", "a = <p>b '| c</p>;");
+    check(JavaScript, "(", "a = b >|;\n", "a = b >(|);\n");
     check(JavaScript, "(", "a = \\|;\n", "a = \\(|;\n");
     // A `/` begins a regular expression, divides, or ends a tag.
     check(JavaScript, "(", "a = /|;\n", "a = /(|;\n");

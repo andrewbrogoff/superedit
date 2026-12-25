@@ -431,7 +431,7 @@ fn a_sign_is_added_where_one_is_missing() {
         check(language, "a = \"b\\|\"", &["", "\""], "a = \"b\\\"|\"");
     }
     // Nor the first quote of a text.
-    check(Rust, "a = b|\"\";", &["", "\""], "a = b\"|\"\";");
+    check(Rust, "f(\"a\", b|\"\");", &["", "\""], "f(\"a\", b\"|\"\");");
     check(JavaScript, "|\"\";", &["", "\""], "\"|\"\";");
     // One that is missing in a line does not matter in the lines below.
     for language in [Python, JavaScript, Rust, C] {
