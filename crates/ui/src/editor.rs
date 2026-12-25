@@ -88,7 +88,7 @@ impl Editor {
     pub fn new(document: Document, language: Option<Language>, cx: &mut Context<Self>) -> Self {
         let mut editor = Self {
             document,
-            highlighter: language.map(|language| Highlighter { language, tree: None }),
+            highlighter: language.map(Highlighter::new),
             parsing: false,
             focus: cx.focus_handle(),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -171,7 +171,7 @@ impl Editor {
 
     /// Gives a new document its place on disk, and its colours.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
-        self.highlighter = Language::of(&path).map(|language| Highlighter { language, tree: None });
+        self.highlighter = Language::of(&path).map(Highlighter::new);
         self.parse(cx);
         self.document.set_path(path);
         cx.notify();
@@ -183,25 +183,31 @@ impl Editor {
     }
 
     /// Reads the document for its colours on another thread, unless that is already going on.
+    ///
+    /// The tree may have been read since on this thread, for a typed bracket. Then this one comes too late.
     fn parse(&mut self, cx: &mut Context<Self>) {
         let Some(highlighter) = &self.highlighter else { return };
-        if self.parsing {
+        if self.parsing || highlighter.is_read {
             return;
         }
         self.parsing = true;
         let (language, old_tree) = (highlighter.language, highlighter.tree.clone());
         let (version, text) = (self.document.version(), self.document.text());
-        let parsed = cx.background_spawn(async move { language.parse(&text, old_tree.as_ref()) });
+        let parsed = cx.background_spawn(async move {
+            let text_from = |offset| text.as_bytes().get(offset..).unwrap_or_default();
+            language.parse(text_from, old_tree.as_ref(), Duration::MAX)
+        });
         cx.spawn(async move |editor, cx| {
             let tree = parsed.await;
             // It fails if the editor was closed in the meantime. Then nobody needs the colours.
             let _ = editor.update(cx, |editor, cx| {
                 editor.parsing = false;
-                let mut unneeded = Some(tree);
+                let mut unneeded = tree;
                 let is_same_text = editor.document.version() == version;
                 match &mut editor.highlighter {
                     Some(highlighter) if is_same_text && highlighter.language == language => {
-                        unneeded = unneeded.and_then(|tree| highlighter.tree.replace(tree));
+                        std::mem::swap(&mut unneeded, &mut highlighter.tree);
+                        highlighter.is_read = true;
                         cx.notify();
                     }
                     _ => editor.parse(cx),
@@ -332,15 +338,10 @@ impl Editor {
 
     fn delete(&mut self, action: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         let group = self.group(Burst::Deleting, cx);
-        let highlighter = self.highlighter.as_ref();
-        let is_empty_pair =
-            |buffer: &Buffer, caret| highlighter.is_some_and(|known| known.is_empty_pair(buffer, caret));
-        let change = self.document.edit(|buffer| {
-            Some(match action.0 {
-                Motion::Left => buffer.backspace(is_empty_pair, group),
-                motion => buffer.delete(motion, group),
-            })
-        });
+        let change = match action.0 {
+            Motion::Left => self.backspace(group),
+            motion => self.document.edit(|buffer| Some(buffer.delete(motion, group))),
+        };
         let Some(change) = change else { return };
         if change.edits.is_empty() {
             self.burst = None;

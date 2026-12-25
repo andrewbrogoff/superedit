@@ -4,7 +4,9 @@
 //! The property tests and the fuzz target `edits` both use it, so a crash found by the fuzzer can be replayed as a test.
 
 use std::ops::Range;
-use text::{Buffer, Change, CommentSigns, Companion, Edit, EditError, Group, LineBreak, Motion, Point, Selection};
+use text::{
+    Buffer, Change, CommentSigns, Companion, Edit, EditError, Group, LineBreak, Motion, Point, Selection, Typed,
+};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Text that has caused trouble in editors: every line ending, characters made of several bytes, units or `char`s, and signs of comments.
@@ -42,9 +44,14 @@ const COMMANDS: &[Command] = &[
     Buffer::duplicate,
     |buffer| buffer.start_line_below("  ", line_break),
     |buffer| buffer.insert_line_break("\t", line_break, Group::New),
-    |buffer| type_sign(buffer, '(', &[Companion::Closing(")")]),
-    |buffer| type_sign(buffer, ')', &[Companion::IndentationOf(0), Companion::Nothing]),
-    |buffer| Ok(buffer.backspace(|buffer, caret| buffer.characters_after(caret).next() == Some(')'), Group::New)),
+    |buffer| type_sign(buffer, '(', &[(Companion::Closing(")"), None)]),
+    |buffer| {
+        type_sign(buffer, ')', &[(Companion::Itself, Some(0)), (Companion::Nothing, None), (Companion::Itself, None)])
+    },
+    |buffer| {
+        let closing_behind = |buffer: &Buffer, caret| usize::from(buffer.characters_after(caret).next() == Some(')'));
+        Ok(buffer.backspace("  ", closing_behind, Group::New))
+    },
     |buffer| buffer.move_lines(true),
     |buffer| buffer.move_lines(false),
     |buffer| buffer.indent_lines("\t"),
@@ -58,10 +65,11 @@ fn line_break(_: &Buffer, place: Range<usize>) -> LineBreak {
     [LineBreak::Level, LineBreak::Deeper, LineBreak::Between][place.start % 3]
 }
 
-/// Gives the selections these companions in turn.
-fn type_sign(buffer: &mut Buffer, sign: char, companions: &[Companion]) -> Result<Change, EditError> {
-    let companions: Vec<_> = companions.iter().copied().cycle().take(buffer.selections().len()).collect();
-    buffer.type_sign(sign, &companions, Group::New)
+/// Types a sign that does these things at the selections in turn: what comes with it, and the line whose indentation it gets.
+fn type_sign(buffer: &mut Buffer, sign: char, all: &[(Companion, Option<usize>)]) -> Result<Change, EditError> {
+    let typed = all.iter().map(|(companion, line)| Typed { companion: *companion, indentation_of: *line });
+    let typed: Vec<_> = typed.cycle().take(buffer.selections().len()).collect();
+    buffer.type_sign(sign, &typed, Group::New)
 }
 
 /// The bytes that decide what happens. When they run out, the rest are zeros.

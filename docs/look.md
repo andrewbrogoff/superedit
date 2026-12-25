@@ -68,10 +68,19 @@ Rules for all of it:
   where the indentation says what belongs to a block. Brackets in strings and comments do not count. Shift+Enter does what Enter does at the end of the line.
 - In code, an opening bracket or quote brings its closing one, if there is nothing right behind the caret but a blank, a closing bracket, `,`, `;`, `:`, `<` or `>`.
   A quote does so only as the first thing of a text: not behind a letter or digit, except behind letters that belong to the text, as in `f""`. Three quotes
-  bring three in Python. In Rust, `'` is most often a lifetime and stays alone. In strings, only `{` brings its closing one, and in comments nothing does.
-  With a selection, both signs go around it, and it stays selected.
-- Typing a closing sign that came by itself steps over it, as long as the caret has not left the two. Later, one more is typed.
-  Backspace between two signs with nothing in them takes both.
+  bring three in Python. In Rust, `'` is most often a lifetime and stays alone. With a selection, both signs go around it, and it stays selected.
+- Nothing is closed in strings, comments and macros, nor behind `\`. In HTML only the values of attributes are closed, and in the text between the tags
+  of JavaScript only `{`. A missing sign is better than a wrong one.
+- A closing sign that is typed in front of the same sign steps over it, if that one closes something and none is missing around it: `foo(1|)` needs no
+  other one, but `foo(bar(1|)` does. It does not matter who typed it or when. Stepping over changes no text, so there is nothing to undo.
+- Backspace between two signs with nothing in them takes both. With only spaces before the caret, it goes back to the level before.
+- Known limits of typing:
+  - Code that no language allows can end up with closing signs too many, as in `f(a b "c")`, where a comma is missing.
+  - After `{`, Enter and a line of code, a `}` that is typed in a new line comes on top of the one that is there already. Typed in the line of that one, it does not.
+  - A closing bracket that is missing further down is not added. In scripts and styles of a page, and in files without colours, nothing is closed.
+  - A quote or accent that a dead key makes closes nothing.
+  - In a very large document, a burst of keys can be faster than the reading of the code. Then the code from a moment before decides.
+  - With thousands of carets in broken code, a key can take longer than a moment.
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
   With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
 - Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.

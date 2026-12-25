@@ -4,116 +4,49 @@ mod marked;
 
 use marked::{documents, read, write};
 use proptest::prelude::*;
-use text::{Buffer, Companion, Edit, EditError, Group, MAX_BYTES, Motion, Selection};
+use text::{Buffer, Change, Companion, EditError, Group, MAX_BYTES, Selection, Typed};
 
-/// Types as the interface does in code, where every bracket is closed.
-fn type_all(buffer: &mut Buffer, text: &str) {
-    for sign in text.chars() {
-        let companion = match sign {
-            '(' => Companion::Closing(")"),
-            '{' => Companion::Closing("}"),
-            // The interface sees that this one is inside a string.
-            '"' if buffer.characters_before(buffer.selections()[0].head).next() == Some('\\') => Companion::Nothing,
-            '"' => Companion::Closing("\""),
-            _ => Companion::Nothing,
-        };
-        buffer.type_sign(sign, &vec![companion; buffer.selections().len()], Group::Join).unwrap();
-    }
-}
-
-fn backspace(buffer: &mut Buffer) {
-    buffer.backspace(|_, _| false, Group::Join);
-}
-
-fn type_bracket(buffer: &mut Buffer, companion: Companion) -> Result<text::Change, EditError> {
-    let companions = vec![companion; buffer.selections().len()];
-    buffer.type_sign('}', &companions, Group::Join)
-}
-
-/// Code whose brackets and quotes are all closed.
-fn balanced() -> impl Strategy<Value = String> {
-    let leaf =
-        prop::sample::select(vec!["a", "é", " ", "", "\\\\ ", "\"b\"", "\"\"", "\"\\\"\""]).prop_map(String::from);
-    leaf.prop_recursive(4, 30, 4, |inner| {
-        let inside = prop::collection::vec(inner, 0..4).prop_map(|parts| parts.concat());
-        (inside, any::<bool>())
-            .prop_map(|(inside, round)| if round { format!("({inside})") } else { format!("{{{inside}}}") })
-    })
+/// Types a sign that does the same at every selection.
+fn type_sign(buffer: &mut Buffer, sign: char, companion: Companion, indentation_of: Option<usize>) -> Change {
+    let typed = vec![Typed { companion, indentation_of }; buffer.selections().len()];
+    buffer.type_sign(sign, &typed, Group::Join).unwrap()
 }
 
 proptest! {
-    /// Whoever types without looking at the screen gets what they typed.
+    /// What each selection becomes is written down here a second time, in the short form with marks.
     #[test]
-    fn typing_closed_brackets_gives_exactly_those(document in documents(), typed in balanced()) {
+    fn a_sign_does_at_each_selection_what_it_should(document in documents(), companions in prop::collection::vec(0..3usize, 5)) {
+        let companions = companions.into_iter().map(|which| {
+            [Companion::Nothing, Companion::Closing("/#"), Companion::Itself][which]
+        });
         let mut buffer = read(&document);
-        // Typed brackets go around a selection.
-        let carets = buffer.selections().iter().map(|one| Selection { anchor: one.head, head: one.head }).collect();
-        buffer.set_selections(carets).unwrap();
-        let before = write(&buffer);
-        type_all(&mut buffer, &typed);
-        prop_assert_eq!(write(&buffer), before.replace('|', &format!("{typed}|")));
-        if !typed.is_empty() {
+        let text = buffer.text();
+        let typed: Vec<_> = companions
+            .take(buffer.selections().len())
+            .map(|companion| Typed { companion, indentation_of: None })
+            .collect();
+
+        let (mut expected, mut done) = (String::new(), 0);
+        for (one, typed) in buffer.selections().iter().zip(&typed) {
+            let (start, end) = (one.anchor.min(one.head), one.anchor.max(one.head));
+            expected += &text[done..start];
+            expected += &match typed.companion {
+                Companion::Closing(closing) if one.anchor < one.head => format!("/[{}|{closing}", &text[start..end]),
+                Companion::Closing(closing) if one.anchor > one.head => format!("/|{}]{closing}", &text[start..end]),
+                Companion::Closing(closing) => format!("/|{closing}"),
+                _ => "/|".into(),
+            };
+            let steps = typed.companion == Companion::Itself && text[end..].starts_with('/');
+            done = end + usize::from(steps);
+        }
+        expected += &text[done..];
+
+        let change = buffer.type_sign('/', &typed, Group::Join).unwrap();
+        prop_assert_eq!(write(&buffer), expected);
+        if !change.edits.is_empty() {
             buffer.undo().unwrap();
+            prop_assert_eq!(write(&buffer), document);
         }
-        prop_assert_eq!(write(&buffer), before);
-    }
-
-    #[test]
-    fn brackets_go_around_what_is_selected(document in documents()) {
-        let mut buffer = read(&document);
-        let old = buffer.selections().to_vec();
-        let mut expected = buffer.text();
-        for one in old.iter().rev() {
-            expected.insert(one.anchor.max(one.head), ')');
-            expected.insert(one.anchor.min(one.head), '(');
-        }
-        type_all(&mut buffer, "(");
-        prop_assert_eq!(buffer.text(), expected);
-        // The same text is selected, in the same direction.
-        let moved: Vec<_> = old.iter().enumerate().map(|(index, one)| [one.anchor, one.head].map(|end| end + 2 * index + 1)).collect();
-        prop_assert_eq!(buffer.selections().iter().map(|one| [one.anchor, one.head]).collect::<Vec<_>>(), moved);
-        buffer.undo().unwrap();
-        prop_assert_eq!(write(&buffer), document);
-    }
-
-    #[test]
-    fn backspace_takes_back_what_a_bracket_brought(document in documents(), count in 1..4usize) {
-        let mut buffer = read(&document);
-        let carets = buffer.selections().iter().map(|one| Selection { anchor: one.head, head: one.head }).collect();
-        buffer.set_selections(carets).unwrap();
-        let before = write(&buffer);
-        type_all(&mut buffer, &"(".repeat(count));
-        for _ in 0..count {
-            backspace(&mut buffer);
-        }
-        prop_assert_eq!(write(&buffer), before);
-    }
-
-    /// Whatever happened before, only a real pair is taken together, and only a real closing bracket is stepped over.
-    #[test]
-    fn what_is_remembered_is_true(text in "[a()\\\\]{0,6}", actions in prop::collection::vec(0..10usize, 1..40)) {
-        let mut buffer = Buffer::new(&text).unwrap();
-        for action in actions {
-            let (before, caret) = (buffer.text(), buffer.selections()[0].head);
-            match action {
-                0..=2 => type_all(&mut buffer, "("),
-                3 | 4 => {
-                    let change = buffer.type_sign(')', &[Companion::Nothing], Group::Join).unwrap();
-                    prop_assert!(change.removed == [""] || change.removed == [")"], "{:?}", change);
-                    prop_assert_eq!(&change.edits, &[Edit { range: caret..caret + change.removed[0].len(), insert: ")".into() }]);
-                }
-                5 => type_all(&mut buffer, "a"),
-                6 => {
-                    let change = buffer.backspace(|_, _| false, Group::Join);
-                    let is_pair = change.removed == ["()"] && change.edits[0].range == (caret.max(1) - 1..caret + 1);
-                    prop_assert!(is_pair || change.edits.iter().all(|edit| edit.range == (caret - 1..caret)), "{before} {change:?}");
-                }
-                7 => drop(buffer.delete(Motion::Right, Group::Join)),
-                8 => buffer.move_selections(Motion::Left, false),
-                _ => buffer.move_selections(Motion::Right, false),
-            }
-        }
-        while buffer.undo().is_some() {}
         prop_assert_eq!(buffer.text(), text);
     }
 
@@ -131,8 +64,8 @@ proptest! {
         let wanted = &wanted[..wanted.len() - wanted.trim_start_matches([' ', '\t']).len()];
 
         let mut plain = read(&document);
-        type_bracket(&mut plain, Companion::Nothing).unwrap();
-        type_bracket(&mut buffer, Companion::IndentationOf(line)).unwrap();
+        type_sign(&mut plain, '}', Companion::Nothing, None);
+        type_sign(&mut buffer, '}', Companion::Nothing, Some(line));
         let without_blanks = |text: String| text.replace([' ', '\t'], "");
         prop_assert_eq!(without_blanks(buffer.text()), without_blanks(plain.text()));
         prop_assert_eq!(buffer.selections().len(), plain.selections().len());
@@ -143,17 +76,39 @@ proptest! {
         buffer.undo().unwrap();
         prop_assert_eq!(write(&buffer), document);
     }
+
+    /// The text can be read from anywhere in pieces, also from inside a character.
+    #[test]
+    fn the_pieces_of_a_text_are_the_text(count in 0..2000usize, from in 0..9000usize) {
+        let text = "é😀b\n".repeat(count);
+        let buffer = Buffer::new(&text).unwrap();
+        let mut read = text.as_bytes().get(..from).unwrap_or(text.as_bytes()).to_vec();
+        while let piece = buffer.piece_at(read.len()) && !piece.is_empty() {
+            read.extend(piece);
+        }
+        prop_assert_eq!(read, text.as_bytes());
+        prop_assert!(buffer.piece_at(usize::MAX).is_empty());
+    }
 }
 
 #[test]
 fn a_closing_bracket_goes_to_the_indentation_of_a_line() {
     let mut buffer = read("  a {\n      |\n");
-    type_bracket(&mut buffer, Companion::IndentationOf(0)).unwrap();
+    type_sign(&mut buffer, '}', Companion::Nothing, Some(0));
     assert_eq!(write(&buffer), "  a {\n  }|\n");
     // What is typed next belongs to the same step.
     buffer.insert(";", Group::Join).unwrap();
     buffer.undo().unwrap();
     assert_eq!(write(&buffer), "  a {\n      |\n");
+
+    // So does one that is there already.
+    let mut buffer = read("  a {\n      |}\n");
+    type_sign(&mut buffer, '}', Companion::Itself, Some(0));
+    assert_eq!(write(&buffer), "  a {\n  }|\n");
+    // It is at its place now, so nothing changes any more.
+    let mut buffer = read("  a {\n  |}\n");
+    assert_eq!(type_sign(&mut buffer, '}', Companion::Itself, Some(0)).edits, []);
+    assert_eq!(write(&buffer), "  a {\n  }|\n");
 }
 
 #[test]
@@ -163,76 +118,60 @@ fn a_bracket_that_would_make_the_document_too_large_changes_nothing() {
     let mut buffer = Buffer::new(&text).unwrap();
     let carets = [text.len() - 1, text.len()].map(|place| Selection { anchor: place, head: place });
     buffer.set_selections(carets.to_vec()).unwrap();
-    assert_eq!(type_bracket(&mut buffer, Companion::IndentationOf(0)), Err(EditError::TooLarge));
+    let typed = [Typed { companion: Companion::Nothing, indentation_of: Some(0) }; 2];
+    assert_eq!(buffer.type_sign('}', &typed, Group::Join), Err(EditError::TooLarge));
     assert_eq!(buffer.text(), text);
 }
 
-/// Types some signs, and compares the text and the carets.
-#[track_caller]
-fn check(before: &str, typed: &str, after: &str) -> Buffer {
-    let mut buffer = read(before);
-    type_all(&mut buffer, typed);
-    assert_eq!(write(&buffer), after, "{typed} in {before}");
-    buffer
+/// Whoever types `(a);` pressed no key that moves the caret, so Undo takes all of it back.
+#[test]
+fn stepping_over_a_sign_is_part_of_typing() {
+    let mut buffer = read("|");
+    type_sign(&mut buffer, '(', Companion::Closing(")"), None);
+    buffer.insert("a", Group::Join).unwrap();
+    let change = type_sign(&mut buffer, ')', Companion::Itself, None);
+    assert_eq!((change.edits, change.before), (vec![], change.after));
+    assert_eq!(write(&buffer), "(a)|");
+    buffer.insert(";", Group::Join).unwrap();
+    buffer.undo().unwrap();
+    assert_eq!(write(&buffer), "|");
+
+    // But after a click, a new step begins, also when the first key steps over something.
+    let mut buffer = read("|)");
+    buffer.insert("a", Group::Join).unwrap();
+    buffer.set_selections(buffer.selections().to_vec()).unwrap();
+    type_sign(&mut buffer, ')', Companion::Itself, None);
+    buffer.insert(";", Group::Join).unwrap();
+    buffer.undo().unwrap();
+    assert_eq!(write(&buffer), "a)|");
 }
 
 #[test]
-fn only_a_bracket_that_came_by_itself_is_stepped_over() {
-    check("|", "(a", "(a|)");
-    check("|", "(a)", "(a)|");
-    check("(a|)", ")", "(a)|)");
-    check("|", "(\"a\")b", "(\"a\")b|");
-    // Behind a `\` it is part of the string.
-    check("|", "\"\\\"", "\"\\\"|\"");
-    check("|", "\"\\\\\"", "\"\\\\\"|");
-    // One caret steps over its bracket, and the other one types one.
-    let mut buffer = check("|", "(a", "(a|)");
-    buffer.set_selections(vec![Selection { anchor: 0, head: 0 }, Selection { anchor: 2, head: 2 }]).unwrap();
-    type_all(&mut buffer, ")");
-    assert_eq!(write(&buffer), ")|(a)|");
-}
-
-#[test]
-fn a_caret_that_leaves_the_brackets_forgets_them() {
-    let mut buffer = check("|", "(ab", "(ab|)");
-    buffer.move_selections(Motion::Left, false);
-    buffer.move_selections(Motion::Right, false);
-    type_all(&mut buffer, ")");
-    assert_eq!(write(&buffer), "(ab)|", "it never left them");
-    let mut buffer = check("|", "(", "(|)");
-    buffer.move_selections(Motion::Right, false);
-    buffer.move_selections(Motion::Left, false);
-    backspace(&mut buffer);
-    assert_eq!(write(&buffer), "|)");
-}
-
-#[test]
-fn backspace_takes_only_empty_pairs() {
-    let mut buffer = check("|", "(a", "(a|)");
-    buffer.move_selections(Motion::Left, false);
-    backspace(&mut buffer);
-    assert_eq!(write(&buffer), "|a)");
-    // The interface knows pairs from the tree of the code.
+fn backspace_takes_what_closes_the_deleted_sign_too() {
     let mut buffer = read("(|) é| [a|");
-    buffer.backspace(|buffer, caret| buffer.characters_before(caret).next() == Some('('), Group::Join);
+    let closing_behind = |buffer: &Buffer, caret| usize::from(buffer.characters_before(caret).next() == Some('('));
+    buffer.backspace("  ", closing_behind, Group::Join);
     assert_eq!(write(&buffer), "| | |");
 }
 
-/// As in Python, where a longer text starts with three quotes.
 #[test]
-fn several_closing_signs_can_come_at_once() {
-    let open = || {
-        let mut buffer = read("\"\"|");
-        buffer.type_sign('"', &[Companion::Closing("\"\"\"")], Group::New).unwrap();
-        assert_eq!(write(&buffer), "\"\"\"|\"\"\"");
-        buffer
-    };
-    let mut buffer = open();
-    for expected in ["\"\"\"\"|\"\"", "\"\"\"\"\"|\"", "\"\"\"\"\"\"|"] {
-        buffer.type_sign('"', &[Companion::Nothing], Group::Join).unwrap();
-        assert_eq!(write(&buffer), expected);
+fn backspace_goes_back_a_level_where_only_blanks_are_before_the_caret() {
+    for (unit, before, after) in [
+        ("    ", "        |a", "    |a"),
+        ("    ", "    |", "|"),
+        ("    ", "      |", "    |"),
+        ("  ", "     |", "    |"),
+        ("    ", "  |    a", "|    a"),
+        ("    ", "a    |", "a   |"),
+        ("    ", "\t\t|a", "\t|a"),
+        ("    ", "\t      |a", "\t    |a"),
+        ("\t", "\t\t|", "\t|"),
+        ("\t", "  |", " |"),
+        ("    ", "a\r\n|", "a|"),
+        ("    ", "    |\n[    |a\n      |b", "|\n|a\n    |b"),
+    ] {
+        let mut buffer = read(before);
+        buffer.backspace(unit, |_, _| 0, Group::Join);
+        assert_eq!(write(&buffer), after, "{before:?} by {unit:?}");
     }
-    let mut buffer = open();
-    backspace(&mut buffer);
-    assert_eq!(write(&buffer), "\"\"|");
 }

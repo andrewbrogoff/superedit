@@ -1,127 +1,96 @@
 //! Typing brackets and quotes, and what the editor does by itself with them.
 //!
-//! The interface knows the language, so it says for each selection what should come with the typed sign. How that changes the text is
+//! The interface knows the language, so it says for each selection what a typed sign does there. How that changes the text is
 //! decided here, where it can be tested with any text and any carets.
-//!
-//! A closing sign that came by itself must not be in the way of a user who types it. So typing it again only steps over it. That
-//! holds as long as the caret stays between the two signs, and never for a sign that somebody else has put there: whoever comes back
-//! later and types a bracket wants one more. [`Buffer`] remembers these signs in `pairs`.
 
 use crate::buffer::check_size;
 use crate::motion::previous;
-use crate::selection::follow;
 use crate::{Buffer, Change, Edit, EditError, Group, Selection};
 
-/// What comes with a typed sign at one selection.
+/// What a typed sign does at one selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Typed {
+    /// What comes with it.
+    pub companion: Companion,
+    /// The line whose indentation it gets. For a closing bracket with only blanks before it, and the line of its opening one.
+    pub indentation_of: Option<usize>,
+}
+
+/// What comes with a typed sign.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Companion {
     /// Nothing. It is typed like any letter.
     Nothing,
-    /// What closes it, behind the caret or the selected text. Each character of it is one byte.
+    /// What closes it, behind the caret or the selected text.
     Closing(&'static str),
-    /// There are only blanks before it, and it moves to the indentation of this line. For a closing bracket and the line of its
-    /// opening one.
-    IndentationOf(usize),
+    /// The same sign is behind the caret already, so the caret only steps over it.
+    Itself,
 }
 
 /// Typing.
 impl Buffer {
-    /// Types a sign at every selection. `companions` says for each of them what comes with it.
+    /// Types a sign at every selection. `typed` says for each of them what it does there.
     ///
-    /// With something that closes it, a selection stays, and both signs go around it. In front of the same sign that came by itself,
-    /// a caret only steps over that one. The only possible error is [`EditError::TooLarge`].
-    pub fn type_sign(&mut self, sign: char, companions: &[Companion], group: Group) -> Result<Change, EditError> {
-        let indentation = |companion: &Companion| match companion {
-            Companion::IndentationOf(line) => self.indentation(*line),
-            _ => 0..0,
-        };
+    /// With something that closes it, a selection stays, and both signs go around it. If the carets only step over signs, there is no
+    /// edit, and nothing to undo. The only possible error is [`EditError::TooLarge`].
+    pub fn type_sign(&mut self, sign: char, typed: &[Typed], group: Group) -> Result<Change, EditError> {
+        let indentation = |typed: &Typed| typed.indentation_of.map_or(0..0, |line| self.indentation(line));
         // Checked before they are copied: many carets and an indentation of megabytes could need more memory than there is.
-        check_size(companions.iter().map(|companion| indentation(companion).len()).sum())?;
+        check_size(typed.iter().map(|typed| indentation(typed).len()).sum())?;
 
-        let mut edits: Vec<Edit> = Vec::with_capacity(companions.len());
-        let mut selections = Vec::with_capacity(companions.len());
-        let mut pairs = Vec::new();
+        let mut edits: Vec<Edit> = Vec::with_capacity(typed.len());
+        let mut selections = Vec::with_capacity(typed.len());
         let (mut added, mut removed) = (0, 0);
-        for (selection, companion) in self.selections().iter().zip(companions) {
+        for (selection, typed) in self.selections().iter().zip(typed) {
             let mut range = selection.range();
-            let mut behind = "";
-            match companion {
-                _ if range.is_empty() && self.is_before_own(sign, range.start) => range.end += sign.len_utf8(),
-                Companion::Closing(closing) if range.is_empty() => behind = closing,
-                Companion::Closing(closing) => {
-                    edits.push(Edit { range: range.start..range.start, insert: sign.into() });
-                    edits.push(Edit { range: range.end..range.end, insert: (*closing).into() });
-                    added += sign.len_utf8();
-                    let moved = |place| place + added - removed;
-                    selections.push(Selection { anchor: moved(selection.anchor), head: moved(selection.head) });
-                    added += closing.len();
-                    continue;
-                }
-                Companion::IndentationOf(_) => {
-                    // Another caret can be in the same blanks.
-                    let end_before = edits.last().map_or(0, |edit| edit.range.end);
-                    range.start = self.indentation(self.text.byte_to_line(range.start)).start.max(end_before);
-                }
-                Companion::Nothing => {}
+            let closing = if let Companion::Closing(closing) = typed.companion { closing } else { "" };
+            if !closing.is_empty() && !range.is_empty() {
+                edits.push(Edit { range: range.start..range.start, insert: sign.into() });
+                edits.push(Edit { range: range.end..range.end, insert: closing.into() });
+                added += sign.len_utf8();
+                let moved = |place| place + added - removed;
+                selections.push(Selection { anchor: moved(selection.anchor), head: moved(selection.head) });
+                added += closing.len();
+                continue;
             }
-            let insert = format!("{}{sign}{behind}", self.text.byte_slice(indentation(companion)));
-            added += insert.len();
-            let caret = range.start + added - removed - behind.len();
+            if typed.indentation_of.is_some() {
+                // Another caret can be in the same blanks.
+                let end_before = edits.last().map_or(0, |edit| edit.range.end);
+                range.start = self.indentation(self.text.byte_to_line(range.start)).start.max(end_before);
+            }
+            let mut insert = self.text.byte_slice(indentation(typed)).to_string();
+            let is_there =
+                typed.companion == Companion::Itself && self.characters_after(range.end).next() == Some(sign);
+            if !is_there {
+                insert.push(sign);
+            }
+            let caret = range.start + added - removed + insert.len() + if is_there { sign.len_utf8() } else { 0 };
             selections.push(Selection { anchor: caret, head: caret });
-            pairs.extend((0..behind.len()).map(|index| (caret + index, caret - sign.len_utf8())));
+            insert += closing;
+            if is_there && self.text.byte_slice(range.clone()) == insert.as_str() {
+                continue;
+            }
+            added += insert.len();
             removed += range.len();
             edits.push(Edit { range, insert });
         }
-        let change = self.type_and_select(edits, selections, group)?;
-        self.pairs.extend(pairs);
-        Ok(change)
+        self.type_and_select(edits, selections, group)
     }
 
-    /// Presses Backspace: like [`Buffer::delete`] with [`Motion::Left`](crate::Motion::Left), but between two signs that belong together, both go.
+    /// Presses Backspace: like [`Buffer::delete`] with [`Motion::Left`](crate::Motion::Left), with two additions.
     ///
-    /// They do if the second one came by itself, or if `is_empty_pair` says so for the place between them.
-    pub fn backspace(&mut self, is_empty_pair: impl Fn(&Self, usize) -> bool, group: Group) -> Change {
+    /// If there are only blanks before the caret, they get shorter by up to one `unit`, so that a whole number of units is left.
+    /// And `closing_behind` says for a caret how many bytes behind it go too, because they close nothing but what is deleted.
+    pub fn backspace(&mut self, unit: &str, closing_behind: impl Fn(&Self, usize) -> usize, group: Group) -> Change {
         self.delete_at_carets(group, |buffer, caret| {
-            // Three quotes in a row can have come at once.
-            let own = (caret..)
-                .take_while(|closing| buffer.pairs.get(closing).is_some_and(|opening| opening + 1 == caret))
-                .count();
-            let behind = if own == 0 && is_empty_pair(buffer, caret) { 1 } else { own };
-            previous(&buffer.text, caret)..caret + behind
+            let line = buffer.text.byte_to_line(caret);
+            let spaces = buffer.characters_before(caret).take_while(|before| *before == ' ').count();
+            let start = if spaces > 0 && caret <= buffer.indentation(line).end {
+                caret - ((spaces - 1) % unit.len().max(1) + 1)
+            } else {
+                previous(&buffer.text, caret)
+            };
+            start..caret + closing_behind(buffer, caret)
         })
-    }
-}
-
-/// The closing signs that came by themselves.
-impl Buffer {
-    /// Whether this sign is right behind the caret and came by itself. Behind a `\\`, a sign closes nothing.
-    fn is_before_own(&self, sign: char, caret: usize) -> bool {
-        self.pairs.contains_key(&caret)
-            && self.characters_after(caret).next() == Some(sign)
-            && self.characters_before(caret).take_while(|before| *before == '\\').count() % 2 == 0
-    }
-
-    /// Lets them follow an edit. If it replaces one of the two signs, they are no longer a pair.
-    pub(crate) fn move_pairs(&mut self, edits: &[Edit]) {
-        let is_kept = |place: &usize| {
-            let next = edits.partition_point(|edit| edit.range.end <= *place);
-            edits.get(next).is_none_or(|edit| *place < edit.range.start)
-        };
-        self.pairs.retain(|closing, opening| is_kept(closing) && is_kept(opening));
-        let mut places: Vec<_> = self.pairs.iter().flat_map(|(closing, opening)| [*closing, *opening]).collect();
-        places.sort_unstable();
-        let moved = follow(&places.iter().map(|place| Selection::over(*place..*place)).collect::<Vec<_>>(), edits);
-        let moved = |old: &usize| moved[places.partition_point(|place| place < old)].head;
-        self.pairs = self.pairs.iter().map(|(closing, opening)| (moved(closing), moved(opening))).collect();
-    }
-
-    /// Forgets those that no caret is in front of any more.
-    pub(crate) fn keep_pairs_with_carets(&mut self) {
-        let mut pairs = std::mem::take(&mut self.pairs);
-        pairs.retain(|closing, opening| {
-            let next = self.selections().partition_point(|one| one.head <= *opening);
-            self.selections().get(next).is_some_and(|one| one.head <= *closing)
-        });
-        self.pairs = pairs;
     }
 }

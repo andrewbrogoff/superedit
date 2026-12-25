@@ -113,10 +113,12 @@ removed is inserted. That is then applied like any other change, and returned li
 An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crates/text/src/motion.rs) where each caret goes.
 Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
 
-For a bracket, `Highlighter::companion` in `typing` decides what comes with it, because that needs the tree of the code. `Buffer::type_sign`, in the
-[file of the same name](../crates/text/src/typing.rs) in the `text` crate, makes the edits. It remembers each closing sign that came by itself in `pairs`,
-so that the user can type over it, and forgets it when the caret leaves. Enter works in the same way: `line_break` says whether the
-new line goes deeper, and `Buffer::insert_line_break` does it.
+For a bracket or a quote, `type_sign` first lets `Highlighter::read` in [`highlight`](../crates/ui/src/highlight.rs) read what has changed in the code since
+the last time, for at most 8 ms. If that is too short, the tree from before counts. Then `Highlighter::typed` decides for each caret what the sign does: it
+brings what closes it, steps over the same sign, or moves to the indentation of the line with its opening one. There is no memory of what was closed
+before, so all of that follows from the text and its tree. `Buffer::type_sign`, in the [file of the same name](../crates/text/src/typing.rs) in the `text`
+crate, makes the edits. Enter works in the same way: `line_break` says whether the new line goes deeper, and `Buffer::insert_line_break` does it.
+So does Backspace: `closing_behind` says what goes together with the deleted sign, and `Buffer::backspace` does it.
 
 Tab and the commands on lines take the same way too, only with other edits. The next section follows one of them.
 
@@ -151,6 +153,7 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 ## Colouring code
 
 1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.
+   If a typed bracket has already had the changes read, there is nothing left to do.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once
    that would take too long, so the text has no colours until it is read again.) Then the changed parts are

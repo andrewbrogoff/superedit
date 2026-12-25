@@ -5,11 +5,15 @@
 //!
 //! Reading a large document takes longer than a frame, so [`Editor`](crate::Editor) does it on another thread. Until the new
 //! tree is ready, [`Highlighter::follow`] moves the old one along with each edit, so that the colours stay on their words.
+//! What must know the code as it is now, such as a typed bracket, calls [`Highlighter::read`] first.
 
 use crate::editor::clip;
-use std::{cmp::Reverse, iter, ops::Range, path::Path, sync::OnceLock};
+use std::cell::Cell;
+use std::ops::{ControlFlow, Range};
+use std::time::{Duration, Instant};
+use std::{cmp::Reverse, iter, path::Path, sync::OnceLock};
 use text::{Buffer, Change, CommentSigns};
-use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{InputEdit, Node, ParseOptions, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
 /// A language that the editor can colour.
 #[expect(missing_docs, reason = "the names say it all")]
@@ -99,13 +103,30 @@ impl Language {
         })
     }
 
-    /// Builds the tree of a document. With the moved tree of an older text, it only reads again what changed.
+    /// Builds the tree of a document. With the moved tree of an older text, it only reads again what changed. `text_from` gives the
+    /// text from an offset on, or a first piece of it.
     ///
-    /// This can take a second for a large document, so it must not run on the interface's thread.
-    pub(crate) fn parse(self, text: &str, old: Option<&Tree>) -> Tree {
+    /// This can take a second for a large document. So the interface's thread gives it a `limit`, and gets `None` if that is too short.
+    /// The limit does not count for the first [`STEPS`]: the same keys in a small document must do the same on a busy computer.
+    pub(crate) fn parse<'text>(
+        self,
+        text_from: impl Fn(usize) -> &'text [u8],
+        old: Option<&Tree>,
+        limit: Duration,
+    ) -> Option<Tree> {
         let mut parser = Parser::new();
         parser.set_language(&self.grammar().language).expect("the grammars fit this version of tree-sitter");
-        parser.parse(text, old).expect("only a parser without a language, or one that is cancelled, gives no tree")
+        let start = Instant::now();
+        let steps = Cell::new(0);
+        let is_late = || {
+            steps.set(steps.get() + 1);
+            steps.get() > STEPS && start.elapsed() > limit
+        };
+        // A single word or text can be as long as the document. Without more of it, the reader comes to its end.
+        let mut next = |offset, _| if is_late() { &[] } else { text_from(offset) };
+        let mut go_on = |_: &_| if is_late() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) };
+        let tree = parser.parse_with_options(&mut next, old, Some(ParseOptions::new().progress_callback(&mut go_on)));
+        tree.filter(|_| !is_late())
     }
 
     /// Making sense of a query takes many milliseconds, so it is done once per language, by the first `parse`.
@@ -147,14 +168,36 @@ pub(crate) struct Highlighter {
     pub language: Language,
     /// `None` until the document has been read for the first time, and after a change with [`MANY_EDITS`] until it is read again.
     pub tree: Option<Tree>,
+    /// Whether the tree belongs to the text as it is now.
+    pub is_read: bool,
 }
+
+/// How long the interface's thread may read for one key. Half a frame is left for the rest.
+pub(crate) const MOMENT: Duration = Duration::from_millis(8);
+
+/// How many pieces of work a reading may always do: enough for a few hundred lines.
+const STEPS: usize = 100;
 
 /// So many edits at once are too slow for a tree. Each can take it as long as there are lines, also when the text is read again with it.
 const MANY_EDITS: usize = 1000;
 
 impl Highlighter {
+    pub fn new(language: Language) -> Self {
+        Self { language, tree: None, is_read: false }
+    }
+
+    /// Reads right here what has changed since the document was last read. If the limit is too short for that, the old tree stays.
+    pub fn read(&mut self, buffer: &Buffer, limit: Duration) {
+        if !self.is_read
+            && let Some(tree) = self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref(), limit)
+        {
+            (self.tree, self.is_read) = (Some(tree), true);
+        }
+    }
+
     /// Moves the tree along with a change. It is only roughly right until the document has been read again.
     pub fn follow(&mut self, change: &Change) {
+        self.is_read = false;
         self.tree.take_if(|_| change.edits.len() >= MANY_EDITS);
         let Some(tree) = &mut self.tree else { return };
         // Rows and columns are for grammars where indentation is counted by tree-sitter itself. None of ours needs them.
@@ -174,17 +217,19 @@ impl Highlighter {
 
     /// How the chosen lines are made comments, or `None` if they cannot be: they need different signs, or one of them is inside a
     /// comment over several lines whose end sign would then come too early.
-    ///
-    /// `is_read` says whether the tree fits the text.
-    pub fn comment_signs(&self, buffer: &Buffer, is_read: bool) -> Option<CommentSigns> {
+    pub fn comment_signs(&mut self, buffer: &Buffer) -> Option<CommentSigns> {
         let usual = self.language.comment_signs();
         if usual.end.is_empty() {
             return Some(usual);
         }
         let text = buffer.text();
         let lines: Vec<_> = buffer.chosen_words().collect();
-        let embedded =
-            if self.language == Language::Html { self.embedded_code(&text, &lines, is_read) } else { vec![] };
+        let embedded = if self.language == Language::Html {
+            self.read(buffer, Duration::MAX);
+            self.embedded_code(&text, &lines)
+        } else {
+            vec![]
+        };
 
         let mut agreed = None;
         // Where the last line's block begins, which is a style or the page, and how far it was looked at. No comment is open there.
@@ -222,12 +267,8 @@ impl Highlighter {
 
     /// The scripts and styles of a page that these lines reach into. One whose start tag is in the lines too is a part of the page like
     /// any other.
-    ///
-    /// If the tree does not fit the text, the page is read right here. After an edit that takes a moment.
-    fn embedded_code(&self, text: &str, lines: &[Range<usize>], is_read: bool) -> Vec<(Range<usize>, Language)> {
-        let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return vec![] };
-        let read_now = (!is_read).then(|| self.language.parse(text, self.tree.as_ref()));
-        let Some(tree) = read_now.as_ref().or(self.tree.as_ref()) else { return vec![] };
+    fn embedded_code(&self, text: &str, lines: &[Range<usize>]) -> Vec<(Range<usize>, Language)> {
+        let (Some(first), Some(last), Some(tree)) = (lines.first(), lines.last(), &self.tree) else { return vec![] };
         let mut embedded = Vec::new();
         for code in outermost(tree, first.start..last.end, "raw_text") {
             // Not from the element around both, because there is none before the end tag is typed.

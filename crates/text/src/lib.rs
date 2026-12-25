@@ -19,7 +19,7 @@ mod typing;
 
 pub use buffer::Buffer;
 pub use lines::{CommentSigns, LineBreak};
-pub use typing::Companion;
+pub use typing::{Companion, Typed};
 
 use serde::{Deserialize, Serialize};
 use std::ops::Range;

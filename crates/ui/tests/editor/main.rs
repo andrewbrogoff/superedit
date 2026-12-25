@@ -7,6 +7,7 @@ mod colours;
 mod commands;
 mod composition;
 mod drawing;
+mod exact;
 mod mouse;
 mod painted;
 #[path = "../shared/picture.rs"]

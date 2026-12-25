@@ -20,9 +20,6 @@ pub struct Buffer {
     selections: Vec<Selection>,
     /// The column each caret aims for while it moves up and down, by the caret's offset. Anything else empties it.
     columns: BTreeMap<usize, usize>,
-    /// The closing signs that came by themselves, as long as a caret is between the two: from the offset of each to that of its
-    /// opening one.
-    pub(crate) pairs: BTreeMap<usize, usize>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// Makes the next `insert` or `delete` start a new undo step, even if it asks to join.
@@ -41,7 +38,6 @@ impl Buffer {
             version: 0,
             selections: vec![Selection { anchor: 0, head: 0 }],
             columns: BTreeMap::new(),
-            pairs: BTreeMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             burst_over: false,
@@ -83,6 +79,16 @@ impl Buffer {
     /// Part of the text, or `None` if the range is not inside the text or cuts a character in half.
     pub fn slice(&self, range: Range<usize>) -> Option<String> {
         self.text.get_byte_slice(range).map(String::from)
+    }
+
+    /// The text from an offset on, up to where the next piece of it begins. It is only empty at the end. The offset may be inside a
+    /// character.
+    ///
+    /// So a large text can be read from anywhere without copying it.
+    pub fn piece_at(&self, offset: usize) -> &[u8] {
+        let offset = offset.min(self.len());
+        let (piece, start, ..) = self.text.chunk_at_byte(offset);
+        &piece.as_bytes()[offset - start..]
     }
 
     /// Turns an offset into a line and column, or `None` if it is past the end or inside a character.
@@ -185,7 +191,6 @@ impl Buffer {
             selection.head = outside_crlf(&self.text, selection.head);
         }
         self.selections = normalize(selections);
-        self.keep_pairs_with_carets();
         self.columns.clear();
         self.burst_over = true;
     }
@@ -312,15 +317,19 @@ impl Buffer {
     }
 
     /// Like [`Buffer::edit_and_select`], but as typing does it: a step of its own if a caret was moved since the last edit, and
-    /// the next letter can join it.
+    /// the next letter can join it. Without edits, only the selections change, and that does not end the step.
     pub(crate) fn type_and_select(
         &mut self,
         edits: Vec<Edit>,
         selections: Vec<Selection>,
         group: Group,
     ) -> Result<Change, EditError> {
-        let change = self.edit_and_select(edits, selections, if self.burst_over { Group::New } else { group })?;
-        self.burst_over &= change.edits.is_empty();
+        let burst_over = self.burst_over;
+        let change = self.edit_and_select(edits, selections.clone(), if burst_over { Group::New } else { group })?;
+        if change.edits.is_empty() {
+            self.place_selections(selections);
+        }
+        self.burst_over = burst_over && change.edits.is_empty();
         Ok(change)
     }
 
@@ -359,7 +368,6 @@ impl Buffer {
     /// Changes the text, and returns the change with its new version numbers.
     fn make(&mut self, change: Change, selections: Vec<Selection>) -> Change {
         apply(&mut self.text, &change.edits);
-        self.move_pairs(&change.edits);
         self.place_selections(selections);
         let before = self.version;
         self.version += 1;

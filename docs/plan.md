@@ -20,7 +20,7 @@ What section 9 of [design.md](design.md) lists, except for the release, and then
 
 | Part | What comes |
 | --- | --- |
-| Typing | Enter goes a level deeper after a bracket, closing brackets and quotes, `#` comments, Home stops at the first letter, the matching bracket is marked |
+| Typing | Enter goes on with a comment that begins with `///`, `//!` or ` * `, and comes back a level after `return` and the like. The rest is in [look.md](look.md) |
 | Languages, Git, debugger | Milestones 5, 6 and 7 in the window |
 | Solid | Less memory for large code files. Typing that never waits for the disk. Saves that come before other work, say when they take long, and offer Retry and "Save as" when they fail. Long lines drawn around the caret. Binary files are not edited, and files over 8 MiB open for reading only. Open files are read again after changes were missed. Messages in plain words, a question of trust that names the folder, a visible box for a character that no installed font can show |
 
