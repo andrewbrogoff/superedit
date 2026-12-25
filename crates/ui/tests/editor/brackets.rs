@@ -3,6 +3,7 @@
 use crate::screen::{LINE, Screen, press_key};
 use gpui::{EntityInputHandler, px, size};
 use ui::Language::{self, *};
+use ui::Syntax;
 
 const ALL: [Language; 8] = [Python, JavaScript, Html, Css, Rust, C, Cpp, Zig];
 
@@ -199,6 +200,7 @@ fn nothing_is_closed_in_a_text() {
     check(JavaScript, "(", "a = <p>|</p>;", "a = <p>(|</p>;");
     check(JavaScript, "{", "a = <p>b |</p>;", "a = <p>b {|}</p>;");
     check(JavaScript, "'", "a = <p>b | c</p>;", "a = <p>b '| c</p>;");
+    check(JavaScript, "(", "a = \\|;\n", "a = \\(|;\n");
     // A `/` begins a regular expression, divides, or ends a tag.
     check(JavaScript, "(", "a = /|;\n", "a = /(|;\n");
     check(JavaScript, "(", "a = (/b |;\n", "a = (/b (|;\n");
@@ -307,14 +309,27 @@ fn brackets_work_before_the_code_was_read_again() {
         }
     });
     screen.shows("a = \"b\";\n{};{\n    (|)\n}\n");
-    // Backspace needs the newest code too: here the first quote makes a text of the brackets.
-    for (before, keys, after) in
-        [("a = |;\n", &["\"", "backspace"][..], "a = |;\n"), ("|()\"\n", &["\"", "right", "backspace"], "\"|)\"\n")]
-    {
-        let mut screen = open(Rust, before);
+    // Here the first key of each makes something else of the brackets behind it.
+    for (language, before, keys, after) in [
+        (Rust, "a = |;\n", &["\"", "backspace"][..], "a = |;\n"),
+        (Rust, "|()\"\n", &["\"", "right", "backspace"], "\"|)\"\n"),
+        (Python, "|a(\n", &["#", "end", "enter"], "#a(\n|\n"),
+        (Python, "|a(\n", &["#", "shift-enter"], "#a(\n|\n"),
+    ] {
+        let mut screen = open(language, before);
         screen.at_once(|screen, now| keys.iter().for_each(|key| now.key(screen, key)));
         screen.shows(after);
     }
+}
+
+/// There is no time to read all of it for one key. What was read until then must not count as the whole code.
+#[test]
+fn a_bracket_in_a_huge_document_leaves_the_colours_behind_it() {
+    let mut screen = open(Python, &format!("|\n{}", "a = 1\n".repeat(50_000)));
+    screen.type_text("(").press("ctrl-end");
+    let end = screen.text().len();
+    let colours = screen.cx.read(|cx| screen.editor.read(cx).syntax(end - 6..end));
+    assert_eq!(colours[4], Syntax::Number);
 }
 
 /// Only a key closes brackets. What comes from elsewhere is complete.
