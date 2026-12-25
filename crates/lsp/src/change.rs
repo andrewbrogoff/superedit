@@ -168,7 +168,7 @@ fn follow_changes(changes: &[Change], range: &Range<usize>) -> Option<Range<usiz
 fn follow_sign(changes: &[Change], range: &Range<usize>, old: &str, new: &str) -> Option<Range<usize>> {
     let text = old.get(range.clone()).filter(|text| !text.contains(is_in_word))?;
     let change = changes.iter().find(|change| range.end <= change.old.end)?;
-    let place_in = |part: &str| part.find(text).filter(|_| part.matches(text).count() == 1);
+    let place_in = |part: &str| part.find(text).filter(|_| part.matches(text).nth(1).is_none());
     place_in(&old[change.old.clone()])?;
     let start = change.new.start + place_in(&new[change.new.clone()])?;
     Some(start..start + text.len())
