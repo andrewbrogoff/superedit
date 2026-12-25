@@ -623,18 +623,17 @@ fn the_debugger_panel_shows_what_can_be_used() {
         let rings = |window: &mut Window| {
             window.picture();
             let quads = window.studio.cx.update_window(window.handle, |_, window, _| window.painted_quads()).unwrap();
-            let has_ring = |quad: &&gpui::Quad| quad.border_widths.top.as_f32() > 0.0 && quad.border_color.a > 0.0;
+            let has_ring = |quad: &&gpui::Quad| quad.border_widths.left.as_f32() > 0.0 && quad.border_color.a > 0.0;
             let is_in_panel = |quad: &&gpui::Quad| quad.bounds.top() > px(380.0).scale(2.0);
             quads.iter().filter(has_ring).filter(is_in_panel).count()
         };
-        let before = rings(&mut window);
+        assert_eq!(rings(&mut window), 0, "{choice:?}");
         window.press("alt-5");
         let in_functions = rings(&mut window);
-        assert!(in_functions > before, "{choice:?}");
         window.press("tab");
-        assert_eq!(rings(&mut window), in_functions);
+        assert!(in_functions > 0 && rings(&mut window) == in_functions, "{choice:?}: one ring each");
         window.press("escape");
-        assert_eq!(rings(&mut window), before);
+        assert_eq!(rings(&mut window), 0);
 
         let colour_of_step = |window: &mut Window| {
             let is_step =
