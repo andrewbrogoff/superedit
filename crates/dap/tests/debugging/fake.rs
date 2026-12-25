@@ -53,7 +53,7 @@ const COMMANDS: [&str; 11] = [
     "initialize",
     "launch",
     "setBreakpoints",
-    "setFunctionBreakpoints",
+    "evaluate",
     "exceptionInfo",
     "configurationDone",
     "continue",
@@ -205,7 +205,7 @@ fn what_an_error_is_called_depends_on_the_debugger() {
     let at = |number| format!(r#"stopped:{{"reason":"breakpoint","hitBreakpointIds":[{number}]}}"#);
     assert!(lldb(&[&at(9)]).starts_with("a panic"));
     assert_eq!(lldb(&[&at(1)]), "breakpoint");
-    assert_eq!(lldb(&[&at(9), "setFunctionBreakpoints:refuse"]), "breakpoint");
+    assert_eq!(lldb(&[&at(9), "evaluate:refuse"]), "breakpoint");
 }
 
 #[test]

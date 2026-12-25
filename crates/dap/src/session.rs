@@ -237,8 +237,8 @@ impl Debugger {
         }
         let (command, arguments) = self.adapter.errors_request();
         // A debugger that cannot do this is still of use.
-        if let Ok(places) = self.ask(command, arguments).and_then(replies::breakpoints) {
-            self.panics = places.first().and_then(|place| place.id);
+        if let Ok(answer) = self.ask(command, arguments) {
+            self.panics = replies::breakpoint_of_lldb(&answer);
         }
         let done = self.tell_adapter("configurationDone", json!({}));
         // lldb-dap refuses both if the program does not exist, and says so only here.

@@ -139,7 +139,7 @@ fn answer(command: &str, arguments: &Value) -> Value {
                 .map(|(index, asked)| json!({ "id": index, "verified": index == 1, "line": asked["line"] }));
             json!({ "breakpoints": places.collect::<Vec<_>>() })
         }
-        "setFunctionBreakpoints" => json!({ "breakpoints": [{ "id": 9, "verified": true, "line": 1 }] }),
+        "evaluate" => json!({ "result": "Breakpoint 9: where = a`rust_panic at a.rs:1, address = 0x1\n" }),
         "stackTrace" => json!({ "stackFrames": [{ "id": 1, "name": "main", "line": 0, "source": { "path": "/a" } }] }),
         "scopes" => json!({ "scopes": [{ "name": "Locals", "variablesReference": 1 }] }),
         "variables" => json!({ "variables": [{ "name": "x", "value": "1", "variablesReference": 0 }] }),

@@ -370,7 +370,7 @@ impl Repo {
 - **`dap` answers a list of breakpoints that it has already sent by itself.** js-debug would say that none of them has a place. The interface may
   send a list as often as it likes, and need not know what the debugger has.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
-- **An error that the program does not handle pauses it.** debugpy and js-debug have a filter for that. For Rust, lldb-dap stops at the function `rust_panic`,
+- **An error that the program does not handle pauses it.** debugpy and js-debug have a filter for that. For Rust, lldb stops at the first instruction of the function `rust_panic`,
   which every panic goes through, so one that the program catches pauses it too. `sys.exit(3)` is such an error for debugpy, and is let go on.
 
 ### backend (500): `pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()>`

@@ -96,6 +96,12 @@ pub fn breakpoints(body: Value) -> Result<Vec<Breakpoint>, Failure> {
     Ok(read::<Body>(body)?.breakpoints)
 }
 
+/// Reads what lldb says when a command has set a breakpoint, such as `Breakpoint 3: where = …`. Returns its number.
+pub fn breakpoint_of_lldb(body: &Value) -> Option<i64> {
+    let (number, _) = body["result"].as_str()?.strip_prefix("Breakpoint ")?.split_once(':')?;
+    number.parse().ok()
+}
+
 /// Reads the answer to `stackTrace`.
 pub fn frames(body: Value) -> Result<Vec<Frame>, Failure> {
     #[derive(Deserialize)]
