@@ -57,6 +57,7 @@ impl<'a> Patch<'a> {
         for line in diff.split_inclusive(|byte| *byte == b'\n') {
             match (line[0], patch.hunks.last_mut()) {
                 (b'@', _) => patch.hunks.push(RawHunk::parse_first_line(line)?),
+                (b'*', None) => return None, // `* Unmerged path`: a conflict of which Git has only our version.
                 (_, None) => patch.header.push(line),
                 (b' ' | b'+' | b'-' | b'\\', Some(hunk)) => hunk.lines.push(line),
                 _ => return None,

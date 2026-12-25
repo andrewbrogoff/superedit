@@ -66,6 +66,9 @@ fn every_kind_of_conflict_is_reported_and_staging_the_file_ends_it() {
             assert_eq!(sandbox.status(), [(sandbox.path("file"), None, Some(ChangeKind::Conflicted))], "{versions}");
             assert_eq!(sandbox.diff("file", Side::Unstaged).1, []);
             assert_eq!(sandbox.diff("file", Side::Staged).1, []);
+            // As when the user solves it.
+            sandbox.write("file", "solved\n");
+            assert_eq!(sandbox.diff("file", Side::Unstaged).1, [], "{versions}");
 
             sandbox.apply_file("file", Side::Unstaged);
             assert_eq!(sandbox.status(), [(sandbox.path("file"), Some(ChangeKind::Added), None)]);
