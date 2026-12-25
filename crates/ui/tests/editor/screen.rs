@@ -218,7 +218,11 @@ impl Screen {
     pub fn bracket_boxes(&mut self) -> Vec<(i32, i32)> {
         let mut sides = self.boxes(|_, side| side == px(1.0));
         sides.dedup();
-        sides.into_iter().map(|(line, column, _)| (line, column)).collect()
+        let place = |(line, column, width)| {
+            assert_eq!(width, 1, "a box is as wide as its bracket");
+            (line, column)
+        };
+        sides.into_iter().map(place).collect()
     }
 
     /// The lines with a background of their own, from the left side of the window to the right.

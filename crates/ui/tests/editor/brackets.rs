@@ -31,6 +31,8 @@ fn enter_goes_a_level_deeper_after_an_opening_bracket() {
     check(Rust, "enter", "fn a() { |\n", "fn a() { \n    |\n");
     check(Rust, "enter", "if a {\n  b;\n  c {|\n", "if a {\n  b;\n  c {\n    |\n"); // As the lines around it.
     check(Rust, "enter", "fn a() {}|\n", "fn a() {}\n|\n");
+    check(JavaScript, "enter", "a(|\"b\")\n", "a(\n  |\"b\")\n");
+    check(JavaScript, "enter", "a(\"b\"|)\n", "a(\"b\"\n|)\n");
     check(Rust, "enter", "{|\n{|\n", "{\n    |\n{\n    |\n");
     Screen::open("a {|").press("enter").shows("a {\n|"); // Plain text.
 }
@@ -110,6 +112,9 @@ const BESIDES_RUST: [Language; 7] = [Python, JavaScript, Html, Css, C, Cpp, Zig]
 
 #[test]
 fn a_bracket_or_a_quote_is_closed_at_once() {
+    for (sign, closed) in [("(", "a(|)"), ("[", "a‹|›"), ("{", "a{|}")] {
+        check(JavaScript, sign, "a|", closed); // Also behind a word, unlike a quote.
+    }
     for language in ALL {
         for (sign, closing) in [("(", ")"), ("[", "›"), ("{", "}"), ("\"", "\"")] {
             let opening = sign.replace('[', "‹");
@@ -135,6 +140,7 @@ fn a_bracket_or_a_quote_is_closed_at_once() {
 fn nothing_is_closed_in_front_of_other_code() {
     for next in ["a", "1", "\"b\"", "(b)", "é", "=", "."] {
         check(JavaScript, "(", &format!("|{next}\n"), &format!("(|{next}\n"));
+        check(JavaScript, "{", &format!("a = |{next}\n"), &format!("a = {{|{next}\n"));
         check(JavaScript, "'", &format!("|{next}\n"), &format!("'|{next}\n"));
     }
     for next in [" a", ")", "›", "}", ",", ";", ":", ">", "\t"] {
@@ -297,6 +303,11 @@ fn the_bracket_beside_the_caret_and_its_other_one_are_marked() {
     assert_eq!(boxes_in(Rust, "fn a() {}|"), [(0, 7), (0, 8)], "the one before the caret");
     assert_eq!(boxes_in(Rust, "fn a()|{}"), [(0, 6), (0, 7)], "the one behind the caret goes first");
     assert_eq!(boxes_in(Rust, "fn a(|)\t {}"), [(0, 4), (0, 5)]);
+    // Behind a mistake, several pairs can be in the same piece of code.
+    assert_eq!(boxes_in(Css, "|(a) b (c)"), [(0, 0), (0, 2)]);
+    assert_eq!(boxes_in(Css, "(a) b |(c)"), [(0, 6), (0, 8)]);
+    // The opening one is thousands of parts away, and out of view.
+    assert_eq!(open(JavaScript, &format!("‹\n{}›|", "1,\n".repeat(2000))).press("end").bracket_boxes().len(), 1);
 }
 
 #[test]

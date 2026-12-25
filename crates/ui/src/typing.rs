@@ -166,7 +166,7 @@ impl Highlighter {
             return false;
         }
         if before != after {
-            return self.is_code(caret - 1) && self.is_code(caret);
+            return self.is_code(caret);
         }
         // One text, and not the end of one and the start of another, as in `"a""b"`.
         let both = caret - 1..caret + 1;
@@ -212,7 +212,7 @@ impl Highlighter {
 
     /// Whether a byte is neither in a string nor in a comment.
     fn is_code(&self, at: usize) -> bool {
-        self.text_around(at..at + 1).is_none()
+        self.text_around(at..at).is_none()
     }
 
     /// The string, comment or other text that a caret is in.
@@ -226,7 +226,7 @@ impl Highlighter {
             let is_line = node.kind().contains("comment") && !matches!(start.as_deref(), Some("/*" | "<!"));
             is_line && buffer.characters_before(caret).next().is_some_and(|before| !is_line_break(before))
         });
-        before.or_else(|| self.text_around(caret - 1..caret + 1).filter(|_| caret < buffer.len()))
+        before.or_else(|| self.text_around(caret - 1..caret + 1))
     }
 
     /// The string, comment or other text for people that all of `part` is in, unless code is embedded in it there.
