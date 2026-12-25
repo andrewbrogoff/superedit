@@ -14,8 +14,7 @@ exclude_re = [
     'show_first_panic|show_if_there_is_no_terminal|tell_without_window',
     'Editor::is_coloured',
     'Tree::is_listed',
-    # The window of the tests is drawn after each change, so no click can meet a list or a difference that is not drawn yet.
-    'Differences::is_drawn',
+    # The window of the tests is drawn after each change, so no click can meet a list that is not drawn yet.
     'Workspace::is_complete',
     # On Linux, where the breaks are tried, this is always so.
     'replace Watch::is_watched_already -> bool with false$',
