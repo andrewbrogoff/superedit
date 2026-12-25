@@ -283,9 +283,11 @@ impl Workspace {
             .cursor_pointer()
             .child(div().flex_none().max_w_full().truncate().child(label.to_owned()))
             .child(div().min_w_0().truncate().text_color(rgb(theme.faint_text)).child(detail.to_owned()));
+        let drawn = (label.to_owned(), detail.to_owned());
         Some(row.on_click(cx.listener(move |workspace, _, window, cx| {
-            // A shorter list can have come since the last drawing.
-            if let Some(popup) = workspace.popup.as_mut().filter(|popup| index < popup.count()) {
+            // Another list can have come since the last drawing.
+            let is_there = |popup: &&mut Popup| popup.row(index) == Some((&drawn.0, &drawn.1));
+            if let Some(popup) = workspace.popup.as_mut().filter(is_there) {
                 popup.chosen = index;
                 workspace.take_chosen(&OpenSelected, window, cx);
             }

@@ -13,7 +13,9 @@ use crate::editor::Editor;
 use crate::keys::{Rename, Undo};
 use crate::popup::{Content, Popup};
 use crate::workspace::Workspace;
-use gpui::{App, AsyncWindowContext, Context, Entity, Focusable, PromptLevel, WeakEntity, Window, prelude::*};
+use gpui::{
+    App, AsyncWindowContext, Context, Entity, EntityId, Focusable, PromptLevel, WeakEntity, Window, prelude::*,
+};
 use protocol::{Base, Failure, FileEdits, LanguageAsk, Request, Response, Stamp, TextEdit};
 use std::{cmp::Ordering, collections::HashMap, ops::Range};
 use text::{Buffer, Edit, Group, Selection};
@@ -23,6 +25,15 @@ type OpenTexts = Vec<(Entity<Editor>, u64)>;
 
 /// The text and the stamp of each file without a tab, by its path.
 type ReadFiles = HashMap<String, (String, Stamp)>;
+
+/// What the last rename did to one document.
+pub(crate) struct LastRename {
+    id: EntityId,
+    /// [`Buffer::state`] after it.
+    state: u64,
+    /// Whether an earlier rename was still to be saved. If so, it is again when this one is undone.
+    was_renamed: bool,
+}
 
 /// The box for the new name.
 impl Workspace {
@@ -165,7 +176,7 @@ impl Workspace {
         }
         // Everything that can go wrong does so here, before the first change.
         let mut checked = Vec::new();
-        for FileEdits { path, base, edits } in files.into_iter().filter(|file| !file.edits.is_empty()) {
+        for FileEdits { path, base, edits } in files {
             let open = self.position(&path, cx).map(|index| self.editors[index].clone());
             let edits = match (&open, base, read.get(&path)) {
                 // The same tab as before. One that was closed and opened again can have another text with the same version.
@@ -175,7 +186,10 @@ impl Workspace {
                 (None, Base::Disk(_), Some((text, _))) => check(text, edits)?,
                 _ => return Err(Failure::Stale),
             };
-            checked.push((path, open, edits));
+            // Also none if they would put in what is there already. Undo would then take back something else.
+            if !edits.is_empty() {
+                checked.push((path, open, edits));
+            }
         }
 
         self.renamed = self.unsaved_after_rename(cx).iter().map(Entity::entity_id).collect();
@@ -193,9 +207,11 @@ impl Workspace {
                 editor.reveal = reveal; // The user may have scrolled away from the caret.
             });
             let id = editor.entity_id();
-            self.renamed.retain(|other| *other != id);
-            self.renamed.push(id);
-            self.last_rename.push((id, editor.read(cx).document.state()));
+            let was_renamed = self.renamed.contains(&id);
+            if !was_renamed {
+                self.renamed.push(id);
+            }
+            self.last_rename.push(LastRename { id, state: editor.read(cx).document.state(), was_renamed });
         }
         if self.editor().is_some_and(|editor| self.renamed == [editor.entity_id()]) {
             self.renamed.clear(); // The user sees that this text is not saved.
@@ -219,7 +235,7 @@ impl Workspace {
     /// Takes the last rename back, also in files that were saved since. A text that was changed since stays as it is.
     pub(crate) fn undo_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut kept = 0;
-        for (id, state) in std::mem::take(&mut self.last_rename) {
+        for LastRename { id, state, was_renamed } in std::mem::take(&mut self.last_rename) {
             // The number rises with each edit, and falls again with Undo.
             let found = self.find(id).map(|editor| (editor.read(cx).document.state().cmp(&state), editor));
             match found {
@@ -230,6 +246,9 @@ impl Workspace {
                         editor.reveal = reveal;
                     });
                     self.renamed.retain(|other| *other != id);
+                    if was_renamed {
+                        self.renamed.push(id);
+                    }
                 }
                 Some((Ordering::Less, _)) => {} // The user has undone it already.
                 _ => kept += 1,
@@ -245,13 +264,14 @@ pub(crate) fn files(count: usize) -> String {
     if count == 1 { "1 file".into() } else { format!("{count} files") }
 }
 
-/// Makes some edits in a copy of the text, and returns them in our own form if that worked.
+/// Makes some edits in a copy of the text, and returns them in our own form if that worked. If nothing changes, there are none.
 fn check(text: &str, edits: Vec<TextEdit>) -> Result<Vec<Edit>, Failure> {
     let mut copy = Buffer::new(text).map_err(|_| Failure::TooLarge)?;
     let edits: Option<Vec<_>> = edits.into_iter().map(|edit| edit_of(&copy, edit)).collect();
     let edits = edits.ok_or(Failure::Stale)?;
-    match copy.edit(edits.clone(), Group::New) {
-        Ok(_) => Ok(edits),
+    match copy.edit(edits, Group::New) {
+        Ok(_) if copy.text() == text => Ok(vec![]),
+        Ok(change) => Ok(change.edits),
         Err(text::EditError::TooLarge) => Err(Failure::TooLarge),
         Err(_) => Err(Failure::Stale),
     }

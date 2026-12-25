@@ -285,10 +285,11 @@ fn a_rename_can_be_undone_in_all_files() {
     // A letter that was typed and taken back does not matter, and neither does a save.
     screen.type_text("!").press("ctrl-z ctrl-s");
     fake.work(&mut screen);
-    screen.click("button:Undo all");
+    assert!(screen.sees("notice:The rename is not saved yet in 2 files."));
+    screen.click("button:Undo in 3 files");
     fake.work(&mut screen);
     assert_eq!(screen.texts(), [B, A, C]);
-    assert!(!screen.sees("button:Undo all") && !screen.sees("button:Save all") && !screen.sees("button:Dismiss"));
+    assert!(!screen.sees("button:Save all") && !screen.sees("button:Dismiss"));
     assert!(screen.sees("●:a.py") && !screen.sees("●:b.py"));
 }
 
@@ -298,12 +299,12 @@ fn what_was_changed_after_the_rename_is_not_undone() {
     rename_all(&fake, &mut screen);
     screen.type_text("!").press("ctrl-tab ctrl-tab ctrl-z");
     let texts = screen.texts();
-    screen.click("button:Undo all");
+    screen.click("button:Undo in 3 files");
     // The user has undone one file already, and has gone on in another.
     let a = A.replace("area", "size").replacen("size", "size!", 1);
     assert_eq!(screen.texts(), [B, &*a, C], "{texts:?}");
     assert!(screen.sees("notice:Nothing was undone in 1 file: changed or closed since the rename"));
-    assert!(screen.sees("notice:The rename is not saved yet in 1 file.") && !screen.sees("button:Undo all"));
+    assert!(screen.sees("notice:The rename is not saved yet in 1 file.") && !screen.sees("button:Undo in 3 files"));
 }
 
 /// The text of a file was unsaved before the rename, and still is after Undo. But that has nothing to do with the rename.
@@ -316,7 +317,7 @@ fn undoing_a_rename_leaves_nothing_to_save() {
     files[0].base = Base::Version(version);
     fake.answer(renamed(files), &mut screen);
     fake.work(&mut screen);
-    screen.click("button:Undo all").shows(&format!("{A}#"));
+    screen.click("button:Undo in 3 files").shows(&format!("{A}#"));
     assert!(screen.sees("●:a.py") && !screen.sees("button:Save all"));
 }
 
@@ -337,19 +338,48 @@ fn a_save_that_began_before_the_rename_does_not_count() {
     assert!(screen.sees("notice:The rename is not saved yet in 2 files."));
 }
 
+/// Only the last rename is undone. The first one is still there and still not saved, in all of its files.
 #[test]
 fn a_second_rename_does_not_forget_the_files_of_the_first() {
-    let (fake, mut screen) = open();
-    rename_all(&fake, &mut screen);
-    screen.press("shift-f6").type_text("area").press("enter");
-    let version = fake.questions()[0].0.version;
-    fake.answer(renamed(vec![edits("a.py", Base::Version(version), &[(0, 4), (1, 0)], "area")]), &mut screen);
-    fake.work(&mut screen);
-    assert!(screen.sees("notice:The rename is not saved yet in 3 files."));
-    // Only the last rename is undone. The first one is still there, and still not saved.
-    screen.click("button:Undo all");
-    assert_eq!(screen.texts(), [B, A, C].map(|text| text.replace("area", "size")));
-    assert!(screen.sees("notice:The rename is not saved yet in 2 files.") && !screen.sees("button:Undo all"));
+    for is_saved_between in [false, true] {
+        let (fake, mut screen) = open();
+        rename_all(&fake, &mut screen);
+        screen.press("shift-f6").type_text("area").press("enter");
+        let version = fake.questions()[0].0.version;
+        fake.answer(renamed(vec![edits("a.py", Base::Version(version), &[(0, 4), (1, 0)], "area")]), &mut screen);
+        fake.work(&mut screen);
+        if is_saved_between {
+            screen.press("ctrl-s");
+            fake.work(&mut screen);
+        }
+        let unsaved = if is_saved_between { 2 } else { 3 };
+        assert!(screen.sees(&format!("notice:The rename is not saved yet in {unsaved} files.")));
+        screen.click("button:Undo in 1 file");
+        assert!(screen.sees("notice:The rename is not saved yet in 3 files.") && !screen.sees("button:Undo in 1 file"));
+        screen.click("button:Save all");
+        fake.work(&mut screen);
+        let saved = ["a.py", "b.py", "c.py"].map(|name| fake.read(name).unwrap());
+        assert_eq!(saved, [A, B, C].map(|text| text.replace("area", "size")));
+        assert!(!screen.sees("button:Save all"));
+    }
+}
+
+/// A server can name a file and change nothing in it. Undoing the rename must not take back what the user did there before.
+#[test]
+fn a_file_in_which_nothing_changes_is_no_part_of_the_rename() {
+    for (length, insert) in [(0, ""), (4, "area")] {
+        let (fake, mut screen) = open();
+        screen.press("ctrl-end").type_text("#").press("ctrl-home");
+        let version = ask(&fake, &mut screen, "size");
+        let mut files = all_files("size");
+        files[0] = edits("a.py", Base::Version(version), &[(0, 4)], insert);
+        files[0].edits[0].end.utf16 = 4 + length;
+        fake.answer(renamed(files), &mut screen);
+        fake.work(&mut screen);
+        assert!(screen.sees("notice:The rename is not saved yet in 2 files."));
+        screen.click("button:Undo in 2 files");
+        assert_eq!(screen.texts(), [B, &format!("{A}#"), C]);
+    }
 }
 
 /// The last of the files is the one with the wrong edits.

@@ -18,6 +18,7 @@ use crate::notice::show_questions;
 use crate::panel::FIRST_HEIGHT;
 use crate::popup::Popup;
 use crate::problems::Problems;
+use crate::rename::LastRename;
 use crate::tabs::TabsInView;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
@@ -71,8 +72,8 @@ pub struct Workspace {
     pub(crate) renaming: Option<String>,
     /// The documents that a rename changed, until they are saved.
     pub(crate) renamed: Vec<EntityId>,
-    /// All documents that the last rename changed, each with [`Buffer::state`] after it.
-    pub(crate) last_rename: Vec<(EntityId, u64)>,
+    /// All documents that the last rename changed.
+    pub(crate) last_rename: Vec<LastRename>,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     pub(crate) tools: Tools,

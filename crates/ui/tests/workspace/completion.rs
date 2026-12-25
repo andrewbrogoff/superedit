@@ -333,26 +333,42 @@ fn a_suggestion_that_contradicts_itself_is_not_shown() {
     screen.press("enter").shows("x about");
 }
 
-/// The list became shorter after the last drawing, so the click is meant for a line that is not there any more.
+/// The list changed after the last drawing, so the click is meant for a line that is not there any more.
 #[test]
 fn a_click_on_a_line_that_is_gone_does_nothing() {
+    for (found, clicked, left) in [
+        (["print", "pass", "pull"], "pass", &["print"][..]),
+        (["pass", "print", "private"], "print", &["print", "private"]),
+    ] {
+        let (fake, mut screen) = open("");
+        screen.type_text("p");
+        fake.answer(suggest((0, 1), &found), &mut screen);
+        let position = screen.place(&format!("choice:{clicked}:")).unwrap();
+        screen.cx.update(|window, cx| {
+            window.dispatch_keystroke(Keystroke::parse("r").unwrap(), cx);
+            // GPUI draws only after everything that waits is done, and this comes right after the letter.
+            window.defer(cx, move |window, cx| {
+                let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+                let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+                window.dispatch_event(press.to_platform_input(), cx);
+                let release = MouseUpEvent { position, button, modifiers, click_count };
+                window.dispatch_event(release.to_platform_input(), cx);
+            });
+        });
+        screen.shows("pr");
+        lists(&mut screen, left);
+    }
+}
+
+/// Tab and Enter choose from the list. This key has a job of its own.
+#[test]
+fn shift_enter_starts_a_line_below_also_while_the_list_is_open() {
     let (fake, mut screen) = open("");
     screen.type_text("p");
-    fake.answer(suggest((0, 1), &["print", "pass"]), &mut screen);
-    let position = screen.place("choice:pass:").unwrap();
-    screen.cx.update(|window, cx| {
-        window.dispatch_keystroke(Keystroke::parse("r").unwrap(), cx);
-        // GPUI draws only after everything that waits is done, and this comes right after the letter.
-        window.defer(cx, move |window, cx| {
-            let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
-            let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
-            window.dispatch_event(press.to_platform_input(), cx);
-            let release = MouseUpEvent { position, button, modifiers, click_count };
-            window.dispatch_event(release.to_platform_input(), cx);
-        });
-    });
-    screen.shows("pr");
+    fake.answer(suggest((0, 1), &["print"]), &mut screen);
     lists(&mut screen, &["print"]);
+    screen.press("shift-enter").shows("p\n");
+    lists(&mut screen, &[]);
 }
 
 #[test]

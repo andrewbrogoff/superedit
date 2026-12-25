@@ -60,7 +60,8 @@ impl Workspace {
         if renamed > 0 {
             let save = button("save renamed", "Save all", cx)
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.save_renamed(window, cx)));
-            let undo = button("undo renamed", "Undo all", cx)
+            // Only the last rename is undone. An earlier one can still be unsaved in more files, and a saved file can be undone too.
+            let undo = button("undo renamed", format!("Undo in {}", files(self.last_rename.len())), cx)
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.undo_rename(window, cx)));
             let buttons = if self.last_rename.is_empty() { vec![save] } else { vec![undo, save] };
             add(format!("The rename is not saved yet in {}.", files(renamed)), buttons);
