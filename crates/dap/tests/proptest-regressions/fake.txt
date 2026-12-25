@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 693fb31366fd8db8ef11e8dae6193c2d75b2142d1b03d282d88a840a02e50f1a # shrinks to tricks = [], requests = [Stop, Breakpoints { path: "", lines: [] }], haste = 0

@@ -158,8 +158,8 @@ struct Debugger {
     initialized: bool,
     /// What js-debug wants us to launch on the second connection.
     program_configuration: Option<Value>,
-    /// Where the breakpoints of each file are, in the order they were asked for.
-    breakpoints: HashMap<String, Vec<Breakpoint>>,
+    /// The breakpoints of each file, in the order they were asked for. The number is the line that was asked for.
+    breakpoints: HashMap<String, Vec<(u32, Breakpoint)>>,
     /// The adapter's number for the place where Rust panics.
     panics: Option<i64>,
     /// An error of JavaScript that the interface was not told yet: the number of our question which one it is, the thread, and what
@@ -312,10 +312,19 @@ impl Debugger {
     }
 
     fn set_breakpoints(&mut self, path: String, lines: &[u32]) -> Result<(), Failure> {
-        let wanted: Vec<_> = lines.iter().map(|line| json!({ "line": replies::to_adapter(*line) })).collect();
-        let body = self.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": wanted }))?;
-        let mut breakpoints = replies::breakpoints(body)?;
-        breakpoints.resize(lines.len(), Breakpoint::default());
+        // js-debug has no place for any of them if it gets the lines that it already has, in whichever order. But we know the places.
+        let had = self.breakpoints.get(&path).filter(|had| had.iter().all(|(asked, _)| lines.contains(asked)));
+        let place_of = |line| had?.iter().find(|(asked, _)| asked == line).cloned();
+        let known: Option<Vec<_>> = lines.iter().map(place_of).collect();
+        let breakpoints = if let Some(known) = known.filter(|_| had.is_some() && self.over.is_none()) {
+            known
+        } else {
+            let wanted: Vec<_> = lines.iter().map(|line| json!({ "line": replies::to_adapter(*line) })).collect();
+            let body = self.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": wanted }))?;
+            let mut places = replies::breakpoints(body)?;
+            places.resize(lines.len(), Breakpoint::default());
+            lines.iter().copied().zip(places).collect()
+        };
         self.tell(breakpoints_event(&path, &breakpoints));
         self.breakpoints.insert(path, breakpoints);
         Ok(())
@@ -542,11 +551,12 @@ impl Debugger {
     fn move_breakpoint(&mut self, news: &Value) {
         let Ok(news @ Breakpoint { id: Some(_), .. }) = Breakpoint::deserialize(news) else { return };
         let mut files = self.breakpoints.iter_mut();
-        let Some((path, breakpoints)) = files.find(|(_, all)| all.iter().any(|old| old.id == news.id && *old != news))
+        let Some((path, breakpoints)) =
+            files.find(|(_, all)| all.iter().any(|(_, old)| old.id == news.id && *old != news))
         else {
             return;
         };
-        for breakpoint in breakpoints.iter_mut().filter(|old| old.id == news.id) {
+        for (_, breakpoint) in breakpoints.iter_mut().filter(|(_, old)| old.id == news.id) {
             *breakpoint = news.clone();
         }
         let event = breakpoints_event(path, breakpoints);
@@ -602,6 +612,6 @@ impl Debugger {
     }
 }
 
-fn breakpoints_event(path: &str, breakpoints: &[Breakpoint]) -> Event {
-    Event::Breakpoints { path: path.into(), lines: breakpoints.iter().map(|breakpoint| breakpoint.line).collect() }
+fn breakpoints_event(path: &str, breakpoints: &[(u32, Breakpoint)]) -> Event {
+    Event::Breakpoints { path: path.into(), lines: breakpoints.iter().map(|(_, place)| place.line).collect() }
 }

@@ -105,6 +105,15 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     assert_at(&user.stack(thread)[0], source, call);
     user.wait_for_breakpoints(&path, &[Some(call), Some(call + 1)]);
 
+    // The interface sends the same list again after Undo, and an empty one for any other text that it has open.
+    let notes = folder().join("notes.md").to_str().unwrap().to_string();
+    for (path, lines) in [(&path, vec![call, call + 1]), (&notes, vec![]), (&path, vec![call + 1, call])] {
+        let places = lines.iter().copied().map(Some).collect();
+        assert_eq!(user.ask(DebugRequest::Breakpoints { path: path.clone(), lines }), Ok(Response::Done));
+        let told = user.events.iter().rfind(|event| matches!(event, Event::Breakpoints { .. }));
+        assert_eq!(told, Some(&Event::Breakpoints { path: path.clone(), lines: places }));
+    }
+
     user.step(thread, Step::Into);
     let frames = user.stack(thread);
     assert!(frames[0].name.contains("add"), "{frames:?}");
