@@ -586,18 +586,19 @@ fn nothing_of_the_text_is_painted_over_the_tabs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
-    let mut window = Window::with_files(&[("❄.rs", "❄\n")], Studio::with_real_fonts());
-    let snow = window.studio.sign("❄", window.handle);
+    let mut window = Window::with_files(&[("🎉.rs", "🎉\n")], Studio::with_real_fonts());
+    // No usual font for text has this one.
+    let party = window.studio.sign("🎉", window.handle);
     let places = |window: &mut Window| -> Vec<_> {
-        window.picture().glyphs.iter().filter(|glyph| glyph.character == snow).map(|glyph| glyph.place).collect()
+        window.picture().glyphs.iter().filter(|glyph| glyph.character == party).map(|glyph| glyph.place).collect()
     };
     window.press("escape down enter");
     let [_, _, in_text, _] = places(&mut window)[..] else { panic!("the tree, the tab, the text and the status bar") };
 
-    let [start, end] = [0, 1].map(|utf16| text::Point { line: 0, utf16 });
+    let [start, end] = [0, 2].map(|utf16| text::Point { line: 0, utf16 });
     let problem =
-        Diagnostic { start, end, severity: Severity::Error, message: "no ❄".into(), source: "rustc".into() };
-    let (tool, path) = ("rust-analyzer".into(), path("❄.rs"));
+        Diagnostic { start, end, severity: Severity::Error, message: "no 🎉".into(), source: "rustc".into() };
+    let (tool, path) = ("rust-analyzer".into(), path("🎉.rs"));
     window.fake.send(Event::Diagnostics { tool, path, items: vec![problem] });
     window.press("alt-6");
     assert_eq!(places(&mut window).len(), 6, "and in the list, the message and its place");

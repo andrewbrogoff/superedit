@@ -3,11 +3,13 @@
 //! GPUI hands its painting to a renderer, which normally turns it into pixels. This one writes down what it was asked to paint.
 
 use gpui::{
-    AnyWindowHandle, App, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Font, FontId, FontMetrics,
-    FontRun, FontWeight, GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas,
+    AnyWindowHandle, AtlasKey, AtlasTextureId, AtlasTile, Bounds, DevicePixels, Font, FontId, FontMetrics, FontRun,
+    FontWeight, GlyphId, HeadlessAppContext, Hsla, LineLayout, NoopTextSystem, Pixels, PlatformAtlas,
     PlatformHeadlessRenderer, PlatformTextSystem, Point, Quad, RenderGlyphParams, Result, Rgba, ScaledPixels, Scene,
-    ShapedGlyph, ShapedRun, Size, TextRenderingMode, TextStyle, TileId, Window, point, px, rgba,
+    ShapedGlyph, ShapedRun, Size, TextRenderingMode, TextStyle, TileId, point, px, rgba,
 };
+#[cfg(target_os = "linux")]
+use gpui::{App, Window};
 use image::RgbaImage;
 use std::{borrow::Cow, cell::RefCell, rc::Rc, sync::Arc};
 use ui::{Choice, Mode, ThemeName};
