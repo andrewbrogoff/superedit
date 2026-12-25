@@ -1,7 +1,7 @@
 //! The commands for writing code, on the keys of each system. The rules for whole lines are tested in the `text` crate.
 
 use crate::screen::{LINE, Screen};
-use gpui::{OperatingSystem, px, size};
+use gpui::{Modifiers, OperatingSystem, px, size};
 use text::Buffer;
 use ui::Language;
 
@@ -13,10 +13,11 @@ fn open(marked: &str, language: Language) -> Screen {
 #[track_caller]
 fn check(language: Option<Language>, key: &str, before: &str, after: &str) {
     let mut screen = Screen::with(before, language, size(px(800.0), px(10.0 * LINE)));
+    let text = screen.text();
     screen.press(key);
     assert_eq!(screen.marked(), after, "{key} in {language:?}");
-    if screen.text() != screen.press("ctrl-z").text() {
-        assert_eq!(screen.marked(), before, "undoing {key} in {language:?}");
+    if screen.text() != text {
+        assert_eq!(screen.press("ctrl-z").marked(), before, "undoing {key} in {language:?}");
     }
 }
 
@@ -101,6 +102,7 @@ fn a_line_inside_a_longer_comment_is_left_alone_if_comments_have_an_end() {
     check(Some(Language::Css), "ctrl-/", "a|\n/* b\nc|\n*/", "a|\n/* b\nc|\n*/");
     check(Some(Language::Html), "ctrl-/", "<p>|\n<!-- a\nb|\n-->", "<p>|\n<!-- a\nb|\n-->");
     check(Some(Language::Css), "ctrl-/", "/*/images\na {}|\nb {}\n*/", "/*/images\na {}|\nb {}\n*/");
+    check(Some(Language::Css), "ctrl-/", "/* /*/\n[a {}|", "/* /*/\n/* [a {} */|");
     // Also if its end is not typed yet, or if there is nothing but a special blank in the line.
     check(Some(Language::Css), "ctrl-/", "/* a\nb {}|\nc {}", "/* a\nb {}|\nc {}");
     check(Some(Language::Html), "ctrl-/", "<!-- a\n<p>|\n<b>", "<!-- a\n<p>|\n<b>");
@@ -124,6 +126,15 @@ fn a_comment_in_a_style_of_a_page_counts_too() {
     check("<script>\n[b()|", "<script>\n// [b()|");
     // The end sign would be outside of the style.
     check("<style>\nb {}|</style>", "<style>\nb {}|</style>");
+}
+
+/// Such as the kinds of files that a page takes, or a comment in another style.
+#[test]
+fn what_looks_like_a_comment_before_a_style_does_not_matter_in_it() {
+    for before in ["<input accept=\"image/*\">", "<style>\n/* a\n</style>"] {
+        let page = format!("{before}\n<style>\n[b {{}}|\n</style>");
+        check(Some(Language::Html), "ctrl-/", &page, &page.replace("[b {}|", "/* [b {} */|"));
+    }
 }
 
 /// Then it is a part of the page like any other.
@@ -176,6 +187,15 @@ fn comments_are_right_while_the_code_is_being_read() {
         }
     });
     screen.shows("\n/* a { } */\n|b");
+
+    // It becomes a style only now.
+    let mut screen = open("<|tyle>\na { }\n</style>", Language::Html);
+    screen.at_once(|screen, now| {
+        for key in ["s", "down", "ctrl-/"] {
+            now.key(screen, key);
+        }
+    });
+    screen.shows("<style>\n/* a { } */\n</|style>");
 }
 
 #[test]
@@ -254,6 +274,13 @@ fn occurrences_from_the_top_are_dropped_before_those_below() {
     screen.press("alt-j alt-j alt-j alt-j alt-j").shows("[b| [b| [b| [b| [b|");
     screen.press("alt-shift-j").shows("[b| b [b| [b| [b|").press("alt-shift-j").shows("b b [b| [b| [b|");
     screen.press("alt-shift-j").shows("b b [b| [b| b").press("alt-shift-j").shows("b b [b| b b");
+}
+
+#[test]
+fn the_next_occurrence_is_that_of_the_last_caret_also_if_two_were_in_its_word() {
+    let mut screen = Screen::open("f|oo bar| foo bar");
+    let place = screen.place(0, 2.0);
+    screen.click(place, Modifiers::alt()).press("alt-j alt-j").shows("[foo| [bar| [foo| bar");
 }
 
 #[test]

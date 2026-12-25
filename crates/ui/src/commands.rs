@@ -89,7 +89,10 @@ impl Editor {
                     *selection = Selection { anchor: word.start, head: word.end };
                 }
             }
+            let lead = selections[self.lead.min(selections.len() - 1)];
             self.select(selections);
+            // Two carets in one word are one selection now, so the lead can have another number.
+            self.lead = self.document.selections().partition_point(|one| range_of(one).end < lead.head);
         } else if let Some(found) = self.document.next_occurrence(self.lead()) {
             self.lead = selections.partition_point(|one| one.head < found.head);
             selections.push(found);

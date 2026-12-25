@@ -334,7 +334,8 @@ impl Buffer {
         let word_of = |selection: &Selection| {
             let range = selection.range();
             // One word can be megabytes long and hold many carets.
-            if last.end < range.start || last.is_empty() {
+            let is_known = !last.is_empty() && (last.start..=last.end).contains(&range.start);
+            if !is_known {
                 last = word(&self.text, range.start);
             }
             Some(last.clone()).filter(|word| !word.is_empty() && range.end <= word.end)
@@ -344,8 +345,8 @@ impl Buffer {
 
     /// The next place with the same text as `selection`, going around at the end. `None` if there is no other.
     ///
-    /// If `selection` is a whole word, only whole words count. Places that overlap or touch a selection are passed, because the two
-    /// would become one.
+    /// If `selection` is a whole word, only whole words count. As in any search, a place begins where the one before it ends or later:
+    /// `aa` is in `aaaa` twice. Places that overlap or touch a selection are passed, because the two would become one.
     pub fn next_occurrence(&self, selection: Selection) -> Option<Selection> {
         let known = selection.range();
         if known.is_empty() {

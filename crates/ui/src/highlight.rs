@@ -187,8 +187,8 @@ impl Highlighter {
             if self.language == Language::Html { self.embedded_code(&text, &lines, is_read) } else { vec![] };
 
         let mut agreed = None;
-        let mut looked_until = 0;
-        let mut is_inside = false;
+        // Where the last line's block begins, which is a style or the page, how far it was looked at, and whether a comment is open there.
+        let (mut block, mut looked_until, mut is_inside) = (0, 0, false);
         for line in lines {
             // The line with the end tag counts too: the tag ends a script even inside a comment of the page.
             let next = embedded.partition_point(|(code, _)| code.end < line.start);
@@ -202,17 +202,15 @@ impl Highlighter {
                 continue;
             }
             let start = around.map_or(0, |(code, _)| code.start);
-            if looked_until < start {
-                (looked_until, is_inside) = (start, false); // Another style.
+            if block != start {
+                (block, looked_until, is_inside) = (start, start, false);
             }
-            // The last sign before a line says whether a comment is open there, also if its end is not typed yet. A sign in a string
-            // counts too. Then nothing happens, which does no harm.
-            let before = &text[looked_until..line.start];
-            is_inside = match before.rfind(signs.start) {
-                // Behind the sign, because `/*/` opens a comment and does not close it.
-                Some(last) => !before[last + signs.start.len()..].contains(signs.end),
-                None => is_inside && !before.contains(signs.end),
-            };
+            // The signs before a line say whether a comment is open there, also if its end is not typed yet. A sign in a string counts
+            // too. Then nothing happens, which does no harm.
+            let mut before = &text[looked_until..line.start];
+            while let Some((_, rest)) = before.split_once(if is_inside { signs.end } else { signs.start }) {
+                (before, is_inside) = (rest, !is_inside);
+            }
             looked_until = line.start;
             // Such as the end of a style in the same line as its last rule. The end sign would be outside.
             let reaches_out = around.is_some_and(|(code, _)| code.end < line.end);
