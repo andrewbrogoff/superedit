@@ -638,7 +638,7 @@ fn a_backend_that_ends_meanwhile_leaves_the_message_and_says_what_is_not_known()
     fake.state().git_waits = false;
     fake.settle(&mut screen);
     let text = "Nobody knows whether the commit was made, because the backend ended meanwhile. \
-        Look at what is staged before you try again.";
+        Look at the last commit before you try again.";
     assert!(screen.sees(&format!("notice:{text}")));
     message(&mut screen, "message");
     screen.press("ctrl-enter");

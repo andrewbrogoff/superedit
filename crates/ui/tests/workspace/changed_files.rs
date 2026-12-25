@@ -204,6 +204,7 @@ fn a_conflict_that_still_has_its_marks_is_staged_only_after_a_question() {
         fake.settle(&mut screen);
         assert_eq!(moves(&fake), 1);
         sees(&mut screen, &["change:Staged:a:M"]);
+        assert!(!screen.sees("change:Changes:a:!"));
     }
     // Nobody can see marks in what cannot be read, such as a picture.
     for text in [Some("a <<<<<<< b\n"), Some(NOT_TEXT), None] {
