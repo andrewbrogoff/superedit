@@ -200,7 +200,6 @@ small window lists them. Each edit moves the places on the way back along with t
 ## Colouring code
 
 1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.
-   If a typed bracket has already had the changes read, there is nothing left to do.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once
    that would take too long, so the text has no colours until it is read again.) Then the changed parts are

@@ -14,7 +14,7 @@ use crate::highlight::{Highlighter, Language, MOMENT};
 use gpui::{Context, Window};
 use std::ops::Range;
 use text::{Buffer, Change, Companion, Group, LineBreak, Typed};
-use tree_sitter::{Node, Tree, TreeCursor};
+use tree_sitter::{Node, TreeCursor};
 
 /// The brackets that belong together.
 const BRACKETS: [&str; 3] = ["()", "[]", "{}"];
@@ -24,7 +24,7 @@ const BRACKETS: [&str; 3] = ["()", "[]", "{}"];
 const ENDS: &str = ")]}<>,;:";
 
 /// How many characters are searched for brackets, before and behind all carets together. Farther away, nobody would see them.
-const SEARCHED: usize = 50_000;
+const SEARCHED: usize = 20_000;
 
 /// How many parts of a piece of code are searched for a bracket. Behind a mistake, all of a document can be one piece.
 const PARTS: usize = 1000;
@@ -120,8 +120,7 @@ impl Highlighter {
     /// Finds two brackets that belong together, if one of them is at `place`. They are parts of the same piece of code.
     fn pair_around(&self, place: usize, signs: &str) -> Option<[Node<'_>; 2]> {
         let (opening, closing) = signs.split_at(1);
-        let mut cursor = self.tree.as_ref()?.walk();
-        while cursor.goto_first_child_for_byte(place).is_some() {}
+        let mut cursor = self.cursor_at(place)?;
         cursor.goto_parent();
         let code = cursor.node();
         let is = |node: &Node, sign: &str| node.kind() == sign;
@@ -192,31 +191,33 @@ impl Highlighter {
     ///
     /// Only what lies between the next brackets of another kind matters: `{ foo(|) }` is fine, however many braces are missing.
     fn lacks_closing(&self, buffer: &Buffer, pair: &str, caret: usize, near: usize) -> bool {
-        let mut is_code = self.code();
         let (mut opened, mut depth, mut at) = (0, 0, caret);
         for (sign, signs) in buffer.characters_before(caret).take(near).map(|sign| (sign, pair_with(sign))) {
             at -= sign.len_utf8();
-            match signs.filter(|_| is_code(at)) {
+            match signs.filter(|_| self.is_code(at)) {
                 Some(signs) if signs.ends_with(sign) => depth += 1,
                 Some(_) if depth > 0 => depth -= 1,
                 Some(signs) if signs == pair => opened += 1,
+                Some(_) if opened == 0 => return true,
                 Some(_) => break,
                 None => {}
             }
         }
+        if opened == 0 {
+            return at == 0; // Otherwise the one that it closes can be farther away.
+        }
         (depth, at) = (0, caret);
         for (sign, signs) in buffer.characters_after(caret).take(near).map(|sign| (sign, pair_with(sign))) {
-            match signs.filter(|_| is_code(at)) {
+            match signs.filter(|_| self.is_code(at)) {
                 Some(signs) if signs.starts_with(sign) => depth += 1,
                 Some(_) if depth > 0 => depth -= 1,
                 Some(signs) if signs == pair && opened > 1 => opened -= 1,
-                Some(signs) => return signs != pair || opened == 0,
+                Some(signs) => return signs != pair,
                 None => {}
             }
             at += sign.len_utf8();
         }
-        // It could be farther away.
-        at == buffer.len()
+        at == buffer.len() // As above.
     }
 
     /// What closes `sign` if it is typed at a caret, unless it should stay alone.
@@ -259,9 +260,9 @@ impl Highlighter {
         if before != after || self.language.quote(before).is_none() {
             return 0;
         }
-        let Some(text) = self.text_around(caret - 1..caret + 1) else {
-            // Such as `''` in C, which is no character yet. Between `'a'` and `'b'` the one before ends a text.
-            return usize::from(self.is_loose(buffer, before, caret - 1));
+        let Some(text) = self.text_around(caret..caret) else {
+            // Such as `''` in C, which is no character yet.
+            return usize::from(self.is_loose(buffer, after, caret));
         };
         // The same number of quotes on both sides, and before them only what says which kind of string it is, as in `f""`.
         let behind = text.end_byte() - caret;
@@ -276,12 +277,11 @@ impl Highlighter {
     /// The line of the bracket that `sign` closes if it is typed at `from`.
     fn line_of_opening(&self, buffer: &Buffer, sign: char, from: usize, near: usize) -> Option<usize> {
         let pair = pair_with(sign)?;
-        let mut is_code = self.code();
         let mut depth = 0;
         let mut at = from;
         for character in buffer.characters_before(from).take(near) {
             at -= character.len_utf8();
-            if pair.contains(character) && is_code(at) {
+            if pair.contains(character) && self.is_code(at) {
                 if character == sign {
                     depth += 1;
                 } else if depth > 0 {
@@ -318,13 +318,7 @@ impl Highlighter {
 
     /// Whether a byte is neither in a string nor in a comment.
     fn is_code(&self, at: usize) -> bool {
-        self.code()(at)
-    }
-
-    /// Answers that for many bytes, and faster if they are close to each other.
-    fn code(&self) -> impl FnMut(usize) -> bool {
-        let mut texts = self.tree.as_ref().map(Texts::of);
-        move |at| texts.as_mut().is_none_or(|texts| texts.around(at..at).is_none())
+        self.text_around(at..at).is_none()
     }
 
     /// Whether a caret is in a string, a comment or other text, also in one that has no end yet.
@@ -393,65 +387,42 @@ impl Highlighter {
 
     /// The string, comment or other text for people that all of `part` is in, unless code is embedded in it there.
     fn text_around(&self, part: Range<usize>) -> Option<Node<'_>> {
-        self.tree.as_ref().and_then(|tree| Texts::of(tree).around(part))
-    }
-
-    /// The smallest part of the code at a byte.
-    fn leaf(&self, at: usize) -> Option<Node<'_>> {
-        self.tree.as_ref().map(Tree::root_node)?.descendant_for_byte_range(at, at + 1)
-    }
-}
-
-/// Goes down the tree to a place, and from there to the next one. For places close to each other, that is much faster than starting at
-/// the top each time.
-struct Texts<'tree> {
-    cursor: TreeCursor<'tree>,
-    /// For each node above the cursor, the text that it is or lies in.
-    above: Vec<Option<Node<'tree>>>,
-}
-
-impl<'tree> Texts<'tree> {
-    fn of(tree: &'tree Tree) -> Self {
-        Self { cursor: tree.walk(), above: Vec::new() }
-    }
-
-    /// As [`Highlighter::text_around`].
-    fn around(&mut self, part: Range<usize>) -> Option<Node<'tree>> {
-        let holds =
-            |node: Node| node.start_byte() <= part.start && part.start < node.end_byte() && part.end <= node.end_byte();
-        while !holds(self.cursor.node()) && self.cursor.goto_parent() {}
-        self.above.truncate(self.cursor.depth() as usize);
-        let mut text = self.above.last().copied().flatten();
+        // One way down. Asking each node for its parent would start at the top every time.
+        let mut cursor = self.tree.as_ref()?.walk();
+        let mut text = None;
         loop {
-            text = text_at(self.cursor.node(), text);
-            if self.cursor.goto_first_child_for_byte(part.start).is_none() {
-                return text;
+            let node = cursor.node();
+            let kind = node.kind();
+            let has = |kinds: &[&str]| kinds.iter().any(|part| kind.contains(part));
+            if ["string_start", "string_end", "concatenated_string"].contains(&kind) {
+                // Only quotes, or several strings with blanks between them.
+            } else if has(&["string", "comment", "char", "regex", "attribute_value"])
+                || ["text", "jsx_text", "jsx_element", "preproc_arg"].contains(&kind)
+            {
+                // One without an end consists of a loose quote and what follows it.
+                let mut parts = node.walk();
+                let is_whole = !parts.goto_last_child() || !parts.node().is_missing();
+                text = if is_whole { Some(node) } else { text };
+            } else if has(&["interpolation", "substitution", "jsx_"]) {
+                text = None;
             }
-            self.above.push(text);
-            let child = self.cursor.node();
-            if part.start < child.start_byte() || child.end_byte() < part.end {
+            let found = cursor.goto_first_child_for_byte(part.start).map(|_| cursor.node().byte_range());
+            if !found.is_some_and(|child| child.start <= part.start && part.end <= child.end) {
                 return text;
             }
         }
     }
-}
 
-/// The text that a node is or lies in. `around` is that of the node above it.
-fn text_at<'tree>(node: Node<'tree>, around: Option<Node<'tree>>) -> Option<Node<'tree>> {
-    let kind = node.kind();
-    let has = |kinds: &[&str]| kinds.iter().any(|part| kind.contains(part));
-    if ["string_start", "string_end", "concatenated_string"].contains(&kind) {
-        return around; // Only quotes, or several strings with blanks between them.
+    /// The smallest part of the code at a byte.
+    fn leaf(&self, at: usize) -> Option<Node<'_>> {
+        self.cursor_at(at).map(|cursor| cursor.node())
     }
-    if has(&["string", "comment", "char", "regex", "attribute_value"])
-        || ["text", "jsx_text", "jsx_element", "preproc_arg"].contains(&kind)
-    {
-        // One without an end consists of a loose quote and what follows it.
-        let is_whole =
-            node.child_count() == 0 || !node.child(node.child_count() - 1).is_some_and(|last| last.is_missing());
-        return if is_whole { Some(node) } else { around };
+
+    fn cursor_at(&self, at: usize) -> Option<TreeCursor<'_>> {
+        let mut cursor = self.tree.as_ref()?.walk();
+        while cursor.goto_first_child_for_byte(at).is_some() {}
+        Some(cursor)
     }
-    around.filter(|_| !has(&["interpolation", "substitution", "jsx_"]))
 }
 
 impl Language {

@@ -117,10 +117,13 @@ impl Language {
         let mut parser = Parser::new();
         parser.set_language(&self.grammar().language).expect("the grammars fit this version of tree-sitter");
         let start = Instant::now();
-        let steps = Cell::new(0);
-        let is_late = || {
-            steps.set(steps.get() + 1);
-            steps.get() > STEPS && start.elapsed() > limit
+        let steps = Cell::new(STEPS);
+        let is_late = || match steps.get().checked_sub(1) {
+            Some(left) => {
+                steps.set(left);
+                false
+            }
+            None => limit.checked_sub(start.elapsed()).is_none(),
         };
         // A single word or text can be as long as the document. Without more of it, the reader comes to its end.
         let mut next = |offset, _| if is_late() { &[] } else { text_from(offset) };

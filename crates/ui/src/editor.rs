@@ -206,11 +206,9 @@ impl Editor {
     }
 
     /// Reads the document for its colours on another thread, unless that is already going on.
-    ///
-    /// The tree may have been read since on this thread, for a typed bracket. Then this one comes too late.
     fn parse(&mut self, cx: &mut Context<Self>) {
         let Some(highlighter) = &self.highlighter else { return };
-        if self.parsing || highlighter.is_read {
+        if self.parsing {
             return;
         }
         self.parsing = true;

@@ -322,6 +322,15 @@ fn brackets_work_before_the_code_was_read_again() {
     }
 }
 
+/// There is no time to read all of it for one key, so the code from a moment before decides: there it was no comment.
+#[test]
+fn a_huge_document_is_not_read_for_a_key() {
+    let code = "a = 1\n".repeat(200_000);
+    let mut screen = open(Python, &format!("|a(\n{code}"));
+    screen.at_once(|screen, now| ["#", "end", "enter"].iter().for_each(|key| now.key(screen, key)));
+    assert_eq!(&screen.text()[..10], "#a(\n    \na");
+}
+
 /// There is no time to read all of it for one key. In the part that was read, the comment has no end and is none.
 #[test]
 fn a_reading_that_was_cut_off_decides_nothing() {

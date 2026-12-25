@@ -391,6 +391,18 @@ fn a_sign_is_added_where_one_is_missing() {
     check(JavaScript, "// \"a|\"", &["", "\""], "// \"a\"|\"");
 }
 
+/// Not all of a document is searched for one key. If the opening bracket is too far away, the closing one there is believed.
+#[test]
+fn an_opening_bracket_can_be_far_away() {
+    let far = "a;\n".repeat(20_000);
+    check(Rust, &format!("b {{\n{far}|}}"), &["", "}"], &format!("b {{\n{far}}}|"));
+    check(Rust, &format!("b(c, (|)); {far}"), &["", ")"], &format!("b(c, ()|); {far}"));
+    // All carets share the search, so with a second one the bracket is too far away to take its indentation.
+    let near = "a;\n".repeat(5_000);
+    check(Rust, &format!("b {{\n{near}  |"), &["", "}"], &format!("b {{\n{near}}}|"));
+    check(Rust, &format!("|\nb {{\n{near}  |"), &["", "}"], &format!("}}|\nb {{\n{near}  }}|"));
+}
+
 /// There is no difference between a bracket that the editor has closed and any other.
 #[test]
 fn coming_back_to_a_bracket_or_a_text_changes_nothing() {
