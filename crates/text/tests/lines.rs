@@ -205,11 +205,17 @@ proptest! {
 
     /// Otherwise Shift+Tab would not take back what Tab did.
     #[test]
-    fn indenting_selected_lines_does_not_change_what_one_level_is(document in documents(), line in 0..12usize) {
+    fn a_tab_does_not_change_what_one_level_is(document in documents(), line in 0..12usize) {
         let mut buffer = read(&document);
-        prop_assume!(buffer.selections().iter().any(|one| one.anchor != one.head));
+        let selection = buffer.selections()[0];
+        buffer.set_selections(vec![selection]).unwrap();
         let unit = buffer.indent_unit(line, "    ");
-        buffer.indent_lines(&unit).unwrap();
+        if selection.anchor == selection.head {
+            let typed = text::Edit { range: selection.head..selection.head, insert: unit.clone() };
+            buffer.edit(vec![typed], Group::New).unwrap();
+        } else {
+            buffer.indent_lines(&unit).unwrap();
+        }
         prop_assert_eq!(buffer.indent_unit(line, "    "), unit);
     }
 
@@ -465,10 +471,10 @@ fn the_lines_around_say_what_one_level_of_indentation_is() {
     // Most votes count, so one line that goes on does not.
     assert_eq!(unit("a(b,\n  c)\na\n    b\na\n    b", 0), "    ");
     assert_eq!(unit("a(b,\n  c)\na\n\tb\na\n\tb", 0), "\t");
-    // A line that is selected says nothing about one that is not, except that there are tabs. Two of the same kind do.
+    // A chosen line says nothing about one that is not, except that there are tabs. Two of the same kind do.
     let unit = |marked: &str| read(marked).indent_unit(0, "usual");
     assert_eq!((unit("a\n  [b|"), unit("[a|\n  b"), unit("a\n\t[b|")), ("usual".into(), "usual".into(), "\t".into()));
-    assert_eq!((unit("a\n  b|"), unit("a|\n  b")), ("  ".into(), "  ".into()));
+    assert_eq!((unit("a\n  b|"), unit("a|\n  b"), unit("a\n\tb|")), ("usual".into(), "usual".into(), "\t".into()));
     assert_eq!((unit("[a\n  b|\n\tc"), unit("a\n  b\n|\nc")), ("  ".into(), "  ".into()));
     // Lines far away do not count.
     let far = read(&format!("a\n\tb\n{}a\n  b\n|", "a\n".repeat(2000)));
@@ -523,9 +529,11 @@ fn a_whole_word_is_only_found_as_a_whole_word() {
 /// Otherwise the copy would begin with the end of the text before it.
 #[test]
 fn a_text_whose_copy_would_melt_into_it_is_not_duplicated() {
-    let mut buffer = read("a[\nX\r|Z");
-    buffer.duplicate().unwrap();
-    assert_eq!(buffer.text(), "a\nX\rZ");
+    for document in ["a[\nX\r|Z", "a\n|\n|X\rZ"] {
+        let mut buffer = read(document);
+        buffer.duplicate().unwrap();
+        assert_eq!(write(&buffer), document);
+    }
 }
 
 /// Data in one line, such as a picture as text. Looking at the whole word again for each place or caret took minutes.

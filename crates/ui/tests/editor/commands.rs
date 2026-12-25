@@ -92,6 +92,7 @@ fn a_line_inside_a_longer_comment_is_left_alone_if_comments_have_an_end() {
     check(Some(Language::Css), "ctrl-/", "[a\n/* b\nc|\n*/", "[a\n/* b\nc|\n*/");
     check(Some(Language::Css), "ctrl-/", "a|\n/* b\nc|\n*/", "a|\n/* b\nc|\n*/");
     check(Some(Language::Html), "ctrl-/", "<p>|\n<!-- a\nb|\n-->", "<p>|\n<!-- a\nb|\n-->");
+    check(Some(Language::Css), "ctrl-/", "/*/images\na {}|\nb {}\n*/", "/*/images\na {}|\nb {}\n*/");
     // Also if its end is not typed yet, or if there is nothing but a special blank in the line.
     check(Some(Language::Css), "ctrl-/", "/* a\nb {}|\nc {}", "/* a\nb {}|\nc {}");
     check(Some(Language::Html), "ctrl-/", "<!-- a\n<p>|\n<b>", "<!-- a\n<p>|\n<b>");
@@ -187,9 +188,11 @@ fn tab_indents_as_the_lines_around_do_or_as_is_usual() {
     check(None, "tab", "a\n\tb\n|", "a\n\tb\n\t|");
     check(None, "tab", "a\n  b\n|", "a\n  b\n  |");
     check(None, "tab", "|", "    |");
-    // Also if the line with the caret is the only one that says so.
+    // Also if the line with the caret is the only one with a tab. Spaces there do not count, so that Shift+Tab takes back one Tab.
     check(None, "tab", "a\n\t|b", "a\n\t\t|b");
-    check(None, "tab", "a\n  |b", "a\n    |b");
+    for document in ["a\n    |b", "a\n\t|b"] {
+        Screen::open(document).press("tab shift-tab").shows(document);
+    }
     check(None, "tab", "a\n\t[b|", "a\n\t\t[b|");
     check(Some(Language::Python), "tab", "|", "    |");
     check(Some(Language::Html), "tab", "|", "  |");

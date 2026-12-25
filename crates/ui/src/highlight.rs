@@ -225,9 +225,11 @@ impl Highlighter {
             // The last sign before a line says whether a comment is open there, also if its end is not typed yet. A sign in a string
             // counts too. Then nothing happens, which does no harm.
             let before = &text[looked_until..line.start];
-            if let Some(last) = before.rfind(signs.start).max(before.rfind(signs.end)) {
-                is_inside = before[last..].starts_with(signs.start);
-            }
+            is_inside = match before.rfind(signs.start) {
+                // Behind the sign, because `/*/` opens a comment and does not close it.
+                Some(last) => !before[last + signs.start.len()..].contains(signs.end),
+                None => is_inside && !before.contains(signs.end),
+            };
             looked_until = line.start;
             // Such as the end of a style in the same line as its last rule. The end sign would be outside.
             let reaches_out = around.is_some_and(|(code, _)| code.end < line.end);

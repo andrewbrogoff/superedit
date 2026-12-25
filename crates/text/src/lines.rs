@@ -38,8 +38,9 @@ impl Buffer {
     /// chosen lines, so that the carets are in the lower one.
     pub fn duplicate(&mut self) -> Result<Change, EditError> {
         let mut edits = Vec::new();
-        if self.has_selected_text() {
-            let mut selections = self.selections().to_vec();
+        let mut selections = self.selections().to_vec();
+        let is_text = self.has_selected_text();
+        if is_text {
             let mut added = 0;
             for selection in &mut selections {
                 let range = selection.range();
@@ -47,21 +48,21 @@ impl Buffer {
                 edits.push(insertion(range.end, self.text.byte_slice(range).to_string()));
                 *selection = Selection { anchor: selection.anchor + added, head: selection.head + added };
             }
-            // Then a CR and an LF would meet and become one line ending, which belongs to the text and to its copy.
-            if edits.iter().any(|copy| copy.insert.starts_with('\n') && copy.insert.ends_with('\r')) {
-                return self.edit(Vec::new(), Group::New);
+        } else {
+            for block in self.chosen_lines() {
+                let place = self.start(block.start);
+                let mut copy = self.text.byte_slice(place..self.start(block.end)).to_string();
+                if block.end == self.line_count() {
+                    copy += &self.break_before(block.end - 1); // The last line has no ending of its own.
+                }
+                edits.push(insertion(place, copy));
             }
-            return self.edit_and_select(edits, selections);
         }
-        for block in self.chosen_lines() {
-            let place = self.start(block.start);
-            let mut copy = self.text.byte_slice(place..self.start(block.end)).to_string();
-            if block.end == self.line_count() {
-                copy += &self.break_before(block.end - 1); // The last line has no ending of its own.
-            }
-            edits.push(insertion(place, copy));
+        // Then a CR and an LF would meet and become one line ending, which belongs to the text and to its copy.
+        if edits.iter().any(|copy| copy.insert.starts_with('\n') && copy.insert.ends_with('\r')) {
+            return self.edit(Vec::new(), Group::New);
         }
-        self.edit(edits, Group::New)
+        if is_text { self.edit_and_select(edits, selections) } else { self.edit(edits, Group::New) }
     }
 
     /// Deletes the chosen lines.
@@ -286,13 +287,12 @@ impl Buffer {
     /// What one level of indentation is in the lines around this one: a tab, or some spaces. If they do not say, it is a tab if one of
     /// them starts with a tab, and otherwise `usual`.
     ///
-    /// Each line that is further in than the line before it is a vote for the difference. But if something is selected and only one of
-    /// the two lines is chosen, it has no vote: the user may just have moved it, and moving it back must use the same width.
+    /// Each line that is further in than the line before it is a vote for the difference. But if only one of the two lines is chosen, it
+    /// has no vote: the user may just have moved it, and moving it back must use the same width.
     pub fn indent_unit(&self, line: usize, usual: &str) -> String {
         let mut votes: BTreeMap<String, usize> = BTreeMap::new();
         let mut before: Option<(String, bool)> = None;
         let mut starts_with_tab = false;
-        let can_have_moved = self.has_selected_text();
         let mut chosen = self.chosen_lines().into_iter().peekable();
         for line in line.saturating_sub(AROUND)..self.line_count().min(line.saturating_add(AROUND)) {
             let mut rest = self.text.line(line).chars().peekable();
@@ -305,7 +305,7 @@ impl Buffer {
             }
             starts_with_tab |= blanks.starts_with('\t');
             while chosen.next_if(|block| block.end <= line).is_some() {}
-            let is_chosen = can_have_moved && chosen.peek().is_some_and(|block| block.start <= line);
+            let is_chosen = chosen.peek().is_some_and(|block| block.start <= line);
             let same = before.as_ref().filter(|(_, was_chosen)| *was_chosen == is_chosen);
             match same.and_then(|(outer, _)| blanks.strip_prefix(outer)) {
                 Some(added) if added.starts_with('\t') => *votes.entry("\t".into()).or_default() += 1,
