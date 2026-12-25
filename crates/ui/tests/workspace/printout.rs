@@ -3,7 +3,10 @@
 use crate::fake::Fake;
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
-use protocol::{Event, Frame, Response};
+use protocol::{Event, Frame, Response, ToolState};
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
 
 /// Long enough for what was printed to be shown.
 const PAUSE: u64 = 100;
@@ -152,4 +155,25 @@ fn a_narrow_window_shows_the_variables_or_the_output() {
     screen.click("button:Show variables");
     assert!(screen.sees("variables") && !screen.sees("printout"));
     screen.check_keyboard();
+}
+
+/// A program can print faster than the window takes it in. Keys and drawing must get their turn all the same.
+#[test]
+fn news_without_end_leave_time_for_the_user() {
+    let (fake, mut screen) = running();
+    let taken_in = Rc::new(Cell::new(0));
+    let count = taken_in.clone();
+    let workspace = screen.workspace.clone();
+    let slow = move |_, cx: &mut gpui::App| {
+        count.set(count.get() + 1);
+        cx.background_executor().advance_clock(Duration::from_millis(4));
+    };
+    screen.cx.update(|_, cx| cx.observe(&workspace, slow).detach());
+    for _ in 0..5 {
+        fake.send(Event::Tool { name: "ty".into(), state: ToolState::Ready });
+    }
+    screen.cx.run_until_parked();
+    assert_eq!(taken_in.get(), 2, "4 milliseconds are fine, 8 are too much");
+    screen.wait(1);
+    assert_eq!(taken_in.get(), 4);
 }

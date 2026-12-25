@@ -388,6 +388,18 @@ fn breakpoints_reach_a_running_program_and_say_where_the_debugger_put_them() {
     assert!(!screen.sees(refused), "without a program, nobody knows");
 }
 
+/// The debugger reads the file as it is now, not as it was in the tab.
+#[test]
+fn breakpoints_of_a_closed_file_go_along_with_what_others_do_to_it() {
+    let (fake, mut screen) = open(&["other.py", "main.py"]);
+    screen.press("alt-left ctrl-f8 ctrl-f4");
+    fake.work(&mut screen);
+    fake.write("other.py", Some(&format!("new\n{}", fake.read("other.py").unwrap())));
+    fake.work(&mut screen);
+    screen.press(START);
+    assert_eq!(fake.debugging(), [launch_of("main.py", &[("other.py", &[1])])]);
+}
+
 #[test]
 fn breakpoints_of_a_closed_file_are_placed_too() {
     let (fake, mut screen) = open(&["other.py", "main.py"]);
