@@ -149,12 +149,14 @@ fn undoing_and_redoing_to_the_saved_text_is_clean() {
 #[test]
 fn a_save_that_finishes_after_more_typing_leaves_the_document_dirty() {
     let mut buffer = Buffer::new("").unwrap();
-    buffer.insert("a", Group::New).unwrap();
-    buffer.insert("b", Group::New).unwrap();
-    buffer.mark_saved(1);
+    for letter in ["a", "b", "c"] {
+        buffer.insert(letter, Group::New).unwrap();
+    }
+    buffer.mark_saved(2);
     assert!(buffer.is_dirty());
     buffer.undo();
     assert!(!buffer.is_dirty());
+    assert_eq!(buffer.saved_state(), buffer.state());
 }
 
 #[test]
