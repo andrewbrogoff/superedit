@@ -97,8 +97,10 @@ pub fn breakpoints(body: Value) -> Result<Vec<Breakpoint>, Failure> {
 }
 
 /// Reads what lldb says when a command has set a breakpoint, such as `Breakpoint 3: where = …`. Returns its number.
+/// Until version 20, there is a line with the command before that.
 pub fn breakpoint_of_lldb(body: &Value) -> Option<i64> {
-    let (number, _) = body["result"].as_str()?.strip_prefix("Breakpoint ")?.split_once(':')?;
+    let (number, _) =
+        body["result"].as_str()?.lines().find_map(|line| line.strip_prefix("Breakpoint "))?.split_once(':')?;
     number.parse().ok()
 }
 
