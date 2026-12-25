@@ -106,6 +106,8 @@ There are three themes, each dark and light:
 
 Code is shown in Geist Mono Regular, which is part of the program under its own licence (OFL 1.1). That licence is in the repository and in every release package. Size 13, lines 22 high. Its ligatures are switched off (`calt` and `liga`): they draw `!=` as one sign,
 so that columns do not line up and the caret has no place inside. Characters that it lacks, such as most of Greek, come from a font of the system.
+On Linux, emoji and signs that the font of the text lacks, such as `⚠` and `❄`, come from Noto Emoji first, which is also part of the program. That holds for the whole window. They have
+one colour, that of the text. The coloured emoji font of some systems, such as Fedora, cannot be drawn by GPUI, which then leaves a gap.
 
 ## Pull requests
 

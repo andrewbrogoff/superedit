@@ -156,7 +156,7 @@ jobs:
   # Feeds random input to everything that reads outside data.
   fuzz:
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 350 # At night, every four targets take an hour. GitHub allows six.
     env:
       SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && 3600 || 120 }}
       # The fuzzer needs unfinished compiler features. This allows them in the pinned compiler, so we need no second one.

@@ -25,12 +25,18 @@ struct Window {
 impl Window {
     /// Opens a folder in which everything there is to see is a few keys away. The question about trust is open.
     fn open(choice: Choice) -> Self {
-        let fake = Fake::with_files(&[
+        let files = [
             ("src/lib.rs", ""),
             ("a.rs", "// note\nfn area(r: Shape) { let s = \"\\n\"; r.x + 1 }\n"),
             ("photo.png", NOT_TEXT),
-        ]);
-        let mut studio = Studio::new();
+        ];
+        let mut window = Self::with_files(&files, Studio::new());
+        window.choose(choice);
+        window
+    }
+
+    fn with_files(files: &[(&str, &str)], mut studio: Studio) -> Self {
+        let fake = Fake::with_files(files);
         studio.cx.update(ui::bind_keys);
         let (connect, state_dir) = (fake.connect(), empty_folder("themes"));
         let window = studio.cx.open_window(WINDOW, |window, cx| {
@@ -40,9 +46,7 @@ impl Window {
                 workspace
             })
         });
-        let mut window = Self { studio, fake, handle: window.unwrap().into() };
-        window.choose(choice);
-        window
+        Self { studio, fake, handle: window.unwrap().into() }
     }
 
     fn choose(&mut self, choice: Choice) {
@@ -588,4 +592,40 @@ fn nothing_of_the_text_is_painted_over_the_tabs() {
     for scrolled in [5, 10, 15, 20] {
         assert!(above_the_text() == before, "scrolled by {scrolled}");
     }
+}
+
+/// GPUI draws tooltips and questions outside of the window's own parts, and it can forget which font to take for signs.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
+    let mut window = Window::with_files(&[("🎉.rs", "🎉\n")], Studio::with_real_fonts());
+    // No usual font for text has this one.
+    let party = window.studio.sign("🎉", window.handle);
+    let places = |window: &mut Window| -> Vec<_> {
+        window.picture().glyphs.iter().filter(|glyph| glyph.character == party).map(|glyph| glyph.place).collect()
+    };
+    window.press("escape down enter");
+    let [_, _, in_text, _] = places(&mut window)[..] else { panic!("the tree, the tab, the text and the status bar") };
+
+    let [start, end] = [0, 2].map(|utf16| text::Point { line: 0, utf16 });
+    let problem = Diagnostic {
+        start,
+        end,
+        severity: Severity::Error,
+        message: "no 🎉".into(),
+        source: "rustc".into(),
+        code: None,
+    };
+    let (tool, path) = ("rust-analyzer".into(), path("🎉.rs"));
+    window.fake.send(Event::Diagnostics { tool, path, version: None, items: vec![problem] });
+    window.press("alt-6");
+    assert_eq!(places(&mut window).len(), 6, "and in the list, the message and its place");
+
+    window.point_at(in_text + point(px(2.0), px(2.0)));
+    window.studio.cx.advance_clock(Duration::from_secs(1));
+    assert_eq!(places(&mut window).len(), 7, "and the message over the text");
+
+    window.point_at(point(px(600.0), px(300.0)));
+    window.press("escape x ctrl-f4");
+    assert_eq!(places(&mut window).len(), 7, "and the question, but no longer the message over the text");
 }
