@@ -11,7 +11,7 @@ use crate::changed_lines;
 use crate::staging;
 use crate::workspace::Workspace;
 use gpui::{AsyncApp, Context, WeakEntity};
-use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Request, Response, Side};
+use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Request, Response, Side, Stamp};
 use std::time::Duration;
 
 /// How long to wait before the next round, if something has changed since the last one began.
@@ -25,6 +25,9 @@ pub(crate) struct Git {
     pub is_outdated: bool,
     /// Whether a round is under way, or the pause after it.
     is_asking: bool,
+    /// How often the user has staged or unstaged something, and how many of these the status shows.
+    moves: usize,
+    moves_shown: usize,
 }
 
 #[derive(PartialEq)]
@@ -32,13 +35,26 @@ pub(crate) struct Status {
     /// Its name. If no branch is checked out, it is the start of the commit's.
     pub branch: String,
     pub files: Vec<FileStatus>,
+    /// Names what a commit would take, and where. A commit is only made of what this stands for.
+    pub stamp: Stamp,
 }
 
 impl Git {
+    /// Must be called before Git is asked to stage or unstage something.
+    pub fn move_begins(&mut self) {
+        self.moves += 1;
+    }
+
+    /// Whether something is being staged or unstaged. It takes until the list shows the result.
+    pub fn is_moving(&self) -> bool {
+        self.moves != self.moves_shown
+    }
+
     /// How a file changed on one side, if it did.
     pub fn kind_of(&self, path: &str, side: Side) -> Option<ChangeKind> {
         let status = self.status.as_ref()?.as_ref().ok()?;
-        status.files.iter().find(|file| file.path == path).and_then(|file| kind_on(file, side))
+        // A file that Git was told to forget is in the list twice: gone on one side, and new on the other.
+        status.files.iter().filter(|file| file.path == path).find_map(|file| kind_on(file, side))
     }
 }
 
@@ -85,19 +101,23 @@ impl Workspace {
 /// Asks which files have changed, and on which branch.
 pub(crate) async fn ask_status(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> Option<()> {
     let request = Request::Git(GitRequest::Status);
-    let answer = workspace.update(cx, |workspace, cx| workspace.request(request, cx)).ok()?.await;
+    let asked = workspace.update(cx, |workspace, cx| (workspace.git.moves, workspace.request(request, cx)));
+    let (moves, answer) = asked.ok()?;
+    let answer = answer.await;
     workspace
         .update(cx, |workspace, cx| {
             let status = match answer {
-                Ok(Response::Status { branch, files }) => Ok(Status { branch, files }),
+                Ok(Response::Status { branch, files, stamp }) => Ok(Status { branch, files, stamp }),
                 Err(failure) if !workspace.git.is_outdated => Err(failure),
                 _ => return, // It is asked again anyway, such as after the end of the backend.
             };
+            // Git does one thing after the other. So this answer knows of everything that was asked before it.
+            workspace.git.moves_shown = moves;
             if workspace.git.status.as_ref() != Some(&status) {
                 workspace.changes.arrange(&status);
                 workspace.git.status = Some(status);
-                cx.notify();
             }
+            cx.notify();
         })
         .ok()
 }

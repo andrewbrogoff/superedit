@@ -200,7 +200,10 @@ fn is_committing(screen: &mut Screen, seconds: u64) -> bool {
 #[test]
 fn the_window_works_on_during_a_slow_hook_and_shows_what_a_hook_says() {
     let project = Project::new("git-hook");
-    project.script(".git/hooks/pre-commit", "echo started > started; until test -e go; do sleep 0.05; done");
+    project.script(
+        ".git/hooks/pre-commit",
+        "echo started > started; for i in $(seq 1200); do test -e go && exit; sleep 0.05; done",
+    );
     fs::write(project.folder.join("new"), "new\n").unwrap();
     let mut window = project.open("button:Trust");
     window.sees("tree:file").press("ctrl-k");

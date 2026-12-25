@@ -1,17 +1,17 @@
 //! Committing, with the hooks and signing the user set up, and without ever waiting for a terminal.
 
 use crate::sandbox::{HOSTILE, Sandbox, isolated};
-use protocol::{ChangeKind, GitRequest, Response, Side};
+use protocol::{ChangeKind, Failure, GitRequest, Response, Side};
 
 fn commit(sandbox: &Sandbox, message: &str) -> String {
-    match sandbox.run(GitRequest::Commit { message: message.into() }) {
+    match sandbox.run(GitRequest::Commit { message: message.into(), seen: sandbox.stamp() }) {
         Ok(Response::Committed { id }) => id,
         other => panic!("{other:?}"),
     }
 }
 
 fn refused_commit(sandbox: &Sandbox) -> String {
-    let reason = sandbox.failure(GitRequest::Commit { message: "message".into() });
+    let reason = sandbox.failure(GitRequest::Commit { message: "message".into(), seen: sandbox.stamp() });
     assert_eq!(sandbox.git(&["for-each-ref"]), b"", "something was committed");
     reason
 }
@@ -55,6 +55,57 @@ fn everything_works_before_the_first_commit() {
         sandbox.apply_file("one", Side::Unstaged);
         commit(&sandbox, "first");
         assert_eq!(sandbox.git(&["ls-tree", "--name-only", "HEAD"]), b"one\n");
+    });
+}
+
+/// Agents stage files and switch branches while the user writes the message.
+#[test]
+fn a_commit_takes_only_what_was_seen() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "old\n");
+        sandbox.git(&["branch", "other"]);
+        sandbox.write("file", "mine\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        let seen = sandbox.stamp();
+        let head = || sandbox.git(&["rev-parse", "HEAD"]);
+        let try_commit = || sandbox.run(GitRequest::Commit { message: "message".into(), seen });
+        let refused = |what: &str| {
+            let before = (head(), sandbox.status());
+            assert_eq!(try_commit(), Err(Failure::Stale), "{what}");
+            assert_eq!((head(), sandbox.status()), before);
+        };
+        sandbox.git(&["switch", "--quiet", "other"]);
+        refused("the same commit on another branch");
+        sandbox.git(&["switch", "--quiet", "--detach"]);
+        refused("no branch");
+        sandbox.git(&["switch", "--quiet", "main"]);
+
+        sandbox.write("agent", "agent\n");
+        sandbox.apply_file("agent", Side::Unstaged);
+        refused("another file");
+        sandbox.apply_file("agent", Side::Staged);
+        sandbox.write("file", "agent\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        refused("another content");
+        sandbox.write("file", "mine\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        sandbox.git(&["update-index", "--chmod=+x", "file"]);
+        refused("another mode");
+        sandbox.git(&["update-index", "--chmod=-x", "file"]);
+        let old = String::from_utf8(head()).unwrap();
+        let tree = String::from_utf8(sandbox.git(&["rev-parse", "HEAD^{tree}"])).unwrap();
+        let new = sandbox.git(&["commit-tree", "-p", old.trim(), "-m", "agent", tree.trim()]);
+        sandbox.git(&["update-ref", "HEAD", str::from_utf8(&new).unwrap().trim()]);
+        refused("another commit with the same files");
+        sandbox.git(&["update-ref", "HEAD", old.trim()]);
+
+        // What is not staged does not count, and what a hook stages is what the user wants.
+        sandbox.write("file", "later\n");
+        sandbox.write("agent", "more\n");
+        sandbox.hook("pre-commit", "echo hook > formatted; git add formatted");
+        assert!(matches!(try_commit(), Ok(Response::Committed { .. })));
+        assert_eq!(sandbox.git(&["show", "HEAD:file"]), b"mine\n");
+        assert_eq!(sandbox.git(&["show", "HEAD:formatted"]), b"hook\n");
     });
 }
 

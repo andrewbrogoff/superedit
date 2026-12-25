@@ -5,7 +5,7 @@
 use crate::sandbox::{HOSTILE, Sandbox, isolated};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
-use protocol::{ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, MOST_SHOWN_LINES, Side};
+use protocol::{ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, MOST_SHOWN_LINES, Response, Side};
 
 /// A file as a list of lines with their ends.
 pub type Lines = Vec<Vec<u8>>;
@@ -63,7 +63,7 @@ fn rebuild(old: &Lines, new: &Lines, changes: &[Hunk], choices: &[bool]) -> Vec<
     let mut next = 0;
     let mut staged = Vec::new();
     for (change, chosen) in changes.iter().zip(choices) {
-        let count = |other| change.lines.iter().filter(|line| line.kind != other && !is_no_newline(line)).count();
+        let count = |other| change.lines.iter().filter(|line| line.kind != other).count();
         let (old_start, new_start) = (change.old_start as usize, change.new_start as usize);
         let old_end = old_start + count(LineKind::Added);
         staged.extend(&old[next..old_start]);
@@ -82,10 +82,6 @@ fn is_edit(line: &HunkLine) -> bool {
     line.kind != LineKind::Context
 }
 
-fn is_no_newline(line: &HunkLine) -> bool {
-    line.text.starts_with("\\ No newline")
-}
-
 /// Changes a file the way the shown hunks say, and checks that they fit.
 fn follow_hunks(old: &Lines, hunks: &[Hunk]) -> String {
     let old: Vec<_> = old.iter().map(|line| String::from_utf8_lossy(line)).collect();
@@ -95,12 +91,8 @@ fn follow_hunks(old: &Lines, hunks: &[Hunk]) -> String {
         new.extend(old[next..hunk.old_start as usize].iter().map(ToString::to_string));
         next = hunk.old_start as usize;
         assert_eq!(new.len(), hunk.new_start as usize);
-        for (position, line) in hunk.lines.iter().enumerate() {
-            if line.text.starts_with('\\') {
-                continue;
-            }
-            let ends = hunk.lines.get(position + 1).is_none_or(|line| !line.text.starts_with('\\'));
-            let text = format!("{}{}", line.text, if ends { "\n" } else { "" });
+        for line in &hunk.lines {
+            let text = format!("{}{}", line.text, if line.ends { "\n" } else { "" });
             if line.kind != LineKind::Added {
                 assert_eq!(old[next], text);
                 next += 1;
@@ -263,6 +255,16 @@ fn a_diff_that_is_too_long_to_show_is_not_cut() {
         }
         sandbox.apply_hunks("file", Side::Unstaged, &[0]);
         assert_eq!(sandbox.diff("file", Side::Unstaged).1, []);
+        // With all of these lines, the answer would be too large to send.
+        let same = letters("abcdefghijklmno");
+        sandbox.commit("two hunks", &same);
+        for (name, start) in [("file", String::new()), ("new", String::new()), ("two hunks", format!("new\n{same}"))] {
+            sandbox.write(name, start + &"\n".repeat(3_000_000));
+            let lines: usize = sandbox.diff(name, Side::Unstaged).1.iter().map(|hunk| hunk.lines.len()).sum();
+            assert!((MOST_SHOWN_LINES + 1..MOST_SHOWN_LINES + 10).contains(&lines), "{lines}");
+        }
+        sandbox.apply_hunks("file", Side::Unstaged, &[0]);
+        assert_eq!(sandbox.staged("file").len(), 3_000_000);
     });
 }
 
@@ -287,15 +289,14 @@ fn a_diff_shows_removed_lines_before_added_ones_on_both_sides() {
     isolated("", &[], |sandbox| {
         sandbox.commit("file", "same\r\n-old\nend");
         sandbox.write("file", "same\r\n+new\nend\n");
-        let line = |kind, text: &str| HunkLine { kind, text: text.into() };
+        let line = |kind, text: &str| HunkLine { kind, text: text.into(), ends: true };
         let expected = vec![Hunk {
             old_start: 0,
             new_start: 0,
             lines: vec![
                 line(LineKind::Context, "same\r"),
                 line(LineKind::Removed, "-old"),
-                line(LineKind::Removed, "end"),
-                line(LineKind::Removed, "\\ No newline at end of file"),
+                HunkLine { ends: false, ..line(LineKind::Removed, "end") },
                 line(LineKind::Added, "+new"),
                 line(LineKind::Added, "end"),
             ],
@@ -410,9 +411,8 @@ fn new_deleted_and_renamed_files_can_be_moved_both_ways() {
         sandbox.apply_file("before", Side::Unstaged);
         assert_eq!(sandbox.status(), half);
 
-        // Git has no diff for a file it does not follow yet.
-        assert_eq!(sandbox.diff("later", Side::Unstaged).1, []);
-        sandbox.apply_file("later", Side::Unstaged);
+        // Git has no diff for a file that it does not follow yet.
+        sandbox.apply_hunks("later", Side::Unstaged, &[0]);
         assert_eq!(sandbox.status(), [deleted(Some(ChangeKind::Deleted), None), new(Some(ChangeKind::Added), None)]);
         // Choosing nothing does nothing.
         sandbox.apply_hunks("later", Side::Staged, &[]);
@@ -536,7 +536,7 @@ fn a_file_that_git_was_told_to_leave_alone_is_not_staged() {
     isolated("", &[], |sandbox| {
         let refuses = |name: &str| {
             let before = sandbox.git(&["ls-files", "--stage"]);
-            sandbox.failure(GitRequest::ApplyFile { path: sandbox.path(name), side: Side::Unstaged });
+            assert_eq!(sandbox.apply_files(&[name], Side::Unstaged).len(), 1);
             assert_eq!(sandbox.git(&["ls-files", "--stage"]), before);
         };
         // The user can do this in a terminal after the interface listed the file as changed.
@@ -553,6 +553,147 @@ fn a_file_that_git_was_told_to_leave_alone_is_not_staged() {
         sandbox.git(&["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
         sandbox.write("inner/file", "new\n");
         refuses("inner/file");
+    });
+}
+
+/// Agents delete files at any moment. Every kind of file is among the others here.
+#[test]
+fn a_file_that_vanishes_does_not_stop_the_others() {
+    isolated("[core]\nautocrlf = true\nsafecrlf = false", &[], |sandbox| {
+        for name in ["changed", "deleted", "became a folder", "ignored later"] {
+            sandbox.commit(name, "content\n");
+        }
+        sandbox.write("changed", "new\r\n");
+        for name in ["deleted", "became a folder"] {
+            std::fs::remove_file(sandbox.root.join(name)).unwrap();
+        }
+        sandbox.write("became a folder/inside", "content\n");
+        sandbox.write("ignored later", "new\n");
+        sandbox.write(".gitignore", "ignored*\n");
+        for name in ["new", "* [new]", "vanished", "\u{e9}/deep"] {
+            sandbox.write(name.trim_start_matches(if cfg!(windows) { "* " } else { "" }), "content\n");
+        }
+        sandbox.git(&["clone", "--quiet", ".", "repository"]);
+        std::fs::remove_file(sandbox.root.join("vanished")).unwrap();
+        let special = if cfg!(windows) { "[new]" } else { "* [new]" };
+        let names = [
+            "changed",
+            "deleted",
+            "became a folder",
+            "ignored later",
+            "new",
+            "vanished",
+            special,
+            "\u{e9}/deep",
+            "repository",
+        ];
+        let gone =
+            |names: &[&str]| names.iter().map(|name| (name.to_string(), "it is gone".into())).collect::<Vec<_>>();
+        assert_eq!(sandbox.apply_files(&names, Side::Unstaged), gone(&["vanished"]));
+        let staged = String::from_utf8(sandbox.git(&[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--cached",
+            "--no-renames",
+            "--name-status",
+        ]));
+        let mut expected: Vec<_> = names.iter().filter(|name| **name != "vanished").collect();
+        expected.sort();
+        let staged = staged.unwrap();
+        assert_eq!(
+            staged.lines().map(|line| &line[2..]).collect::<Vec<_>>(),
+            expected.iter().map(|name| **name).collect::<Vec<_>>()
+        );
+        assert_eq!(sandbox.staged("changed"), b"new\n");
+        let folder = sandbox.path("became a folder/inside");
+        assert!(sandbox.status().contains(&(folder, None, Some(ChangeKind::Untracked))));
+
+        // On the way back it does not matter what is in the folder.
+        assert_eq!(sandbox.apply_files(&names, Side::Staged), []);
+        assert_eq!(sandbox.git(&["diff", "--cached", "--name-only"]), b"");
+    });
+}
+
+#[test]
+fn many_files_are_staged_before_the_first_commit() {
+    isolated("", &[], |sandbox| {
+        let names: Vec<_> = (0..300).map(|number| format!("folder/file{number:03}")).collect();
+        names.iter().for_each(|name| sandbox.write(name, "content\n"));
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let staged = || String::from_utf8(sandbox.git(&["diff", "--cached", "--name-only"])).unwrap();
+        for name in ["folder/file000", "folder/file123", "folder/file299"] {
+            std::fs::remove_file(sandbox.root.join(name)).unwrap();
+        }
+        assert_eq!(sandbox.apply_files(&names, Side::Unstaged).len(), 3);
+        assert_eq!(staged().lines().count(), 297);
+        assert_eq!(sandbox.apply_files(&names, Side::Staged), []);
+        assert_eq!(staged(), "");
+
+        // If it is not about the files, all of them are left out, and Git is not asked about each.
+        sandbox.write(".git/index.lock", "");
+        let left = sandbox.apply_files(&names[..123], Side::Unstaged);
+        assert_eq!(left.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), names[..123]);
+        assert!(left.iter().all(|(_, reason)| reason.contains("index.lock")), "{left:?}");
+    });
+}
+
+/// Git would stage what the file has by then.
+#[test]
+fn a_whole_file_moves_only_as_it_was_seen() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("old", "old\n");
+        // With a zero byte, it is a picture or the like, and has no lines to show.
+        for (name, end) in [("old", ""), ("new", ""), ("old", "\0"), ("new", "\0")] {
+            for side in [Side::Unstaged, Side::Staged] {
+                let write = |text: &str| {
+                    sandbox.write(name, format!("{text}{end}"));
+                    if side == Side::Staged {
+                        sandbox.apply_file(name, Side::Unstaged);
+                    }
+                };
+                write("seen by the user\n");
+                let (diff, _) = sandbox.diff(name, side);
+                write("changed since\n");
+                let before = sandbox.status();
+                let request = GitRequest::ApplyFile { path: sandbox.path(name), side, diff };
+                assert_eq!(sandbox.run(request.clone()), Err(Failure::Stale), "{name}{end:?} {side:?}");
+                assert_eq!(sandbox.status(), before);
+                write("seen by the user\n");
+                assert_eq!(sandbox.run(request), Ok(Response::Done));
+                assert_ne!(sandbox.status(), before);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_new_file_is_one_change() {
+    isolated("", &[], |sandbox| {
+        let line = |text: &str, ends| HunkLine { kind: LineKind::Added, text: text.into(), ends };
+        for (text, lines) in [
+            (
+                "one\r\n\\ No newline at end of file\nend",
+                vec![line("one\r", true), line("\\ No newline at end of file", true), line("end", false)],
+            ),
+            ("\n", vec![line("", true)]),
+        ] {
+            sandbox.write("new", text);
+            let expected = vec![Hunk { old_start: 0, new_start: 0, lines }];
+            assert_eq!(sandbox.diff("new", Side::Unstaged).1, expected);
+            sandbox.apply_hunks("new", Side::Unstaged, &[0]);
+            assert_eq!(sandbox.staged("new"), text.as_bytes());
+            // It is what Git says as soon as it follows the file.
+            assert_eq!(sandbox.diff("new", Side::Staged).1, expected);
+            sandbox.apply_file("new", Side::Staged);
+        }
+        sandbox.write("empty", "");
+        sandbox.write("binary", "a\0b\n");
+        sandbox.write("large", "a".repeat(text::MAX_BYTES + 1));
+        sandbox.git(&["init", "--quiet", "repository"]);
+        for name in ["empty", "binary", "large", "repository", "gone"] {
+            assert_eq!(sandbox.diff(name, Side::Unstaged).1, [], "{name}");
+        }
     });
 }
 

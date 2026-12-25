@@ -2,7 +2,7 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Hsla, Rgba, px};
+use gpui::{Bounds, Hsla, Pixels, Rgba, px};
 use protocol::{Event, Failure, GitRequest, LineChange, Request, ToBackend};
 
 const LINE: f32 = 22.0;
@@ -11,9 +11,9 @@ fn change(start: u32, added: u32, removed: u32) -> LineChange {
     LineChange { start, added, removed }
 }
 
-/// What is painted beside the lines: the upper end, counted in lines, how many lines high it is, and its colour. Zero lines stand
-/// for the sign between two lines.
-fn bars(screen: &mut Screen) -> Vec<(f32, f32, Hsla)> {
+/// What is painted beside the lines: the upper end, counted in lines, how many lines high it is, its place, and its
+/// colour. Zero lines stand for the sign between two lines.
+fn bars(screen: &mut Screen) -> Vec<(f32, f32, Bounds<Pixels>, Hsla)> {
     let Some(text) = screen.cx.debug_bounds("text") else { return Vec::new() };
     screen.cx.update(|window, _| {
         let scale = window.scale_factor();
@@ -27,14 +27,14 @@ fn bars(screen: &mut Screen) -> Vec<(f32, f32, Hsla)> {
                 (9.0, 3.0) => ((place + 1.5) / LINE, 0.0),
                 _ => return None,
             };
-            (bounds.left() >= text.left()).then(|| (shape.0, shape.1, quad.background.as_solid().unwrap()))
+            (bounds.left() >= text.left()).then(|| (shape.0, shape.1, bounds, quad.background.as_solid().unwrap()))
         });
         bars.collect()
     })
 }
 
 fn places(screen: &mut Screen) -> Vec<(f32, f32)> {
-    bars(screen).into_iter().map(|(top, height, _)| (top, height)).collect()
+    bars(screen).into_iter().map(|(top, height, ..)| (top, height)).collect()
 }
 
 /// Opens a file with ten lines, `a` to `j`, of which some have changed.
@@ -60,9 +60,17 @@ fn questions(fake: &Fake) -> usize {
 fn new_changed_and_gone_lines_have_bars_of_their_own() {
     let (_, mut screen) = open(&[change(0, 0, 1), change(1, 1, 0), change(3, 2, 1), change(10, 0, 2)]);
     let bars = bars(&mut screen);
-    let shapes: Vec<_> = bars.iter().map(|(top, height, _)| (*top, *height)).collect();
+    let shapes: Vec<_> = bars.iter().map(|(top, height, ..)| (*top, *height)).collect();
     assert_eq!(shapes, [(0.0, 0.0), (1.0, 1.0), (3.0, 2.0), (10.0, 0.0)]);
-    assert_eq!(bars[0].2, bars[3].2);
+    assert_eq!(bars[0].3, bars[3].3);
+    // All end at the same place, a little before the text, where the caret is.
+    let caret = screen.cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let mut places =
+            window.painted_quads().into_iter().map(|quad| quad.bounds.map(|side| px(side.as_f32() / scale)));
+        places.find(|bounds| bounds.size.width == px(2.0) && bounds.size.height == px(LINE)).unwrap().left()
+    });
+    assert_eq!(bars.iter().map(|bar| caret - bar.2.right()).collect::<Vec<_>>(), [px(4.0); 4]);
     let is_mostly = |colour: Hsla| {
         let Rgba { r, g, b, .. } = colour.into();
         if r > g.max(b) {
@@ -73,7 +81,7 @@ fn new_changed_and_gone_lines_have_bars_of_their_own() {
             "blue"
         }
     };
-    assert_eq!([0, 1, 2].map(|index| is_mostly(bars[index].2)), ["red", "green", "blue"]);
+    assert_eq!([0, 1, 2].map(|index| is_mostly(bars[index].3)), ["red", "green", "blue"]);
 }
 
 #[test]
@@ -96,6 +104,10 @@ fn only_what_is_in_view_is_drawn() {
     screen.press("ctrl-end");
     assert_eq!(places(&mut screen), []);
     screen.press(&["pageup"; 500].join(" "));
+    let [(top, height)] = places(&mut screen)[..] else { panic!("one bar goes over all lines in view") };
+    assert!(top <= 0.0 && height > 20.0, "{top} {height}");
+    // Such as a new file. Its only change starts at the first line.
+    fake.change_repo(&mut screen, |repo| drop(repo.changed_lines.insert(path("file"), vec![change(0, 100_000, 0)])));
     let [(top, height)] = places(&mut screen)[..] else { panic!("one bar goes over all lines in view") };
     assert!(top <= 0.0 && height > 20.0, "{top} {height}");
 }
@@ -161,6 +173,23 @@ fn an_answer_about_another_text_is_not_shown() {
     let repo = fake.state().repo.as_mut().unwrap().changed_lines.insert(path("file"), vec![change(0, 1, 10)]);
     assert!(repo.is_some());
     fake.state().git_waits = false;
+    fake.work(&mut screen);
+    assert_eq!(places(&mut screen), []);
+}
+
+/// The file has been written and written back, so for the window nothing has changed. But Git has seen what was there in between.
+#[test]
+fn an_answer_about_a_text_that_was_there_for_a_moment_is_not_shown() {
+    let (fake, mut screen) = open(&[]);
+    fake.state().git_waits = true;
+    fake.say(Event::GitChanged, &mut screen);
+    fake.take_messages();
+    let before = fake.state().disk.insert(path("file"), "new\n".into()).unwrap();
+    fake.state().repo.as_mut().unwrap().changed_lines.insert(path("file"), vec![change(0, 1, 10)]);
+    fake.state().git_waits = false;
+    fake.do_git_work();
+    fake.state().disk.insert(path("file"), before);
+    fake.state().git_waits = true;
     fake.work(&mut screen);
     assert_eq!(places(&mut screen), []);
 }

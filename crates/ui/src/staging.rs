@@ -1,12 +1,14 @@
 //! What changed in one file, as Git says it, in a view of differences. From there, single changes are staged or unstaged.
 //!
 //! The view knows nothing about Git, so this file fills it and does what its buttons say. A [`Stamp`] names the exact diff that was
-//! shown. Git gets it back with each change to stage, and refuses if the file has changed since. So nothing is staged that the user
-//! has not seen.
+//! shown. Git gets it back with each change to stage, and with the whole file, and refuses if the file has changed since. So the view
+//! stages what it has shown, or nothing. That also holds for a picture, although the view can only say that it has changed. The one
+//! exception is a new file that is too large to open: it is staged as it is by then. Staging from the list is another matter, see
+//! `changes`.
 //!
 //! There is one such view, with a tab behind all documents. Opening another file shows that one in it.
 
-use crate::compared::{NO_NEWLINE, rows};
+use crate::compared::rows;
 use crate::differences::{Content, Differences, Wish};
 use crate::document::{explain, name_of};
 use crate::git::ask_status;
@@ -21,8 +23,10 @@ pub(crate) struct Difference {
     pub view: Entity<Differences>,
     pub path: String,
     pub side: Side,
-    /// What the view shows: the diff, the text of the file, and what happened to the file if there is no diff.
-    shown: Option<(Stamp, Option<Stamp>, Option<ChangeKind>)>,
+    /// What the view shows: the diff, unless Git failed, the text of the file, and what happened to the file if there is no diff.
+    shown: Option<(Option<Stamp>, Option<Stamp>, Option<ChangeKind>)>,
+    /// If the view shows what is staged: the changes from there to the file as it is now.
+    newer: Vec<Hunk>,
     /// Whether a change is on its way to the other side. It takes until the view shows the result. A second press would mean something
     /// that is about to go.
     is_moving: bool,
@@ -46,13 +50,16 @@ impl Workspace {
     pub(crate) fn open_difference(&mut self, path: String, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if self.difference.as_ref().is_none_or(|difference| difference.path != path || difference.side != side) {
             let title = self.path_inside(&path);
+            let instead = if self.commit.started.is_some() {
+                "Git is still making the commit. The changes are shown after that."
+            } else {
+                "Asking Git…"
+            };
             let content =
-                Content {
-                    title, rows: vec![], instead: "Asking Git…".into(), change_button: None, whole_button: None
-                };
+                Content { title, rows: vec![], instead: instead.into(), change_button: None, whole_button: None };
             let view = cx.new(|cx| Differences::new(content, cx));
             cx.subscribe_in(&view, window, Self::wished).detach();
-            self.difference = Some(Difference { view, path, side, shown: None, is_moving: false });
+            self.difference = Some(Difference { view, path, side, shown: None, newer: vec![], is_moving: false });
         }
         self.activate(self.editors.len(), window, cx);
     }
@@ -73,25 +80,36 @@ impl Workspace {
     }
 
     fn wished(&mut self, _: &Entity<Differences>, wish: &Wish, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Difference { path, side, .. }) = &self.difference else { return };
+        let Some(Difference { path, side, newer, .. }) = &self.difference else { return };
         let (path, side) = (path.clone(), *side);
         match *wish {
-            Wish::Change(hunk) => self.move_hunk(hunk, cx),
-            Wish::Whole => self.move_files(side, Some(path), cx),
-            Wish::Open(line) => self.open_file(path, Some(Goal::Point(Point { line, utf16: 0 })), window, cx),
+            Wish::Change(hunk) => self.move_seen(Some(hunk), cx),
+            // The view shows no lines of it, and there may be a question to ask.
+            Wish::Whole if self.git.kind_of(&path, side) == Some(ChangeKind::Conflicted) => {
+                self.move_files(side, Some(path), window, cx);
+            }
+            Wish::Whole => self.move_seen(None, cx),
+            Wish::Open(line) => {
+                let line = follow(line, newer);
+                self.open_file(path, Some(Goal::Point(Point { line, utf16: 0 })), window, cx);
+            }
         }
     }
 
-    /// Moves one change to the other side, if it is still what the view shows.
-    fn move_hunk(&mut self, hunk: usize, cx: &mut Context<Self>) {
-        let Some(Difference { path, side, shown: Some((diff, ..)), is_moving, .. }) = &mut self.difference else {
+    /// Moves one change to the other side, or all of them, if the view still shows what there is.
+    fn move_seen(&mut self, hunk: Option<usize>, cx: &mut Context<Self>) {
+        let Some(Difference { path, side, shown: Some((Some(diff), ..)), is_moving, .. }) = &mut self.difference else {
             return;
         };
         if std::mem::replace(is_moving, true) {
             return;
         }
-        let (path, side) = (path.clone(), *side);
-        let request = GitRequest::ApplyHunks { path: path.clone(), side, diff: *diff, hunks: vec![hunk] };
+        let (path, side, diff) = (path.clone(), *side, *diff);
+        let request = match hunk {
+            Some(hunk) => GitRequest::ApplyHunks { path: path.clone(), side, diff, hunks: vec![hunk] },
+            None => GitRequest::ApplyFile { path: path.clone(), side, diff },
+        };
+        self.git.move_begins();
         let answer = self.request(Request::Git(request), cx);
         cx.spawn(async move |workspace, cx| {
             let answer = answer.await;
@@ -107,7 +125,24 @@ impl Workspace {
             });
         })
         .detach();
+        cx.notify();
     }
+}
+
+/// Where a line is after some changes. If it is gone, that is the line which took its place.
+fn follow(line: u32, changes: &[Hunk]) -> u32 {
+    let (mut old, mut new) = (0, 0);
+    for change in changes.iter().take_while(|change| change.old_start <= line) {
+        (old, new) = (change.old_start, change.new_start);
+        for HunkLine { kind, .. } in &change.lines {
+            if old == line && *kind != LineKind::Added {
+                return new;
+            }
+            old += u32::from(*kind != LineKind::Added);
+            new += u32::from(*kind != LineKind::Removed);
+        }
+    }
+    line - old + new
 }
 
 /// What happens to the changes of a side when they are moved to the other one.
@@ -125,13 +160,22 @@ pub(crate) async fn ask(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) ->
     });
     let (path, side, view, answer) = asked.ok()??;
     let (stamp, hunks) = match answer.await {
-        Ok(Response::Diff { stamp, hunks }) => (stamp, Ok(hunks)),
-        Err(failure) => (Stamp::of(b""), Err(failure)),
+        Ok(Response::Diff { stamp, hunks }) => (Some(stamp), Ok(hunks)),
+        Err(failure) => (None, Err(failure)),
         Ok(_) => return None,
     };
     // Then only the kind of the change can say why there is nothing to see.
     if hunks.as_ref().is_ok_and(Vec::is_empty) {
         ask_status(workspace, cx).await?;
+    }
+    let mut newer = Vec::new();
+    if side == Side::Staged {
+        let request = Request::Git(GitRequest::Diff { path: path.clone(), side: Side::Unstaged });
+        let answer = workspace.update(cx, |workspace, cx| workspace.request(request, cx)).ok()?.await;
+        // Without an answer, the line numbers are those of what is staged.
+        if let Ok(Response::Diff { hunks, .. }) = answer {
+            newer = hunks;
+        }
     }
     let read = Request::ReadFile { path: path.clone() };
     let file = workspace.update(cx, |workspace, cx| workspace.request(read, cx)).ok()?.await;
@@ -146,6 +190,7 @@ pub(crate) async fn ask(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) ->
             return None; // Another file was opened, or this is asked again anyway.
         }
         let difference = workspace.difference.as_mut()?;
+        difference.newer = newer;
         let has_hunks = hunks.as_ref().is_ok_and(|hunks| !hunks.is_empty());
         let kind = if has_hunks { None } else { workspace.git.kind_of(&path, side) };
         let shown = (stamp, file.as_ref().ok().map(|(_, stamp)| *stamp), kind);
@@ -186,50 +231,32 @@ fn content(
         change_button: None,
         whole_button,
     };
-    let mut hunks = match hunks {
+    let hunks = match hunks {
         Ok(hunks) => hunks,
         Err(failure) => return words(explain(failure), None),
     };
-    let mut change_button = Some(change);
     if hunks.is_empty() {
         let instead = match (kind, &file) {
-            (Some(ChangeKind::Untracked), Ok(text)) if !text.is_empty() => {
-                // Git does not follow it yet, and stages it only as a whole.
-                change_button = None;
-                hunks.push(all_new(text));
-                String::new()
-            }
-            (Some(ChangeKind::Untracked), Ok(_)) => "This new file is empty.".into(),
             (Some(ChangeKind::Untracked), Err(failure)) => format!("This file is new, but cannot be shown: {}", explain(failure.clone())),
-            (Some(ChangeKind::Added), _) => "This new file is empty, or it is not a text.".into(),
+            (Some(ChangeKind::Untracked | ChangeKind::Added), _) => "This new file is empty, or it is not a text.".into(),
             (Some(ChangeKind::Deleted), _) => "This file is gone. It was empty, or not a text.".into(),
             (Some(ChangeKind::Modified), _) => "This file is not a text, or only what kind of file it is has changed. So there are no lines to compare.".into(),
             (Some(ChangeKind::Conflicted), _) => "A merge left this file in conflict. Open it, choose what to keep, and then stage it.".into(),
             (None, _) if side == Side::Staged => return words("Nothing of this file is staged.".into(), None),
             (None, _) => return words("Everything in this file is staged or committed.".into(), None),
         };
-        if hunks.is_empty() {
-            return words(instead, Some(whole));
-        }
+        return words(instead, Some(whole));
     }
     let count: usize = hunks.iter().map(|hunk| hunk.lines.len()).sum();
     if count > MOST_SHOWN_LINES {
         return words(
-            format!("This is too much to show: {count} lines. You can still use the button for the whole file."),
+            format!(
+                "This is more than {MOST_SHOWN_LINES} lines, too much to show. You can still use the button for the whole file."
+            ),
             Some(whole),
         );
     }
     // For what is staged, the file can hold newer changes. Then `rows` does without it.
     let rows = rows(&hunks, &title, file.as_deref().ok());
-    Content { title, rows, instead: String::new(), change_button, whole_button: Some(whole) }
-}
-
-/// A file that Git does not know yet, as a change that adds every line.
-fn all_new(text: &str) -> Hunk {
-    let line = |text: &str| HunkLine { kind: LineKind::Added, text: text.into() };
-    let mut lines: Vec<_> = text.split_terminator('\n').map(line).collect();
-    if !text.ends_with('\n') {
-        lines.push(line(NO_NEWLINE));
-    }
-    Hunk { old_start: 0, new_start: 0, lines }
+    Content { title, rows, instead: String::new(), change_button: Some(change), whole_button: Some(whole) }
 }

@@ -1,11 +1,11 @@
 //! Committing: the message, which never gets lost, and what the window says while Git works, after a commit and after a failure.
 
 use crate::buttons::hears;
-use crate::fake::{Fake, Repo, path};
+use crate::fake::{Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{px, size};
 use protocol::ChangeKind::{Added, Modified};
-use protocol::{Event, Failure, FileStatus};
+use protocol::{Event, Failure, FileStatus, Side};
 use std::fs;
 
 /// A repository with one staged file and another one that is not.
@@ -167,6 +167,153 @@ fn with_nothing_staged_it_offers_to_stage_everything() {
     assert!(!screen.sees("button:Stage all"), "there is nothing left");
 }
 
+/// People double-click, or click again if nothing seems to happen. The button for the commit is there as soon as everything is staged.
+#[test]
+fn a_second_click_on_stage_all_never_commits() {
+    let (fake, mut screen) = open(repo());
+    fake.change_repo(&mut screen, |repo| repo.files.remove(0).staged = None);
+    screen.press("ctrl-k").type_text("message");
+    let button = screen.cx.debug_bounds("button:Stage all").unwrap();
+    for place in [button.origin, button.center(), button.bottom_right() - gpui::point(px(1.0), px(1.0))] {
+        fake.change_repo(&mut screen, |own| {
+            own.files = repo().files;
+            own.files.remove(0);
+        });
+        screen.cx.simulate_click(place, gpui::Modifiers::none());
+        fake.settle(&mut screen);
+        assert!(screen.sees("button:Commit"));
+        screen.cx.simulate_click(place, gpui::Modifiers::none());
+        fake.settle(&mut screen);
+        assert!(commits(&fake).is_empty());
+    }
+}
+
+#[test]
+fn nothing_is_committed_while_files_are_staged() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("message");
+    fake.state().git_waits = true;
+    screen.click("button:Stage b").press("ctrl-k ctrl-enter").click("button:Commit");
+    assert!(screen.sees("commit says:Staging…") && !screen.sees("work:Committing… 0 s"));
+    // The files are staged now, but the list does not show it yet.
+    fake.take_messages();
+    fake.state().git_waits = false;
+    fake.do_git_work();
+    fake.state().git_waits = true;
+    screen.cx.run_until_parked();
+    screen.press("ctrl-enter");
+    assert!(screen.sees("commit says:Staging…") && !screen.sees("work:Committing… 0 s"));
+    fake.state().git_waits = false;
+    fake.settle(&mut screen);
+    assert!(commits(&fake).is_empty() && !screen.sees("commit says:Staging…"));
+    screen.press("ctrl-enter");
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["message"]);
+    assert!(!screen.sees("button:Dismiss"));
+
+    // The same without anything staged before, and for a single change in the view of differences.
+    fake.change_repo(&mut screen, |own| {
+        own.files = vec![FileStatus { path: path("b"), staged: None, unstaged: Some(Modified) }];
+        *own.hunks(&path("b"), Side::Unstaged) = vec![hunk(0, 0, "+one"), hunk(9, 10, "+two")];
+    });
+    screen.press("alt-0 end down down down enter");
+    fake.settle(&mut screen);
+    fake.state().git_waits = true;
+    screen.click("button:Stage");
+    assert!(screen.sees("commit says:Staging…") && !screen.sees("button:Commit"));
+}
+
+/// Agents stage files and switch branches while the user writes.
+#[test]
+fn a_commit_of_something_else_than_what_is_shown_is_not_made() {
+    let agents: [fn(&mut Repo); 2] = [
+        |repo| repo.branch = "other".into(),
+        |repo| repo.files.push(FileStatus { path: path("agent"), staged: Some(Added), unstaged: None }),
+    ];
+    for agent in agents {
+        let (fake, mut screen) = open(repo());
+        screen.press("ctrl-k").type_text("message");
+        agent(fake.state().repo.as_mut().unwrap());
+        screen.press("ctrl-enter");
+        fake.settle(&mut screen);
+        assert!(commits(&fake).is_empty());
+        let text = "Nothing was committed, because the branch or what is staged has changed in the meantime. \
+            You see now what it is like.";
+        assert!(screen.sees(&format!("notice:{text}")) && !screen.sees("output:The commit was not made"));
+        message(&mut screen, "message");
+        assert!(screen.sees("branch:other") || screen.sees("change:Staged:agent:A"));
+        screen.press("ctrl-enter");
+        fake.settle(&mut screen);
+        assert_eq!(commits(&fake), ["message"], "now it was seen");
+    }
+}
+
+#[test]
+fn a_click_that_began_with_another_list_neither_stages_nor_commits() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("message");
+    let agent = |fake: &Fake, screen: &mut Screen, staged| {
+        let file = FileStatus { path: path("agent"), staged, unstaged: staged.xor(Some(Added)) };
+        fake.change_repo(screen, |repo| repo.files.push(file));
+    };
+    screen.click_during("button:Commit", |screen| agent(&fake, screen, Some(Added)));
+    fake.settle(&mut screen);
+    assert!(commits(&fake).is_empty());
+
+    let (fake, mut screen) = open(repo());
+    fake.change_repo(&mut screen, |repo| repo.files.remove(0).staged = None);
+    screen.press("alt-0").click_during("button:Stage all", |screen| agent(&fake, screen, None));
+    fake.settle(&mut screen);
+    assert!(screen.sees("group:Staged:0") && screen.sees("group:Changes:2"));
+    // The key too, on the button that has the keyboard.
+    screen.press("ctrl-k tab enter");
+    fake.change_repo(&mut screen, |repo| drop(repo.files.pop()));
+    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+    screen.cx.simulate_event(gpui::KeyUpEvent { keystroke });
+    fake.settle(&mut screen);
+    assert!(screen.sees("group:Staged:0") && screen.sees("group:Changes:1"));
+    screen.click("button:Stage all");
+    fake.settle(&mut screen);
+    assert!(screen.sees("group:Staged:1"));
+}
+
+#[test]
+fn shift_escape_hides_the_panel_from_everywhere_in_it() {
+    for keys in ["ctrl-k", "ctrl-k tab"] {
+        let (_, mut screen) = open(repo());
+        screen.press(keys).press("shift-escape");
+        assert!(!screen.sees("changes"), "{keys}");
+        screen.check_keyboard();
+    }
+}
+
+/// Both show the same folder, and there is one place for its message.
+#[test]
+fn a_window_takes_away_only_its_own_message() {
+    let state_dir = empty_folder("commit");
+    let fake = Fake::with_files(&[("a", "a")]);
+    fake.state().repo = Some(repo());
+    let other = Fake::with_files(&[("a", "a")]);
+    other.state().repo = Some(repo());
+    let mut first = fake.open(&state_dir);
+    let mut second = other.open(&state_dir);
+    fake.settle(&mut first);
+    first.press("ctrl-k").type_text("first");
+    second.press("ctrl-k").type_text("second");
+    second.kill();
+    first.press("ctrl-enter");
+    fake.settle(&mut first);
+    assert_eq!(commits(&fake), ["first"]);
+    message(&mut first, "");
+    first.kill();
+    let mut second = other.open(&state_dir);
+    message(second.press("alt-0"), "second");
+    // It came from there, so it is this window's own now.
+    second.press("ctrl-k ctrl-a backspace");
+    second.kill();
+    message(other.open(&state_dir).press("alt-0"), "");
+}
+
 /// A hook can take minutes.
 #[test]
 fn while_a_commit_is_under_way_the_window_works_on_and_says_how_long() {
@@ -265,9 +412,11 @@ fn the_output_takes_the_place_of_the_problems_until_it_is_closed() {
 fn a_long_output_is_cut_and_scrolls_with_the_keyboard() {
     let all: String = (0..5000).map(|number| format!("{number}\n")).collect();
     let (_, mut screen) = fail(&all);
-    let shown = format!("output says:… only the end is shown\n{}", &all[all.len() - 1 - 20_000..]);
+    let shown = format!("output says:… only the end is shown\n{}", &all[all.len() - 20_000..]);
     // Git's own spaces at the end are not taken off here.
     assert!(screen.sees(&shown));
+    let (_, mut screen) = fail(&"é".repeat(20_000));
+    assert!(screen.sees(&format!("output says:{}", "é".repeat(20_000))), "all of it is shown");
     let short: String = (0..100).map(|number| format!("{number}\n")).collect();
     let (_, mut screen) = fail(&short);
     let place = format!("output says:{short}");
@@ -369,12 +518,15 @@ fn unsaved_text_is_not_in_a_commit_and_that_is_said() {
     let (fake, mut screen) = open(repo());
     screen.double_click("tree:a");
     fake.work(&mut screen);
-    screen.type_text("1").press("ctrl-k");
+    let files = "files have changes that are not saved. They will not be in it.";
+    screen.press("ctrl-k");
+    assert!(screen.sees("button:Commit") && !screen.sees(&format!("commit says:0 {files}")));
+    screen.press("escape").type_text("1").press("ctrl-k");
     assert!(screen.sees("commit says:a has changes that are not saved. They will not be in it."));
     screen.press("alt-1").double_click("tree:b");
     fake.work(&mut screen);
     screen.type_text("1").press("alt-0");
-    assert!(screen.sees("commit says:2 files have changes that are not saved. They will not be in it."));
+    assert!(screen.sees(&format!("commit says:2 {files}")));
 }
 
 /// Agents stage and commit at any time.
@@ -412,6 +564,21 @@ fn closing_the_window_during_a_commit_asks_first() {
     screen.click("button:Close");
     assert!(!screen.is_open());
     assert_eq!(commits(&fake), [""; 0]);
+}
+
+/// Otherwise the answer to the question would close the window, and nobody would ask about the commit.
+#[test]
+fn no_commit_can_start_under_the_question_about_texts() {
+    let (fake, mut screen) = open(repo());
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    screen.type_text("1").press("ctrl-k").type_text("message");
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Commit").press("ctrl-enter tab tab tab ctrl-enter");
+    assert!(!screen.sees("work:Committing… 0 s"));
+    screen.click("button:Discard");
+    fake.settle(&mut screen);
+    assert!(!screen.is_open() && commits(&fake).is_empty());
 }
 
 #[test]

@@ -3,6 +3,9 @@
 //! The message is the user's text, so it must not get lost. Each edit is written at once to a file in the state folder, with one
 //! message for each folder. The field is only emptied after a commit with exactly this message was made.
 //!
+//! Agents stage files and switch branches meanwhile. So a commit takes along the stamp of what the panel shows, and Git makes it only
+//! if that is still so.
+//!
 //! A commit can take minutes, because Git runs the user's hooks, and signing may ask for a password. The window works on meanwhile
 //! and says how long it has been.
 
@@ -10,15 +13,17 @@ use crate::backend::Asked;
 use crate::button::{button, tooltip};
 use crate::document::{Document, explain, name_of};
 use crate::editor::{Edited, Editor};
+use crate::git::Status;
 use crate::keys::{self, ChangesPanel, LeavePanel, MakeCommit, WriteMessage};
 use crate::state_file;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use futures::channel::oneshot;
 use gpui::{App, Context, Div, Entity, Pixels, Task, Window, div, prelude::*, px, rgb};
-use protocol::{GitRequest, Request, Response, Side};
+use protocol::{Failure, GitRequest, Request, Response, Side};
 use std::{
     collections::BTreeMap,
+    mem,
     path::Path,
     time::{Duration, Instant},
 };
@@ -38,6 +43,8 @@ const ROW: Pixels = px(22.0);
 
 pub(crate) struct Commit {
     pub message: Entity<Editor>,
+    /// The message as this window has left it in the state folder. Another window may have put its own there since.
+    kept: String,
     /// When the commit that is under way was started.
     pub started: Option<Instant>,
     /// What the status bar says about the last commit, for a moment.
@@ -48,6 +55,7 @@ pub(crate) struct Commit {
 
 impl Commit {
     pub fn new(message: &str, cx: &mut Context<Workspace>) -> Self {
+        let kept = message.into();
         let message = cx.new(|cx| {
             let mut editor = Editor::new(Document::field(message), None, cx);
             editor.focus = editor.focus.tab_stop(true);
@@ -62,7 +70,7 @@ impl Commit {
             workspace.keep_message(cx);
         })
         .detach();
-        Self { message, started: None, made: None, clock: Task::ready(()) }
+        Self { message, kept, started: None, made: None, clock: Task::ready(()) }
     }
 
     /// What the status bar says.
@@ -102,12 +110,13 @@ impl Workspace {
 
     fn keep_message(&mut self, cx: &mut Context<Self>) {
         let (folder, message) = (self.tree.root.clone(), self.commit.message.read(cx).document.text());
+        let before = mem::replace(&mut self.commit.kept, message.clone());
         let kept = state_file::change(&self.state_dir, FILE, |messages: &mut BTreeMap<String, String>| {
-            if message.is_empty() {
-                messages.remove(&folder)
-            } else {
-                messages.insert(folder, message)
-            };
+            if !message.is_empty() {
+                messages.insert(folder, message);
+            } else if messages.get(&folder) == Some(&before) {
+                messages.remove(&folder);
+            }
         });
         if let Err(error) = kept {
             self.tell(format!("The commit message will be lost with this window: {error}"), cx);
@@ -125,12 +134,13 @@ impl Workspace {
             let focus = field.focus.clone();
             return window.focus(&focus, cx);
         }
-        let is_busy = self.commit.started.is_some() || self.backend.outbox.is_none();
+        let is_busy = self.commit.started.is_some() || self.git.is_moving() || self.backend.outbox.is_none();
+        let Some(Ok(Status { stamp: seen, .. })) = self.git.status else { return };
         if is_busy || self.changes.count(Side::Staged) == 0 {
             return; // The window says it.
         }
         let (send, receive) = oneshot::channel();
-        self.ask(Request::Git(GitRequest::Commit { message }), Asked::Once(send), cx);
+        self.ask(Request::Git(GitRequest::Commit { message, seen }), Asked::Once(send), cx);
         self.output = None;
         self.stop_closing(); // Or the window would close when a text is saved, and stop the commit.
         self.start_clock(cx);
@@ -140,6 +150,11 @@ impl Workspace {
                 workspace.commit.started = None;
                 match answer {
                     Ok(Ok(Response::Committed { id })) => workspace.commit_was_made(&id, state, cx),
+                    Ok(Err(Failure::Stale)) => {
+                        let text = "Nothing was committed, because the branch or what is staged has changed in the meantime. \
+                            You see now what it is like.";
+                        workspace.tell(text.into(), cx);
+                    }
                     Ok(Err(failure)) => workspace.show_output("The commit was not made", &explain(failure), cx),
                     Ok(Ok(_)) => {}
                     Err(_) => {
@@ -215,22 +230,46 @@ impl Workspace {
             .child(field.clone())
             .when(is_empty, |field| field.child(hint.p_1()));
         let (text, stages) = self.before_commit(cx);
-        let text = text.map(|text| {
-            div().debug_selector(|| format!("commit says:{text}")).text_color(rgb(theme.faint_text)).child(text)
-        });
+        let says = |text: &str| {
+            let name = format!("commit says:{text}");
+            div().debug_selector(|| name).text_color(rgb(theme.faint_text)).child(text.to_owned())
+        };
         let next = if stages {
-            button("stage all", "Stage all", cx)
-                .on_click(cx.listener(|workspace, _, _, cx| workspace.move_files(Side::Unstaged, None, cx)))
+            div().flex().child(button("stage all", "Stage all", cx).on_click(cx.listener(
+                |workspace, _, window, cx| {
+                    if workspace.changes.is_as_pressed() {
+                        workspace.move_files(Side::Unstaged, None, window, cx);
+                    }
+                },
+            )))
         } else {
             let hint = format!("Commit ({})", keys::shortcut(&MakeCommit, cx));
-            button("commit", "Commit", cx)
-                .tooltip(move |_, cx| tooltip(hint.clone(), cx))
-                .on_click(cx.listener(|workspace, _, window, cx| workspace.commit(&MakeCommit, window, cx)))
+            let commit = button("commit", "Commit", cx).tooltip(move |_, cx| tooltip(hint.clone(), cx)).on_click(
+                cx.listener(|workspace, _, window, cx| {
+                    if workspace.changes.is_as_pressed() {
+                        workspace.commit(&MakeCommit, window, cx);
+                    }
+                }),
+            );
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(commit)
+                .when(self.git.is_moving(), |next| next.child(says("Staging…")))
         };
         let next = self.commit.started.is_none().then_some(next);
         let part = div().key_context(keys::COMMIT).on_action(cx.listener(Self::leave_message));
+        let part = part.on_action(cx.listener(Self::hide_changes));
         let part = part.flex_none().flex().flex_col().gap_2().p_2().border_t_1().border_color(rgb(theme.border));
-        Some(part.child(field).children(text).children(next.map(|next| div().flex().child(next))))
+        let text = text.map(|text| says(&text));
+        Some(if stages {
+            // The button for the commit comes to the bottom as soon as everything is staged. A second click must not hit it, so there is
+            // only text in that place now.
+            part.child(field).children(next).children(text.map(|text| text.min_h(px(32.0))))
+        } else {
+            part.child(field).children(text).children(next)
+        })
     }
 
     /// Five rows, or fewer in a low window. With a longer message, the field grows until it has two fifths of the window.
@@ -254,7 +293,8 @@ impl Workspace {
         }
         if self.changes.count(Side::Staged) == 0 {
             let has_changes = self.changes.count(Side::Unstaged) > 0;
-            return (has_changes.then(|| "Nothing is staged for a commit yet.".into()), has_changes);
+            let text = if self.git.is_moving() { "Staging…" } else { "Nothing is staged for a commit yet." };
+            return (has_changes.then(|| text.into()), has_changes);
         }
         let paths = self.editors.iter().map(|editor| &editor.read(cx).document);
         let unsaved: Vec<_> = paths.filter(|document| document.is_unsaved()).filter_map(Document::path).collect();

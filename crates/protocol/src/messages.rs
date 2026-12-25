@@ -129,16 +129,26 @@ pub enum Response {
         branch: String,
         /// The files Git sees as changed.
         files: Vec<FileStatus>,
+        /// The stamp of all that a commit would depend on: the branch, its last commit and what is staged. To pass to
+        /// [`GitRequest::Commit`].
+        stamp: Stamp,
     },
+    /// The files that could not be moved to the other side, each with the reason. All others were.
+    LeftOut(Vec<(String, String)>),
     /// The changes in one file.
     Diff {
-        /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`].
+        /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`] and [`GitRequest::ApplyFile`].
         stamp: Stamp,
-        /// The changed parts, from top to bottom.
+        /// The changed parts, from top to bottom. If they have more than [`MOST_SHOWN_LINES`], they end soon after that.
         hunks: Vec<Hunk>,
     },
-    /// Where one file on disk differs from the last commit, from top to bottom.
-    ChangedLines(Vec<LineChange>),
+    /// Where one file on disk differs from the last commit.
+    ChangedLines {
+        /// The stamp of the file that was compared. `None` if there was nothing to compare.
+        stamp: Option<Stamp>,
+        /// The changes, from top to bottom.
+        changes: Vec<LineChange>,
+    },
     /// A commit was made.
     Committed {
         /// The new commit's hash.
@@ -390,7 +400,7 @@ pub enum GitRequest {
     /// Which files changed? Answered with `Status`. If the open folder is in no repository, that is `Unsupported`. In a bare
     /// repository, or in a folder `.git`, it is `Failed`.
     Status,
-    /// What changed in one file? Answered with `Diff`.
+    /// What changed in one file? Answered with `Diff`. If Git does not follow the file yet, all of it is one change.
     Diff {
         /// The file's path.
         path: String,
@@ -415,17 +425,30 @@ pub enum GitRequest {
         /// The chosen hunks, by their position in that diff.
         hunks: Vec<usize>,
     },
-    /// Move a whole file to the other side. Answered with `Done`.
+    /// Move all changes of a file that the user looks at to the other side. Answered with `Done`.
     ApplyFile {
         /// The file's path.
         path: String,
         /// Where its changes are now.
+        side: Side,
+        /// The stamp of the diff the user has seen. If it is another one by now, nothing happens.
+        diff: Stamp,
+    },
+    /// Move whole files to the other side, as they are by then. For files of which the user has seen only the names.
+    /// Answered with `LeftOut`.
+    ApplyFiles {
+        /// The paths of the files.
+        paths: Vec<String>,
+        /// Where their changes are now.
         side: Side,
     },
     /// Commit what is staged. Answered with `Committed`.
     Commit {
         /// The commit message.
         message: String,
+        /// The stamp of the `Status` the user has seen. If the branch, its last commit or what is staged is not like that any more,
+        /// this is refused as `Stale`. After that, the user's hooks may still change what is staged.
+        seen: Stamp,
     },
 }
 
@@ -497,6 +520,8 @@ pub struct HunkLine {
     pub kind: LineKind,
     /// The line, for showing only: bytes that are not valid Unicode became replacement marks.
     pub text: String,
+    /// Whether a line ending follows it. Only the last line of a file can be without one.
+    pub ends: bool,
 }
 
 /// What happened to a line.

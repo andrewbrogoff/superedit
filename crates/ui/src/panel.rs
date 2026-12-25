@@ -108,8 +108,11 @@ impl Workspace {
                 cx.notify();
             }));
         let commit = if self.changes.is_shown { self.render_commit(window, cx) } else { None };
+        let drawn = self.changes.version();
         let panel = div()
             .debug_selector(|| "panel".into())
+            .capture_any_mouse_down(cx.listener(move |workspace, _, _, _| workspace.changes.press(drawn)))
+            .capture_key_down(cx.listener(move |workspace, _, _, _| workspace.changes.press(drawn)))
             .on_action(cx.listener(Self::commit))
             .relative()
             .w(width)
@@ -119,7 +122,7 @@ impl Workspace {
             .border_r_1()
             .border_color(rgb(theme.border))
             .child(head.child(title).children(new_file))
-            .child(if self.tree.is_shown { self.render_tree(cx) } else { self.render_changes(cx) })
+            .child(if self.tree.is_shown { self.render_tree(cx) } else { self.render_changes(window, cx) })
             .children(commit)
             .child(edge);
         Some(panel)

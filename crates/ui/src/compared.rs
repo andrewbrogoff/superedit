@@ -7,12 +7,9 @@ use crate::document::difference;
 use crate::drawing::{CUT_OFF, DRAWN_CHARACTERS};
 use crate::editor::clip;
 use crate::highlight::{Highlighter, Language, Syntax};
-use protocol::{Hunk, HunkLine, LineKind};
+use protocol::{Hunk, LineKind};
 use std::ops::Range;
 use text::{Buffer, Edit};
-
-/// Git says this below the last line of a file, as if it were a line too.
-pub(crate) const NO_NEWLINE: &str = r"\ No newline at end of file";
 
 /// More code than this gets no colours, because the user would have to wait for them.
 const MOST_COLOURED: usize = 1 << 20;
@@ -53,14 +50,13 @@ pub(crate) fn rows(hunks: &[Hunk], path: &str, file: Option<&str>) -> Vec<Row> {
             Row { kind, hunk: index, old, new, text: text.into(), code, words: 0..0 }
         };
         rows.push(row(RowKind::Title, old, new, ""));
-        for (index, line) in hunk.lines.iter().enumerate() {
-            if is_no_newline(hunk, index) {
-                rows.push(row(RowKind::NoNewline, old, new, "The file ends here, without a line ending"));
-                continue;
-            }
+        for line in &hunk.lines {
             rows.push(row(RowKind::Line(line.kind), old, new, &line.text));
             old += u32::from(line.kind != LineKind::Added);
             new += u32::from(line.kind != LineKind::Removed);
+            if !line.ends {
+                rows.push(row(RowKind::NoNewline, old, new, "The file ends here, without a line ending"));
+            }
         }
         if let Some((old, new)) = rows[title..].iter().find(|row| is_change(row)).map(|row| (row.old, row.new)) {
             (rows[title].old, rows[title].new) = (old, new);
@@ -78,16 +74,6 @@ pub(crate) fn rows(hunks: &[Hunk], path: &str, file: Option<&str>) -> Vec<Row> {
     rows.chunk_by_mut(|one, other| is_change(one) && is_change(other)).for_each(compare);
     rows.iter_mut().for_each(cut);
     rows
-}
-
-/// Whether a line is only Git's remark about the one above it. A file could have a line like that, but hardly at its end.
-fn is_no_newline(hunk: &Hunk, index: usize) -> bool {
-    let line = &hunk.lines[index];
-    let goes_on = |other: &HunkLine| {
-        let is_same_version = other.kind == line.kind || [other.kind, line.kind].contains(&LineKind::Context);
-        is_same_version && other.text != NO_NEWLINE
-    };
-    index > 0 && line.text == NO_NEWLINE && !hunk.lines[index..].iter().any(goes_on)
 }
 
 fn is_change(row: &Row) -> bool {

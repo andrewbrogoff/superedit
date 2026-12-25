@@ -116,6 +116,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(CHANGES, "space", StageSelected, cx);
     bind_in(CHANGES, "secondary-enter", MakeCommit, cx);
     bind_in(COMMIT, "secondary-enter", MakeCommit, cx);
+    bind_in(COMMIT, "shift-escape", HidePanel, cx);
     // Nobody needs a tab in a commit message, and there is no other way to its button.
     let in_message = format!("{COMMIT} > {EDITOR}");
     bind_in(&in_message, "tab", NextButton, cx);

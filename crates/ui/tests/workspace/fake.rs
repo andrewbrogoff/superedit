@@ -13,10 +13,10 @@ use protocol::{
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io;
 use std::path::{MAIN_SEPARATOR_STR, Path};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::{io, mem};
 use ui::Link;
 
 pub const FOLDER: &str = if cfg!(windows) { "C:\\project" } else { "/project" };
@@ -68,23 +68,31 @@ pub struct Repo {
     pub changed_lines: BTreeMap<String, Vec<LineChange>>,
     /// What changed in each file, by its path and whether that is staged.
     pub diffs: BTreeMap<(String, bool), Vec<Hunk>>,
+    /// The names of the files that cannot be moved.
+    pub stuck: BTreeSet<String>,
     /// The messages of all commits.
     pub commits: Vec<String>,
     /// Git says this to everything.
     pub failure: Option<Failure>,
 }
 
-/// Makes a hunk from lines that start with ` `, `+` or `-`, as Git writes them.
-pub fn hunk(old_start: u32, new_start: u32, lines: &str) -> Hunk {
-    let line = |line: &str| {
+/// Makes a hunk from lines that start with ` `, `+` or `-`, as Git writes them. A line with a `\` says that the one above it does not
+/// end.
+pub fn hunk(old_start: u32, new_start: u32, text: &str) -> Hunk {
+    let mut lines: Vec<HunkLine> = Vec::new();
+    for line in text.split('\n') {
         let kind = match &line[..1] {
             "+" => LineKind::Added,
             "-" => LineKind::Removed,
+            "\\" => {
+                lines.last_mut().unwrap().ends = false;
+                continue;
+            }
             _ => LineKind::Context,
         };
-        HunkLine { kind, text: line[1..].into() }
-    };
-    Hunk { old_start, new_start, lines: lines.split('\n').map(line).collect() }
+        lines.push(HunkLine { kind, text: line[1..].into(), ends: true });
+    }
+    Hunk { old_start, new_start, lines }
 }
 
 struct Running {
@@ -155,6 +163,7 @@ impl Fake {
     /// The same, for a window that is not a [`Screen`]. `let_work` lets the interface do everything it can.
     pub fn work_with(&self, mut let_work: impl FnMut()) {
         let_work();
+        let mut steps = 0;
         while self.take_messages()
             | self.do_file_work()
             | self.do_git_work()
@@ -163,6 +172,8 @@ impl Fake {
             | self.tell(false)
         {
             let_work();
+            steps += 1;
+            assert!(steps < 5000, "the window and the backend never come to rest");
         }
     }
 
@@ -216,8 +227,8 @@ impl Fake {
         let Some(running) = state.running.as_mut().filter(|_| !state.git_waits) else { return false };
         let Some((id, request)) = running.git_work.pop_front() else { return false };
         let result = match (&mut state.repo, request) {
-            (Some(repo), request) => repo.answer(request),
-            (None, GitRequest::ChangedLines { .. }) => Ok(Response::ChangedLines(Vec::new())),
+            (Some(repo), request) => repo.answer(request, &state.disk),
+            (None, GitRequest::ChangedLines { .. }) => Ok(Response::ChangedLines { stamp: None, changes: Vec::new() }),
             (None, _) => Err(no_repository()),
         };
         let _ = running.send.try_send(ToUi::Response { id, result });
@@ -400,28 +411,56 @@ pub fn no_repository() -> Failure {
 }
 
 impl Repo {
-    fn answer(&mut self, request: GitRequest) -> Result<Response, Failure> {
+    /// What a commit would depend on.
+    fn stamp(&self) -> Stamp {
+        let staged: Vec<_> = self.files.iter().filter(|file| file.staged.is_some()).map(|file| &file.path).collect();
+        let hunks: Vec<_> = self.diffs.iter().filter(|((_, is_staged), _)| *is_staged).collect();
+        stamp(&format!("{} {} {staged:?} {hunks:?}", self.branch, self.commits.len()))
+    }
+
+    /// Moves all of a file to the other side. Doing it twice is harmless.
+    fn move_file(&mut self, path: &str, side: Side) {
+        let moved = mem::take(self.hunks(path, side));
+        self.hunks(path, if side == Side::Staged { Side::Unstaged } else { Side::Staged }).extend(moved);
+        for file in self.files.iter_mut().filter(|file| file.path == path) {
+            match side {
+                Side::Unstaged => {
+                    let moved = file.unstaged.take();
+                    let is_new = moved == Some(ChangeKind::Untracked);
+                    file.staged = if is_new { Some(ChangeKind::Added) } else { moved }.or(file.staged);
+                }
+                Side::Staged => {
+                    let moved = file.staged.take();
+                    let is_new = moved == Some(ChangeKind::Added);
+                    file.unstaged = if is_new { Some(ChangeKind::Untracked) } else { moved }.or(file.unstaged);
+                }
+            }
+        }
+    }
+
+    fn answer(&mut self, request: GitRequest, disk: &BTreeMap<String, String>) -> Result<Response, Failure> {
         if let Some(failure) = &self.failure {
             return Err(failure.clone());
         }
         match request {
-            GitRequest::Status => Ok(Response::Status { branch: self.branch.clone(), files: self.files.clone() }),
-            GitRequest::ChangedLines { path } => {
-                Ok(Response::ChangedLines(self.changed_lines.get(&path).cloned().unwrap_or_default()))
+            GitRequest::Status => {
+                let (branch, files) = (self.branch.clone(), self.files.clone());
+                Ok(Response::Status { branch, files, stamp: self.stamp() })
             }
-            GitRequest::ApplyFile { path, side } => {
-                let file = self.files.iter_mut().find(|file| file.path == path).expect("only what changed is moved");
-                match side {
-                    Side::Unstaged => {
-                        let is_new = file.unstaged == Some(ChangeKind::Untracked);
-                        file.staged = file.unstaged.take().map(|kind| if is_new { ChangeKind::Added } else { kind });
-                    }
-                    Side::Staged => {
-                        let is_new = file.staged == Some(ChangeKind::Added);
-                        file.unstaged =
-                            file.staged.take().map(|kind| if is_new { ChangeKind::Untracked } else { kind });
-                    }
+            GitRequest::ChangedLines { path } => Ok(Response::ChangedLines {
+                stamp: disk.get(&path).map(|text| stamp(text)),
+                changes: self.changed_lines.get(&path).cloned().unwrap_or_default(),
+            }),
+            GitRequest::ApplyFiles { paths, side } => {
+                let (stuck, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| self.stuck.contains(path));
+                paths.iter().for_each(|path| self.move_file(path, side));
+                Ok(Response::LeftOut(stuck.into_iter().map(|path| (path, "it is gone".into())).collect()))
+            }
+            GitRequest::ApplyFile { path, side, diff } => {
+                if stamp(&format!("{:?}", self.hunks(&path, side))) != diff {
+                    return Err(Failure::Stale);
                 }
+                self.move_file(&path, side);
                 Ok(Response::Done)
             }
             GitRequest::Diff { path, side } => {
@@ -447,7 +486,9 @@ impl Repo {
                 from.take_if(|_| is_empty);
                 Ok(Response::Done)
             }
-            GitRequest::Commit { message } => {
+            GitRequest::Commit { seen, .. } if seen != self.stamp() => Err(Failure::Stale),
+            GitRequest::Commit { message, .. } => {
+                self.diffs.retain(|(_, is_staged), _| !is_staged);
                 self.files.iter_mut().for_each(|file| file.staged = None);
                 self.files.retain(|file| file.unstaged.is_some());
                 self.commits.push(message);

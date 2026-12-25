@@ -74,16 +74,28 @@ fn every_kind_of_conflict_is_reported_and_staging_the_file_ends_it() {
     });
 }
 
+/// It stays in the folder, so it is a new file at the same time.
+#[test]
+fn a_file_that_git_was_told_to_forget_is_on_both_sides() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file name", "content\n");
+        sandbox.git(&["rm", "--quiet", "--cached", "file name"]);
+        let gone = (sandbox.path("file name"), Some(ChangeKind::Deleted), None);
+        assert_eq!(sandbox.status(), [gone, (sandbox.path("file name"), None, Some(ChangeKind::Untracked))]);
+        for side in [Side::Staged, Side::Unstaged] {
+            assert_eq!(sandbox.diff("file name", side).1[0].lines[0].text, "content");
+        }
+        sandbox.apply_hunks("file name", Side::Unstaged, &[0]);
+        assert_eq!(sandbox.status(), []);
+    });
+}
+
 #[test]
 fn a_file_outside_the_repository_is_refused() {
     isolated("", &[], |sandbox| {
         let path = sandbox.path("../plain");
-        for request in [
-            GitRequest::Diff { path: path.clone(), side: Side::Unstaged },
-            GitRequest::ApplyFile { path: path.clone(), side: Side::Unstaged },
-        ] {
-            assert!(sandbox.failure(request).contains("outside repository"));
-        }
+        assert!(sandbox.failure(GitRequest::Diff { path, side: Side::Unstaged }).contains("outside repository"));
+        assert!(sandbox.apply_files(&["../plain"], Side::Unstaged)[0].1.contains("outside repository"));
     });
 }
 
@@ -106,11 +118,13 @@ fn a_name_that_is_not_unicode_is_listed_and_never_mistaken_for_another() {
             for request in [
                 GitRequest::Diff { path: path.clone(), side },
                 GitRequest::ApplyHunks { path: path.clone(), side, diff: Stamp::of(b""), hunks: vec![0] },
-                GitRequest::ApplyFile { path: path.clone(), side },
+                GitRequest::ApplyFile { path: path.clone(), side, diff: Stamp::of(b"") },
             ] {
                 let refused = matches!(sandbox.run(request), Err(Failure::Unsupported(why)) if why.contains("Unicode"));
                 assert!(refused);
             }
+            let left = sandbox.apply_files(&[shown], side);
+            assert!(left[0].1.contains("Unicode"), "{left:?}");
         }
         assert_eq!(sandbox.status(), status);
     });
@@ -184,12 +198,12 @@ mod links {
             sandbox.commit("folder/file", "content\n");
             sandbox.write("folder/file", "new\n");
             symlink("folder", sandbox.root.join("link")).unwrap();
-            for request in [
-                GitRequest::Diff { path: sandbox.path("link/file"), side: Side::Unstaged },
-                GitRequest::ApplyFile { path: sandbox.path("link/file"), side: Side::Unstaged },
-            ] {
-                assert!(sandbox.failure(request).contains("link"));
-            }
+            let request = GitRequest::Diff { path: sandbox.path("link/file"), side: Side::Unstaged };
+            assert!(sandbox.failure(request).contains("link"));
+            assert!(sandbox.apply_files(&["link/file"], Side::Unstaged)[0].1.contains("link"));
+            // The user sees where it leads, and not what is there.
+            let lines = &sandbox.diff("link", Side::Unstaged).1[0].lines;
+            assert_eq!((lines[0].text.as_str(), lines.len()), ("folder", 1));
             sandbox.apply_file("link", Side::Unstaged);
             assert_eq!(sandbox.staged("link"), b"folder");
             // A link to another place is a changed line, and is staged like one.

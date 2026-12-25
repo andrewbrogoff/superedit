@@ -118,6 +118,15 @@ impl Screen {
         self
     }
 
+    /// Presses the mouse button on something, lets `change` happen, and releases it at the same place.
+    #[track_caller]
+    pub fn click_during(&mut self, name: &str, change: impl FnOnce(&mut Self)) {
+        let place = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        self.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
+        change(self);
+        self.cx.simulate_mouse_up(place, MouseButton::Left, Modifiers::none());
+    }
+
     /// Presses a key, and clicks on what is there until the window is drawn again.
     #[track_caller]
     pub fn press_and_click(&mut self, key: &'static str, name: &str) {

@@ -30,7 +30,7 @@ impl Workspace {
         // Some programs move the cursor, ring the bell or use colours.
         let is_shown = |character: &char| !character.is_control() || ['\n', '\t'].contains(character);
         let mut text: String = text.chars().filter(is_shown).collect();
-        if let Some((start, _)) = text.char_indices().rev().nth(MOST_CHARACTERS) {
+        if let Some((start, _)) = text.char_indices().rev().nth(MOST_CHARACTERS - 1).filter(|(start, _)| *start > 0) {
             text = format!("… only the end is shown\n{}", &text[start..]);
         }
         let focus = cx.focus_handle().tab_stop(true);

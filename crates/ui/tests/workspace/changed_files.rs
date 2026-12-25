@@ -7,6 +7,7 @@ use protocol::ChangeKind::{self, Added, Conflicted, Deleted, Modified, Untracked
 use protocol::{Event, Failure, FileStatus, GitRequest, Request, Side, ToBackend};
 use std::path::MAIN_SEPARATOR_STR;
 
+/// What Git says about a file in the open folder.
 pub fn file(name: &str, staged: Option<ChangeKind>, unstaged: Option<ChangeKind>) -> FileStatus {
     FileStatus { path: path(name), staged, unstaged }
 }
@@ -108,15 +109,23 @@ fn a_whole_group_moves_without_what_is_in_conflict() {
 }
 
 #[test]
-fn a_failure_is_told_and_ends_the_staging_of_a_group() {
-    let (fake, mut screen) = open(vec![file("a", None, Some(Modified)), file("b", None, Some(Modified))]);
-    let before = moves(&fake);
-    fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("fatal: index.lock exists".into()));
-    screen.click("button:Stage all");
-    fake.settle(&mut screen);
-    assert!(screen.sees("notice:a was not staged: fatal: index.lock exists"));
-    assert!(!screen.sees("notice:b was not staged: fatal: index.lock exists"));
-    assert_eq!(moves(&fake), before + 1);
+fn what_cannot_be_staged_is_told_and_does_not_stop_the_others() {
+    let cases: [(&[&str], &str); 4] = [
+        (&["b"], ""),
+        (&["b", "c"], ". Nor was c."),
+        (&["b", "c", "d", "e"], ". Nor were c, d, e."),
+        (&["b", "c", "d", "e", "f", "g"], ". Nor were c, d, e and 2 more."),
+    ];
+    for (stuck, others) in cases {
+        let files = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let (fake, mut screen) = open(files.map(|name| file(name, None, Some(Untracked))).to_vec());
+        fake.state().repo.as_mut().unwrap().stuck = stuck.iter().map(|name| path(name)).collect();
+        screen.click("button:Stage all");
+        fake.settle(&mut screen);
+        assert!(screen.sees(&format!("notice:b was not staged: it is gone{others}")), "{stuck:?}");
+        sees(&mut screen, &[&format!("group:Staged:{}", 8 - stuck.len()), "change:Staged:h:A", "change:Changes:b:A"]);
+        assert_eq!(moves(&fake), 1, "Git is asked once for all of them");
+    }
 
     let (fake, mut screen) = open(vec![file("a", Some(Modified), None)]);
     fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("no".into()));
@@ -125,9 +134,105 @@ fn a_failure_is_told_and_ends_the_staging_of_a_group() {
     assert!(screen.sees("notice:a was not unstaged: no"));
 }
 
+/// While the button is down, an agent changes a file, and another one is under the mouse.
+#[test]
+fn a_click_that_began_on_another_file_does_nothing() {
+    let (fake, mut screen) = open(vec![file("b", None, Some(Modified))]);
+    for name in ["button:Stage b", "change:Changes:b:M"] {
+        screen.click_during(name, |screen| {
+            fake.change_repo(screen, |repo| repo.files.insert(0, file("a", None, Some(Modified))));
+            assert!(screen.sees("change:Changes:a:M"));
+        });
+        fake.settle(&mut screen);
+        sees(&mut screen, &["group:Staged:0", "group:Changes:2"]);
+        assert!(!screen.sees("keyboard:change:Changes:a:M"));
+        fake.change_repo(&mut screen, |repo| drop(repo.files.remove(0)));
+    }
+    // The same file is still there, and what others do elsewhere does not matter.
+    screen.click_during("button:Stage b", |screen| {
+        fake.change_repo(screen, |repo| repo.files.push(file("c", None, Some(Modified))));
+    });
+    fake.settle(&mut screen);
+    sees(&mut screen, &["change:Staged:b:M", "change:Changes:c:M"]);
+
+    let before = moves(&fake);
+    screen.click_during("button:Stage all", |screen| {
+        fake.change_repo(screen, |repo| repo.files.push(file("d", None, Some(Modified))));
+    });
+    assert_eq!(moves(&fake), before);
+}
+
+#[test]
+fn a_conflict_that_still_has_its_marks_is_staged_only_after_a_question() {
+    let clash = || vec![file("a", None, Some(Conflicted))];
+    let marked = "one\n<<<<<<< HEAD\ntwo\n=======\nthree\n>>>>>>> agent\n";
+    for from_view in [false, true] {
+        let (fake, mut screen) = open(clash());
+        fake.write("a", Some(marked));
+        if from_view {
+            screen.press("down down down enter");
+            fake.settle(&mut screen);
+        }
+        let button = if from_view { "button:Stage file" } else { "button:Stage a" };
+        screen.click(button);
+        fake.settle(&mut screen);
+        assert!(screen.sees("question:Is the conflict in a solved?"));
+        screen.press_button();
+        fake.settle(&mut screen);
+        assert_eq!(moves(&fake), 0);
+        screen.click(button);
+        fake.settle(&mut screen);
+        screen.click("button:Stage");
+        fake.settle(&mut screen);
+        assert_eq!(moves(&fake), 1);
+        sees(&mut screen, &["change:Staged:a:!"]);
+    }
+    for text in [Some("a <<<<<<< b\n"), None] {
+        let (fake, mut screen) = open(clash());
+        fake.write("a", text);
+        screen.click("button:Stage a");
+        fake.settle(&mut screen);
+        assert!(!screen.sees("question:Is the conflict in a solved?"));
+        assert_eq!(moves(&fake), 1);
+    }
+}
+
+/// After `git rm --cached`, the file is gone on one side and new on the other.
+#[test]
+fn a_file_that_git_was_told_to_forget_can_be_opened_on_both_sides() {
+    let (fake, mut screen) = open(vec![file("a", Some(Deleted), None), file("a", None, Some(Untracked))]);
+    fake.change_repo(&mut screen, |_| {});
+    for (row, text) in [
+        ("change:Changes:a:A", "instead:This new file is empty, or it is not a text."),
+        ("change:Staged:a:D", "instead:This file is gone. It was empty, or not a text."),
+    ] {
+        screen.double_click(row);
+        fake.settle(&mut screen);
+        sees(&mut screen, &[text]);
+    }
+}
+
+/// Space works on the chosen file, so it must be in view.
+#[test]
+fn the_chosen_file_stays_in_view_when_others_come_above_it() {
+    let many = |last: &str| -> Vec<_> {
+        let names = (0..100).map(|number| format!("f{number:02}")).chain([last.into()]);
+        names.map(|name| file(&name, None, Some(Untracked))).collect()
+    };
+    let (fake, mut screen) = open(vec![file("m", None, Some(Untracked))]);
+    screen.press("down down down");
+    fake.change_repo(&mut screen, |repo| repo.files = many("m"));
+    sees(&mut screen, &["keyboard:change:Changes:m:A"]);
+    // Someone who works elsewhere looks at another part of the list, maybe.
+    screen.press("alt-insert");
+    fake.change_repo(&mut screen, |repo| repo.files = vec![file("m", None, Some(Untracked))]);
+    fake.change_repo(&mut screen, |repo| repo.files = many("m"));
+    assert!(!screen.sees("change:Changes:m:A"));
+}
+
 fn moves(fake: &Fake) -> usize {
     let is_move = |message: &&ToBackend| {
-        matches!(message, ToBackend::Request { body: Request::Git(GitRequest::ApplyFile { .. }), .. })
+        matches!(message, ToBackend::Request { body: Request::Git(GitRequest::ApplyFiles { .. }), .. })
     };
     fake.state().received.iter().filter(is_move).count()
 }
@@ -262,7 +367,7 @@ fn staging_asks_for_the_whole_file_on_its_side() {
     let (fake, mut screen) = open(vec![file("a", Some(Modified), Some(Modified))]);
     screen.press("down down space");
     fake.work(&mut screen);
-    let asked = GitRequest::ApplyFile { path: path("a"), side: Side::Staged };
+    let asked = GitRequest::ApplyFiles { paths: vec![path("a")], side: Side::Staged };
     let is_that = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::Git(request), .. } if *request == asked);
     assert!(fake.state().received.iter().any(is_that));
 }

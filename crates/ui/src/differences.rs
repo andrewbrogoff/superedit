@@ -3,8 +3,8 @@
 //! It shows what it is given and knows nothing about Git. Whoever fills it says what the buttons are called, and gets a [`Wish`] when
 //! the user presses one. So the same view can show a conflict, an older version, or what an agent did.
 //!
-//! What it shows can be replaced at any moment. Then the same lines stay in view, and the same line stays chosen. A click that was
-//! meant for the old content does nothing.
+//! What it shows can be replaced at any moment. Then the same lines stay in view, and the same line stays chosen. A click counts only
+//! for the content that was there when the button went down.
 
 use crate::button::{button, sign_button};
 use crate::compared::{Row, RowKind};
@@ -56,6 +56,8 @@ pub(crate) enum Wish {
 
 pub(crate) struct Differences {
     content: Rc<Content>,
+    /// What was drawn when a key or a mouse button went down last.
+    pressed: Option<Rc<Content>>,
     /// The row that the keyboard works on.
     chosen: usize,
     pub focus: FocusHandle,
@@ -72,6 +74,7 @@ impl Differences {
     pub fn new(content: Content, cx: &mut Context<Self>) -> Self {
         Self {
             content: Rc::new(content),
+            pressed: None,
             chosen: 0,
             focus: cx.focus_handle().tab_stop(true),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -89,7 +92,7 @@ impl Differences {
         let moved = find_again(&old.rows, top, &self.content.rows) as f32 - top as f32;
         base.set_offset(point(offset.x, (offset.y - ROW * moved).min(px(0.0))));
         self.chosen = find_again(&old.rows, self.chosen, &self.content.rows);
-        cx.notify();
+        self.scroll_sideways(0.0, cx); // The lines may be shorter now.
     }
 
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -179,10 +182,11 @@ fn find_again(old: &[Row], index: usize, new: &[Row]) -> usize {
     let Some(row) = old.get(index) else { return 0 };
     let is_title = row.kind == RowKind::Title;
     let line = old.get(index + usize::from(is_title)).unwrap_or(row);
-    let is_same = |other: &Row| {
-        (other.old == line.old || other.new == line.new) && other.kind == line.kind && other.text == line.text
-    };
-    match new.iter().position(is_same) {
+    let is_same = |other: &&Row| other.kind == line.kind && other.text == line.text;
+    let find = |is_there: &dyn Fn(&Row) -> bool| new.iter().position(|other| is_same(&other) && is_there(other));
+    // Lines above can have come or gone. Then one of the two numbers is another one, but a line that keeps both is a better match.
+    let both = find(&|other| (other.old, other.new) == (line.old, line.new));
+    match both.or_else(|| find(&|other| other.old == line.old || other.new == line.new)) {
         Some(found) if is_title => title(new, found).unwrap_or(found),
         Some(found) => found,
         None => {
@@ -229,7 +233,10 @@ impl Render for Differences {
 
 impl Differences {
     fn listen(&self, view: Div, cx: &mut Context<Self>) -> Div {
+        let (at_mouse_down, at_key_down) = (self.content.clone(), self.content.clone());
         view.debug_selector(|| "differences".into())
+            .capture_any_mouse_down(cx.listener(move |view, _, _, _| view.pressed = Some(at_mouse_down.clone())))
+            .capture_key_down(cx.listener(move |view, _, _, _| view.pressed = Some(at_key_down.clone())))
             .key_context(keys::DIFFERENCES)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::choose_above))
@@ -254,10 +261,13 @@ impl Differences {
             .on_click(cx.listener(|view, _, window, cx| view.previous_change(&PreviousChange, window, cx)));
         let next = sign_button("next", "Next change", Some(&NextChange), sign(ARROW_DOWN), false, cx)
             .on_click(cx.listener(|view, _, window, cx| view.next_change(&NextChange, window, cx)));
-        let whole = self
-            .content
-            .whole_button
-            .map(|name| button("whole", name, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Whole))));
+        let whole = self.content.whole_button.map(|name| {
+            button("whole", name, cx).on_click(cx.listener(|view, _, _, cx| {
+                if view.is_as_pressed() {
+                    cx.emit(Wish::Whole);
+                }
+            }))
+        });
         let open = button("open", "Open file", cx)
             .on_click(cx.listener(|view, _, window, cx| view.open_file(&OpenSelected, window, cx)));
         let head = div().h(px(36.0)).flex_none().flex().items_center().gap_2().pl(px(14.0)).pr(px(8.0));
@@ -279,7 +289,6 @@ impl Differences {
         let row = &content.rows[index];
         let has_keyboard = index == self.chosen && self.focus.is_focused(window);
         let label = self.label(row);
-        let (drawn, clicked) = (content.clone(), content.clone());
         div()
             .id(index)
             .debug_selector(|| format!("{}:{label}", if has_keyboard { "keyboard" } else { "row" }))
@@ -296,10 +305,9 @@ impl Differences {
                 let hunk = row.hunk;
                 let button = content.change_button.map(|name| {
                     let button = button("change", name, cx).py_0().line_height(px(18.0)).tab_stop(false);
-                    let drawn = drawn.clone();
                     button.on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation(); // Or the click would also choose the line.
-                        if view.is_drawn(&drawn) {
+                        if view.is_as_pressed() {
                             cx.emit(Wish::Change(hunk));
                         }
                     }))
@@ -313,7 +321,7 @@ impl Differences {
             })
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 window.focus(&view.focus, cx);
-                if !view.is_drawn(&clicked) {
+                if !view.is_as_pressed() {
                     return;
                 }
                 view.choose(index, cx);
@@ -323,9 +331,9 @@ impl Differences {
             }))
     }
 
-    /// Whether this is still what is shown. If a new content was not drawn yet, the user has not seen what a click would do.
-    fn is_drawn(&self, content: &Rc<Content>) -> bool {
-        Rc::ptr_eq(&self.content, content)
+    /// Whether the content is still what the user saw when they pressed something. Otherwise the click would do what they never saw.
+    fn is_as_pressed(&self) -> bool {
+        self.pressed.as_ref().is_some_and(|pressed| Rc::ptr_eq(pressed, &self.content))
     }
 
     /// What a screen reader says for a row. People count lines from one.

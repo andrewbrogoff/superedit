@@ -93,35 +93,45 @@ impl Repo {
     /// Git and signing never ask on a terminal. A hook that opens the terminal itself still can, unless the caller's process has none.
     ///
     /// A diff without hunks means that the file has no changes, or that they can only be staged as a whole:
-    /// a new file that Git does not follow yet, a binary file, a changed file mode, a file that became a link, or a conflict.
+    /// a binary file, a changed file mode, a file that became a link, or a conflict.
     pub fn run(&self, request: GitRequest) -> Result<Response, Failure> {
-        // The status shows a name that is not Unicode with a mark in it, and another file may really be called that.
-        if let GitRequest::Diff { path, .. } | GitRequest::ApplyHunks { path, .. } | GitRequest::ApplyFile { path, .. } =
-            &request
-            && path.contains(char::REPLACEMENT_CHARACTER)
-        {
-            return Err(Failure::Unsupported(format!("{path}: a name that may not be valid Unicode cannot be used")));
-        }
         match request {
-            GitRequest::Status => Ok(Response::Status { branch: self.branch()?, files: self.status()? }),
+            GitRequest::Status => {
+                let (branch, files, stamp) = self.status("--untracked-files=all")?;
+                Ok(Response::Status { branch, files, stamp })
+            }
             GitRequest::Diff { path, side } => {
-                let diff = self.diff(&path, side)?;
-                let hunks = changes(&diff).hunks.iter().map(|hunk| shown(hunk, side)).collect();
-                Ok(Response::Diff { stamp: Stamp::of(&diff), hunks })
+                let diff = self.shown_diff(&path, side)?;
+                let mut hunks = changes(&diff).hunks;
+                // Nobody sees the lines of a larger diff, and with all of them the message could be too large to send.
+                // Two of the lines can be Git's remark that a line ending is missing.
+                let mut room = MOST_SHOWN_LINES + 3;
+                for hunk in &mut hunks {
+                    hunk.lines.truncate(room);
+                    room -= hunk.lines.len();
+                }
+                Ok(Response::Diff {
+                    stamp: Stamp::of(&diff),
+                    hunks: hunks.iter().map(|hunk| shown(hunk, side)).collect(),
+                })
             }
-            GitRequest::ChangedLines { path } => self.changed_lines(&path).map(Response::ChangedLines),
+            GitRequest::ChangedLines { path } => self.changed_lines(&path),
             GitRequest::ApplyHunks { path, side, diff, hunks } => self.apply_hunks(&path, side, diff, &hunks),
-            GitRequest::ApplyFile { path, side } => {
-                let action: &[&str] = match side {
-                    // The folder took the place of a deleted file. Without `-u`, Git would also stage what is in the folder.
-                    Side::Unstaged if self.is_plain_folder(Path::new(&path)) => &[LITERAL, "add", "-u"],
-                    Side::Unstaged => &[LITERAL, "add"],
-                    Side::Staged => &[LITERAL, "reset"],
-                };
-                self.git(&[action, &["--", &path]].concat(), b"")?;
-                Ok(Response::Done)
+            GitRequest::ApplyFile { path, side, diff } => {
+                if Stamp::of(&self.shown_diff(&path, side)?) != diff {
+                    return Err(Failure::Stale);
+                }
+                self.move_file(&path, side)
             }
-            GitRequest::Commit { message } => {
+            GitRequest::ApplyFiles { paths, side } => {
+                let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+                Ok(Response::LeftOut(self.move_files(&paths, side)))
+            }
+            GitRequest::Commit { message, seen } => {
+                let (.., now) = self.status("--untracked-files=no")?;
+                if now != seen {
+                    return Err(Failure::Stale);
+                }
                 // Without `--cleanup`, a user setting could remove lines that start with `#`.
                 let commit = ["-c", "i18n.commitEncoding=UTF-8", "commit", "--cleanup=whitespace", "--file=-"];
                 self.git(&commit, message.as_bytes())?;
@@ -131,29 +141,47 @@ impl Repo {
         }
     }
 
-    fn branch(&self) -> Result<String, Failure> {
-        // Unlike `symbolic-ref --short`, this does not change the name if a tag has the same one.
-        let branch = first_line(&self.git(&["branch", "--show-current"], b"")?)?;
-        if branch.is_empty() { first_line(&self.git(&["rev-parse", "--short", "HEAD"], b"")?) } else { Ok(branch) }
-    }
-
-    fn status(&self) -> Result<Vec<FileStatus>, Failure> {
-        let listing = self.git(&["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], b"")?;
-        // Each entry is the staged change, the unstaged change, a space, the path and a zero byte: `M  src/main.rs\0`.
-        let entries = listing.split(|byte| *byte == 0).filter(|entry| !entry.is_empty());
-        Ok(entries
-            .map(|entry| {
-                let (staged, unstaged) = match (entry[0], entry[1]) {
-                    (b'U', _) | (_, b'U') | (b'A', b'A') | (b'D', b'D') => (None, Some(ChangeKind::Conflicted)),
-                    (b'?', _) => (None, Some(ChangeKind::Untracked)),
-                    (staged, unstaged) => (change_kind(staged), change_kind(unstaged)),
-                };
-                // Going through the components gives Windows its own separators; Git always prints `/`.
-                let path = self.root.join(&*String::from_utf8_lossy(&entry[3..]));
-                let path = path.components().collect::<PathBuf>().to_string_lossy().into_owned();
-                FileStatus { path, staged, unstaged }
-            })
-            .collect())
+    /// Asks for the branch, the files that changed, and the stamp of what a commit would depend on. One call of Git answers all of it,
+    /// so the parts fit together.
+    fn status(&self, untracked: &str) -> Result<(String, Vec<FileStatus>, Stamp), Failure> {
+        let options = ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--no-renames", untracked];
+        let listing = self.git(&options, b"")?;
+        let (mut branch, mut files, mut seen) = (String::new(), Vec::new(), Vec::new());
+        // Each entry ends with a zero byte. The last field can have spaces in it: the name of the branch, or the path of a file.
+        for entry in listing.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+            let field_count = match entry[0] {
+                b'1' => 9, // `1 M. N... <mode in the commit> <staged> <in the folder> <hash in the commit> <staged> src/main.rs`
+                b'u' => 11, // The same for a conflict, with one more mode and hash.
+                b'#' => 3, // `# branch.head main`
+                _ => 2,    // `? new.rs`
+            };
+            let fields: Vec<_> = entry.splitn(field_count, |byte| *byte == b' ').collect();
+            let last = String::from_utf8_lossy(fields[fields.len() - 1]);
+            let (staged, unstaged) = match (entry[0], fields[1]) {
+                (b'#', name) => {
+                    if [&b"branch.oid"[..], b"branch.head"].contains(&name) {
+                        seen.extend([entry, b"\0"].concat());
+                    }
+                    if name == b"branch.head" {
+                        branch = last.into_owned();
+                    }
+                    continue;
+                }
+                (b'1', state) => (change_kind(state[0]), change_kind(state[1])),
+                (b'u', _) => (None, Some(ChangeKind::Conflicted)),
+                _ => (None, Some(ChangeKind::Untracked)),
+            };
+            if staged.is_some() {
+                seen.extend([&fields[1][..1], fields[4], fields[7], fields[8], b"\0"].join(&b' '));
+            }
+            // Going through the components gives Windows its own separators; Git always prints `/`.
+            let path = self.root.join(&*last).components().collect::<PathBuf>().to_string_lossy().into_owned();
+            files.push(FileStatus { path, staged, unstaged });
+        }
+        if branch == "(detached)" {
+            branch = first_line(&self.git(&["rev-parse", "--short", "HEAD"], b"")?)?;
+        }
+        Ok((branch, files, Stamp::of(&seen)))
     }
 
     /// Returns the diff that, when applied to what is staged, moves the file's changes to the other side.
@@ -168,16 +196,28 @@ impl Repo {
         self.compare(path, direction)
     }
 
-    fn changed_lines(&self, path: &str) -> Result<Vec<LineChange>, Failure> {
+    /// The same, for the user to look at. Git has no diff for a file that it does not follow yet, but the user wants to see that too.
+    fn shown_diff(&self, path: &str, side: Side) -> Result<Vec<u8>, Failure> {
+        // The status shows a name that is not Unicode with a mark in it, and another file may really be called that.
+        if let Some(reason) = unusable(path) {
+            return Err(Failure::Unsupported(format!("{path}: {reason}")));
+        }
+        let diff = self.diff(path, side)?;
+        let is_new = || self.git(&[LITERAL, "ls-files", "-z", "--", path], b"").map(|followed| followed.is_empty());
+        if side == Side::Unstaged && diff.is_empty() && is_new()? { Ok(all_new(path)) } else { Ok(diff) }
+    }
+
+    fn changed_lines(&self, path: &str) -> Result<Response, Failure> {
+        let nothing = Ok(Response::ChangedLines { stamp: None, changes: Vec::new() });
         // With a link, the user sees the text of the file that it leads to, but Git compares where it leads. And reading a pipe
         // could wait for ever. A file that has grown too large for the editor, such as a log, could take all memory.
         if !fs::symlink_metadata(path).is_ok_and(|file| file.is_file() && file.len() <= MAX_BYTES as u64) {
-            return Ok(Vec::new());
+            return nothing;
         }
         // For the editor, a carriage return alone ends a line too. For Git it does not, so its numbers would name other lines.
         let text = fs::read(path).map_err(failed)?;
         if text.split(|byte| *byte == b'\r').skip(1).any(|rest| !rest.starts_with(b"\n")) {
-            return Ok(Vec::new());
+            return nothing;
         }
         let last_commit = match self.git(&["rev-parse", "--verify", "--quiet", "HEAD"], b"") {
             Ok(_) => "HEAD".into(),
@@ -192,14 +232,18 @@ impl Repo {
         let patch = Patch::parse(&diff).unwrap_or_default();
         // The user told Git to forget the file, or it has gone by now. In both cases there are no lines to mark.
         if patch.header.iter().any(|line| line.starts_with(b"deleted file mode ")) {
-            return Ok(Vec::new());
+            return nothing;
         }
         let change = |hunk: &RawHunk<'_>| {
             let (added, removed) = (hunk.new.count, hunk.old.count);
             // Git counts from 1. Where lines are only removed, it names the line above.
             LineChange { start: hunk.new.start.saturating_sub(u32::from(added > 0)), added, removed }
         };
-        Ok(patch.hunks.iter().map(change).collect())
+        // An agent may have written the file while Git read it. Then nobody knows which text the lines belong to.
+        if fs::read(path).map_err(failed)? != text {
+            return Err(Failure::Stale);
+        }
+        Ok(Response::ChangedLines { stamp: Some(Stamp::of(&text)), changes: patch.hunks.iter().map(change).collect() })
     }
 
     /// Runs `git diff` for one file.
@@ -218,7 +262,7 @@ impl Repo {
     }
 
     fn apply_hunks(&self, path: &str, side: Side, seen: Stamp, chosen: &[usize]) -> Result<Response, Failure> {
-        let diff = self.diff(path, side)?;
+        let diff = self.shown_diff(path, side)?;
         if Stamp::of(&diff) != seen {
             return Err(Failure::Stale);
         }
@@ -227,6 +271,10 @@ impl Repo {
         // Without hunks, Git would still act on the header, and stage a new file as an empty one.
         if patch.hunks.is_empty() {
             return Ok(Response::Done);
+        }
+        // Git did not make this diff. Its only change is the whole file.
+        if patch.header.is_empty() {
+            return self.move_file(path, side);
         }
         // The user chose lines. A changed file mode was not on the screen.
         patch.header.retain(|line| !line.starts_with(b"old mode ") && !line.starts_with(b"new mode "));
@@ -237,6 +285,49 @@ impl Repo {
         }
         self.git(&["apply", "--cached", "--whitespace=nowarn"], &patch.to_bytes())?;
         Ok(Response::Done)
+    }
+
+    /// Moves whole files to the other side. Returns those that could not be moved, each with the reason.
+    fn move_files(&self, paths: &[&str], side: Side) -> Vec<(String, String)> {
+        // A folder that took the place of a deleted file. Without `-u`, Git would also stage what is in the folder.
+        let is_folder = |path: &str| side == Side::Unstaged && self.is_plain_folder(Path::new(path));
+        let (folders, files): (Vec<&str>, Vec<&str>) = paths.iter().partition(|path| is_folder(path));
+        let mut left = Vec::new();
+        self.move_each(&folders, &["add", "-u"], &mut left);
+        self.move_each(&files, if side == Side::Staged { &["reset"] } else { &["add"] }, &mut left);
+        left
+    }
+
+    fn move_file(&self, path: &str, side: Side) -> Result<Response, Failure> {
+        self.move_files(&[path], side).pop().map_or(Ok(Response::Done), |(_, reason)| Err(Failure::Failed(reason)))
+    }
+
+    /// Calls Git once for all files, which takes all of them or none. An agent can delete a new file at any moment, and then Git refuses.
+    /// So both halves are tried again.
+    fn move_each(&self, paths: &[&str], action: &[&str], left: &mut Vec<(String, String)>) {
+        // After more than so many, it is not about the files. Such as when another Git holds the lock.
+        const MOST_FAILURES: usize = 10;
+        if paths.is_empty() {
+            return;
+        }
+        let is_there = |path: &str| fs::symlink_metadata(path).is_ok();
+        if let Some((_, reason)) = left.iter().filter(|(path, _)| is_there(path)).nth(MOST_FAILURES) {
+            let reason = reason.clone();
+            return left.extend(paths.iter().map(|path| (path.to_string(), reason.clone())));
+        }
+        let options = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+        let result = match paths.iter().find_map(|path| unusable(path)) {
+            Some(reason) => Err(failed(reason)),
+            None => self.git(&[&[LITERAL], action, &options].concat(), paths.join("\0").as_bytes()),
+        };
+        let Err(Failure::Failed(failure)) = result else { return };
+        match paths {
+            [path] if !is_there(path) && failure.contains("did not match any file") => {
+                left.push((path.to_string(), "it is gone".into()));
+            }
+            [path] => left.push((path.to_string(), failure)),
+            _ => paths.chunks(paths.len().div_ceil(2)).for_each(|half| self.move_each(half, action, left)),
+        }
     }
 
     /// Whether this is a folder that Git sees as one, and not as a link or as a repository of its own.
@@ -311,12 +402,40 @@ fn first_line(printed: &[u8]) -> Result<String, Failure> {
 
 fn change_kind(letter: u8) -> Option<ChangeKind> {
     match letter {
-        b' ' => None,
+        b'.' => None,
         b'A' => Some(ChangeKind::Added),
         b'D' => Some(ChangeKind::Deleted),
         // The others are `M`, and `T` for a file that became a link or the reverse.
         _ => Some(ChangeKind::Modified),
     }
+}
+
+/// Why Git cannot be asked about a file.
+fn unusable(path: &str) -> Option<&'static str> {
+    // The status shows a name that is not Unicode with a mark in it, and another file may really be called that.
+    path.contains(char::REPLACEMENT_CHARACTER).then_some("a name that may not be valid Unicode cannot be used")
+}
+
+/// The diff of a file that Git does not follow yet: all lines are new. Not a diff if there is nothing to read in it. Of a link, Git
+/// keeps where it leads.
+fn all_new(path: &str) -> Vec<u8> {
+    let content = match fs::symlink_metadata(path) {
+        Ok(file) if file.is_symlink() => fs::read_link(path).map(|target| target.into_os_string().into_encoded_bytes()),
+        Ok(file) if file.is_file() && file.len() <= MAX_BYTES as u64 => fs::read(path),
+        _ => Ok(Vec::new()), // It is a repository of its own, a very large file, or gone by now.
+    };
+    let content = content.unwrap_or_default();
+    // There are no lines to show, but another picture must not look the same to a stamp.
+    if content.is_empty() || content.contains(&0) {
+        return format!("{:?}", Stamp::of(&content)).into_bytes();
+    }
+    let lines = content.split_inclusive(|byte| *byte == b'\n');
+    let mut diff = format!("@@ -0,0 +{} @@\n", Span { start: 1, count: lines.clone().count() as u32 }).into_bytes();
+    lines.for_each(|line| diff.extend([b"+", line].concat()));
+    if !content.ends_with(b"\n") {
+        diff.extend(b"\n\\ No newline at end of file\n");
+    }
+    diff
 }
 
 /// Takes a diff apart into the changes that the user can stage, each a hunk of its own.
@@ -332,19 +451,20 @@ fn changes(diff: &[u8]) -> Patch<'_> {
 
 /// Turns a hunk into what the interface shows.
 fn shown(hunk: &RawHunk<'_>, side: Side) -> Hunk {
-    let mut kind = LineKind::Context;
-    let mut lines = Vec::new();
+    let mut lines: Vec<HunkLine> = Vec::new();
     for line in &hunk.lines {
-        kind = match line[0] {
-            b' ' => LineKind::Context,
-            b'+' => LineKind::Added,
-            b'-' => LineKind::Removed,
-            // "\ No newline at end of file" is about the line above it, so it is shown as part of that.
-            _ => kind,
+        let kind = match (line[0], lines.last_mut()) {
+            // "\ No newline at end of file" is about the line above it.
+            (b'\\', Some(last)) => {
+                last.ends = false;
+                continue;
+            }
+            (b'+', _) => LineKind::Added,
+            (b'-', _) => LineKind::Removed,
+            _ => LineKind::Context,
         };
-        let text = line.strip_suffix(b"\n").unwrap_or(line);
-        let text = if text[0] == b'\\' { text } else { &text[1..] };
-        lines.push(HunkLine { kind, text: String::from_utf8_lossy(text).into_owned() });
+        let text = line[1..].strip_suffix(b"\n").unwrap_or(&line[1..]);
+        lines.push(HunkLine { kind, text: String::from_utf8_lossy(text).into_owned(), ends: true });
     }
     let mut shown = Hunk { old_start: hunk.old.lines_above(), new_start: hunk.new.lines_above(), lines };
     if side == Side::Staged {

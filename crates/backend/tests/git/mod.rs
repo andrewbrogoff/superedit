@@ -101,18 +101,39 @@ impl Home {
 
 pub fn status(interface: &mut Interface) -> (String, Vec<FileStatus>) {
     match interface.ask(Request::Git(GitRequest::Status)) {
-        Ok(Response::Status { branch, files }) => (branch, files),
+        Ok(Response::Status { branch, files, .. }) => (branch, files),
         other => panic!("{other:?}"),
     }
 }
 
-fn changed_lines(interface: &mut Interface, file: &Path) -> Result<Response, Failure> {
-    interface.ask(Request::Git(GitRequest::ChangedLines { path: text_of(file) }))
+fn changed_lines(interface: &mut Interface, file: &Path) -> Result<Vec<LineChange>, Failure> {
+    lines_of(interface.ask(Request::Git(GitRequest::ChangedLines { path: text_of(file) })))
 }
 
-fn marks(changes: &[(u32, u32, u32)]) -> Result<Response, Failure> {
+fn lines_of(answer: Result<Response, Failure>) -> Result<Vec<LineChange>, Failure> {
+    match answer? {
+        Response::ChangedLines { changes, .. } => Ok(changes),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn marks(changes: &[(u32, u32, u32)]) -> Result<Vec<LineChange>, Failure> {
     let change = |&(start, added, removed): &(u32, u32, u32)| LineChange { start, added, removed };
-    Ok(Response::ChangedLines(changes.iter().map(change).collect()))
+    Ok(changes.iter().map(change).collect())
+}
+
+/// Stages all of a file.
+pub fn stage(interface: &mut Interface, file: &Path) {
+    let request = GitRequest::ApplyFiles { paths: vec![text_of(file)], side: Side::Unstaged };
+    assert_eq!(interface.ask(Request::Git(request)), Ok(Response::LeftOut(vec![])));
+}
+
+/// The request to commit what is staged now.
+pub fn commit_request(interface: &mut Interface) -> Request {
+    match interface.ask(Request::Git(GitRequest::Status)) {
+        Ok(Response::Status { stamp, .. }) => Request::Git(GitRequest::Commit { message: "slow".into(), seen: stamp }),
+        other => panic!("{other:?}"),
+    }
 }
 
 fn modified(file: &Path) -> FileStatus {
@@ -370,9 +391,9 @@ fn slow_hook() {
 
     let (child, mut interface) = home.backend();
     interface.open(&folder, true);
-    let file = GitRequest::ApplyFile { path: text_of(&folder.join("file")), side: Side::Unstaged };
-    assert_eq!(interface.ask(Request::Git(file)), Ok(Response::Done));
-    let commit = interface.request(Request::Git(GitRequest::Commit { message: "slow".into() }));
+    stage(&mut interface, &folder.join("file"));
+    let commit = commit_request(&mut interface);
+    let commit = interface.request(commit);
     let lines = interface.request(Request::Git(GitRequest::ChangedLines { path: text_of(&folder.join("file")) }));
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
 
@@ -385,7 +406,7 @@ fn slow_hook() {
     let answer = interface.answer(commit);
     assert!(matches!(answer, Ok(Response::Committed { .. })), "{answer:?}");
     // It was asked before the commit was made, and answered after it.
-    assert_eq!(interface.answer(lines), marks(&[]));
+    assert_eq!(lines_of(interface.answer(lines)), marks(&[]));
     end(child, interface);
 }
 

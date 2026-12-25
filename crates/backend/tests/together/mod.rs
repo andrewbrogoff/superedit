@@ -3,9 +3,9 @@
 use crate::debug::{accept, expect_end, failed, fake_with_program, is_end, launch, stack};
 use crate::end;
 use crate::fake_server::{Fake, fake_servers};
-use crate::git::{Home, make_hook_slow, status};
+use crate::git::{Home, commit_request, make_hook_slow, stage, status};
 use crate::support::{Interface, saved, text_of};
-use protocol::{Event, Failure, GitRequest, LanguageAsk, Place, Request, Response, Side, Snapshot, ToBackend};
+use protocol::{Event, Failure, GitRequest, LanguageAsk, Place, Request, Response, Snapshot, ToBackend};
 use serde_json::{Value, json};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -67,9 +67,9 @@ fn busy(name: &str) -> Busy {
 
     make_hook_slow(&project);
     fs::write(project.join("file"), "changed\n").unwrap();
-    let file = GitRequest::ApplyFile { path: text_of(&project.join("file")), side: Side::Unstaged };
-    assert_eq!(interface.ask(Request::Git(file)), Ok(Response::Done));
-    let commit = interface.request(Request::Git(GitRequest::Commit { message: "slow".into() }));
+    stage(&mut interface, &project.join("file"));
+    let commit = commit_request(&mut interface);
+    let commit = interface.request(commit);
     // The watcher tells what the hook does.
     interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if path.ends_with("started")));
     answer_completion(&mut interface);

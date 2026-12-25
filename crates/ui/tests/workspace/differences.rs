@@ -6,13 +6,8 @@ use crate::picture::Glyph;
 use crate::screen::{Screen, empty_folder};
 use crate::themes::Window;
 use protocol::ChangeKind::{self, Added, Conflicted, Deleted, Modified, Untracked};
-use protocol::{Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineKind, Request, Side, ToBackend};
+use protocol::{Event, Failure, FileStatus, GitRequest, Hunk, Request, Side, ToBackend};
 use ui::Choice;
-
-/// What Git says below a last line without a line ending.
-fn no_newline(kind: LineKind) -> HunkLine {
-    HunkLine { kind, text: r"\ No newline at end of file".into() }
-}
 
 fn status(unstaged: Option<ChangeKind>) -> FileStatus {
     FileStatus { path: path("a.rs"), staged: None, unstaged }
@@ -136,6 +131,63 @@ fn what_was_not_seen_is_not_staged() {
     assert_eq!(moves(&fake).len(), 2, "now it was seen");
 }
 
+/// Git would take the file as it is by then.
+#[test]
+fn a_whole_file_that_was_not_seen_is_not_staged_either() {
+    for (side, buttons) in [(Side::Unstaged, ["Stage file", "staged"]), (Side::Staged, ["Unstage file", "unstaged"])] {
+        let (fake, mut screen) = open(two_hunks());
+        if side == Side::Staged {
+            screen.click("button:Stage file");
+            fake.settle(&mut screen);
+            screen.press("alt-0 up enter");
+            fake.settle(&mut screen);
+        }
+        let new = vec![hunk(0, 0, "+agent")];
+        *fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), side) = new.clone();
+        screen.click(&format!("button:{}", buttons[0]));
+        fake.settle(&mut screen);
+        let reason = "it has changed in the meantime. You see now what it is like";
+        assert!(screen.sees(&format!("notice:Nothing of a.rs was {}: {reason}", buttons[1])));
+        sees(&mut screen, &["row:new line 1: agent"]);
+        assert_eq!(*fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), side), new);
+        screen.click(&format!("button:{}", buttons[0]));
+        fake.settle(&mut screen);
+        assert!(fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), side).is_empty(), "now it was seen");
+    }
+}
+
+/// While the button is down, an agent changes the file. The new content was not there when the user decided.
+#[test]
+fn a_click_that_began_with_another_content_does_nothing() {
+    let (fake, mut screen) = open(two_hunks());
+    for name in ["button:Stage", "button:Stage file", "row:line 1: one"] {
+        screen.click_during(name, |screen| {
+            fake.change_repo(screen, |repo| {
+                *repo.hunks(&path("a.rs"), Side::Unstaged) = vec![hunk(0, 0, " one\n+agent"), hunk(40, 41, "+agent")];
+            });
+            sees(screen, &["row:new line 2: agent"]);
+        });
+        fake.settle(&mut screen);
+        let chosen = if name.starts_with("row") { "keyboard:Change 1 of 2, line 2" } else { "row:new line 2: agent" };
+        sees(&mut screen, &[chosen]);
+        assert!(moves(&fake).is_empty() && !screen.sees("change:Staged:a.rs:M"), "{name}");
+        fake.change_repo(&mut screen, |repo| *repo.hunks(&path("a.rs"), Side::Unstaged) = two_hunks());
+        screen.press("pageup pageup");
+    }
+    // Another file comes in the place of this one.
+    fake.change_repo(&mut screen, |repo| {
+        repo.files.push(FileStatus { path: path("b.rs"), staged: None, unstaged: Some(Added) });
+        *repo.hunks(&path("b.rs"), Side::Unstaged) = vec![hunk(0, 0, "+b")];
+    });
+    screen.click_during("button:Stage file", |screen| {
+        screen.press("alt-0 down enter");
+        fake.settle(screen);
+        sees(screen, &["front:b.rs (changes)"]);
+    });
+    fake.settle(&mut screen);
+    assert!(!screen.sees("change:Staged:a.rs:M") && !screen.sees("change:Staged:b.rs:A"));
+}
+
 #[test]
 fn a_failure_is_told_and_the_button_works_again() {
     let (fake, mut screen) = open(two_hunks());
@@ -156,9 +208,7 @@ fn the_whole_file_is_staged_with_its_button() {
     let (fake, mut screen) = open(two_hunks());
     screen.click("button:Stage file");
     fake.settle(&mut screen);
-    let asked = GitRequest::ApplyFile { path: path("a.rs"), side: Side::Unstaged };
-    let is_that = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::Git(request), .. } if *request == asked);
-    assert!(fake.state().received.iter().any(is_that));
+    sees(&mut screen, &["instead:Everything in this file is staged or committed.", "change:Staged:a.rs:M"]);
 }
 
 #[test]
@@ -191,6 +241,60 @@ fn keys_go_from_change_to_change_and_to_the_file() {
     sees(&mut screen, &["caret:43:1"]);
     screen.click("tab:a.rs (changes)").press("pageup");
     sees(&mut screen, &["keyboard:Change 1 of 2, line 2"]);
+}
+
+/// The numbers in the view are those of what is staged. The file can have more changes above.
+#[test]
+fn from_what_is_staged_it_goes_to_the_line_in_the_file_as_it_is_now() {
+    let text: String = (1..60).map(|number| format!("line {number}\n")).collect();
+    let newer = [
+        (vec![], 10),
+        (vec![hunk(0, 0, "+a\n+b\n x")], 12),
+        (vec![hunk(0, 0, "-a\n x\n-b\n+c\n+d\n+e")], 11),
+        // It is among the unchanged lines of a change.
+        (vec![hunk(8, 8, "+a\n x\n x")], 11),
+        (vec![hunk(8, 8, " x\n x\n+a")], 10),
+        // It is gone, and others may have taken its place.
+        (vec![hunk(8, 8, "-a\n-b\n-c\n x")], 9),
+        (vec![hunk(9, 9, "-a\n+b")], 10),
+        (vec![hunk(1, 1, "+a\n x"), hunk(20, 21, "+a\n x")], 11),
+        (vec![hunk(1, 1, "+a\n x"), hunk(5, 6, "+a\n+b\n x")], 13),
+    ];
+    for (newer, line) in newer {
+        let status = FileStatus { path: path("a.rs"), staged: Some(Modified), unstaged: Some(Modified) };
+        let (fake, mut screen) = open_with(&text, status, newer.clone());
+        fake.change_repo(&mut screen, |repo| {
+            *repo.hunks(&path("a.rs"), Side::Staged) = vec![hunk(9, 9, "-old\n+new")];
+        });
+        screen.press("up enter");
+        fake.settle(&mut screen);
+        sees(&mut screen, &["front:a.rs (staged)", "row:new line 10: new"]);
+        // Also while Git has no time for a question.
+        fake.state().git_waits = true;
+        screen.press("down down enter");
+        fake.work(&mut screen);
+        sees(&mut screen, &["front:a.rs", &format!("caret:{line}:1")]);
+        assert!(newer.len() < 3, "{newer:?}");
+    }
+}
+
+/// Git does one thing after the other, and a hook can take minutes.
+#[test]
+fn a_difference_that_waits_for_a_commit_says_so() {
+    let (fake, mut screen) = open(two_hunks());
+    fake.change_repo(&mut screen, |repo| {
+        repo.files.push(FileStatus { path: path("b.rs"), staged: Some(Added), unstaged: None });
+    });
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+    screen.double_click("change:Staged:b.rs:A");
+    sees(&mut screen, &["instead:Git is still making the commit. The changes are shown after that."]);
+    fake.state().git_waits = false;
+    fake.settle(&mut screen);
+    sees(&mut screen, &["instead:Nothing of this file is staged."]);
+    fake.state().git_waits = true;
+    screen.double_click("change:Changes:a.rs:M");
+    sees(&mut screen, &["instead:Asking Git…"]);
 }
 
 #[test]
@@ -232,6 +336,30 @@ fn it_stays_where_it_is_when_changes_above_come_and_go() {
     sees(&mut screen, &["keyboard:Change 51 of 90, line 602"]);
     fake.change_repo(&mut screen, |repo| *repo.hunks(&path("a.rs"), Side::Unstaged) = many(0..3));
     sees(&mut screen, &["keyboard:Change 3 of 3, line 22"]);
+}
+
+/// Lines like a closing bracket are in a file many times.
+#[test]
+fn the_same_line_stays_chosen_among_others_like_it() {
+    let (fake, mut screen) = open(vec![hunk(9, 9, " }\n+a\n }"), hunk(19, 20, " }\n+b\n }")]);
+    screen.press("f7 down");
+    sees(&mut screen, &["keyboard:line 21: }"]);
+    // Now a line above has the old number of that one, but not the new one.
+    fake.change_repo(&mut screen, |repo| {
+        *repo.hunks(&path("a.rs"), Side::Unstaged) = vec![hunk(18, 18, " x\n }\n+a"), hunk(19, 20, " }\n+b\n }")];
+    });
+    sees(&mut screen, &["keyboard:line 21: }"]);
+}
+
+#[test]
+fn another_line_in_the_same_place_is_not_the_one_that_was_chosen() {
+    let (fake, mut screen) = open(two_hunks());
+    screen.press("down down down");
+    sees(&mut screen, &["keyboard:new line 2: TWO"]);
+    fake.change_repo(&mut screen, |repo| {
+        *repo.hunks(&path("a.rs"), Side::Unstaged) = vec![hunk(0, 0, " one\n-two\n+agent\n three")];
+    });
+    sees(&mut screen, &["row:new line 2: agent", "keyboard:Change 1 of 1, line 2"]);
 }
 
 /// Shows changes of `a.rs` in a window whose pictures can be looked at.
@@ -285,6 +413,13 @@ fn the_wheel_and_the_arrow_keys_scroll_sideways() {
     assert!(end.ends_with("98 399 "), "it stops at the end of the longest line, not at {end}");
     assert_eq!(wheel(-50.0), end);
     assert_eq!(wheel(50_000.0), start);
+
+    // Another content has only short lines. They are not out of view.
+    wheel(-50_000.0);
+    window.fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), Side::Unstaged)[0] = hunk(0, 0, "+short");
+    window.fake.send(Event::GitChanged);
+    window.settle();
+    assert_eq!(text(&mut window), "short");
 }
 
 #[test]
@@ -302,7 +437,7 @@ fn the_words_that_differ_are_marked() {
         ("-f(a)\r\n+f(b)\r", "-f([a]) +f([b])"),
         ("-let a\n+let b", "-let[a] +let[b]"),
         ("-f(a)\n+f(b)\n same\n-f(c)", "-f([a]) +f([b]) -f(c)"),
-        ("-f(a)\n-\\ No newline at end of file\n+f(b)", "-f([a]) +f([b])"),
+        ("-f(a)\n\\\n+f(b)", "-f([a]) +f([b])"),
     ];
     for (lines, expected) in cases {
         let seen: Vec<_> = painted(&mut open_picture("", vec![hunk(0, 0, lines)]))
@@ -383,7 +518,7 @@ fn a_file_without_lines_to_compare_says_why() {
             "This file is not a text, or only what kind of file it is has changed. So there are no lines to compare.",
         ),
         (Conflicted, "A merge left this file in conflict. Open it, choose what to keep, and then stage it."),
-        (Untracked, "This new file is empty."),
+        (Untracked, "This new file is empty, or it is not a text."),
     ];
     for (kind, text) in cases {
         let (_, mut screen) = open_with("", status(Some(kind)), vec![]);
@@ -393,18 +528,13 @@ fn a_file_without_lines_to_compare_says_why() {
 }
 
 #[test]
-fn a_new_file_that_git_does_not_follow_is_staged_as_a_whole() {
-    let (fake, mut screen) = open_with("one\ntwo", status(Some(Untracked)), vec![]);
+fn a_new_file_is_shown_and_staged_like_any_change() {
+    let (fake, mut screen) = open_with("one\ntwo", status(Some(Untracked)), vec![hunk(0, 0, "+one\n+two\n\\")]);
     sees(&mut screen, &["keyboard:Change 1 of 1, line 1", "row:new line 1: one", "row:new line 2: two"]);
     sees(&mut screen, &["row:The file ends here, without a line ending", "button:Stage file"]);
-    assert!(!screen.sees("button:Stage"));
     screen.press("space");
-    assert!(moves(&fake).is_empty());
-    // It has no diff whose stamp could be another one.
-    fake.write("a.rs", Some("one\n2\n"));
     fake.settle(&mut screen);
-    sees(&mut screen, &["row:new line 2: 2"]);
-    assert!(!screen.sees("row:The file ends here, without a line ending"));
+    sees(&mut screen, &["instead:Everything in this file is staged or committed."]);
 
     let (_, mut screen) = open_with(crate::fake::NOT_TEXT, status(Some(Untracked)), vec![]);
     sees(&mut screen, &["instead:This file is new, but cannot be shown: only text can be opened"]);
@@ -412,16 +542,13 @@ fn a_new_file_that_git_does_not_follow_is_staged_as_a_whole() {
 
 #[test]
 fn a_missing_line_ending_at_the_end_is_said_and_is_no_line() {
-    let mut last = hunk(0, 0, " one\n-two");
-    last.lines.push(no_newline(LineKind::Removed));
-    last.lines.extend(hunk(0, 0, "+two").lines);
-    let (_, mut screen) = open(vec![last]);
+    let (_, mut screen) = open(vec![hunk(0, 0, " one\n-two\n\\\n+two")]);
     sees(&mut screen, &["row:old line 2: two", "row:The file ends here, without a line ending", "row:new line 2: two"]);
     // A line of the file can look like that too.
     let (_, mut screen) = open(vec![hunk(0, 0, "+one\n+\\ No newline at end of file\n+three")]);
     sees(&mut screen, &["row:new line 2: \\ No newline at end of file", "row:new line 3: three"]);
-    let (_, mut screen) = open(vec![hunk(0, 0, "+\\ No newline at end of file")]);
-    sees(&mut screen, &["row:new line 1: \\ No newline at end of file"]);
+    let (_, mut screen) = open(vec![hunk(0, 0, "-\\ No newline at end of file\n+a")]);
+    sees(&mut screen, &["row:old line 1: \\ No newline at end of file", "row:new line 1: a"]);
 }
 
 /// As in the editor. A line of a packed file can have millions.
@@ -439,7 +566,7 @@ fn a_very_large_difference_is_not_shown() {
     let (_, mut screen) = open(lines(100_000));
     sees(&mut screen, &["row:new line 1: x"]);
     let (_, mut screen) = open(lines(100_001));
-    let text = "This is too much to show: 100001 lines. You can still use the button for the whole file.";
+    let text = "This is more than 100000 lines, too much to show. You can still use the button for the whole file.";
     sees(&mut screen, &[&format!("instead:{text}"), "button:Stage file"]);
 }
 
@@ -451,6 +578,18 @@ fn a_failure_of_git_is_shown_until_it_is_over() {
     assert!(!screen.sees("button:Stage file"));
     fake.change_repo(&mut screen, |repo| repo.failure = None);
     sees(&mut screen, &["row:new line 2: TWO"]);
+    // An empty answer is no failure either.
+    fake.change_repo(&mut screen, |repo| repo.failure = Some(Failure::Unsupported("it is behind a link".into())));
+    fake.change_repo(&mut screen, |repo| {
+        repo.failure = None;
+        repo.files[0].unstaged = None;
+        repo.hunks(&path("a.rs"), Side::Unstaged).clear();
+    });
+    sees(&mut screen, &["instead:Everything in this file is staged or committed."]);
+    fake.change_repo(&mut screen, |repo| {
+        repo.files[0].unstaged = Some(Modified);
+        *repo.hunks(&path("a.rs"), Side::Unstaged) = two_hunks();
+    });
     // It is asked again anyway, so this failure is only for a moment.
     fake.state().git_waits = true;
     fake.say(Event::GitChanged, &mut screen);

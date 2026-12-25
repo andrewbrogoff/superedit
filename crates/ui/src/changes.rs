@@ -2,6 +2,9 @@
 //!
 //! It shows what Git said last, see `git`. Staging a file only asks Git to do it, and the list follows when Git says that it is so. If
 //! the list changes while the user is in it, the same file stays chosen. If that has left its group, the next one there is chosen.
+//!
+//! Staging a file from here means the file as it is now, because the list shows only its name. The view of differences shows the
+//! content, so its buttons stage what was seen there, see `staging`.
 
 use crate::button::{button, choosable, sign_button, tooltip};
 use crate::document::{explain, name_of};
@@ -12,11 +15,11 @@ use crate::staging::moved;
 use crate::theme::{Theme, theme};
 use crate::workspace::Workspace;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FocusHandle, FontWeight, Role, ScrollStrategy, Stateful,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, Role, ScrollStrategy, Stateful,
     UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
 };
-use protocol::{ChangeKind, Failure, GitRequest, Request, Side};
-use std::{ops::Range, path::Path};
+use protocol::{ChangeKind, Failure, GitRequest, Request, Response, Side};
+use std::{cell::Cell, ops::Range, path::Path};
 
 pub(crate) struct Changes {
     pub is_shown: bool,
@@ -26,6 +29,11 @@ pub(crate) struct Changes {
     /// The line that the keyboard works on, as an index into `rows`.
     chosen: Option<usize>,
     scroll: UniformListScrollHandle,
+    /// Counts the lists that Git has given, and says which one was drawn when a key or a mouse button went down last.
+    version: usize,
+    pressed: usize,
+    /// Whether the chosen line is at another place since it was brought into view.
+    has_moved: Cell<bool>,
 }
 
 struct Row {
@@ -59,6 +67,9 @@ impl Changes {
             rows: Vec::new(),
             chosen: None,
             scroll: UniformListScrollHandle::new(),
+            version: 0,
+            pressed: 0,
+            has_moved: Cell::new(false),
         }
     }
 
@@ -80,7 +91,26 @@ impl Changes {
             rows.clear();
         }
         let old = std::mem::replace(&mut self.rows, rows);
-        self.chosen = self.chosen.and_then(|chosen| self.find_again(&old, chosen));
+        let chosen = self.chosen.and_then(|chosen| self.find_again(&old, chosen));
+        self.has_moved.set(chosen != self.chosen);
+        self.chosen = chosen;
+        self.version += 1;
+    }
+
+    /// Names the list as it is now.
+    pub fn version(&self) -> usize {
+        self.version
+    }
+
+    /// Must be called when a key or a mouse button goes down, with the version that was drawn.
+    pub fn press(&mut self, drawn: usize) {
+        self.pressed = drawn;
+    }
+
+    /// Whether the list is still what the user saw when they pressed something. Otherwise a button for a whole group, or for a commit,
+    /// would take what they never saw.
+    pub fn is_as_pressed(&self) -> bool {
+        self.pressed == self.version
     }
 
     /// Where a line of the old list is now. If it has gone, that is the line that took its place in the group, or else the last one.
@@ -104,8 +134,12 @@ impl Changes {
     fn choose(&mut self, index: usize) {
         if index < self.rows.len() {
             self.chosen = Some(index);
-            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            self.scroll_to(index);
         }
+    }
+
+    fn scroll_to(&self, index: usize) {
+        self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
     }
 
     /// The files of a group. One in conflict is only staged by itself, because that tells Git that it is solved.
@@ -130,7 +164,7 @@ impl Workspace {
         }
     }
 
-    fn hide_changes(&mut self, _: &HidePanel, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn hide_changes(&mut self, _: &HidePanel, window: &mut Window, cx: &mut Context<Self>) {
         self.changes.is_shown = false;
         self.focus_document(window, cx);
         cx.notify();
@@ -159,7 +193,7 @@ impl Workspace {
         }
         if let Some(index) = self.changes.chosen {
             let row = &self.changes.rows[index];
-            self.move_files(row.side, row.path().map(String::from), cx);
+            self.move_files(row.side, row.path().map(String::from), window, cx);
         }
     }
 
@@ -173,31 +207,76 @@ impl Workspace {
         }
     }
 
-    /// Moves a file to the other side, or all files of the group, one after the other. Doing it twice is harmless.
-    pub(crate) fn move_files(&mut self, side: Side, path: Option<String>, cx: &mut Context<Self>) {
-        let files = path.map_or_else(|| self.changes.group(side), |path| vec![path]);
-        cx.spawn(async move |workspace, cx| {
-            for path in files {
-                let request = Request::Git(GitRequest::ApplyFile { path: path.clone(), side });
-                let answer = workspace.update(cx, |workspace, cx| workspace.request(request, cx)).ok()?.await;
-                let updated = workspace.update(cx, |workspace, cx| {
-                    workspace.git_changed(cx);
-                    let Err(failure) = answer else { return true };
-                    workspace
-                        .tell(format!("{} was not {}: {}", name_of(Some(&path)), moved(side), explain(failure)), cx);
-                    false // The others would most likely fail too.
-                });
-                updated.ok().filter(|is_done| *is_done)?;
+    /// Moves a file to the other side, or all files of the group, as they are now. Doing it twice is harmless.
+    pub(crate) fn move_files(&mut self, side: Side, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        match path {
+            Some(path) if side == Side::Unstaged && self.git.kind_of(&path, side) == Some(ChangeKind::Conflicted) => {
+                self.stage_conflict(path, window, cx);
             }
-            Some(())
+            Some(path) => self.move_now(side, vec![path], cx),
+            None => self.move_now(side, self.changes.group(side), cx),
+        }
+    }
+
+    /// Staging a file in conflict tells Git that it is solved. If it still has Git's marks in it, the user has most likely forgotten it.
+    fn stage_conflict(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let file = self.request(Request::ReadFile { path: path.clone() }, cx);
+        cx.spawn_in(window, async move |workspace, cx| {
+            let file = file.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                let is_marked = |text: &str| text.lines().any(|line| line.starts_with("<<<<<<< "));
+                if !matches!(file, Ok(Response::File { text, .. }) if is_marked(&text)) {
+                    return workspace.move_now(Side::Unstaged, vec![path], cx);
+                }
+                let question = format!("Is the conflict in {} solved?", name_of(Some(&path)));
+                let detail = "It still has lines that start with <<<<<<<. Staging it tells Git that you are done.";
+                let answers = &["Do not stage", "Stage"];
+                workspace.ask_user(&question, detail, answers, window, cx, |workspace, answer, _, cx| {
+                    if answer == 1 {
+                        workspace.move_now(Side::Unstaged, vec![path], cx);
+                    }
+                });
+            });
         })
         .detach();
+    }
+
+    fn move_now(&mut self, side: Side, paths: Vec<String>, cx: &mut Context<Self>) {
+        self.git.move_begins();
+        let answer = self.request(Request::Git(GitRequest::ApplyFiles { paths: paths.clone(), side }), cx);
+        cx.spawn(async move |workspace, cx| {
+            let left = match answer.await {
+                Ok(Response::LeftOut(left)) => left,
+                Err(failure) => paths.into_iter().map(|path| (path, explain(failure.clone()))).collect(),
+                Ok(_) => return,
+            };
+            let _ = workspace.update(cx, |workspace, cx| {
+                if let [(path, reason), others @ ..] = &left[..] {
+                    let mut text = format!("{} was not {}: {reason}", name_of(Some(path)), moved(side));
+                    let names: Vec<_> = others.iter().take(3).map(|(path, _)| name_of(Some(path))).collect();
+                    let were = if others.len() == 1 { "was" } else { "were" };
+                    match others.len() - names.len() {
+                        _ if names.is_empty() => {}
+                        0 => text += &format!(". Nor {were} {}.", names.join(", ")),
+                        more => text += &format!(". Nor {were} {} and {more} more.", names.join(", ")),
+                    }
+                    workspace.tell(text, cx);
+                }
+                workspace.git_changed(cx);
+            });
+        })
+        .detach();
+        cx.notify();
     }
 }
 
 /// Drawing it.
 impl Workspace {
-    pub(crate) fn render_changes(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(crate) fn render_changes(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        // Space works on the chosen line, so the user must see it. If they are elsewhere, the list stays where it is.
+        if self.changes.has_moved.take() && self.changes.focus.is_focused(window) {
+            self.changes.chosen.iter().for_each(|chosen| self.changes.scroll_to(*chosen));
+        }
         let content = match &self.git.status {
             _ if self.trusted != Some(true) => {
                 let trust = button("trust Git", "Trust…", cx)
@@ -271,7 +350,8 @@ impl Workspace {
             }
         };
         let is_empty = matches!(content, Content::Title(0));
-        choosable(div().id(index), is_chosen, cx)
+        // GPUI takes a press and a release for a click if both hit the same id. The name says which file it is, and the place does not.
+        choosable(div().id(ElementId::Name(name.clone().into())), is_chosen, cx)
             .debug_selector(|| if has_keyboard { format!("keyboard:{name}") } else { name.clone() })
             .role(Role::ListBoxOption)
             .aria_label(label)
@@ -310,9 +390,11 @@ impl Workspace {
             .tab_stop(false)
             .size(px(22.0))
             .rounded_md()
-            .on_click(cx.listener(move |workspace, _, _, cx| {
+            .on_click(cx.listener(move |workspace, _, window, cx| {
                 cx.stop_propagation(); // Or the click would also choose the line.
-                workspace.move_files(side, path.clone(), cx);
+                if path.is_some() || workspace.changes.is_as_pressed() {
+                    workspace.move_files(side, path.clone(), window, cx);
+                }
             }))
     }
 }

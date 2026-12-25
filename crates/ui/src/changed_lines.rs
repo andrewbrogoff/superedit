@@ -33,20 +33,18 @@ pub(crate) async fn ask(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) ->
             editor.update(cx, |editor, _| editor.changed_lines = None);
             return None;
         }
-        let request = Request::Git(GitRequest::ChangedLines { path: path.clone() });
-        Some((editor, path, state, workspace.request(request, cx)))
+        let request = Request::Git(GitRequest::ChangedLines { path });
+        Some((editor, state, workspace.request(request, cx)))
     });
-    let (editor, path, state, answer) = asked.ok()??;
+    let (editor, state, answer) = asked.ok()??;
     let answer = answer.await;
-    // Another program may have written the file since it was read for the window. Then Git has seen another text than the user.
-    let file = workspace.update(cx, |workspace, cx| workspace.request(Request::ReadFile { path }, cx)).ok()?.await;
     workspace
         .update(cx, |workspace, cx| {
             editor.update(cx, |editor, cx| {
-                editor.changed_lines = match (answer, file) {
-                    (Ok(Response::ChangedLines(changes)), Ok(Response::File { stamp, .. }))
-                        if editor.document.knows(Some(stamp)) =>
-                    {
+                editor.changed_lines = match answer {
+                    // Another program may have written the file since it was read for the window. Then Git has seen another text than
+                    // the user.
+                    Ok(Response::ChangedLines { stamp, changes }) if editor.document.knows(stamp) => {
                         Some(ChangedLines { state, changes })
                     }
                     _ if workspace.git.is_outdated || editor.document.reading => return, // It is asked again anyway.

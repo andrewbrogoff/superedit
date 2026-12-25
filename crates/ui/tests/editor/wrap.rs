@@ -187,8 +187,9 @@ fn an_input_method_finds_its_text_in_its_row() {
     assert_eq!(screen.underlined(), 2);
 }
 
-/// Scrolls by some rows, in a text of this many rows for each line, and returns the first place in view as a count of rows.
-fn scrolled(lines: &[usize], steps: &[i32]) -> Vec<(i32, i32)> {
+/// Scrolls by some quarters of a row, in a text of this many rows for each line. Returns how much is above the view after each step, and
+/// how much should be, in rows.
+fn scrolled(lines: &[usize], steps: &[i32]) -> Vec<(f32, f32)> {
     let text: Vec<_> = lines.iter().map(|rows| "abcdefghij".repeat(*rows)).collect();
     let all: i32 = lines.iter().map(|rows| *rows as i32).sum();
     let mut screen = open_with(&format!("|{}", text.join("\n")), 10, 3.0);
@@ -196,17 +197,18 @@ fn scrolled(lines: &[usize], steps: &[i32]) -> Vec<(i32, i32)> {
     let mut result = Vec::new();
     for step in steps {
         let position = screen.place(0, 0.0);
-        let delta = ScrollDelta::Pixels(point(px(0.0), px(-step as f32 * LINE)));
+        let delta = ScrollDelta::Pixels(point(px(0.0), px(-step as f32 * LINE / 4.0)));
         screen.send(ScrollEvent { position, delta, ..Default::default() });
-        expected = (expected + step).min(all - 3).max(0);
+        expected = (expected + step).min((all - 3) * 4).max(0);
         // Where a click in the first row in view leads, says which row it is.
         let editor = screen.editor.clone();
-        let place = screen.place(0, 0.1) + point(px(0.0), px(1.0));
-        let offset = screen.system(|system| system.character_index_for_point(place)).unwrap();
+        let edge = screen.place(0, 0.1) - point(px(0.0), px(LINE / 2.0));
+        let offset = screen.system(|system| system.character_index_for_point(edge + point(px(0.0), px(1.0)))).unwrap();
+        let top = screen.system(|system| system.bounds_for_range(offset..offset + 1)).unwrap().top();
         let before = screen.cx.read(|cx| editor.read(cx).buffer().text())[..offset].to_owned();
         let row = before.split('\n').rev().skip(1).map(|line| line.len() / 10).sum::<usize>()
             + before.rsplit('\n').next().unwrap().len() / 10;
-        result.push((row as i32, expected));
+        result.push((row as f32 + f32::from(edge.y - top) / LINE, expected as f32 / 4.0));
     }
     result
 }
@@ -216,10 +218,10 @@ proptest! {
     #[test]
     fn scrolling_goes_by_as_many_rows_as_asked(
         lines in prop::collection::vec(1..5_usize, 1..9),
-        steps in prop::collection::vec(-7..8_i32, 1..12),
+        steps in prop::collection::vec(-28..32_i32, 1..12),
     ) {
-        for (row, expected) in scrolled(&lines, &steps) {
-            prop_assert_eq!(row, expected);
+        for (above, expected) in scrolled(&lines, &steps) {
+            prop_assert!((above - expected).abs() < 0.01, "{above} rows and not {expected}");
         }
     }
 }

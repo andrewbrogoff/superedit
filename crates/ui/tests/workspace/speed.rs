@@ -10,7 +10,7 @@
 //! interface and not in its way.
 
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
-use crate::screen::{Screen, empty_folder};
+use crate::screen::{Screen, empty_folder, on_this_system};
 use gpui::{AnyWindowHandle, HeadlessAppContext, Keystroke, px, size};
 use protocol::{ChangeKind, FileStatus, GitRequest, MOST_SHOWN_LINES, Request, Side, ToBackend};
 use std::path::Path;
@@ -45,9 +45,9 @@ fn open(fake: &Fake) -> (HeadlessAppContext, AnyWindowHandle) {
     (cx, window)
 }
 
-/// Returns how long it takes from the key press to the finished drawing.
-fn time_of(key: &'static str, fake: &Fake, (cx, window): &mut (HeadlessAppContext, AnyWindowHandle)) -> Duration {
-    let key = Keystroke::parse(key).unwrap();
+/// Returns how long it takes from the key press to the finished drawing. On a Mac, it presses the key that does the same there.
+fn time_of(key: &str, fake: &Fake, (cx, window): &mut (HeadlessAppContext, AnyWindowHandle)) -> Duration {
+    let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
     let start = Instant::now();
     cx.update_window(*window, |_, window, cx| {
         window.dispatch_keystroke(key, cx);
