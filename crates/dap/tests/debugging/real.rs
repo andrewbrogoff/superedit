@@ -76,11 +76,15 @@ fn launch(adapter: Adapter, program: &str, args: &[&str], breakpoints: Vec<(Stri
     User::launch(adapter, launch).unwrap_or_else(|failure| panic!("{failure:?}"))
 }
 
-fn assert_at(frame: &Frame, source: &Path, line: u32) {
-    let (path, found) = frame.place.as_ref().unwrap();
+fn is_at(frame: &Frame, source: &Path, line: u32) -> bool {
     // Debuggers may write the same path in another way, for example with a small drive letter.
-    assert_eq!(fs::canonicalize(path).unwrap(), fs::canonicalize(source).unwrap());
-    assert_eq!(*found, line, "{frame:?}");
+    let is_source = |path: &str| fs::canonicalize(path).ok() == Some(fs::canonicalize(source).unwrap());
+    frame.place.as_ref().is_some_and(|(path, found)| *found == line && is_source(path))
+}
+
+#[track_caller]
+fn assert_at(frame: &Frame, source: &Path, line: u32) {
+    assert!(is_at(frame, source, line), "{frame:?} is not at line {line} of {source:?}");
 }
 
 fn variable<'a>(variables: &'a [Variable], name: &str) -> &'a Variable {
@@ -344,8 +348,8 @@ fn an_error_that_nobody_handles_pauses_the_program_where_it_happened() {
         let mut user = launch(adapter, program, &[], vec![]);
         let (thread, reason) = user.wait_for_stop();
         assert!(reason.starts_with(expected), "{reason}");
-        let place = Some((source.to_str().unwrap().to_owned(), line_of(source, text)));
-        assert!(user.stack(thread).iter().any(|frame| frame.place == place), "{:?}", user.stack(thread));
+        let (frames, line) = (user.stack(thread), line_of(source, text));
+        assert!(frames.iter().any(|frame| is_at(frame, source, line)), "{frames:?}");
         assert_eq!(user.ask(DebugRequest::Step { thread, step: Step::Continue }), Ok(Response::Done));
         user.wait_for_end();
         assert!(user.output().contains("went on"), "{:?}", user.output());
