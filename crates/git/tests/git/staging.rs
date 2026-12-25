@@ -1,9 +1,11 @@
-//! Staging and unstaging: random changes and choices compared with `git add --patch`, then each known trap.
+//! Staging and unstaging: random changes and choices with the real `git apply`, then each known trap.
+//!
+//! `git add --patch` can split hunks too, but it is no help here: with changes at the end of a file, its own patch may not apply.
 
 use crate::sandbox::{HOSTILE, Sandbox, isolated};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
-use protocol::{ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, Side};
+use protocol::{ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, MOST_SHOWN_LINES, Side};
 
 /// A file as a list of lines with their ends.
 pub type Lines = Vec<Vec<u8>>;
@@ -56,14 +58,32 @@ fn end_without_newline(mut lines: Lines, cut: bool) -> Lines {
     lines
 }
 
-/// What Git itself stages if the user answers its questions with these choices.
-fn git_add_patch(sandbox: &Sandbox, old: &[u8], new: &[u8], choices: &[bool]) -> Vec<u8> {
-    sandbox.write("reference", old);
-    sandbox.git(&["add", "reference"]);
-    sandbox.write("reference", new);
-    let answers: String = choices.iter().map(|chosen| if *chosen { "y\n" } else { "n\n" }).collect();
-    sandbox.git_with_input(&["add", "--patch", "reference"], answers.as_bytes());
-    sandbox.staged("reference")
+/// Puts the staged file together line by line: where a change was chosen, the new lines, and everywhere else the old ones.
+fn rebuild(old: &Lines, new: &Lines, changes: &[Hunk], choices: &[bool]) -> Vec<u8> {
+    let mut next = 0;
+    let mut staged = Vec::new();
+    for (change, chosen) in changes.iter().zip(choices) {
+        let count = |other| change.lines.iter().filter(|line| line.kind != other && !is_no_newline(line)).count();
+        let (old_start, new_start) = (change.old_start as usize, change.new_start as usize);
+        let old_end = old_start + count(LineKind::Added);
+        staged.extend(&old[next..old_start]);
+        staged.extend(if *chosen {
+            &new[new_start..new_start + count(LineKind::Removed)]
+        } else {
+            &old[old_start..old_end]
+        });
+        next = old_end;
+    }
+    staged.extend(&old[next..]);
+    staged.into_iter().flatten().copied().collect()
+}
+
+fn is_edit(line: &HunkLine) -> bool {
+    line.kind != LineKind::Context
+}
+
+fn is_no_newline(line: &HunkLine) -> bool {
+    line.text.starts_with("\\ No newline")
 }
 
 /// Changes a file the way the shown hunks say, and checks that they fit.
@@ -94,9 +114,9 @@ fn follow_hunks(old: &Lines, hunks: &[Hunk]) -> String {
     new.concat()
 }
 
-fn random_choices_match_git(sandbox: &Sandbox, side: Side) {
+fn only_the_chosen_changes_move(sandbox: &Sandbox, side: Side) {
     let mut runner = TestRunner::new(Config { cases: 200, failure_persistence: None, ..Config::default() });
-    let input = (any_change(), prop::collection::vec(any::<bool>(), 20));
+    let input = (any_change(), prop::collection::vec(any::<bool>(), 100));
     let result = runner.run(&input, |((old, new), choices)| {
         let (before, after) = (old.concat(), new.concat());
         sandbox.commit("file.hostile", &before);
@@ -107,15 +127,17 @@ fn random_choices_match_git(sandbox: &Sandbox, side: Side) {
 
         let (_, hunks) = sandbox.diff("file.hostile", side);
         prop_assert_eq!(follow_hunks(&old, &hunks), String::from_utf8_lossy(&after));
+        for hunk in &hunks {
+            let edits = hunk.lines.chunk_by(|one, other| is_edit(one) == is_edit(other));
+            prop_assert_eq!(edits.filter(|lines| is_edit(&lines[0])).count(), 1, "{:?}", hunk);
+        }
 
         let choices = &choices[..hunks.len()];
         let chosen: Vec<usize> = (0..hunks.len()).filter(|hunk| choices[*hunk]).collect();
         sandbox.apply_hunks("file.hostile", side, &chosen);
-        // Unstaging is staging the way back.
-        let expected = match side {
-            Side::Unstaged => git_add_patch(sandbox, &before, &after, choices),
-            Side::Staged => git_add_patch(sandbox, &after, &before, choices),
-        };
+        // What is unstaged is as in the old file again.
+        let new_ones: Vec<_> = choices.iter().map(|chosen| *chosen == (side == Side::Unstaged)).collect();
+        let expected = rebuild(&old, &new, &hunks, &new_ones);
         prop_assert_eq!(sandbox.staged("file.hostile"), expected);
         prop_assert_eq!(std::fs::read(sandbox.root.join("file.hostile")).unwrap(), after);
         Ok(())
@@ -124,13 +146,13 @@ fn random_choices_match_git(sandbox: &Sandbox, side: Side) {
 }
 
 #[test]
-fn staging_random_hunks_does_what_git_does() {
-    isolated(HOSTILE, &[], |sandbox| random_choices_match_git(&sandbox, Side::Unstaged));
+fn only_the_chosen_changes_are_staged() {
+    isolated(HOSTILE, &[], |sandbox| only_the_chosen_changes_move(&sandbox, Side::Unstaged));
 }
 
 #[test]
-fn unstaging_random_hunks_does_what_git_does() {
-    isolated(HOSTILE, &[], |sandbox| random_choices_match_git(&sandbox, Side::Staged));
+fn only_the_chosen_changes_are_unstaged() {
+    isolated(HOSTILE, &[], |sandbox| only_the_chosen_changes_move(&sandbox, Side::Staged));
 }
 
 /// One letter for each line.
@@ -141,17 +163,18 @@ fn letters(text: &str) -> String {
 #[test]
 fn a_hunk_in_a_repeated_block_lands_in_the_right_copy() {
     isolated("", &[], |sandbox| {
-        // Moves only the second of two hunks from `before` to `after`, once by staging and once by unstaging.
-        let second_hunk_alone = |before: &str, after: &str, expected: &str| {
+        let last = |side| sandbox.diff("file", side).1.len() - 1;
+        // Moves only the last change from `before` to `after`, once by staging and once by unstaging.
+        let last_change_alone = |before: &str, after: &str, expected: &str| {
             sandbox.commit("file", before);
             sandbox.write("file", after);
-            sandbox.apply_hunks("file", Side::Unstaged, &[1]);
+            sandbox.apply_hunks("file", Side::Unstaged, &[last(Side::Unstaged)]);
             assert_eq!(sandbox.staged("file"), expected.as_bytes());
 
             sandbox.commit("file", after);
             sandbox.write("file", before);
             sandbox.apply_file("file", Side::Unstaged);
-            sandbox.apply_hunks("file", Side::Staged, &[1]);
+            sandbox.apply_hunks("file", Side::Staged, &[last(Side::Staged)]);
             assert_eq!(sandbox.staged("file"), expected.as_bytes());
         };
 
@@ -161,27 +184,62 @@ fn a_hunk_in_a_repeated_block_lands_in_the_right_copy() {
         let first = [letters("123456789"), block.replace("e\n", "E\n")].concat();
         let second = block.replace("d\n", "d\nnew\n");
         let file = |start: &str, middle: &str| [start, &block.repeat(2), middle, &block.repeat(2)].concat();
-        second_hunk_alone(&file(&block, &block), &file(&first, &second), &file(&block, &second));
+        last_change_alone(&file(&block, &block), &file(&first, &second), &file(&block, &second));
 
         // With one line repeated, even a mistake of a single line shows.
         let file = |start: &str, middle: &str| [start, &letters("aaaaaaaaaa"), middle, &letters("aaaaaaaaaa")].concat();
-        second_hunk_alone(&file("", ""), &file("first\n", "second\n"), &file("", "second\n"));
+        last_change_alone(&file("", ""), &file("first\n", "second\n"), &file("", "second\n"));
+    });
+}
+
+#[test]
+fn each_edit_is_a_change_of_its_own() {
+    isolated("", &[], |sandbox| {
+        // Git makes one hunk of all three, because fewer than seven lines are between them.
+        let (old, new) = (letters("abcdefghijklmno"), letters("abcDefghXXijkno"));
+        sandbox.commit("file", &old);
+        sandbox.write("file", &new);
+        let (_, changes) = sandbox.diff("file", Side::Unstaged);
+        let lines = |change: &Hunk| change.lines.iter().map(|line| line.text.as_str()).collect::<String>();
+        let shown: Vec<_> = changes.iter().map(|change| (change.old_start, change.new_start, lines(change))).collect();
+        // What is between two edits is shown below the upper one.
+        assert_eq!(shown, [(0, 0, "abcdDefgh".into()), (8, 8, "XXijk".into()), (11, 13, "lmno".into())]);
+
+        sandbox.apply_hunks("file", Side::Unstaged, &[1]);
+        assert_eq!(sandbox.staged("file"), letters("abcdefghXXijklmno").as_bytes());
+        sandbox.apply_file("file", Side::Unstaged);
+        sandbox.apply_hunks("file", Side::Staged, &[0, 2]);
+        assert_eq!(sandbox.staged("file"), letters("abcdefghXXijklmno").as_bytes());
+    });
+}
+
+/// The window does not show such a diff, and more parts would only make the answer larger.
+#[test]
+fn a_diff_that_is_too_long_to_show_is_not_cut() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "same\n");
+        for (lines, changes) in [(MOST_SHOWN_LINES, 2), (MOST_SHOWN_LINES + 1, 1)] {
+            sandbox.write("file", format!("new\nsame\n{}", "new\n".repeat(lines - 2)));
+            assert_eq!(sandbox.diff("file", Side::Unstaged).1.len(), changes);
+        }
+        sandbox.apply_hunks("file", Side::Unstaged, &[0]);
+        assert_eq!(sandbox.diff("file", Side::Unstaged).1, []);
     });
 }
 
 #[test]
 fn unstaging_works_when_git_divides_the_way_back_differently() {
     isolated("", &[], |sandbox| {
-        // Git shows one hunk for this change, and two for the way back.
+        // Git finds other lines that are the same on the way back.
         let (old, new) = (letters("cacabcccbbbb"), letters("cbcaabcccbba"));
         sandbox.commit("file", &old);
         sandbox.write("file", &new);
-        assert_eq!(sandbox.diff("file", Side::Unstaged).1.len(), 1);
+        let (_, forward) = sandbox.diff("file", Side::Unstaged);
         sandbox.apply_file("file", Side::Unstaged);
-        assert_eq!(sandbox.diff("file", Side::Staged).1.len(), 2);
+        assert_ne!(sandbox.diff("file", Side::Staged).1, forward);
 
         sandbox.apply_hunks("file", Side::Staged, &[1]);
-        assert_eq!(sandbox.staged("file"), letters("cbcaabcccbbbb").as_bytes());
+        assert_eq!(sandbox.staged("file"), letters("cbcacabcccbba").as_bytes());
     });
 }
 

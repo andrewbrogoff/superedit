@@ -12,11 +12,10 @@ use crate::document::{explain, name_of};
 use crate::git::ask_status;
 use crate::workspace::{Goal, Workspace};
 use gpui::{AsyncApp, Context, Entity, WeakEntity, Window, prelude::*};
-use protocol::{ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, Request, Response, Side, Stamp};
+use protocol::{
+    ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, MOST_SHOWN_LINES, Request, Response, Side, Stamp,
+};
 use text::Point;
-
-/// More lines than this are not shown. Nobody reads them, and they would need a lot of memory.
-const MOST_LINES: usize = 100_000;
 
 pub(crate) struct Difference {
     pub view: Entity<Differences>,
@@ -214,7 +213,7 @@ fn content(
         }
     }
     let count: usize = hunks.iter().map(|hunk| hunk.lines.len()).sum();
-    if count > MOST_LINES {
+    if count > MOST_SHOWN_LINES {
         return words(
             format!("This is too much to show: {count} lines. You can still use the button for the whole file."),
             Some(whole),

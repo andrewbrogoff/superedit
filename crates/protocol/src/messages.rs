@@ -475,7 +475,11 @@ pub struct LineChange {
     pub removed: u32,
 }
 
-/// One changed part of a file, with a few unchanged lines around it.
+/// A diff with more lines than this is not shown, and the user can only stage all of it. Nobody would read it, and it would need a lot
+/// of memory.
+pub const MOST_SHOWN_LINES: usize = 100_000;
+
+/// One changed part of a file: some lines that were removed or added together, with a few unchanged lines around them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hunk {
     /// Its first line in the old file.

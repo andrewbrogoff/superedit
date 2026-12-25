@@ -273,10 +273,11 @@ about Git: it gets lines and names for its buttons, and says which button was pr
    [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out the request by
    starting the user's own `git`.
 2. For `Diff`, it runs `git diff` with options that keep the user's settings from changing its format. [`Patch::parse`](../crates/git/src/patch.rs) takes the
-   output apart into hunks. The interface gets them together with a stamp of the exact output.
-3. The user picks some hunks, and the interface sends `ApplyHunks` with their positions and that stamp.
-4. `Repo` makes the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
-5. [`select_hunks`](../crates/git/src/patch.rs) drops the hunks that were not picked, and corrects the start lines of those below them.
+   output apart into hunks. Git makes one hunk of edits that are close together, so [`RawHunk::cut`](../crates/git/src/patch.rs) cuts it between them, and each
+   run of removed and added lines is a change of its own. The interface gets the changes together with a stamp of the exact output.
+3. The user picks a change, and the interface sends `ApplyHunks` with its position and that stamp.
+4. `Repo` makes and cuts the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
+5. [`select_hunks`](../crates/git/src/patch.rs) drops the changes that were not picked, and corrects the start lines of those below them.
 6. `git apply --cached` puts the result into what is staged. The file in the folder is not touched.
 
 Unstaging takes the same steps. It only starts from another diff: the one that would take the staged changes back, which Git makes with `-R`.

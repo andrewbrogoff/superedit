@@ -10,7 +10,8 @@ pub mod patch;
 
 use patch::{Patch, RawHunk, select_hunks};
 use protocol::{
-    ChangeKind, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, Response, Side, Stamp,
+    ChangeKind, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES, Response,
+    Side, Stamp,
 };
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -105,8 +106,7 @@ impl Repo {
             GitRequest::Status => Ok(Response::Status { branch: self.branch()?, files: self.status()? }),
             GitRequest::Diff { path, side } => {
                 let diff = self.diff(&path, side)?;
-                let hunks = Patch::parse(&diff).unwrap_or_default().hunks;
-                let hunks = hunks.iter().map(|hunk| shown(hunk, side)).collect();
+                let hunks = changes(&diff).hunks.iter().map(|hunk| shown(hunk, side)).collect();
                 Ok(Response::Diff { stamp: Stamp::of(&diff), hunks })
             }
             GitRequest::ChangedLines { path } => self.changed_lines(&path).map(Response::ChangedLines),
@@ -222,7 +222,7 @@ impl Repo {
         if Stamp::of(&diff) != seen {
             return Err(Failure::Stale);
         }
-        let mut patch = Patch::parse(&diff).unwrap_or_default();
+        let mut patch = changes(&diff);
         patch.hunks = select_hunks(&patch.hunks, chosen);
         // Without hunks, Git would still act on the header, and stage a new file as an empty one.
         if patch.hunks.is_empty() {
@@ -314,6 +314,17 @@ fn change_kind(letter: u8) -> Option<ChangeKind> {
     }
 }
 
+/// Takes a diff apart into the changes that the user can stage, each a hunk of its own.
+fn changes(diff: &[u8]) -> Patch<'_> {
+    let mut patch = Patch::parse(diff).unwrap_or_default();
+    let lines: usize = patch.hunks.iter().map(|hunk| hunk.lines.len()).sum();
+    // Nobody sees the changes of a larger diff, and more hunks could make the message with them too large to send.
+    if lines <= MOST_SHOWN_LINES {
+        patch.hunks = patch.hunks.iter().flat_map(RawHunk::cut).collect();
+    }
+    patch
+}
+
 /// Turns a hunk into what the interface shows.
 fn shown(hunk: &RawHunk<'_>, side: Side) -> Hunk {
     let mut kind = LineKind::Context;
@@ -330,9 +341,7 @@ fn shown(hunk: &RawHunk<'_>, side: Side) -> Hunk {
         let text = if text[0] == b'\\' { text } else { &text[1..] };
         lines.push(HunkLine { kind, text: String::from_utf8_lossy(text).into_owned() });
     }
-    // Git counts lines from 1, and we count from 0. An empty file already starts at 0.
-    let mut shown =
-        Hunk { old_start: hunk.old.start.saturating_sub(1), new_start: hunk.new.start.saturating_sub(1), lines };
+    let mut shown = Hunk { old_start: hunk.old.lines_above(), new_start: hunk.new.lines_above(), lines };
     if side == Side::Staged {
         turn_around(&mut shown);
     }

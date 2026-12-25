@@ -194,6 +194,7 @@ pub enum ToolState { Starting, Ready, Missing { hint: String }, Stopped { last_e
 pub struct FileStatus { pub path: String, pub staged: Option<ChangeKind>, pub unstaged: Option<ChangeKind> }
 pub enum ChangeKind { Added, Modified, Deleted, Untracked, Conflicted }
 pub struct LineChange { pub start: u32, pub added: u32, pub removed: u32 } // added 0: they were right above `start`
+pub const MOST_SHOWN_LINES: usize = 100_000;         // a larger diff is not shown
 pub struct Hunk { pub old_start: u32, pub new_start: u32, pub lines: Vec<HunkLine> }
 pub struct HunkLine { pub kind: LineKind, pub text: String }     // bytes that are not UTF-8 are shown as replacement marks
 pub enum LineKind { Context, Added, Removed }
@@ -309,6 +310,10 @@ impl Repo {
   and removed swapped, so hunk 2 on screen is hunk 2 in the patch. From there staging and unstaging are the same: one pure function drops the hunks
   the user did not choose, then corrects the start lines of the rest, because the dropped hunks no longer move them.
   The diff is recomputed first and must match the stamp the user saw.
+- **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
+  the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
+  that ends with its edit for the end of the file. `-U0` is no way to get this. Without unchanged lines around the edits, Git staged
+  something else in 19 of 2,000 random files. A diff of more than 100,000 lines is not shown, so it is not cut either.
 - **The user's Git settings must not change what is staged.** Always run at the top of the work tree, with
   `--literal-pathspecs -c diff.suppressBlankEmpty=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --submodule=short --src-prefix=a/ --dst-prefix=b/ --inter-hunk-context=0 -U3`
   and `apply --cached --whitespace=nowarn`. `GIT_DIFF_OPTS` is removed from the environment, because it overrules `-U3`.
@@ -430,6 +435,7 @@ theorem normalize_disjoint (ss : List Sel) : (normalize ss).Pairwise Before
 theorem normalize_covers (ss : List Sel) (p : Nat) : Covered (normalize ss) p ↔ Covered ss p
 theorem normalize_selects (ss : List Sel) (p : Nat) : Selected (normalize ss) p ↔ Selected ss p
 theorem recover_exact (ops : List Op) : replay (journal t ops) = (run (start t) ops).text
+theorem cut_hunks (h : Hunks old (gs.map whole)) : Hunks old (gs.flatMap cut)
 theorem stage_exact (h : Hunks old hs) : gitApply old (select keep hs) = some (rebuild old keep hs) -- milestone 6
 ```
 
@@ -437,6 +443,7 @@ theorem stage_exact (h : Hunks old hs) : gitApply old (select keep hs) = some (r
 are not there, so the `some` says that Git never has to look for them elsewhere. `rebuild` is written separately:
 it walks the old file and swaps in exactly the chosen hunks. `Hunks` requires ordered, separate ranges whose old lines match the file,
 and each new start equal to its old start plus the net lines added by the hunks before it.
+`cut_hunks` says that cutting the hunks of a correct diff gives a correct diff, so `stage_exact` holds for what the user sees.
 One theorem serves both directions because Git reverses the diff.
 
 **Tie to Rust:** `lake exe oracle` runs the same definitions the theorems describe. On Linux CI a property test sends 10,000 random
