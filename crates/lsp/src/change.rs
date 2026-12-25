@@ -32,7 +32,7 @@ pub(crate) fn follow(problems: Vec<Diagnostic>, old: &str, new: &str) -> Vec<Dia
         // The server can name any place, also one that no text has.
         let (Some(start), Some(end)) = (start, end) else { return Some(problem) };
         let range = start..end;
-        let place = moved_lines.follow(&range).or_else(|| follow_changes(&changes, &range));
+        let place = moved_lines.follow(&range).or_else(|| follow_changes(&changes, &range, old, new));
         let place = place.or_else(|| follow_sign(&changes, &range, old, new))?;
         Some(Diagnostic { start: new_buffer.point(place.start)?, end: new_buffer.point(place.end)?, ..problem })
     };
@@ -169,16 +169,16 @@ impl Change {
 }
 
 /// Returns `None` if everything in the range was replaced. What was typed at its edges does not belong to it.
-fn follow_changes(changes: &[Change], range: &Range<usize>) -> Option<Range<usize>> {
+fn follow_changes(changes: &[Change], range: &Range<usize>, old: &str, new: &str) -> Option<Range<usize>> {
     if changes.iter().any(|Change { old, .. }| old.start <= range.start && range.end <= old.end) {
         return None;
     }
     let before_start = changes.iter().rfind(|change| change.old.start <= range.start);
     let start = before_start.map_or(range.start, |change| change.new.end + range.start.saturating_sub(change.old.end));
-    let before_end = changes.iter().rfind(|change| change.old.start < range.end);
-    let end = before_end.map_or(range.end, |change| {
-        if range.end <= change.old.end { change.new.start } else { change.new.end + range.end - change.old.end }
-    });
+    let behind_end = changes.iter().find(|change| range.end <= change.old.end);
+    let (old_start, new_start) =
+        behind_end.map_or((old.len(), new.len()), |change| (change.old.start, change.new.start));
+    let end = new_start - old_start.saturating_sub(range.end);
     Some(start..end)
 }
 

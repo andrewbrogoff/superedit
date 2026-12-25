@@ -519,6 +519,15 @@ fn a_suggestion_can_change_what_is_before_the_name() {
     screen.press("enter").shows("if x {}\ny.");
 }
 
+#[test]
+fn other_carets_follow_if_the_import_replaces_something() {
+    let (fake, mut screen) = open("import a\npri\npri");
+    screen.press("ctrl ctrl-up ctrl-space");
+    let edits = vec![edit(0, (7, 8), "a, print"), edit(1, (0, 3), "print")];
+    fake.answer(Ok(Response::Completions(vec![Completion { edits, ..suggestion(1, (0, 3), "print") }])), &mut screen);
+    screen.press("enter").shows("import a, print\nprint\nprint").press("ctrl-z").shows("import a\npri\npri");
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 100, failure_persistence: None, ..ProptestConfig::default() })]
 

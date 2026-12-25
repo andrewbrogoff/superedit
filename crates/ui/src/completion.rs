@@ -62,9 +62,6 @@ impl Suggestions {
             let edits: Option<Vec<_>> = edits.into_iter().map(|edit| edit_of(document, edit)).collect();
             let edits = document.check_edits(edits?).ok()?;
             let main = edits.iter().rposition(|edit| edit.range.start <= at && at <= edit.range.end)?;
-            if edits[..main].iter().any(|edit| edit.range.end > name_start) {
-                return None; // The user can still change the name, and only the main edit follows that.
-            }
             let detail = detail.unwrap_or_default();
             Some(Suggestion { label, detail, edits, main })
         };
@@ -316,8 +313,8 @@ impl Editor {
         }
 
         // `if x {}` for `x.if` also deletes the `x.` beside the name, so it is about this place only.
-        let touches_main = |edit: &Edit| edit.range.end == main.range.start || main.range.end == edit.range.start;
-        let is_about_name = !edits.iter().any(|edit| !edit.range.is_empty() && *edit != main && touches_main(edit));
+        let is_beside = |edit: &Edit| !edit.range.is_empty() && edit.range.end == main.range.start;
+        let is_about_name = !edits.iter().any(is_beside);
         let old = document.slice(main.range.clone());
         let in_name = |caret: usize| {
             let name = self.name_at(caret);
@@ -325,31 +322,30 @@ impl Editor {
         };
         let main_in_name = in_name(at);
         let mut carets = document.selections().to_vec();
-        let mut others: Vec<Range<usize>> = Vec::new();
+        let mut places: Vec<Range<usize>> = Vec::new();
         for selection in &mut carets {
             let (before, after) = (at - main.range.start, main.range.end - at);
             let Some(start) = selection.head.checked_sub(before) else { continue };
             let range = start..selection.head + after;
-            // The carets are sorted, so of the places at other carets only the last one can reach this one.
-            let mut near = edits.iter().map(|edit| &edit.range).chain(others.last());
+            // The carets are sorted, so of the places so far only the last one can reach this one.
+            let mut near = edits.iter().map(|edit| &edit.range).chain(places.last());
             let is_free = near.all(|near| near.end <= range.start || range.end <= near.start);
-            if selection.head == at {
-                *selection = caret(main.range.end);
-            } else if is_about_name
+            let is_same = is_about_name
                 && selection.anchor == selection.head
                 && is_free
                 && document.slice(range.clone()) == old
-                && in_name(selection.head) == main_in_name
-            {
+                && in_name(selection.head) == main_in_name;
+            if selection.head == at || is_same {
                 *selection = caret(range.end);
-                others.push(range);
+                places.push(range);
             }
         }
-        if main.insert.len().saturating_mul(others.len() + 1) > MAX_BYTES {
+        if main.insert.len().saturating_mul(places.len()) > MAX_BYTES {
             self.finish_single_edit(None, window, cx); // Before it is copied for each caret.
             return true;
         }
-        edits.extend(others.into_iter().map(|range| Edit { range, insert: main.insert.clone() }));
+        edits.remove(suggestion.main);
+        edits.extend(places.into_iter().map(|range| Edit { range, insert: main.insert.clone() }));
         let change = self.document.edit(|buffer| buffer.select_and_edit(carets, edits).ok());
         self.finish_single_edit(change, window, cx);
         true
