@@ -2,7 +2,7 @@
 
 Status: approved. In round 7 all three council members scored it 9.9.
 The [spec](spec.md) says what to build. This document says how, and why where the choice was contested.
-It describes the first build. [plan.md](plan.md) says what else comes before the release, and wins where the two differ.
+It describes the first build. [plan.md](plan.md) says what comes after it, and wins where the two differ.
 
 ## 1. Scope
 
@@ -17,7 +17,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
-Out: findings and index (steps 2 and 4, so those crates are not created), the FastAPI prototype (it gates step 4),
+Out: findings and index (phases 3 and 5, so those crates are not created), the FastAPI prototype (it gates phase 5),
 terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML, settings screen, soft wrap, split panes,
 line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
@@ -452,7 +452,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 
 | Check | Runs | Passes when |
 | --- | --- | --- |
-| Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel). The Macs are paused until shortly before the release | All pass |
+| Tests | Every push, three systems (Ubuntu and macOS on ARM and Intel). The Macs are paused until phase 1 is about to end | All pass |
 | Coverage | Every push, results of all systems merged | At least 95% of lines in each crate; each exclusion is explained in the PR |
 | Mutation testing | Every push to a PR, only on changed code, Linux | Every deliberate break is caught or explained |
 | Fuzzing | Two minutes per target on every PR, one hour each night, Linux | No crash, hang or broken property |
@@ -469,7 +469,7 @@ keystrokes and mouse events, and the assembled program by scripts that start it.
 
 Every test runs on Windows 2025, and on Ubuntu 26.04 and macOS 26, both on ARM and Intel, unless it says otherwise.
 One exception: GitHub's Intel Mac cannot open a window, so the ARM Mac opens the window of the Intel version.
-The Macs are paused since 2026-12-24, because GitHub often has none free. They come back, and must pass, before the release.
+The Macs are paused since 2026-12-24, because GitHub often has none free. They come back, and must pass, before phase 1 counts as done.
 
 | PR | Needs | Passes when |
 | --- | --- | --- |
