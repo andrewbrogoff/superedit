@@ -3,7 +3,8 @@
 use crate::button::{button, choosable, sign_button};
 use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
-use crate::keys::{self, CloseTab, FilesPanel, NextButton, NextTab, PreviousButton, PreviousTab};
+use crate::icon::{BACK, icon};
+use crate::keys::{self, CloseTab, FilesPanel, GoBack, NextButton, NextTab, PreviousButton, PreviousTab};
 use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
@@ -12,7 +13,6 @@ use gpui::{
     px, rgb,
 };
 use std::mem;
-use std::path::Path;
 
 /// Everything that decides which tabs can be seen, as long as the user does not scroll them.
 #[derive(Default, PartialEq)]
@@ -69,6 +69,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.close_old_popup(window, cx);
         let theme = theme(cx);
         div()
             .size_full()
@@ -81,13 +82,21 @@ impl Render for Workspace {
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
             .capture_key_down(|_, _, cx| cx.propagate())
             .on_modifiers_changed(keys::end_alt_code)
-            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| workspace.wanted = None))
+            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| workspace.user_acted()))
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::files_panel))
+            .on_action(cx.listener(Self::problems_panel))
+            .on_action(cx.listener(Self::next_problem))
+            .on_action(cx.listener(Self::previous_problem))
+            .on_action(cx.listener(Self::show_problem))
+            .on_action(cx.listener(Self::complete))
+            .on_action(cx.listener(Self::go_to_definition))
+            .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(Self::start_rename))
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // Otherwise a click beside the document would take the keyboard away from it.
@@ -99,8 +108,22 @@ impl Render for Workspace {
                     .min_h_0()
                     .flex()
                     .when(self.store.is_some(), |row| row.child(self.render_stripe(cx)))
-                    .when(self.tree.is_shown, |row| row.child(self.render_panel(window, cx)))
-                    .child(self.render_documents(window, cx)),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .when(self.tree.is_shown, |row| row.child(self.render_panel(window, cx)))
+                                    .child(self.render_documents(window, cx)),
+                            )
+                            .when(self.problems.is_shown, |column| column.child(self.render_problems(window, cx))),
+                    ),
             )
             .child(self.render_notices(cx))
             .child(self.render_status(cx))
@@ -139,14 +162,21 @@ impl Workspace {
         let column = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(theme.background));
         if let Some(editor) = self.editor() {
             let tabs: Vec<_> = (0..self.editors.len()).map(|index| self.render_tab(index, cx)).collect();
-            let bar = div().id("tabs").role(Role::TabList).h(px(36.0)).flex().flex_none().items_center();
-            let bar = match theme.tab_in_front {
-                TabInFront::Rounded => bar.px(px(6.0)).gap_1(),
-                TabInFront::Underlined => bar.border_b_1().border_color(rgb(theme.border)),
-                TabInFront::Joined => bar.items_end().bg(rgb(theme.panel)),
+            let row = div().id("tabs").role(Role::TabList).flex_1().min_w_0().h_full().flex();
+            let bar = div().h(px(36.0)).flex_none().flex().items_center();
+            let (bar, row) = match theme.tab_in_front {
+                TabInFront::Rounded => (bar.px(px(6.0)), row.items_center().gap_1()),
+                TabInFront::Underlined => (bar.border_b_1().border_color(rgb(theme.border)), row.items_center()),
+                TabInFront::Joined => (bar.bg(rgb(theme.panel)), row.items_end()),
             };
-            let bar = bar.overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs);
-            return column.child(bar).child(div().flex_1().min_h_0().pt(px(6.0)).child(editor.clone()));
+            let bar = bar.child(row.overflow_x_scroll().track_scroll(&self.tabs_scroll).children(tabs));
+            let bar = bar.when(!self.way_back.is_empty(), |bar| {
+                let sign = icon(BACK, px(16.0), theme.faint_text);
+                let back = sign_button("back", "Go back", Some(&GoBack), sign, false, cx).size(px(26.0)).rounded_md();
+                bar.child(back.on_click(cx.listener(|workspace, _, window, cx| workspace.go_back(&GoBack, window, cx))))
+            });
+            let text = div().flex_1().min_h_0().pt(px(6.0)).child(editor.clone());
+            return column.child(bar).child(self.with_popup(text, cx));
         }
         let is_open = self.store.is_some();
         let hint = match (is_open, self.tree.is_shown) {
@@ -243,9 +273,7 @@ impl Workspace {
         let name = name_of(path);
         let same_name = |other: &&Entity<Editor>| name_of(other.read(cx).document.path()) == name;
         match path {
-            Some(path) if self.editors.iter().filter(same_name).count() > 1 => {
-                Path::new(path).strip_prefix(&self.tree.root).map_or(path.into(), |inside| inside.display().to_string())
-            }
+            Some(path) if self.editors.iter().filter(same_name).count() > 1 => self.path_inside(path),
             _ => name.into(),
         }
     }

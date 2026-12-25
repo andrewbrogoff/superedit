@@ -9,7 +9,7 @@
 //! Adapted from `examples/input.rs` of GPUI 0.3.0, which has one line of text and one caret.
 //! Copyright 2022 - 2025 Zed Industries, Inc., Apache License 2.0; see `LICENSE-APACHE` in this crate.
 
-use crate::editor::{Editor, range_of};
+use crate::editor::{Editor, Typed, range_of};
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, point, size};
 use std::ops::Range;
 use text::{Buffer, Edit, Group, Selection};
@@ -69,7 +69,7 @@ impl Editor {
         if !self.composing.is_empty()
             && let Some(change) = self.document.edit(Buffer::cancel)
         {
-            self.changed(&change, cx);
+            self.changed(change, cx);
         }
     }
 }
@@ -89,6 +89,7 @@ impl EntityInputHandler for Editor {
             self.type_text(text, window, cx);
         } else {
             self.write(self.places(named), text, window, cx);
+            cx.emit(if text.is_empty() { Typed::Deletion } else { Typed::Text });
         }
     }
 

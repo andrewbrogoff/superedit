@@ -6,6 +6,7 @@
 //! - `session` is the heart: it decides what to ask, when, and what to do with each answer.
 //! - `server` knows what differs between the five servers.
 //! - `process` runs the server's program and its pipes.
+//! - `change` moves what a tool found in the saved text to where that is now.
 //! - [`answer`] checks every place an answer names. [`address`] turns paths into the addresses servers use.
 //!
 //! # What the backend must do
@@ -37,6 +38,7 @@
 
 pub mod address;
 pub mod answer;
+mod change;
 mod message;
 mod process;
 mod server;

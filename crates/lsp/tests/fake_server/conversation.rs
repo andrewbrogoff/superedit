@@ -355,7 +355,7 @@ fn shown(tool: &str, path: &str, messages: &[&str]) -> ToUi {
 
 #[test]
 fn problems_that_were_sent_and_asked_for_are_shown_together() {
-    let folder = Folder::with(&[]);
+    let folder = Folder::with(&[("a.rs", "text")]);
     let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
     let mut fake = Fake::start_with("rust-analyzer", &folder, json!({ "diagnosticProvider": {} }));
     fake.open(&path, 1, "text");
@@ -375,6 +375,54 @@ fn problems_that_were_sent_and_asked_for_are_shown_together() {
     assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["sent"]));
     fake.notify("textDocument/publishDiagnostics", publish(json!([])));
     assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &[]));
+}
+
+/// `x: str = 1` became `y: str = 1`. The interface took the problem off the screen together with the `x`.
+#[test]
+fn the_same_problems_are_news_after_an_edit() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.c");
+    let mut fake = Fake::start("clangd", &folder);
+    let publish = |fake: &mut Fake, problems: Value| {
+        let sent = json!({ "uri": folder.address("a.c"), "diagnostics": problems });
+        fake.notify("textDocument/publishDiagnostics", sent);
+    };
+    fake.open(&path, 1, "x");
+    publish(&mut fake, json!([problem(0, "wrong")]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, &["wrong"]));
+    publish(&mut fake, json!([problem(0, "wrong")]));
+    fake.sync(&path, 2, "y");
+    fake.expect("textDocument/didChange");
+    publish(&mut fake, json!([problem(0, "wrong")]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, &["wrong"]));
+    publish(&mut fake, json!([]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, &[]));
+
+    // That there are still none is never news.
+    fake.sync(&path, 3, "z");
+    fake.expect("textDocument/didChange");
+    publish(&mut fake, json!([]));
+    publish(&mut fake, json!([problem(0, "other")]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, &["other"]));
+}
+
+/// Not every server says so.
+#[test]
+fn problems_go_away_with_their_file() {
+    let folder = Folder::with(&[("deleted.c", ""), ("open.c", ""), ("changed.c", "")]);
+    let mut fake = Fake::start("clangd", &folder);
+    fake.open(&folder.path("open.c"), 1, "");
+    for name in ["deleted.c", "open.c", "changed.c"] {
+        let sent = json!({ "uri": folder.address(name), "diagnostics": [problem(0, "sent")] });
+        fake.notify("textDocument/publishDiagnostics", sent);
+        assert_eq!(fake.next_news(), shown("clangd", &folder.path(name), &["sent"]));
+    }
+    std::fs::remove_file(folder.path("deleted.c")).unwrap();
+    std::fs::remove_file(folder.path("open.c")).unwrap(); // Its text is still there, in its tab.
+    fake.client().changed_on_disk(&["changed.c", "open.c", "deleted.c"].map(|name| folder.path(name)));
+    assert_eq!(fake.next_news(), shown("clangd", &folder.path("deleted.c"), &[]));
+    fake.client().close(&folder.path("open.c"));
+    assert_eq!(fake.next_news(), shown("clangd", &folder.path("open.c"), &[]));
 }
 
 /// The server that takes its place does not know what was on the screen.

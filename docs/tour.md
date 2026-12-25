@@ -10,7 +10,7 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The backend uses language servers, Git and debuggers, but the window does not ask them anything yet.
+The window uses the language servers. It does not ask Git or the debuggers yet, although the backend can use them.
 
 ## Starting the program
 
@@ -25,7 +25,7 @@ The backend uses language servers, Git and debuggers, but the window does not as
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
    [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
-   the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
+   the list of [`problems`](../crates/ui/src/problems.rs) below them, the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
    All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
    except in full screen.
@@ -139,6 +139,53 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
+
+## Showing the problems in the code
+
+1. A tool of the backend reports all problems of a file, with a `Diagnostics` event. `problems_were_found` in [`problems`](../crates/ui/src/problems.rs)
+   keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem.
+2. The problem is about the text that the tool knew, so `Mark::follow` moves its mark along with every edit. If its text is replaced, the mark
+   is gone. The tool looks at the new text and reports again, and `change_problems` in [`session`](../crates/lsp/src/session.rs) passes that on after
+   each edit, also if the problems are still the same. What rustc finds is about the saved text, so [`change`](../crates/lsp/src/change.rs)
+   first compares that text with the one on the screen, and moves each problem to where its line or its words are now.
+3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
+   For a file without a tab it takes the places from the list. Hints are not in the panel.
+4. When the mouse rests on a mark, one of the `hints` that lie over the text shows the message. Ctrl+F1 calls `show_problem`, which shows it at the caret.
+5. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
+6. When the next backend starts, all problems are forgotten. Its tools find them again.
+
+## Completing a name
+
+1. `Editor::type_text` tells the `Workspace` that the user typed. `typed` in [`completion`](../crates/ui/src/completion.rs) asks `is_worth_asking`
+   whether suggestions are wanted here. Ctrl+Space always wants them.
+2. The wish is noted with its [`Spot`](../crates/ui/src/popup.rs): the document, the version of its text, the caret, and how much the user had done
+   until then, which `user_acted` in [`workspace`](../crates/ui/src/workspace.rs) counts. If no answer about this document is awaited,
+   `ask_language` sends the newest text and then the question. Otherwise that happens after the answer, if the user still waits.
+3. The answer arrives through `Workspace::request`. If the user has gone elsewhere or done anything else, `is_waiting` says so, and it is dropped.
+   Otherwise its edits become [`Suggestions`](../crates/ui/src/completion.rs), and those that fit the name are shown.
+4. `popup_canvas` in [`popup`](../crates/ui/src/popup.rs) puts the list below the name, or above it if there is no room.
+   The document keeps the keyboard. While the list is there, a few keys have another meaning, which [`keys`](../crates/ui/src/keys.rs) lists.
+5. With each further letter, `follow_name` filters the list at once, and a new question is asked. After anything else, `close_old_popup` closes it.
+6. Enter calls `Editor::complete`. It moves the edits by what was typed since the question, repeats the one at the caret at other
+   carets behind the same name, and makes all of them as one step for Undo.
+
+Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks in the same way. If there is one place, `go_to` notes the way back and
+calls `open_file`, which also opens a file without a tab. The place then waits in `wanted`, as "Opening a file" says. If there are several, the
+small window lists them. Each edit moves the places on the way back along with their text, in `keep_way_back`.
+
+## Renaming something
+
+1. Shift+F6 calls `start_rename` in [`rename`](../crates/ui/src/rename.rs). The box is a second [`Editor`](../crates/ui/src/editor.rs), whose `Document` is a field:
+   it has no journal and is never saved.
+2. Enter calls `name_was_given`. It notes the version of every open text in `before`, sends the newest texts, and asks the language server.
+   "Asking a language server" below says what happens there.
+3. The answer has the edits of each file, and names the exact text that they were made for. If the server warns that it may have missed files,
+   `change_files` asks the user first. Then it has each file without a tab read, and compares the stamp of what was read.
+4. `make_edits` does the rest in one go, so nothing can come between. If any text is not as it was in `before`, or any edit does not work in
+   a copy of its text, it ends here and nothing was changed. The user may have opened and closed other tabs.
+5. Now all texts change, each as one step for Undo. A file without a tab gets one behind the others. Its text is unsaved, has a journal, and knows the stamp of the file.
+6. A line in the window offers to save all of them. That is the normal save, so a file that another program changed since is a conflict as always.
+   It also offers to undo the last rename in all of its files. `undo_rename` leaves out each text that is not the renamed one any more.
 
 ## Colouring code
 
@@ -320,3 +367,6 @@ The servers must also hear what happens on the disk. The watcher and our own sav
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
+
+A `Tool` event says when a server starts or loads the project, is ready, stops or is missing. [`tools`](../crates/ui/src/tools.rs) shows that in the status bar, or as a line
+that the user has to dismiss only once.

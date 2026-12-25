@@ -13,14 +13,22 @@ pub(crate) const EDITOR: &str = "Editor";
 // The editor has this name too while the user holds the key that adds carets.
 pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
+pub(crate) const PROBLEMS: &str = "Problems";
+// Around the document while there is a small window at the caret. The document still has the focus then.
+pub(crate) const POPUP: &str = "Popup";
+// Around the field for a new name.
+pub(crate) const NEW_NAME: &str = "NewName";
 pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
-actions!(tree, [SelectAbove, SelectBelow, OpenSelected, OpenFolder, CloseFolder, LeavePanel, HidePanel]);
+actions!(language, [Complete, GoToDefinition, GoBack, Rename]);
+actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
+actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
+actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
 /// Moves every caret.
@@ -80,13 +88,25 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    bind_in(TREE, "up", SelectAbove, cx);
-    bind_in(TREE, "down", SelectBelow, cx);
+    for panel in [TREE, PROBLEMS] {
+        bind_in(panel, "up", SelectAbove, cx);
+        bind_in(panel, "down", SelectBelow, cx);
+        bind_in(panel, "enter", OpenSelected, cx);
+        bind_in(panel, "escape", LeavePanel, cx);
+        bind_in(panel, "shift-escape", HidePanel, cx);
+    }
+    // These come after the keys of the editor, so they win. The small window lets those through that it does not need.
+    let in_popup = format!("{POPUP} > {EDITOR}");
+    bind_in(&in_popup, "up", SelectAbove, cx);
+    bind_in(&in_popup, "down", SelectBelow, cx);
+    bind_in(&in_popup, "enter", OpenSelected, cx);
+    bind_in(&in_popup, "tab", OpenSelected, cx);
+    bind_in(&in_popup, "escape", LeavePanel, cx);
+    // Shift is often still held after a capital letter. A name has no line below.
+    bind_in(&format!("{NEW_NAME} > {EDITOR}"), "shift-enter", OpenSelected, cx);
+
     bind_in(TREE, "right", OpenFolder, cx);
     bind_in(TREE, "left", CloseFolder, cx);
-    bind_in(TREE, "enter", OpenSelected, cx);
-    bind_in(TREE, "escape", LeavePanel, cx);
-    bind_in(TREE, "shift-escape", HidePanel, cx);
 
     for (key, back_key) in [("tab", "shift-tab"), ("right", "left"), ("down", "up")] {
         bind_in(QUESTION, key, NextAnswer, cx);
@@ -165,6 +185,9 @@ fn bind_editor_keys(cx: &mut App) {
     bind("secondary-x", Cut, cx);
     bind("secondary-v", Paste, cx);
     bind("escape", KeepOneCaret, cx);
+    bind("ctrl-space", Complete, cx);
+    bind("secondary-b", GoToDefinition, cx);
+    bind("shift-f6", Rename, cx);
 
     bind("secondary-d", Duplicate, cx);
     bind("secondary-/", CommentLines, cx);
@@ -192,7 +215,9 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-}", NextTab, cx);
         bind_in(WORKSPACE, "cmd-{", PreviousTab, cx);
         bind_in(WORKSPACE, "cmd-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
+        bind_in(WORKSPACE, "cmd-[", GoBack, cx);
     } else {
         bind_in(WORKSPACE, "ctrl-f4", CloseTab, cx);
         // KDE keeps Ctrl+F4 for itself.
@@ -200,9 +225,14 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-right", NextTab, cx);
         bind_in(WORKSPACE, "alt-left", PreviousTab, cx);
         bind_in(WORKSPACE, "alt-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
+        bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);
     }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
+    bind_in(WORKSPACE, "f2", NextProblem, cx);
+    bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
+    bind_in(WORKSPACE, "shift-f2", PreviousProblem, cx);
     bind_in(WORKSPACE, "ctrl-tab", NextTab, cx);
     bind_in(WORKSPACE, "ctrl-shift-tab", PreviousTab, cx);
     bind_in(WORKSPACE, "tab", NextButton, cx);
@@ -223,7 +253,7 @@ fn bind(key: &str, action: impl Action, cx: &mut App) {
 }
 
 fn bind_in(context: &str, key: &str, action: impl Action, cx: &mut App) {
-    let context = gpui::KeyBindingContextPredicate::parse(context).expect("a plain name");
+    let context = gpui::KeyBindingContextPredicate::parse(context).expect("the tables hold only valid names");
     let binding = KeyBinding::load(key, Box::new(action), Some(context.into()), false, None, cx);
     cx.bind_keys([binding.expect("the tables hold only valid keys")]);
 }

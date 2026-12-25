@@ -16,22 +16,20 @@ impl Workspace {
         let theme = theme(cx);
         let bar = div().h(px(30.0)).flex_none().flex().items_center().gap(px(18.0)).px_4().border_t_1();
         let bar = bar.border_color(rgb(theme.border)).text_color(rgb(theme.faint_text)).text_size(px(12.0));
-        let bar = match self.editor() {
-            Some(editor) => self.render_position(bar, editor.read(cx)),
-            None => bar.child(div().flex_1()),
-        };
-        let Choice { theme, mode } = choice(cx);
-        bar.child(choice_button("theme", "Theme", format!("{theme:?}"), Choice::with_next_theme, cx))
-            .child(choice_button("mode", "Mode", format!("{mode:?}"), Choice::with_next_mode, cx))
-    }
-
-    fn render_position(&self, bar: Div, editor: &Editor) -> Div {
         let part = |name, text: String| div().debug_selector(|| format!("{name}:{text}")).child(text).flex_none();
+        let editor = self.editor().map(|editor| editor.read(cx));
         // If there is little room, the start of the path is cut, because the name of the file is at its end.
-        let path = part("path", self.path_to_show(editor)).flex_1().min_w_0();
+        let path = part("path", editor.map_or(String::new(), |editor| self.path_to_show(editor))).flex_1().min_w_0();
+        let starting = self.tools.starting().map(|names| part("work", format!("Loading {names}…")));
+        let renaming = self.renaming.as_ref().map(|name| part("work", format!("Renaming {name}…")));
+        let Choice { theme, mode } = choice(cx);
         bar.child(path.whitespace_nowrap().overflow_hidden().text_ellipsis_start())
-            .child(part("caret", editor.caret_position()))
-            .child(part("ending", editor.line_ending().into()))
+            .children(starting)
+            .children(renaming)
+            .children(editor.map(|editor| part("caret", editor.caret_position())))
+            .children(editor.map(|editor| part("ending", editor.line_ending().into())))
+            .child(choice_button("theme", "Theme", format!("{theme:?}"), Choice::with_next_theme, cx))
+            .child(choice_button("mode", "Mode", format!("{mode:?}"), Choice::with_next_mode, cx))
     }
 
     /// The path from the open folder on, such as `project / src / main.rs`.

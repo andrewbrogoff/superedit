@@ -69,21 +69,24 @@ fn bare_button(id: impl Into<ElementId>, name: SharedString, cx: &App) -> Statef
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
+/// What floats above the rest of the window, such as a tooltip.
+pub(crate) fn floating(cx: &App) -> Div {
+    let theme = theme(cx);
+    div()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(theme.border))
+        .bg(rgb(theme.panel))
+        .text_color(rgb(theme.text))
+        .text_size(px(13.0))
+}
+
 struct Tooltip(String);
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
-        div()
-            .debug_selector(|| format!("tooltip:{}", self.0))
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(theme.border))
-            .bg(rgb(theme.panel))
-            .text_color(rgb(theme.text))
-            .text_size(px(13.0))
-            .child(self.0.clone())
+        floating(cx).debug_selector(|| format!("tooltip:{}", self.0)).child(self.0.clone())
     }
 }

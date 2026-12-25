@@ -7,12 +7,13 @@
 use crate::button::button;
 use crate::document::{Conflict, name_of};
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
+use crate::rename::files;
 use crate::theme::theme;
 use crate::title_bar;
 use crate::workspace::Workspace;
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role, Stateful,
-    WeakEntity, Window, div, prelude::*, px, rgb, rgba,
+    App, Context, ElementId, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role,
+    Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
 };
 use std::cell::RefCell;
 
@@ -21,10 +22,10 @@ impl Workspace {
     pub(crate) fn render_notices(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx);
         let mut lines = Vec::new();
-        let mut add = |text: String, button: Option<Stateful<gpui::Div>>| {
+        let mut add = |text: String, buttons: Vec<Stateful<gpui::Div>>| {
             let line = div().debug_selector(|| format!("notice:{text}")).flex().items_center().gap_3();
             let line = line.px_3().py_1().bg(rgb(theme.notice)).border_t_1().border_color(rgb(theme.border));
-            lines.push(line.child(div().flex_1().min_w_0().child(text)).children(button));
+            lines.push(line.child(div().flex_1().min_w_0().child(text)).children(buttons));
         };
 
         if self.store.is_some() && self.backend.outbox.is_none() {
@@ -32,13 +33,13 @@ impl Workspace {
             let restart = button("restart", "Restart", cx).on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.restart_backend(window, cx);
             }));
-            add(format!("Files cannot be opened or saved, because the backend keeps ending{reason}"), Some(restart));
+            add(format!("Files cannot be opened or saved, because the backend keeps ending{reason}"), vec![restart]);
         }
         for editor in &self.editors {
             let document = &editor.read(cx).document;
             if let Some(error) = document.journal_error() {
                 let name = name_of(document.path());
-                add(format!("A crash would lose the unsaved text of {name}: {error}"), None);
+                add(format!("A crash would lose the unsaved text of {name}: {error}"), vec![]);
             }
         }
         if let Some(editor) = self.editor() {
@@ -52,18 +53,32 @@ impl Workspace {
                 let choose = button("choose", "Choose", cx).on_click(cx.listener(move |workspace, _, window, cx| {
                     workspace.ask_about_conflict(&editor, conflict.clone(), window, cx);
                 }));
-                add(text, Some(choose));
+                add(text, vec![choose]);
             }
         }
-        for (tool, problem) in &self.tool_problems {
-            add(format!("{tool}: {problem}"), None);
+        let renamed = self.unsaved_after_rename(cx).len();
+        if renamed > 0 {
+            let save = button("save renamed", "Save all", cx)
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.save_renamed(window, cx)));
+            // Only the last rename is undone. An earlier one can still be unsaved in more files, and a saved file can be undone too.
+            let undo = button("undo renamed", format!("Undo in {}", files(self.last_rename.len())), cx)
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.undo_rename(window, cx)));
+            let buttons = if self.last_rename.is_empty() { vec![save] } else { vec![undo, save] };
+            add(format!("The rename is not saved yet in {}.", files(renamed)), buttons);
+        }
+        for problem in self.tools.problems() {
+            let (tool, reason) = &problem;
+            let (id, text) = (format!("dismiss {tool}"), format!("{tool}: {reason}"));
+            let dismiss = button(ElementId::Name(id.into()), "Dismiss", cx)
+                .on_click(cx.listener(move |workspace, _, _, cx| workspace.dismiss_tool(problem.clone(), cx)));
+            add(text, vec![dismiss]);
         }
         if self.store.is_some() && self.trusted != Some(true) {
             let trust = button("trust", "Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.ask_for_trust(window, cx);
             }));
             let text = "Language servers, Git and debuggers are off until you trust this folder.";
-            add(text.into(), Some(trust));
+            add(text.into(), vec![trust]);
         }
         for (index, message) in self.messages.iter().enumerate() {
             let dismiss =
@@ -71,7 +86,7 @@ impl Workspace {
                     workspace.messages.remove(index);
                     cx.notify();
                 }));
-            add(message.clone(), Some(dismiss));
+            add(message.clone(), vec![dismiss]);
         }
         div().id("notices").flex_none().max_h(px(200.0)).overflow_y_scroll().children(lines)
     }
@@ -96,7 +111,7 @@ pub(crate) fn show_questions(workspace: WeakEntity<Workspace>, cx: &mut App) {
         }
         let workspace = workspace.clone();
         // Not at once, because most questions come from the workspace itself, which is busy until then.
-        cx.defer(move |cx| drop(workspace.update(cx, |workspace, _| workspace.wanted = None)));
+        cx.defer(move |cx| drop(workspace.update(cx, |workspace, _| workspace.user_acted())));
         let question = cx.new(|cx| Question {
             text: text.into(),
             detail: detail.map(String::from),

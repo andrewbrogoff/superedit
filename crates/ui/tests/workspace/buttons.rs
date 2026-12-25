@@ -65,6 +65,7 @@ fn a_screen_reader_hears_the_name_of_every_button() {
             "Minimise",
             "Mode: System",
             "New file",
+            "Problems",
             "Theme: Slate",
             "Trust…"
         ],

@@ -5,7 +5,9 @@
 
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
-use protocol::{Entry, Event, Failure, Outbox, Request, Response, Snapshot, Stamp, ToBackend, ToUi};
+use protocol::{
+    Entry, Event, Failure, LanguageAsk, Outbox, Place, Request, Response, Snapshot, Stamp, ToBackend, ToUi,
+};
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
@@ -56,6 +58,8 @@ struct Running {
     send: Sender<ToUi>,
     /// What the file worker has to do.
     file_work: VecDeque<(u64, Request)>,
+    /// The questions for a language server, until the test answers them.
+    questions: VecDeque<(u64, Place, LanguageAsk)>,
     /// What the watcher has to look at. `None` until a folder is open.
     changed: Option<BTreeSet<String>>,
     /// Each with the path that it is about.
@@ -98,6 +102,7 @@ impl Fake {
                 outbox: outbox.clone(),
                 send,
                 file_work: VecDeque::new(),
+                questions: VecDeque::new(),
                 changed: None,
                 from_files: VecDeque::new(),
                 from_watcher: VecDeque::new(),
@@ -133,6 +138,8 @@ impl Fake {
                 if matches!(body, Request::OpenFolder { .. }) {
                     running.changed = Some(BTreeSet::new());
                     running.from_watcher.push_back(ToUi::Response { id: *id, result: Ok(Response::Done) });
+                } else if let Request::Language { at, ask } = body {
+                    running.questions.push_back((*id, at.clone(), ask.clone()));
                 } else {
                     running.file_work.push_back((*id, body.clone()));
                 }
@@ -202,8 +209,40 @@ impl Fake {
 
     /// Sends news as it is, true or not.
     pub fn say(&self, event: Event, screen: &mut Screen) {
-        self.state().running.as_mut().unwrap().send.try_send(ToUi::Event(event)).unwrap();
+        self.send(event);
         screen.cx.run_until_parked();
+    }
+
+    /// The same, for a window that is not a [`Screen`].
+    pub fn send(&self, event: Event) {
+        self.state().running.as_mut().unwrap().send.try_send(ToUi::Event(event)).unwrap();
+    }
+
+    /// The questions for a language server that were not answered yet.
+    pub fn questions(&self) -> Vec<(Place, LanguageAsk)> {
+        self.take_messages();
+        let state = self.state();
+        state
+            .running
+            .iter()
+            .flat_map(|running| &running.questions)
+            .map(|(_, at, ask)| (at.clone(), ask.clone()))
+            .collect()
+    }
+
+    /// Answers the first of them.
+    #[track_caller]
+    pub fn answer(&self, result: Result<Response, Failure>, screen: &mut Screen) {
+        self.send_answer(result);
+        screen.cx.run_until_parked();
+    }
+
+    /// The same, for a window that is not a [`Screen`].
+    #[track_caller]
+    pub fn send_answer(&self, result: Result<Response, Failure>) {
+        self.take_messages();
+        let id = self.state().running.as_mut().unwrap().questions.pop_front().expect("nothing was asked").0;
+        self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
     }
 
     /// Another program writes a file, or deletes it.

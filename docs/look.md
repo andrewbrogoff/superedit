@@ -42,6 +42,7 @@ Rules for all of it:
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
 | Next, previous problem | F2, Shift+F2 | F2, Shift+F2 | panels |
+| What is wrong at the caret | Ctrl+F1 | Cmd+F1 | panels |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
 | Breakpoint | Ctrl+F8, Ctrl+8 | Cmd+F8 | panels |
@@ -58,6 +59,7 @@ Rules for all of it:
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
 
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
+  It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
 - A command on lines takes the lines that hold a caret or a part of a selection. Lines next to each other move and are copied as one block.
 - Ctrl+D copies what is selected behind itself, and selects the copy. Without a selection, it copies the line.
 - Tab indents the lines if anything is selected, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.

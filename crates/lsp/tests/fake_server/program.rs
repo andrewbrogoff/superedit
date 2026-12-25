@@ -13,6 +13,7 @@ fn main() {
     let arguments: Vec<String> = std::env::args().collect();
     let (port, last_words) = (arguments[1].parse::<u16>().unwrap(), arguments[2].as_str());
     let mut from_test = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    from_test.set_nodelay(true).unwrap();
     let mut to_test = from_test.try_clone().unwrap();
     let is_stubborn = last_words == "stubborn";
     let hears_superedit = thread::spawn(move || {

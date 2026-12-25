@@ -153,6 +153,17 @@ fn suggestions_come_best_first_with_the_edits_that_insert_them() {
 }
 
 #[test]
+fn an_import_comes_before_the_name_in_an_empty_file() {
+    let start = point(0, 0);
+    let import = json!({ "range": range(start, start), "newText": "from os import path\n" });
+    let answer = json!([{ "label": "path", "additionalTextEdits": [import] }]);
+    let completions = read_with(&LanguageAsk::Complete, start, answer, "", OPEN);
+    let Ok(Response::Completions(found)) = completions else { panic!("{completions:?}") };
+    let inserted: Vec<_> = found[0].edits.iter().map(|edit| &edit.insert[..]).collect();
+    assert_eq!(inserted, ["from os import path\n", "path"]);
+}
+
+#[test]
 fn the_replaced_word_can_be_empty_or_start_the_line() {
     for (text, column, start) in [
         ("", 0, 0),

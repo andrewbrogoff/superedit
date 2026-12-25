@@ -5,6 +5,7 @@
 
 use crate::highlight::Syntax;
 use gpui::{App, Global, WindowAppearance};
+use protocol::Severity;
 use serde::{Deserialize, Serialize};
 
 /// How the tab in front differs from the others.
@@ -37,6 +38,9 @@ pub(crate) struct Theme {
     pub accent: u32,
     /// Behind what the user has to know.
     pub notice: u32,
+    /// For a problem in the code that is surely one, and for one that may be.
+    pub error: u32,
+    pub warning: u32,
     pub text: u32,
     /// For what matters less.
     pub faint_text: u32,
@@ -65,6 +69,8 @@ const SLATE_DARK: Theme = Theme {
     button: 0x2e313b,
     accent: 0xa3adff,
     notice: 0x3d3520,
+    error: 0xff8b8b,
+    warning: 0xf2b37e,
     text: 0xe4e5eb,
     faint_text: 0x9da0ae,
     caret_line: 0x212228,
@@ -89,6 +95,8 @@ const SLATE_LIGHT: Theme = Theme {
     button: 0xe4e6ec,
     accent: 0x4a54d4,
     notice: 0xfdf1d0,
+    error: 0xc02832,
+    warning: 0xa0480a,
     text: 0x1d1e24,
     faint_text: 0x60626e,
     caret_line: 0xf6f7fb,
@@ -114,6 +122,8 @@ const PAPER_DARK: Theme = Theme {
     button: 0x303030,
     accent: 0xededed,
     notice: 0x3b3421,
+    error: 0xf08a80,
+    warning: 0xdca78f,
     text: 0xededed,
     faint_text: 0x9c9c9c,
     caret_line: 0x1c1c1c,
@@ -138,6 +148,8 @@ const PAPER_LIGHT: Theme = Theme {
     button: 0xe8e8e8,
     accent: 0x171717,
     notice: 0xfdf3d6,
+    error: 0xc03028,
+    warning: 0x98452a,
     text: 0x171717,
     faint_text: 0x636363,
     caret_line: 0xf7f7f7,
@@ -163,6 +175,8 @@ const DUSK_DARK: Theme = Theme {
     button: 0x2b3550,
     accent: 0xffa488,
     notice: 0x43372a,
+    error: 0xff8f8f,
+    warning: 0xffcf8a,
     text: 0xdee4f1,
     faint_text: 0x97a3bb,
     caret_line: 0x222a3b,
@@ -187,6 +201,8 @@ const DUSK_LIGHT: Theme = Theme {
     button: 0xd8dfec,
     accent: 0xaa3517,
     notice: 0xfdeed3,
+    error: 0xb82727,
+    warning: 0x965000,
     text: 0x1a2233,
     faint_text: 0x55607a,
     caret_line: 0xf5f7fb,
@@ -202,6 +218,14 @@ const DUSK_LIGHT: Theme = Theme {
 };
 
 impl Theme {
+    pub fn severity(&self, severity: Severity) -> u32 {
+        match severity {
+            Severity::Error => self.error,
+            Severity::Warning => self.warning,
+            Severity::Info | Severity::Hint => self.faint_text,
+        }
+    }
+
     pub fn code(&self, syntax: Syntax) -> u32 {
         match syntax {
             Syntax::Plain => self.text,

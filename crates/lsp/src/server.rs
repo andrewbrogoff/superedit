@@ -28,7 +28,8 @@ const TOO_MANY_CRASHES: u32 = 20;
 /// What a server has told us about loading the project.
 #[derive(Default)]
 pub(crate) struct Loading {
-    pub finished: bool,
+    /// Whether the server has finished, or `None` if it has said nothing about that. Some never do.
+    pub finished: Option<bool>,
     /// How often rust-analyzer has finished. It loads again when the project changes.
     pub times: u64,
     /// What went wrong, in the server's words.
@@ -82,12 +83,13 @@ impl Server {
 
     /// Whether the server has loaded what a correct rename needs.
     pub fn is_ready(self, loading: &Loading, has_project: bool, all_documents_checked: bool) -> bool {
+        let has_finished = loading.finished == Some(true);
         match self {
             Self::Ty | Self::TypeScript => true,
-            Self::RustAnalyzer => loading.finished,
+            Self::RustAnalyzer => has_finished,
             // clangd knows the unsaved text of an open file only once it has reported its problems.
-            Self::Clangd => all_documents_checked && (loading.finished || !has_project),
-            Self::Zls => loading.finished || !has_project,
+            Self::Clangd => all_documents_checked && (has_finished || !has_project),
+            Self::Zls => has_finished || !has_project,
         }
     }
 
@@ -150,19 +152,24 @@ impl Server {
 }
 
 impl Loading {
+    /// Whether the server has said that it is loading, and not yet that it has finished.
+    pub fn is_going_on(&self) -> bool {
+        self.finished == Some(false)
+    }
+
     /// Learns from a notice, if it is the one this server uses to report on its loading.
     pub fn hear(&mut self, server: Server, method: &str, params: &Value) -> Result<(), serde_json::Error> {
         match (server, method) {
             (Server::RustAnalyzer, "experimental/serverStatus") => {
                 let status = ServerStatus::deserialize(params)?;
                 // It says the same again when only its health changes.
-                self.times += u64::from(status.quiescent && !self.finished);
-                self.finished = status.quiescent;
+                self.times += u64::from(status.quiescent && self.finished != Some(true));
+                self.finished = Some(status.quiescent);
                 self.trouble = (status.health != "ok").then(|| status.message.unwrap_or_default());
             }
             (Server::Clangd | Server::Zls, "$/progress") => {
                 let progress = Progress::deserialize(params)?.value;
-                self.finished = progress.kind == "end";
+                self.finished = Some(progress.kind == "end");
                 // ZLS ends with "Success" or "Failed". clangd ends without a word.
                 self.trouble = progress.message.filter(|message| message == "Failed");
             }
@@ -182,7 +189,7 @@ impl Loading {
                 const NO_ZIG: [&str; 2] =
                     ["zig executable could not be found", "zig standard library directory could not be resolved"];
                 if let Some(message) = params["message"].as_str().filter(|message| NO_ZIG.contains(message)) {
-                    (self.finished, self.trouble) = (true, Some(message.into()));
+                    (self.finished, self.trouble) = (Some(true), Some(message.into()));
                 }
             }
             _ => {}
@@ -192,7 +199,7 @@ impl Loading {
 
     /// Whether the server has to load the project once more, because Zig crashed. Says so once for each time.
     pub fn must_start_again(&mut self) -> bool {
-        self.finished && mem::take(&mut self.crashed) && self.crashes < TOO_MANY_CRASHES
+        self.finished == Some(true) && mem::take(&mut self.crashed) && self.crashes < TOO_MANY_CRASHES
     }
 }
 

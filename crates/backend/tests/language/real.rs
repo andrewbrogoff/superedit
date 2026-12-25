@@ -4,109 +4,47 @@
 //! `ci/install-language-servers.sh` installs them. A missing one fails the tests.
 
 use crate::fake::{address, start_backend};
+use crate::project::{self, Project};
 use crate::support::{Interface, PATIENCE, text_of};
 use protocol::{Event, LanguageAsk, Place, Request, Response, Snapshot, Stamp, ToBackend, ToolState};
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::PathBuf;
 use std::process::Child;
 use std::time::Instant;
-use std::{env, fs, process};
 use text::Point;
-
-/// A project in which `definition` defines `foo`, and `user` uses it. The user is in a folder of its own, `sub`.
-struct Project {
-    server: &'static str,
-    /// All its files. `FOLDER` stands for the place of the project.
-    files: &'static [(&'static str, &'static str)],
-    definition: &'static str,
-    user: &'static str,
-    /// A text for the user with an error in it.
-    wrong: &'static str,
-}
 
 #[test]
 fn python() {
-    script(&Project {
-        server: "ty",
-        files: &[("a.py", "def foo(): return 1\n"), ("sub/b.py", "from a import foo\nfoo()\n")],
-        definition: "a.py",
-        user: "sub/b.py",
-        wrong: "x: str = 1\n",
-    });
+    script(&project::PYTHON);
 }
 
 #[test]
 fn javascript() {
-    script(&Project {
-        server: "tsc",
-        files: &[
-            ("jsconfig.json", r#"{ "compilerOptions": { "checkJs": true, "module": "esnext" } }"#),
-            ("a.js", "export function foo() { return 1 }\n"),
-            ("sub/b.js", "import { foo } from \"../a.js\";\nfoo();\n"),
-        ],
-        definition: "a.js",
-        user: "sub/b.js",
-        wrong: "/** @type {string} */\nexport let x = 1;\n",
-    });
+    script(&project::JAVASCRIPT);
 }
 
 #[test]
 fn rust() {
-    script(&Project {
-        server: "rust-analyzer",
-        files: &[
-            ("Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n"),
-            ("src/lib.rs", "pub mod a;\npub mod sub;\n"),
-            ("src/a.rs", "pub fn foo() {}\n"),
-            ("src/sub/mod.rs", "use crate::a::foo;\npub fn g() { foo() }\n"),
-        ],
-        definition: "src/a.rs",
-        user: "src/sub/mod.rs",
-        wrong: "pub fn g() -> u8 { \"\" }\n",
-    });
+    script(&project::RUST);
 }
 
 #[test]
 fn cpp() {
-    script(&Project {
-        server: "clangd",
-        files: &[
-            (
-                "compile_commands.json",
-                r#"[{ "directory": "FOLDER", "file": "a.cpp", "command": "clang++ -c a.cpp" },
-                    { "directory": "FOLDER", "file": "sub/b.cpp", "command": "clang++ -c sub/b.cpp" }]"#,
-            ),
-            ("a.cpp", "int foo() { return 1; }\n"),
-            ("sub/b.cpp", "int foo();\nint g() { return foo(); }\n"),
-        ],
-        definition: "a.cpp",
-        user: "sub/b.cpp",
-        wrong: "int *x = 1.5;\n",
-    });
+    script(&project::CPP);
 }
 
 #[test]
 fn zig() {
-    script(&Project {
-        server: "zls",
-        files: &[
-            ("build.zig", "pub fn build(_: *@import(\"std\").Build) void {}\n"),
-            ("a.zig", "pub fn foo() void {}\n"),
-            ("sub/b.zig", "const x = @import(\"../a.zig\");\npub fn g() void { x.foo(); }\n"),
-        ],
-        definition: "a.zig",
-        user: "sub/b.zig",
-        wrong: "pub fn g() void { x }\n",
-    });
+    script(&project::ZIG);
 }
 
 /// What a user might do with one project.
 fn script(project: &Project) {
     let mut editor = Editor::open(project);
     let (definition, user) = (project.definition, project.user);
-    let text_on_disk = |name: &str| project.files.iter().find(|(file, _)| *file == name).unwrap().1;
-    let use_text = text_on_disk(user);
-    editor.sync(definition, text_on_disk(definition));
+    let use_text = project.text(user);
+    editor.sync(definition, project.text(definition));
 
     // Problems come while typing, and go when they are solved.
     editor.sync(user, project.wrong);
@@ -183,17 +121,7 @@ struct Editor {
 
 impl Editor {
     fn open(project: &Project) -> Self {
-        // Far away from superedit's own project files, which servers would find.
-        let place = env::temp_dir().join(format!("superedit-backend-{}-{}", project.server, process::id()));
-        fs::create_dir_all(&place).unwrap();
-        // macOS reaches its temporary folder through a link. Windows adds a prefix to paths without links.
-        let real = text_of(&place.canonicalize().unwrap()).trim_start_matches(r"\\?\").to_owned();
-        let folder = PathBuf::from(real).join("project");
-        for (name, text) in project.files {
-            let file = folder.join(name);
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, text.replace("FOLDER", &text_of(&folder).replace('\\', "/"))).unwrap();
-        }
+        let folder = project.make("backend");
         let (backend, mut interface) = start_backend(None, |_| {});
         interface.open(&folder, true);
         Self { server: project.server, interface, backend, folder, texts: BTreeMap::new() }

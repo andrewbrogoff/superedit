@@ -2,7 +2,10 @@
 
 use crate::drawing::Row;
 use crate::editor::{Editor, caret, range_of};
-use gpui::{Context, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Task, Window, px};
+use crate::keys::GoToDefinition;
+use gpui::{
+    Context, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Task, Window, px,
+};
 use std::{ops::Range, time::Duration};
 use text::{Motion, Selection};
 
@@ -25,7 +28,7 @@ pub(crate) struct Drag {
 impl Editor {
     pub(crate) fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_drawn() {
-            return self.start_drag(event, cx);
+            return self.click(event, window, cx);
         }
         // The text was edited since the last drawing. GPUI draws first if a key is pressed, but not if the mouse is.
         // GPUI cannot draw while it calls a mouse listener. This runs right after it, and before the next event.
@@ -35,10 +38,19 @@ impl Editor {
             editor.update(cx, |editor, cx| {
                 // Its tab may have been left at the same moment. Then it was not drawn.
                 if editor.is_drawn() {
-                    editor.start_drag(&event, cx);
+                    editor.click(&event, window, cx);
                 }
             });
         });
+    }
+
+    fn click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_drag(event, cx);
+        if event.modifiers == Modifiers::secondary_key(cx) {
+            self.drag = None;
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.dispatch_action(&GoToDefinition, window, cx));
+        }
     }
 
     fn start_drag(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
