@@ -152,7 +152,7 @@ fn next(text: &Rope, from: usize) -> usize {
 }
 
 /// Returns the start of the visible character before `from`, or `from` itself at the start of the text.
-fn previous(text: &Rope, from: usize) -> usize {
+pub(crate) fn previous(text: &Rope, from: usize) -> usize {
     boundary(text, &mut cursor_at(text, from), GraphemeCursor::prev_boundary)
 }
 

@@ -14,7 +14,7 @@ Each row is one or more small pull requests. A pull request that adds a key also
 | Part | What comes |
 | --- | --- |
 | Solid | Less memory for large code files. Typing that never waits for the disk. Saves that come before other work, say when they take long, and offer Retry and "Save as" when they fail. Long lines drawn around the caret. Binary files are not edited, and files over 8 MiB open for reading only. Open files are read again after changes were missed. Messages in plain words, a question of trust that names the folder, a box for a sign that no font has |
-| Typing | Closing brackets and quotes come by themselves, `#` comments, Home stops at the first letter, the matching bracket is marked |
+| Typing | `#` comments, Home stops at the first letter, the matching bracket is marked |
 | Place | The last folder, its tabs and carets, the sizes of the window and the panel, and the size of the text come back. Recent folders, and "Open folder" also while one is open. `superedit file:12` |
 | Files | New file and folder, rename, delete to the trash and copy the path, in the tree and by keyboard. Typing a name finds it, the row of the open file is chosen, and what Git ignores is dimmed. An empty folder offers a new file. Colours for JSON, TOML, YAML, Markdown and shell. TypeScript. Indentation from `.editorconfig` |
 | Moving | Find and replace, go to file with the recent ones first, go to line, a list of all commands, which also fills the menu on macOS, a scrollbar with marks for problems and changes, search in the whole project |

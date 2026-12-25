@@ -60,6 +60,12 @@ Rules for all of it:
 - Enter goes one level deeper after an opening bracket, and after `:` in Python. Between two brackets, or between the tags of an element, the closing one goes to
   a line of its own. A closing bracket that is typed as the first thing in its line goes back to the indentation of the line with its opening one, except in Python,
   where the indentation says what belongs to a block. Brackets in strings and comments do not count. Shift+Enter does what Enter does at the end of the line.
+- In code, an opening bracket or quote brings its closing one, if there is nothing right behind the caret but a blank, a closing bracket, `,`, `;`, `:`, `<` or `>`.
+  A quote does so only as the first thing of a text: not behind a letter or digit, except behind letters that belong to the text, as in `f""`. Three quotes
+  bring three in Python. In Rust, `'` is most often a lifetime and stays alone. In strings, only `{` brings its closing one, and in comments nothing does.
+  With a selection, both signs go around it, and it stays selected.
+- Typing a closing sign that came by itself steps over it, as long as the caret has not left the two. Later, one more is typed.
+  Backspace between two signs with nothing in them takes both.
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside

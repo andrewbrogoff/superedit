@@ -21,12 +21,13 @@ fn check(language: Language, keys: &str, before: &str, after: &str) {
 
 #[test]
 fn enter_goes_a_level_deeper_after_an_opening_bracket() {
-    for language in ALL {
-        let unit = if matches!(language, JavaScript | Html | Css) { "  " } else { "    " };
+    for language in ALL.into_iter().filter(|language| *language != Html) {
+        let unit = if matches!(language, JavaScript | Css) { "  " } else { "    " };
         for bracket in ["(", "‹", "{"] {
             check(language, "enter", &format!(" a{bracket}|b"), &format!(" a{bracket}\n {unit}|b"));
         }
     }
+    check(Html, "enter", "<style>\na {|\n</style>", "<style>\na {\n  |\n</style>");
     check(Rust, "enter", "fn a() { |\n", "fn a() { \n    |\n");
     check(Rust, "enter", "if a {\n  b;\n  c {|\n", "if a {\n  b;\n  c {\n    |\n"); // As the lines around it.
     check(Rust, "enter", "fn a() {}|\n", "fn a() {}\n|\n");
@@ -103,4 +104,163 @@ fn a_closing_bracket_stays_where_it_is_typed_otherwise() {
     check(Rust, ")", "a {\n    |\n", "a {\n    )|\n");
     check(Python, ")", "a(\n    |\n", "a(\n    )|\n");
     Screen::open("a {\n    |").type_text("}").shows("a {\n    }|");
+}
+
+const BESIDES_RUST: [Language; 7] = [Python, JavaScript, Html, Css, C, Cpp, Zig];
+
+#[test]
+fn a_bracket_or_a_quote_is_closed_at_once() {
+    for language in ALL {
+        for (sign, closing) in [("(", ")"), ("[", "›"), ("{", "}"), ("\"", "\"")] {
+            let opening = sign.replace('[', "‹");
+            check(language, sign, "a |\n", &format!("a {opening}|{closing}\n"));
+            check(
+                language,
+                &format!("{sign} b {}", closing.replace('›', "]")),
+                "a |",
+                &format!("a {opening}b{closing}|"),
+            );
+        }
+        let quote = if language == Rust { "a = '|\n" } else { "a = '|'\n" };
+        check(language, "'", "a = |\n", quote);
+        let backtick = if language == JavaScript { "a = `|`\n" } else { "a = `|\n" };
+        check(language, "`", "a = |\n", backtick);
+    }
+    // Several carets, each with its own.
+    check(Rust, "( )", "a|\nb|;\n", "a()|\nb()|;\n");
+    Screen::open("|").type_text("(\"").shows("(\"|");
+}
+
+#[test]
+fn nothing_is_closed_in_front_of_other_code() {
+    for next in ["a", "1", "\"b\"", "(b)", "é", "=", "."] {
+        check(JavaScript, "(", &format!("|{next}\n"), &format!("(|{next}\n"));
+        check(JavaScript, "'", &format!("|{next}\n"), &format!("'|{next}\n"));
+    }
+    for next in [" a", ")", "›", "}", ",", ";", ":", ">", "\t"] {
+        check(JavaScript, "(", &format!("|{next}\n"), &format!("(|){next}\n"));
+        check(JavaScript, "'", &format!("|{next}\n"), &format!("'|'{next}\n"));
+    }
+    check(Html, "\"", "<a href=|>b</a>", "<a href=\"|\">b</a>");
+    check(JavaScript, "{", "a = <p>|</p>;", "a = <p>{|}</p>;");
+}
+
+#[test]
+fn a_quote_behind_a_word_is_no_opening_one() {
+    for language in ALL {
+        for word in ["don", "abc1", "a_", "é"] {
+            check(language, "'", &format!("{word}|\n"), &format!("{word}'|\n"));
+            check(language, "\"", &format!("{word}|\n"), &format!("{word}\"|\n"));
+        }
+        // Nor is the last one of an empty text.
+        check(language, "\"", "a = \"|\n", "a = \"\"|\n");
+    }
+    for (language, prefix) in [(Python, "f"), (Python, "Rb"), (Rust, "br"), (C, "L"), (Cpp, "u8")] {
+        check(language, "\"", &format!("a = {prefix}|\n"), &format!("a = {prefix}\"|\"\n"));
+    }
+    check(Python, "\"", "a = bfr|\n", "a = bfr\"|\n");
+    check(JavaScript, "`", "gql|\n", "gql`|`\n");
+}
+
+#[test]
+fn nothing_but_a_brace_is_closed_in_a_text() {
+    for language in [Python, JavaScript, C, Cpp, Zig] {
+        check(language, "'", "a = \"b | c\";\n", "a = \"b '| c\";\n");
+        check(language, "(", "a = \"b | c\";\n", "a = \"b (| c\";\n");
+        check(language, "{", "a = \"b | c\";\n", "a = \"b {|} c\";\n");
+        check(language, "{", "a = \"|\";\n", "a = \"{|}\";\n");
+    }
+    check(Css, "'", "a { b: \"c | d\" }", "a { b: \"c '| d\" }");
+    check(Rust, "{ }", "a = \"b |\";\n", "a = \"b {}|\";\n");
+    check(JavaScript, "$ { b", "a = `|`;\n", "a = `${b|}`;\n");
+    // Code in a text is code.
+    check(Python, "(", "f\"{a|}\"\n", "f\"{a(|)}\"\n");
+    // Between tags.
+    check(Html, "'", "<p>a | b</p>", "<p>a '| b</p>");
+    check(JavaScript, "'", "a = <p>b | c</p>;", "a = <p>b '| c</p>;");
+    // Behind a text it is code again, also at the end of the document.
+    for end in ["", "\n"] {
+        check(Python, "(", &format!("a = 'b'|{end}"), &format!("a = 'b'(|){end}"));
+    }
+}
+
+#[test]
+fn nothing_is_closed_in_a_comment() {
+    for (language, comment) in [
+        (Python, "# a |"),
+        (JavaScript, "// a |"),
+        (Rust, "/// a |"),
+        (Rust, "// a |"),
+        (C, "// a |"),
+        (Zig, "// a |"),
+        (JavaScript, "/* a |*/"),
+        (Css, "/* a | */"),
+        (Html, "<!-- a | -->"),
+    ] {
+        for key in ["(", "{", "\""] {
+            for end in ["", "\n", "\nb"] {
+                let before = format!("{comment}{end}");
+                check(language, key, &before, &before.replace('|', &format!("{key}|")));
+            }
+        }
+    }
+    check(Rust, "(", "/// a\n|\n", "/// a\n(|)\n");
+    check(Rust, "(", "/* a */|\n", "/* a */(|)\n");
+    check(Html, "(", "<!-- a -->|\n", "<!-- a -->(|)\n");
+}
+
+#[test]
+fn python_closes_three_quotes_too() {
+    check(Python, "\" \" \"", "|\n", "\"\"\"|\"\"\"\n");
+    check(Python, "' ' ' a ' ' '", "|\n", "'''a'''|\n");
+    open(Python, "|\n").type_text("\"\"\"").press("backspace").shows("\"\"|\n").press("backspace").shows("\"|\n");
+    check(JavaScript, "\" \" \"", "|\n", "\"\"\"|\n");
+}
+
+#[test]
+fn a_selection_is_put_between_the_signs() {
+    for language in BESIDES_RUST {
+        check(language, "'", "a |b]c\n", "a '|b]'c\n");
+    }
+    check(Rust, "(", "a[b|c [d|\n", "a([b|)c ([d|)\n");
+    check(Rust, "[", "// a [b|\n", "// a ‹[b|›\n");
+    check(Rust, "( \"", "a [b|\n", "a (\"[b|\")\n");
+    Screen::open("[a|").type_text("(").shows("(|");
+}
+
+#[test]
+fn backspace_takes_an_empty_pair() {
+    for language in [Python, JavaScript, Rust, C, Cpp, Zig] {
+        // As it was in the file.
+        for pair in ["(|)", "\"|\""] {
+            let before = format!("a = {pair};\n");
+            check(language, "backspace", &before, "a = |;\n");
+        }
+    }
+    check(Rust, "backspace", "a(\"(|)\");\n", "a(\"|)\");\n");
+    check(Python, "backspace", "a = 'b'|'c'\n", "a = 'b|'c'\n");
+    check(Rust, "backspace", "a(|}\n", "a|}\n");
+    check(Rust, "backspace", "a(|b)\n", "a|b)\n");
+    check(Rust, "backspace", "|()\n", "|()\n");
+    Screen::open("(|)").press("backspace").shows("|)");
+}
+
+/// The tree of the code does not know them yet.
+#[test]
+fn brackets_work_before_the_code_was_read_again() {
+    let mut screen = open(Rust, "a = \"b\";\n|\n");
+    screen.at_once(|screen, now| {
+        for key in ["{", "}", ";", "{", "enter", "("] {
+            now.key(screen, key);
+        }
+    });
+    screen.shows("a = \"b\";\n{};{\n    (|)\n}\n");
+}
+
+/// Only a key closes brackets. What comes from elsewhere is complete.
+#[test]
+fn nothing_is_added_to_pasted_text() {
+    let mut screen = open(Rust, "|\n");
+    screen.cx.write_to_clipboard(gpui::ClipboardItem::new_string("(".into()));
+    screen.press("ctrl-v").shows("(|\n").press("ctrl-v").shows("((|\n");
 }

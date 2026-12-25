@@ -20,6 +20,9 @@ pub struct Buffer {
     selections: Vec<Selection>,
     /// The column each caret aims for while it moves up and down, by the caret's offset. Anything else empties it.
     columns: BTreeMap<usize, usize>,
+    /// The closing signs that came by themselves, as long as a caret is between the two: from the offset of each to that of its
+    /// opening one.
+    pub(crate) pairs: BTreeMap<usize, usize>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// Makes the next `insert` or `delete` start a new undo step, even if it asks to join.
@@ -38,6 +41,7 @@ impl Buffer {
             version: 0,
             selections: vec![Selection { anchor: 0, head: 0 }],
             columns: BTreeMap::new(),
+            pairs: BTreeMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             burst_over: false,
@@ -181,6 +185,7 @@ impl Buffer {
             selection.head = outside_crlf(&self.text, selection.head);
         }
         self.selections = normalize(selections);
+        self.keep_pairs_with_carets();
         self.columns.clear();
         self.burst_over = true;
     }
@@ -264,13 +269,16 @@ impl Buffer {
 
     /// Deletes every selection. A plain caret deletes what `motion` would move over: `Left` is the Backspace key.
     pub fn delete(&mut self, motion: Motion, group: Group) -> Change {
-        let mut doomed = self.selections.clone();
-        for selection in &mut doomed {
-            if selection.range().is_empty() {
-                let from = selection.head;
-                selection.head = destination(&self.text, from, motion, self.aimed_column(from));
-            }
-        }
+        self.delete_at_carets(group, |buffer, from| {
+            let to = destination(&buffer.text, from, motion, buffer.aimed_column(from));
+            from.min(to)..from.max(to)
+        })
+    }
+
+    /// Deletes every selection, and for a plain caret what `doomed` says.
+    pub(crate) fn delete_at_carets(&mut self, group: Group, doomed: impl Fn(&Self, usize) -> Range<usize>) -> Change {
+        let of = |one: &Selection| if one.range().is_empty() { doomed(self, one.head) } else { one.range() };
+        let doomed = self.selections.iter().map(|one| Selection::over(of(one))).collect();
         // Two carets in one word may both reach its start, so the ranges can overlap.
         let doomed = normalize(doomed);
         let edits = doomed.iter().map(|selection| Edit { range: selection.range(), insert: String::new() }).collect();
@@ -351,6 +359,7 @@ impl Buffer {
     /// Changes the text, and returns the change with its new version numbers.
     fn make(&mut self, change: Change, selections: Vec<Selection>) -> Change {
         apply(&mut self.text, &change.edits);
+        self.move_pairs(&change.edits);
         self.place_selections(selections);
         let before = self.version;
         self.version += 1;

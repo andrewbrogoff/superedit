@@ -332,7 +332,16 @@ impl Editor {
 
     fn delete(&mut self, action: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         let group = self.group(Burst::Deleting, cx);
-        let Some(change) = self.document.edit(|buffer| Some(buffer.delete(action.0, group))) else { return };
+        let highlighter = self.highlighter.as_ref();
+        let is_empty_pair =
+            |buffer: &Buffer, caret| highlighter.is_some_and(|known| known.is_empty_pair(buffer, caret));
+        let change = self.document.edit(|buffer| {
+            Some(match action.0 {
+                Motion::Left => buffer.backspace(is_empty_pair, group),
+                motion => buffer.delete(motion, group),
+            })
+        });
+        let Some(change) = change else { return };
         if change.edits.is_empty() {
             self.burst = None;
         }
