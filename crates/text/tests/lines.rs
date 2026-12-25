@@ -207,12 +207,9 @@ proptest! {
     #[test]
     fn a_tab_does_not_change_what_one_level_is(document in documents(), line in 0..12usize) {
         let mut buffer = read(&document);
-        let selection = buffer.selections()[0];
-        buffer.set_selections(vec![selection]).unwrap();
         let unit = buffer.indent_unit(line, "    ");
-        if selection.anchor == selection.head {
-            let typed = text::Edit { range: selection.head..selection.head, insert: unit.clone() };
-            buffer.edit(vec![typed], Group::New).unwrap();
+        if buffer.selections().iter().all(|one| one.anchor == one.head) {
+            buffer.insert(&unit, Group::New).unwrap();
         } else {
             buffer.indent_lines(&unit).unwrap();
         }
@@ -475,6 +472,7 @@ fn the_lines_around_say_what_one_level_of_indentation_is() {
     let unit = |marked: &str| read(marked).indent_unit(0, "usual");
     assert_eq!((unit("a\n  [b|"), unit("[a|\n  b"), unit("a\n\t[b|")), ("usual".into(), "usual".into(), "\t".into()));
     assert_eq!((unit("a\n  b|"), unit("a|\n  b"), unit("a\n\tb|")), ("usual".into(), "usual".into(), "\t".into()));
+    assert_eq!((unit("a|\n  |b"), unit("a\n  b|\n    c")), ("usual".into(), "usual".into()));
     assert_eq!((unit("[a\n  b|\n\tc"), unit("a\n  b\n|\nc")), ("  ".into(), "  ".into()));
     // Lines far away do not count.
     let far = read(&format!("a\n\tb\n{}a\n  b\n|", "a\n".repeat(2000)));

@@ -287,12 +287,14 @@ impl Buffer {
     /// What one level of indentation is in the lines around this one: a tab, or some spaces. If they do not say, it is a tab if one of
     /// them starts with a tab, and otherwise `usual`.
     ///
-    /// Each line that is further in than the line before it is a vote for the difference. But if only one of the two lines is chosen, it
-    /// has no vote: the user may just have moved it, and moving it back must use the same width.
+    /// Each line that is further in than the line before it is a vote for the difference. But the user may just have moved the chosen
+    /// lines, and moving them back must use the same width. So if only one of the two is chosen, there is no vote. If nothing is
+    /// selected, there is none for two chosen lines either, because Tab moves only what is behind each caret.
     pub fn indent_unit(&self, line: usize, usual: &str) -> String {
         let mut votes: BTreeMap<String, usize> = BTreeMap::new();
         let mut before: Option<(String, bool)> = None;
         let mut starts_with_tab = false;
+        let has_selected_text = self.has_selected_text();
         let mut chosen = self.chosen_lines().into_iter().peekable();
         for line in line.saturating_sub(AROUND)..self.line_count().min(line.saturating_add(AROUND)) {
             let mut rest = self.text.line(line).chars().peekable();
@@ -306,6 +308,10 @@ impl Buffer {
             starts_with_tab |= blanks.starts_with('\t');
             while chosen.next_if(|block| block.end <= line).is_some() {}
             let is_chosen = chosen.peek().is_some_and(|block| block.start <= line);
+            if is_chosen && !has_selected_text {
+                before = None;
+                continue;
+            }
             let same = before.as_ref().filter(|(_, was_chosen)| *was_chosen == is_chosen);
             match same.and_then(|(outer, _)| blanks.strip_prefix(outer)) {
                 Some(added) if added.starts_with('\t') => *votes.entry("\t".into()).or_default() += 1,
