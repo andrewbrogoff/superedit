@@ -192,6 +192,11 @@ fn a_linked_worktree_works_the_same() {
     assert_eq!(main.git(&["log", "--format=%s"]).trim(), "first", "the other worktree is on its own branch");
 }
 
+/// Whether a commit has been running for this many seconds or longer. Nobody knows how long a busy computer takes for the rest.
+fn is_committing(screen: &mut Screen, seconds: u64) -> bool {
+    (seconds..PATIENCE.as_secs()).any(|seconds| screen.sees(&format!("work:Committing… {seconds} s")))
+}
+
 #[test]
 fn the_window_works_on_during_a_slow_hook_and_shows_what_a_hook_says() {
     let project = Project::new("git-hook");
@@ -204,16 +209,16 @@ fn the_window_works_on_during_a_slow_hook_and_shows_what_a_hook_says() {
     window.sees("button:Commit").press("ctrl-enter");
     let started = project.folder.join("started");
     window.until("the hook", |_| started.exists());
-    window.sees("work:Committing… 0 s").press("alt-1").double_click("tree:file");
+    window.until("the clock", |screen| is_committing(screen, 0)).press("alt-1").double_click("tree:file");
     window.until("the file", |screen| !screen.texts().is_empty()).type_text("typed").press("ctrl-s");
     let file = project.folder.join("file");
     // Windows lets nobody read a file at the moment in which it is replaced.
     window.until("the save", |_| fs::read_to_string(&file).is_ok_and(|text| text.starts_with("typed1\n")));
     window.0.wait(3000);
-    assert!(window.0.sees("work:Committing… 3 s"));
+    assert!(is_committing(&mut window.0, 3));
     assert_eq!(project.git(&["log", "--format=%s"]).trim(), "first");
     fs::write(project.folder.join("go"), "").unwrap();
-    window.until("the commit", |screen| !screen.sees("work:Committing… 3 s"));
+    window.until("the commit", |screen| !is_committing(screen, 0));
     assert_eq!(project.git(&["log", "-1", "--format=%s", "--name-only"]).trim(), "Slow\n\nnew");
 
     project.script(".git/hooks/pre-commit", "echo 'file:1: too long'; echo 'not good' >&2; exit 1");
