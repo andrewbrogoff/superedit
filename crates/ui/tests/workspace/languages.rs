@@ -122,7 +122,12 @@ fn script(project: &Project) {
     assert_eq!([story.read(project.definition), story.read(project.user)], renamed);
 
     story.end();
-    fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    // The server works in the folder until the backend has ended it, and Windows deletes no folder that is in use.
+    let start = Instant::now();
+    while let Err(error) = fs::remove_dir_all(folder.parent().unwrap()) {
+        assert!(start.elapsed() < PATIENCE, "{error}");
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// Does something until it works, as a user would while the server is still reading the project.

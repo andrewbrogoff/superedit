@@ -194,6 +194,21 @@ fn two_tools_report_on_one_file() {
 }
 
 #[test]
+fn problems_at_one_place_keep_their_order() {
+    let (fake, mut screen) = open(&[("a", "one")]);
+    screen.press("alt-6");
+    let from = |source: &str, severity| Diagnostic { source: source.into(), ..problem(severity, 0, (0, 3), "x") };
+    let (first, second, third) = (from("b", Severity::Error), from("c", Severity::Error), from("a", Severity::Warning));
+    let rows = ["problem:Error:x:b:a:1", "problem:Error:x:c:a:1", "problem:Warning:x:a:a:1"];
+    // The tool that reported last is another one each time.
+    for (tool, items) in [("c", vec![second]), ("a", vec![third]), ("b", vec![first])] {
+        report(&fake, &mut screen, tool, "a", items);
+    }
+    let tops = rows.map(|row| screen.cx.debug_bounds(row).unwrap().top());
+    assert!(tops.is_sorted(), "{tops:?}");
+}
+
+#[test]
 fn a_file_that_is_opened_shows_the_problems_that_are_known() {
     let (fake, mut screen) = open(&[("a", ""), ("b", "1\n2\n3")]);
     report(&fake, &mut screen, "ty", "b", vec![error(2, (0, 1), "later"), error(1, (0, 1), "first")]);
@@ -222,6 +237,17 @@ fn the_keyboard_and_the_mouse_choose_a_problem_and_go_there() {
     screen.click("problem:Error:a2:ty:a:2").type_text("?").shows("!1\n!?2\n!3");
     // The keyboard goes on from the line that was clicked.
     screen.press("alt-6 down enter").type_text("?").shows("!1\n!?2\n!?3");
+}
+
+/// The key deletes the first problem, and the click comes before the window is drawn again.
+#[test]
+fn a_click_opens_the_problem_that_the_user_saw() {
+    let (fake, mut screen) = open(&[("a", "1\n2\n3")]);
+    let items = vec![error(0, (0, 1), "a1"), error(1, (0, 1), "a2"), error(2, (0, 1), "a3")];
+    report(&fake, &mut screen, "ty", "a", items);
+    screen.press("alt-6 escape ctrl-home");
+    screen.press_and_click("delete", "problem:Error:a2:ty:a:2");
+    screen.type_text("!").shows("\n!2\n3");
 }
 
 #[test]

@@ -72,7 +72,9 @@ impl Window {
                 "alt-0" if cfg!(target_os = "macos") => "cmd-0",
                 "alt-0" if cfg!(windows) => "alt-0->0",
                 "alt-insert" if cfg!(target_os = "macos") => "cmd-n",
-                "alt-1" if cfg!(windows) => "alt-1->1", // The one above the letters has a character there.
+                // The digits above the letters have a character there.
+                "alt-1" if cfg!(windows) => "alt-1->1",
+                "alt-6" if cfg!(windows) => "alt-6->6",
                 "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
                 "ctrl-k" if cfg!(target_os = "macos") => "cmd-k",
                 "ctrl-f4" if cfg!(target_os = "macos") => "cmd-w",

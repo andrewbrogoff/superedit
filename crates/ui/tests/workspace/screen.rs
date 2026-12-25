@@ -3,8 +3,9 @@
 //! The program gives names to what it draws, such as `tab:main.rs` or `button:Save`. The tests find things by these names.
 
 use gpui::{
-    App, Entity, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, OperatingSystem, Pixels,
-    PlatformInfo, PlatformTarget, Point, TestAppContext, VisualTestContext, Window, point, px, size,
+    App, Entity, InputEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, TestAppContext, VisualTestContext, Window, point, px,
+    size,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -75,10 +76,11 @@ impl Screen {
         self
     }
 
-    /// Presses these keys on whichever system the test runs. `alt-1` and `alt-0` are above the letters, where
-    /// they have a character on Windows.
+    /// Presses these keys on whichever system the test runs. The digits are those above the letters, which have a character on Windows.
     pub fn press_exactly(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(&keys.replace("alt-1", "alt-1->1").replace("alt-0", "alt-0->0"));
+        self.cx.simulate_keystrokes(
+            &keys.replace("alt-1", "alt-1->1").replace("alt-6", "alt-6->6").replace("alt-0", "alt-0->0"),
+        );
     }
 
     /// Presses and releases Enter on a button that has the focus.
@@ -116,6 +118,25 @@ impl Screen {
         let place = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
         self.cx.simulate_click(place, Modifiers::none());
         self
+    }
+
+    /// Presses a key, and clicks on what is there until the window is drawn again.
+    #[track_caller]
+    pub fn press_and_click(&mut self, key: &'static str, name: &str) {
+        let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        let key = Keystroke::parse(key).unwrap();
+        self.cx.update(|window, cx| {
+            window.dispatch_keystroke(key, cx);
+            // GPUI draws only after everything that waits is done, and this comes right after the key.
+            window.defer(cx, move |window, cx| {
+                let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+                let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+                window.dispatch_event(press.to_platform_input(), cx);
+                let release = MouseUpEvent { position, button, modifiers, click_count };
+                window.dispatch_event(release.to_platform_input(), cx);
+            });
+        });
+        self.cx.run_until_parked();
     }
 
     /// Clicks while the key is held that goes to a definition.
@@ -196,6 +217,7 @@ fn on_mac(key: &str) -> String {
         "alt-0" => "cmd-0".into(),
         "ctrl-space" => key.into(),
         "ctrl-alt-left" => "cmd-[".into(),
+        "ctrl-home" => "cmd-up".into(),
         "ctrl-end" => "cmd-down".into(),
         "ctrl-right" => "alt-right".into(),
         "shift-ctrl-right" => "shift-alt-right".into(),

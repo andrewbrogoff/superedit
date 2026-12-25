@@ -60,6 +60,14 @@ fn nothing_was_changed(fake: &Fake, screen: &mut Screen, reason: &str) {
     assert!(screen.sees(&line), "{line}");
 }
 
+/// Shift is often still held after a capital letter.
+#[test]
+fn enter_confirms_the_name_also_with_shift() {
+    let (fake, mut screen) = open();
+    screen.press("ctrl-right ctrl-right shift-f6").type_text("AREA").press("shift-enter");
+    assert_eq!(fake.questions().remove(0).1, LanguageAsk::Rename { name: "AREA".into() });
+}
+
 /// The box has no line numbers, so its text starts at its edge.
 #[test]
 fn a_click_in_the_box_goes_to_that_letter() {
@@ -252,6 +260,24 @@ fn typing_in_a_file_that_was_opened_since_changes_nothing() {
     fake.work(&mut screen);
     assert!(screen.sees("notice:area was not renamed, and nothing was changed: a text was changed in the meantime"));
     assert!(screen.texts().iter().any(|text| text == A), "{:?}", screen.texts());
+    // Also if it is saved and closed again before the answer comes.
+    let (fake, mut screen) = open();
+    ask(&fake, &mut screen, "size");
+    screen.press("alt-1 down down enter");
+    fake.work(&mut screen);
+    screen.type_text("x").press("ctrl-s");
+    fake.work(&mut screen);
+    screen.press("ctrl-f4");
+    fake.answer(renamed(vec![all_files("size").remove(0)]), &mut screen);
+    fake.work(&mut screen);
+    assert!(screen.sees("notice:area was not renamed, and nothing was changed: a text was changed in the meantime"));
+    assert_eq!(screen.texts(), [B, A]);
+    // The next rename is a new start.
+    fake.answer(Ok(Response::Completions(vec![])), &mut screen); // The letter had asked for this.
+    screen.press("ctrl-home");
+    ask(&fake, &mut screen, "size");
+    fake.answer(renamed(vec![all_files("size").remove(0)]), &mut screen);
+    screen.shows(&A.replace("area", "size"));
 }
 
 /// The new tab has another text, but it starts to count its versions from 0 again.
