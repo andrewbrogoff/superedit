@@ -18,7 +18,7 @@ use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, Role, ScrollStrategy, Stateful,
     UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
 };
-use protocol::{ChangeKind, Failure, GitRequest, Request, Response, Side};
+use protocol::{ChangeKind, Failure, GitRequest, Request, Response, Side, Stamp};
 use std::{cell::Cell, ops::Range, path::Path};
 
 pub(crate) struct Changes {
@@ -29,9 +29,10 @@ pub(crate) struct Changes {
     /// The line that the keyboard works on, as an index into `rows`.
     chosen: Option<usize>,
     scroll: UniformListScrollHandle,
-    /// Counts the lists that Git has given, and says which one was drawn when a key or a mouse button went down last.
-    version: usize,
-    pressed: usize,
+    /// Counts the lists that Git has given. With it is the stamp of what a commit would take.
+    version: (usize, Option<Stamp>),
+    /// The one that was drawn when a key or a mouse button went down last.
+    pressed: (usize, Option<Stamp>),
     /// Whether the chosen line is at another place since it was brought into view.
     has_moved: Cell<bool>,
 }
@@ -67,8 +68,8 @@ impl Changes {
             rows: Vec::new(),
             chosen: None,
             scroll: UniformListScrollHandle::new(),
-            version: 0,
-            pressed: 0,
+            version: (0, None),
+            pressed: (0, None),
             has_moved: Cell::new(false),
         }
     }
@@ -94,23 +95,28 @@ impl Changes {
         let chosen = self.chosen.and_then(|chosen| self.find_again(&old, chosen));
         self.has_moved.set(chosen != self.chosen);
         self.chosen = chosen;
-        self.version += 1;
+        self.version = (self.version.0 + 1, status.as_ref().ok().map(|status| status.stamp));
     }
 
     /// Names the list as it is now.
-    pub fn version(&self) -> usize {
+    pub fn version(&self) -> (usize, Option<Stamp>) {
         self.version
     }
 
     /// Must be called when a key or a mouse button goes down, with the version that was drawn.
-    pub fn press(&mut self, drawn: usize) {
+    pub fn press(&mut self, drawn: (usize, Option<Stamp>)) {
         self.pressed = drawn;
     }
 
-    /// Whether the list is still what the user saw when they pressed something. Otherwise a button for a whole group, or for a commit,
-    /// would take what they never saw.
+    /// Whether the list is still what the user saw when they pressed something. Otherwise a button for a whole group would take what they
+    /// never saw.
     pub fn is_as_pressed(&self) -> bool {
-        self.pressed == self.version
+        self.pressed.0 == self.version.0
+    }
+
+    /// The same for a commit. It takes only what is staged, and an agent that writes files all the time must not make it impossible.
+    pub fn commits_as_pressed(&self) -> bool {
+        self.pressed.1 == self.version.1
     }
 
     /// Where a line of the old list is now. If it has gone, that is the line that took its place in the group, or else the last one.
@@ -213,8 +219,8 @@ impl Workspace {
             Some(path) if side == Side::Unstaged && self.git.kind_of(&path, side) == Some(ChangeKind::Conflicted) => {
                 self.stage_conflict(path, window, cx);
             }
-            Some(path) => self.move_now(side, vec![path], cx),
-            None => self.move_now(side, self.changes.group(side), cx),
+            Some(path) => self.move_now(side, vec![path], false, cx),
+            None => self.move_now(side, self.changes.group(side), false, cx),
         }
     }
 
@@ -226,14 +232,14 @@ impl Workspace {
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 let is_marked = |text: &str| text.lines().any(|line| line.starts_with("<<<<<<< "));
                 if !matches!(file, Ok(Response::File { text, .. }) if is_marked(&text)) {
-                    return workspace.move_now(Side::Unstaged, vec![path], cx);
+                    return workspace.move_now(Side::Unstaged, vec![path], true, cx);
                 }
                 let question = format!("Is the conflict in {} solved?", name_of(Some(&path)));
                 let detail = "It still has lines that start with <<<<<<<. Staging it tells Git that you are done.";
                 let answers = &["Do not stage", "Stage"];
                 workspace.ask_user(&question, detail, answers, window, cx, |workspace, answer, _, cx| {
                     if answer == 1 {
-                        workspace.move_now(Side::Unstaged, vec![path], cx);
+                        workspace.move_now(Side::Unstaged, vec![path], true, cx);
                     }
                 });
             });
@@ -241,26 +247,20 @@ impl Workspace {
         .detach();
     }
 
-    fn move_now(&mut self, side: Side, paths: Vec<String>, cx: &mut Context<Self>) {
+    /// `solved` says that the user knows of a conflict in these files.
+    fn move_now(&mut self, side: Side, paths: Vec<String>, solved: bool, cx: &mut Context<Self>) {
         self.git.move_begins();
-        let answer = self.request(Request::Git(GitRequest::ApplyFiles { paths: paths.clone(), side }), cx);
+        let request = GitRequest::ApplyFiles { paths, side, solved };
+        let answer = self.request(Request::Git(request), cx);
         cx.spawn(async move |workspace, cx| {
-            let left = match answer.await {
-                Ok(Response::LeftOut(left)) => left,
-                Err(failure) => paths.into_iter().map(|path| (path, explain(failure.clone()))).collect(),
+            let news = match answer.await {
+                Ok(Response::LeftOut(left)) => not_moved(&left, side),
+                Err(failure) => Some(format!("Nothing was {}: {}", moved(side), explain(failure))),
                 Ok(_) => return,
             };
             let _ = workspace.update(cx, |workspace, cx| {
-                if let [(path, reason), others @ ..] = &left[..] {
-                    let mut text = format!("{} was not {}: {reason}", name_of(Some(path)), moved(side));
-                    let names: Vec<_> = others.iter().take(3).map(|(path, _)| name_of(Some(path))).collect();
-                    let were = if others.len() == 1 { "was" } else { "were" };
-                    match others.len() - names.len() {
-                        _ if names.is_empty() => {}
-                        0 => text += &format!(". Nor {were} {}.", names.join(", ")),
-                        more => text += &format!(". Nor {were} {} and {more} more.", names.join(", ")),
-                    }
-                    workspace.tell(text, cx);
+                if let Some(news) = news {
+                    workspace.tell(news, cx);
                 }
                 workspace.git_changed(cx);
             });
@@ -268,6 +268,19 @@ impl Workspace {
         .detach();
         cx.notify();
     }
+}
+
+/// Says which files are still where they were, and why.
+fn not_moved(left: &[(String, String)], side: Side) -> Option<String> {
+    let [(path, reason), others @ ..] = left else { return None };
+    let text = format!("{} was not {}: {reason}", name_of(Some(path)), moved(side));
+    let names: Vec<_> = others.iter().take(3).map(|(path, _)| name_of(Some(path))).collect();
+    let were = if others.len() == 1 { "was" } else { "were" };
+    Some(match others.len() - names.len() {
+        _ if names.is_empty() => text,
+        0 => format!("{text}. Nor {were} {}.", names.join(", ")),
+        more => format!("{text}. Nor {were} {} and {more} more.", names.join(", ")),
+    })
 }
 
 /// Drawing it.

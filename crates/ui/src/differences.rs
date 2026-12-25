@@ -15,7 +15,7 @@ use crate::keys::{
     self, NextChange, OpenSelected, PageAbove, PageBelow, PreviousChange, ScrollLeft, ScrollRight, SelectAbove,
     SelectBelow, TakeChange,
 };
-use crate::line::{Line, Look, column_width};
+use crate::line::{Line, Look, TAB_COLUMNS, column_width};
 use crate::theme::{Theme, theme};
 use gpui::{
     App, Bounds, Canvas, ClickEvent, ContentMask, Context, Div, EventEmitter, FocusHandle, Focusable, Pixels, Render,
@@ -139,13 +139,23 @@ impl Differences {
         }
     }
 
-    fn take_change(&mut self, _: &TakeChange, _: &mut Window, cx: &mut Context<Self>) {
+    fn take_change(&mut self, _: &TakeChange, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return cx.propagate(); // The key is for a button in the view.
+        }
         if let Some(row) = self.content.rows.get(self.chosen).filter(|_| self.content.change_button.is_some()) {
             cx.emit(Wish::Change(row.hunk));
         }
     }
 
-    fn open_file(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+    fn open_selected(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return cx.propagate();
+        }
+        self.open_file(cx);
+    }
+
+    fn open_file(&mut self, cx: &mut Context<Self>) {
         cx.emit(Wish::Open(self.content.rows.get(self.chosen).map_or(0, |row| row.new)));
     }
 
@@ -159,8 +169,10 @@ impl Differences {
 
     /// Goes as far as to the end of the longest line.
     fn scroll_sideways(&mut self, columns: f32, cx: &mut Context<Self>) {
-        // A tab takes up to four columns.
-        let columns_of = |row: &Row| row.text.chars().map(|character| if character == '\t' { 4 } else { 1 }).sum();
+        // A tab goes on to the next stop.
+        let stop = TAB_COLUMNS as usize;
+        let after = |column, character| if character == '\t' { (column / stop + 1) * stop } else { column + 1 };
+        let columns_of = |row: &Row| row.text.chars().fold(0, after);
         let widest: usize = self.content.rows.iter().map(columns_of).max().unwrap_or(0);
         self.left = (self.left + columns).min(widest as f32 - STEP).max(0.0);
         cx.notify();
@@ -246,7 +258,7 @@ impl Differences {
             .on_action(cx.listener(Self::next_change))
             .on_action(cx.listener(Self::previous_change))
             .on_action(cx.listener(Self::take_change))
-            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::scroll_left))
             .on_action(cx.listener(Self::scroll_right))
     }
@@ -268,8 +280,7 @@ impl Differences {
                 }
             }))
         });
-        let open = button("open", "Open file", cx)
-            .on_click(cx.listener(|view, _, window, cx| view.open_file(&OpenSelected, window, cx)));
+        let open = button("open", "Open file", cx).on_click(cx.listener(|view, _, _, cx| view.open_file(cx)));
         let head = div().h(px(36.0)).flex_none().flex().items_center().gap_2().pl(px(14.0)).pr(px(8.0));
         let head = head.border_b_1().border_color(rgb(theme.border)).text_color(rgb(theme.faint_text)).child(title);
         let head = head.when(!self.content.rows.is_empty(), |head| {
@@ -326,7 +337,7 @@ impl Differences {
                 }
                 view.choose(index, cx);
                 if event.click_count().is_multiple_of(2) {
-                    view.open_file(&OpenSelected, window, cx);
+                    view.open_file(cx);
                 }
             }))
     }

@@ -3,11 +3,9 @@
 use crate::sandbox::{HOSTILE, Sandbox, isolated};
 use protocol::{ChangeKind, Failure, GitRequest, Response, Side};
 
-fn commit(sandbox: &Sandbox, message: &str) -> String {
-    match sandbox.run(GitRequest::Commit { message: message.into(), seen: sandbox.stamp() }) {
-        Ok(Response::Committed { id }) => id,
-        other => panic!("{other:?}"),
-    }
+fn commit(sandbox: &Sandbox, message: &str) {
+    let request = GitRequest::Commit { message: message.into(), seen: sandbox.stamp() };
+    assert_eq!(sandbox.run(request), Ok(Response::Done));
 }
 
 fn refused_commit(sandbox: &Sandbox) -> String {
@@ -26,8 +24,7 @@ fn part_of_a_file_is_committed_and_the_rest_stays() {
 
         // Lines that start with "#" are part of the message, and so is every letter.
         let message = "Größe 😀\n\n#123 is fixed\n";
-        let id = commit(&sandbox, message);
-        assert_eq!(sandbox.git(&["rev-parse", "HEAD"]), format!("{id}\n").as_bytes());
+        commit(&sandbox, message);
         assert_eq!(sandbox.git(&["cat-file", "blob", "HEAD:file"]), old.replace('j', "J").as_bytes());
         assert_eq!(sandbox.git(&["show", "--no-patch", "--format=%B", "HEAD"]), format!("{message}\n").as_bytes());
         assert_eq!(sandbox.status(), [(sandbox.path("file"), None, Some(ChangeKind::Modified))]);
@@ -103,9 +100,28 @@ fn a_commit_takes_only_what_was_seen() {
         sandbox.write("file", "later\n");
         sandbox.write("agent", "more\n");
         sandbox.hook("pre-commit", "echo hook > formatted; git add formatted");
-        assert!(matches!(try_commit(), Ok(Response::Committed { .. })));
+        sandbox.git(&["add", "--intent-to-add", "agent"]);
+        assert_eq!(try_commit(), Ok(Response::Done));
         assert_eq!(sandbox.git(&["show", "HEAD:file"]), b"mine\n");
         assert_eq!(sandbox.git(&["show", "HEAD:formatted"]), b"hook\n");
+    });
+}
+
+/// A filter of the user can take seconds. If the check before a commit waited for one, an agent could stage something meanwhile.
+#[test]
+fn the_check_before_a_commit_does_not_wait_for_filters() {
+    isolated("[filter \"slow\"]\nclean = ./slow", &[], |sandbox| {
+        sandbox.write(".git/info/attributes", "file filter=slow\n");
+        sandbox.script("slow", "cat; git add agent 2> errors || true");
+        sandbox.write("agent", "agent\n");
+        sandbox.write("file", "mine\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        // Git must read the whole file to see that it has changed.
+        sandbox.write("file", "more\n");
+        let seen = sandbox.stamp();
+        sandbox.git(&["rm", "--cached", "--quiet", "--ignore-unmatch", "agent"]);
+        assert_eq!(sandbox.run(GitRequest::Commit { message: "message".into(), seen }), Ok(Response::Done));
+        assert_eq!(sandbox.git(&["ls-tree", "--name-only", "HEAD"]), b"file\n");
     });
 }
 

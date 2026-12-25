@@ -122,7 +122,7 @@ fn what_cannot_be_staged_is_told_and_does_not_stop_the_others() {
         fake.state().repo.as_mut().unwrap().stuck = stuck.iter().map(|name| path(name)).collect();
         screen.click("button:Stage all");
         fake.settle(&mut screen);
-        assert!(screen.sees(&format!("notice:b was not staged: it is gone{others}")), "{stuck:?}");
+        assert!(screen.sees(&format!("notice:b was not staged: Git ignores it{others}")), "{stuck:?}");
         sees(&mut screen, &[&format!("group:Staged:{}", 8 - stuck.len()), "change:Staged:h:A", "change:Changes:b:A"]);
         assert_eq!(moves(&fake), 1, "Git is asked once for all of them");
     }
@@ -131,7 +131,7 @@ fn what_cannot_be_staged_is_told_and_does_not_stop_the_others() {
     fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("no".into()));
     screen.click("button:Unstage a");
     fake.settle(&mut screen);
-    assert!(screen.sees("notice:a was not unstaged: no"));
+    assert!(screen.sees("notice:Nothing was unstaged: no"));
 }
 
 /// While the button is down, an agent changes a file, and another one is under the mouse.
@@ -155,11 +155,28 @@ fn a_click_that_began_on_another_file_does_nothing() {
     fake.settle(&mut screen);
     sees(&mut screen, &["change:Staged:b:M", "change:Changes:c:M"]);
 
-    let before = moves(&fake);
+    // The group has as many files as before, but one is another.
     screen.click_during("button:Stage all", |screen| {
-        fake.change_repo(screen, |repo| repo.files.push(file("d", None, Some(Modified))));
+        fake.change_repo(screen, |repo| *repo.files.last_mut().unwrap() = file("d", None, Some(Modified)));
     });
-    assert_eq!(moves(&fake), before);
+    fake.settle(&mut screen);
+    sees(&mut screen, &["group:Staged:1", "change:Changes:d:M"]);
+}
+
+/// An agent starts a merge, and the user clicks before the list shows it.
+#[test]
+fn a_file_that_came_into_conflict_unseen_is_not_staged() {
+    for button in ["button:Stage all", "button:Stage clash", "button:Unstage clash"] {
+        let staged = (button == "button:Unstage clash").then_some(Modified);
+        let (fake, mut screen) =
+            open(vec![file("a", None, Some(Modified)), file("clash", staged, Some(Modified).xor(staged))]);
+        fake.state().repo.as_mut().unwrap().files[1] = file("clash", None, Some(Conflicted));
+        screen.click(button);
+        fake.settle(&mut screen);
+        let word = if staged.is_some() { "unstaged" } else { "staged" };
+        assert!(screen.sees(&format!("notice:Nothing was {word}: clash is in conflict by now")), "{button}");
+        sees(&mut screen, &["group:Staged:0", "change:Changes:a:M", "change:Changes:clash:!"]);
+    }
 }
 
 #[test]
@@ -367,7 +384,7 @@ fn staging_asks_for_the_whole_file_on_its_side() {
     let (fake, mut screen) = open(vec![file("a", Some(Modified), Some(Modified))]);
     screen.press("down down space");
     fake.work(&mut screen);
-    let asked = GitRequest::ApplyFiles { paths: vec![path("a")], side: Side::Staged };
+    let asked = GitRequest::ApplyFiles { paths: vec![path("a")], side: Side::Staged, solved: false };
     let is_that = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::Git(request), .. } if *request == asked);
     assert!(fake.state().received.iter().any(is_that));
 }

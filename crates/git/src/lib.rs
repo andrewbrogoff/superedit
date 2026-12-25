@@ -13,8 +13,9 @@ use protocol::{
     ChangeKind, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES, Response,
     Side, Stamp,
 };
+use std::collections::{BTreeSet, HashSet};
 use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Display, MAIN_SEPARATOR, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{fs, mem, thread};
 use text::MAX_BYTES;
@@ -57,6 +58,9 @@ const DIFF: [&str; 16] = [
     "-U3",
 ];
 
+/// Why Git is not asked about a file.
+const UNUSABLE: &str = "a name that may not be valid Unicode cannot be used";
+
 /// One Git repository with its files.
 #[derive(Debug)]
 pub struct Repo {
@@ -97,7 +101,9 @@ impl Repo {
     pub fn run(&self, request: GitRequest) -> Result<Response, Failure> {
         match request {
             GitRequest::Status => {
-                let (branch, files, stamp) = self.status("--untracked-files=all")?;
+                // First, so that it is never newer than the list. If something is staged in between, the commit is refused.
+                let stamp = self.stamp()?;
+                let (branch, files) = self.status()?;
                 Ok(Response::Status { branch, files, stamp })
             }
             GitRequest::Diff { path, side } => {
@@ -123,30 +129,55 @@ impl Repo {
                 }
                 self.move_file(&path, side)
             }
-            GitRequest::ApplyFiles { paths, side } => {
-                let paths: Vec<_> = paths.iter().map(String::as_str).collect();
-                Ok(Response::LeftOut(self.move_files(&paths, side)))
+            GitRequest::ApplyFiles { paths, side, solved } => {
+                self.move_files(paths, side, solved).map(Response::LeftOut)
             }
             GitRequest::Commit { message, seen } => {
-                let (.., now) = self.status("--untracked-files=no")?;
-                if now != seen {
+                if self.stamp()? != seen {
                     return Err(Failure::Stale);
                 }
                 // Without `--cleanup`, a user setting could remove lines that start with `#`.
                 let commit = ["-c", "i18n.commitEncoding=UTF-8", "commit", "--cleanup=whitespace", "--file=-"];
                 self.git(&commit, message.as_bytes())?;
-                let id = self.git(&["rev-parse", "HEAD"], b"")?;
-                Ok(Response::Committed { id: first_line(&id)? })
+                Ok(Response::Done)
             }
         }
     }
 
-    /// Asks for the branch, the files that changed, and the stamp of what a commit would depend on. One call of Git answers all of it,
-    /// so the parts fit together.
-    fn status(&self, untracked: &str) -> Result<(String, Vec<FileStatus>, Stamp), Failure> {
-        let options = ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--no-renames", untracked];
-        let listing = self.git(&options, b"")?;
-        let (mut branch, mut files, mut seen) = (String::new(), Vec::new(), Vec::new());
+    /// The stamp of all that a commit would depend on: the branch, its commit and what is staged. It does not look at the files in the
+    /// folder, because filters of the user can make that slow, and an agent could stage something meanwhile.
+    fn stamp(&self) -> Result<Stamp, Failure> {
+        let (branch, commit) = self.head()?;
+        let staged = self.staged(&commit, "--raw")?;
+        Ok(Stamp::of(&[branch.as_bytes(), commit.as_bytes(), &staged].join(&0)))
+    }
+
+    /// The full name of the branch, or `HEAD` if none is checked out, and the last commit.
+    fn head(&self) -> Result<(String, String), Failure> {
+        let said = self.git(&["rev-parse", "--revs-only", "HEAD", "--symbolic-full-name", "HEAD"], b"")?;
+        if let Some((commit, branch)) = String::from_utf8_lossy(&said).split_once('\n') {
+            return Ok((branch.into(), commit.into()));
+        }
+        // Before the first commit everything is new, as if compared with an empty folder. This is Git's name for one.
+        // If the branch is damaged, this fails, and then there is nothing to compare with.
+        let branch = self.git(&["symbolic-ref", "--quiet", "HEAD"], b"")?;
+        let empty = self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?;
+        Ok((String::from_utf8_lossy(&branch).into(), first_line(&empty)?))
+    }
+
+    /// What differs between a commit and what is staged, in one of Git's formats, each part with a zero byte at its end.
+    fn staged(&self, commit: &str, format: &str) -> Result<Vec<u8>, Failure> {
+        // A file that Git was only told to expect is not in a commit yet, and a repository inside this one is only as staged.
+        let options = ["--no-renames", "--ita-invisible-in-index", "--ignore-submodules=dirty"];
+        self.git(&[&["diff-index", "--cached", format, "-z"], &options[..], &[commit]].concat(), b"")
+    }
+
+    /// Asks for the branch and the files that changed.
+    fn status(&self) -> Result<(String, Vec<FileStatus>), Failure> {
+        let options =
+            ["--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--no-renames", "--untracked-files=all"];
+        let listing = self.git(&[&["status"], &options[..]].concat(), b"")?;
+        let (mut branch, mut files) = (String::new(), Vec::new());
         // Each entry ends with a zero byte. The last field can have spaces in it: the name of the branch, or the path of a file.
         for entry in listing.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
             let field_count = match entry[0] {
@@ -156,14 +187,11 @@ impl Repo {
                 _ => 2,    // `? new.rs`
             };
             let fields: Vec<_> = entry.splitn(field_count, |byte| *byte == b' ').collect();
-            let last = String::from_utf8_lossy(fields[fields.len() - 1]);
+            let last = fields[fields.len() - 1];
             let (staged, unstaged) = match (entry[0], fields[1]) {
                 (b'#', name) => {
-                    if [&b"branch.oid"[..], b"branch.head"].contains(&name) {
-                        seen.extend([entry, b"\0"].concat());
-                    }
                     if name == b"branch.head" {
-                        branch = last.into_owned();
+                        branch = String::from_utf8_lossy(last).into_owned();
                     }
                     continue;
                 }
@@ -171,17 +199,19 @@ impl Repo {
                 (b'u', _) => (None, Some(ChangeKind::Conflicted)),
                 _ => (None, Some(ChangeKind::Untracked)),
             };
-            if staged.is_some() {
-                seen.extend([&fields[1][..1], fields[4], fields[7], fields[8], b"\0"].join(&b' '));
-            }
-            // Going through the components gives Windows its own separators; Git always prints `/`.
-            let path = self.root.join(&*last).components().collect::<PathBuf>().to_string_lossy().into_owned();
-            files.push(FileStatus { path, staged, unstaged });
+            files.push(FileStatus { path: self.full_path(last), staged, unstaged });
         }
         if branch == "(detached)" {
             branch = first_line(&self.git(&["rev-parse", "--short", "HEAD"], b"")?)?;
         }
-        Ok((branch, files, Stamp::of(&seen)))
+        Ok((branch, files))
+    }
+
+    /// The path of a file, as the interface knows it, from the one that Git prints.
+    fn full_path(&self, printed: &[u8]) -> String {
+        // Going through the components gives Windows its own separators; Git always prints `/`.
+        let path = self.root.join(&*String::from_utf8_lossy(printed));
+        path.components().collect::<PathBuf>().to_string_lossy().into_owned()
     }
 
     /// Returns the diff that, when applied to what is staged, moves the file's changes to the other side.
@@ -198,9 +228,8 @@ impl Repo {
 
     /// The same, for the user to look at. Git has no diff for a file that it does not follow yet, but the user wants to see that too.
     fn shown_diff(&self, path: &str, side: Side) -> Result<Vec<u8>, Failure> {
-        // The status shows a name that is not Unicode with a mark in it, and another file may really be called that.
-        if let Some(reason) = unusable(path) {
-            return Err(Failure::Unsupported(format!("{path}: {reason}")));
+        if is_unusable(path) {
+            return Err(Failure::Unsupported(format!("{path}: {UNUSABLE}")));
         }
         let diff = self.diff(path, side)?;
         let is_new = || self.git(&[LITERAL, "ls-files", "-z", "--", path], b"").map(|followed| followed.is_empty());
@@ -219,15 +248,7 @@ impl Repo {
         if text.split(|byte| *byte == b'\r').skip(1).any(|rest| !rest.starts_with(b"\n")) {
             return nothing;
         }
-        let last_commit = match self.git(&["rev-parse", "--verify", "--quiet", "HEAD"], b"") {
-            Ok(_) => "HEAD".into(),
-            // Before the first commit everything is new, as if compared with an empty folder. This is Git's name for one.
-            Err(_) => {
-                // If the branch is damaged, this fails too, and then there is nothing to compare with.
-                self.git(&["symbolic-ref", "--quiet", "HEAD"], b"")?;
-                first_line(&self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?)?
-            }
-        };
+        let (_, last_commit) = self.head()?;
         let diff = self.compare(path, &["-U0", &last_commit])?;
         let patch = Patch::parse(&diff).unwrap_or_default();
         // The user told Git to forget the file, or it has gone by now. In both cases there are no lines to mark.
@@ -287,47 +308,122 @@ impl Repo {
         Ok(Response::Done)
     }
 
-    /// Moves whole files to the other side. Returns those that could not be moved, each with the reason.
-    fn move_files(&self, paths: &[&str], side: Side) -> Vec<(String, String)> {
-        // A folder that took the place of a deleted file. Without `-u`, Git would also stage what is in the folder.
-        let is_folder = |path: &str| side == Side::Unstaged && self.is_plain_folder(Path::new(path));
-        let (folders, files): (Vec<&str>, Vec<&str>) = paths.iter().partition(|path| is_folder(path));
-        let mut left = Vec::new();
-        self.move_each(&folders, &["add", "-u"], &mut left);
-        self.move_each(&files, if side == Side::Staged { &["reset"] } else { &["add"] }, &mut left);
-        left
+    /// Moves whole files to the other side. Returns those that are still where they were, each with the reason. Agents write meanwhile,
+    /// so a file can be gone, ignored or in conflict since the interface has listed it.
+    fn move_files(&self, paths: Vec<String>, side: Side, solved: bool) -> Result<Vec<(String, String)>, Failure> {
+        // Staging one tells Git that its conflict is solved, and unstaging it would lose the other version.
+        if !solved && let Some(path) = self.conflict_in(&paths)? {
+            return Err(failed(format!("{} is in conflict by now", self.inside(&path))));
+        }
+        let (unusable, mut rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| is_unusable(path));
+        let mut left: Vec<_> = unusable.into_iter().map(|path| (path, UNUSABLE.into())).collect();
+        if side == Side::Staged {
+            self.sort_out_folders(&mut rest, &mut left)?;
+        }
+        // Each time, an agent can have deleted another file. Then Git refuses, and it takes one more look at what is there.
+        const TRIES: usize = 3;
+        let mut reason = String::new();
+        for _ in 0..TRIES {
+            let Err(Failure::Failed(said) | Failure::Unsupported(said)) = self.move_once(&rest, side) else {
+                return Ok(left);
+            };
+            reason = said;
+            // Git may have moved some of them all the same. If it does not even answer this, nobody knows, and all are named.
+            let Ok(ignored) = self.sort_out_moved(&mut rest, side, &reason) else { break };
+            left.extend(ignored.into_iter().map(|path| (path, "Git ignores it".into())));
+            if reason.contains("index.lock") {
+                break; // Another Git is at work, and that can take long.
+            }
+        }
+        // Without its advice for the terminal. It can say two lines about each of thousands of files, and one reason is enough.
+        let is_worth_it = |line: &&str| !["hint:", "warning:"].iter().any(|start| line.starts_with(start));
+        let reason: Vec<_> = reason.lines().filter(is_worth_it).take(3).collect();
+        left.extend(rest.into_iter().map(|path| (path, reason.join("\n"))));
+        Ok(left)
     }
 
     fn move_file(&self, path: &str, side: Side) -> Result<Response, Failure> {
-        self.move_files(&[path], side).pop().map_or(Ok(Response::Done), |(_, reason)| Err(Failure::Failed(reason)))
+        let mut left = self.move_files(vec![path.into()], side, false)?;
+        left.pop().map_or(Ok(Response::Done), |(_, reason)| Err(failed(reason)))
     }
 
-    /// Calls Git once for all files, which takes all of them or none. An agent can delete a new file at any moment, and then Git refuses.
-    /// So both halves are tried again.
-    fn move_each(&self, paths: &[&str], action: &[&str], left: &mut Vec<(String, String)>) {
-        // After more than so many, it is not about the files. Such as when another Git holds the lock.
-        const MOST_FAILURES: usize = 10;
-        if paths.is_empty() {
-            return;
-        }
-        let is_there = |path: &str| fs::symlink_metadata(path).is_ok();
-        if let Some((_, reason)) = left.iter().filter(|(path, _)| is_there(path)).nth(MOST_FAILURES) {
-            let reason = reason.clone();
-            return left.extend(paths.iter().map(|path| (path.to_string(), reason.clone())));
-        }
-        let options = ["--pathspec-from-file=-", "--pathspec-file-nul"];
-        let result = match paths.iter().find_map(|path| unusable(path)) {
-            Some(reason) => Err(failed(reason)),
-            None => self.git(&[&[LITERAL], action, &options].concat(), paths.join("\0").as_bytes()),
+    /// Calls Git once for each kind of file. Returns the first failure, but Git may have moved other files all the same.
+    fn move_once(&self, paths: &[String], side: Side) -> Result<(), Failure> {
+        let run = |action: &[&str], paths: Vec<&str>| {
+            let input = paths.join("\0");
+            if paths.is_empty() { Ok(()) } else { self.git(action, input.as_bytes()).map(drop) }
         };
-        let Err(Failure::Failed(failure)) = result else { return };
-        match paths {
-            [path] if !is_there(path) && failure.contains("did not match any file") => {
-                left.push((path.to_string(), "it is gone".into()));
-            }
-            [path] => left.push((path.to_string(), failure)),
-            _ => paths.chunks(paths.len().div_ceil(2)).for_each(|half| self.move_each(half, action, left)),
+        let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+        const NAMES: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
+        if side == Side::Staged {
+            return run(&[&[LITERAL, "reset"], &NAMES[..]].concat(), paths);
         }
+        // `add` refuses all files if one is gone.
+        let (gone, there): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| !self.is_there(Path::new(path)));
+        // A folder that took the place of a deleted file. Without `-u`, Git would also stage what is in the folder.
+        let (folders, files) = there.into_iter().partition(|path| self.is_plain_folder(Path::new(path)));
+        let gone = run(&["update-index", "--force-remove", "-z", "--stdin"], gone);
+        let folders = run(&[&[LITERAL, "add", "-u"], &NAMES[..]].concat(), folders);
+        let files = run(&[&[LITERAL, "add", "--ignore-errors"], &NAMES[..]].concat(), files);
+        gone.and(folders).and(files)
+    }
+
+    /// Keeps only the files that a call of Git has left on their side, and returns those that it ignores by now.
+    fn sort_out_moved(&self, paths: &mut Vec<String>, side: Side, said: &str) -> Result<Vec<String>, Failure> {
+        let (_, files) = self.status()?;
+        let listed: HashSet<_> = files.iter().map(|file| &file.path).collect();
+        let is_on_side = |file: &&FileStatus| if side == Side::Staged { file.staged } else { file.unstaged }.is_some();
+        let on_side: HashSet<_> = files.iter().filter(is_on_side).map(|file| &file.path).collect();
+        let is_hidden = |path: &&String| !listed.contains(path) && self.is_there(Path::new(path));
+        let hidden: Vec<_> = paths.iter().filter(is_hidden).map(String::as_str).collect();
+        let ignored = match self.git(&["check-ignore", "-z", "--stdin"], hidden.join("\0").as_bytes()) {
+            Err(Failure::Failed(said)) if said.is_empty() => Vec::new(), // It ignores none.
+            answer => answer?,
+        };
+        let ignored = ignored.split(|byte| *byte == 0).filter(|path| !path.is_empty());
+        let ignored: Vec<_> = ignored.map(|path| String::from_utf8_lossy(path).into_owned()).collect();
+        // Git does not list what it was told to leave alone either, but says that it did.
+        let is_left_alone = |path: &String| !listed.contains(path) && said.contains(path) && !ignored.contains(path);
+        paths.retain(|path| on_side.contains(path) || is_left_alone(path));
+        Ok(ignored)
+    }
+
+    /// If a folder took the place of a file, Git would unstage what is in the folder together with the file. The user may not know
+    /// that, and it can be the only copy.
+    fn sort_out_folders(&self, paths: &mut Vec<String>, left: &mut Vec<(String, String)>) -> Result<(), Failure> {
+        let (_, commit) = self.head()?;
+        let staged = self.staged(&commit, "--name-only")?;
+        let staged: BTreeSet<_> = staged.split(|byte| *byte == 0).map(|path| self.full_path(path)).collect();
+        let chosen: HashSet<_> = paths.iter().cloned().collect();
+        paths.retain(|path| {
+            let folder = format!("{path}{MAIN_SEPARATOR}");
+            let mut inside = staged.range(folder.clone()..).take_while(|other| other.starts_with(&folder));
+            let Some(other) = inside.find(|other| !chosen.contains(*other)) else { return true };
+            let reason = format!("{} would be unstaged with it. Unstage that first", self.inside(other));
+            left.push((path.clone(), reason));
+            false
+        });
+        Ok(())
+    }
+
+    /// The first of these files that is in conflict.
+    fn conflict_in(&self, paths: &[String]) -> Result<Option<String>, Failure> {
+        let listing = self.git(&["ls-files", "--unmerged", "-z"], b"")?;
+        // `100644 <hash> 2\tsrc/main.rs`
+        let path = |entry: &[u8]| entry.splitn(2, |byte| *byte == b'\t').nth(1).map(|path| self.full_path(path));
+        let conflicts: HashSet<_> = listing.split(|byte| *byte == 0).filter_map(path).collect();
+        Ok(paths.iter().find(|path| conflicts.contains(*path)).cloned())
+    }
+
+    /// A path for the user to read.
+    fn inside<'path>(&self, path: &'path str) -> Display<'path> {
+        Path::new(path).strip_prefix(&self.root).unwrap_or(Path::new(path)).display()
+    }
+
+    /// Whether Git finds something at this path. It does not follow links to a folder.
+    fn is_there(&self, path: &Path) -> bool {
+        let mut folders = path.ancestors().skip(1).take_while(|folder| *folder != self.root);
+        fs::symlink_metadata(path).is_ok() && !folders.any(Path::is_symlink)
     }
 
     /// Whether this is a folder that Git sees as one, and not as a link or as a repository of its own.
@@ -410,27 +506,30 @@ fn change_kind(letter: u8) -> Option<ChangeKind> {
     }
 }
 
-/// Why Git cannot be asked about a file.
-fn unusable(path: &str) -> Option<&'static str> {
-    // The status shows a name that is not Unicode with a mark in it, and another file may really be called that.
-    path.contains(char::REPLACEMENT_CHARACTER).then_some("a name that may not be valid Unicode cannot be used")
+/// The status shows a name that is not Unicode with a mark in it, and another file may really be called that.
+fn is_unusable(path: &str) -> bool {
+    path.contains(char::REPLACEMENT_CHARACTER)
 }
 
 /// The diff of a file that Git does not follow yet: all lines are new. Not a diff if there is nothing to read in it. Of a link, Git
 /// keeps where it leads.
 fn all_new(path: &str) -> Vec<u8> {
-    let content = match fs::symlink_metadata(path) {
+    let file = fs::symlink_metadata(path);
+    let content = match &file {
         Ok(file) if file.is_symlink() => fs::read_link(path).map(|target| target.into_os_string().into_encoded_bytes()),
         Ok(file) if file.is_file() && file.len() <= MAX_BYTES as u64 => fs::read(path),
         _ => Ok(Vec::new()), // It is a repository of its own, a very large file, or gone by now.
     };
     let content = content.unwrap_or_default();
+    // It is for the stamp. A link to `a` is something else than a file with an `a` in it, and a program than a text.
+    let kind = file.map(|file| format!("{:?} {:?}", file.file_type(), file.permissions())).unwrap_or_default();
     // There are no lines to show, but another picture must not look the same to a stamp.
     if content.is_empty() || content.contains(&0) {
-        return format!("{:?}", Stamp::of(&content)).into_bytes();
+        return format!("{:?} {kind}", Stamp::of(&content)).into_bytes();
     }
     let lines = content.split_inclusive(|byte| *byte == b'\n');
-    let mut diff = format!("@@ -0,0 +{} @@\n", Span { start: 1, count: lines.clone().count() as u32 }).into_bytes();
+    let mut diff =
+        format!("@@ -0,0 +{} @@ {kind}\n", Span { start: 1, count: lines.clone().count() as u32 }).into_bytes();
     lines.for_each(|line| diff.extend([b"+", line].concat()));
     if !content.ends_with(b"\n") {
         diff.extend(b"\n\\ No newline at end of file\n");

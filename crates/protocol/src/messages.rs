@@ -133,7 +133,7 @@ pub enum Response {
         /// [`GitRequest::Commit`].
         stamp: Stamp,
     },
-    /// The files that could not be moved to the other side, each with the reason. All others were.
+    /// The files that are still where they were, each with the reason.
     LeftOut(Vec<(String, String)>),
     /// The changes in one file.
     Diff {
@@ -148,11 +148,6 @@ pub enum Response {
         stamp: Option<Stamp>,
         /// The changes, from top to bottom.
         changes: Vec<LineChange>,
-    },
-    /// A commit was made.
-    Committed {
-        /// The new commit's hash.
-        id: String,
     },
     /// The functions being run, innermost first.
     Frames(Vec<Frame>),
@@ -441,8 +436,11 @@ pub enum GitRequest {
         paths: Vec<String>,
         /// Where their changes are now.
         side: Side,
+        /// Whether the user knows that there may be files in conflict among them, and says that they are solved. Otherwise nothing
+        /// happens if there are.
+        solved: bool,
     },
-    /// Commit what is staged. Answered with `Committed`.
+    /// Commit what is staged. Answered with `Done`.
     Commit {
         /// The commit message.
         message: String,

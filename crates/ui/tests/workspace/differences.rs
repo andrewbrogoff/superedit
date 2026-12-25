@@ -122,7 +122,7 @@ fn what_was_not_seen_is_not_staged() {
     *fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), Side::Unstaged) = new.clone();
     screen.press("space");
     fake.settle(&mut screen);
-    let reason = "it has changed in the meantime. You see now what it is like";
+    let reason = "it has changed in the meantime. Look at it again first";
     assert!(screen.sees(&format!("notice:Nothing of a.rs was staged: {reason}")));
     sees(&mut screen, &["row:new line 2: something else"]);
     assert_eq!(*fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), Side::Unstaged), new);
@@ -146,7 +146,7 @@ fn a_whole_file_that_was_not_seen_is_not_staged_either() {
         *fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), side) = new.clone();
         screen.click(&format!("button:{}", buttons[0]));
         fake.settle(&mut screen);
-        let reason = "it has changed in the meantime. You see now what it is like";
+        let reason = "it has changed in the meantime. Look at it again first";
         assert!(screen.sees(&format!("notice:Nothing of a.rs was {}: {reason}", buttons[1])));
         sees(&mut screen, &["row:new line 1: agent"]);
         assert_eq!(*fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), side), new);
@@ -201,6 +201,39 @@ fn a_failure_is_told_and_the_button_works_again() {
     screen.press("space");
     fake.settle(&mut screen);
     sees(&mut screen, &["keyboard:Change 1 of 1, line 43"]);
+}
+
+/// The same keys work on the chosen line, but only if the view itself has the keyboard.
+#[test]
+fn a_button_with_the_keyboard_does_what_it_says() {
+    use gpui::{KeyUpEvent, Keystroke};
+    for key in ["space", "enter"] {
+        let press = |screen: &mut Screen| {
+            screen.press(key);
+            screen.cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse(key).unwrap() });
+        };
+        let (fake, mut screen) = open(two_hunks());
+        for (tabs, seen) in
+            [("tab tab", "row:Change 2 of 2, line 43"), ("tab", "row:Change 1 of 2, line 2"), ("tab tab tab", "")]
+        {
+            screen.press("pageup pageup").press(tabs);
+            press(&mut screen);
+            fake.settle(&mut screen);
+            assert!(moves(&fake).is_empty() && screen.sees("front:a.rs (changes)"), "{key} {tabs}");
+            if seen.is_empty() {
+                sees(&mut screen, &["instead:Everything in this file is staged or committed."]);
+            } else {
+                screen.click("tab:a.rs (changes)");
+                sees(&mut screen, &[&seen.replace("row:", "keyboard:")]);
+            }
+        }
+        let (fake, mut screen) = open(two_hunks());
+        screen.press("tab tab tab tab");
+        press(&mut screen);
+        fake.settle(&mut screen);
+        assert!(moves(&fake).is_empty());
+        sees(&mut screen, &["front:a.rs", "change:Changes:a.rs:M"]);
+    }
 }
 
 #[test]
@@ -420,6 +453,16 @@ fn the_wheel_and_the_arrow_keys_scroll_sideways() {
     window.fake.send(Event::GitChanged);
     window.settle();
     assert_eq!(text(&mut window), "short");
+
+    // With text before it, a tab is not as wide as four letters.
+    let last = |window: &mut Window| painted(window)[0].1.last().map(|glyph| glyph.character);
+    window.fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), Side::Unstaged)[0] =
+        hunk(0, 0, &format!("+{}end", "abc\t".repeat(100)));
+    window.fake.send(Event::GitChanged);
+    window.settle();
+    let delta = ScrollDelta::Pixels(point(px(-50_000.0), px(0.0)));
+    window.send(ScrollEvent { position: place, delta, ..Default::default() });
+    assert_eq!(last(&mut window), Some('d'), "the end is still in view");
 }
 
 #[test]

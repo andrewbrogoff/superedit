@@ -127,7 +127,7 @@ pub fn other_folder() {
         assert!(!interface.is_answered(commit));
         fs::write(project.join("go"), "").unwrap();
         let answer = interface.answer(commit);
-        assert!(matches!(answer, Ok(Response::Committed { .. })), "{answer:?}");
+        assert_eq!(answer, Ok(Response::Done));
         if !is_same {
             assert_eq!(status(&mut interface), ("main".into(), vec![]));
         }

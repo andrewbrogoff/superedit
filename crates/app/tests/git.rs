@@ -170,8 +170,7 @@ fn commit_one_of_two_changes(project: &Project, branch: &str) {
     window.sees("change:Staged:file:M");
     window.sees("keyboard:Change 1 of 1, line 50").press("ctrl-k").type_text("Only five").press("ctrl-enter");
     window.until("the commit", |screen| !screen.sees("change:Staged:file:M"));
-    let id = project.git(&["rev-parse", "HEAD"]);
-    window.sees(&format!("work:Committed {}", &id[..7]));
+    window.sees("work:Committed: Only five");
     assert_eq!(project.changed_lines(&["show"]), ["-5", "+five"]);
     assert_eq!(project.changed_lines(&["diff"]), ["-50", "+fifty"]);
     assert_eq!(project.git(&["log", "-1", "--format=%B|%an"]).trim(), "Only five\n|Test");

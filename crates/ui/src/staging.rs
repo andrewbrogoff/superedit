@@ -11,7 +11,7 @@
 use crate::compared::rows;
 use crate::differences::{Content, Differences, Wish};
 use crate::document::{explain, name_of};
-use crate::git::ask_status;
+use crate::git::Status;
 use crate::workspace::{Goal, Workspace};
 use gpui::{AsyncApp, Context, Entity, WeakEntity, Window, prelude::*};
 use protocol::{
@@ -116,7 +116,7 @@ impl Workspace {
             let _ = workspace.update(cx, |workspace, cx| {
                 if let Err(failure) = answer {
                     let reason = match failure {
-                        Failure::Stale => "it has changed in the meantime. You see now what it is like".into(),
+                        Failure::Stale => "it has changed in the meantime. Look at it again first".into(),
                         failure => explain(failure),
                     };
                     workspace.tell(format!("Nothing of {} was {}: {reason}", name_of(Some(&path)), moved(side)), cx);
@@ -150,8 +150,12 @@ pub(crate) fn moved(side: Side) -> &'static str {
     if side == Side::Staged { "unstaged" } else { "staged" }
 }
 
-/// Asks again for what the view shows, if that is in front.
-pub(crate) async fn ask(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> Option<()> {
+/// Asks again for what the view shows, if that is in front. `status` was asked just before, and is not on the screen yet.
+pub(crate) async fn ask(
+    workspace: &WeakEntity<Workspace>,
+    status: &Result<Status, Failure>,
+    cx: &mut AsyncApp,
+) -> Option<()> {
     let asked = workspace.update(cx, |workspace, cx| {
         let Difference { path, side, view, .. } = workspace.difference_in_front()?;
         let (path, side, view) = (path.clone(), *side, view.clone());
@@ -159,14 +163,18 @@ pub(crate) async fn ask(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) ->
         Some((path, side, view, workspace.request(request, cx)))
     });
     let (path, side, view, answer) = asked.ok()??;
-    let (stamp, hunks) = match answer.await {
+    let (stamp, mut hunks) = match answer.await {
         Ok(Response::Diff { stamp, hunks }) => (Some(stamp), Ok(hunks)),
         Err(failure) => (None, Err(failure)),
         Ok(_) => return None,
     };
-    // Then only the kind of the change can say why there is nothing to see.
+    let mut kind = None;
     if hunks.as_ref().is_ok_and(Vec::is_empty) {
-        ask_status(workspace, cx).await?;
+        // Then only the kind of the change can say why there is nothing to see.
+        match status {
+            Ok(status) => kind = status.kind_of(&path, side),
+            Err(failure) => hunks = Err(failure.clone()),
+        }
     }
     let mut newer = Vec::new();
     if side == Side::Staged {
@@ -191,8 +199,6 @@ pub(crate) async fn ask(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) ->
         }
         let difference = workspace.difference.as_mut()?;
         difference.newer = newer;
-        let has_hunks = hunks.as_ref().is_ok_and(|hunks| !hunks.is_empty());
-        let kind = if has_hunks { None } else { workspace.git.kind_of(&path, side) };
         let shown = (stamp, file.as_ref().ok().map(|(_, stamp)| *stamp), kind);
         if hunks.is_ok() && difference.shown == Some(shown) {
             difference.is_moving = false; // Whatever was tried has changed nothing.

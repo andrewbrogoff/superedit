@@ -124,7 +124,7 @@ fn marks(changes: &[(u32, u32, u32)]) -> Result<Vec<LineChange>, Failure> {
 
 /// Stages all of a file.
 pub fn stage(interface: &mut Interface, file: &Path) {
-    let request = GitRequest::ApplyFiles { paths: vec![text_of(file)], side: Side::Unstaged };
+    let request = GitRequest::ApplyFiles { paths: vec![text_of(file)], side: Side::Unstaged, solved: false };
     assert_eq!(interface.ask(Request::Git(request)), Ok(Response::LeftOut(vec![])));
 }
 
@@ -404,7 +404,7 @@ fn slow_hook() {
 
     fs::write(folder.join("go"), "").unwrap();
     let answer = interface.answer(commit);
-    assert!(matches!(answer, Ok(Response::Committed { .. })), "{answer:?}");
+    assert_eq!(answer, Ok(Response::Done));
     // It was asked before the commit was made, and answered after it.
     assert_eq!(lines_of(interface.answer(lines)), marks(&[]));
     end(child, interface);

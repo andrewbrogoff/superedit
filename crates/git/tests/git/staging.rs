@@ -6,6 +6,7 @@ use crate::sandbox::{HOSTILE, Sandbox, isolated};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use protocol::{ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, MOST_SHOWN_LINES, Response, Side};
+use std::path::Path;
 
 /// A file as a list of lines with their ends.
 pub type Lines = Vec<Vec<u8>>;
@@ -553,6 +554,11 @@ fn a_file_that_git_was_told_to_leave_alone_is_not_staged() {
         sandbox.git(&["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
         sandbox.write("inner/file", "new\n");
         refuses("inner/file");
+        // Git refuses all files because of that one, and does not say either which of them it ignores.
+        sandbox.write(".git/info/exclude", "built\n");
+        sandbox.write("built", "new\n");
+        let left = sandbox.apply_files(&["built", "inner/file"], Side::Unstaged);
+        assert_eq!(names_of(&left), ["built", "inner/file"]);
     });
 }
 
@@ -587,9 +593,8 @@ fn a_file_that_vanishes_does_not_stop_the_others() {
             "\u{e9}/deep",
             "repository",
         ];
-        let gone =
-            |names: &[&str]| names.iter().map(|name| (name.to_string(), "it is gone".into())).collect::<Vec<_>>();
-        assert_eq!(sandbox.apply_files(&names, Side::Unstaged), gone(&["vanished"]));
+        // Of the one that has vanished, nothing is left to be staged.
+        assert_eq!(sandbox.apply_files(&names, Side::Unstaged), []);
         let staged = String::from_utf8(sandbox.git(&[
             "-c",
             "core.quotePath=false",
@@ -625,16 +630,166 @@ fn many_files_are_staged_before_the_first_commit() {
         for name in ["folder/file000", "folder/file123", "folder/file299"] {
             std::fs::remove_file(sandbox.root.join(name)).unwrap();
         }
-        assert_eq!(sandbox.apply_files(&names, Side::Unstaged).len(), 3);
+        assert_eq!(sandbox.apply_files(&names, Side::Unstaged), []);
         assert_eq!(staged().lines().count(), 297);
         assert_eq!(sandbox.apply_files(&names, Side::Staged), []);
         assert_eq!(staged(), "");
 
         // If it is not about the files, all of them are left out, and Git is not asked about each.
         sandbox.write(".git/index.lock", "");
-        let left = sandbox.apply_files(&names[..123], Side::Unstaged);
-        assert_eq!(left.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), names[..123]);
+        let left = sandbox.apply_files(&names[1..123], Side::Unstaged);
+        assert_eq!(left.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), names[1..123]);
         assert!(left.iter().all(|(_, reason)| reason.contains("index.lock")), "{left:?}");
+    });
+}
+
+fn names_of(left: &[(String, String)]) -> Vec<&str> {
+    left.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+/// Git stages the others and still fails if one file is ignored or cannot be read. The window must not say that they were left out.
+#[test]
+fn only_what_git_has_not_staged_is_left_out() {
+    isolated("", &[], |sandbox| {
+        for name in ["deleted one", "deleted two", "changed"] {
+            sandbox.commit(name, "content\n");
+        }
+        for name in ["deleted one", "deleted two"] {
+            std::fs::remove_file(sandbox.root.join(name)).unwrap();
+        }
+        for name in ["changed", "built/one", "built/two", "built/gone", "agent's", "new"] {
+            sandbox.write(name, "new\n");
+        }
+        sandbox.git(&["init", "--quiet", "empty repository"]);
+        // The list was made, and then an agent tells Git to ignore some, and deletes others.
+        sandbox.write(".git/info/exclude", "built\n");
+        for name in ["agent's", "built/gone"] {
+            std::fs::remove_file(sandbox.root.join(name)).unwrap();
+        }
+        let names = [
+            "deleted one",
+            "empty repository",
+            "built/one",
+            "built/gone",
+            "agent's",
+            "changed",
+            "built/two",
+            "deleted two",
+            "new",
+        ];
+        let left = sandbox.apply_files(&names, Side::Unstaged);
+        let staged = sandbox.git(&["diff", "--cached", "--name-only"]);
+        assert_eq!(staged, b"changed\ndeleted one\ndeleted two\nnew\n");
+        assert_eq!(names_of(&left), ["built/one", "built/two", "empty repository"]);
+        assert_eq!(left[0].1, "Git ignores it");
+        assert!(left[2].1.contains("does not have a commit checked out"), "{left:?}");
+    });
+}
+
+/// The path still leads to a file, but for Git that one is elsewhere, and it would refuse all files because of it.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_folder_became_a_link_is_staged_as_deleted() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("folder/file", "content\n");
+        sandbox.write("new", "new\n");
+        std::fs::rename(sandbox.root.join("folder"), sandbox.root.join("moved")).unwrap();
+        std::os::unix::fs::symlink("moved", sandbox.root.join("folder")).unwrap();
+        assert_eq!(sandbox.apply_files(&["folder/file", "new"], Side::Unstaged), []);
+        assert_eq!(sandbox.git(&["diff", "--cached", "--name-status"]), b"D\tfolder/file\nA\tnew\n");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_does_not_stop_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    isolated("", &[], |sandbox| {
+        let names: Vec<_> = (0..40).map(|number| format!("file{number}")).collect();
+        for name in &names {
+            sandbox.write(name, "content\n");
+        }
+        for name in &names[..20] {
+            std::fs::set_permissions(sandbox.root.join(name), std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let left = sandbox.apply_files(&names, Side::Unstaged);
+        assert_eq!(names_of(&left), names[..20]);
+        assert_eq!(sandbox.git(&["ls-files"]).split(|byte| *byte == b'\n').count(), 21);
+        // One reason is enough, or there could be millions of lines.
+        assert!(left[0].1.contains("Permission denied") && left[0].1.lines().count() == 3, "{left:?}");
+    });
+}
+
+/// Then Git says nothing that can be read, and a file that was already staged must not be called left out.
+#[test]
+fn at_a_lock_everything_that_is_not_staged_is_left_out() {
+    isolated("", &[], |sandbox| {
+        for name in ["done", "file", "gone"] {
+            sandbox.commit(name, "content\n");
+            sandbox.write(name, "new\n");
+        }
+        sandbox.apply_file("done", Side::Unstaged);
+        std::fs::remove_file(sandbox.root.join("gone")).unwrap();
+        sandbox.write(".git/index.lock", "");
+        for (side, left_out) in [(Side::Unstaged, &["file", "gone"][..]), (Side::Staged, &["done"])] {
+            let left = sandbox.apply_files(&["done", "file", "gone"], side);
+            assert_eq!(names_of(&left), left_out);
+            assert!(left.iter().all(|(_, reason)| reason.contains("index.lock")), "{left:?}");
+        }
+    });
+}
+
+/// An agent starts a merge after the window has listed the files. Staging one would tell Git that its conflict is solved.
+#[test]
+fn a_file_that_came_into_conflict_is_not_moved_by_accident() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "old\n");
+        sandbox.write("another", "new\n");
+        sandbox.git(&["switch", "--quiet", "--create", "other"]);
+        sandbox.commit("file", "theirs\n");
+        sandbox.git(&["switch", "--quiet", "main"]);
+        sandbox.commit("file", "ours\n");
+        sandbox.git(&["read-tree", "-m", "other~1", "main", "other"]);
+        let before = sandbox.status();
+        assert!(before.contains(&(sandbox.path("file"), None, Some(ChangeKind::Conflicted))));
+        for side in [Side::Unstaged, Side::Staged] {
+            let paths = vec![sandbox.path("another"), sandbox.path("file")];
+            let reason = sandbox.failure(GitRequest::ApplyFiles { paths, side, solved: false });
+            assert_eq!(reason, "file is in conflict by now");
+            // The view may show it already, but it has no lines there that could say so.
+            let (diff, _) = sandbox.diff("file", side);
+            sandbox.failure(GitRequest::ApplyFile { path: sandbox.path("file"), side, diff });
+            assert_eq!(sandbox.status(), before);
+        }
+        // What is in conflict elsewhere is no reason.
+        let request =
+            GitRequest::ApplyFiles { paths: vec![sandbox.path("another")], side: Side::Unstaged, solved: false };
+        assert_eq!(sandbox.run(request), Ok(Response::LeftOut(vec![])));
+    });
+}
+
+/// Git takes the name of the file for the folder that took its place. What is staged in there may be nowhere else.
+#[test]
+fn unstaging_a_file_does_not_unstage_the_folder_in_its_place() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("file", "old\n");
+        std::fs::remove_file(sandbox.root.join("file")).unwrap();
+        sandbox.write("file/child", "staged\n");
+        sandbox.write("file.txt", "beside it\n");
+        sandbox.git(&["add", "--all"]);
+        sandbox.write("file/child", "later\n");
+        let before = sandbox.status();
+        let left = sandbox.apply_files(&["file.txt", "file"], Side::Staged);
+        let child = Path::new("file").join("child");
+        let reason = format!("{} would be unstaged with it. Unstage that first", child.display());
+        assert_eq!(left, [("file".into(), reason)]);
+        assert_eq!(sandbox.staged("file/child"), b"staged\n");
+        // Together the user has chosen both.
+        sandbox.git(&["add", "file.txt"]);
+        assert_eq!(sandbox.status().len(), before.len());
+        assert_eq!(sandbox.apply_files(&["file", "file/child"], Side::Staged), []);
+        assert_eq!(sandbox.git(&["ls-files"]), b"file\nfile.txt\n");
     });
 }
 
@@ -662,6 +817,32 @@ fn a_whole_file_moves_only_as_it_was_seen() {
                 write("seen by the user\n");
                 assert_eq!(sandbox.run(request), Ok(Response::Done));
                 assert_ne!(sandbox.status(), before);
+            }
+        }
+    });
+}
+
+/// The same bytes can be the text of a file, a program, or the place that a link leads to.
+#[cfg(unix)]
+#[test]
+fn a_new_file_that_becomes_a_link_or_a_program_was_not_seen() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    isolated("", &[], |sandbox| {
+        let file = sandbox.root.join("new");
+        for content in ["target", "tar\0get", ""] {
+            sandbox.write("new", content);
+            let (diff, _) = sandbox.diff("new", Side::Unstaged);
+            let refuses = || {
+                let request = GitRequest::ApplyFile { path: sandbox.path("new"), side: Side::Unstaged, diff };
+                assert_eq!(sandbox.run(request), Err(Failure::Stale), "{content:?}");
+            };
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            refuses();
+            std::fs::remove_file(&file).unwrap();
+            if content == "target" {
+                symlink(content, &file).unwrap();
+                refuses();
+                std::fs::remove_file(&file).unwrap();
             }
         }
     });

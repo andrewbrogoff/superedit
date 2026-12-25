@@ -52,9 +52,14 @@ impl Git {
 
     /// How a file changed on one side, if it did.
     pub fn kind_of(&self, path: &str, side: Side) -> Option<ChangeKind> {
-        let status = self.status.as_ref()?.as_ref().ok()?;
+        self.status.as_ref()?.as_ref().ok()?.kind_of(path, side)
+    }
+}
+
+impl Status {
+    pub fn kind_of(&self, path: &str, side: Side) -> Option<ChangeKind> {
         // A file that Git was told to forget is in the list twice: gone on one side, and new on the other.
-        status.files.iter().filter(|file| file.path == path).find_map(|file| kind_on(file, side))
+        self.files.iter().filter(|file| file.path == path).find_map(|file| kind_on(file, side))
     }
 }
 
@@ -74,10 +79,12 @@ impl Workspace {
         cx.spawn(async move |workspace, cx| {
             // It ends when nothing is left to ask, or when the window was closed.
             while let Ok(true) = workspace.update(cx, |workspace, _| workspace.start_round()) {
-                // What the user looks at comes first.
-                staging::ask(&workspace, cx).await;
+                // The status is asked first and shown last. A commit is checked against the status that is shown, and so the view of
+                // differences never shows something older. If something is staged in between, the commit is refused.
+                let Some(status) = ask_status(&workspace, cx).await else { break };
+                staging::ask(&workspace, &status.1, cx).await;
+                show_status(&workspace, status, cx);
                 changed_lines::ask(&workspace, cx).await;
-                ask_status(&workspace, cx).await;
                 if let Ok(true) = workspace.update(cx, |workspace, _| workspace.git.is_outdated) {
                     cx.background_executor().timer(PAUSE).await;
                 }
@@ -98,26 +105,34 @@ impl Workspace {
     }
 }
 
-/// Asks which files have changed, and on which branch.
-pub(crate) async fn ask_status(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> Option<()> {
+/// Asks which files have changed, and on which branch. The number says how many moves this answer knows of: Git does one thing after
+/// the other, so those that were asked before it.
+async fn ask_status(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> Option<(usize, Result<Status, Failure>)> {
     let request = Request::Git(GitRequest::Status);
     let asked = workspace.update(cx, |workspace, cx| (workspace.git.moves, workspace.request(request, cx)));
     let (moves, answer) = asked.ok()?;
-    let answer = answer.await;
-    workspace
-        .update(cx, |workspace, cx| {
-            let status = match answer {
-                Ok(Response::Status { branch, files, stamp }) => Ok(Status { branch, files, stamp }),
-                Err(failure) if !workspace.git.is_outdated => Err(failure),
-                _ => return, // It is asked again anyway, such as after the end of the backend.
-            };
-            // Git does one thing after the other. So this answer knows of everything that was asked before it.
-            workspace.git.moves_shown = moves;
-            if workspace.git.status.as_ref() != Some(&status) {
-                workspace.changes.arrange(&status);
-                workspace.git.status = Some(status);
-            }
-            cx.notify();
-        })
-        .ok()
+    let status = match answer.await {
+        Ok(Response::Status { branch, files, stamp }) => Ok(Status { branch, files, stamp }),
+        Ok(_) => return None,
+        Err(failure) => Err(failure),
+    };
+    Some((moves, status))
+}
+
+fn show_status(
+    workspace: &WeakEntity<Workspace>,
+    (moves, status): (usize, Result<Status, Failure>),
+    cx: &mut AsyncApp,
+) {
+    let _ = workspace.update(cx, |workspace, cx| {
+        if status.is_err() && workspace.git.is_outdated {
+            return; // It is asked again anyway, such as after the end of the backend.
+        }
+        workspace.git.moves_shown = moves;
+        if workspace.git.status.as_ref() != Some(&status) {
+            workspace.changes.arrange(&status);
+            workspace.git.status = Some(status);
+        }
+        cx.notify();
+    });
 }

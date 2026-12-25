@@ -451,10 +451,15 @@ impl Repo {
                 stamp: disk.get(&path).map(|text| stamp(text)),
                 changes: self.changed_lines.get(&path).cloned().unwrap_or_default(),
             }),
-            GitRequest::ApplyFiles { paths, side } => {
+            GitRequest::ApplyFiles { paths, side, solved } => {
+                let is_in_conflict = |file: &&FileStatus| file.unstaged == Some(ChangeKind::Conflicted);
+                let mut conflicts = self.files.iter().filter(is_in_conflict).map(|file| &file.path);
+                if !solved && conflicts.any(|path| paths.contains(path)) {
+                    return Err(Failure::Failed("clash is in conflict by now".into()));
+                }
                 let (stuck, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| self.stuck.contains(path));
                 paths.iter().for_each(|path| self.move_file(path, side));
-                Ok(Response::LeftOut(stuck.into_iter().map(|path| (path, "it is gone".into())).collect()))
+                Ok(Response::LeftOut(stuck.into_iter().map(|path| (path, "Git ignores it".into())).collect()))
             }
             GitRequest::ApplyFile { path, side, diff } => {
                 if stamp(&format!("{:?}", self.hunks(&path, side))) != diff {
@@ -492,7 +497,7 @@ impl Repo {
                 self.files.iter_mut().for_each(|file| file.staged = None);
                 self.files.retain(|file| file.unstaged.is_some());
                 self.commits.push(message);
-                Ok(Response::Committed { id: "1a2b3c4d5e6f".into() })
+                Ok(Response::Done)
             }
         }
     }

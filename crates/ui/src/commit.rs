@@ -23,7 +23,6 @@ use gpui::{App, Context, Div, Entity, Pixels, Task, Window, div, prelude::*, px,
 use protocol::{Failure, GitRequest, Request, Response, Side};
 use std::{
     collections::BTreeMap,
-    mem,
     path::Path,
     time::{Duration, Instant},
 };
@@ -37,6 +36,9 @@ const NAMED: Duration = Duration::from_secs(8);
 
 /// After this time, the user may ask themselves what Git is waiting for.
 const LONG: Duration = Duration::from_secs(5);
+
+/// While files go from one side to the other.
+const MOVING: &str = "Changing what is staged…";
 
 /// The height of a row of the message.
 const ROW: Pixels = px(22.0);
@@ -83,6 +85,14 @@ fn under_way(started: Instant, cx: &App) -> String {
     format!("Committing… {} s", cx.background_executor().now().duration_since(started).as_secs())
 }
 
+/// The first line with something on it, cut off if it is long.
+fn first_line(message: &str) -> String {
+    const MOST: usize = 50;
+    let line = message.trim().lines().next().unwrap_or_default();
+    let end = line.char_indices().nth(MOST);
+    end.map_or(line.into(), |(end, _)| format!("{}…", &line[..end]))
+}
+
 /// The message that an earlier window left for this folder.
 pub(crate) fn kept_message(state_dir: &Path, folder: &str) -> String {
     state_file::read::<BTreeMap<String, String>>(state_dir, FILE).remove(folder).unwrap_or_default()
@@ -110,7 +120,7 @@ impl Workspace {
 
     fn keep_message(&mut self, cx: &mut Context<Self>) {
         let (folder, message) = (self.tree.root.clone(), self.commit.message.read(cx).document.text());
-        let before = mem::replace(&mut self.commit.kept, message.clone());
+        let (before, after) = (self.commit.kept.clone(), message.clone());
         let kept = state_file::change(&self.state_dir, FILE, |messages: &mut BTreeMap<String, String>| {
             if !message.is_empty() {
                 messages.insert(folder, message);
@@ -118,8 +128,9 @@ impl Workspace {
                 messages.remove(&folder);
             }
         });
-        if let Err(error) = kept {
-            self.tell(format!("The commit message will be lost with this window: {error}"), cx);
+        match kept {
+            Ok(_) => self.commit.kept = after,
+            Err(error) => self.tell(format!("The commit message will be lost with this window: {error}"), cx),
         }
         cx.notify();
     }
@@ -139,6 +150,7 @@ impl Workspace {
         if is_busy || self.changes.count(Side::Staged) == 0 {
             return; // The window says it.
         }
+        let name = first_line(&message);
         let (send, receive) = oneshot::channel();
         self.ask(Request::Git(GitRequest::Commit { message, seen }), Asked::Once(send), cx);
         self.output = None;
@@ -149,10 +161,10 @@ impl Workspace {
             let _ = workspace.update(cx, |workspace, cx| {
                 workspace.commit.started = None;
                 match answer {
-                    Ok(Ok(Response::Committed { id })) => workspace.commit_was_made(&id, state, cx),
+                    Ok(Ok(Response::Done)) => workspace.commit_was_made(&name, state, cx),
                     Ok(Err(Failure::Stale)) => {
                         let text = "Nothing was committed, because the branch or what is staged has changed in the meantime. \
-                            You see now what it is like.";
+                            Look at the list again first.";
                         workspace.tell(text.into(), cx);
                     }
                     Ok(Err(failure)) => workspace.show_output("The commit was not made", &explain(failure), cx),
@@ -185,8 +197,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// `state` names the text that was sent.
-    fn commit_was_made(&mut self, id: &str, state: u64, cx: &mut Context<Self>) {
+    /// `name` is what the user knows it by, and `state` names the text that was sent.
+    fn commit_was_made(&mut self, name: &str, state: u64, cx: &mut Context<Self>) {
         self.commit.message.update(cx, |field, cx| {
             // What the user wrote meanwhile is for the next one.
             if field.document.state() == state {
@@ -195,7 +207,7 @@ impl Workspace {
                 field.changed(change.expect("an empty text is not too large"), cx);
             }
         });
-        self.commit.made = Some(format!("Committed {}", &id[..id.len().min(7)]));
+        self.commit.made = Some(format!("Committed: {name}"));
         self.commit.clock = cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(NAMED).await;
             let _ = workspace.update(cx, |workspace, cx| {
@@ -246,7 +258,7 @@ impl Workspace {
             let hint = format!("Commit ({})", keys::shortcut(&MakeCommit, cx));
             let commit = button("commit", "Commit", cx).tooltip(move |_, cx| tooltip(hint.clone(), cx)).on_click(
                 cx.listener(|workspace, _, window, cx| {
-                    if workspace.changes.is_as_pressed() {
+                    if workspace.changes.commits_as_pressed() {
                         workspace.commit(&MakeCommit, window, cx);
                     }
                 }),
@@ -256,7 +268,7 @@ impl Workspace {
                 .items_center()
                 .gap_2()
                 .child(commit)
-                .when(self.git.is_moving(), |next| next.child(says("Staging…")))
+                .when(self.git.is_moving(), |next| next.child(says(MOVING)))
         };
         let next = self.commit.started.is_none().then_some(next);
         let part = div().key_context(keys::COMMIT).on_action(cx.listener(Self::leave_message));
@@ -293,7 +305,7 @@ impl Workspace {
         }
         if self.changes.count(Side::Staged) == 0 {
             let has_changes = self.changes.count(Side::Unstaged) > 0;
-            let text = if self.git.is_moving() { "Staging…" } else { "Nothing is staged for a commit yet." };
+            let text = if self.git.is_moving() { MOVING } else { "Nothing is staged for a commit yet." };
             return (has_changes.then(|| text.into()), has_changes);
         }
         let paths = self.editors.iter().map(|editor| &editor.read(cx).document);

@@ -208,7 +208,8 @@ impl Sandbox {
 
     /// Moves whole files. Returns the names of those that Git has left out, with the reasons.
     pub fn apply_files(&self, names: &[&str], side: Side) -> Vec<(String, String)> {
-        match self.run(GitRequest::ApplyFiles { paths: names.iter().map(|name| self.path(name)).collect(), side }) {
+        let paths = names.iter().map(|name| self.path(name)).collect();
+        match self.run(GitRequest::ApplyFiles { paths, side, solved: true }) {
             Ok(Response::LeftOut(left)) => {
                 let name = |path: &String| names.iter().find(|name| self.path(name) == *path).unwrap().to_string();
                 left.into_iter().map(|(path, reason)| (name(&path), reason)).collect()

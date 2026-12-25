@@ -42,11 +42,11 @@ fn a_message_is_written_and_what_is_staged_is_committed() {
     assert_eq!(commits(&fake), ["Fix\nMore"]);
     message(&mut screen, "");
     assert!(screen.sees("group:Staged:0") && screen.sees("change:Changes:b:M"));
-    assert!(screen.sees("work:Committed 1a2b3c4"));
+    assert!(screen.sees("work:Committed: Fix"));
     screen.wait(7000);
-    assert!(screen.sees("work:Committed 1a2b3c4"));
+    assert!(screen.sees("work:Committed: Fix"));
     screen.wait(1000);
-    assert!(!screen.sees("work:Committed 1a2b3c4"));
+    assert!(!screen.sees("work:Committed: Fix"));
     // It is still there to be used again.
     screen.press("ctrl-z");
     message(&mut screen, "Fix\nMore");
@@ -194,7 +194,7 @@ fn nothing_is_committed_while_files_are_staged() {
     screen.press("ctrl-k").type_text("message");
     fake.state().git_waits = true;
     screen.click("button:Stage b").press("ctrl-k ctrl-enter").click("button:Commit");
-    assert!(screen.sees("commit says:Staging…") && !screen.sees("work:Committing… 0 s"));
+    assert!(screen.sees("commit says:Changing what is staged…") && !screen.sees("work:Committing… 0 s"));
     // The files are staged now, but the list does not show it yet.
     fake.take_messages();
     fake.state().git_waits = false;
@@ -202,10 +202,10 @@ fn nothing_is_committed_while_files_are_staged() {
     fake.state().git_waits = true;
     screen.cx.run_until_parked();
     screen.press("ctrl-enter");
-    assert!(screen.sees("commit says:Staging…") && !screen.sees("work:Committing… 0 s"));
+    assert!(screen.sees("commit says:Changing what is staged…") && !screen.sees("work:Committing… 0 s"));
     fake.state().git_waits = false;
     fake.settle(&mut screen);
-    assert!(commits(&fake).is_empty() && !screen.sees("commit says:Staging…"));
+    assert!(commits(&fake).is_empty() && !screen.sees("commit says:Changing what is staged…"));
     screen.press("ctrl-enter");
     fake.settle(&mut screen);
     assert_eq!(commits(&fake), ["message"]);
@@ -220,7 +220,62 @@ fn nothing_is_committed_while_files_are_staged() {
     fake.settle(&mut screen);
     fake.state().git_waits = true;
     screen.click("button:Stage");
-    assert!(screen.sees("commit says:Staging…") && !screen.sees("button:Commit"));
+    assert!(screen.sees("commit says:Changing what is staged…") && !screen.sees("button:Commit"));
+}
+
+/// The answer about the list can be from before the click. It does not know what was staged since.
+#[test]
+fn an_answer_from_before_does_not_end_the_staging() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("message");
+    fake.state().git_waits = true;
+    fake.say(Event::GitChanged, &mut screen);
+    screen.click("button:Stage b");
+    fake.take_messages();
+    fake.state().git_waits = false;
+    fake.do_git_work();
+    fake.state().git_waits = true;
+    screen.cx.run_until_parked();
+    screen.press("ctrl-k ctrl-enter");
+    assert!(screen.sees("commit says:Changing what is staged…") && !screen.sees("work:Committing… 0 s"));
+}
+
+/// Otherwise the user would not find it again among several.
+#[test]
+fn a_long_first_line_is_cut_off_in_the_status_bar() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k enter").type_text(&"ä".repeat(51)).press("enter").type_text("more").press("ctrl-enter");
+    fake.settle(&mut screen);
+    assert!(screen.sees(&format!("work:Committed: {}…", "ä".repeat(50))));
+}
+
+/// While the user looks at what is staged, an agent stages something else. It can do that between any two answers of Git.
+#[test]
+fn a_commit_never_takes_more_than_the_view_shows() {
+    let mut commits_made = 0;
+    for steps in 0..8 {
+        let (fake, mut screen) = open(repo());
+        fake.change_repo(&mut screen, |repo| *repo.hunks(&path("a"), Side::Staged) = vec![hunk(0, 0, "+mine")]);
+        screen.press("ctrl-k").type_text("message").double_click("change:Staged:a:M");
+        fake.settle(&mut screen);
+        assert!(screen.sees("row:new line 1: mine") || screen.sees("keyboard:Change 1 of 1, line 1"));
+        fake.say(Event::GitChanged, &mut screen);
+        for _ in 0..steps {
+            fake.take_messages();
+            fake.do_git_work();
+            fake.do_file_work();
+            fake.tell(true);
+            screen.cx.run_until_parked();
+        }
+        *fake.state().repo.as_mut().unwrap().hunks(&path("a"), Side::Staged) = vec![hunk(0, 0, "+agent")];
+        fake.work(&mut screen);
+        let is_seen = screen.sees("row:new line 1: agent");
+        screen.press("ctrl-k ctrl-enter");
+        fake.settle(&mut screen);
+        assert!(is_seen || commits(&fake).is_empty(), "{steps}");
+        commits_made += commits(&fake).len();
+    }
+    assert!(commits_made > 0 && commits_made < 8, "{commits_made}");
 }
 
 /// Agents stage files and switch branches while the user writes.
@@ -238,7 +293,7 @@ fn a_commit_of_something_else_than_what_is_shown_is_not_made() {
         fake.settle(&mut screen);
         assert!(commits(&fake).is_empty());
         let text = "Nothing was committed, because the branch or what is staged has changed in the meantime. \
-            You see now what it is like.";
+            Look at the list again first.";
         assert!(screen.sees(&format!("notice:{text}")) && !screen.sees("output:The commit was not made"));
         message(&mut screen, "message");
         assert!(screen.sees("branch:other") || screen.sees("change:Staged:agent:A"));
@@ -259,6 +314,10 @@ fn a_click_that_began_with_another_list_neither_stages_nor_commits() {
     screen.click_during("button:Commit", |screen| agent(&fake, screen, Some(Added)));
     fake.settle(&mut screen);
     assert!(commits(&fake).is_empty());
+    // An agent that only writes files changes nothing about the commit.
+    screen.click_during("button:Commit", |screen| agent(&fake, screen, None));
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["message"]);
 
     let (fake, mut screen) = open(repo());
     fake.change_repo(&mut screen, |repo| repo.files.remove(0).staged = None);
@@ -312,6 +371,27 @@ fn a_window_takes_away_only_its_own_message() {
     second.press("ctrl-k ctrl-a backspace");
     second.kill();
     message(other.open(&state_dir).press("alt-0"), "");
+}
+
+/// Then the state folder still has the one before, and that is this window's too.
+#[test]
+fn a_message_that_could_not_be_kept_does_not_leave_an_old_one_behind() {
+    let state_dir = empty_folder("commit");
+    let fake = Fake::with_files(&[("a", "a")]);
+    fake.state().repo = Some(repo());
+    let mut screen = fake.open(&state_dir);
+    screen.press("ctrl-k").type_text("old");
+    let file = state_dir.join("commit-messages.json");
+    let writable = fs::metadata(&file).unwrap().permissions();
+    let mut locked = writable.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&file, locked).unwrap();
+    screen.type_text("er");
+    assert!(screen.sees("button:Dismiss"));
+    fs::set_permissions(&file, writable).unwrap();
+    screen.press("ctrl-a backspace");
+    screen.kill();
+    message(fake.open(&state_dir).press("alt-0"), "");
 }
 
 /// A hook can take minutes.
@@ -369,12 +449,12 @@ fn a_commit_that_fails_is_not_mistaken_for_the_one_before() {
     let (fake, mut screen) = open(repo());
     screen.press("ctrl-k").type_text("one").press("ctrl-enter");
     fake.settle(&mut screen);
-    assert!(screen.sees("work:Committed 1a2b3c4"));
+    assert!(screen.sees("work:Committed: one"));
     fake.change_repo(&mut screen, |own| own.files = repo().files);
     screen.press("ctrl-k").type_text("two").press("ctrl-enter");
     fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("no".into()));
     fake.settle(&mut screen);
-    assert!(screen.sees("output:The commit was not made") && !screen.sees("work:Committed 1a2b3c4"));
+    assert!(screen.sees("output:The commit was not made") && !screen.sees("work:Committed: one"));
 }
 
 /// Lets a commit fail with this text, while the problems are open.

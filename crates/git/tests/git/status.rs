@@ -200,7 +200,9 @@ mod links {
             symlink("folder", sandbox.root.join("link")).unwrap();
             let request = GitRequest::Diff { path: sandbox.path("link/file"), side: Side::Unstaged };
             assert!(sandbox.failure(request).contains("link"));
-            assert!(sandbox.apply_files(&["link/file"], Side::Unstaged)[0].1.contains("link"));
+            // Git has no file of that name.
+            sandbox.apply_files(&["link/file"], Side::Unstaged);
+            assert_eq!(sandbox.git(&["ls-files"]), b"folder/file\n");
             // The user sees where it leads, and not what is there.
             let lines = &sandbox.diff("link", Side::Unstaged).1[0].lines;
             assert_eq!((lines[0].text.as_str(), lines.len()), ("folder", 1));
@@ -221,6 +223,8 @@ mod links {
             fs::remove_dir_all(sandbox.root.join("folder")).unwrap();
             symlink("/", sandbox.root.join("folder")).unwrap();
             assert_eq!(sandbox.diff("folder/file", Side::Unstaged).1.len(), 1);
+            sandbox.apply_file("folder/file", Side::Unstaged);
+            assert_eq!(sandbox.git(&["ls-files"]), b"");
             sandbox.apply_file("folder", Side::Unstaged);
             let staged = [("folder", ChangeKind::Added), ("folder/file", ChangeKind::Deleted)];
             assert_eq!(sandbox.status(), staged.map(|(name, kind)| (sandbox.path(name), Some(kind), None)));

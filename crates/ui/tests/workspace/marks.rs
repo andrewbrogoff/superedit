@@ -121,8 +121,8 @@ fn bars_are_hidden_while_the_text_differs_from_the_file() {
     let before = questions(&fake);
     screen.press("ctrl-z");
     assert_eq!(places(&mut screen), [(1.0, 1.0)]);
-    assert_eq!(questions(&fake), before + 1);
     fake.settle(&mut screen);
+    assert_eq!(questions(&fake), before + 1);
 
     fake.state().repo.as_mut().unwrap().changed_lines.insert(path("file"), vec![change(0, 2, 1)]);
     screen.press("enter ctrl-s");
@@ -263,7 +263,6 @@ fn many_changes_at_once_are_asked_about_once_at_a_time() {
     for _ in 0..50 {
         fake.say(Event::GitChanged, &mut screen);
     }
-    assert_eq!(questions(&fake), before + 1);
     fake.work(&mut screen);
     assert_eq!(questions(&fake), before + 1, "the next one waits a moment");
     fake.settle(&mut screen);
