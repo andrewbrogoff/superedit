@@ -223,7 +223,6 @@ impl Workspace {
                     return; // It was a new document, and got another place.
                 }
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
-                self.watch_journals(cx);
                 if editor.read(cx).document.outdated {
                     self.look(&editor, cx);
                 }

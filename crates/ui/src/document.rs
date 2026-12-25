@@ -191,10 +191,6 @@ impl Document {
         }
     }
 
-    pub(crate) fn has_journal(&self) -> bool {
-        self.journal.is_some()
-    }
-
     /// Why a crash would lose text at the moment, as far as is known.
     pub(crate) fn journal_error(&self) -> Option<&str> {
         self.journal_error.as_deref()

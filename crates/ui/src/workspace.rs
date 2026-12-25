@@ -36,7 +36,7 @@ use text::{Buffer, Point};
 const SYNC_DELAY: Duration = Duration::from_millis(50);
 
 /// How often to look whether a journal has failed. Then it is started again, which writes the whole text.
-const REPAIR_INTERVAL: Duration = Duration::from_secs(2);
+const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The view that fills the window.
 pub struct Workspace {
@@ -81,8 +81,6 @@ pub struct Workspace {
     pub(crate) tools: Tools,
     /// Sends the newest texts to the backend after a short pause.
     sync: Task<()>,
-    /// Looks at the journals now and then. `None` while there are none.
-    repair: Option<Task<()>>,
     /// The tabs to close as soon as they are saved.
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
@@ -159,7 +157,6 @@ impl Workspace {
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
-            repair: None,
             closing: Vec::new(),
             quitting: false,
         }
@@ -201,6 +198,7 @@ impl Workspace {
         window.set_window_title(&self.window_title());
         self.show_tree(window, cx);
         self.recover(store, window, cx);
+        self.watch_journals(cx);
 
         self.trusted = trust::remembered(&self.state_dir, &folder);
         self.start_backend(window, cx);
@@ -223,7 +221,6 @@ impl Workspace {
                     }
                     self.add(document, language, window, cx);
                 }
-                self.watch_journals(cx);
                 for path in found.damaged {
                     let path = path.display();
                     self.tell(
@@ -371,7 +368,6 @@ impl Workspace {
                 workspace.user_acted(); // Input methods write without a key.
             }
             workspace.sync_later(cx);
-            workspace.watch_journals(cx);
         })
         .detach();
         cx.subscribe_in(&editor, window, |workspace, editor, typed: &Typed, window, cx| {
@@ -462,23 +458,23 @@ impl Workspace {
         }
     }
 
-    /// Starts to look after the journals, if there are any. Whatever can start a journal must call this.
-    pub(crate) fn watch_journals(&mut self, cx: &mut Context<Self>) {
-        if self.repair.is_some() || !self.editors.iter().any(|editor| editor.read(cx).document.has_journal()) {
-            return;
+    /// Looks at the journals from now on, until the window is closed. A thread of its own writes them, so this is how the user hears
+    /// of what went wrong.
+    fn watch_journals(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |workspace, cx| {
+            while workspace.update(cx, |workspace, cx| workspace.look_at_journals(cx)).is_ok() {
+                cx.background_executor().timer(LOOK_INTERVAL).await;
+            }
+        })
+        .detach();
+    }
+
+    fn look_at_journals(&mut self, cx: &mut Context<Self>) {
+        for editor in &self.editors {
+            if editor.update(cx, |editor, _| editor.document.look_at_journal()) {
+                cx.notify();
+            }
         }
-        self.repair = Some(cx.spawn(async move |workspace, cx| {
-            cx.background_executor().timer(REPAIR_INTERVAL).await;
-            let _ = workspace.update(cx, |workspace, cx| {
-                for editor in &workspace.editors {
-                    if editor.update(cx, |editor, _| editor.document.look_at_journal()) {
-                        cx.notify();
-                    }
-                }
-                workspace.repair = None;
-                workspace.watch_journals(cx);
-            });
-        }));
     }
 }
 
@@ -523,7 +519,6 @@ impl Workspace {
             };
             editor.document.end_save(saved)
         });
-        self.watch_journals(cx);
         // After a conflict, the user will be asked about what is there now.
         if editor.read(cx).document.outdated || result == Err(Failure::Conflict) {
             self.look(editor, cx);
@@ -560,7 +555,6 @@ impl Workspace {
             path
         });
         self.tell_closed(path);
-        self.watch_journals(cx);
         cx.notify();
     }
 

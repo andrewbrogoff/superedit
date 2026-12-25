@@ -121,9 +121,12 @@ fn text_that_waits_has_a_limit_and_nothing_follows_a_gap() {
     let (mut journal, folder) = create(&journals, &state, "kept");
     let (mut other, other_folder) = create(&journals, &state, "");
     make_pipe(&other_folder.join("1"));
-    journal.append(&typed("also "));
+    let large = "y".repeat(MAX_BYTES / 4);
+    let edits = vec![Edit { range: 0..large.len(), insert: "also ".into() }];
+    journal.append(&typed(&large));
+    journal.append(&Change { before: 1, after: 2, edits, removed: vec![large] });
     for _ in 0..4 {
-        journal.append(&typed("")); // There is room for this as long as there is some for a whole document.
+        journal.append(&typed("x")); // There is room for this as long as there is some for a whole document.
         other.replace(document("x".repeat(MAX_BYTES)));
     }
     assert!(!journal.must_restart());
@@ -133,8 +136,8 @@ fn text_that_waits_has_a_limit_and_nothing_follows_a_gap() {
         assert_eq!(journal.error().unwrap(), "the disk takes too long");
     }
     let reader = read(other_folder.join("1"), u64::MAX);
+    wait_until(|| reader.is_finished());
     let_write(&journals);
-    reader.join().unwrap();
     assert!(journal.must_restart() && other.must_restart());
 
     // Now there is room again, but the whole text cannot be written. So the next change must not follow the gap.
@@ -149,7 +152,7 @@ fn text_that_waits_has_a_limit_and_nothing_follows_a_gap() {
     other.delete();
     drop(journal);
     let_write(&journals);
-    assert_eq!(recover(&state), [document("also kept".into())]);
+    assert_eq!(recover(&state), [document("xxxxalso kept".into())]);
 }
 
 #[test]
