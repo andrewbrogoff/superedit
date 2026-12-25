@@ -58,6 +58,7 @@ impl Fake {
         let client = Client::start(name, &command, folder.root(), send).unwrap();
         let output = listener.accept().unwrap().0;
         output.set_read_timeout(Some(LIMIT)).unwrap();
+        output.set_nodelay(true).unwrap(); // Otherwise each small message can wait for 40 ms.
         let input = BufReader::new(output.try_clone().unwrap());
         let fake = Self { client: Some(client), news, input, output, _program: program };
         assert_eq!(fake.next_news(), tool(name, ToolState::Starting));

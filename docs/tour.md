@@ -147,7 +147,7 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 2. The problem is about the text that the tool knew, so `Mark::follow` moves its mark along with every edit. If its text is replaced, the mark
    is gone. The tool looks at the new text and reports again, and `change_problems` in [`session`](../crates/lsp/src/session.rs) passes that on after
    each edit, also if the problems are still the same. What rustc finds is about the saved text, so [`change`](../crates/lsp/src/change.rs)
-   first moves it to where that text is now.
+   first compares that text with the one on the screen, and moves each problem to where its line or its words are now.
 3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
    For a file without a tab it takes the places from the list. Hints are not in the panel.
 4. When the mouse rests on a mark, one of the `hints` that lie over the text shows the message. Ctrl+F1 calls `show_problem`, which shows it at the caret.
@@ -185,7 +185,7 @@ small window lists them. Each edit moves the places on the way back along with t
    a copy of its text, it ends here and nothing was changed. The user may have opened and closed other tabs.
 5. Now all texts change, each as one step for Undo. A file without a tab gets one behind the others. Its text is unsaved, has a journal, and knows the stamp of the file.
 6. A line in the window offers to save all of them. That is the normal save, so a file that another program changed since is a conflict as always.
-   It also offers to undo the rename in all files. `undo_rename` leaves out each text that is not the renamed one any more.
+   It also offers to undo the last rename in all of its files. `undo_rename` leaves out each text that is not the renamed one any more.
 
 ## Colouring code
 

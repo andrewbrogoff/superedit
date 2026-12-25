@@ -2,6 +2,7 @@
 //!
 //! - `conversation`: a server that behaves.
 //! - `readiness`: when a rename is asked, and which warning comes with it, for each kind of server.
+//! - `saved_text`: where the problems of the saved text are shown after more typing.
 //! - `trouble`: servers that break, hang or lie.
 
 mod conversation;
@@ -9,4 +10,5 @@ mod fake;
 #[path = "../folder/mod.rs"]
 mod folder;
 mod readiness;
+mod saved_text;
 mod trouble;

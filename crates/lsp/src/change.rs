@@ -1,72 +1,160 @@
 //! Where a place in an older text of a document is now.
 //!
 //! Some problems are about the saved text, because the tool that found them reads the disk, such as rustc for rust-analyzer. The user
-//! has often typed on by then. The backend sends us only whole texts, so a [`Change`] is found by comparing two of them.
+//! has often typed on by then. Only the two texts are compared, and not what happened in between. So it does not matter in how many
+//! places at once or in which steps the text changed, or whether Undo led back.
+//!
+//! Lines are compared first, and then the words in the lines that changed. A line that was moved is found if there is only one like it.
+//!
+//! Known limit: if the only word of a problem is itself changed, and lines are added or taken out right beside that word, the problem
+//! goes away until the tool looks again. That is after the next save.
 
 use protocol::Diagnostic;
-use text::{Buffer, Point};
+use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::time::{Duration, Instant};
+use text::Buffer;
 
-/// What differs between two texts of a document: everything from `start` to `old_end` became what is from `start` to `new_end`.
-pub(crate) struct Change {
-    start: Point,
-    old_end: Point,
-    new_end: Point,
+/// How long to look for what is the same in two large texts. After that, the rest counts as changed.
+const PATIENCE: Duration = Duration::from_millis(100);
+
+/// Moves what was found in one text to where it is in another. What was replaced there is left out.
+pub(crate) fn follow(problems: Vec<Diagnostic>, old: &str, new: &str) -> Vec<Diagnostic> {
+    if problems.is_empty() || old == new {
+        return problems;
+    }
+    let (Ok(old_buffer), Ok(new_buffer)) = (Buffer::new(old), Buffer::new(new)) else { return problems };
+    let moved_lines = MovedLines { old, old_lines: only_once(old), new_lines: only_once(new) };
+    let changes = changes(old, new);
+    let follow = |problem: Diagnostic| {
+        let (start, end) = (old_buffer.offset(problem.start), old_buffer.offset(problem.end));
+        // The server can name any place, also one that no text has.
+        let (Some(start), Some(end)) = (start, end) else { return Some(problem) };
+        let place = moved_lines.follow(&(start..end)).or_else(|| follow_changes(&changes, &(start..end)))?;
+        Some(Diagnostic { start: new_buffer.point(place.start)?, end: new_buffer.point(place.end)?, ..problem })
+    };
+    problems.into_iter().filter_map(follow).collect()
+}
+
+/// Follows a place in the old text by the line it is in.
+struct MovedLines<'a> {
+    old: &'a str,
+    old_lines: HashMap<&'a str, Option<usize>>,
+    new_lines: HashMap<&'a str, Option<usize>>,
+}
+
+/// Where each line starts, or `None` for one that the text has several times.
+fn only_once(text: &str) -> HashMap<&str, Option<usize>> {
+    let mut starts = HashMap::new();
+    for (start, line) in lines(text) {
+        starts.entry(line).and_modify(|start| *start = None).or_insert(Some(start));
+    }
+    starts
+}
+
+impl MovedLines<'_> {
+    /// Returns `None` if the first or the last line of the range is gone, or if there are several like it.
+    fn follow(&self, range: &Range<usize>) -> Option<Range<usize>> {
+        let follow = |place: usize| {
+            let start = self.old[..place].rfind('\n').map_or(0, |end| end + 1);
+            let line = self.old[start..].split('\n').next()?;
+            self.old_lines[line]?;
+            Some((*self.new_lines.get(line)?)? + place - start)
+        };
+        let (start, end) = (follow(range.start)?, follow(range.end)?);
+        (start <= end).then_some(start..end)
+    }
+}
+
+/// What was in `old` of the one text is now what is in `new` of the other.
+struct Change {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
+/// Everything that changed, from the first place to the last.
+fn changes(old: &str, new: &str) -> Vec<Change> {
+    let until = Instant::now() + PATIENCE;
+    let everything = Change { old: 0..old.len(), new: 0..new.len() };
+    let in_lines = everything.split(old, new, lines, until);
+    let in_words = in_lines.iter().flat_map(|change| change.split(old, new, words, until));
+    in_words.map(|change| change.narrow(old, new)).collect()
+}
+
+/// A part of a text, with where it starts.
+type Piece<'a> = (usize, &'a str);
+
+fn lines(text: &str) -> Vec<Piece<'_>> {
+    let mut lines = vec![];
+    let mut start = 0;
+    for line in text.split('\n') {
+        lines.push((start, line));
+        start += line.len() + 1;
+    }
+    lines
+}
+
+fn words(text: &str) -> Vec<Piece<'_>> {
+    let is_in_word = |character: char| character.is_alphanumeric() || character == '_';
+    let mut words = vec![];
+    let mut end = 0;
+    while let Some(between) = text[end..].find(is_in_word) {
+        let start = end + between;
+        end = text[start..].find(|character| !is_in_word(character)).map_or(text.len(), |length| start + length);
+        words.push((start, &text[start..end]));
+    }
+    words
 }
 
 impl Change {
-    /// Returns `None` if the texts are the same.
-    pub fn between(old: &str, new: &str) -> Option<Self> {
-        if old == new {
-            return None;
+    /// Compares the pieces of both texts. What lies between those that are still the same are smaller changes.
+    fn split(&self, old: &str, new: &str, pieces: fn(&str) -> Vec<Piece<'_>>, until: Instant) -> Vec<Self> {
+        let (old, new) = (&old[self.old.clone()], &new[self.new.clone()]);
+        let (old_pieces, new_pieces) = (pieces(old), pieces(new));
+        let [old_texts, new_texts] =
+            [&old_pieces, &new_pieces].map(|pieces| pieces.iter().map(|(_, text)| *text).collect::<Vec<_>>());
+        let steps = capture_diff_slices_deadline(Algorithm::Myers, &old_texts, &new_texts, Some(until));
+        let same = steps.iter().filter(|step| step.tag() == DiffTag::Equal);
+        let same = same.flat_map(|step| step.old_range().zip(step.new_range()));
+        let same = same.map(|(in_old, in_new)| (old_pieces[in_old], new_pieces[in_new]));
+
+        let mut changes = vec![];
+        let (mut old_end, mut new_end) = (0, 0);
+        for ((old_start, piece), (new_start, _)) in same.chain([((old.len(), ""), (new.len(), ""))]) {
+            if old[old_end..old_start] != new[new_end..new_start] {
+                changes.push(Self {
+                    old: self.old.start + old_end..self.old.start + old_start,
+                    new: self.new.start + new_end..self.new.start + new_start,
+                });
+            }
+            (old_end, new_end) = (old_start + piece.len(), new_start + piece.len());
         }
+        changes
+    }
+
+    /// Takes off what is the same at the start and at the end.
+    fn narrow(self, old: &str, new: &str) -> Self {
+        let (old, new) = (&old[self.old.clone()], &new[self.new.clone()]);
         let same = |(a, b): &(char, char)| a == b;
-        let start = old.chars().zip(new.chars()).take_while(same).map(|(character, _)| character.len_utf8()).sum();
+        let start: usize =
+            old.chars().zip(new.chars()).take_while(same).map(|(character, _)| character.len_utf8()).sum();
         let behind = old[start..].chars().rev().zip(new[start..].chars().rev());
         let behind: usize = behind.take_while(same).map(|(character, _)| character.len_utf8()).sum();
-        let point = |text: &str, offset| Buffer::new(text).ok()?.point(offset);
-        Some(Self {
-            start: point(old, start)?,
-            old_end: point(old, old.len() - behind)?,
-            new_end: point(new, new.len() - behind)?,
-        })
-    }
-
-    /// Moves a problem along with its text. Returns `None` if its text was replaced.
-    fn follow(&self, problem: Diagnostic) -> Option<Diagnostic> {
-        if self.start <= problem.start && problem.end <= self.old_end {
-            return None;
-        }
-        // What was typed right beside a problem does not belong to it.
-        let start = if problem.start < self.start { problem.start } else { self.moved(problem.start) };
-        let end = if problem.end <= self.start {
-            problem.end
-        } else if problem.end < self.old_end {
-            self.start
-        } else {
-            self.moved(problem.end)
-        };
-        Some(Diagnostic { start, end, ..problem })
-    }
-
-    /// Where a place is that is not before the change. The server can name any place, also one that no text has.
-    fn moved(&self, place: Point) -> Point {
-        let Self { old_end, new_end, .. } = *self;
-        if place <= old_end {
-            return new_end;
-        }
-        let line = (place.line - old_end.line).saturating_add(new_end.line);
-        let is_same_line = place.line == old_end.line;
-        let utf16 =
-            if is_same_line { (place.utf16 - old_end.utf16).saturating_add(new_end.utf16) } else { place.utf16 };
-        Point { line, utf16 }
+        Self { old: self.old.start + start..self.old.end - behind, new: self.new.start + start..self.new.end - behind }
     }
 }
 
-/// Moves problems along with their texts through all changes, and leaves out those whose text was replaced.
-pub(crate) fn follow<'a>(
-    changes: impl Iterator<Item = &'a Change> + Clone,
-    problems: impl IntoIterator<Item = Diagnostic>,
-) -> Vec<Diagnostic> {
-    let follow_all = |problem| changes.clone().try_fold(problem, |problem, change| change.follow(problem));
-    problems.into_iter().filter_map(follow_all).collect()
+/// Returns `None` if everything in the range was replaced. What was typed at its edges does not belong to it.
+fn follow_changes(changes: &[Change], range: &Range<usize>) -> Option<Range<usize>> {
+    if changes.iter().any(|Change { old, .. }| old.start <= range.start && range.end <= old.end) {
+        return None;
+    }
+    let before_start = changes.iter().rfind(|change| change.old.start <= range.start);
+    let start = before_start.map_or(range.start, |change| change.new.end + range.start.saturating_sub(change.old.end));
+    let before_end = changes.iter().rfind(|change| change.old.start < range.end);
+    let end = before_end.map_or(range.end, |change| {
+        if range.end <= change.old.end { change.new.start } else { change.new.end + range.end - change.old.end }
+    });
+    Some(start..end)
 }

@@ -266,6 +266,9 @@ impl Repo {
 
 - **LSP types are a dozen small serde structs.** `lsp-types` has had no release since 2024, and server output needs tolerant parsing.
 - **Diagnostics:** pull from a server that offers it, accept pushes from any. The client joins both lists before sending.
+  What rust-analyzer pushes, rustc found in the saved text. It is moved to where that text is now, by comparing the saved text with the
+  newest one: first by lines, then by words. Known limit: if the only word of a problem is itself changed, and lines are added or
+  taken out right beside that word, the problem goes away until the next save.
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
   "changed" for a file they have not seen, so `lsp` sends only "deleted" if the path is gone and "created" otherwise.
 - **clangd and ZLS are restarted before every rename** (section 2 shows why). They are asked to stop first, so they clean up after themselves.
@@ -381,6 +384,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
 | Messages | `serde` 1, `serde_json` 1 |
+| Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time |
 | File addresses | `url` 2 |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
