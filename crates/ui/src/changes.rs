@@ -213,7 +213,7 @@ impl Workspace {
             Some(Ok(_)) => self.render_changed_files(cx),
         };
         div()
-            .id("changes")
+            .id("changes list")
             .debug_selector(|| "changes".into())
             .role(Role::ListBox)
             .aria_label("Changes")
@@ -258,7 +258,7 @@ impl Workspace {
                 let folder = Path::new(&inside).parent().map_or(String::new(), |folder| folder.display().to_string());
                 let name = name_of(Some(path)).to_owned();
                 let (letter, word, colour) = letter(*kind, theme);
-                let names = (format!("change:{group}:{inside}:{letter}"), format!("{name}, {folder}, {word}, {group}"));
+                let names = (format!("change:{group}:{inside}:{letter}"), format!("{inside}, {word}, {group}"));
                 // The folder makes room before the name does.
                 let place = div().flex_1().min_w_0().flex().gap_2().child(div().min_w_0().truncate().child(name));
                 let place = place.child(faint(folder).flex_1().min_w_0().truncate());

@@ -87,7 +87,7 @@ fn is_no_newline(hunk: &Hunk, index: usize) -> bool {
         let is_same_version = other.kind == line.kind || [other.kind, line.kind].contains(&LineKind::Context);
         is_same_version && other.text != NO_NEWLINE
     };
-    index > 0 && line.text == NO_NEWLINE && !hunk.lines[index + 1..].iter().any(goes_on)
+    index > 0 && line.text == NO_NEWLINE && !hunk.lines[index..].iter().any(goes_on)
 }
 
 fn is_change(row: &Row) -> bool {
@@ -158,7 +158,7 @@ fn compare(change: &mut [Row]) {
         let [old_line, new_line] = [&old, &new].map(|text| text.strip_suffix('\r').unwrap_or(text));
         // Only the line ending differs. That would not be seen.
         if old_line == new_line && old != new {
-            let row = &mut change[if old.len() > new.len() { pair.0 } else { pair.1 }];
+            let row = &mut change[if old.ends_with('\r') { pair.0 } else { pair.1 }];
             row.text.truncate(old_line.len());
             row.text += "␍";
             row.words = old_line.len()..row.text.len();

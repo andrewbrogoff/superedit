@@ -234,6 +234,17 @@ fn a_click_chooses_a_file_and_the_keyboard_follows() {
     let (_, mut screen) = open(vec![file("a", None, Some(Modified)), file("b", None, Some(Modified))]);
     screen.press("alt-1 alt-0").click("change:Changes:b:M").press("up");
     sees(&mut screen, &["keyboard:change:Changes:a:M", "change:Changes:b:M"]);
+    screen.press("down down down");
+    sees(&mut screen, &["keyboard:change:Changes:b:M"]);
+}
+
+#[test]
+fn escape_goes_back_to_the_document() {
+    let (fake, mut screen) = open(vec![file("a", None, Some(Modified))]);
+    screen.press("alt-insert alt-0");
+    fake.settle(&mut screen);
+    screen.press("escape").type_text("1").shows("1");
+    assert!(screen.sees("changes"));
 }
 
 /// A generated folder that nobody told Git to ignore.

@@ -1,7 +1,9 @@
 //! Committing: the message, which never gets lost, and what the window says while Git works, after a commit and after a failure.
 
+use crate::buttons::hears;
 use crate::fake::{Fake, Repo, path};
 use crate::screen::{Screen, empty_folder};
+use gpui::{px, size};
 use protocol::ChangeKind::{Added, Modified};
 use protocol::{Event, Failure, FileStatus};
 use std::fs;
@@ -67,6 +69,24 @@ fn the_button_and_the_key_in_the_list_commit_too() {
     screen.press("ctrl-enter");
     fake.settle(&mut screen);
     assert_eq!(commits(&fake), ["one", "two", "three"]);
+}
+
+#[test]
+fn escape_leaves_the_message_for_the_document() {
+    let (_, mut screen) = open(repo());
+    screen.press("alt-insert ctrl-k").type_text("one").press("escape").type_text("1").shows("1");
+    message(&mut screen, "one");
+}
+
+/// Or it would leave no room for the files.
+#[test]
+fn the_message_is_lower_in_a_low_window() {
+    let (_, mut screen) = open(repo());
+    screen.press("alt-0");
+    for (window, height) in [(1000.0, 118.0), (400.0, 80.0)] {
+        screen.cx.simulate_resize(size(px(1000.0), px(window)));
+        assert_eq!(screen.cx.debug_bounds("commit message:").unwrap().size.height, px(height));
+    }
 }
 
 #[test]
@@ -170,9 +190,13 @@ fn fail(said: &str) -> (Fake, Screen) {
 #[test]
 fn the_output_takes_the_place_of_the_problems_until_it_is_closed() {
     let (_, mut screen) = fail("no");
-    assert!(screen.sees("output says:no") && !screen.sees("problems:0"));
+    let is_icon_on = |screen: &mut Screen| {
+        let icon = hears(screen, "Button").into_iter().find(|button| button["label"] == "Problems").unwrap();
+        icon["toggled"] == "True"
+    };
+    assert!(screen.sees("output says:no") && !screen.sees("problems:0") && !is_icon_on(&mut screen));
     screen.click("button:Close");
-    assert!(!screen.sees("output says:no") && screen.sees("problems:0"));
+    assert!(!screen.sees("output says:no") && screen.sees("problems:0") && is_icon_on(&mut screen));
     screen.check_keyboard();
     let (_, mut screen) = fail("no");
     screen.press("alt-6");

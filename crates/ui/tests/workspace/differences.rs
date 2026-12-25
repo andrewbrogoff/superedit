@@ -1,5 +1,6 @@
 //! The view of differences: what it shows of a file, how it follows changes, and that its buttons do only what was seen.
 
+use crate::buttons::hears;
 use crate::fake::{Fake, Repo, hunk, path};
 use crate::picture::Glyph;
 use crate::screen::{Screen, empty_folder};
@@ -164,7 +165,11 @@ fn the_whole_file_is_staged_with_its_button() {
 fn keys_go_from_change_to_change_and_to_the_file() {
     let text: String = (1..60).map(|number| format!("line {number}\n")).collect();
     let (fake, mut screen) = open_with(&text, status(Some(Modified)), two_hunks());
-    screen.press("f7");
+    screen.press("down down down up");
+    sees(&mut screen, &["keyboard:old line 2: two"]);
+    screen.press("pageup pagedown");
+    sees(&mut screen, &["keyboard:line 43: z"]);
+    screen.press("pageup f7");
     sees(&mut screen, &["keyboard:Change 2 of 2, line 43"]);
     screen.press("f7 down down down");
     sees(&mut screen, &["keyboard:line 43: z"]);
@@ -186,6 +191,15 @@ fn keys_go_from_change_to_change_and_to_the_file() {
     sees(&mut screen, &["caret:43:1"]);
     screen.click("tab:a.rs (changes)").press("pageup");
     sees(&mut screen, &["keyboard:Change 1 of 2, line 2"]);
+}
+
+#[test]
+fn a_screen_reader_hears_which_line_is_chosen() {
+    let (_, mut screen) = open(two_hunks());
+    screen.press("down");
+    let lines = hears(&mut screen, "ListBoxOption");
+    let chosen: Vec<_> = lines.iter().filter(|line| line["selected"] == true).map(|line| &line["label"]).collect();
+    assert_eq!(chosen, ["a.rs, changed, Changes", "line 1: one"]);
 }
 
 /// Many changes, each with a line that can be found again.
@@ -236,12 +250,12 @@ fn open_picture(text: &str, hunks: Vec<Hunk>) -> Window {
 }
 
 /// Returns each new and old line as it is painted: its sign, and its code with the colours.
-fn painted(window: &mut Window) -> Vec<(char, Vec<Glyph>)> {
+fn painted(window: &mut Window) -> Vec<(Glyph, Vec<Glyph>)> {
     let glyphs = window.picture().glyphs;
     let lines = glyphs.chunk_by(|one, other| one.place.y == other.place.y);
     let code = lines.filter_map(|line| {
         let sign = line.iter().position(|glyph| "+-".contains(glyph.character) && glyph.behind != line[0].behind)?;
-        Some((line[sign].character, line[sign + 1..].to_vec()))
+        Some((line[sign].clone(), line[sign + 1..].to_vec()))
     });
     code.collect()
 }
@@ -286,17 +300,18 @@ fn the_words_that_differ_are_marked() {
         ("-same\r\n+same", "-same[␍] +same"),
         ("-same\n+same\r", "-same +same[␍]"),
         ("-f(a)\r\n+f(b)\r", "-f([a]) +f([b])"),
+        ("-let a\n+let b", "-let[a] +let[b]"),
+        ("-f(a)\n+f(b)\n same\n-f(c)", "-f([a]) +f([b]) -f(c)"),
+        ("-f(a)\n-\\ No newline at end of file\n+f(b)", "-f([a]) +f([b])"),
     ];
     for (lines, expected) in cases {
         let seen: Vec<_> = painted(&mut open_picture("", vec![hunk(0, 0, lines)]))
             .into_iter()
             .map(|(sign, code)| {
-                // What is behind a word is stronger than what is behind its line, so there is a second colour only if one is marked.
-                let plain = code.last().filter(|last| last.character != '␍').unwrap_or(&code[0]).behind;
-                let mut text = String::from(sign);
+                let mut text = String::from(sign.character);
                 let mut was_marked = false;
                 for glyph in code.iter().filter(|glyph| glyph.character != ' ') {
-                    let is_marked = glyph.behind != plain;
+                    let is_marked = glyph.behind != sign.behind;
                     if is_marked != was_marked {
                         text.push(if is_marked { '[' } else { ']' });
                     }
@@ -313,22 +328,49 @@ fn the_words_that_differ_are_marked() {
 /// Only the whole file tells that the changed lines are inside of a comment.
 #[test]
 fn the_code_has_the_colours_of_the_whole_file() {
-    let hunks = || vec![hunk(4, 4, "-let one = 1;\n+let two = 2;")];
-    let colours = |text: &str| {
-        let count = |(_, code): (char, Vec<Glyph>)| {
+    let change = "-let one = 1;\n+let two = 2;";
+    let colours_of = |text: &str, lines: &str| {
+        let count = |(_, code): (Glyph, Vec<Glyph>)| {
             let colours = code.iter().map(|glyph| format!("{:?}", glyph.colour));
             colours.collect::<std::collections::BTreeSet<_>>().len()
         };
-        painted(&mut open_picture(text, hunks())).into_iter().map(count).collect::<Vec<_>>()
+        painted(&mut open_picture(text, vec![hunk(4, 4, lines)])).into_iter().map(count).collect::<Vec<_>>()
     };
+    let colours = |text: &str| colours_of(text, change);
     assert_eq!(colours("/*\n\n\n\nlet two = 2;\n*/\n"), [1, 1]);
+    assert_eq!(colours_of("/*\n\n\n\nlet two = 2;\nlet three = 3;\n*/\n", "+let two = 2;\n+let three = 3;"), [1, 1]);
     assert_ne!(colours("//\n\n\n\nlet two = 2;\n//\n"), [1, 1]);
     // The file has changed since. Then the lines are read for themselves.
     assert_ne!(colours("/*\n\n\n\nlet three = 2;\n*/\n"), [1, 1]);
     assert_ne!(colours("/*"), [1, 1]);
+    assert_eq!(colours_of("", &format!(" /*\n{change}\n */")), [1, 1]);
     // Too much code to read it all.
     let much = format!("/*\n\n\n\nlet two = 2;\n{}\n*/\n", "x".repeat(1 << 20));
     assert_eq!(colours(&much), [1, 1]);
+    assert_ne!(colours(&format!("//\n\n\n\nlet two = 2;\n{}", "\n".repeat(100_000))), [1, 1]);
+}
+
+/// The largest number needs three digits, so all of them have room for that.
+#[test]
+fn the_numbers_the_signs_and_the_code_are_below_each_other() {
+    let mut window = open_picture("", vec![hunk(98, 98, "-x\n+w\n y")]);
+    let glyphs = window.picture().glyphs;
+    let lines = glyphs
+        .chunk_by(|one, other| one.place.y == other.place.y)
+        .filter(|line| "xwy".contains(line[line.len() - 1].character));
+    let lines: Vec<Vec<_>> =
+        lines.map(|line| line.iter().map(|glyph| (glyph.character, glyph.place.x)).collect()).collect();
+    let [old, new, same] = &lines[..] else { panic!("{lines:?}") };
+    // The same number is in both columns, which are four characters apart.
+    let column = (same[3].1 - same[0].1) / 4.0;
+    let columns = |line: &[(char, gpui::Pixels)]| -> Vec<(char, f32)> {
+        // To a quarter, because a digit is not exactly as wide as a column.
+        let before_code = |x| ((same[6].1 - x) / column * 4.0).round() / 4.0;
+        line.iter().map(|(character, x)| (*character, before_code(*x))).collect()
+    };
+    assert_eq!(columns(old), [('9', 9.0), ('9', 8.0), ('-', 1.5), ('x', 0.0)]);
+    assert_eq!(columns(new), [('9', 5.0), ('9', 4.0), ('+', 1.5), ('w', 0.0)]);
+    assert_eq!(columns(same), [('1', 10.0), ('0', 9.0), ('0', 8.0), ('1', 6.0), ('0', 5.0), ('0', 4.0), ('y', 0.0)]);
 }
 
 #[test]
@@ -378,6 +420,8 @@ fn a_missing_line_ending_at_the_end_is_said_and_is_no_line() {
     // A line of the file can look like that too.
     let (_, mut screen) = open(vec![hunk(0, 0, "+one\n+\\ No newline at end of file\n+three")]);
     sees(&mut screen, &["row:new line 2: \\ No newline at end of file", "row:new line 3: three"]);
+    let (_, mut screen) = open(vec![hunk(0, 0, "+\\ No newline at end of file")]);
+    sees(&mut screen, &["row:new line 1: \\ No newline at end of file"]);
 }
 
 /// As in the editor. A line of a packed file can have millions.
@@ -406,6 +450,14 @@ fn a_failure_of_git_is_shown_until_it_is_over() {
     sees(&mut screen, &["instead:it is behind a link"]);
     assert!(!screen.sees("button:Stage file"));
     fake.change_repo(&mut screen, |repo| repo.failure = None);
+    sees(&mut screen, &["row:new line 2: TWO"]);
+    // It is asked again anyway, so this failure is only for a moment.
+    fake.state().git_waits = true;
+    fake.say(Event::GitChanged, &mut screen);
+    fake.say(Event::GitChanged, &mut screen);
+    fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("index.lock exists".into()));
+    fake.state().git_waits = false;
+    fake.work(&mut screen);
     sees(&mut screen, &["row:new line 2: TWO"]);
 }
 
@@ -474,16 +526,16 @@ fn a_file_that_opens_behind_it_leaves_it_in_front() {
 fn another_file_takes_the_place_of_the_first() {
     let (fake, mut screen) = open(two_hunks());
     fake.change_repo(&mut screen, |repo| {
-        repo.files.push(FileStatus { path: path("b.rs"), staged: Some(Added), unstaged: None });
-        *repo.hunks(&path("b.rs"), Side::Staged) = vec![hunk(0, 0, "+b")];
+        repo.files.push(FileStatus { path: path("b.rs"), staged: None, unstaged: Some(Added) });
+        *repo.hunks(&path("b.rs"), Side::Unstaged) = vec![hunk(0, 0, "+b")];
     });
     // The answer for the first file is still on its way, and must not be shown for the second.
     fake.state().git_waits = true;
     fake.say(Event::GitChanged, &mut screen);
-    screen.double_click("change:Staged:b.rs:A");
+    screen.double_click("change:Changes:b.rs:A");
     fake.state().git_waits = false;
     fake.settle(&mut screen);
-    sees(&mut screen, &["front:b.rs (staged)", "keyboard:Change 1 of 1, line 1", "row:new line 1: b"]);
+    sees(&mut screen, &["front:b.rs (changes)", "keyboard:Change 1 of 1, line 1", "row:new line 1: b"]);
     assert!(!screen.sees("tab:a.rs (changes)"));
 }
 

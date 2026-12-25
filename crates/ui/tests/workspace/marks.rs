@@ -2,7 +2,7 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Hsla, px};
+use gpui::{Hsla, Rgba, px};
 use protocol::{Event, Failure, GitRequest, LineChange, Request, ToBackend};
 
 const LINE: f32 = 22.0;
@@ -63,7 +63,25 @@ fn new_changed_and_gone_lines_have_bars_of_their_own() {
     let shapes: Vec<_> = bars.iter().map(|(top, height, _)| (*top, *height)).collect();
     assert_eq!(shapes, [(0.0, 0.0), (1.0, 1.0), (3.0, 2.0), (10.0, 0.0)]);
     assert_eq!(bars[0].2, bars[3].2);
-    assert!(bars[0].2 != bars[1].2 && bars[1].2 != bars[2].2 && bars[0].2 != bars[2].2);
+    let is_mostly = |colour: Hsla| {
+        let Rgba { r, g, b, .. } = colour.into();
+        if r > g.max(b) {
+            "red"
+        } else if g > b {
+            "green"
+        } else {
+            "blue"
+        }
+    };
+    assert_eq!([0, 1, 2].map(|index| is_mostly(bars[index].2)), ["red", "green", "blue"]);
+}
+
+#[test]
+fn the_last_line_has_its_bar_without_a_line_ending_too() {
+    let (fake, mut screen) = open(&[change(1, 1, 0), change(2, 0, 1)]);
+    fake.write("file", Some("x\ny"));
+    fake.settle(&mut screen);
+    assert_eq!(places(&mut screen), [(1.0, 1.0), (2.0, 0.0)]);
 }
 
 /// Everything above and below what is in view is left out, however much that is.
@@ -167,6 +185,19 @@ fn a_failure_means_no_bars_and_no_message() {
     fake.change_repo(&mut screen, |repo| repo.failure = Some(Failure::Failed("fatal: bad object".into())));
     assert_eq!(places(&mut screen), []);
     assert!(!screen.sees("button:Dismiss"));
+}
+
+/// Git fails while another program works on the repository, which then says that it has changed again.
+#[test]
+fn bars_do_not_flicker_if_git_is_asked_again_anyway() {
+    let (fake, mut screen) = open(&[change(1, 1, 0)]);
+    fake.state().git_waits = true;
+    fake.say(Event::GitChanged, &mut screen);
+    fake.say(Event::GitChanged, &mut screen);
+    fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("index.lock exists".into()));
+    fake.state().git_waits = false;
+    fake.work(&mut screen);
+    assert_eq!(places(&mut screen), [(1.0, 1.0)]);
 }
 
 #[test]
