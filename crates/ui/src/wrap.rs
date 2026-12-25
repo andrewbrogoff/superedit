@@ -60,35 +60,31 @@ impl Editor {
         f64::from(line) + above as f64 / (breaks.len() + 1) as f64
     }
 
-    /// Returns the place that is this many rows below another one, or above it. It can be outside of the document.
+    /// Returns the place that is this many rows below another one, or above it. If the lines are wrapped, it stops at the end of the text.
     pub(crate) fn below(&self, place: f64, rows: f64) -> f64 {
         if self.screen.wrap.is_none() {
             return place + rows;
         }
-        let rows_of = |line| (self.breaks(line).len() + 1) as f64;
-        let mut line = place.max(0.0) as usize;
-        let mut count = rows_of(line);
-        // From the start of `line`.
-        let mut rows = (place - line as f64) * count + rows;
-        while rows < 0.0 && line > 0 {
-            line -= 1;
-            count = rows_of(line);
-            rows += count;
-        }
-        while rows >= count && line < self.document.line_count() {
-            rows -= count;
-            line += 1;
-            count = rows_of(line);
-        }
-        line as f64 + rows / count
+        let line = place as usize;
+        // Each line has at least one row, so this is far enough above.
+        let first = line.saturating_sub((-rows).ceil() as usize);
+        let above: usize = (first..line).map(|line| self.breaks(line).len() + 1).sum();
+        let in_line = (place - line as f64) * (self.breaks(line).len() + 1) as f64;
+        let wanted = (above as f64 + in_line + rows).max(0.0);
+        let reached = self.rows_from(first).nth(wanted as usize);
+        reached.map_or(self.document.line_count() as f64, |(row, share)| row + wanted.fract() * share)
     }
 
     /// Counts the rows of the whole text, but no further than `most`.
     pub(crate) fn count_rows(&self, most: usize) -> usize {
-        let mut rows = 0;
-        for line in 0..self.document.line_count().min(most) {
-            rows += self.breaks(line).len() + 1;
-        }
-        rows.min(most)
+        self.rows_from(0).take(most).count()
+    }
+
+    /// Returns the places of all rows from the start of a line on, and which part of its line each row is.
+    fn rows_from(&self, line: usize) -> impl Iterator<Item = (f64, f64)> {
+        (line..self.document.line_count()).flat_map(|line| {
+            let count = self.breaks(line).len() + 1;
+            (0..count).map(move |row| (line as f64 + row as f64 / count as f64, 1.0 / count as f64))
+        })
     }
 }
