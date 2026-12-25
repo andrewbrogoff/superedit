@@ -59,7 +59,7 @@ fn measure_both(
             Ok(None)
         });
     cx.update(ui::bind_keys);
-    cx.update(|cx| ui::load_font(cx));
+    cx.update(|cx| ui::load_fonts(cx));
     let mut buffer = Buffer::new(text).unwrap();
     buffer.set_selections(carets.iter().map(|caret| Selection { anchor: *caret, head: *caret }).collect()).unwrap();
     let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
