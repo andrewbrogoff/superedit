@@ -1,6 +1,6 @@
 //! What the editor does by itself with brackets while the user writes code.
 
-use crate::screen::{LINE, Screen};
+use crate::screen::{LINE, Screen, press_key};
 use gpui::{px, size};
 use ui::Language::{self, *};
 
@@ -263,4 +263,67 @@ fn nothing_is_added_to_pasted_text() {
     let mut screen = open(Rust, "|\n");
     screen.cx.write_to_clipboard(gpui::ClipboardItem::new_string("(".into()));
     screen.press("ctrl-v").shows("(|\n").press("ctrl-v").shows("((|\n");
+}
+
+/// The boxes when the caret is at a place.
+#[track_caller]
+fn boxes_in(language: Language, marked: &str) -> Vec<(i32, i32)> {
+    open(language, marked).bracket_boxes()
+}
+
+#[test]
+fn the_bracket_beside_the_caret_and_its_other_one_are_marked() {
+    for language in [Python, JavaScript, C, Cpp, Rust, Zig] {
+        let code = if matches!(language, Rust | Zig) { "fn a() void { b(c‹1›); }" } else { "a(b, (c‹1›), {})" };
+        // Every bracket has its other one, from both sides.
+        let real = code.replace('‹', "[").replace('›', "]");
+        let mut open_ones = Vec::new();
+        for (column, sign) in real.char_indices() {
+            if "([{".contains(sign) {
+                open_ones.push(column);
+            } else if ")]}".contains(sign) {
+                let pair = [(0, open_ones.pop().unwrap() as i32), (0, column as i32)];
+                for (_, bracket) in pair {
+                    let mut marked = real.clone();
+                    marked.insert(bracket as usize, '|');
+                    let marked = marked.replace('[', "‹").replace(']', "›");
+                    assert_eq!(boxes_in(language, &marked), pair, "{marked} in {language:?}");
+                }
+            }
+        }
+        assert!(open_ones.is_empty());
+    }
+    assert_eq!(boxes_in(Css, "a {| b: c;\n}"), [(0, 2), (1, 0)]);
+    assert_eq!(boxes_in(Rust, "fn a() {}|"), [(0, 7), (0, 8)], "the one before the caret");
+    assert_eq!(boxes_in(Rust, "fn a()|{}"), [(0, 6), (0, 7)], "the one behind the caret goes first");
+    assert_eq!(boxes_in(Rust, "fn a(|)\t {}"), [(0, 4), (0, 5)]);
+}
+
+#[test]
+fn only_real_pairs_are_marked() {
+    for code in ["a = \"|()\";", "// |()", "a = b |+ c;", "a(1|, 2);", "a(b|;", "|"] {
+        assert_eq!(boxes_in(JavaScript, code), [], "{code}");
+    }
+    assert!(Screen::open("|()").bracket_boxes().is_empty());
+    // A bracket that is out of view has no box.
+    let mut screen = open(Rust, &format!("fn a() {{|{}}}", "\n".repeat(50)));
+    assert_eq!(screen.bracket_boxes(), [(0, 7)]);
+    // Without the keyboard there is no caret either.
+    screen.cx.update(|window, cx| window.blur(cx));
+    screen.cx.run_until_parked();
+    assert_eq!(screen.bracket_boxes(), []);
+}
+
+/// Presses a key, and looks at the window before the code is read again.
+fn boxes_right_after(marked: &str, key: &'static str) -> Vec<(i32, i32)> {
+    let mut screen = open(Rust, marked);
+    screen.cx.update(|window, cx| press_key(key, window, cx));
+    screen.bracket_boxes()
+}
+
+#[test]
+fn boxes_stay_on_their_brackets_while_typing() {
+    assert_eq!(boxes_right_after("fn a(|) {}\n", "b"), [(0, 4), (0, 6)]);
+    assert_eq!(boxes_right_after("fn a(|) {}\n", "delete"), []);
+    assert_eq!(boxes_right_after("fn a[(b|) {}\n", "x"), [], "its other one was replaced");
 }

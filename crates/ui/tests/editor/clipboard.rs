@@ -24,6 +24,22 @@ fn at_another_number_of_carets_each_gets_everything() {
     screen.press("ctrl-c end ctrl-v").shows("a b a\nb\n|");
 }
 
+/// The indentation of the lines stays as it was copied.
+#[test]
+fn pasted_lines_get_the_line_endings_of_the_document() {
+    for ending in ["\n", "\r\n", "\r"] {
+        for copied in ["\n", "\r\n", "\r"] {
+            let mut screen = Screen::open(&format!("  a|{ending}b"));
+            screen.cx.write_to_clipboard(ClipboardItem::new_string(["{", "\tc", "    d", ""].join(copied)));
+            screen.press("ctrl-v").shows(&format!("  a{{{ending}\tc{ending}    d{ending}|{ending}b"));
+            // The same for lines that were copied here, above the line of the caret.
+            screen
+                .press("up ctrl-c ctrl-v")
+                .shows(&format!("  a{{{ending}\tc{ending}    d{ending}|    d{ending}{ending}b"));
+        }
+    }
+}
+
 #[test]
 fn pasting_replaces_what_is_selected() {
     let mut screen = Screen::open("[a| [b|");

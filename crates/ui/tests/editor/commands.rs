@@ -173,6 +173,13 @@ fn tab_indents_as_the_lines_around_do_or_as_is_usual() {
     check(None, "tab", "a|\nb\n[c|", "    a|\nb\n    [c|");
 }
 
+#[test]
+fn home_stops_at_the_first_letter() {
+    let mut screen = Screen::open("  ab|\n\tc|");
+    screen.press("home").shows("  |ab\n\t|c").press("home").shows("|  ab\n|\tc").press("home").shows("  |ab\n\t|c");
+    screen.press("end shift-home").shows("  |ab]\n\t|c]").press("shift-home").shows("|  ab]\n|\tc]");
+}
+
 /// The lines that Tab has moved no longer fit to those around them, and must not change how far Shift+Tab goes.
 #[test]
 fn shift_tab_takes_back_what_tab_did() {

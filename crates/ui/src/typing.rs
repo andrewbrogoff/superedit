@@ -1,5 +1,5 @@
 //! What the editor does by itself while the user writes code: it closes brackets and quotes, goes a level deeper after a bracket,
-//! and comes back at the closing one.
+//! comes back at the closing one, and shows which brackets belong together.
 //!
 //! The `text` crate makes the edits, in `typing.rs` and `lines.rs`. This file decides where they are wanted, because that needs the
 //! language and the tree of the code. A bracket in a string or a comment is no bracket.
@@ -23,6 +23,9 @@ const ENDS: &str = ")]}<>,;:";
 
 /// How many characters are searched for an opening bracket. If there is none, a large document would take too long.
 const SEARCHED: usize = 1_000_000;
+
+/// How many parts of a piece of code are searched for a bracket. Behind a mistake, all of a document can be one piece.
+const PARTS: usize = 1000;
 
 impl Editor {
     /// Types what the system sent for a key. A bracket or a quote can change more than its own place.
@@ -65,6 +68,49 @@ pub(crate) fn line_break(known: Option<&Highlighter>, buffer: &Buffer, place: Ra
 }
 
 impl Highlighter {
+    /// The bracket beside a caret and the one that belongs to it, from left to right. The one behind the caret goes first.
+    pub(crate) fn brackets_at(&self, buffer: &Buffer, caret: usize) -> Option<[usize; 2]> {
+        let behind = buffer.characters_after(caret).next().map(|sign| (sign, caret));
+        let before = buffer.characters_before(caret).next().map(|sign| (sign, caret - 1));
+        [behind, before].into_iter().flatten().find_map(|(sign, place)| {
+            let signs = BRACKETS.into_iter().find(|(open, close)| [*open, *close].contains(&sign))?;
+            let [opening, closing] = self.pair_around(place, signs)?;
+            // The reader of the code makes up a bracket that is missing, and the text can be newer than the tree.
+            let has = |sign: char, place: usize| buffer.characters_after(place).next() == Some(sign);
+            let is_real = has(signs.0, opening.start_byte()) && has(signs.1, closing.start_byte());
+            is_real.then(|| [opening.start_byte(), closing.start_byte()])
+        })
+    }
+
+    /// Finds two brackets that belong together, if one of them is at `place`. They are parts of the same piece of code.
+    fn pair_around(&self, place: usize, (opening, closing): (char, char)) -> Option<[Node<'_>; 2]> {
+        let mut cursor = self.tree.as_ref()?.walk();
+        while cursor.goto_first_child_for_byte(place).is_some() {}
+        cursor.goto_parent();
+        let code = cursor.node();
+        let is = |node: &Node, sign: char| node.kind().chars().eq([sign]);
+        let is_here = |pair: &[Node; 2]| pair.iter().any(|bracket| bracket.start_byte() == place);
+
+        // Most often they are its first and its last part, and there can be thousands between them.
+        if !code.is_error() {
+            let ends = [code.child(0)?, code.child(code.child_count() - 1)?];
+            if is(&ends[0], opening) && is(&ends[1], closing) && is_here(&ends) {
+                return Some(ends);
+            }
+        }
+        let mut open = Vec::new();
+        for part in code.children(&mut cursor).take(PARTS) {
+            if is(&part, opening) {
+                open.push(part);
+            } else if is(&part, closing)
+                && let Some(pair) = open.pop().map(|before| [before, part]).filter(is_here)
+            {
+                return Some(pair);
+            }
+        }
+        None
+    }
+
     /// What comes with `sign` when it replaces `place`.
     fn companion(&self, buffer: &Buffer, sign: char, place: &Range<usize>) -> Companion {
         if self.language.closing(sign).is_some() {

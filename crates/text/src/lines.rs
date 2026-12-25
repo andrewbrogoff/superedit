@@ -10,16 +10,13 @@
 //! line ending. And if the document does not end with a line ending, an empty line that has moved to its end does not move back.
 
 use crate::buffer::check_size;
-use crate::motion::{column, destination, is_whole_word, line_end, word};
+use crate::motion::{BLANK, column, destination, end_of_blanks, is_whole_word, line_end, word};
 use crate::selection::normalize;
 use crate::{Buffer, Change, Edit, EditError, Group, Motion, Selection};
 use std::{collections::BTreeMap, ops::Range};
 
 /// How many lines above and below a caret decide what one level of indentation is.
 const AROUND: usize = 1000;
-
-/// What a line can be indented with.
-const BLANK: [char; 2] = [' ', '\t'];
 
 /// How a language writes comments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -311,8 +308,7 @@ impl Buffer {
 
     /// The blanks that a line starts with.
     pub(crate) fn indentation(&self, line: usize) -> Range<usize> {
-        let start = self.start(line);
-        start..start + self.characters_after(start).take_while(|character| BLANK.contains(character)).count()
+        self.start(line)..end_of_blanks(&self.text, line)
     }
 
     fn end_of_line_at(&self, offset: usize) -> usize {

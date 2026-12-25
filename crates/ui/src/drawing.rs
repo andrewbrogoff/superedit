@@ -8,8 +8,8 @@ use crate::highlight::Syntax;
 use crate::line::{Line, Look, column_width};
 use crate::theme::{Theme, theme};
 use gpui::{
-    Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, MouseButton, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Window, canvas, fill, point, prelude::*, px, rgb, size,
+    BorderStyle, Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, MouseButton, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Window, canvas, fill, outline, point, prelude::*, px, rgb, size,
 };
 use std::ops::Range;
 use text::Selection;
@@ -215,6 +215,7 @@ impl Editor {
                 plain_line(row.mark(), theme.line_number, window).paint(end, window, cx);
             }
             if self.focus.is_focused(window) {
+                self.paint_brackets(theme, window);
                 self.paint_carets(theme, window);
             }
         });
@@ -260,6 +261,18 @@ impl Editor {
                 let origin = point(self.screen.text_left() + left, row.top);
                 let selected = Bounds::new(origin, size(right - left, self.screen.line_height));
                 window.paint_quad(fill(selected, rgb(theme.selection)));
+            }
+        }
+    }
+
+    /// Draws a box around the bracket beside the caret and the one that belongs to it.
+    fn paint_brackets(&self, theme: &Theme, window: &mut Window) {
+        let known = self.highlighter.as_ref();
+        let pair = known.and_then(|known| known.brackets_at(&self.document, self.lead().head));
+        for bracket in pair.into_iter().flatten() {
+            if let Some((start, end)) = self.screen.place_of(bracket).zip(self.screen.place_of(bracket + 1)) {
+                let bounds = Bounds::new(start, size(end.x - start.x, self.screen.line_height));
+                window.paint_quad(outline(bounds, rgb(theme.line_number), BorderStyle::Solid));
             }
         }
     }

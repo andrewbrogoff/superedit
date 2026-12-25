@@ -117,7 +117,7 @@ pub enum Motion {
     /// To the end of this word or the next one. A run of symbols counts as a word.
     /// It stops at the end of the line; from there, it goes to the start of the line below.
     WordRight,
-    /// To the start of the line.
+    /// To the first letter of the line. From there, and from the blanks before it, to the start of the line.
     LineStart,
     /// To the end of the line.
     LineEnd,

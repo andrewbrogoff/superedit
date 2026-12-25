@@ -57,6 +57,7 @@ Rules for all of it:
 - Ctrl+D copies what is selected behind itself, and selects the copy. Without a selection, it copies the line.
 - Tab indents the lines if anything is selected, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.
   So Shift+Tab does not leave the editor. One level is what the lines around have, or else what is usual for the language.
+  In a `Makefile` it is always a tab, because `make` takes nothing else.
 - Enter goes one level deeper after an opening bracket, and after `:` in Python. Between two brackets, or between the tags of an element, the closing one goes to
   a line of its own. A closing bracket that is typed as the first thing in its line goes back to the indentation of the line with its opening one, except in Python,
   where the indentation says what belongs to a block. Brackets in strings and comments do not count. Shift+Enter does what Enter does at the end of the line.
@@ -66,12 +67,16 @@ Rules for all of it:
   With a selection, both signs go around it, and it stays selected.
 - Typing a closing sign that came by itself steps over it, as long as the caret has not left the two. Later, one more is typed.
   Backspace between two signs with nothing in them takes both.
+- If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
+  With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
+- Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
   a longer comment, nothing happens: these comments cannot be inside each other. A script or a style in HTML gets the comments of its own language.
   If the chosen lines need different signs, nothing happens either.
-  In files of other languages, Ctrl+/ does nothing.
+  Some files have no colours, but their comments are known to begin with `#`: `.toml`, `.yaml`, `.yml`, `.sh`, `.bash`, `.zsh`, `Makefile`, `Dockerfile`
+  and `.gitignore`. In all other files, Ctrl+/ does nothing.
 - Known limit: inside the tags of a `.jsx` file, Ctrl+/ writes `//`, which is not a comment there.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.

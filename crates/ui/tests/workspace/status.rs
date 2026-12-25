@@ -56,6 +56,25 @@ fn it_shows_the_line_ending_that_enter_would_write() {
     }
 }
 
+/// Files without colours, whose name says what their comments look like.
+#[test]
+fn some_files_have_comments_without_having_colours() {
+    let names = ["a.toml", "a.yaml", "a.yml", "a.sh", "a.bash", "a.zsh", "Makefile", "Dockerfile", ".gitignore"];
+    for name in names {
+        let (_, mut screen) = open(name, "a\n");
+        screen.press("ctrl-/");
+        assert_eq!(screen.text(), "# a\n", "{name}");
+        // In a Makefile, only a tab begins a command.
+        screen.press("ctrl-end tab");
+        assert_eq!(screen.text(), if name == "Makefile" { "# a\n\t" } else { "# a\n    " }, "{name}");
+    }
+    for name in ["a.txt", "a", "toml.md"] {
+        let (_, mut screen) = open(name, "a\n");
+        screen.press("ctrl-/");
+        assert_eq!(screen.text(), "a\n", "{name}");
+    }
+}
+
 #[test]
 fn without_a_document_it_has_only_the_buttons() {
     let mut screen = Fake::with_files(&[("a", "a")]).open(&empty_folder("status"));

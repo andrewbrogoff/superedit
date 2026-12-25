@@ -392,6 +392,11 @@ fn enter_belongs_to_the_typing_before_it() {
     buffer.insert_line_break("  ", |_, _| LineBreak::Level, Group::Join).unwrap();
     buffer.insert("b", Group::Join).unwrap();
     assert_eq!(write(&buffer), "  a\n  b|");
+    // But not if the caret was moved in between.
+    buffer.set_selections(buffer.selections().to_vec()).unwrap();
+    buffer.insert_line_break("  ", |_, _| LineBreak::Level, Group::Join).unwrap();
+    buffer.undo();
+    assert_eq!(write(&buffer), "  a\n  b|");
     buffer.undo();
     assert_eq!(write(&buffer), "  |");
 }

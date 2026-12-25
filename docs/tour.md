@@ -126,8 +126,8 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 ## Commenting some lines
 
 1. Ctrl+/ leads to `comment_lines` in [`commands`](../crates/ui/src/commands.rs). It asks the [`Highlighter`](../crates/ui/src/highlight.rs) how a comment
-   looks in these lines, because only the interface knows the language. For HTML and CSS, `comment_signs` looks into the tree for scripts, styles and longer
-   comments. If all lines agree on the signs, it goes on.
+   looks in these lines, because only the interface knows the language. Some files without colours are in the list `WITH_HASH`. For HTML and CSS,
+   `comment_signs` looks into the tree for scripts, styles and longer comments. If all lines agree on the signs, it goes on.
 2. `Buffer::toggle_comments` in [`lines`](../crates/text/src/lines.rs) does the rest. `chosen_lines` finds the lines, each only once. If all of them are comments,
    it makes edits that take the signs away, and otherwise edits that put them there.
 3. All of them go to `Buffer::edit` at once, as one step to undo. From there it goes on as for a typed character.
@@ -142,7 +142,8 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    The font is part of the program: [`font`](../crates/ui/src/font.rs) loads it at the start.
-3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text, and then the carets.
+3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text,
+   boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
 

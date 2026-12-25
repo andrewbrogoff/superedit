@@ -3,6 +3,7 @@
 //! `keys.rs` says which key calls which. What a command does to the text is in the `text` crate, in `lines.rs`. This file adds what
 //! only the editor knows: the language, its tree, and which caret came last.
 
+use crate::document::name_of;
 use crate::editor::{Burst, Editor, range_of};
 use crate::highlight::Language;
 use crate::{keys, typing};
@@ -47,10 +48,13 @@ impl Editor {
         self.finish_single_edit(change, window, cx);
     }
 
-    /// Without a language whose comments are known, this does nothing.
+    /// In a file whose comments are not known, this does nothing.
     pub(crate) fn comment_lines(&mut self, _: &keys::CommentLines, window: &mut Window, cx: &mut Context<Self>) {
-        let highlighter = self.highlighter.as_ref();
-        if let Some(signs) = highlighter.and_then(|known| known.comment_signs(&self.document, !self.parsing)) {
+        let signs = match &self.highlighter {
+            Some(known) => known.comment_signs(&self.document, !self.parsing),
+            None => WITH_HASH.contains(&self.ending()).then_some(CommentSigns { start: "#", end: "", code: &[] }),
+        };
+        if let Some(signs) = signs {
             self.on_lines(|buffer| buffer.toggle_comments(signs), window, cx);
         }
     }
@@ -82,10 +86,21 @@ impl Editor {
 
     /// One level of indentation, as the lines around the caret have it, or as is usual for the language.
     fn indent_unit(&self) -> String {
+        if self.ending() == "Makefile" {
+            return "\t".into(); // `make` takes nothing else.
+        }
         let usual = self.highlighter.as_ref().map_or("    ", |known| known.language.usual_indentation());
         self.document.indent_unit(self.line_of(self.lead().head) as usize, usual)
     }
+
+    /// What stands behind the last dot of the file's name, or all of a name without one.
+    fn ending(&self) -> &str {
+        name_of(self.document.path()).rsplit('.').next().unwrap_or_default()
+    }
 }
+
+/// Files without colours whose comments begin with `#`: the ending of the name, or all of it.
+const WITH_HASH: [&str; 9] = ["toml", "yaml", "yml", "sh", "bash", "zsh", "Makefile", "Dockerfile", "gitignore"];
 
 /// Selecting.
 impl Editor {
