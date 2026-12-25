@@ -29,6 +29,8 @@ pub fn main() {
     match &arguments[..] {
         [mode, address] if mode == "run" => return stay_connected(address),
         [mode, words] if mode == "run and complain" => {
+            // The input closes when the one that started this has ended. The words come clearly later than that.
+            io::stdin().read_to_end(&mut vec![]).unwrap();
             thread::sleep(Duration::from_millis(300));
             return eprintln!("{words}");
         }
@@ -82,12 +84,8 @@ pub fn main() {
             "die first" => {
                 // As when the user's command starts the debugger through another tool, which ends before the debugger has said why.
                 let mut debugger = Command::new(env::current_exe().unwrap());
-                debugger
-                    .args(["run and complain", "I feel unwell"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .spawn()
-                    .unwrap();
+                debugger.args(["run and complain", "I feel unwell"]).stdin(Stdio::piped()).stdout(Stdio::null());
+                let _keeps_its_input_open = debugger.spawn().unwrap();
                 exit(1);
             }
             "end" => {
