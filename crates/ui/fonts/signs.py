@@ -5,6 +5,8 @@
 
 It takes the regular weight, and gives the font a name of its own, because it is a changed copy. It also gets a letter "m" without a shape:
 GPUI leaves out any font that has none. That letter is never seen, because the font is only asked for what the others lack.
+
+The small squares are left to the fonts of the system. There they are mostly as wide as a letter of code, and here they are not.
 """
 
 import hashlib
@@ -25,6 +27,8 @@ font = instantiateVariableFont(TTFont(io.BytesIO(original), recalcTimestamp=Fals
 for table in font["cmap"].tables:
     if table.isUnicode():
         table.cmap[ord("m")] = table.cmap[ord(" ")]
+        for square in "▪▫◻◼":
+            table.cmap.pop(ord(square), None)
 for entry in font["name"].names:
     if entry.nameID in (1, 3, 4, 16):
         entry.string = NAME

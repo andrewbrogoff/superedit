@@ -302,7 +302,7 @@ fn signs_and_emoji_are_drawn_with_real_fonts() {
         let ours = studio.sign(sign, window.into());
         // The other one is the number of the line.
         assert_eq!(glyphs.len(), 2, "{sign}");
-        assert!(glyphs.iter().any(|glyph| glyph.character == ours), "{sign}");
+        assert!(glyphs.iter().any(|glyph| glyph.character == ours && glyph.colour.is_some()), "{sign}");
     }
 }
 
