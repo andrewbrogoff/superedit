@@ -30,6 +30,8 @@ const TOO_MANY_CRASHES: u32 = 20;
 pub(crate) struct Loading {
     /// Whether the server has finished, or `None` if it has said nothing about that. Some never do.
     pub finished: Option<bool>,
+    /// How often rust-analyzer has said that it has finished. It loads again when the project changes.
+    pub times: u64,
     /// What went wrong, in the server's words.
     pub trouble: Option<String>,
     /// Whether Zig crashed since ZLS began to load.
@@ -160,6 +162,7 @@ impl Loading {
         match (server, method) {
             (Server::RustAnalyzer, "experimental/serverStatus") => {
                 let status = ServerStatus::deserialize(params)?;
+                self.times += u64::from(status.quiescent);
                 self.finished = Some(status.quiescent);
                 self.trouble = (status.health != "ok").then(|| status.message.unwrap_or_default());
             }

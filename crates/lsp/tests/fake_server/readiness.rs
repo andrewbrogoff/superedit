@@ -269,6 +269,9 @@ fn a_definition_that_is_not_found_while_the_project_loads_is_asked_for_again() {
     let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
     let mut fake = Fake::start("rust-analyzer", &folder);
     let place = json!([{ "uri": address, "range": range(0, 0, 3) }]);
+    let quiet = |fake: &mut Fake, quiet: bool| {
+        fake.notify("experimental/serverStatus", json!({ "quiescent": quiet, "health": "ok" }));
+    };
     let is_found = |answer: Result<Response, Failure>| match answer {
         Ok(Response::Locations(found)) => !found.is_empty(),
         other => panic!("{other:?}"),
@@ -284,7 +287,16 @@ fn a_definition_that_is_not_found_while_the_project_loads_is_asked_for_again() {
     let question = fake.expect("textDocument/definition");
     fake.reply(&question, json!([]));
     assert!(is_silent(&mut fake));
-    fake.notify("experimental/serverStatus", json!({ "quiescent": true, "health": "ok" }));
+    // After a pause it is asked for again, because it may be found long before everything is loaded.
+    let question = fake.expect("textDocument/definition");
+    fake.reply(&question, json!([]));
+    assert!(is_silent(&mut fake));
+    quiet(&mut fake, true);
+    // The project is loaded once more while the server looks. The answer is from before and comes after the news.
+    let question = fake.expect("textDocument/definition");
+    quiet(&mut fake, false);
+    quiet(&mut fake, true);
+    fake.reply(&question, json!([]));
     let question = fake.expect("textDocument/definition");
     fake.reply(&question, place);
     assert!(is_found(fake.answer_to(2)));
