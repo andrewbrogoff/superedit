@@ -120,12 +120,15 @@ fn is_in_word(character: char) -> bool {
 }
 
 fn words(text: &str) -> Vec<Piece<'_>> {
+    let is_between = |character: char| !is_in_word(character);
     let mut words = vec![];
-    let mut end = 0;
-    while let Some(between) = text[end..].find(is_in_word) {
-        let start = end + between;
-        end = text[start..].find(|character| !is_in_word(character)).map_or(text.len(), |length| start + length);
-        words.push((start, &text[start..end]));
+    let mut start = 0;
+    for piece in text.split_inclusive(is_between) {
+        let word = piece.trim_end_matches(is_between);
+        if !word.is_empty() {
+            words.push((start, word));
+        }
+        start += piece.len();
     }
     words
 }
