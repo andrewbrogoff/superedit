@@ -341,7 +341,12 @@ fn script(language: &Language) {
     // Problems appear while typing, and go away when they are fixed.
     let (text, message) = language.wrong;
     editor.type_text(&user, text);
-    editor.wait_for_problems(&user, |items| items.iter().any(|item| item.message.to_lowercase().contains(message)));
+    let is_wrong =
+        |items: &[protocol::Diagnostic]| items.iter().any(|item| item.message.to_lowercase().contains(message));
+    editor.wait_for_problems(&user, is_wrong);
+    // The interface may have taken the problem off the screen because of the edit. So it is told again, although nothing changed.
+    editor.type_text(&user, &format!("{text}\n"));
+    editor.wait_for_problems(&user, is_wrong);
     editor.open(&[&user]);
     editor.wait_for_problems(&user, |items| items.iter().all(|item| !item.message.to_lowercase().contains(message)));
     editor.client().saved(&editor.folder.path(&user));
@@ -479,6 +484,35 @@ fn a_rust_definition_is_found_right_after_the_start() {
     let answer = editor.ask(&user, "foo()", LanguageAsk::Definition);
     let Ok(Response::Locations(found)) = &answer else { panic!("{answer:?}") };
     assert_eq!(found.iter().map(|found| &found.path).collect::<Vec<_>>(), [&editor.folder.path(RUST.definition)]);
+}
+
+/// rustc reads the saved file. What it finds must not come again, with the old lines, while the user types above it.
+#[test]
+fn problems_of_the_saved_text_are_told_once_for_each_save() {
+    let wrong = "pub fn wrong() -> u8 {\n    \"\"\n}\n";
+    let files = [RUST.project[0], ("src/lib.rs", "pub mod a;\npub mod b;\n"), ("src/a.rs", wrong), ("src/b.rs", "")];
+    let mut editor = Editor::start(RUST.command, &files);
+    editor.open(&["src/a.rs", "src/b.rs"]);
+    let (a, b) = (editor.folder.path("src/a.rs"), editor.folder.path("src/b.rs"));
+    let next_of_rustc = |editor: &Editor| loop {
+        let news = editor.news.recv_timeout(LIMIT).expect("rustc should find something");
+        if let ToUi::Event(Event::Diagnostics { path, items, .. }) = news
+            && let Some(found) = items.iter().find(|item| item.source == "rustc")
+        {
+            return (path, found.start.line);
+        }
+    };
+    assert_eq!(next_of_rustc(&editor), (a.clone(), 1));
+
+    // rust-analyzer lets rustc check all files whenever one is saved.
+    editor.type_text("src/a.rs", &format!("\n\n{wrong}"));
+    editor.folder.write("src/b.rs", "pub fn also_wrong() -> u8 { \"\" }\n");
+    editor.open(&["src/b.rs"]);
+    editor.client().saved(&b);
+    assert_eq!(next_of_rustc(&editor), (b, 0));
+    editor.folder.write("src/a.rs", format!("\n\n{wrong}"));
+    editor.client().saved(&a);
+    assert_eq!(next_of_rustc(&editor), (a, 3));
 }
 
 #[test]

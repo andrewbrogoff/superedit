@@ -353,28 +353,73 @@ fn shown(tool: &str, path: &str, messages: &[&str]) -> ToUi {
     ToUi::Event(Event::Diagnostics { tool: tool.into(), path: path.into(), items: messages.iter().map(item).collect() })
 }
 
+/// What rust-analyzer finds is about the text on the screen. What `cargo check` finds is about the saved text.
 #[test]
-fn problems_that_were_sent_and_asked_for_are_shown_together() {
-    let folder = Folder::with(&[]);
+fn problems_that_were_sent_are_told_apart_from_those_that_were_asked_for() {
+    let folder = Folder::with(&[("a.rs", "")]);
     let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
     let mut fake = Fake::start_with("rust-analyzer", &folder, json!({ "diagnosticProvider": {} }));
+    let of_saved_text = |messages: &[&str]| shown("rust-analyzer, saved text", &path, messages);
+    let answer = |fake: &mut Fake| {
+        let question = fake.expect("textDocument/diagnostic");
+        assert_eq!(question["params"], json!({ "textDocument": { "uri": address } }));
+        fake.reply(&question, json!({ "kind": "full", "items": [problem(0, "asked")] }));
+        assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["asked"]));
+    };
+    let publish = |fake: &mut Fake, messages: &[&str]| {
+        let problems: Vec<_> = messages.iter().map(|message| problem(0, message)).collect();
+        let sent = json!({ "uri": address.replace("a.rs", "%61.rs"), "diagnostics": problems });
+        fake.notify("textDocument/publishDiagnostics", sent);
+    };
     fake.open(&path, 1, "text");
-    let question = fake.expect("textDocument/diagnostic");
-    assert_eq!(question["params"], json!({ "textDocument": { "uri": address } }));
-    fake.reply(&question, json!({ "kind": "full", "items": [problem(0, "asked")] }));
-    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["asked"]));
+    answer(&mut fake);
+    publish(&mut fake, &["sent"]);
+    assert_eq!(fake.next_news(), of_saved_text(&["sent"]));
 
-    let publish = |problems: Value| json!({ "uri": address.replace("a.rs", "%61.rs"), "diagnostics": problems });
-    fake.notify("textDocument/publishDiagnostics", publish(json!([problem(0, "sent")])));
-    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["sent", "asked"]));
-    // The same problems again are no news.
-    fake.notify("textDocument/publishDiagnostics", publish(json!([problem(0, "sent")])));
+    // After an edit, the same answer is news. What is sent once more, because another file was saved, is still about the old text.
+    fake.sync(&path, 2, "text 2");
+    fake.expect("textDocument/didChange");
+    publish(&mut fake, &["sent"]);
+    answer(&mut fake);
+    fake.client().saved(&path);
+    fake.expect("textDocument/didSave");
+    publish(&mut fake, &["sent"]);
+    assert_eq!(fake.next_news(), of_saved_text(&["sent"]));
 
     // What was asked for goes away with the tab. What was sent is about the file, and stays until the server says otherwise.
     fake.client().close(&path);
-    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["sent"]));
-    fake.notify("textDocument/publishDiagnostics", publish(json!([])));
     assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &[]));
+    publish(&mut fake, &[]);
+    assert_eq!(fake.next_news(), of_saved_text(&[]));
+}
+
+/// `x: str = 1` became `y: str = 1`. The interface took the problem off the screen together with the `x`.
+#[test]
+fn the_same_problems_are_news_after_an_edit() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.c");
+    let mut fake = Fake::start("clangd", &folder);
+    let publish = |fake: &mut Fake, problems: Value| {
+        let sent = json!({ "uri": folder.address("a.c"), "diagnostics": problems });
+        fake.notify("textDocument/publishDiagnostics", sent);
+    };
+    fake.open(&path, 1, "x");
+    publish(&mut fake, json!([problem(0, "wrong")]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, &["wrong"]));
+    publish(&mut fake, json!([problem(0, "wrong")]));
+    fake.sync(&path, 2, "y");
+    fake.expect("textDocument/didChange");
+    publish(&mut fake, json!([problem(0, "wrong")]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, &["wrong"]));
+    publish(&mut fake, json!([]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, &[]));
+
+    // That there are still none is never news.
+    fake.sync(&path, 3, "z");
+    fake.expect("textDocument/didChange");
+    publish(&mut fake, json!([]));
+    publish(&mut fake, json!([problem(0, "other")]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, &["other"]));
 }
 
 /// Not every server says so.
@@ -392,6 +437,8 @@ fn problems_go_away_with_their_file() {
     std::fs::remove_file(folder.path("open.c")).unwrap(); // Its text is still there, in its tab.
     fake.client().changed_on_disk(&["changed.c", "open.c", "deleted.c"].map(|name| folder.path(name)));
     assert_eq!(fake.next_news(), shown("clangd", &folder.path("deleted.c"), &[]));
+    fake.client().close(&folder.path("open.c"));
+    assert_eq!(fake.next_news(), shown("clangd", &folder.path("open.c"), &[]));
 }
 
 /// The server that takes its place does not know what was on the screen.
@@ -407,7 +454,7 @@ fn problems_go_away_with_the_server_that_found_them() {
         assert_eq!(fake.next_news(), shown("tsc", &path, &["asked"]));
         let sent = json!({ "uri": folder.address("b.js"), "diagnostics": [problem(0, "sent")] });
         fake.notify("textDocument/publishDiagnostics", sent);
-        assert_eq!(fake.next_news(), shown("tsc", &other, &["sent"]));
+        assert_eq!(fake.next_news(), shown("tsc, saved text", &other, &["sent"]));
 
         let news = std::mem::replace(&mut fake.news, std::sync::mpsc::sync_channel(1).1);
         if is_stopped {
@@ -417,7 +464,7 @@ fn problems_go_away_with_the_server_that_found_them() {
         }
         let mut gone = [news.recv_timeout(LIMIT).unwrap(), news.recv_timeout(LIMIT).unwrap()];
         gone.sort_by_key(|news| format!("{news:?}"));
-        assert_eq!(gone, [shown("tsc", &path, &[]), shown("tsc", &other, &[])]);
+        assert_eq!(gone, [shown("tsc", &path, &[]), shown("tsc, saved text", &other, &[])]);
     }
 }
 

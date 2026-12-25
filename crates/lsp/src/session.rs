@@ -98,6 +98,8 @@ pub(crate) struct Session {
 struct Document {
     path: String,
     version: u64,
+    /// The version that was last saved, as far as we know.
+    saved: u64,
     text: String,
     /// Whether the server has sent the problems of this document at least once.
     checked: bool,
@@ -108,10 +110,17 @@ struct Document {
 }
 
 /// The problems of one file. Some servers send them, some must be asked, and rust-analyzer does both.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Default)]
 struct Problems {
-    sent: Vec<Diagnostic>,
-    asked: Vec<Diagnostic>,
+    sent: Found,
+    asked: Found,
+}
+
+#[derive(Default, PartialEq)]
+struct Found {
+    items: Vec<Diagnostic>,
+    /// The version of the document that they are about, if it is open.
+    version: Option<u64>,
 }
 
 /// A question from the interface.
@@ -254,7 +263,8 @@ impl Session {
             });
             self.notify("textDocument/didChange", params);
         } else {
-            let document = Document { path, version, text, checked: false, asked: false, ask_again: false };
+            let document =
+                Document { path, version, saved: version, text, checked: false, asked: false, ask_again: false };
             self.open(&address, version, &document.text);
             self.documents.insert(address, document);
         }
@@ -274,10 +284,10 @@ impl Session {
     }
 
     fn saved(&mut self, path: &str) {
-        let address = address::from_path(path, HERE).filter(|address| self.documents.contains_key(address));
-        if let Some(address) = address {
-            self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
-        }
+        let Some(address) = address::from_path(path, HERE) else { return };
+        let Some(document) = self.documents.get_mut(&address) else { return };
+        document.saved = document.version;
+        self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
     }
 
     fn changed_on_disk(&mut self, paths: &[String]) {
@@ -289,7 +299,7 @@ impl Session {
                 let kind = if Path::new(path).exists() { CREATED } else { DELETED };
                 // Some servers never say that a file without a document has no problems any more.
                 if kind == DELETED && !self.documents.contains_key(&address) {
-                    self.change_problems(&address, |problems| *problems = Problems::default());
+                    self.forget_problems(&address);
                 }
                 self.changes_on_disk.push(json!({ "uri": address, "type": kind }));
             }
@@ -309,7 +319,11 @@ impl Session {
     fn close(&mut self, path: &str) {
         let Some(address) = self.note_change(path) else { return };
         if self.documents.contains_key(&address) {
-            self.change_problems(&address, |problems| problems.asked.clear());
+            if Path::new(path).exists() {
+                self.show_problems(&address, true, Vec::new()); // Nobody asks for them any more.
+            } else {
+                self.forget_problems(&address);
+            }
             self.documents.remove(&address);
             self.edited = self.clock; // From here on, the server knows only the text on disk.
             self.notify("textDocument/didClose", json!({ "textDocument": { "uri": address } }));
@@ -428,7 +442,7 @@ impl Session {
                     document.checked = true;
                 }
                 let found = self.readable(published.diagnostics);
-                self.change_problems(&address, |problems| problems.sent = found);
+                self.show_problems(&address, false, found);
             }
         }
         Ok(())
@@ -762,7 +776,7 @@ impl Session {
         let ask_again = document.ask_again;
         if let Some(report) = report {
             let found = self.readable(report.items);
-            self.change_problems(&address, |problems| problems.asked = found);
+            self.show_problems(&address, true, found);
         }
         if ask_again {
             self.ask_for_problems(address);
@@ -784,20 +798,37 @@ impl Session {
     /// Takes all problems off the screen. The next server does not know of them, so it would never say that one is solved.
     fn clear_problems(&mut self) {
         for address in self.problems.keys().cloned().collect::<Vec<_>>() {
-            self.change_problems(&address, |problems| *problems = Problems::default());
+            self.forget_problems(&address);
         }
     }
 
-    /// Changes the problems of one file, and tells the interface if that made a difference.
-    fn change_problems(&mut self, address: &str, change: impl FnOnce(&mut Problems)) {
+    fn forget_problems(&mut self, address: &str) {
+        self.show_problems(address, false, Vec::new());
+        self.show_problems(address, true, Vec::new());
+    }
+
+    /// Takes in the problems of one file, which were sent or `asked` for, and tells the interface if that is news.
+    ///
+    /// The same problems are news after an edit: the interface takes a problem off the screen when its text is replaced, as when
+    /// `x: str = 1` becomes `y: str = 1`.
+    ///
+    /// A server that is asked sends only what an outside tool found in the saved text, such as `cargo check`. It sends that again
+    /// when any other file is saved. The interface must not go back to those places while it moves them along with new edits. So it
+    /// is told about them separately, and the same problems are news only after the file was saved.
+    fn show_problems(&mut self, address: &str, asked: bool, items: Vec<Diagnostic>) {
+        let document = self.documents.get(address);
+        let is_of_saved_text = self.reports_when_asked && !asked;
+        let version = document.map(|document| if is_of_saved_text { document.saved } else { document.version });
         let problems = self.problems.entry(address.to_owned()).or_default();
-        let before = problems.clone();
-        change(problems);
-        if *problems != before {
-            let items = [problems.sent.as_slice(), &problems.asked].concat();
-            let open = self.documents.get(address).map(|document| document.path.clone());
-            let path = open.or_else(|| address::to_path(address, HERE)).unwrap_or_default();
-            self.tell(ToUi::Event(Event::Diagnostics { tool: self.server.name().into(), path, items }));
+        let known = if asked { &mut problems.asked } else { &mut problems.sent };
+        let before = std::mem::replace(known, Found { items, version });
+        if *known != before && !(known.items.is_empty() && before.items.is_empty()) {
+            let path = document.map(|document| document.path.clone());
+            let path = path.or_else(|| address::to_path(address, HERE)).unwrap_or_default();
+            let name = self.server.name();
+            let tool = if is_of_saved_text { format!("{name}, saved text") } else { name.into() };
+            let items = known.items.clone();
+            self.tell(ToUi::Event(Event::Diagnostics { tool, path, items }));
         }
     }
 }
