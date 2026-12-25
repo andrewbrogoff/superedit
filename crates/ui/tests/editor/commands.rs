@@ -92,8 +92,11 @@ fn a_line_inside_a_longer_comment_is_left_alone_if_comments_have_an_end() {
     check(Some(Language::Css), "ctrl-/", "[a\n/* b\nc|\n*/", "[a\n/* b\nc|\n*/");
     check(Some(Language::Css), "ctrl-/", "a|\n/* b\nc|\n*/", "a|\n/* b\nc|\n*/");
     check(Some(Language::Html), "ctrl-/", "<p>|\n<!-- a\nb|\n-->", "<p>|\n<!-- a\nb|\n-->");
-    // What looks like a sign in a text starts no comment.
-    check(Some(Language::Css), "ctrl-/", "a { b: \"/*\" }\n[c { }|", "a { b: \"/*\" }\n/* [c { } */|");
+    // Also if its end is not typed yet, or if there is nothing but a special blank in the line.
+    check(Some(Language::Css), "ctrl-/", "/* a\nb {}|\nc {}", "/* a\nb {}|\nc {}");
+    check(Some(Language::Html), "ctrl-/", "<!-- a\n<p>|\n<b>", "<!-- a\n<p>|\n<b>");
+    check(Some(Language::Html), "ctrl-/", "<!-- a\n\u{a0}|\n-->", "<!-- a\n\u{a0}|\n-->");
+    check(Some(Language::Css), "ctrl-/", "/* a */ b {}\n[c {}|", "/* a */ b {}\n/* [c {} */|");
 }
 
 #[test]
@@ -112,6 +115,25 @@ fn a_comment_in_a_style_of_a_page_counts_too() {
     check("<script>\n[b()|", "<script>\n// [b()|");
     // The end sign would be outside of the style.
     check("<style>\nb {}|</style>", "<style>\nb {}|</style>");
+}
+
+/// Then it is a part of the page like any other.
+#[test]
+fn a_whole_script_or_style_gets_the_comments_of_the_page() {
+    for page in [
+        "[<script>\n  a();\n</script>|\n<p>",
+        "<p>\n[<style>\n  /* a\n  b */\n</style>\n<script>\na();\n</script>|",
+        "[<p><script\n  defer>\na();\n</script>|",
+        "[<script>\na();|",
+    ] {
+        let mut screen = open(page, Language::Html);
+        let count = page.split(['[', '|']).nth(1).unwrap().lines().count();
+        screen.press("ctrl-/");
+        assert_eq!(screen.text().matches("<!-- ").count(), count, "{}", screen.text());
+        assert!(!screen.text().contains("//"), "{}", screen.text());
+        screen.press("ctrl-/");
+        assert_eq!(screen.text(), page.replace(['[', '|'], ""));
+    }
 }
 
 /// There is no sign that is right for all of them.
@@ -165,6 +187,10 @@ fn tab_indents_as_the_lines_around_do_or_as_is_usual() {
     check(None, "tab", "a\n\tb\n|", "a\n\tb\n\t|");
     check(None, "tab", "a\n  b\n|", "a\n  b\n  |");
     check(None, "tab", "|", "    |");
+    // Also if the line with the caret is the only one that says so.
+    check(None, "tab", "a\n\t|b", "a\n\t\t|b");
+    check(None, "tab", "a\n  |b", "a\n    |b");
+    check(None, "tab", "a\n\t[b|", "a\n\t\t[b|");
     check(Some(Language::Python), "tab", "|", "    |");
     check(Some(Language::Html), "tab", "|", "  |");
     check(Some(Language::Rust), "tab", "fn a() {\n\tb\n[c\nd|", "fn a() {\n\tb\n\t[c\n\td|");

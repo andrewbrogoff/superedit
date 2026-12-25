@@ -205,11 +205,12 @@ proptest! {
 
     /// Otherwise Shift+Tab would not take back what Tab did.
     #[test]
-    fn indenting_does_not_change_what_one_level_is(document in documents(), tab: bool, line in 0..12usize) {
+    fn indenting_selected_lines_does_not_change_what_one_level_is(document in documents(), line in 0..12usize) {
         let mut buffer = read(&document);
-        let before = buffer.indent_unit(line, "usual");
-        buffer.indent_lines(if tab { "\t" } else { "   " }).unwrap();
-        prop_assert_eq!(buffer.indent_unit(line, "usual"), before);
+        prop_assume!(buffer.selections().iter().any(|one| one.anchor != one.head));
+        let unit = buffer.indent_unit(line, "    ");
+        buffer.indent_lines(&unit).unwrap();
+        prop_assert_eq!(buffer.indent_unit(line, "    "), unit);
     }
 
     /// The fast way over plain letters must end where the slow way over visible characters does.
@@ -457,15 +458,17 @@ fn the_lines_around_say_what_one_level_of_indentation_is() {
     assert_eq!(unit("a\n  b\n    c\nd", 3), "  ");
     assert_eq!(unit("a\r\n    b\r\n\r\n        c", 0), "    ");
     // Nothing says it: a first line, no indentation, only blank lines, a comment, and a line that goes on far to the right.
-    for text in ["\t\ta", "", "a\nb", "a\n    \nb", "/*\n * a\n */", "f(a,\n             b)"] {
+    for text in ["", "a\nb", "a\n    \nb", "/*\n * a\n */", "f(a,\n             b)"] {
         assert_eq!(unit(text, 0), "usual", "{text:?}");
     }
+    assert_eq!((unit("\t\ta", 0), unit("  a", 0)), ("\t".into(), "usual".into()));
     // Most votes count, so one line that goes on does not.
     assert_eq!(unit("a(b,\n  c)\na\n    b\na\n    b", 0), "    ");
     assert_eq!(unit("a(b,\n  c)\na\n\tb\na\n\tb", 0), "\t");
-    // A line that is chosen says nothing about one that is not. Two of the same kind do.
+    // A line that is selected says nothing about one that is not, except that there are tabs. Two of the same kind do.
     let unit = |marked: &str| read(marked).indent_unit(0, "usual");
-    assert_eq!((unit("a\n  b|"), unit("a|\n  b")), ("usual".into(), "usual".into()));
+    assert_eq!((unit("a\n  [b|"), unit("[a|\n  b"), unit("a\n\t[b|")), ("usual".into(), "usual".into(), "\t".into()));
+    assert_eq!((unit("a\n  b|"), unit("a|\n  b")), ("  ".into(), "  ".into()));
     assert_eq!((unit("[a\n  b|\n\tc"), unit("a\n  b\n|\nc")), ("  ".into(), "  ".into()));
     // Lines far away do not count.
     let far = read(&format!("a\n\tb\n{}a\n  b\n|", "a\n".repeat(2000)));
@@ -515,6 +518,14 @@ fn a_whole_word_is_only_found_as_a_whole_word() {
     assert_eq!(occurrences("[i|f (i)"), [4]);
     // An accent belongs to its letter.
     assert_eq!(occurrences("[e| e\u{301} ae ea _e e"), [15]);
+}
+
+/// Otherwise the copy would begin with the end of the text before it.
+#[test]
+fn a_text_whose_copy_would_melt_into_it_is_not_duplicated() {
+    let mut buffer = read("a[\nX\r|Z");
+    buffer.duplicate().unwrap();
+    assert_eq!(buffer.text(), "a\nX\rZ");
 }
 
 /// Data in one line, such as a picture as text. Looking at the whole word again for each place or caret took minutes.

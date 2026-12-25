@@ -100,4 +100,10 @@ fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
         let keys = ["ctrl-a", command, "ctrl-z"];
         assert!(measure(command, &text, Some(Language::Rust), &keys, 9) < Duration::from_secs(1), "{command}");
     }
+    // Twice, because the second time the code has just changed in every line.
+    let keys = ["ctrl-a", "ctrl-/", "ctrl-/"];
+    for (line, language) in [("a { b: c }\n", Language::Css), ("<p>text</p>\n", Language::Html)] {
+        let text = line.repeat(100_000);
+        assert!(measure("ctrl-/ twice", &text, Some(language), &keys, 9) < Duration::from_secs(1), "{language:?}");
+    }
 }

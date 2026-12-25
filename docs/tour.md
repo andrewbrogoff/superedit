@@ -120,8 +120,8 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 ## Commenting some lines
 
 1. Ctrl+/ leads to `comment_lines` in [`commands`](../crates/ui/src/commands.rs). It asks the [`Highlighter`](../crates/ui/src/highlight.rs) how a comment
-   looks in these lines, because only the interface knows the language. For HTML and CSS, `comment_signs` looks into the tree for scripts, styles and longer
-   comments. If all lines agree on the signs, it goes on.
+   looks in these lines, because only the interface knows the language. For HTML and CSS, `comment_signs` also looks whether a line is inside a longer comment, and
+   `embedded_code` finds the scripts and styles of a page in the tree. If all lines agree on the signs, it goes on.
 2. `Buffer::toggle_comments` in [`lines`](../crates/text/src/lines.rs) does the rest. `chosen_lines` finds the lines, each only once. If all of them are comments,
    it makes edits that take the signs away, and otherwise edits that put them there.
 3. All of them go to `Buffer::edit` at once, as one step to undo. From there it goes on as for a typed character.

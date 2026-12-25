@@ -88,7 +88,7 @@ impl Editor {
     pub fn new(document: Document, language: Option<Language>, cx: &mut Context<Self>) -> Self {
         let mut editor = Self {
             document,
-            highlighter: language.map(|language| Highlighter { language, tree: None }),
+            highlighter: language.map(Highlighter::new),
             parsing: false,
             focus: cx.focus_handle(),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
@@ -171,7 +171,7 @@ impl Editor {
 
     /// Gives a new document its place on disk, and its colours.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
-        self.highlighter = Language::of(&path).map(|language| Highlighter { language, tree: None });
+        self.highlighter = Language::of(&path).map(Highlighter::new);
         self.parse(cx);
         self.document.set_path(path);
         cx.notify();
@@ -189,7 +189,7 @@ impl Editor {
             return;
         }
         self.parsing = true;
-        let (language, old_tree) = (highlighter.language, highlighter.tree.clone());
+        let (language, old_tree) = (highlighter.language, highlighter.old_tree().cloned());
         let (version, text) = (self.document.version(), self.document.text());
         let parsed = cx.background_spawn(async move { language.parse(&text, old_tree.as_ref()) });
         cx.spawn(async move |editor, cx| {
@@ -201,7 +201,7 @@ impl Editor {
                 let is_same_text = editor.document.version() == version;
                 match &mut editor.highlighter {
                     Some(highlighter) if is_same_text && highlighter.language == language => {
-                        std::mem::swap(&mut highlighter.tree, &mut unneeded);
+                        unneeded = unneeded.and_then(|tree| highlighter.renew(tree));
                         cx.notify();
                     }
                     _ => editor.parse(cx),
