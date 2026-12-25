@@ -6,6 +6,7 @@ use crate::folder::Folder;
 use protocol::{Failure, LanguageAsk, Response, ToolState};
 use serde_json::{Value, json};
 use std::fs;
+use std::time::{Duration, Instant};
 
 /// Waits for the rename question, answers it, and returns the warning that comes with the rename.
 fn finish_rename(fake: &mut Fake, id: u64, address: &str) -> Option<String> {
@@ -285,12 +286,12 @@ fn a_definition_that_is_not_found_while_the_project_loads_is_asked_for_again() {
 
     fake.ask(2, &path, (0, 0), LanguageAsk::Definition);
     let question = fake.expect("textDocument/definition");
+    let start = Instant::now();
     fake.reply(&question, json!([]));
-    assert!(is_silent(&mut fake));
     // After a pause it is asked for again, because it may be found long before everything is loaded.
     let question = fake.expect("textDocument/definition");
+    assert!(start.elapsed() >= Duration::from_secs(1), "{:?}", start.elapsed());
     fake.reply(&question, json!([]));
-    assert!(is_silent(&mut fake));
     quiet(&mut fake, true);
     // The project is loaded once more while the server looks. The answer is from before and comes after the news.
     let question = fake.expect("textDocument/definition");
@@ -301,9 +302,10 @@ fn a_definition_that_is_not_found_while_the_project_loads_is_asked_for_again() {
     fake.reply(&question, place);
     assert!(is_found(fake.answer_to(2)));
 
-    // Now there really is none.
+    // Now there really is none. The server repeats that it is ready, as it does when its health changes.
     fake.ask(3, &path, (0, 0), LanguageAsk::Definition);
     let question = fake.expect("textDocument/definition");
+    quiet(&mut fake, true);
     fake.reply(&question, json!([]));
     assert!(!is_found(fake.answer_to(3)));
 }
