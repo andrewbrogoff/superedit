@@ -49,7 +49,7 @@ pub(crate) struct Paused {
     pub typed: Option<Instant>,
 }
 
-/// The name of a variable and those around it, from the group on. The second `x` in a function is `x 2`.
+/// The name of a variable and those around it, from the group on. The second `x` in a function is `x 2`, and the first is `x 1`.
 type Key = Vec<String>;
 
 struct Node {
@@ -201,8 +201,7 @@ impl Paused {
             let name = &node.variable.name;
             let count: &mut usize = counts.entry(name).or_default();
             *count += 1;
-            let name = if *count == 1 { name.clone() } else { format!("{name} {count}") };
-            let key = [names_around, &[name]].concat();
+            let key = [names_around, &[format!("{name} {count}")]].concat();
             let place = [around, &[index]].concat();
             let is_open = node.variable.reference > 0 && *self.opened.get(&key).unwrap_or(&(index < usually_open));
             look(&place, &key, node, is_open);

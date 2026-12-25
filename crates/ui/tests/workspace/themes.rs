@@ -586,6 +586,71 @@ fn the_line_at_which_a_program_is_paused_has_a_colour_of_its_own_from_edge_to_ed
     }
 }
 
+/// The number of a line says whether it has a breakpoint, whether the debugger can stop there, and where the user and the program are.
+#[test]
+fn a_line_number_looks_like_what_its_line_is() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
+        window.pause();
+        let mut numbers = |lines| {
+            window.fake.send(Event::Breakpoints { path: path("a.py"), lines });
+            let mut glyphs = window.picture().glyphs;
+            window.press("ctrl-f8 down ctrl-f8 down");
+            glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y > px(BAR + 36.0));
+            let text = glyphs.iter().find(|glyph| glyph.character == 'd').unwrap().place;
+            glyphs.retain(|glyph| glyph.place.x < text.x && glyph.place.y >= text.y);
+            glyphs
+        };
+        // The debugger has no code for the first one. The program is paused at the second, and the caret is in the first.
+        let marked = numbers(vec![None, Some(1)]);
+        assert_eq!(marked[..4].iter().map(|glyph| glyph.character).collect::<String>(), "1234");
+        let [refused, placed, plain] = [0, 1, 2].map(|index| (marked[index].colour.unwrap(), marked[index].behind));
+        assert_eq!(Rgba::from(refused.0), placed.1, "{choice:?}: an outline and a filled mark have the same colour");
+        assert!(placed.0 != refused.0 && refused.1 != placed.1 && plain.0 != refused.0 && plain.1 != placed.1);
+        // Without breakpoints, and with the caret in the third.
+        let bare = numbers(vec![]);
+        let [first, paused, caret] = [0, 1, 2].map(|index| bare[index].colour.unwrap());
+        assert!(first == plain.0 && paused == caret && paused != plain.0, "{choice:?}");
+    }
+}
+
+/// What the keyboard would act on has a ring. The buttons for steps are pale while there is nothing to step through.
+#[test]
+fn the_debugger_panel_shows_what_can_be_used() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
+        window.pause();
+        let rings = |window: &mut Window| {
+            window.picture();
+            let quads = window.studio.cx.update_window(window.handle, |_, window, _| window.painted_quads()).unwrap();
+            let has_ring = |quad: &&gpui::Quad| quad.border_widths.top.as_f32() > 0.0 && quad.border_color.a > 0.0;
+            let is_in_panel = |quad: &&gpui::Quad| quad.bounds.top() > px(380.0).scale(2.0);
+            quads.iter().filter(has_ring).filter(is_in_panel).count()
+        };
+        let before = rings(&mut window);
+        window.press("alt-5");
+        let in_functions = rings(&mut window);
+        assert!(in_functions > before, "{choice:?}");
+        window.press("tab");
+        assert_eq!(rings(&mut window), in_functions);
+        window.press("escape");
+        assert_eq!(rings(&mut window), before);
+
+        let colour_of_step = |window: &mut Window| {
+            let is_step =
+                |glyph: &&Glyph| glyph.character == ICON && glyph.place.x > px(100.0) && glyph.place.y > px(330.0);
+            let picture = window.picture();
+            let glyph = picture.glyphs.iter().find(is_step).unwrap().clone();
+            (contrast(glyph.behind.blend(glyph.colour.unwrap().into()), glyph.behind), glyph.place)
+        };
+        let paused = colour_of_step(&mut window);
+        window.press("f9");
+        window.studio.cx.update(|cx| cx.background_executor().clone()).advance_clock(Duration::from_millis(200));
+        let running = colour_of_step(&mut window);
+        assert!(paused.0 > running.0 && paused.1 == running.1, "{choice:?}: {paused:?} {running:?}");
+    }
+}
+
 /// An icon must not be painted beside its button.
 #[test]
 fn icons_are_painted_on_their_buttons() {

@@ -207,7 +207,6 @@ impl Workspace {
     /// The backend is gone, or another folder is open. Nothing that was asked will be answered.
     pub(crate) fn debugger_is_gone(&mut self, how: &str, cx: &mut Context<Self>) {
         if self.debugger.is_active() {
-            self.debugger.run += 1;
             self.program_is_over(how, cx);
         }
         self.debugger.unanswered = 0;

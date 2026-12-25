@@ -75,10 +75,10 @@ impl Workspace {
             "A Python or JavaScript file, or a program that you have built. superedit does not build programs yet.";
         let question = "What do you want to debug?";
         self.ask_user(question, detail, &answers, window, cx, move |workspace, answer, window, cx| {
-            match answer.checked_sub(1) {
-                Some(index) if index < programs.len() => workspace.start(programs[index].clone(), window, cx),
-                Some(index) if index == programs.len() => workspace.ask_for_built(window, cx),
-                _ => {}
+            match answer.checked_sub(1).map(|index| programs.get(index)) {
+                Some(Some(program)) => workspace.start(program.clone(), window, cx),
+                Some(None) => workspace.ask_for_built(window, cx),
+                None => {}
             }
         });
     }

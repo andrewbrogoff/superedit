@@ -2,7 +2,7 @@
 
 use crate::fake::Fake;
 use crate::screen::{Screen, empty_folder};
-use gpui::{Modifiers, point, px};
+use gpui::{Bounds, Modifiers, Pixels, point, px};
 use proptest::prelude::*;
 
 const CODE: &str = "one\ntwo\nthree\nfour\nfive\n";
@@ -25,6 +25,17 @@ fn marked(screen: &Screen) -> Vec<String> {
     lines.iter().map(|line| all[*line as usize].to_owned()).collect()
 }
 
+/// The place of the only mark in the text, from its corner.
+fn mark(screen: &mut Screen) -> Option<Bounds<Pixels>> {
+    let text = screen.cx.debug_bounds("text").unwrap();
+    let quads = screen.cx.update(|window, _| window.painted_quads());
+    let is_round = |quad: &&gpui::Quad| quad.corner_radii.top_left.as_f32() > 0.0;
+    let round = quads.iter().filter(is_round).map(|quad| quad.bounds.map(|side| px(side.as_f32() / 2.0)));
+    // GPUI paints a box with round corners in several parts.
+    let whole = round.filter(|bounds| text.contains(&bounds.origin)).reduce(|one, other| one.union(&other))?;
+    Some(whole - text.origin)
+}
+
 /// Clicks on the number of a line.
 pub fn click_number(screen: &mut Screen, line: u32) {
     let text = screen.cx.debug_bounds("text").unwrap();
@@ -45,6 +56,14 @@ fn a_click_on_the_number_and_the_keys_set_and_remove_one() {
     assert_eq!(marked(&screen), ["two"]);
     screen.press("up ctrl-f8");
     assert_eq!(marked(&screen), [""; 0]);
+    // Beside the numbers there is text, up to one column away from them. A line starts where the one above it ends.
+    let text = screen.cx.debug_bounds("text").unwrap();
+    screen.cx.simulate_click(text.origin + point(px(12.0), px(22.0)), Modifiers::none());
+    assert_eq!(marked(&screen), ["two"]);
+    let column = mark(&mut screen).unwrap().size.width - px(8.0);
+    screen.cx.simulate_click(text.origin + point(px(12.0), px(22.0)), Modifiers::none());
+    screen.cx.simulate_click(text.origin + point(column * 3.5, px(33.0)), Modifiers::none());
+    assert_eq!((marked(&screen), screen.caret()), (vec![], 4));
     // Below the text there are no numbers.
     click_number(&mut screen, 9);
     assert_eq!(marked(&screen), [""; 0]);
@@ -67,18 +86,15 @@ fn a_click_right_after_an_edit_hits_the_line_that_is_there_now() {
 #[test]
 fn the_number_stands_on_the_mark() {
     let (_fake, mut screen) = open(CODE);
-    let count = |screen: &mut Screen| {
-        let text = screen.cx.debug_bounds("text").unwrap();
-        let quads = screen.cx.update(|window, _| window.painted_quads());
-        let is_round = |quad: &&gpui::Quad| quad.corner_radii.top_left.as_f32() > 0.0;
-        quads.iter().filter(is_round).filter(|quad| text.scale(2.0).contains(&quad.bounds.origin)).count()
-    };
-    assert_eq!(count(&mut screen), 0);
+    assert_eq!(mark(&mut screen), None);
     click_number(&mut screen, 1);
-    assert_ne!(count(&mut screen), 0); // GPUI paints a box with round corners in several parts.
+    // One column is before the number, and its margin is 4 pixels. The line above it is 22 pixels high.
+    let place = mark(&mut screen).unwrap();
+    assert_eq!((place.top(), place.size.height), (px(24.0), px(18.0)));
+    assert!((place.size.width - px(8.0) - (place.left() + px(4.0))).abs() < px(0.6), "{place:?}");
     // One that is scrolled out of view is not drawn.
     screen.press("end").type_text(&"\n".repeat(60));
-    assert_eq!(count(&mut screen), 0);
+    assert_eq!(mark(&mut screen), None);
 }
 
 /// What the user does, on which line, and which breakpoints are left of `one` to `five` with all five marked.

@@ -119,14 +119,12 @@ impl Code {
 }
 
 /// The element that shows the document.
-pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<Option<Hitbox>> {
+pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<Hitbox> {
     let painted = editor.clone();
     canvas(
         move |bounds, window, cx| editor.update(cx, |editor, cx| editor.lay_out(bounds, window, theme(cx))),
         move |bounds, numbers, window, cx| {
-            if let Some(numbers) = numbers {
-                window.set_cursor_style(CursorStyle::PointingHand, &numbers);
-            }
+            window.set_cursor_style(CursorStyle::PointingHand, &numbers);
             painted.update(cx, |editor, cx| editor.paint(bounds, window, cx));
         },
     )
@@ -144,8 +142,8 @@ impl Editor {
         self.screen.rows.last().is_none_or(|row| row.number as usize + 1 == self.document.line_count())
     }
 
-    /// Finds what is in view, and where. Returns the place of the line numbers, if there are any.
-    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, theme: &Theme) -> Option<Hitbox> {
+    /// Finds what is in view, and where. Returns the place of the line numbers, which a field does not have.
+    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, theme: &Theme) -> Hitbox {
         let line_height = window.line_height();
         let column = column_width(window);
         let line_count = self.document.line_count();
@@ -189,7 +187,7 @@ impl Editor {
         self.left = self.left.min(widest - area.size.width).max(px(0.0));
         self.screen.left = self.left;
         let numbers = Bounds::from_corners(bounds.origin, point(area.left() - column, bounds.bottom()));
-        (columns > 0).then(|| window.insert_hitbox(numbers, HitboxBehavior::Normal))
+        window.insert_hitbox(numbers, HitboxBehavior::Normal)
     }
 
     fn lay_out_row(

@@ -145,16 +145,17 @@ fn a_built_program_is_asked_for_once_and_can_be_changed() {
     assert_eq!(started(&fake), path("target/two"));
 }
 
-/// Real files, because only those have a time.
-fn built(name: &str, source_is_newer: bool) -> (Fake, Screen, PathBuf) {
+/// Real files, because only those have a time. The newer one is given, or neither.
+fn built(name: &str, newer: Option<&str>) -> (Fake, Screen, PathBuf) {
     let folder = empty_folder("starting built");
     let (source, program) = (folder.join("main.rs"), folder.join(name));
     for file in [&source, &program] {
         fs::write(file, "one").unwrap();
     }
     let earlier = SystemTime::now() - Duration::from_secs(60);
-    let older = if source_is_newer { &program } else { &source };
-    fs::File::options().write(true).open(older).unwrap().set_modified(earlier).unwrap();
+    for file in [&source, &program].into_iter().filter(|file| newer.is_none_or(|newer| !file.ends_with(newer))) {
+        fs::File::options().write(true).open(file).unwrap().set_modified(earlier).unwrap();
+    }
     let fake = Fake::default();
     fake.state().disk = [(source.to_str().unwrap().to_owned(), "one".to_owned())].into();
     let mut screen = Screen::open(fake.connect(), &empty_folder("starting"), folder.to_str().unwrap());
@@ -169,7 +170,7 @@ fn built(name: &str, source_is_newer: bool) -> (Fake, Screen, PathBuf) {
 
 #[test]
 fn a_program_that_is_older_than_its_source_starts_only_if_the_user_wants_it() {
-    let (fake, mut screen, program) = built("old", true);
+    let (fake, mut screen, program) = built("old", Some("main.rs"));
     let question = "question:old is older than main.rs.";
     assert!(screen.sees(question));
     screen.click("button:Cancel");
@@ -183,10 +184,20 @@ fn a_program_that_is_older_than_its_source_starts_only_if_the_user_wants_it() {
 }
 
 #[test]
-fn a_program_that_is_newer_than_its_source_starts_at_once() {
-    let (fake, mut screen, program) = built("new", false);
-    assert_eq!(started(&fake), program.to_str().unwrap());
-    runs(&fake, &mut screen);
+fn a_program_that_is_not_older_than_its_source_starts_at_once() {
+    for newer in [Some("new"), None] {
+        let (fake, mut screen, program) = built("new", newer);
+        assert_eq!(started(&fake), program.to_str().unwrap());
+        runs(&fake, &mut screen);
+    }
+}
+
+#[test]
+fn only_what_is_unsaved_is_saved_before_the_start() {
+    let (fake, mut screen) = open(&["a.py", "b.py"]);
+    screen.type_text("x").press(START);
+    let saved: Vec<_> = fake.saves().into_iter().map(|(snapshot, _)| snapshot.path).collect();
+    assert_eq!(saved, [path("b.py")]);
 }
 
 #[test]
@@ -332,6 +343,17 @@ fn only_one_program_runs_and_the_user_can_start_it_again() {
     runs(&fake, &mut screen);
 }
 
+#[test]
+fn the_answer_to_an_earlier_start_says_nothing_about_now() {
+    let (fake, mut screen) = open(&["main.py"]);
+    screen.press(START);
+    fake.say(Event::DebugStarted { pid: Some(1) }, &mut screen);
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    screen.press(START);
+    fake.answer_debugging(Err(Failure::Failed("it is gone".into())), &mut screen);
+    assert!(screen.sees("program is:Starting…") && !screen.sees("button:Dismiss"));
+}
+
 /// Start, stop and start, before the backend has said anything about the first one.
 #[test]
 fn news_of_an_earlier_start_are_not_taken_for_those_of_the_next() {
@@ -386,6 +408,8 @@ fn breakpoints_reach_a_running_program_and_say_where_the_debugger_put_them() {
     fake.say(lines(&[None, None]), &mut screen);
     screen.press(STOP);
     assert!(!screen.sees(refused), "without a program, nobody knows");
+    fake.say(lines(&[None, None]), &mut screen);
+    assert!(!screen.sees(refused), "this is about the program that was stopped");
 }
 
 /// The debugger reads the file as it is now, not as it was in the tab.
@@ -414,7 +438,7 @@ fn breakpoints_of_a_closed_file_are_placed_too() {
     screen.press("ctrl-f4");
     fake.work(&mut screen);
     fake.say(lines(&[None]), &mut screen);
-    fake.say(lines(&[Some(99)]), &mut screen);
+    fake.say(lines(&[Some(4)]), &mut screen); // One more than it has.
     fake.say(lines(&[None]), &mut screen);
     screen.press(STOP).double_click("tree:other.py");
     fake.work(&mut screen);

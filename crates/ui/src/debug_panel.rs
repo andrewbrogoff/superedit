@@ -265,14 +265,13 @@ impl Workspace {
         if !changed.is_empty() {
             notes.push(format!("Changed since the start, so lines may be wrong: {}", changed.join(", ")));
         }
-        let note = |note: String| div().debug_selector(|| format!("note:{note}")).child(note);
+        let note = |note: String| div().debug_selector(|| format!("note:{note}")).pb_1().child(note);
         div()
             .id("notes")
             .flex_none()
             .max_h(px(66.0))
             .overflow_y_scroll()
             .px(px(18.0))
-            .when(!notes.is_empty(), |list| list.pb_1())
             .children(notes.into_iter().map(note))
     }
 

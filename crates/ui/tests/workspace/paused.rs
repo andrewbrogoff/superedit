@@ -238,6 +238,38 @@ fn only_the_same_function_can_have_changed_values() {
     assert!(story.sees("variable:a=9"));
 }
 
+/// A function without source called the one that is shown. When it has returned, that is still the same function.
+#[test]
+fn a_function_that_was_not_the_first_can_have_changed_values() {
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    let main = || frame(11, "main", Some(("a.py", 4)));
+    story.describe(vec![frame(10, "puts", None), main()], vec![variable("a", "1", 7), variable("b", "1", 0)]);
+    story.screen.click("variable:a=1");
+    story.answer(Response::Variables(vec![]));
+    story.screen.press("f8");
+    story.answer(Response::Done);
+    story.stop("step");
+    story.describe(vec![main()], vec![variable("a", "2", 0), variable("b", "1", 0)]);
+    assert!(story.sees("changed:a=2") && story.sees("variable:b=1"));
+    assert_eq!(story.asked(), [], "it was open, but now it has nothing inside");
+    assert!(!story.sees("note:There is no source code for main. The line shown is the one that led there."));
+}
+
+/// On Windows, a debugger may write the name of the open folder in its own way. Elsewhere that is another folder.
+#[test]
+fn a_folder_in_other_letters_is_the_open_one_only_on_windows() {
+    let mut story = Story::new();
+    story.stop("breakpoint");
+    let mut frame = frame(1, "main", Some(("a.py", 4)));
+    let (name, _) = frame.place.as_mut().unwrap();
+    *name = name.replacen(FOLDER, &FOLDER.to_uppercase(), 1);
+    story.answer(Response::Frames(vec![frame]));
+    story.fake.work(&mut story.screen);
+    story.describe_function(vec![]);
+    assert_eq!(story.sees("chosen function:main:a.py:5"), cfg!(windows));
+}
+
 #[test]
 fn a_place_without_source_shows_the_function_that_has_some() {
     let mut story = Story::new();
@@ -351,6 +383,36 @@ fn the_keyboard_opens_closes_and_copies_variables() {
 }
 
 #[test]
+fn what_is_inside_a_variable_is_further_right_and_leads_back_to_it() {
+    let mut story = Story::stopped();
+    story.screen.click("variable:list=[1, 2]");
+    story.answer(Response::Variables(vec![variable("0", "1", 0), variable("1", "2", 0)]));
+    let mut left = |name| f32::from(story.screen.cx.debug_bounds(name).unwrap().left());
+    let row = left("variable:Locals=");
+    let places = ["arrow:Locals", "arrow:list", "arrow:1"].map(|name| left(name) - row);
+    assert!(places[0] < 10.0 && places[1] > places[0] + 10.0 && places[2] > places[1] + 10.0, "{places:?}");
+    // From the second one up to the list, and then the list is closed.
+    story.screen.press("down down left left");
+    assert!(!story.sees("variable:0=1") && story.sees("variable:list=[1, 2]"));
+}
+
+#[test]
+fn a_screen_reader_hears_what_is_chosen_and_what_can_be_opened() {
+    let mut story = Story::stopped();
+    story.screen.cx.simulate_accessibility_activation();
+    let nodes = story.screen.cx.update(|window, _| window.debug_a11y_tree_json()).unwrap();
+    let nodes: serde_json::Value = serde_json::from_str(&nodes).unwrap();
+    let nodes: Vec<_> = nodes["nodes"].as_object().unwrap().values().map(|node| &node["aria"]).collect();
+    let about = |label: &str| {
+        let node = nodes.iter().find(|aria| aria["label"] == label).unwrap_or_else(|| panic!("{label}: {nodes:#?}"));
+        (node["selected"].as_bool(), node["expanded"].as_bool())
+    };
+    assert_eq!(about("Locals "), (Some(true), Some(true)));
+    assert_eq!(about("a 1"), (Some(false), None));
+    assert_eq!(about("list [1, 2]"), (Some(false), Some(false)));
+}
+
+#[test]
 fn groups_that_the_debugger_makes_come_after_the_variables() {
     let mut story = Story::new();
     story.stop("breakpoint");
@@ -404,7 +466,7 @@ fn the_groups_up_to_the_local_one_are_open() {
 #[test]
 fn a_long_value_is_cut_in_its_line_and_whole_at_the_mouse() {
     let mut story = Story::new();
-    let long = "word ".repeat(1000);
+    let long = "word ".repeat(10_000);
     story.stop("breakpoint");
     story.describe(two_frames(), vec![variable("short", "1", 0), variable("long", &long, 0)]);
     let height = |story: &mut Story, name: String| story.screen.cx.debug_bounds(name.leak()).unwrap().size.height;
@@ -415,6 +477,8 @@ fn a_long_value_is_cut_in_its_line_and_whole_at_the_mouse() {
         story.screen.wait(600);
         assert_eq!(story.sees("whole value"), is_shown);
     }
+    let window = story.screen.cx.update(|window, _| window.viewport_size());
+    assert_eq!(height(&mut story, "whole value".into()), window.height / 2.0);
 }
 
 #[test]
@@ -443,6 +507,12 @@ fn a_stop_does_not_interrupt_somebody_who_types() {
     story.stop("step");
     story.describe(frames(), vec![]);
     assert!(story.sees("front:b.py"));
+
+    let mut story = Story::new();
+    story.screen.type_text("#").wait(2000);
+    story.stop("breakpoint");
+    story.describe(frames(), vec![]);
+    assert!(story.sees("front:b.py"), "two seconds without a key are enough");
 
     let mut story = Story::new();
     story.stop("breakpoint");
@@ -530,11 +600,18 @@ fn an_answer_that_comes_after_the_program_ran_on_is_dropped() {
     story.stop("step");
     // A second thread stops before the first is described.
     story.stop("breakpoint");
-    story.answer(Response::Frames(vec![frame(1, "late", Some(("b.py", 0)))]));
+    story.answer(Response::Frames(vec![frame(1, "late", Some(("a.py", 0)))]));
     assert_eq!(story.asked(), [DebugRequest::Stack { thread: 1 }]);
     story.describe(two_frames(), vec![variable("a", "1", 0)]);
     assert!(story.sees("chosen function:add:a.py:2") && story.sees("front:a.py") && !story.sees("variable:late=1"));
     assert!(story.sees("why:Stopped at a breakpoint"));
+
+    // The file is read only after the program ran on.
+    story.stop("breakpoint");
+    story.answer(Response::Frames(vec![frame(1, "main", Some(("b.py", 4)))]));
+    story.screen.press("f8");
+    story.fake.work(&mut story.screen);
+    assert!(!story.sees("behind:b.py") && !story.sees("front:b.py"));
 }
 
 #[test]
@@ -553,9 +630,9 @@ fn a_step_that_the_debugger_refuses_leaves_the_program_where_it_is() {
 fn a_line_that_the_text_does_not_have_marks_nothing() {
     let mut story = Story::new();
     story.stop("breakpoint");
-    story.describe(vec![frame(1, "add", Some(("a.py", 99)))], vec![]);
+    story.describe(vec![frame(1, "add", Some(("a.py", 6)))], vec![]);
     assert_eq!(story.screen.paused_line(), None);
-    assert!(story.sees("chosen function:add:a.py:100"));
+    assert!(story.sees("chosen function:add:a.py:7"));
 }
 
 #[test]
