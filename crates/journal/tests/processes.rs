@@ -124,6 +124,7 @@ fn a_killed_process_loses_only_the_last_moment() {
 }
 
 /// The folder of the only journal.
+#[cfg(unix)]
 fn only_journal(state: &Path) -> PathBuf {
     fs::read_dir(state.join("journals")).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.is_dir()).unwrap()
 }
