@@ -312,11 +312,13 @@ impl Editor {
             return false;
         }
 
-        // An import is on another line. If anything else in this line changes, all of it is about this place only, such as `if x {}`
+        // An import is a line of its own. If anything else in this line changes, all of it is about this place only, such as `if x {}`
         // for `x.if`, which also deletes the `x.` before the name.
         let line = self.line_of(at);
         let line_start = self.whole_line(line).start;
-        let is_here = |edit: &Edit| edit.range.end > line_start && self.line_of(edit.range.start) <= line;
+        let is_above =
+            |Edit { range, insert }: &Edit| range.end < line_start || range.end == line_start && insert.ends_with('\n');
+        let is_here = |edit: &Edit| !is_above(edit) && self.line_of(edit.range.start) <= line;
         let is_about_name = !edits.iter().enumerate().any(|(index, edit)| index != suggestion.main && is_here(edit));
         let old = document.slice(main.range.clone());
         let in_name = |caret: usize| {

@@ -538,6 +538,13 @@ fn other_carets_follow_if_only_the_name_and_an_import_change() {
         ),
         // These would leave a half of the change at the other caret.
         (
+            "pri,\npri,",
+            "left ctrl ctrl-up",
+            0,
+            vec![edit(0, (0, 0), "&"), edit(0, (0, 3), "print")], // rust-analyzer borrows like this.
+            "&print,\npri,",
+        ),
+        (
             "pri()\npri()",
             "home right right ctrl ctrl-up",
             0,
