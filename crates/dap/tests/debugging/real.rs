@@ -317,6 +317,27 @@ fn a_crash_deep_in_a_recursion_shows_the_newest_functions() {
     assert!(others.is_empty(), "{} others: {:?}", others.len(), &others[..others.len().min(5)]);
 }
 
+/// An error that the program handles itself does not. Neither does `sys.exit(3)`, which is an error for Python: see [`story`].
+#[test]
+fn an_error_that_nobody_handles_pauses_the_program_where_it_happened() {
+    let (python, javascript, rust) = (source("error.py"), source("error.js"), source("error.rs"));
+    let built = build(&rust);
+    for (adapter, source, program, text, expected) in [
+        (debugpy(), &python, python.to_str().unwrap(), "return json.loads", "JSONDecodeError: Expecting value: line 1"),
+        (js_debug(), &javascript, javascript.to_str().unwrap(), "const fail", "TypeError: Cannot read properties of"),
+        (lldb(), &rust, &built, "number.expect", "a panic"),
+    ] {
+        let mut user = launch(adapter, program, &[], vec![]);
+        let (thread, reason) = user.wait_for_stop();
+        assert!(reason.starts_with(expected), "{reason}");
+        let place = Some((source.to_str().unwrap().to_owned(), line_of(source, text)));
+        assert!(user.stack(thread).iter().any(|frame| frame.place == place), "{:?}", user.stack(thread));
+        assert_eq!(user.ask(DebugRequest::Step { thread, step: Step::Continue }), Ok(Response::Done));
+        user.wait_for_end();
+        assert!(user.output().contains("went on"), "{:?}", user.output());
+    }
+}
+
 #[test]
 fn a_debugger_that_cannot_start_says_why() {
     let reason = |adapter, program: &str| {

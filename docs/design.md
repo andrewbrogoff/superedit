@@ -326,6 +326,8 @@ impl Repo {
 - **Known js-debug limits:** it leaves an empty folder in the temporary folder at each start, and its socket too if it is killed by force. The path of that
   socket must fit into about 100 characters, so JavaScript cannot be debugged with a very long `TMPDIR`.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
+- **An error that the program does not handle pauses it.** debugpy and js-debug have a filter for that. For Rust, lldb-dap stops at the function `rust_panic`,
+  which every panic goes through, so one that the program catches pauses it too. `sys.exit(3)` is such an error for debugpy, and is let go on.
 
 ### backend (500): `pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()>`
 

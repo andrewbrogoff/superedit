@@ -49,10 +49,12 @@ fn examples() -> Vec<DebugRequest> {
     ]
 }
 
-const COMMANDS: [&str; 9] = [
+const COMMANDS: [&str; 11] = [
     "initialize",
     "launch",
     "setBreakpoints",
+    "setFunctionBreakpoints",
+    "exceptionInfo",
     "configurationDone",
     "continue",
     "next",
@@ -153,6 +155,35 @@ fn nothing_comes_after_the_end() {
     assert_eq!(user.ask(DebugRequest::Stack { thread: 7 }), failed("the program has ended"));
     assert_eq!(user.ask(DebugRequest::Stop), Ok(Response::Done));
     last_event_is_the_end(&user.stop().1);
+}
+
+/// The user may set one at the moment when the program ends.
+#[test]
+fn breakpoints_that_come_too_late_are_no_failure() {
+    let launch = Launch { breakpoints: vec![], ..program() };
+    let mut user = User::launch(fake(&["setBreakpoints:end"]), launch).ok().unwrap();
+    let request = DebugRequest::Breakpoints { path: "/a".into(), lines: vec![1] };
+    assert_eq!(user.ask(request.clone()), Ok(Response::Done));
+    assert_eq!(user.ask(request), failed("the program has ended"));
+}
+
+/// All of them say it in another way, and some old versions do not say it at all.
+#[test]
+fn what_an_error_is_called_depends_on_the_debugger() {
+    let python = |details: &str| {
+        let adapter = Adapter::Debugpy(tool(&[&format!("stopped:{details}")]), None);
+        User::launch(adapter, program()).ok().unwrap().wait_for_stop().1
+    };
+    assert_eq!(python(r#"{"reason":"exception","text":"KeyError","description":"'a'"}"#), "KeyError: 'a'");
+    assert_eq!(python(r#"{"reason":"exception","text":"MyError","description":""}"#), "MyError");
+    assert_eq!(python(r#"{"reason":"exception"}"#), "exception");
+    let lldb = |tricks: &[&str]| launch(tricks).wait_for_stop().1;
+    assert_eq!(lldb(&[]), "signal SIGSEGV");
+    // The fake adapter gives the place of a panic the number 9.
+    let at = |number| format!(r#"stopped:{{"reason":"breakpoint","hitBreakpointIds":[{number}]}}"#);
+    assert!(lldb(&[&at(9)]).starts_with("a panic"));
+    assert_eq!(lldb(&[&at(1)]), "breakpoint");
+    assert_eq!(lldb(&[&at(9), "setFunctionBreakpoints:refuse"]), "breakpoint");
 }
 
 #[test]

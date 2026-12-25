@@ -92,6 +92,17 @@ impl Adapter {
         }
     }
 
+    /// The request that makes the program pause at an error that it does not handle itself. A crash always pauses it.
+    ///
+    /// lldb-dap has no word for a panic of Rust, but every panic goes through this function, after its message was printed. A
+    /// panic that the program catches does so too.
+    pub(crate) fn errors_request(&self) -> (&'static str, Value) {
+        match self {
+            Self::Debugpy(..) | Self::JsDebug(_) => ("setExceptionBreakpoints", json!({ "filters": ["uncaught"] })),
+            Self::Lldb(_) => ("setFunctionBreakpoints", json!({ "breakpoints": [{ "name": "rust_panic" }] })),
+        }
+    }
+
     /// The request that ends the program. js-debug never answers `disconnect`. It also deletes its files in the temporary folder now,
     /// which it could not do if we just killed it.
     pub(crate) fn stop_request(&self) -> (&'static str, Value) {

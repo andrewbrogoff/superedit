@@ -4,6 +4,7 @@
 //! Each argument `COMMAND:TRICK` makes it misbehave whenever it is sent that command. `program:ADDRESS` gives it a real
 //! program to debug. The adapter and then the program connect to that address, so that a test can see when each is gone.
 //! `pid:NUMBER` makes it report that number instead.
+//! `stopped:DETAILS` is what it says about the first stop, as JSON.
 //! `helper:ADDRESS` starts another program in the adapter's process group, and says nothing of it.
 //! `configurationDone:late` refuses the launch, and starts the program all the same.
 //! `startDebugging:accept` means that this request, which only js-debug may make, will not be refused.
@@ -112,7 +113,10 @@ pub fn main() {
                 let pid = tricks.get("pid").map_or(0, |pid| pid.parse().unwrap());
                 let pid = tricks.get("program").map_or(pid, |address| start(address, true));
                 event("process", json!({ "systemProcessId": pid }));
-                event("stopped", json!({ "reason": "exception", "description": "signal SIGSEGV", "threadId": 7 }));
+                let crash = json!({ "reason": "exception", "description": "signal SIGSEGV" });
+                let mut stop = tricks.get("stopped").map_or(crash, |details| serde_json::from_str(details).unwrap());
+                stop["threadId"] = 7.into();
+                event("stopped", stop);
             }
             "continue" | "next" | "stepIn" | "stepOut" => {
                 event("stopped", json!({ "reason": command, "description": "more", "threadId": 7 }));
@@ -134,6 +138,7 @@ fn answer(command: &str, arguments: &Value) -> Value {
                 .map(|(index, asked)| json!({ "id": index, "verified": index == 1, "line": asked["line"] }));
             json!({ "breakpoints": places.collect::<Vec<_>>() })
         }
+        "setFunctionBreakpoints" => json!({ "breakpoints": [{ "id": 9, "verified": true, "line": 1 }] }),
         "stackTrace" => json!({ "stackFrames": [{ "id": 1, "name": "main", "line": 0, "source": { "path": "/a" } }] }),
         "scopes" => json!({ "scopes": [{ "name": "Locals", "variablesReference": 1 }] }),
         "variables" => json!({ "variables": [{ "name": "x", "value": "1", "variablesReference": 0 }] }),
