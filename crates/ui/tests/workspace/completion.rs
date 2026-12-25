@@ -520,12 +520,48 @@ fn a_suggestion_can_change_what_is_before_the_name() {
 }
 
 #[test]
-fn other_carets_follow_if_the_import_replaces_something() {
-    let (fake, mut screen) = open("import a\npri\npri");
-    screen.press("ctrl ctrl-up ctrl-space");
-    let edits = vec![edit(0, (7, 8), "a, print"), edit(1, (0, 3), "print")];
-    fake.answer(Ok(Response::Completions(vec![Completion { edits, ..suggestion(1, (0, 3), "print") }])), &mut screen);
-    screen.press("enter").shows("import a, print\nprint\nprint").press("ctrl-z").shows("import a\npri\npri");
+fn other_carets_follow_if_only_the_name_and_an_import_change() {
+    for (text, keys, line, edits, after) in [
+        (
+            "import a\npri\npri",
+            "ctrl ctrl-up",
+            1,
+            vec![edit(0, (7, 8), "a, print"), edit(1, (0, 3), "print")],
+            "import a, print\nprint\nprint",
+        ),
+        (
+            "pri\npri",
+            "ctrl ctrl-up",
+            0,
+            vec![edit(0, (0, 0), "import a\n"), edit(0, (0, 3), "print")],
+            "import a\nprint\nprint",
+        ),
+        // These would leave a half of the change at the other caret.
+        (
+            "pri()\npri()",
+            "home right right ctrl ctrl-up",
+            0,
+            vec![edit(0, (0, 3), "print()"), edit(0, (3, 5), "")],
+            "print()\npri()",
+        ),
+        (
+            "pri\npri",
+            "up left ctrl ctrl-down",
+            1,
+            vec![edit(1, (0, 3), "print"), edit(1, (3, 3), "()")],
+            "pri\nprint()",
+        ),
+        ("Pri\nPri", "ctrl ctrl-up", 0, vec![edit(0, (0, 1), "p"), edit(0, (3, 3), "nt")], "print\nPri"),
+    ] {
+        let (fake, mut screen) = open(text);
+        screen.press(keys).press("ctrl-space");
+        assert_eq!(fake.questions()[0].0.point.line, line);
+        fake.answer(
+            Ok(Response::Completions(vec![Completion { edits, ..suggestion(0, (0, 3), "print") }])),
+            &mut screen,
+        );
+        screen.press("enter").shows(after).press("ctrl-z").shows(text);
+    }
 }
 
 proptest! {
