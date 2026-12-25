@@ -40,6 +40,7 @@ impl Workspace {
         self.active = index;
         self.focus_document(window, cx);
         self.tabs_scroll.scroll_to_item(index);
+        self.git_changed(cx);
         cx.notify();
     }
 

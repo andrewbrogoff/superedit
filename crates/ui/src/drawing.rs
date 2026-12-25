@@ -43,7 +43,7 @@ pub(crate) struct Screen {
     pub line_height: Pixels,
     /// The version of the text that was drawn.
     version: u64,
-    rows: Vec<Row>,
+    pub rows: Vec<Row>,
     /// How far the text is scrolled sideways.
     left: Pixels,
 }
@@ -57,7 +57,7 @@ pub(crate) struct Row {
     pub line: Line,
     /// The offset after its last byte.
     end: usize,
-    top: Pixels,
+    pub top: Pixels,
 }
 
 impl Row {
@@ -207,6 +207,7 @@ impl Editor {
         let theme = theme(cx);
         if !self.document.is_field() {
             self.paint_line_numbers(bounds, theme, window, cx);
+            self.paint_changed_lines(theme, window);
         }
         window.with_content_mask(Some(ContentMask { bounds: self.screen.area }), |window| {
             self.paint_selections(theme, window);

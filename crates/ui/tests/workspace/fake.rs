@@ -2,11 +2,14 @@
 //!
 //! It keeps the rules of the real one. One worker reads and writes files in the order asked. Another looks at what changed. Each
 //! sends its own messages in order, but nothing is said about the order between the two. Its disk is a list of texts.
+//!
+//! A third worker is Git. It answers what the test has put into a [`Repo`], and changes nothing there by itself.
 
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    Entry, Event, Failure, LanguageAsk, Outbox, Place, Request, Response, Snapshot, Stamp, ToBackend, ToUi,
+    Entry, Event, Failure, GitRequest, LanguageAsk, LineChange, Outbox, Place, Request, Response, Snapshot, Stamp,
+    ToBackend, ToUi,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -51,6 +54,18 @@ pub struct State {
     pub overwritten: Vec<(String, String)>,
     /// Every text that a save has put into a file, or found there already.
     pub saved: BTreeSet<String>,
+    /// What Git says. `None` if the folder is in no repository.
+    pub repo: Option<Repo>,
+    /// Lets all requests to Git wait, as behind a commit with a slow hook.
+    pub git_waits: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Repo {
+    /// The lines that changed in each file, by its path.
+    pub changed_lines: BTreeMap<String, Vec<LineChange>>,
+    /// Git says this to everything.
+    pub failure: Option<Failure>,
 }
 
 struct Running {
@@ -60,6 +75,7 @@ struct Running {
     file_work: VecDeque<(u64, Request)>,
     /// The questions for a language server, until the test answers them.
     questions: VecDeque<(u64, Place, LanguageAsk)>,
+    git_work: VecDeque<(u64, GitRequest)>,
     /// What the watcher has to look at. `None` until a folder is open.
     changed: Option<BTreeSet<String>>,
     /// Each with the path that it is about.
@@ -103,6 +119,7 @@ impl Fake {
                 send,
                 file_work: VecDeque::new(),
                 questions: VecDeque::new(),
+                git_work: VecDeque::new(),
                 changed: None,
                 from_files: VecDeque::new(),
                 from_watcher: VecDeque::new(),
@@ -119,7 +136,12 @@ impl Fake {
     /// The same, for a window that is not a [`Screen`]. `let_work` lets the interface do everything it can.
     pub fn work_with(&self, mut let_work: impl FnMut()) {
         let_work();
-        while self.take_messages() | self.do_file_work() | self.look_for_changes() | self.tell(true) | self.tell(false)
+        while self.take_messages()
+            | self.do_file_work()
+            | self.do_git_work()
+            | self.look_for_changes()
+            | self.tell(true)
+            | self.tell(false)
         {
             let_work();
         }
@@ -140,6 +162,8 @@ impl Fake {
                     running.from_watcher.push_back(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else if let Request::Language { at, ask } = body {
                     running.questions.push_back((*id, at.clone(), ask.clone()));
+                } else if let Request::Git(request) = body {
+                    running.git_work.push_back((*id, request.clone()));
                 } else {
                     running.file_work.push_back((*id, body.clone()));
                 }
@@ -165,6 +189,32 @@ impl Fake {
         };
         state.running.as_mut().unwrap().from_files.push_back((path, ToUi::Response { id, result }));
         true
+    }
+
+    /// Asks Git one thing, and says at once what it answered.
+    pub fn do_git_work(&self) -> bool {
+        let state = &mut *self.state();
+        let Some(running) = state.running.as_mut().filter(|_| !state.git_waits) else { return false };
+        let Some((id, request)) = running.git_work.pop_front() else { return false };
+        let result = state.repo.as_ref().map_or(Err(no_repository()), |repo| repo.answer(request));
+        let _ = running.send.try_send(ToUi::Response { id, result });
+        true
+    }
+
+    /// Changes what Git says, and lets the window know that something has changed.
+    pub fn change_repo(&self, screen: &mut Screen, change: impl FnOnce(&mut Repo)) {
+        change(self.state().repo.get_or_insert_default());
+        self.say(Event::GitChanged, screen);
+        self.settle(screen);
+    }
+
+    /// Does everything there is to do, also what waits for a pause.
+    pub fn settle(&self, screen: &mut Screen) {
+        for _ in 0..2 {
+            self.work(screen);
+            screen.wait(100);
+        }
+        self.work(screen);
     }
 
     /// Looks at each file that changed, and notes what to say about it.
@@ -318,6 +368,25 @@ impl State {
             Some(text) => self.disk.insert(path, text),
             None => self.disk.remove(&path),
         };
+    }
+}
+
+/// What the backend says about a folder that is in no repository.
+pub fn no_repository() -> Failure {
+    Failure::Unsupported(format!("{FOLDER} is not in a Git repository."))
+}
+
+impl Repo {
+    fn answer(&self, request: GitRequest) -> Result<Response, Failure> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        match request {
+            GitRequest::ChangedLines { path } => {
+                Ok(Response::ChangedLines(self.changed_lines.get(&path).cloned().unwrap_or_default()))
+            }
+            other => panic!("nothing asks for this yet: {other:?}"),
+        }
     }
 }
 

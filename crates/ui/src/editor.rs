@@ -7,6 +7,7 @@
 //! Every edit ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse and
 //! what selects a large part of the text do not, because there the view should stay where it is.
 
+use crate::changed_lines::ChangedLines;
 use crate::document::Document;
 use crate::drawing::{self, Screen};
 use crate::font::code_font;
@@ -66,6 +67,8 @@ pub struct Editor {
     pub(crate) drag: Option<Drag>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
+    /// `None` as long as Git has not said it.
+    pub(crate) changed_lines: Option<ChangedLines>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -118,6 +121,7 @@ impl Editor {
             screen: Screen::default(),
             drag: None,
             marks: Vec::new(),
+            changed_lines: None,
         };
         editor.parse(cx);
         editor

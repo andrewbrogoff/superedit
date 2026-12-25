@@ -13,6 +13,7 @@ mod keyboard;
 mod keys;
 mod languages;
 mod late;
+mod marks;
 mod panel;
 #[path = "../shared/picture.rs"]
 mod picture;

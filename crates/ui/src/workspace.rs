@@ -12,6 +12,7 @@ use crate::backend::{Asked, Backend};
 use crate::completion::Wishes;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Typed};
+use crate::git::Git;
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
@@ -50,6 +51,7 @@ pub struct Workspace {
     pub(crate) trusted: Option<bool>,
     pub(crate) tree: Tree,
     pub(crate) problems: Problems,
+    pub(crate) git: Git,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -125,6 +127,13 @@ impl Workspace {
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
+        // Not everything that Git may answer differently is told by the backend, such as a commit in a submodule.
+        cx.observe_window_activation(window, |workspace, window, cx| {
+            if window.is_window_active() {
+                workspace.git_changed(cx);
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("superedit"); // Until a folder is open.
@@ -140,6 +149,7 @@ impl Workspace {
             trusted: None,
             tree: Tree::new(cx),
             problems: Problems::new(cx),
+            git: Git::default(),
             lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
@@ -366,6 +376,8 @@ impl Workspace {
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
                 workspace.user_acted(); // Input methods write without a key.
+            } else {
+                workspace.git_changed(cx);
             }
             workspace.sync_later(cx);
             workspace.watch_journals(cx);
@@ -539,6 +551,7 @@ impl Workspace {
                 }
             }
             Ok(_) => {
+                self.git_changed(cx);
                 // A save that began before a rename has not written the new name.
                 if !editor.read(cx).document.is_unsaved() {
                     self.renamed.retain(|id| *id != editor.entity_id());
@@ -663,6 +676,7 @@ fn real_folder(folder: &Path) -> PathBuf {
 impl Workspace {
     /// Something happened to a file, or to the folder that holds it.
     pub(crate) fn file_changed(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
+        self.git_changed(cx);
         self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
@@ -691,6 +705,7 @@ impl Workspace {
 
     /// Reads everything on the screen again, because changes may have been missed.
     pub(crate) fn look_at_everything(&mut self, cx: &mut Context<Self>) {
+        self.git_changed(cx);
         self.list_folders(cx);
         for editor in self.editors.clone() {
             self.look(&editor, cx);

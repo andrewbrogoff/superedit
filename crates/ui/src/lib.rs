@@ -8,6 +8,7 @@
 
 mod backend;
 mod button;
+mod changed_lines;
 mod commands;
 mod completion;
 mod definition;
@@ -15,6 +16,7 @@ mod document;
 mod drawing;
 mod editor;
 mod font;
+mod git;
 mod highlight;
 mod icon;
 mod input;
