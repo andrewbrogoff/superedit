@@ -18,7 +18,11 @@ Rules for all of it:
 - What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its two buttons.
 - Every command on a key that a desktop may keep for itself also has a button.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint.
-- Not planned: a settings screen, choosing a keymap, colours made by the user, bold code, panels that are still empty.
+- Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
+  Marks that say how well code was checked get a narrow column between the two in phase 3. Until then there is no empty space for it.
+- A triangle that points to the right always means that something runs. One that points up means that something is wrong.
+- A message says in plain words what happened, and then the technical name.
+- Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
 
 ## Shortcuts
 

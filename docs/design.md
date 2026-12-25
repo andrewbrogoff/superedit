@@ -2,7 +2,7 @@
 
 Status: approved. In round 7 all three council members scored it 9.9.
 The [spec](spec.md) says what to build. This document says how, and why where the choice was contested.
-It describes the first build. [plan.md](plan.md) says what else comes before the release, and wins where the two differ.
+It describes the first build. [plan.md](plan.md) says what comes after it, and wins where the two differ.
 
 ## 1. Scope
 
@@ -17,7 +17,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
-Out: findings and index (steps 2 and 4, so those crates are not created), the FastAPI prototype (it gates step 4),
+Out: findings and index (phases 3 and 5, so those crates are not created), the FastAPI prototype (it gates phase 5),
 terminal, searching the contents of a project, colour themes made by the user, colours for code embedded in HTML, settings screen, soft wrap, split panes,
 line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 

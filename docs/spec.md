@@ -11,10 +11,26 @@ Rust: rust-analyzer. C/C++: clangd + clang-tidy. Zig: ZLS (version must match Zi
 Zed GPL code may be reused if copyright and license notices are kept and provenance is recorded.
 
 ## Build path
-1. Editor shell  2. Safety checks into one findings list  3. Terminal (project search moved to step 1 on 2026-12-24)
-4. Shared index  5. Python to JS types and cross-language rename  6. Wider linking
+Since 2026-12-24 there are six phases. [plan.md](plan.md) says what comes in each, in which order, and when it is done.
 
-### Step 1 milestones (all pass on Linux, macOS and Windows)
+| Phase | Theme |
+| --- | --- |
+| 1 | The editor shell: editing, language servers, Git and debugging |
+| 2 | Comfortable every day: terminal, tests, local history, tools for agents and the basics. The first public release comes after it |
+| 3 | Shows its evidence: one findings list, sanitizers, whether tests notice mistakes, reviewing the work of agents |
+| 4 | Safe by default: what wants to run in a folder, scanning, secrets, limits for agents |
+| 5 | Understands everything: the index, links between languages, web requests, fuzzing |
+| 6 | Goes deep: an isolated backend, programs without source, proofs |
+
+### What superedit promises its users
+- Nothing from a folder runs because it was opened. Only the user decides whom to trust, never an agent, a tool or a file in the folder.
+- It never sounds more certain than its evidence. "Not checked" is an honest answer, and an empty list says who was asked.
+- Nothing leaves the computer without the user knowing. There is no account.
+- It does not interrupt while the user types, and checks never slow typing down.
+- AI suggests, tools prove, the user decides. Everything in the editor works without AI, and what an AI thinks never counts as proof.
+- New things appear in familiar places: beside the line numbers, in the list of problems, in the comparison.
+
+### Phase 1 milestones (all pass on Linux, macOS and Windows)
 | Milestone | Build | Done when |
 | --- | --- | --- |
 | 1 Foundation | Cargo workspace, empty GPUI window, automated builds | Every commit builds and opens a window on all three systems |
@@ -25,20 +41,20 @@ Zed GPL code may be reused if copyright and license notices are kept and provena
 | 6 Git | Diff view, staging, commits | Part of a file can be staged and committed |
 | 7 Debugger | Breakpoints, stepping, variables via debug adapters | A breakpoint stops in Python, JS, Rust, C, C++ and Zig |
 
-### Step 2 findings
+### Phase 3 findings
 Merge duplicate reports from different tools. Confidence: confirmed when a bug happened in a real run, likely when only static analysis found it.
 Explain where memory was created, freed and misused. New-code focus: old findings stay visible, only new ones block a commit.
 Sources: clangd, clang-tidy, Clang lifetime analysis, ASan/UBSan/TSan, Clippy, Miri, Zig checked builds. Windows: only ASan natively; TSan through WSL.
 
 ## Crates
 app (start, wiring), ui (GPUI views), text (buffer, undo, selections; no interface code), protocol (interface/backend messages),
-backend (files, projects, background work), lsp, dap, git, findings (step 2), index (step 4).
+backend (files, projects, background work), lsp, dap, git, findings (phase 3), index (phase 5).
 
 ## Working rules
 One crate, a short spec and a passing test per task. Text and protocol tests first. AGENTS.md holds crate rules, commands and style.
 `unsafe` is banned in every crate by default; exceptions reviewed by hand. Protocol changes get extra review. Record borrowed Zed code.
 
-## Prototype before step 4
+## Prototype before phase 5
 A Rust command line tool that reads a FastAPI app and works out each response shape, reads the JS calling those endpoints,
 and reports fields the JS uses that the API does not return. Go ahead with the index only if it finds real mismatches with few false alarms.
 
@@ -62,7 +78,8 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
 - When a language server cannot see the whole project, a rename still runs, with a clear warning that other files were not checked and how to fix that.
 - clangd's stale index after a header's type alias changes is an accepted, documented limit. The index is not rebuilt for it.
 - superedit is familiar to people who come from JetBrains' tools, but has a look of its own: three themes to choose from, each dark and light (2026-12-24). [look.md](look.md) says how.
-- Searching the whole project is part of the first release. The terminal stays in step 3 (2026-12-24).
+- The first public release comes after phase 2. Before that, the owner switches to superedit for daily work, and needs four things for it first:
+  the terminal, the test runner, local history and the tools for agents. Searching the whole project is part of phase 2 as well (2026-12-24).
 - Typing never waits for the disk. If the interface itself crashes, the last letters can be lost: those of the last 50 ms, or, while the disk is stuck, all since 50 ms before that began (2026-12-24).
 - Installers are signed only with what is free, so the macOS version has no certificate from Apple (2026-12-24).
 - The licence is GPL 3.0 or later. If a dependency or borrowed code does not comply with it or with these rules, we write our own.
