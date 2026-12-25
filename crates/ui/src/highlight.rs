@@ -192,19 +192,18 @@ impl Highlighter {
         let tree = read_now.as_ref().or(self.tree.as_ref())?;
         let mut comments = Vec::new();
         let mut embedded = Vec::new();
-        for node in outermost(tree, first.start..last.end, &["comment", "script_element", "style_element"]) {
-            let language = match node.kind() {
-                "comment" => {
-                    comments.push(node.byte_range());
-                    continue;
-                }
-                "script_element" => Language::JavaScript,
-                _ => Language::Css,
-            };
-            // It is missing in an empty element.
-            let Some(code) = node.children(&mut node.walk()).find(|child| child.kind() == "raw_text") else { continue };
-            let code = code.byte_range();
-            if language == Language::Css {
+        for node in outermost(tree, first.start..last.end, &["comment", "raw_text"]) {
+            if node.kind() == "comment" {
+                comments.push(node.byte_range());
+                continue;
+            }
+            // By the name in the start tag, because there is no element before the end tag is typed.
+            let name =
+                node.prev_sibling().and_then(|tag| tag.named_child(0)).and_then(|name| buffer.slice(name.byte_range()));
+            let is_style = name.is_some_and(|name| name.eq_ignore_ascii_case("style"));
+            let language = if is_style { Language::Css } else { Language::JavaScript };
+            let code = node.byte_range();
+            if is_style {
                 let tree = language.parse(&buffer.slice(code.clone())?, None);
                 let inside =
                     outermost(&tree, 0..code.len(), &["comment"]).into_iter().map(|comment| comment.byte_range());
@@ -263,12 +262,12 @@ fn outermost<'tree>(tree: &'tree Tree, part: Range<usize>, kinds: &[&str]) -> Ve
     let mut cursor = tree.walk();
     loop {
         let node = cursor.node();
-        let is_wanted = kinds.contains(&node.kind());
-        if node.end_byte() > part.start && is_wanted {
-            found.push(node);
-        }
-        if node.end_byte() > part.start && !is_wanted && cursor.goto_first_child() {
-            continue;
+        if node.end_byte() > part.start {
+            if kinds.contains(&node.kind()) {
+                found.push(node);
+            } else if cursor.goto_first_child() {
+                continue;
+            }
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {

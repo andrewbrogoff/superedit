@@ -315,7 +315,7 @@ impl Buffer {
         let word_of = |selection: &Selection| {
             let range = selection.range();
             // One word can be megabytes long and hold many carets.
-            if range.start < last.start || last.end < range.start || last.is_empty() {
+            if last.end < range.start || last.is_empty() {
                 last = word(&self.text, range.start);
             }
             Some(last.clone()).filter(|word| !word.is_empty() && range.end <= word.end)

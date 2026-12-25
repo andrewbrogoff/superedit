@@ -101,13 +101,11 @@ impl Editor {
     /// Drops the selection that was added last. The one before it is then the last, because they were found from top to bottom.
     pub(crate) fn drop_occurrence(&mut self, _: &keys::DropOccurrence, _: &mut Window, cx: &mut Context<Self>) {
         let mut selections = self.document.selections().to_vec();
-        if selections.len() > 1 {
-            let last = self.lead.min(selections.len() - 1);
-            selections.remove(last);
-            self.lead = last.checked_sub(1).unwrap_or(usize::MAX); // The last one, see `Editor::lead`.
-            self.select(selections);
-            self.moved(cx);
-        }
+        let last = self.lead.min(selections.len() - 1);
+        selections.remove(last);
+        self.lead = last.checked_sub(1).unwrap_or(usize::MAX); // The last one, see `Editor::lead`.
+        self.select(selections); // The only one stays, because an empty list changes nothing.
+        self.moved(cx);
     }
 
     /// Makes each selection reach over the next larger part of the code.

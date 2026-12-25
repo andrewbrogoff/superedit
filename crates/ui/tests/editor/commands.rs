@@ -102,6 +102,14 @@ fn a_comment_in_a_style_of_a_page_counts_too() {
     check("<style>\n/* a\nb|\n*/\n</style>", "<style>\n/* a\nb|\n*/\n</style>");
     check("<style>\n/* a */\n[b {}|\n</style>", "<style>\n/* a */\n/* [b {} */|\n</style>");
     check("<style></style>\n<style>\n/* a\nb|\n*/</style>", "<style></style>\n<style>\n/* a\nb|\n*/</style>");
+    check("<style>\n[b {}|\n/* a */\n</style>", "<style>\n/* [b {} */|\n/* a */\n</style>");
+    // The second comment, and one that is deeper in the page than the one before it.
+    let two = "<div><!-- a --></div>\n<style>\na {}\n/* b */\nc {}\n/* d\ne|\n*/\n</style>";
+    check(two, two);
+    check("<p><!-- a --></p>\n<!-- b\nc|\n-->", "<p><!-- a --></p>\n<!-- b\nc|\n-->");
+    // The end tag is not typed yet.
+    check("<STYLE>\n[b {}|", "<STYLE>\n/* [b {} */|");
+    check("<script>\n[b()|", "<script>\n// [b()|");
     // The end sign would be outside of the style.
     check("<style>\nb {}|</style>", "<style>\nb {}|</style>");
 }
