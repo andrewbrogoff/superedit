@@ -45,6 +45,9 @@ impl Editor {
     }
 
     fn click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(line) = self.screen.number_at(event.position, window).filter(|_| !self.document.is_field()) {
+            return self.toggle_breakpoint(line, cx);
+        }
         self.start_drag(event, cx);
         if event.modifiers == Modifiers::secondary_key(cx) {
             self.drag = None;

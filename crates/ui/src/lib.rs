@@ -7,6 +7,7 @@
 //! itself, and what keeps it from being lost, is in a [`Document`].
 
 mod backend;
+mod breakpoints;
 mod button;
 mod commands;
 mod completion;

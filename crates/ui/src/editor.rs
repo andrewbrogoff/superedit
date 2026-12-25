@@ -7,6 +7,7 @@
 //! Every edit ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse and
 //! what selects a large part of the text do not, because there the view should stay where it is.
 
+use crate::breakpoints::Moves;
 use crate::document::Document;
 use crate::drawing::{self, Screen};
 use crate::font::code_font;
@@ -66,6 +67,8 @@ pub struct Editor {
     pub(crate) drag: Option<Drag>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
+    /// The first letter of each line with a breakpoint.
+    pub(crate) breakpoints: Vec<usize>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -118,6 +121,7 @@ impl Editor {
             screen: Screen::default(),
             drag: None,
             marks: Vec::new(),
+            breakpoints: Vec::new(),
         };
         editor.parse(cx);
         editor
@@ -146,6 +150,7 @@ impl Editor {
                 highlighter.follow(&change);
             }
             self.marks.retain_mut(|mark| mark.follow(&change.edits));
+            Moves::new(&change, &self.document).follow_all(&mut self.breakpoints);
             self.parse(cx);
             cx.emit(Edited(change));
         }
@@ -563,6 +568,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::toggle_breakpoint_here))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(Self::scroll))

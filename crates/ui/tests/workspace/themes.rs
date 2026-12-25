@@ -62,6 +62,7 @@ impl Window {
                 "alt-insert" if cfg!(target_os = "macos") => "cmd-n",
                 "alt-1" if cfg!(windows) => "alt-1->1", // The one above the letters has a character there.
                 "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
+                "ctrl-f8" if cfg!(target_os = "macos") => "cmd-f8",
                 _ => key,
             };
             self.studio.take_picture(self.handle); // Keys go to what was drawn last.
@@ -101,9 +102,9 @@ impl Window {
         self.studio.cx.run_until_parked();
     }
 
-    /// Goes from the question to a window with a coloured, unsaved document, a chosen file in the tree, and lines at the bottom.
+    /// Goes from the question to a window with a coloured, unsaved document that has a breakpoint, a chosen file in the tree, and lines at the bottom.
     fn fill(&mut self) {
-        self.press("escape down down enter x alt-1 down enter down");
+        self.press("escape down down enter x ctrl-f8 alt-1 down enter down");
     }
 
     fn point_at(&mut self, position: Point<Pixels>) {

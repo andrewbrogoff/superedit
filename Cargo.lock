@@ -5851,6 +5851,7 @@ dependencies = [
  "protocol",
  "serde",
  "serde_json",
+ "similar",
  "text",
  "tree-sitter",
  "tree-sitter-c",

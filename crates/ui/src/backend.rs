@@ -72,6 +72,10 @@ pub(crate) enum Asked {
         path: String,
     },
     Save(EntityId),
+    /// A file without a tab that has breakpoints, because it may have changed.
+    Closed {
+        path: String,
+    },
     /// Something that a single task waits for.
     Once(oneshot::Sender<Result<Response, Failure>>),
 }
@@ -176,7 +180,7 @@ impl Workspace {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
-            Asked::OpenFolder | Asked::List { .. } | Asked::Save(_) | Asked::Once(_) => {}
+            Asked::OpenFolder | Asked::List { .. } | Asked::Save(_) | Asked::Closed { .. } | Asked::Once(_) => {}
         }
     }
 
@@ -233,6 +237,7 @@ impl Workspace {
                     self.save_was_answered(&editor, result, window, cx);
                 }
             }
+            Asked::Closed { path } => self.closed_file_was_read(&path, result),
             Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
         }
     }

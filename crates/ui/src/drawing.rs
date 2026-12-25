@@ -9,8 +9,9 @@ use crate::line::{Line, Look, column_width};
 use crate::problems::Mark;
 use crate::theme::{Theme, theme};
 use gpui::{
-    Bounds, Canvas, ContentMask, Context, ElementInputHandler, Entity, MouseButton, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, UnderlineStyle, Window, canvas, fill, point, prelude::*, px, rgb, size,
+    Bounds, Canvas, ContentMask, Context, CursorStyle, ElementInputHandler, Entity, Hitbox, HitboxBehavior,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, UnderlineStyle, Window, canvas, fill, point, prelude::*,
+    px, rgb, size,
 };
 use std::ops::Range;
 use text::Selection;
@@ -32,6 +33,10 @@ const GUTTER_COLUMNS: usize = 3;
 
 /// How far above the lower end of a line the wavy line under a problem starts.
 const WAVE: Pixels = px(4.0);
+
+/// How far the mark of a breakpoint reaches beyond the number of its line, and how far it stays away from the lines above and below.
+const MARK_MARGIN: Pixels = px(4.0);
+const MARK_GAP: Pixels = px(2.0);
 
 const CARET_WIDTH: Pixels = px(2.0);
 
@@ -73,6 +78,13 @@ impl Screen {
         ((self.area.size.height / self.line_height) as u32).max(1)
     }
 
+    /// The line whose number is at a place.
+    pub fn number_at(&self, place: Point<Pixels>, window: &Window) -> Option<u32> {
+        let is_beside = |row: &&Row| row.top <= place.y && place.y < row.top + self.line_height;
+        let is_number = place.x < self.area.left() - column_width(window);
+        self.rows.iter().find(is_beside).filter(|_| is_number).map(|row| row.number)
+    }
+
     /// Returns the line at a height. Above and below the text it is the nearest line in view.
     pub fn row_at(&self, y: Pixels) -> Option<&Row> {
         self.rows.iter().find(|row| y < row.top + self.line_height).or(self.rows.last())
@@ -107,11 +119,16 @@ impl Code {
 }
 
 /// The element that shows the document.
-pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<()> {
+pub(crate) fn text_area(editor: Entity<Editor>) -> Canvas<Option<Hitbox>> {
     let painted = editor.clone();
     canvas(
         move |bounds, window, cx| editor.update(cx, |editor, cx| editor.lay_out(bounds, window, theme(cx))),
-        move |bounds, (), window, cx| painted.update(cx, |editor, cx| editor.paint(bounds, window, cx)),
+        move |bounds, numbers, window, cx| {
+            if let Some(numbers) = numbers {
+                window.set_cursor_style(CursorStyle::PointingHand, &numbers);
+            }
+            painted.update(cx, |editor, cx| editor.paint(bounds, window, cx));
+        },
     )
     .size_full()
 }
@@ -122,8 +139,8 @@ impl Editor {
         self.screen.version == self.document.version()
     }
 
-    /// Finds what is in view, and where.
-    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, theme: &Theme) {
+    /// Finds what is in view, and where. Returns the place of the line numbers, if there are any.
+    fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, theme: &Theme) -> Option<Hitbox> {
         let line_height = window.line_height();
         let column = column_width(window);
         let line_count = self.document.line_count();
@@ -162,6 +179,8 @@ impl Editor {
         }
         self.left = self.left.min(widest - area.size.width).max(px(0.0));
         self.screen.left = self.left;
+        let numbers = Bounds::from_corners(bounds.origin, point(area.left() - column, bounds.bottom()));
+        (columns > 0).then(|| window.insert_hitbox(numbers, HitboxBehavior::Normal))
     }
 
     fn lay_out_row(
@@ -247,10 +266,23 @@ impl Editor {
             window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(theme.caret_line)));
         }
         let right = self.screen.area.left() - column_width(window) * 2.0;
+        let breakpoints = self.breakpoints();
         for row in &self.screen.rows {
-            let colour = if row.number == current { theme.text } else { theme.line_number };
+            let has_breakpoint = breakpoints.contains(&row.number);
+            let colour = match row.number {
+                _ if has_breakpoint => theme.background,
+                number if number == current => theme.text,
+                _ => theme.line_number,
+            };
             let number = plain_line(&(row.number + 1).to_string(), colour, window);
-            number.paint(point(right - number.width(), row.top), window, cx);
+            let place = point(right - number.width(), row.top);
+            if has_breakpoint {
+                let start = place + point(-MARK_MARGIN, MARK_GAP);
+                let end = point(right + MARK_MARGIN, row.top + self.screen.line_height - MARK_GAP);
+                let mark = fill(Bounds::from_corners(start, end), rgb(theme.error));
+                window.paint_quad(mark.corner_radii(MARK_MARGIN));
+            }
+            number.paint(place, window, cx);
         }
     }
 

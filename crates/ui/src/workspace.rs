@@ -9,6 +9,7 @@
 //! So news may be late, repeated or wrong for a moment, and nothing on the screen flickers.
 
 use crate::backend::{Asked, Backend};
+use crate::breakpoints::Closed;
 use crate::completion::Wishes;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Typed};
@@ -29,7 +30,7 @@ use gpui::{
     prelude::*,
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
-use std::{io, path::Path, path::PathBuf, rc::Rc, time::Duration};
+use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc, time::Duration};
 use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
@@ -50,6 +51,8 @@ pub struct Workspace {
     pub(crate) trusted: Option<bool>,
     pub(crate) tree: Tree,
     pub(crate) problems: Problems,
+    /// The breakpoints of files without a tab, by path.
+    pub(crate) closed_breakpoints: BTreeMap<String, Closed>,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -140,6 +143,7 @@ impl Workspace {
             trusted: None,
             tree: Tree::new(cx),
             problems: Problems::new(cx),
+            closed_breakpoints: BTreeMap::new(),
             lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
@@ -359,7 +363,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<Editor> {
         let language = document.path().map_or(language, Language::of);
+        let breakpoints = self.take_breakpoints(&document);
         let editor = cx.new(|cx| Editor::new(document, language, cx));
+        editor.update(cx, |editor, _| editor.breakpoints = breakpoints);
         cx.subscribe(&editor, |workspace, editor, Edited(change), cx| {
             workspace.keep_way_back(editor.read(cx), &change.edits);
             // If the document only follows its file, there is still nothing to lose.
@@ -597,6 +603,7 @@ impl Workspace {
                         workspace.tell(format!("{path} is already open in another tab"), cx);
                     }
                     Some(path) => {
+                        workspace.closed_breakpoints.remove(&path); // This text replaces the one that had them.
                         editor.update(cx, |editor, cx| editor.set_path(path, cx));
                         workspace.save(&editor, window, cx);
                     }
@@ -664,6 +671,7 @@ impl Workspace {
     /// Something happened to a file, or to the folder that holds it.
     pub(crate) fn file_changed(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
         self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
+        self.look_at_closed(path, cx);
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
             let Some(own) = document.path() else { continue };
@@ -695,6 +703,7 @@ impl Workspace {
         for editor in self.editors.clone() {
             self.look(&editor, cx);
         }
+        self.look_at_closed("", cx);
     }
 }
 
@@ -750,6 +759,7 @@ impl Workspace {
         self.editors.remove(index);
         let had_keyboard =
             [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
+        self.keep_breakpoints(editor, cx);
         let path = editor.update(cx, |editor, _| {
             editor.document.discard();
             editor.document.path().map(String::from)

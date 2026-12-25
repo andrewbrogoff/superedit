@@ -162,6 +162,20 @@ impl Screen {
         self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().text())
     }
 
+    /// The lines with a breakpoint in the document in front.
+    #[track_caller]
+    pub fn breakpoints(&self) -> Vec<u32> {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).breakpoints())
+    }
+
+    /// Where the caret is in the document in front.
+    #[track_caller]
+    pub fn caret(&self) -> usize {
+        let editor =
+            self.workspace.read_with(&self.cx, |workspace, _| workspace.editor().expect("no document").clone());
+        editor.read_with(&self.cx, |editor, _| editor.buffer().selections()[0].head)
+    }
+
     /// The texts of all documents, in the order of the tabs.
     pub fn texts(&self) -> Vec<String> {
         self.cx.read(|cx| {

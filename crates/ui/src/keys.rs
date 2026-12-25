@@ -24,6 +24,7 @@ pub(crate) const QUESTION: &str = "Question";
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
+actions!(debugger, [ToggleBreakpoint]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
@@ -188,6 +189,7 @@ fn bind_editor_keys(cx: &mut App) {
     bind("ctrl-space", Complete, cx);
     bind("secondary-b", GoToDefinition, cx);
     bind("shift-f6", Rename, cx);
+    bind("secondary-f8", ToggleBreakpoint, cx);
 
     bind("secondary-d", Duplicate, cx);
     bind("secondary-/", CommentLines, cx);
@@ -205,6 +207,8 @@ fn bind_editor_keys(cx: &mut App) {
         bind("alt-shift-j", DropOccurrence, cx);
         bind("ctrl-w", ExtendSelection, cx);
         bind("ctrl-shift-w", ShrinkSelection, cx);
+        // KDE keeps Ctrl+F8 for itself.
+        bind("ctrl-8", ToggleBreakpoint, cx);
     }
 }
 
