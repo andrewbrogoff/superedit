@@ -10,7 +10,7 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The columns between one tab stop and the next.
-const TAB_COLUMNS: f32 = 4.0;
+pub(crate) const TAB_COLUMNS: f32 = 4.0;
 
 /// How to paint one character.
 #[derive(Clone, Copy, PartialEq)]

@@ -110,6 +110,16 @@ impl Editor {
         fake
     }
 
+    /// The same for several that are started at the same time, in any order.
+    #[track_caller]
+    pub fn servers(&mut self, names: &[&str]) -> Vec<Fake> {
+        let mut started = Vec::from_iter(names.iter().map(|_| self.silent_server()));
+        started.sort_by_key(|fake| names.iter().position(|name| *name == fake.name));
+        assert_eq!(Vec::from_iter(started.iter().map(|fake| &*fake.name)), names);
+        started.iter_mut().for_each(Fake::begin);
+        started
+    }
+
     pub fn path(&self, name: &str) -> String {
         text_of(&self.folder.join(name))
     }

@@ -25,7 +25,7 @@ Since 2026-12-24 there are six phases. [plan.md](plan.md) says what comes in eac
 ### What superedit promises its users
 - Nothing from a folder runs until the user has trusted that folder. The answer is remembered, so a trusted folder starts its tools again when it is opened,
   and those tools can run its build scripts and fetch the packages it names. The user can take the trust back. Only the user decides, never an agent, a tool or a file in the folder.
-- It never sounds more certain than its evidence. "Not checked" is an honest answer, and an empty list of problems says which tools have looked.
+- It never sounds more certain than its evidence. "Not checked" is an honest answer, and an empty list of problems says which tools report that there are none.
 - None of the user's code or text leaves the computer without the user knowing. superedit itself downloads nothing unasked: no tool, no model and no update.
   There is no account.
 - It does not interrupt while the user types, and checks never slow typing down.

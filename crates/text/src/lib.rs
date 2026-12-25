@@ -8,15 +8,19 @@
 //!
 //! Start at [`Buffer`], which is an open document. It is built from three files of small functions: `selection` keeps selections
 //! apart, `motion` finds where the caret goes, and `history` makes changes and takes them back. `lines` adds commands on whole lines.
+//!
+//! [`Printed`] stands apart: it makes plain text of what a program prints.
 
 mod buffer;
 mod history;
 mod lines;
 mod motion;
+mod printed;
 mod selection;
 
 pub use buffer::Buffer;
 pub use lines::CommentSigns;
+pub use printed::Printed;
 
 use serde::{Deserialize, Serialize};
 use std::ops::Range;

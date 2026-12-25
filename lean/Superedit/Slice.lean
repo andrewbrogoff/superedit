@@ -30,6 +30,18 @@ theorem slice_append_drop (list : List Nat) {start stop : Nat} (sorted : start �
   have cut := List.take_append_drop (stop - start) (list.drop start)
   rwa [List.drop_drop, Nat.add_sub_cancel' sorted] at cut
 
+/-- If a slice is two lists one after the other, each of them is a slice. -/
+theorem slice_of_append {list above below : List Nat} {start : Nat}
+    (both : slice list start (start + above.length + below.length) = above ++ below) :
+    slice list start (start + above.length) = above ∧
+      slice list (start + above.length) (start + above.length + below.length) = below := by
+  simp only [slice, List.drop_take, Nat.add_assoc, Nat.add_sub_cancel_left] at both
+  constructor
+  · have first := congrArg (List.take above.length) both
+    simpa [slice, List.drop_take, List.take_take] using first
+  · have second := congrArg (List.drop above.length) both
+    simpa [slice, List.drop_take, List.drop_drop] using second
+
 /-- Replacing `middle` by its place in the list leaves what is before and after it as it was. -/
 theorem replace_middle (before middle after new : List Nat) :
     (before ++ middle ++ after).take before.length ++ new

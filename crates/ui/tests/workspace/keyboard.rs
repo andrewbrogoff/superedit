@@ -1,16 +1,20 @@
 //! Lists, boxes and panels come and go, and many of them because of an answer that nobody waits for any more. After each step,
 //! something on the screen must have the keyboard.
 
-use crate::fake::{Fake, path, stamp};
+use crate::fake::{Fake, Repo, hunk, path, stamp};
 use crate::screen::empty_folder;
 use gpui::{ScrollDelta, ScrollEvent, point, px};
 use proptest::prelude::*;
 use protocol::{
-    Base, Completion, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Location, Place, Response, Severity, TextEdit,
+    Base, ChangeKind, Completion, DebugRequest, Diagnostic, Event, Failure, FileEdits, FileStatus, Frame, LanguageAsk,
+    Location, Place, Response, Severity, Side, TextEdit, Variable,
 };
 use text::Point;
 
-const KEYS: [&str; 20] = [
+const KEYS: [&str; 26] = [
+    "alt-0",
+    "ctrl-k",
+    "ctrl-enter",
     "x",
     "backspace",
     "enter",
@@ -24,6 +28,9 @@ const KEYS: [&str; 20] = [
     "ctrl-s",
     "alt-1",
     "alt-6",
+    "alt-5",
+    "f8",
+    "ctrl-f2",
     "shift-escape",
     "ctrl-tab",
     "ctrl-f4",
@@ -33,7 +40,11 @@ const KEYS: [&str; 20] = [
     "home",
 ];
 
-const PLACES: [&str; 18] = [
+const PLACES: [&str; 28] = [
+    "button:Commit",
+    "button:Stage all",
+    "change:Changes:a.py:M",
+    "output",
     "tree:a.py",
     "tree:b.py",
     "front:a.py",
@@ -46,6 +57,12 @@ const PLACES: [&str; 18] = [
     "new name",
     "button:Files",
     "button:Problems",
+    "button:Debug panel",
+    "button:Step into",
+    "button:Resume",
+    "stack",
+    "variables",
+    "printout",
     "button:Go back",
     "button:Save all",
     "button:Discard",
@@ -54,7 +71,7 @@ const PLACES: [&str; 18] = [
     "place of a problem",
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum Step {
     Press(&'static str),
     /// Clicks this, if it is there.
@@ -63,13 +80,41 @@ enum Step {
     Scroll,
     /// The language server answers the next question. There are a few answers to each.
     Answer(usize),
+    /// The debugged program starts if it can, and then this happens to it.
+    Debug(Event),
+    /// The debugger answers the next question.
+    Tell,
     /// A tool finds a problem in this file, or takes it back.
     Report(&'static str, bool),
     /// The backend does its work with files.
     Work,
     /// Another program writes the file. A text without unsaved changes follows it.
     Write(&'static str),
+    /// From now on, Git works or it does not.
+    Git(bool),
     BackendDies,
+}
+
+fn debug_events() -> Vec<Event> {
+    vec![
+        Event::DebugStarted { pid: None },
+        Event::Stopped { thread: 1, reason: "breakpoint".into() },
+        Event::Stopped { thread: 2, reason: "it is wrong".into() },
+        Event::Output { text: "a line\n".repeat(20) },
+        Event::DebugEnded { exit: Some(1) },
+    ]
+}
+
+/// What a debugger says about a program that is always in two functions.
+fn tell(request: &DebugRequest) -> Response {
+    let variable = |name: &str, reference| Variable { name: name.into(), value: "1".into(), reference };
+    let frame = |id, file| Frame { id, name: "main".into(), place: Some((path(file), 90)) };
+    match request {
+        DebugRequest::Stack { .. } => Response::Frames(vec![frame(1, "a.py"), frame(2, "b.py")]),
+        DebugRequest::Scopes { .. } => Response::Variables(vec![variable("Locals", 1)]),
+        DebugRequest::Variables { .. } => Response::Variables(vec![variable("x", 0), variable("y", 2)]),
+        _ => Response::Done,
+    }
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -83,7 +128,10 @@ fn step() -> impl Strategy<Value = Step> {
         8 => (0..4usize).prop_map(Step::Answer),
         2 => (file(), any::<bool>()).prop_map(|(file, is_there)| Step::Report(file, is_there)),
         6 => Just(Step::Work),
+        4 => prop::sample::select(debug_events()).prop_map(Step::Debug),
+        10 => Just(Step::Tell),
         1 => file().prop_map(Step::Write),
+        2 => any::<bool>().prop_map(Step::Git),
         1 => Just(Step::BackendDies),
     ]
 }
@@ -123,6 +171,10 @@ proptest! {
     fn something_always_has_the_keyboard(steps in prop::collection::vec(step(), 1..60)) {
         let text = "name\n".repeat(100);
         let fake = Fake::with_files(&[("a.py", &text), ("b.py", &text)]);
+        let changed = |name| FileStatus { path: path(name), staged: None, unstaged: Some(ChangeKind::Modified) };
+        let mut repo = Repo { files: vec![changed("a.py"), changed("b.py")], ..Repo::default() };
+        *repo.hunks(&path("a.py"), Side::Unstaged) = vec![hunk(0, 0, "-old\n+name"), hunk(9, 9, "+name")];
+        fake.state().repo = Some(repo);
         let mut screen = fake.open(&empty_folder("keyboard"));
         screen.double_click("tree:a.py");
         fake.work(&mut screen);
@@ -142,15 +194,28 @@ proptest! {
                         fake.answer(answer(&fake, question, which), &mut screen);
                     }
                 }
+                Step::Debug(event) => {
+                    screen.press("shift-f9").press("escape");
+                    fake.say(event, &mut screen);
+                }
+                Step::Tell => {
+                    if let Some(request) = fake.debugging().first() {
+                        fake.answer_debugging(Ok(tell(request)), &mut screen);
+                    }
+                }
                 Step::Report(file, is_there) => {
                     let place = Point { line: 0, utf16: 0 };
-                    let (message, source) = ("wrong".into(), "ty".into());
-                    let found = Diagnostic { start: place, end: place, severity: Severity::Error, message, source };
+                    let (message, source, code) = ("wrong".into(), "ty".into(), Some("a-rule".into()));
+                    let found = Diagnostic { start: place, end: place, severity: Severity::Error, message, source, code };
                     let items = is_there.then_some(found).into_iter().collect();
-                    fake.say(Event::Diagnostics { tool: "ty".into(), path: path(file), items }, &mut screen);
+                    fake.say(Event::Diagnostics { tool: "ty".into(), path: path(file), version: Some(1), items }, &mut screen);
                 }
                 Step::Work => fake.work(&mut screen),
                 Step::Write(file) => fake.write(file, Some(&format!("{count}\n{text}"))),
+                Step::Git(works) => {
+                    let failure = (!works).then(|| Failure::Failed("a hook says no".into()));
+                    fake.change_repo(&mut screen, |repo| repo.failure = failure);
+                }
                 Step::BackendDies => {
                     fake.end(&mut screen);
                     if screen.sees("button:Restart") {

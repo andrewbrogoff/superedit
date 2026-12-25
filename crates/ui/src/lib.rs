@@ -7,14 +7,24 @@
 //! itself, and what keeps it from being lost, is in a [`Document`].
 
 mod backend;
+mod bar;
+mod breakpoints;
 mod button;
+mod changed_lines;
+mod changes;
 mod commands;
+mod commit;
+mod compared;
 mod completion;
+mod debug_panel;
+mod debugger;
 mod definition;
+mod differences;
 mod document;
 mod drawing;
 mod editor;
 mod font;
+mod git;
 mod highlight;
 mod icon;
 mod input;
@@ -22,10 +32,15 @@ mod keys;
 mod line;
 mod mouse;
 mod notice;
+mod output;
 mod panel;
+mod paused;
 mod popup;
+mod printout;
 mod problems;
 mod rename;
+mod staging;
+mod starting;
 mod state_file;
 mod status;
 mod tabs;
@@ -35,6 +50,7 @@ mod tools;
 mod tree;
 mod trust;
 mod workspace;
+mod wrap;
 
 pub use document::{Document, Store};
 pub use editor::Editor;

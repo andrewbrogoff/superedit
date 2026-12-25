@@ -45,7 +45,8 @@ pub enum ToUi {
 pub struct Snapshot {
     /// The document's path.
     pub path: String,
-    /// Rises with every edit, so an answer about older text can be recognised.
+    /// Rises with every edit, so an answer about older text can be recognised. In a save it only names the text, and Undo can bring an
+    /// earlier name back.
     pub version: u64,
     /// The whole text.
     pub text: String,
@@ -78,7 +79,7 @@ pub enum Request {
         /// The stamp the file must still have, so that another program's work is not overwritten. `None` if it must not exist yet.
         expected: Option<Stamp>,
     },
-    /// Ask the language server about a place in a document.
+    /// Ask a language server about a place in a document. It is the first of the [`language_servers`](crate::language_servers).
     Language {
         /// The place asked about.
         at: Place,
@@ -129,20 +130,25 @@ pub enum Response {
         branch: String,
         /// The files Git sees as changed.
         files: Vec<FileStatus>,
+        /// The stamp of all that a commit would depend on: the branch, its last commit and what is staged. To pass to
+        /// [`GitRequest::Commit`].
+        stamp: Stamp,
     },
+    /// The files that are still where they were, each with the reason.
+    LeftOut(Vec<(String, String)>),
     /// The changes in one file.
     Diff {
-        /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`].
+        /// The stamp of this diff, to pass to [`GitRequest::ApplyHunks`] and [`GitRequest::ApplyFile`].
         stamp: Stamp,
-        /// The changed parts, from top to bottom.
+        /// The changed parts, from top to bottom. If they have more than [`MOST_SHOWN_LINES`], they end soon after that.
         hunks: Vec<Hunk>,
     },
-    /// Where one file on disk differs from the last commit, from top to bottom.
-    ChangedLines(Vec<LineChange>),
-    /// A commit was made.
-    Committed {
-        /// The new commit's hash.
-        id: String,
+    /// Where one file on disk differs from the last commit.
+    ChangedLines {
+        /// The stamp of the file that was compared. `None` if there was nothing to compare.
+        stamp: Option<Stamp>,
+        /// The changes, from top to bottom.
+        changes: Vec<LineChange>,
     },
     /// The functions being run, innermost first.
     Frames(Vec<Frame>),
@@ -175,11 +181,15 @@ pub enum Event {
     /// so the marks of the open files must be asked for again when the window gets the focus.
     GitChanged,
     /// The problems that one tool found in one file. They replace those that the same tool found there before, and no others.
+    /// Of an open document this also comes when there are none, so that the user knows that the tool has reported.
     Diagnostics {
         /// The tool's name, as in [`Event::Tool`].
         tool: String,
         /// The file's path.
         path: String,
+        /// The newest version of the open document that the tool has reported on. `None` if it has reported on none, if it has ended since, or
+        /// if the file is not open.
+        version: Option<u64>,
         /// The problems.
         items: Vec<Diagnostic>,
     },
@@ -209,7 +219,8 @@ pub enum Event {
     Stopped {
         /// The thread that caused the pause.
         thread: i64,
-        /// Why, in the debugger's words, such as `breakpoint`.
+        /// Why, in the debugger's words: `breakpoint`, `step`, `pause` for a `debugger` statement of JavaScript, or else an error, such
+        /// as `KeyError: 'a'`.
         reason: String,
     },
     /// The debugged program printed something.
@@ -367,6 +378,8 @@ pub struct Diagnostic {
     pub message: String,
     /// The tool that found it.
     pub source: String,
+    /// The tool's own name for the rule that is broken, such as `F401` or `E0308`.
+    pub code: Option<String>,
 }
 
 /// How bad a [`Diagnostic`] is, worst first.
@@ -390,7 +403,7 @@ pub enum GitRequest {
     /// Which files changed? Answered with `Status`. If the open folder is in no repository, that is `Unsupported`. In a bare
     /// repository, or in a folder `.git`, it is `Failed`.
     Status,
-    /// What changed in one file? Answered with `Diff`.
+    /// What changed in one file? Answered with `Diff`. If Git does not follow the file yet, all of it is one change.
     Diff {
         /// The file's path.
         path: String,
@@ -415,17 +428,33 @@ pub enum GitRequest {
         /// The chosen hunks, by their position in that diff.
         hunks: Vec<usize>,
     },
-    /// Move a whole file to the other side. Answered with `Done`.
+    /// Move all changes of a file that the user looks at to the other side. Answered with `Done`.
     ApplyFile {
         /// The file's path.
         path: String,
         /// Where its changes are now.
         side: Side,
+        /// The stamp of the diff the user has seen. If it is another one by now, nothing happens.
+        diff: Stamp,
     },
-    /// Commit what is staged. Answered with `Committed`.
+    /// Move whole files to the other side, as they are by then. For files of which the user has seen only the names.
+    /// Answered with `LeftOut`.
+    ApplyFiles {
+        /// The paths of the files.
+        paths: Vec<String>,
+        /// Where their changes are now.
+        side: Side,
+        /// Whether the user knows that there may be files in conflict among them, and says that they are solved. Otherwise nothing
+        /// happens if there are.
+        solved: bool,
+    },
+    /// Commit what is staged. Answered with `Done`.
     Commit {
         /// The commit message.
         message: String,
+        /// The stamp of the `Status` the user has seen. If the branch, its last commit or what is staged is not like that any more,
+        /// this is refused as `Stale`. After that, the user's hooks may still change what is staged.
+        seen: Stamp,
     },
 }
 
@@ -475,7 +504,11 @@ pub struct LineChange {
     pub removed: u32,
 }
 
-/// One changed part of a file, with a few unchanged lines around it.
+/// A diff with more lines than this is not shown, and the user can only stage all of it. Nobody would read it, and it would need a lot
+/// of memory.
+pub const MOST_SHOWN_LINES: usize = 100_000;
+
+/// One changed part of a file: some lines that were removed or added together, with a few unchanged lines around them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hunk {
     /// Its first line in the old file.
@@ -493,6 +526,8 @@ pub struct HunkLine {
     pub kind: LineKind,
     /// The line, for showing only: bytes that are not valid Unicode became replacement marks.
     pub text: String,
+    /// Whether a line ending follows it. Only the last line of a file can be without one.
+    pub ends: bool,
 }
 
 /// What happened to a line.

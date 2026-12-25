@@ -1,4 +1,4 @@
-//! Takes care of the server for one language: when to start it, when to start it again, and what it must hear.
+//! Takes care of one language server: when to start it, when to start it again, and what it must hear.
 //!
 //! The crate `lsp` talks to a server that runs. Its opening note says what is left to do here.
 //! All of that happens on one thread, which takes the [`News`] and deals with it before it looks again.
@@ -16,13 +16,13 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-/// After this many servers in a row that ended before they answered a question, none is started until a folder is opened again.
+/// After this many servers in a row that ended before they answered or reported anything, none is started until a folder is opened again.
 const MOST_FAILURES: u32 = 3;
 
 /// How many messages of a server may wait for a slow interface.
 const WAITING_MESSAGES: usize = 16;
 
-/// The server for one language, whether it runs or not.
+/// One language server, whether it runs or not.
 pub struct Server {
     tool: &'static Tool,
     inbox: Arc<Inbox>,
@@ -56,7 +56,7 @@ struct Running {
 /// What the server's two threads share: what we have heard about it, and what it was asked.
 #[derive(Default)]
 struct Health {
-    /// Whether it has answered a question.
+    /// Whether it has answered a question or reported on a document. Ruff is never asked anything.
     has_answered: AtomicBool,
     /// Whether it ended by itself.
     has_ended: AtomicBool,
@@ -243,7 +243,9 @@ impl Server {
 /// Passes on what a server says until it was stopped, and notes how it is doing.
 fn pass_on(messages: Receiver<ToUi>, send: &SyncSender<ToUi>, health: &Health, shown: &ShownNotes, folder: &Path) {
     for mut message in messages {
-        if let ToUi::Response { result: Ok(_), .. } = &message {
+        if let ToUi::Response { result: Ok(_), .. } | ToUi::Event(Event::Diagnostics { version: Some(_), .. }) =
+            &message
+        {
             // Also if the answer has come too late for the interface.
             health.has_answered.store(true, Relaxed);
         }

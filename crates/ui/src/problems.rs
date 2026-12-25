@@ -15,7 +15,8 @@ use crate::theme::theme;
 use crate::workspace::{Goal, Workspace};
 use gpui::{
     AnyElement, App, Bounds, Canvas, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, ListAlignment,
-    ListState, Pixels, Render, Role, Stateful, Window, canvas, div, list, prelude::*, px, rgb, transparent_black,
+    ListState, Pixels, Render, Role, Stateful, Window, canvas, div, list, prelude::*, px, relative, rgb,
+    transparent_black,
 };
 use protocol::{Diagnostic, Severity};
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
@@ -113,6 +114,7 @@ impl Workspace {
         &mut self,
         tool: String,
         path: String,
+        version: Option<u64>,
         items: Vec<Diagnostic>,
         cx: &mut Context<Self>,
     ) {
@@ -125,6 +127,7 @@ impl Workspace {
         if let Some(index) = self.position(&path, cx) {
             let editor = self.editors[index].clone();
             self.mark_problems(&editor, Some(&tool), cx);
+            editor.update(cx, |editor, _| editor.reported.insert(tool, version));
         }
         cx.notify();
     }
@@ -145,7 +148,7 @@ impl Workspace {
     pub(crate) fn forget_problems(&mut self, cx: &mut Context<Self>) {
         self.problems.found.clear();
         for editor in &self.editors {
-            editor.update(cx, |editor, _| editor.marks.clear());
+            editor.update(cx, |editor, _| editor.forget_problems());
         }
     }
 
@@ -216,14 +219,21 @@ fn how_bad(severity: Severity) -> &'static str {
     }
 }
 
+/// The tool and its own name for the rule, such as `Ruff F401`.
+fn found_by(found: &Diagnostic) -> String {
+    let Diagnostic { source, code, .. } = found;
+    code.as_ref().map_or_else(|| source.clone(), |code| format!("{source} {code}"))
+}
+
 /// Some problems, one below the other, each with everything that the tool says about it.
 pub(crate) fn messages(found: &[Rc<Diagnostic>], cx: &App) -> Div {
     let theme = theme(cx);
     let message = |found: &Rc<Diagnostic>| {
-        let Diagnostic { severity, message, source, .. } = &**found;
+        let Diagnostic { severity, message, .. } = &**found;
+        let tool = found_by(found);
+        let tool = div().debug_selector(|| format!("found by:{tool}")).text_color(rgb(theme.faint_text)).child(tool);
         let kind = div().text_color(rgb(theme.severity(*severity))).child(how_bad(*severity));
-        let kind =
-            div().flex().gap_2().child(kind).child(div().text_color(rgb(theme.faint_text)).child(source.clone()));
+        let kind = div().flex().gap_2().child(kind).child(tool);
         div().debug_selector(|| format!("message at its place:{message}")).child(kind).child(message.clone())
     };
     div().flex().flex_col().gap_2().children(found.iter().map(message))
@@ -280,6 +290,12 @@ pub(crate) fn hints(editor: Entity<Editor>) -> Canvas<AnyElement> {
 }
 
 impl Editor {
+    /// Forgets what the tools have said about the document.
+    pub(crate) fn forget_problems(&mut self) {
+        self.marks.clear();
+        self.reported.clear();
+    }
+
     /// The problems that a caret is in or beside.
     fn problems_at(&self, caret: usize) -> Vec<Rc<Diagnostic>> {
         let touches = |mark: &&Mark| mark.range.start <= caret && caret <= mark.range.end;
@@ -310,6 +326,8 @@ impl Workspace {
             self.hide_problems(&HidePanel, window, cx);
         } else if self.store.is_some() {
             self.problems.is_shown = true;
+            self.debug_panel.is_shown = false;
+            self.output = None; // It would hide the panel.
             window.focus(&self.problems.focus, cx);
             cx.notify();
         }
@@ -364,10 +382,17 @@ impl Workspace {
         let line = cx.processor(move |workspace, index: usize, window, cx| {
             workspace.render_problem(index, &rows[index], window, cx).into_any_element()
         });
+        let (label, content) = if count == 0 {
+            let answer = self.what_was_reported(cx);
+            let text = div().debug_selector(|| format!("no problems:{answer}")).text_color(rgb(theme(cx).faint_text));
+            (format!("Problems: {answer}"), text.px_2().child(answer).into_any_element())
+        } else {
+            ("Problems".into(), list(self.problems.scroll.clone(), line).size_full().into_any_element())
+        };
         let lines = div()
             .id("problems list")
             .role(Role::ListBox)
-            .aria_label("Problems")
+            .aria_label(label)
             .key_context(keys::PROBLEMS)
             .track_focus(&self.problems.focus)
             .on_action(cx.listener(Self::hide_problems))
@@ -379,23 +404,26 @@ impl Workspace {
             .min_h_0()
             .px_2()
             .pb_1()
-            .child(list(self.problems.scroll.clone(), line).size_full());
+            .child(content);
         let title = div().flex().gap_2().child(title).child(number.child(count.to_string()));
         self.render_lower_panel(title, lines, window, cx)
     }
 
     fn render_problem(&self, index: usize, row: &Row, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = theme(cx);
-        let Diagnostic { severity, message, source, .. } = &*row.found;
+        let Diagnostic { severity, message, .. } = &*row.found;
+        let tool = found_by(&row.found);
         let how_bad = how_bad(*severity);
+        // Ruff puts an empty line before its advice.
+        let lines: Vec<_> = message.lines().filter(|line| !line.trim().is_empty()).collect();
         let (path, point) = (row.path.clone(), row.place);
         let place = format!("{}:{}", self.path_inside(&row.path), row.place.line + 1);
         let is_chosen = index == self.problems.chosen;
         let has_keyboard = is_chosen && self.problems.focus.is_focused(window);
         choosable(div().id(index), is_chosen, cx)
-            .debug_selector(|| format!("problem:{how_bad}:{message}:{source}:{place}"))
+            .debug_selector(|| format!("problem:{how_bad}:{message}:{tool}:{place}"))
             .role(Role::ListBoxOption)
-            .aria_label(format!("{how_bad}: {message}, {source}, {place}"))
+            .aria_label(format!("{how_bad}: {message}, {tool}, {place}"))
             .aria_selected(is_chosen)
             .w_full()
             .px_2()
@@ -413,14 +441,15 @@ impl Workspace {
                     .debug_selector(|| format!("{}:{message}", if has_keyboard { "keyboard" } else { "message" }))
                     .min_w_0()
                     .flex_1()
-                    .child(message.clone()),
+                    .child(lines.join("\n")),
             )
             .child(
                 div()
                     .debug_selector(|| "place of a problem".into())
                     .flex_none()
+                    .max_w(relative(0.5)) // Some rules have long names.
                     .text_color(rgb(theme.faint_text))
-                    .child(format!("{source}  {place}")),
+                    .child(format!("{tool}  {place}")),
             )
             // The list can have changed since it was drawn, so this opens what the user saw.
             .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {

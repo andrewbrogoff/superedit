@@ -13,7 +13,7 @@ check for developers. The editor does not contain it or need it.
 | --- | --- |
 | `Superedit/Undo.lean` | Undo gives back the exact text, and so does the recovery journal |
 | `Superedit/Selections.lean` | Tidied selections stay apart, cover the same places and select the same characters |
-| `Superedit/Staging.lean` | Staging some hunks changes exactly those |
+| `Superedit/Staging.lean` | Cutting the hunks of a diff keeps it correct, and staging some of them changes exactly those |
 | `Superedit/Slice.lean` | Small facts about cutting lists, which the others share |
 
 How to read them without knowing Lean: a `def` is a small program. A `theorem` is a promise about those programs, for *every*
@@ -31,7 +31,8 @@ run_cmd
   let environment ← getEnv
   let trusted := [``propext, ``Classical.choice, ``Quot.sound]
   let mut names := #[``Superedit.undo_exact, ``Superedit.undo_all, ``Superedit.recover_exact, ``Superedit.normalize_disjoint,
-    ``Superedit.normalize_covers, ``Superedit.normalize_selects, ``Superedit.stage_exact]
+    ``Superedit.normalize_covers, ``Superedit.normalize_selects, ``Superedit.cut_hunks,
+    ``Superedit.stage_exact]
   for file in environment.header.moduleNames, contents in environment.header.moduleData do
     if (`Superedit).isPrefixOf file then
       names := names ++ contents.constNames

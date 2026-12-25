@@ -8,7 +8,7 @@ and [docs/plan.md](docs/plan.md) says what comes in which phase and which promis
 
 | Crate | Job | May use |
 | --- | --- | --- |
-| `text` | The text being edited: positions, selections, cursor movement, edits and undo. No files, windows or clocks | |
+| `text` | The text being edited: positions, selections, cursor movement, edits and undo. Also what a program prints, as plain text. No files, windows or clocks | |
 | `journal` | A copy on disk of unsaved text, and getting it back after a crash | `text` |
 | `protocol` | Messages between the interface and the backend, and how they are put on a pipe | `text` |
 | `git` | The branch, changed files and lines, staging and commits, through the user's own `git` program | `text`, `protocol` |
@@ -23,7 +23,7 @@ and [docs/plan.md](docs/plan.md) says what comes in which phase and which promis
 rustup installs the right Rust by itself. On Ubuntu, install the packages that `LINUX_PACKAGES` lists in
 [ci.yml](.github/workflows/ci.yml). macOS needs Xcode, and Windows needs the Visual Studio C++ build tools.
 The tests of `dap` and `backend` run real debuggers, which `ci/install-debuggers.sh FOLDER` downloads. It prints what to set so the tests find them.
-The tests of `lsp` and `backend` talk to five real language servers, which `ci/install-language-servers.sh FOLDER` installs.
+The tests of `lsp` and `backend` talk to six real language servers, which `ci/install-language-servers.sh FOLDER` installs.
 
 ## Commands
 

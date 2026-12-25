@@ -76,11 +76,15 @@ fn launch(adapter: Adapter, program: &str, args: &[&str], breakpoints: Vec<(Stri
     User::launch(adapter, launch).unwrap_or_else(|failure| panic!("{failure:?}"))
 }
 
-fn assert_at(frame: &Frame, source: &Path, line: u32) {
-    let (path, found) = frame.place.as_ref().unwrap();
+fn is_at(frame: &Frame, source: &Path, line: u32) -> bool {
     // Debuggers may write the same path in another way, for example with a small drive letter.
-    assert_eq!(fs::canonicalize(path).unwrap(), fs::canonicalize(source).unwrap());
-    assert_eq!(*found, line, "{frame:?}");
+    let is_source = |path: &str| fs::canonicalize(path).ok() == Some(fs::canonicalize(source).unwrap());
+    frame.place.as_ref().is_some_and(|(path, found)| *found == line && is_source(path))
+}
+
+#[track_caller]
+fn assert_at(frame: &Frame, source: &Path, line: u32) {
+    assert!(is_at(frame, source, line), "{frame:?} is not at line {line} of {source:?}");
 }
 
 fn variable<'a>(variables: &'a [Variable], name: &str) -> &'a Variable {
@@ -105,14 +109,25 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     assert_at(&user.stack(thread)[0], source, call);
     user.wait_for_breakpoints(&path, &[Some(call), Some(call + 1)]);
 
+    // The interface sends the same list again after Undo, and an empty one for any other text that it has open.
+    let notes = folder().join("notes.md").to_str().unwrap().to_string();
+    for (path, lines) in [(&path, vec![call, call + 1]), (&notes, vec![]), (&path, vec![call + 1, call])] {
+        let places = lines.iter().copied().map(Some).collect();
+        let before = user.events.len();
+        assert_eq!(user.ask(DebugRequest::Breakpoints { path: path.clone(), lines }), Ok(Response::Done));
+        let told = user.events[before..].iter().rfind(|event| matches!(event, Event::Breakpoints { .. }));
+        assert_eq!(told, Some(&Event::Breakpoints { path: path.clone(), lines: places }));
+    }
+
     user.step(thread, Step::Into);
     let frames = user.stack(thread);
     assert!(frames[0].name.contains("add"), "{frames:?}");
     assert_at(&frames[1], source, call);
 
-    let lines = vec![comment];
+    // An edit can bring two into the same line.
+    let lines = vec![comment, comment, call + 1];
     assert_eq!(user.ask(DebugRequest::Breakpoints { path: path.clone(), lines }), Ok(Response::Done));
-    user.wait_for_breakpoints(&path, &[Some(moved)]);
+    user.wait_for_breakpoints(&path, &[Some(moved), Some(moved), Some(call + 1)]);
     user.step(thread, Step::Continue);
     assert_at(&user.stack(thread)[0], source, moved);
     let locals = user.locals(thread);
@@ -126,7 +141,8 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     let frame = &user.stack(thread)[0];
     assert!(!frame.name.contains("add"), "{frame:?}");
 
-    assert_eq!(user.ask(DebugRequest::Breakpoints { path, lines: vec![] }), Ok(Response::Done));
+    // The program does not pause at the one that is no longer in the list.
+    assert_eq!(user.ask(DebugRequest::Breakpoints { path, lines: vec![comment] }), Ok(Response::Done));
     assert_eq!(user.ask(DebugRequest::Step { thread, step: Step::Continue }), Ok(Response::Done));
     assert_eq!(user.wait_for_end(), knows_exit.then_some(3));
     assert_eq!(user.ask(DebugRequest::Stack { thread }), Err(Failure::Failed("the program has ended".into())));
@@ -315,6 +331,30 @@ fn a_crash_deep_in_a_recursion_shows_the_newest_functions() {
     assert_eq!(frames.len(), 1000);
     let others: Vec<_> = frames.iter().filter(|frame| !frame.name.contains("deeper")).collect();
     assert!(others.is_empty(), "{} others: {:?}", others.len(), &others[..others.len().min(5)]);
+}
+
+/// An error that the program handles itself does not. Neither does `sys.exit(3)`, which is an error for Python: see [`story`].
+#[test]
+fn an_error_that_nobody_handles_pauses_the_program_where_it_happened() {
+    let (python, javascript, rust) = (source("error.py"), source("error.js"), source("error.rs"));
+    let thrown = source("thrown.js");
+    let built = build(&rust);
+    for (adapter, source, program, text, expected) in [
+        (debugpy(), &python, python.to_str().unwrap(), "return json.loads", "JSONDecodeError: Expecting value: line 1"),
+        (js_debug(), &javascript, javascript.to_str().unwrap(), "const fail", "TypeError: Cannot read properties of"),
+        // This is not the end of a step.
+        (js_debug(), &thrown, thrown.to_str().unwrap(), "throw", "an error: \"step\""),
+        (lldb(), &rust, &built, "number.expect", "a panic"),
+    ] {
+        let mut user = launch(adapter, program, &[], vec![]);
+        let (thread, reason) = user.wait_for_stop();
+        assert!(reason.starts_with(expected), "{reason}");
+        let (frames, line) = (user.stack(thread), line_of(source, text));
+        assert!(frames.iter().any(|frame| is_at(frame, source, line)), "{frames:?}");
+        assert_eq!(user.ask(DebugRequest::Step { thread, step: Step::Continue }), Ok(Response::Done));
+        user.wait_for_end();
+        assert!(user.output().contains("went on"), "{:?}", user.output());
+    }
 }
 
 #[test]

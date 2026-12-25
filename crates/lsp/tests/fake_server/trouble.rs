@@ -137,7 +137,7 @@ fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
         scope.spawn(|| {
             let mut fake = Fake::start_with("ty", &folder, json!({ "diagnosticProvider": {} }));
             fake.open(&path, 1, "old");
-            fake.expect("textDocument/diagnostic");
+            let about_problems = fake.expect("textDocument/diagnostic");
             fake.ask(1, &path, (0, 0), LanguageAsk::Complete);
             let late = fake.expect("textDocument/completion");
             assert!(failure_text(fake.answer_to(1)).contains("did not answer in time"));
@@ -147,10 +147,9 @@ fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
             let question = fake.expect("textDocument/definition");
             fake.reply(&question, Value::Null);
             assert_eq!(fake.answer_to(2), Ok(Response::Locations(vec![])));
-            // The problems it never sent are asked for again after the next change.
-            fake.sync(&path, 2, "new");
-            fake.expect("textDocument/didChange");
-            fake.expect("textDocument/diagnostic");
+            // Nobody waits for the problems, so they are as good now as they would have been then.
+            fake.reply(&about_problems, json!({ "items": [] }));
+            assert!(format!("{:?}", fake.next_news()).contains("version: Some(1), items: []"));
         });
         scope.spawn(|| {
             // Asking again after an interruption does not start the wait again.
@@ -164,6 +163,19 @@ fn a_server_that_never_answers_does_not_keep_anyone_waiting() {
             fake.expect("textDocument/completion");
             assert!(failure_text(fake.answer_to(1)).contains("did not answer in time"));
             assert!(start.elapsed() < Duration::from_secs(38), "{:?}", start.elapsed());
+        });
+        scope.spawn(|| {
+            // A rename that had to wait for the server still leaves it as much time to answer as any other question.
+            let mut fake = Fake::start("clangd", &folder);
+            fake.open(&path, 1, "old");
+            fake.ask(1, &path, (0, 0), rename());
+            thread::sleep(Duration::from_secs(10));
+            let address = folder.address("a.py");
+            fake.notify("textDocument/publishDiagnostics", json!({ "uri": address, "diagnostics": [] }));
+            let question = fake.expect("textDocument/rename");
+            thread::sleep(Duration::from_secs(21));
+            fake.reply(&question, json!({ "changes": { address: [edit(0, 0, 3)] } }));
+            assert!(fake.answer_to(1).is_ok());
         });
         // These answer at once, but never get ahead. One never takes in what changed on disk, for the other it changes for ever.
         for (gone, reason) in [(false, "still loading"), (true, "Stale")] {

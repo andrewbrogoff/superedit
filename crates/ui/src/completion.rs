@@ -12,7 +12,7 @@ use crate::keys::Complete;
 use crate::popup::{Content, Popup, Spot};
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, EntityId, Window};
-use protocol::{Completion, Failure, LanguageAsk, Response};
+use protocol::{Completion, Failure, LanguageAsk, Response, language_servers};
 use std::{cmp::Ordering, collections::HashSet, ops::Range};
 use text::{Edit, MAX_BYTES};
 
@@ -225,8 +225,9 @@ impl Workspace {
         if suggestions.count() == 0 {
             self.popup = None;
             if wish.is_command {
-                let note = match self.tools.starting() {
-                    Some(names) => format!("Nothing fits here yet. Still loading: {names}."),
+                let asked = editor.document.path().and_then(|path| language_servers(path).first());
+                let note = match asked.filter(|name| self.tools.is_starting(name)) {
+                    Some(name) => format!("Nothing fits here yet. Still loading: {name}."),
                     None => "Nothing fits here.".into(),
                 };
                 self.note(wish.spot, note, cx);

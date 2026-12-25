@@ -110,7 +110,7 @@ jobs:
       - run: python3 ci/coverage.py coverage-*.lcov
 
   # Breaks the changed code on purpose, one small way at a time. The tests must notice each time.
-  # A large change has hundreds of ways, so eight machines share them.
+  # A large change has hundreds of ways, so eight machines share them. They take turns, because some crates have much slower tests.
   mutants:
     if: github.event_name == 'pull_request'
     strategy:
@@ -118,7 +118,7 @@ jobs:
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,7 +139,8 @@ jobs:
       # so the list of those is checked separately.
       # One failed test is enough. Stopping there is an unfinished feature of the test runner, which RUSTC_BOOTSTRAP allows.
       - run: |
-          xvfb-run -a cargo mutants --in-diff changes.diff --in-place --shard ${{ matrix.part }}/8 \
+          xvfb-run -a cargo mutants --in-diff changes.diff --in-place \
+            --shard ${{ matrix.part }}/8 --sharding round-robin \
             -- -- -Z unstable-options --fail-fast || test $? -eq 3
           test ! -s mutants.out/missed.txt
           # A few breaks may hang. If most of them do, the time limit is too short and nothing was tested.

@@ -17,6 +17,7 @@ fuzz_target!(|bytes: &[u8]| {
         Message::Event { body, .. } => body,
         Message::Request { arguments, .. } => arguments,
     };
+    replies::breakpoint_of_lldb(&body);
     if let Ok(frames) = replies::frames(body.clone()) {
         check(&body, "stackFrames", frames.iter().map(|frame| frame.place.as_ref().map(|place| place.1)));
     }

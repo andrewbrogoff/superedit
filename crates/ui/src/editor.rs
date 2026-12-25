@@ -4,9 +4,11 @@
 //! files add to the same [`Editor`]: `mouse` for the mouse, `input` for typed characters and input methods, `commands` for commands on code,
 //! and `drawing` for painting.
 //!
-//! Every edit ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse and
-//! what selects a large part of the text do not, because there the view should stay where it is.
+//! Every edit by the user ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse
+//! and what selects a large part of the text do not, because there the view should stay where it is.
 
+use crate::breakpoints::{Breakpoint, Earlier};
+use crate::changed_lines::ChangedLines;
 use crate::document::Document;
 use crate::drawing::{self, Screen};
 use crate::font::code_font;
@@ -16,12 +18,14 @@ use crate::mouse::Drag;
 use crate::problems::{Mark, hints};
 use crate::theme::theme;
 use gpui::{
-    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyContext, ModifiersChangedEvent,
-    MouseButton, Pixels, PromptLevel, Render, Subscription, Window, div, prelude::*, px, rgb,
+    App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
+    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, WeakFocusHandle, Window, div,
+    prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     ops::Range,
     time::{Duration, Instant},
 };
@@ -59,6 +63,8 @@ pub struct Editor {
     pub(crate) top: f64,
     /// How far the text is scrolled sideways.
     pub(crate) left: Pixels,
+    /// Whether a line that is too long for the window is shown in several rows.
+    pub wraps: bool,
     /// Whether the next drawing must scroll to the lead caret.
     pub(crate) reveal: bool,
     /// What was drawn last. The mouse needs it to know what it points at.
@@ -66,6 +72,18 @@ pub struct Editor {
     pub(crate) drag: Option<Drag>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
+    pub(crate) breakpoints: Vec<Breakpoint>,
+    pub(crate) earlier: Earlier,
+    /// The state of the text that the debugged program was started with, see [`Buffer::state`].
+    pub(crate) started_with: Option<u64>,
+    /// The first letter of the line at which the program is paused.
+    pub(crate) paused_at: Option<usize>,
+    /// `None` for a text that the user can change. Otherwise, whether its end stays in view when it gets longer.
+    pub(crate) follows_end: Option<bool>,
+    /// The newest version of the text that each tool has reported on, by the name of the tool.
+    pub(crate) reported: BTreeMap<String, Option<u64>>,
+    /// `None` as long as Git has not said it.
+    pub(crate) changed_lines: Option<ChangedLines>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -81,6 +99,12 @@ pub(crate) enum Typed {
 }
 
 impl EventEmitter<Typed> for Editor {}
+
+/// Where and when the user has edited a text last, whether that is a document or a field.
+#[derive(Default)]
+pub(crate) struct LastEdit(pub Option<(WeakFocusHandle, Instant)>);
+
+impl Global for LastEdit {}
 
 /// Edits that are done many times in a row.
 #[derive(Clone, Copy, PartialEq)]
@@ -114,10 +138,18 @@ impl Editor {
             composing: Vec::new(),
             top: 0.0,
             left: px(0.0),
+            wraps: false,
             reveal: false,
             screen: Screen::default(),
             drag: None,
             marks: Vec::new(),
+            breakpoints: Vec::new(),
+            earlier: Earlier::default(),
+            started_with: None,
+            paused_at: None,
+            follows_end: None,
+            reported: BTreeMap::new(),
+            changed_lines: None,
         };
         editor.parse(cx);
         editor
@@ -139,13 +171,20 @@ impl Editor {
 
 /// What follows each change.
 impl Editor {
-    /// Must be called with every change of the text.
+    /// Must be called with every change that the user makes.
     pub(crate) fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
+        cx.set_global(LastEdit(Some((self.focus.downgrade(), cx.background_executor().now()))));
+        self.follow(change, cx);
+    }
+
+    /// Must be called with every change of the text, whoever made it.
+    pub(crate) fn follow(&mut self, change: Change, cx: &mut Context<Self>) {
         if !change.edits.is_empty() {
             if let Some(highlighter) = &mut self.highlighter {
                 highlighter.follow(&change);
             }
             self.marks.retain_mut(|mark| mark.follow(&change.edits));
+            self.breakpoints_follow(&change);
             self.parse(cx);
             cx.emit(Edited(change));
         }
@@ -176,7 +215,7 @@ impl Editor {
                     && !change.edits.is_empty()
                 {
                     let reveal = self.reveal;
-                    self.changed(change, cx);
+                    self.follow(change, cx);
                     self.reveal = reveal;
                 }
             }
@@ -192,6 +231,11 @@ impl Editor {
         self.parse(cx);
         self.document.set_path(path);
         cx.notify();
+    }
+
+    /// Whether the debugged program was started with another text than this one. Then its lines may be others.
+    pub(crate) fn has_changed_since_start(&self) -> bool {
+        self.started_with.is_some_and(|state| state != self.document.state())
     }
 
     /// Whether the document is in a programming language that we know.
@@ -266,7 +310,7 @@ impl Editor {
             Motion::PageDown(_) => Motion::PageDown(self.screen.page()),
             other => other,
         };
-        self.document.move_selections(motion, action.extend);
+        self.document.move_selections(motion, action.extend, self.screen.wrap.as_ref());
         self.moved(cx);
     }
 
@@ -335,7 +379,7 @@ impl Editor {
     fn add_caret(&mut self, from: Selection, motion: Motion, cx: &mut Context<Self>) {
         let mut selections = self.document.selections().to_vec();
         self.select(vec![Selection { anchor: from.head, head: from.head }]);
-        self.document.move_selections(motion, false);
+        self.document.move_selections(motion, false, None);
         selections.extend(self.document.selections());
         self.select(selections);
         self.moved(cx);
@@ -524,7 +568,7 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut context = KeyContext::default();
-        context.add(keys::EDITOR);
+        context.add(if self.follows_end.is_some() { keys::PRINTOUT } else { keys::EDITOR });
         if self.adding_carets.is_some() {
             context.add(keys::ADDING_CARETS);
         }
@@ -563,6 +607,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::toggle_breakpoint_here))
             .on_modifiers_changed(cx.listener(Self::modifiers_changed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(Self::scroll))
