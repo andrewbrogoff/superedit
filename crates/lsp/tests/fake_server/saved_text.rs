@@ -222,6 +222,7 @@ fn problems_follow_their_text_through_changes_in_many_places() {
         ("a[\n]b\n", "1\na[\n]b\n"),
         // Its first and its last line change places, so only one of them can be followed.
         ("a\n[b\nc\nd]\ne\n", "a\nd\nc\n[b\n]e\n"),
+        ("[a\nb\n]", "b\n[a\n]"),
         // Of several lines that are the same, it is the one with the same lines around it.
         ("x\n1\n[x]\n2\nx\n", "0\nx\n1\n[x]\n2\nx\n3\n"),
         ("é\r\n😀 [wrong😀]\r\nb\r\n", "é\r\n\r\n1 😀 [wrong😀]\r\nc\r\n"),

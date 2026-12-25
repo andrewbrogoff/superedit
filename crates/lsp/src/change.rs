@@ -75,10 +75,15 @@ impl MovedLines<'_> {
             Some((*self.new_lines.get(line)?)? + place - start)
         };
         let (start, end) = (follow(range.start)?, follow(range.start + inside.len())?);
+        if start > end {
+            return None;
+        }
+        if inside == text {
+            return Some(start..end);
+        }
         let behind = self.new.get(end..)?;
         let line_end = ["\r\n", "\n"].into_iter().find(|line_end| behind.starts_with(line_end));
-        let end = if inside == text { end } else { end + line_end.map_or(0, str::len) };
-        (start <= end).then_some(start..end)
+        Some(start..end + line_end.map_or(0, str::len))
     }
 }
 
