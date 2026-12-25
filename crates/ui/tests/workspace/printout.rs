@@ -93,9 +93,17 @@ fn the_end_stays_in_view_unless_the_user_scrolls_up() {
     print(&fake, &mut screen, &numbers(1000..2000));
     assert_eq!(top(&mut screen), at_end + 1000);
 
+    // This brings a remark that takes one line from the output.
+    screen.shows("print()\n").press("escape").type_text("#");
+    print(&fake, &mut screen, &numbers(2000..2100));
+    assert_eq!(top(&mut screen), at_end + 1101);
+    screen.press("escape ctrl-z");
+    print(&fake, &mut screen, &numbers(2100..2200));
+    assert_eq!(top(&mut screen), at_end + 1200);
+
     // While the panel is hidden, nobody scrolls.
     screen.press("alt-5");
-    print(&fake, &mut screen, &numbers(2000..2500));
+    print(&fake, &mut screen, &numbers(2200..2500));
     print(&fake, &mut screen, &numbers(2500..3000));
     screen.press("alt-5");
     assert_eq!(top(&mut screen), at_end + 2000);

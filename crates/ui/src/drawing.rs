@@ -161,6 +161,10 @@ impl Editor {
             self.top = self.top.max(line + 1.0 - lines_in_view).min(line);
             window.invalidate_character_coordinates(); // The input method's list of choices must follow the caret.
         }
+        let is_smaller = area.size.height < self.screen.area.size.height;
+        if self.follows_end.is_some() && is_smaller && self.is_drawn() && self.shows_end() {
+            self.top = line_count as f64; // Otherwise the end would be out of view, as if the user had scrolled up.
+        }
         self.top = self.top.min(line_count as f64 - lines_in_view).max(0.0);
 
         let first = self.top as usize;
