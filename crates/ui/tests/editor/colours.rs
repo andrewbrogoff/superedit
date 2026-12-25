@@ -202,6 +202,19 @@ fn colours_stay_on_their_words_also_with_several_carets() {
     assert_eq!(screen.syntax(), expected);
 }
 
+/// Until the text is read again, no colour is better than a wrong one.
+#[test]
+fn after_a_thousand_edits_at_once_the_colours_are_right_again() {
+    let mut screen = open(&"a(1);\n".repeat(1200), Language::Rust);
+    screen.press("ctrl-a");
+    for keys in ["ctrl-/", "tab", "ctrl-/", "ctrl-z"] {
+        press_only(&mut screen, keys);
+        assert!(screen.syntax().iter().all(|one| *one == Syntax::Plain), "{keys}");
+        screen.cx.run_until_parked();
+        assert_eq!(screen.syntax(), open(&screen.text(), Language::Rust).syntax(), "{keys}");
+    }
+}
+
 /// What a user may do between two drawings: press a key, or give the other thread some time.
 fn action() -> impl Strategy<Value = &'static str> {
     let keys = "left right up down ctrl-left ctrl-right shift-ctrl-right shift-down home end ctrl-home backspace delete \

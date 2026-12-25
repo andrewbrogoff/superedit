@@ -145,24 +145,18 @@ impl Language {
 /// What gives one document its colours.
 pub(crate) struct Highlighter {
     pub language: Language,
-    /// `None` until the document has been read for the first time.
+    /// `None` until the document has been read for the first time, and after a change with [`MANY_EDITS`] until it is read again.
     pub tree: Option<Tree>,
-    /// How many edits the tree was moved along with since it was made.
-    edits: usize,
 }
 
-/// From this many edits on, a tree is of no use for reading the text again.
+/// So many edits at once are too slow for a tree. Each can take it as long as there are lines, also when the text is read again with it.
 const MANY_EDITS: usize = 1000;
 
 impl Highlighter {
-    pub fn new(language: Language) -> Self {
-        Self { language, tree: None, edits: 0 }
-    }
-
-    /// Moves the tree along with an edit. It is only roughly right until the document has been read again.
+    /// Moves the tree along with a change. It is only roughly right until the document has been read again.
     pub fn follow(&mut self, change: &Change) {
+        self.tree.take_if(|_| change.edits.len() >= MANY_EDITS);
         let Some(tree) = &mut self.tree else { return };
-        self.edits += change.edits.len();
         // Rows and columns are for grammars where indentation is counted by tree-sitter itself. None of ours needs them.
         let unused = Point::new(0, 0);
         // From the last to the first, so that the offsets of the edits still to do stay right.
@@ -176,18 +170,6 @@ impl Highlighter {
                 new_end_position: unused,
             });
         }
-    }
-
-    /// The tree to read the next text with, if that is faster than to read all of it. After a command on thousands of lines it is not:
-    /// tree-sitter then needs a time that grows with the square of their number.
-    pub fn old_tree(&self) -> Option<&Tree> {
-        self.tree.as_ref().filter(|_| self.edits < MANY_EDITS)
-    }
-
-    /// Takes in the tree of the text as it is now, and returns the old one.
-    pub fn renew(&mut self, tree: Tree) -> Option<Tree> {
-        self.edits = 0;
-        self.tree.replace(tree)
     }
 
     /// How the chosen lines are made comments, or `None` if they cannot be: they need different signs, or one of them is inside a
@@ -247,7 +229,7 @@ impl Highlighter {
     /// If the tree does not fit the text, the page is read right here. After an edit that takes a moment.
     fn embedded_code(&self, text: &str, lines: &[Range<usize>], is_read: bool) -> Vec<(Range<usize>, Language)> {
         let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return vec![] };
-        let read_now = (!is_read).then(|| self.language.parse(text, self.old_tree()));
+        let read_now = (!is_read).then(|| self.language.parse(text, self.tree.as_ref()));
         let Some(tree) = read_now.as_ref().or(self.tree.as_ref()) else { return vec![] };
         let mut embedded = Vec::new();
         for code in outermost(tree, first.start..last.end, "raw_text") {
