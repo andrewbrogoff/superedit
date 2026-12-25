@@ -39,7 +39,7 @@ fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> 
 /// The command for this program as a debugger that does these tricks. `fake_adapter.rs` explains them.
 fn fake(tricks: &[&str]) -> Vec<String> {
     let program = text_of(&env::current_exe().unwrap());
-    [&[program.as_str(), "debugger"], tricks].concat().into_iter().map(String::from).collect()
+    [&[program.as_str(), "--debugger"], tricks].concat().into_iter().map(String::from).collect()
 }
 
 pub fn launch(program: &str) -> Request {

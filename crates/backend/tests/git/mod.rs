@@ -73,7 +73,7 @@ impl Home {
     /// A backend that is not started yet.
     pub fn command(&self) -> Command {
         let mut command = this_program();
-        self.isolate(command.arg("backend"));
+        self.isolate(command.arg("--backend"));
         command
     }
 

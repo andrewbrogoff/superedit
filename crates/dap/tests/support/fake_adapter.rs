@@ -28,9 +28,9 @@ pub fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
     match &arguments[..] {
         [mode, address] if mode == "run" => return stay_connected(address),
-        [mode] if mode == "complain" => {
+        [mode, words] if mode == "run and complain" => {
             thread::sleep(Duration::from_millis(300));
-            return eprintln!("I feel unwell");
+            return eprintln!("{words}");
         }
         #[cfg(unix)]
         [mode, address] if mode == "run in a new session" => {
@@ -82,7 +82,12 @@ pub fn main() {
             "die first" => {
                 // As when the user's command starts the debugger through another tool, which ends before the debugger has said why.
                 let mut debugger = Command::new(env::current_exe().unwrap());
-                debugger.arg("complain").stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+                debugger
+                    .args(["run and complain", "I feel unwell"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap();
                 exit(1);
             }
             "end" => {
