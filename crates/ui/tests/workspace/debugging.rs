@@ -5,7 +5,7 @@
 
 use crate::breakpoints::click_number;
 use crate::real::{PATIENCE, Story};
-use crate::screen::empty_folder;
+use crate::screen::{ALONE, empty_folder};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -134,12 +134,11 @@ fn an_untrusted_folder_runs_nothing() {
 
 /// Runs a test again, in a process that has no other children. There, js-debug is one of the user's tools.
 fn in_own_process(test: &str, body: impl FnOnce()) {
-    const MARK: &str = "SUPEREDIT_TEST_IS_ALONE";
-    if env::var_os(MARK).is_some() {
+    if env::var_os(ALONE).is_some() {
         return body();
     }
     let mut command = Command::new(env::current_exe().unwrap());
-    command.args([&format!("debugging::{test}"), "--exact", "--nocapture"]).env(MARK, "1");
+    command.args([&format!("debugging::{test}"), "--exact", "--nocapture"]).env(ALONE, test);
     if test.ends_with("javascript") {
         let home = empty_folder("home");
         let settings = home.join(".config/superedit");

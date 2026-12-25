@@ -10,7 +10,7 @@ use gpui::{
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-use std::{fs, io};
+use std::{env, fs, io};
 use ui::{Link, Workspace};
 
 /// The height of the bar on top of the window.
@@ -245,11 +245,16 @@ fn on_mac(key: &str) -> String {
     }
 }
 
+/// Set in the process of a test that runs alone, to the name of the test. Such a process counts its folders from 0 again.
+pub const ALONE: &str = "SUPEREDIT_TEST_IS_ALONE";
+
 /// Makes an empty folder that no other test uses. What an earlier run left there is deleted.
 pub fn empty_folder(name: &str) -> PathBuf {
     static NUMBER: AtomicUsize = AtomicUsize::new(0);
     let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-workspace").join(format!("{name}-{number}"));
+    let process = env::var(ALONE).unwrap_or_default();
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-workspace").join(process).join(format!("{name}-{number}"));
     if let Err(error) = fs::remove_dir_all(&folder) {
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "{}: {error}", folder.display());
     }

@@ -4,8 +4,8 @@
 //! files add to the same [`Editor`]: `mouse` for the mouse, `input` for typed characters and input methods, `commands` for commands on code,
 //! and `drawing` for painting.
 //!
-//! Every edit by the user ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse and
-//! what selects a large part of the text do not, because there the view should stay where it is.
+//! Every edit by the user ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse
+//! and what selects a large part of the text do not, because there the view should stay where it is.
 
 use crate::breakpoints::{Breakpoint, Earlier};
 use crate::document::Document;

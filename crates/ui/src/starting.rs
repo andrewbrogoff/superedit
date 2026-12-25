@@ -1,7 +1,8 @@
 //! Starting and stopping a program under the debugger.
 //!
 //! The debugger reads the files on disk, so unsaved text is saved first, and files with breakpoints are read again. If a save does not
-//! work, nothing starts. Then, for a program that somebody has built, its time is compared with that of its source. `debugger` takes over once the backend was asked to start it.
+//! work, nothing starts. Then, for a program that somebody has built, its time is compared with that of its source. `debugger` takes over
+//! once the backend was asked to start it.
 
 use crate::button::sign_button;
 use crate::debugger::{DebugAsk, Started, State};
