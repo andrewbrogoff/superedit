@@ -28,6 +28,10 @@ const PATIENCE_AT_END: Duration = Duration::from_secs(2);
 /// How long a rename waits for the project to load, and then how long any answer may take. So a rename can take twice this.
 const PATIENCE: Duration = Duration::from_secs(30);
 
+/// How long to wait before a definition is asked for again that was not found while the project loads. rust-analyzer can find many long
+/// before it says that it has finished.
+const PAUSE: Duration = Duration::from_secs(1);
+
 /// The protocol's code for "I do not know this request".
 const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -120,6 +124,10 @@ struct Question {
     since: Instant,
     /// The same, by the count of changes.
     clock: u64,
+    /// When it is asked again, if the project is not loaded before.
+    ask_again_at: Option<Instant>,
+    /// How often the server had loaded the project when this was asked. See [`Loading::times`].
+    loaded_times: u64,
     /// Whether the server must first be asked something else. See [`Session::prepare`].
     needs_preparation: bool,
     /// See [`Server::project`].
@@ -193,7 +201,8 @@ impl Session {
     fn next_input(&self) -> Option<Input> {
         let calls = self.calls.values().map(|call| call.deadline);
         let questions = self.waiting.iter().map(Question::deadline);
-        let received = match calls.chain(questions).min() {
+        let pauses = self.waiting.iter().filter_map(|question| question.ask_again_at);
+        let received = match calls.chain(questions).chain(pauses).min() {
             Some(deadline) => self.inputs.recv_timeout(deadline.checked_duration_since(Instant::now())?),
             None => self.inputs.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
@@ -324,6 +333,8 @@ impl Session {
             ask,
             since: Instant::now(),
             clock: self.clock,
+            ask_again_at: None,
+            loaded_times: 0,
             needs_preparation: false,
             project: None,
         };
@@ -476,13 +487,17 @@ impl Session {
         }
         let all_checked = self.documents.values().all(|document| document.checked);
         for mut question in std::mem::take(&mut self.waiting) {
-            let ready =
-                !question.is_rename() || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
+            let may_be_early = match question.ask_again_at {
+                Some(time) => Instant::now() >= time,
+                None => !question.is_rename(),
+            };
+            let ready = may_be_early || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
             // Only the preparation makes ZLS load.
             if question.needs_preparation && (ready || self.server == Server::Zls) {
                 question.needs_preparation = false;
                 self.prepare(question);
             } else if ready {
+                question.loaded_times = self.loading.times;
                 let (method, params) = question.for_server();
                 self.call(method, params, Purpose::Answer(question));
             } else {
@@ -538,15 +553,25 @@ impl Session {
     }
 
     /// Passes the server's answer on. An error means that the server broke the protocol.
-    fn finish(&mut self, question: Question, answer: Result<Value, ServerError>) -> Result<(), String> {
-        // rust-analyzer says this while it takes in a change on disk. Once it has finished, it can be asked again.
-        let must_ask_again = answer.as_ref().is_err_and(ServerError::is_content_modified);
+    fn finish(&mut self, mut question: Question, answer: Result<Value, ServerError>) -> Result<(), String> {
+        // rust-analyzer says this while it loads the project or takes in a change on disk. The user did nothing wrong, so it is asked again.
+        // If the user has typed in the meantime, the question is about a place that may be gone.
+        let was_interrupted = answer.as_ref().is_err_and(ServerError::is_content_modified);
         let in_time = question.deadline().checked_duration_since(Instant::now()).is_some();
-        if question.is_rename() && must_ask_again && in_time {
+        if was_interrupted && in_time && !self.changed_since(&question.at.path, question.clock) {
             self.waiting.push(question);
             return Ok(());
         }
+        // The answer can also be from before, and come only after the news that the project is loaded.
+        let was_loaded = self.loading.finished && self.loading.times == question.loaded_times;
         match self.read_answer(&question, answer) {
+            // rust-analyzer finds nothing until it has loaded the project, and does not say that this is why.
+            Ok(Response::Locations(found))
+                if found.is_empty() && self.server == Server::RustAnalyzer && !was_loaded =>
+            {
+                question.ask_again_at = Some(Instant::now() + PAUSE);
+                self.waiting.push(question);
+            }
             Ok(response) => self.answer(question.id, Ok(response)),
             Err(Refusal::Failed(failure)) => self.answer(question.id, Err(failure)),
             Err(Refusal::Broken(reason)) => {
@@ -760,7 +785,7 @@ impl Session {
             let items = [problems.sent.as_slice(), &problems.asked].concat();
             let open = self.documents.get(address).map(|document| document.path.clone());
             let path = open.or_else(|| address::to_path(address, HERE)).unwrap_or_default();
-            self.tell(ToUi::Event(Event::Diagnostics { path, items }));
+            self.tell(ToUi::Event(Event::Diagnostics { tool: self.server.name().into(), path, items }));
         }
     }
 }
@@ -785,6 +810,8 @@ impl Session {
         let deadline = match &purpose {
             Purpose::Shutdown => Instant::now() + PATIENCE_AT_END,
             Purpose::Prepare(question) => question.deadline(),
+            // It may have been asked before. Only a rename has waited for the project first.
+            Purpose::Answer(question) if !question.is_rename() => question.deadline(),
             _ => Instant::now() + PATIENCE,
         };
         self.calls.insert(self.last_call, Call { purpose, deadline });

@@ -1,11 +1,12 @@
 //! When a rename is asked, and which warning comes with it. The design document says why each server needs its own rule.
 //! Here the test decides when the server is ready. `real_servers.rs` checks the same rules against the real ones.
 
-use crate::fake::{CONTENT_MODIFIED, Fake, edit, rename};
+use crate::fake::{CONTENT_MODIFIED, Fake, edit, range, rename};
 use crate::folder::Folder;
 use protocol::{Failure, LanguageAsk, Response};
 use serde_json::{Value, json};
 use std::fs;
+use std::time::{Duration, Instant};
 
 /// Waits for the rename question, answers it, and returns the warning that comes with the rename.
 fn finish_rename(fake: &mut Fake, id: u64, address: &str) -> Option<String> {
@@ -199,7 +200,7 @@ fn a_rename_is_refused_if_any_open_document_changed_since() {
 }
 
 #[test]
-fn a_rename_interrupted_by_a_change_on_disk_is_asked_again() {
+fn a_question_that_a_change_interrupts_is_asked_again() {
     let folder = Folder::with(&[]);
     let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
     let mut fake = Fake::start("rust-analyzer", &folder);
@@ -217,11 +218,73 @@ fn a_rename_interrupted_by_a_change_on_disk_is_asked_again() {
     quiet(&mut fake, true);
     assert_eq!(finish_rename(&mut fake, 1, &address), None);
 
-    // The other questions are cheap, so the interface decides whether to ask again.
-    fake.ask(2, &path, (0, 0), protocol::LanguageAsk::Definition);
+    // The other questions too, but not once the user has typed.
+    let definition = (LanguageAsk::Definition, "textDocument/definition");
+    for (file, (ask, method)) in [("b.rs", definition), ("c.rs", (LanguageAsk::Complete, "textDocument/completion"))] {
+        let path = folder.path(file);
+        fake.open(&path, 1, "old");
+        fake.ask(2, &path, (0, 0), ask.clone());
+        let question = fake.expect(method);
+        fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
+        let again = fake.expect(method);
+        assert_eq!(again["params"], question["params"]);
+        fake.reply(&again, Value::Null);
+        assert!(fake.answer_to(2).is_ok());
+
+        fake.ask(3, &path, (0, 0), ask);
+        let question = fake.expect(method);
+        fake.sync(&path, 2, "older");
+        fake.expect("textDocument/didChange");
+        fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
+        assert_eq!(fake.answer_to(3), Err(Failure::Stale));
+    }
+}
+
+/// rust-analyzer answers at once, also while it loads the project. It just finds nothing then.
+#[test]
+fn a_definition_that_is_not_found_while_the_project_loads_is_asked_for_again() {
+    let folder = Folder::with(&[("a.rs", "old")]);
+    let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
+    let mut fake = Fake::start("rust-analyzer", &folder);
+    let place = json!([{ "uri": address, "range": range(0, 0, 3) }]);
+    let quiet = |fake: &mut Fake, quiet: bool| {
+        fake.notify("experimental/serverStatus", json!({ "quiescent": quiet, "health": "ok" }));
+    };
+    let is_found = |answer: Result<Response, Failure>| match answer {
+        Ok(Response::Locations(found)) => !found.is_empty(),
+        other => panic!("{other:?}"),
+    };
+    fake.open(&path, 1, "old");
+    // One that is found already does not wait.
+    fake.ask(1, &path, (0, 0), LanguageAsk::Definition);
     let question = fake.expect("textDocument/definition");
-    fake.reply_error(&question, CONTENT_MODIFIED, "content modified");
-    assert_eq!(fake.answer_to(2), Err(Failure::Stale));
+    fake.reply(&question, place.clone());
+    assert!(is_found(fake.answer_to(1)));
+
+    fake.ask(2, &path, (0, 0), LanguageAsk::Definition);
+    let question = fake.expect("textDocument/definition");
+    let start = Instant::now();
+    fake.reply(&question, json!([]));
+    // After a pause it is asked for again, because it may be found long before everything is loaded.
+    let question = fake.expect("textDocument/definition");
+    assert!(start.elapsed() >= Duration::from_secs(1), "{:?}", start.elapsed());
+    fake.reply(&question, json!([]));
+    quiet(&mut fake, true);
+    // The project is loaded once more while the server looks. The answer is from before and comes after the news.
+    let question = fake.expect("textDocument/definition");
+    quiet(&mut fake, false);
+    quiet(&mut fake, true);
+    fake.reply(&question, json!([]));
+    let question = fake.expect("textDocument/definition");
+    fake.reply(&question, place);
+    assert!(is_found(fake.answer_to(2)));
+
+    // Now there really is none. The server repeats that it is ready, as it does when its health changes.
+    fake.ask(3, &path, (0, 0), LanguageAsk::Definition);
+    let question = fake.expect("textDocument/definition");
+    quiet(&mut fake, true);
+    fake.reply(&question, json!([]));
+    assert!(!is_found(fake.answer_to(3)));
 }
 
 #[test]

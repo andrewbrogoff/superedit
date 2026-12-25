@@ -3,6 +3,7 @@
 //! A server that is asked to rename too early misses files and does not say so. Each has its own way to show that it has
 //! finished loading, and its own reason for not seeing the whole project. The design document has the measurements.
 
+use crate::NOTE_ABOUT_OTHER_PARTS;
 use crate::message::{Progress, ServerStatus};
 use serde::Deserialize;
 use serde_json::Value;
@@ -28,6 +29,8 @@ const TOO_MANY_CRASHES: u32 = 20;
 #[derive(Default)]
 pub(crate) struct Loading {
     pub finished: bool,
+    /// How often rust-analyzer has finished. It loads again when the project changes.
+    pub times: u64,
     /// What went wrong, in the server's words.
     pub trouble: Option<String>,
     /// Whether Zig crashed since ZLS began to load.
@@ -36,12 +39,8 @@ pub(crate) struct Loading {
 }
 
 impl Server {
-    /// Recognises a server by its program, such as `/usr/bin/clangd-23` or `tsc.cmd`.
-    pub fn from_program(program: &str) -> Option<Self> {
-        let program = Path::new(program).file_stem()?.to_str()?;
-        ALL.into_iter().find(|server| {
-            program.strip_prefix(server.name()).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
-        })
+    pub fn from_name(name: &str) -> Option<Self> {
+        ALL.into_iter().find(|server| server.name() == name)
     }
 
     pub fn name(self) -> &'static str {
@@ -141,7 +140,7 @@ impl Server {
         let outside = project.and_then(part).map(|part| {
             let name = self.name();
             format!(
-                "Files outside `{part}` may have been missed, because {name} may not look outside its project. \
+                "{NOTE_ABOUT_OTHER_PARTS}`{part}` may have been missed, because {name} may not look outside its project. \
                  Look for the old name there too."
             )
         });
@@ -156,6 +155,8 @@ impl Loading {
         match (server, method) {
             (Server::RustAnalyzer, "experimental/serverStatus") => {
                 let status = ServerStatus::deserialize(params)?;
+                // It says the same again when only its health changes.
+                self.times += u64::from(status.quiescent && !self.finished);
                 self.finished = status.quiescent;
                 self.trouble = (status.health != "ok").then(|| status.message.unwrap_or_default());
             }

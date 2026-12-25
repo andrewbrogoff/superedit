@@ -18,7 +18,7 @@ Rules for all of it:
 - What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its two buttons.
 - Every command on a key that a desktop may keep for itself also has a button.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint.
-- Not planned: a settings screen, choosing a keymap, colours made by the user, remembering sizes, bold code, panels that are still empty.
+- Not planned: a settings screen, choosing a keymap, colours made by the user, bold code, panels that are still empty.
 
 ## Shortcuts
 
@@ -114,4 +114,4 @@ so that columns do not line up and the caret has no place inside. Characters tha
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file
 worker also saves. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files and says so.
 A file that Git tracks although a rule ignores it is missing from the list, but not from the tree.
-Searching the contents of files stays in step 3 of the [spec](spec.md).
+Searching the contents of files comes after it, see [plan.md](plan.md).
