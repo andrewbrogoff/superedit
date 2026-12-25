@@ -58,13 +58,16 @@ fn only_once(text: &str) -> HashMap<&str, Option<usize>> {
 impl MovedLines<'_> {
     /// Returns `None` if the first or the last line of the range is gone, or if there are several like it.
     fn follow(&self, range: &Range<usize>) -> Option<Range<usize>> {
+        // A whole line ends where the next one starts, and that one may be elsewhere now.
+        let text = self.old.get(range.clone())?;
+        let text = text.strip_suffix('\n').map_or(text, |line| line.strip_suffix('\r').unwrap_or(line));
         let follow = |place: usize| {
             let start = self.old[..place].rfind('\n').map_or(0, |end| end + 1);
             let line = self.old[start..].split('\n').next()?;
             self.old_lines[line]?;
             Some((*self.new_lines.get(line)?)? + place - start)
         };
-        let (start, end) = (follow(range.start)?, follow(range.end)?);
+        let (start, end) = (follow(range.start)?, follow(range.start + text.len())?);
         (start <= end).then_some(start..end)
     }
 }

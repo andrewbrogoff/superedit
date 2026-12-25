@@ -239,6 +239,17 @@ fn the_keyboard_and_the_mouse_choose_a_problem_and_go_there() {
     screen.press("alt-6 down enter").type_text("?").shows("!1\n!?2\n!?3");
 }
 
+/// The key deletes the first problem, and the click comes before the window is drawn again.
+#[test]
+fn a_click_opens_the_problem_that_the_user_saw() {
+    let (fake, mut screen) = open(&[("a", "1\n2\n3")]);
+    let items = vec![error(0, (0, 1), "a1"), error(1, (0, 1), "a2"), error(2, (0, 1), "a3")];
+    report(&fake, &mut screen, "ty", "a", items);
+    screen.press("alt-6 escape ctrl-home");
+    screen.press_and_click("delete", "problem:Error:a2:ty:a:2");
+    screen.type_text("!").shows("\n!2\n3");
+}
+
 #[test]
 fn a_problem_that_is_solved_makes_room_for_the_next() {
     let (fake, mut screen) = open(&[("a", "1\n2\n3")]);

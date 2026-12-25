@@ -388,6 +388,7 @@ impl Workspace {
         let theme = theme(cx);
         let Diagnostic { severity, message, source, .. } = &*row.found;
         let how_bad = how_bad(*severity);
+        let (path, point) = (row.path.clone(), row.place);
         let place = format!("{}:{}", self.path_inside(&row.path), row.place.line + 1);
         let is_chosen = index == self.problems.chosen;
         let has_keyboard = is_chosen && self.problems.focus.is_focused(window);
@@ -421,9 +422,10 @@ impl Workspace {
                     .text_color(rgb(theme.faint_text))
                     .child(format!("{source}  {place}")),
             )
+            // The list can have changed since it was drawn, so this opens what the user saw.
             .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
                 workspace.choose_problem(index, cx);
-                workspace.open_problem(&OpenSelected, window, cx);
+                workspace.open_file(path.to_string(), Some(Goal::Point(point)), window, cx);
             }))
     }
 }

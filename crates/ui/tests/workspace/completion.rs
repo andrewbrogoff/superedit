@@ -2,12 +2,10 @@
 
 use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{
-    InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, point, px,
-    size,
-};
+use gpui::{EntityInputHandler, Modifiers, ScrollDelta, ScrollEvent, point, px, size};
+use proptest::prelude::*;
 use protocol::{Completion, Event, Failure, LanguageAsk, Response, TextEdit, ToolState};
-use text::{MAX_BYTES, Point};
+use text::{Buffer, MAX_BYTES, Point};
 
 /// Opens a window with one file in front, and puts the caret at its end.
 fn open(text: &str) -> (Fake, Screen) {
@@ -144,6 +142,23 @@ fn typing_on_filters_the_list_and_asks_for_a_new_one() {
     lists(&mut screen, &["prison", "print"]);
     screen.type_text("x");
     lists(&mut screen, &[]);
+}
+
+/// An accent on a Mac, or a name in another script.
+#[test]
+fn an_input_method_can_write_a_part_of_a_name() {
+    let (fake, mut screen) = open("caf");
+    let editor = screen.cx.update(|_, cx| screen.workspace.read(cx).editor().cloned()).unwrap();
+    screen.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "´", None, window, cx);
+            editor.replace_text_in_range(None, "é", window, cx);
+        });
+    });
+    screen.cx.run_until_parked();
+    screen.shows("café");
+    fake.answer(suggest((0, 4), &["café_open"]), &mut screen);
+    lists(&mut screen, &["café_open"]);
 }
 
 #[test]
@@ -343,18 +358,7 @@ fn a_click_on_a_line_that_is_gone_does_nothing() {
         let (fake, mut screen) = open("");
         screen.type_text("p");
         fake.answer(suggest((0, 1), &found), &mut screen);
-        let position = screen.place(&format!("choice:{clicked}:")).unwrap();
-        screen.cx.update(|window, cx| {
-            window.dispatch_keystroke(Keystroke::parse("r").unwrap(), cx);
-            // GPUI draws only after everything that waits is done, and this comes right after the letter.
-            window.defer(cx, move |window, cx| {
-                let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
-                let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
-                window.dispatch_event(press.to_platform_input(), cx);
-                let release = MouseUpEvent { position, button, modifiers, click_count };
-                window.dispatch_event(release.to_platform_input(), cx);
-            });
-        });
+        screen.press_and_click("r", &format!("choice:{clicked}:"));
         screen.shows("pr");
         lists(&mut screen, left);
     }
@@ -436,6 +440,93 @@ fn the_choice_replaces_the_whole_name_at_every_caret() {
     screen.press("enter").type_text("!").shows("a print!\nb print!");
 }
 
+/// Two of the names only look like the first one.
+#[test]
+fn another_name_is_left_alone() {
+    let (fake, mut screen) = open(" pri\nxpri\n prix");
+    screen.press("left ctrl ctrl-up ctrl-up ctrl-space");
+    assert_eq!(fake.questions()[0].0.point, Point { line: 0, utf16: 4 });
+    fake.answer(suggest((1, 4), &["print"]), &mut screen);
+    screen.press("enter").shows(" print\nxpri\n prix");
+}
+
+#[test]
+fn undo_puts_the_caret_back_into_the_name() {
+    let (fake, mut screen) = open("pxx");
+    screen.press("home right").type_text("r");
+    fake.answer(suggest((0, 4), &["print"]), &mut screen);
+    screen.press("enter").shows("print");
+    screen.press("ctrl-z").shows("prxx").type_text("!").shows("pr!xx");
+}
+
+/// rust-analyzer can put the name into something: it deletes what is before the name, and writes the whole thing over the name.
+#[test]
+fn a_suggestion_can_change_what_is_before_the_name() {
+    let wrap = || Completion {
+        label: "if".into(),
+        detail: None,
+        edits: vec![edit(0, (0, 2), ""), edit(0, (2, 2), "if x {}")],
+    };
+    let (fake, mut screen) = open("x");
+    screen.type_text(".");
+    fake.answer(Ok(Response::Completions(vec![wrap()])), &mut screen);
+    screen.type_text("i");
+    lists(&mut screen, &["if"]);
+    screen.press("enter").shows("if x {}").press("ctrl-z").shows("x.i");
+
+    // It is about this `x` only.
+    let (fake, mut screen) = open("x.\ny.");
+    screen.press("ctrl ctrl-up ctrl-space");
+    fake.answer(Ok(Response::Completions(vec![wrap()])), &mut screen);
+    screen.press("enter").shows("if x {}\ny.");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 100, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// A server can send any edits. If they are shown, they do what they say, and also replace what was typed since the question.
+    #[test]
+    fn a_suggestion_does_what_the_server_said(
+        (before, behind) in (0..=2_u32, 0..=3_u32),
+        others in prop::collection::vec(((0..4_u32, 0..9_u32), (0..4_u32, 0..9_u32), "[YZ]{0,2}"), 0..3),
+        typed in "q{0,2}",
+    ) {
+        let text = "é ab\ncd ef.gh ij\n😀 k";
+        let (fake, mut screen) = open(text);
+        screen.press("ctrl-home down").press("right right right right right right right right").press("ctrl-space");
+        let main = edit(1, (8 - before, 8 + behind), "X");
+        let place = |(line, utf16)| Point { line, utf16 };
+        let others = others.into_iter().map(|(one, other, insert)| {
+            TextEdit { start: place(one.min(other)), end: place(one.max(other)), insert }
+        });
+        let edits: Vec<_> = others.chain([main.clone()]).collect();
+        let found = Completion { label: "ghqq".into(), detail: None, edits: edits.clone() };
+        fake.answer(Ok(Response::Completions(vec![found])), &mut screen);
+        screen.type_text(&typed);
+        let before = screen.text();
+
+        let is_elsewhere = |edit: &TextEdit| edit.end < place((1, 6)) || edit.start > main.end;
+        let all_fit = edits.iter().all(|edit| *edit == main || is_elsewhere(edit));
+        let buffer = Buffer::new(text).unwrap();
+        let places: Option<Vec<_>> = edits.iter().map(|edit| {
+            Some((buffer.offset(edit.start)?..buffer.offset(edit.end)?, &edit.insert))
+        }).collect();
+        let mut places = places.unwrap_or_default();
+        places.sort_by_key(|(range, _)| (range.start, range.end));
+        let is_possible = !places.is_empty() && places.windows(2).all(|pair| pair[0].0.end <= pair[1].0.start);
+        let is_shown = screen.sees("chosen:ghqq:");
+        prop_assert!(is_possible || !is_shown);
+        prop_assert!(is_shown || !(is_possible && all_fit));
+        if is_shown {
+            let mut wanted = text.to_owned();
+            for (range, insert) in places.into_iter().rev() {
+                wanted.replace_range(range, insert);
+            }
+            screen.press("enter").shows(&wanted).press("ctrl-z").shows(&before);
+        }
+    }
+}
+
 #[test]
 fn a_suggestion_can_fill_a_document_but_not_more() {
     let half = "x".repeat(MAX_BYTES / 2);
@@ -455,6 +546,31 @@ fn a_suggestion_can_fill_a_document_but_not_more() {
     screen.press("enter");
     assert!(screen.sees("question:This text is too large"));
     screen.click("button:OK").shows("x\nx");
+
+    // It fits if the other caret gets nothing, because it is at another name.
+    let (fake, mut screen) = open("x\ny");
+    screen.press("ctrl ctrl-up ctrl-space");
+    fake.answer(suggest(0, &format!("{half}x")), &mut screen);
+    screen.press("enter");
+    assert_eq!(screen.text().len(), half.len() + 3);
+}
+
+/// `print` is only the rest of the name here, as some servers send it.
+#[test]
+fn the_rest_of_a_name_needs_its_start() {
+    let print = Completion { edits: vec![edit(0, (3, 3), "nt")], ..suggestion(0, (0, 3), "print") };
+    let (fake, mut screen) = open("pri");
+    screen.press("ctrl-space");
+    fake.answer(Ok(Response::Completions(vec![print, suggestion(0, (0, 3), "prince")])), &mut screen);
+    lists(&mut screen, &["print", "prince"]);
+    for (keys, left) in [("backspace", &["prince"][..]), ("n", &["prince"]), ("backspace i", &["print", "prince"])] {
+        screen.press(keys);
+        lists(&mut screen, left);
+        assert_eq!(screen.sees("choice:print:") || screen.sees("chosen:print:"), left.len() == 2, "{keys}");
+    }
+    screen.press("n");
+    lists(&mut screen, &["print", "prince"]);
+    screen.press("enter").shows("print");
 }
 
 #[test]

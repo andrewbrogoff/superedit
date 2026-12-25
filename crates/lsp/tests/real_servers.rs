@@ -510,14 +510,18 @@ fn problems_of_the_saved_text_follow_it() {
     editor.type_text("src/a.rs", &files["src/a.rs"]);
     assert_eq!(next_of_rustc(&editor), (a.clone(), 4));
 
-    // rust-analyzer lets rustc check all files whenever one is saved, and then sends the old lines once more.
-    editor.folder.write("src/b.rs", "pub fn also_wrong() -> u8 { \"\" }\n");
-    editor.open(&["src/b.rs"]);
-    editor.client().saved(&b);
-    loop {
-        match next_of_rustc(&editor) {
-            (path, line) if path == a => assert_eq!(line, 4),
-            _ => break,
+    // rust-analyzer lets rustc check all files whenever one is saved, and can send the old lines of the others again. All of that has
+    // come when the next check is done.
+    for lines_above in 0..2 {
+        editor.folder.write("src/b.rs", &format!("{}pub fn also_wrong() -> u8 {{ \"\" }}\n", "\n".repeat(lines_above)));
+        editor.open(&["src/b.rs"]);
+        editor.client().saved(&b);
+        loop {
+            let (path, line) = next_of_rustc(&editor);
+            assert!(path != a || line == 4, "{line}");
+            if (path, line) == (b.clone(), lines_above as u32) {
+                break;
+            }
         }
     }
 }

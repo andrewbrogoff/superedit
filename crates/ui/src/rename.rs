@@ -83,6 +83,7 @@ impl Workspace {
             };
             let _ = workspace.update(cx, |workspace, cx| {
                 workspace.renaming = None;
+                workspace.closed_while_renaming.clear();
                 if let Err(failure) = result {
                     let reason = Some(explain(failure)).filter(|reason| !workspace.tools.is_told(reason));
                     let reason = reason.map_or(".".into(), |reason| format!(": {reason}"));
@@ -109,7 +110,12 @@ impl Workspace {
         };
         let is_opened_since = |editor: &&Entity<Editor>| before.iter().all(|(known, _)| known != *editor);
         before.iter().any(|(editor, version)| is_new(editor, *version))
-            || self.editors.iter().filter(is_opened_since).any(|editor| is_new(editor, 0))
+            || self
+                .editors
+                .iter()
+                .chain(&self.closed_while_renaming)
+                .filter(is_opened_since)
+                .any(|editor| is_new(editor, 0))
     }
 }
 

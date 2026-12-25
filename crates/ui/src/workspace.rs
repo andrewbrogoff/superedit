@@ -70,6 +70,8 @@ pub struct Workspace {
     pub(crate) way_back: Vec<(String, usize)>,
     /// The name that is being changed, while the answer is awaited.
     pub(crate) renaming: Option<String>,
+    /// The documents that were closed meanwhile. The server may have known what the user typed there.
+    pub(crate) closed_while_renaming: Vec<Entity<Editor>>,
     /// The documents that a rename changed, until they are saved.
     pub(crate) renamed: Vec<EntityId>,
     /// All documents that the last rename changed.
@@ -151,6 +153,7 @@ impl Workspace {
             wishes: Wishes::default(),
             way_back: Vec::new(),
             renaming: None,
+            closed_while_renaming: Vec::new(),
             renamed: Vec::new(),
             last_rename: Vec::new(),
             messages: Vec::new(),
@@ -748,6 +751,9 @@ impl Workspace {
     fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
         self.editors.remove(index);
+        if self.renaming.is_some() {
+            self.closed_while_renaming.push(editor.clone());
+        }
         let had_keyboard =
             [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         let path = editor.update(cx, |editor, _| {

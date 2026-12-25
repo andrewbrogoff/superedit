@@ -260,6 +260,18 @@ fn typing_in_a_file_that_was_opened_since_changes_nothing() {
     fake.work(&mut screen);
     assert!(screen.sees("notice:area was not renamed, and nothing was changed: a text was changed in the meantime"));
     assert!(screen.texts().iter().any(|text| text == A), "{:?}", screen.texts());
+    // Also if it is saved and closed again before the answer comes.
+    let (fake, mut screen) = open();
+    ask(&fake, &mut screen, "size");
+    screen.press("alt-1 down down enter");
+    fake.work(&mut screen);
+    screen.type_text("x").press("ctrl-s");
+    fake.work(&mut screen);
+    screen.press("ctrl-f4");
+    fake.answer(renamed(vec![all_files("size").remove(0)]), &mut screen);
+    fake.work(&mut screen);
+    assert!(screen.sees("notice:area was not renamed, and nothing was changed: a text was changed in the meantime"));
+    assert_eq!(screen.texts(), [B, A]);
 }
 
 /// The new tab has another text, but it starts to count its versions from 0 again.
