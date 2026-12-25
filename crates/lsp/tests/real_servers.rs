@@ -513,7 +513,7 @@ fn problems_of_the_saved_text_follow_it() {
     // rust-analyzer lets rustc check all files whenever one is saved, and can send the old lines of the others again. All of that has
     // come when the next check is done.
     for lines_above in 0..2 {
-        editor.folder.write("src/b.rs", &format!("{}pub fn also_wrong() -> u8 {{ \"\" }}\n", "\n".repeat(lines_above)));
+        editor.folder.write("src/b.rs", format!("{}pub fn also_wrong() -> u8 {{ \"\" }}\n", "\n".repeat(lines_above)));
         editor.open(&["src/b.rs"]);
         editor.client().saved(&b);
         loop {

@@ -127,16 +127,14 @@ impl Buffer {
     ///
     /// Selections that overlap or touch become one. An end between CR and LF moves to before the CR.
     pub fn set_selections(&mut self, selections: Vec<Selection>) -> Result<(), EditError> {
-        self.check_selections(&selections)?;
+        for selection in &selections {
+            self.check_offset(selection.anchor)?;
+            self.check_offset(selection.head)?;
+        }
         if !selections.is_empty() {
             self.place_selections(selections);
         }
         Ok(())
-    }
-
-    fn check_selections(&self, selections: &[Selection]) -> Result<(), EditError> {
-        let mut ends = selections.iter().flat_map(|selection| [selection.anchor, selection.head]);
-        ends.try_for_each(|end| self.check_offset(end))
     }
 
     /// Moves every caret. With `extend`, as when Shift is held, each anchor stays and the selection grows or shrinks.
@@ -211,10 +209,14 @@ impl Buffer {
 
     /// Like [`Buffer::set_selections`] and then [`Buffer::edit`], as one step: undo brings back the selections from before both.
     pub fn select_and_edit(&mut self, selections: Vec<Selection>, edits: Vec<Edit>) -> Result<Change, EditError> {
-        self.check_selections(&selections)?;
         let edits = self.check_edits(edits)?;
-        let selections = if selections.is_empty() { self.selections.clone() } else { normalize(selections) };
-        Ok(self.commit(edits, selections, Group::New))
+        let before = self.selections.clone();
+        self.set_selections(selections)?;
+        let change = self.commit(edits, self.selections.clone(), Group::New);
+        if !change.edits.is_empty() {
+            self.undo.last_mut().expect("the edit made one").selections_before = before;
+        }
+        Ok(change)
     }
 
     /// Like [`Buffer::edit`] as a step of its own, but says where the selections are in the new text. Redo brings these back.

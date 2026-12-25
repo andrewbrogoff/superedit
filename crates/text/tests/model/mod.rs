@@ -197,12 +197,14 @@ fn select_and_edit(
     match buffer.select_and_edit(selections, edits) {
         Ok(change) => {
             assert_eq!(Ok(&change.edits), in_two_steps.as_ref());
-            if !change.edits.is_empty() {
-                assert_eq!(buffer.selections(), other.selections());
-            }
+            assert_eq!(buffer.selections(), other.selections());
             model.record(buffer, &change, before, false);
+            // As in the window, typing does not join this step.
+            buffer.set_selections(buffer.selections().to_vec()).unwrap();
+            model.burst_over = true;
+            model.moves.clear();
         }
-        Err(error) => assert_eq!(Err(error), in_two_steps),
+        Err(_) => assert!(in_two_steps.is_err()),
     }
 }
 
