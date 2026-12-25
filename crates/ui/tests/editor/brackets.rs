@@ -3,7 +3,6 @@
 use crate::screen::{LINE, Screen, press_key};
 use gpui::{EntityInputHandler, px, size};
 use ui::Language::{self, *};
-use ui::Syntax;
 
 const ALL: [Language; 8] = [Python, JavaScript, Html, Css, Rust, C, Cpp, Zig];
 
@@ -322,14 +321,13 @@ fn brackets_work_before_the_code_was_read_again() {
     }
 }
 
-/// There is no time to read all of it for one key. What was read until then must not count as the whole code.
+/// There is no time to read all of it for one key. In the part that was read, the comment has no end and is none.
 #[test]
-fn a_bracket_in_a_huge_document_leaves_the_colours_behind_it() {
-    let mut screen = open(Python, &format!("|\n{}", "a = 1\n".repeat(50_000)));
-    screen.type_text("(").press("ctrl-end");
-    let end = screen.text().len();
-    let colours = screen.cx.read(|cx| screen.editor.read(cx).syntax(end - 6..end));
-    assert_eq!(colours[4], Syntax::Number);
+fn a_reading_that_was_cut_off_decides_nothing() {
+    let comment = " b".repeat(3_000_000) + " */\n";
+    let mut screen = open(C, &format!("/*|{comment}"));
+    screen.at_once(|screen, now| ["a", "("].iter().for_each(|key| now.key(screen, key)));
+    assert!(screen.text() == format!("/*a({comment}"), "{:?}", &screen.text()[..10]);
 }
 
 /// Only a key closes brackets. What comes from elsewhere is complete.
