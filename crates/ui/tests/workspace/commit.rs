@@ -145,6 +145,19 @@ fn what_a_hook_says_is_shown_and_the_message_stays() {
     screen.check_keyboard();
 }
 
+#[test]
+fn a_commit_that_fails_is_not_mistaken_for_the_one_before() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("one").press("ctrl-enter");
+    fake.settle(&mut screen);
+    assert!(screen.sees("work:Committed 1a2b3c4"));
+    fake.change_repo(&mut screen, |own| own.files = repo().files);
+    screen.press("ctrl-k").type_text("two").press("ctrl-enter");
+    fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("no".into()));
+    fake.settle(&mut screen);
+    assert!(screen.sees("output:The commit was not made") && !screen.sees("work:Committed 1a2b3c4"));
+}
+
 /// Lets a commit fail with this text, while the problems are open.
 fn fail(said: &str) -> (Fake, Screen) {
     let (fake, mut screen) = open(repo());
@@ -206,6 +219,17 @@ fn a_backend_that_ends_meanwhile_leaves_the_message_and_says_what_is_not_known()
     screen.press("ctrl-enter");
     fake.settle(&mut screen);
     assert_eq!(commits(&fake), ["message"]);
+}
+
+#[test]
+fn without_a_backend_nothing_is_committed() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("message");
+    fake.state().cannot_start = true;
+    fake.end(&mut screen);
+    screen.press("ctrl-enter");
+    assert!(!screen.sees("work:Committing… 0 s") && !screen.sees("button:Dismiss"));
+    message(&mut screen, "message");
 }
 
 #[test]

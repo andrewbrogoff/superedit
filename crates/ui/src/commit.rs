@@ -121,8 +121,9 @@ impl Workspace {
             let focus = field.focus.clone();
             return window.focus(&focus, cx);
         }
-        if self.commit.started.is_some() || self.changes.count(Side::Staged) == 0 {
-            return; // The panel says it.
+        let is_busy = self.commit.started.is_some() || self.backend.outbox.is_none();
+        if is_busy || self.changes.count(Side::Staged) == 0 {
+            return; // The window says it.
         }
         let (send, receive) = oneshot::channel();
         self.ask(Request::Git(GitRequest::Commit { message }), Asked::Once(send), cx);
@@ -151,6 +152,7 @@ impl Workspace {
 
     fn start_clock(&mut self, cx: &mut Context<Self>) {
         self.commit.started = Some(cx.background_executor().now());
+        self.commit.made = None;
         self.commit.clock = cx.spawn(async move |workspace, cx| {
             let is_running = |workspace: &mut Self, cx: &mut Context<Self>| {
                 cx.notify();

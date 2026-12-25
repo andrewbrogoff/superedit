@@ -184,6 +184,8 @@ fn keys_go_from_change_to_change_and_to_the_file() {
     screen.click("tab:a.rs (changes)").press("pagedown").click("button:Open file");
     fake.settle(&mut screen);
     sees(&mut screen, &["caret:43:1"]);
+    screen.click("tab:a.rs (changes)").press("pageup");
+    sees(&mut screen, &["keyboard:Change 1 of 2, line 2"]);
 }
 
 /// Many changes, each with a line that can be found again.
@@ -376,6 +378,15 @@ fn a_missing_line_ending_at_the_end_is_said_and_is_no_line() {
     // A line of the file can look like that too.
     let (_, mut screen) = open(vec![hunk(0, 0, "+one\n+\\ No newline at end of file\n+three")]);
     sees(&mut screen, &["row:new line 2: \\ No newline at end of file", "row:new line 3: three"]);
+}
+
+/// As in the editor. A line of a packed file can have millions.
+#[test]
+fn only_the_first_thousands_of_characters_of_a_line_are_shown() {
+    let line = |last: &str| "é".repeat(9_999) + last;
+    let (_, mut screen) = open(vec![hunk(0, 0, &format!("-{}\n+{}", line("ab"), line("c")))]);
+    let cut = format!("{} … this line is too long to show in full", line("a"));
+    sees(&mut screen, &[&format!("row:old line 1: {cut}"), &format!("row:new line 1: {}", line("c"))]);
 }
 
 #[test]
