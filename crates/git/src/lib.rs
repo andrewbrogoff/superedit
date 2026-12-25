@@ -421,15 +421,16 @@ impl Repo {
         let staged = self.staged(&commit, &["--name-only", "--diff-filter=d"])?;
         let staged: BTreeSet<_> = entries(&staged).map(|path| self.full_path(path)).collect();
         let chosen: HashSet<_> = paths.iter().cloned().collect();
-        let first = if side == Side::Staged { "Unstage" } else { "Stage" };
+        let advice = match side {
+            Side::Staged => "Unstage that first",
+            Side::Unstaged => "That file is gone, so commit it first, or stage that it is gone",
+        };
         Ok(take_out(paths, |path| {
             let folder = format!("{path}{MAIN_SEPARATOR}");
             let inside = staged.range(folder.clone()..).take_while(|other| other.starts_with(&folder));
             let above = Path::new(path).ancestors().skip(1).filter_map(|folder| staged.get(folder.to_str()?));
             let other = inside.chain(above).find(|other| !chosen.contains(*other))?;
-            // To stage that a file is gone, Git only drops the file itself.
-            let is_gone = side == Side::Unstaged && matches!(self.is_there(Path::new(path)), Ok(false));
-            (!is_gone).then(|| format!("what is staged of {} would be lost. {first} that first", self.inside(other)))
+            Some(format!("what is staged of {} would be lost. {advice}", self.inside(other)))
         }))
     }
 

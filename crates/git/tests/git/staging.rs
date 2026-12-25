@@ -831,10 +831,11 @@ fn a_staged_version_is_not_lost_with_a_folder_that_became_a_file() {
             std::fs::remove_file(sandbox.root.join("folder")).unwrap();
             sandbox.write("folder/deep/one", "new\n");
         };
+        const GONE: &str = "That file is gone, so commit it first, or stage that it is gone";
         let refused = |name: &str, side: Side, other: &str, advice: &str| {
             let before = sandbox.git(&["ls-files", "--stage"]);
             let other = Path::new(other).components().collect::<std::path::PathBuf>();
-            let reason = format!("what is staged of {} would be lost. {advice} that first", other.display());
+            let reason = format!("what is staged of {} would be lost. {advice}", other.display());
             assert_eq!(sandbox.apply_files(&[name], side), [(name.into(), reason)]);
             assert_eq!(sandbox.git(&["ls-files", "--stage"]), before);
         };
@@ -848,19 +849,19 @@ fn a_staged_version_is_not_lost_with_a_folder_that_became_a_file() {
 
         // The way back would put the folder in the place of the file.
         become_file("later\n");
-        refused("folder/deep/one", Side::Staged, "folder", "Unstage");
+        refused("folder/deep/one", Side::Staged, "folder", "Unstage that first");
         assert_eq!(sandbox.staged("folder"), b"mine\n");
         // The same with a new file in a folder that is back.
         become_folder();
-        refused("folder/deep/one", Side::Unstaged, "folder", "Stage");
+        refused("folder/deep/one", Side::Unstaged, "folder", GONE);
         sandbox.apply_file("folder", Side::Unstaged);
         sandbox.apply_file("folder/deep/one", Side::Unstaged);
         assert_eq!(sandbox.staged("folder/deep/one"), b"new\n");
 
         // And a file in the place of a folder with something staged in it.
         become_file("mine\n");
-        refused("folder", Side::Unstaged, "folder/deep/one", "Stage");
-        sandbox.apply_file("folder/deep/one", Side::Unstaged);
+        refused("folder", Side::Unstaged, "folder/deep/one", GONE);
+        sandbox.git(&["commit", "--quiet", "--message=folder"]);
         sandbox.apply_file("folder", Side::Unstaged);
         assert_eq!(sandbox.git(&["ls-files"]), b"folder\n");
 
@@ -951,7 +952,14 @@ fn a_file_that_is_staged_between_two_tries_is_not_lost() {
         sandbox.write("name/child", "new\n");
         sandbox.write(".git/info/attributes", "child filter=agent\n");
         let left = sandbox.apply_files(&["name/child"], Side::Unstaged);
-        assert_eq!(left, [("name/child".into(), "what is staged of name would be lost. Stage that first".into())]);
+        assert_eq!(
+            left,
+            [(
+                "name/child".into(),
+                "what is staged of name would be lost. That file is gone, so commit it first, or stage that it is gone"
+                    .into()
+            )]
+        );
         assert_eq!(sandbox.staged("name"), b"staged\n");
     });
 }
