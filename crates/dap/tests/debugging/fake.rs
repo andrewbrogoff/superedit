@@ -161,7 +161,9 @@ fn a_launch_that_fails_gives_the_reason_and_no_events() {
     let because = |text: &str| Failure::Failed(text.into());
     assert_eq!(reason(&["launch:refuse"]), (because("I refuse"), vec![]));
     assert_eq!(reason(&["launch:early", "configurationDone:refuse"]).0, because("I refuse"));
-    assert_eq!(reason(&["initialize:die"]), (because("the debugger stopped working\nI feel unwell"), vec![]));
+    for trick in ["initialize:die", "initialize:die first"] {
+        assert_eq!(reason(&[trick]), (because("the debugger stopped working\nI feel unwell"), vec![]));
+    }
     let damaged = reason(&["initialize:damage"]);
     assert!(format!("{damaged:?}").contains("the debugger sent something we cannot read"), "{damaged:?}");
 

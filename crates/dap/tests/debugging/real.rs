@@ -259,6 +259,15 @@ fn programs_that_start_others_run_to_their_end() {
     }
 }
 
+/// As with `uv run python …`. debugpy needs a real Python to start the program, and must not be told to use the other tool.
+#[cfg(unix)]
+#[test]
+fn a_debugger_that_starts_through_another_tool_runs_a_program_in_its_own_python() {
+    let through_env = tool("env", &["-u", "NOTHING", "python", "-P", "-m", "debugpy.adapter"]);
+    let adapter = Adapter::Debugpy(through_env, Some("python".into()));
+    launch(adapter, source("children.py").to_str().unwrap(), &[], vec![]).wait_for_end();
+}
+
 /// js-debug says that something ended when the program shuts it out, and again when the program itself ends.
 #[test]
 fn a_javascript_program_that_shuts_the_debugger_out_runs_to_its_end() {
