@@ -25,7 +25,7 @@ Rules for all of it:
   Between the line number and that bar comes one narrow column. From phase 2, a test has a triangle there that runs it, and its last result.
   In phase 3, marks that say how well code was checked join them. A file without either has no such column.
 - The line at which a program is paused has a colour of its own over the whole width, stronger than the line of the caret. No line has it while the program runs.
-- A breakpoint is a filled dot. If the debugger cannot stop there, it is only an outline.
+- A breakpoint is a filled dot. If the debugger has no place for it, or none yet, it is only an outline. Undo brings back the breakpoints that an edit has taken away.
 - A triangle that points to the right starts or resumes something. One that points up means that something is wrong.
 - A message says in plain words what happened, and then the technical name.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
@@ -64,6 +64,10 @@ Rules for all of it:
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
 
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
+- When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
+  the box for a new name is open. Then only the bar and the panel say it.
+- An error that the program does not handle pauses it too. Known limits: a program cannot ask for input yet, it only hears that there is none.
+  In Rust, a panic that the program catches pauses it as well.
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
 - A command on lines takes the lines that hold a caret or a part of a selection. Lines next to each other move and are copied as one block.

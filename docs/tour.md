@@ -295,15 +295,19 @@ The section above tells what the backend does. This is the same program, seen fr
 
 1. A click on a line number calls `toggle_breakpoint` in [`breakpoints`](../crates/ui/src/breakpoints.rs). A breakpoint is the place of the first letter
    in its line, so it goes along with every edit. `send_breakpoints` tells the backend if a program is running. The answer says for each one where it
-   really is, or that it cannot stop there. Then its dot is only an outline.
+   really is, or that it cannot stop there. Then its dot is only an outline. Undo brings back a breakpoint that an edit has taken away, because
+   `breakpoints_follow` remembers those from before each undo step.
 2. Shift+F9 calls `start_debugging` in [`starting`](../crates/ui/src/starting.rs). A Python or JavaScript file is run as it is. For any other language the user
-   chooses the built program, once. `save_and_start` saves everything first, because the debugger reads the files on disk. If the file in front is newer than
-   the built program, the user is asked what to do. Then `launch` sends `DebugRequest::Launch` with all breakpoints, and the panel opens.
+   chooses the built program, once. `save_and_start` saves everything first, because the debugger reads the files on disk, and reads the files again that have breakpoints
+   but no tab. `go_on_starting` waits for both. If the file in front is newer than
+   the built program, the user is asked what to do. Then `launch` sends `DebugRequest::Launch` with all breakpoints, and the panel opens. `Started` keeps the stamps of the files, so the panel can
+   say later that a file has changed since.
 3. `Event::Stopped` arrives, and `has_stopped` in [`paused`](../crates/ui/src/paused.rs) asks one question after the other: the functions that the program is in,
-   the text of the first one that has a source file, its groups of variables, and what is in the groups that are open. What was open at the last stop is
+   the text of the first one that has a source file, or after an error of the first one in the open folder, its groups of variables, and what is in the groups that are open. What was open at the last stop is
    opened again. Each stop has a number, so an answer that comes after the next step changes nothing.
 4. When all of it is there, `show_stop` makes one copy of it, and [`debug_panel`](../crates/ui/src/debug_panel.rs) draws that. Until then the panel goes on
    showing the last stop, for 200 ms at most. Otherwise it would flicker with every step.
+   `go_to_paused_line` shows the file in front, unless `is_typing` says that the user is just writing something.
    `mark_paused_line` gives the line to its `Editor`, and [`drawing`](../crates/ui/src/drawing.rs) draws it in a colour of its own.
 5. F8 calls `step`. The line is no longer marked, because the program runs, and it goes on with 3. Values that differ from the last stop are marked.
 
