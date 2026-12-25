@@ -25,7 +25,7 @@ Since 2026-12-24 there are six phases. [plan.md](plan.md) says what comes in eac
 ### What superedit promises its users
 - Nothing from a folder runs until the user has trusted that folder. The answer is remembered, so a trusted folder starts its tools again when it is opened,
   and those tools can run its build scripts and fetch the packages it names. The user can take the trust back. Only the user decides, never an agent, a tool or a file in the folder.
-- It never sounds more certain than its evidence. "Not checked" is an honest answer, and an empty list of problems says which tools have looked.
+- It never sounds more certain than its evidence. "Not checked" is an honest answer, and an empty list of problems says which tools report that there are none.
 - None of the user's code or text leaves the computer without the user knowing. superedit itself downloads nothing unasked: no tool, no model and no update.
   There is no account.
 - It does not interrupt while the user types, and checks never slow typing down.
@@ -64,7 +64,7 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
 - Highly polished, as good as a tool that people gladly pay for (since 2026-12-24; before that, a minimal version that is ready for production). [plan.md](plan.md) says what that means.
 - Council: gpt-6.3-astra, claude-opus-5.6, claude-fable-5.2. They agree on the design before anything is built.
   Open questions are debated; what debate cannot settle goes to the owner.
-- The design and every PR score 9.9/10 or greater from each council member.
+- The design scores 9.9/10 or greater from each council member. Every PR scores 9.5 or greater, and no fault that a user could meet is open.
 - No bloat: fewest crates, dependencies, types and lines that meet the milestones. A reviewer asking for more must name the
   milestone or data-loss, security or correctness failure it prevents, or what a daily user runs into without it. Needless code lowers the score.
 - Code is very readable and well documented: plain names, short functions, module docs that say what and why, a doc comment

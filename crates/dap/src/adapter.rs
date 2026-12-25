@@ -92,6 +92,21 @@ impl Adapter {
         }
     }
 
+    /// The request that makes the program pause at an error that it does not handle itself. A crash always pauses it.
+    ///
+    /// lldb-dap has no word for a panic of Rust, but every panic goes through the function `rust_panic`, after its message was printed.
+    /// A panic that the program catches does so too. The breakpoint is set with a command of lldb, because the usual request puts it
+    /// behind the first lines of the function. On Windows, that is behind a call that never returns.
+    pub(crate) fn errors_request(&self) -> (&'static str, Value) {
+        match self {
+            Self::Debugpy(..) | Self::JsDebug(_) => ("setExceptionBreakpoints", json!({ "filters": ["uncaught"] })),
+            Self::Lldb(_) => {
+                let command = "`breakpoint set --skip-prologue false --name rust_panic";
+                ("evaluate", json!({ "context": "repl", "expression": command }))
+            }
+        }
+    }
+
     /// The request that ends the program. js-debug never answers `disconnect`. It also deletes its files in the temporary folder now,
     /// which it could not do if we just killed it.
     pub(crate) fn stop_request(&self) -> (&'static str, Value) {

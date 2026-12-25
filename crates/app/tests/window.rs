@@ -78,7 +78,9 @@ fn a_real_window_opens_its_folder_and_finds_the_text_that_a_crash_left_there() {
     let project = project.canonicalize().unwrap();
     let folder = project.to_str().unwrap().into();
     let document = Document::<()> { folder, path: None, stamp: None, text: "unsaved".into() };
-    drop(Journals::new(&state).unwrap().create(&document).unwrap());
+    let journals = Journals::new(&state);
+    drop(journals.create(document));
+    assert!(journals.finish(LIMIT));
     let entries = |folder: &Path| fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
     let journals = state.join("journals");
     let journal = entries(&journals).into_iter().find(|path| path.is_dir()).unwrap();

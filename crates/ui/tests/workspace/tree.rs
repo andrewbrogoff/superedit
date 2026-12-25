@@ -304,3 +304,17 @@ fn without_a_folder_the_user_is_asked_for_one() {
     fake.work(&mut screen);
     assert!(screen.sees("tree:a.txt") && !screen.sees("button:Open folder"));
 }
+
+/// The dialog of the system can be slow to appear.
+#[test]
+fn of_two_dialogs_for_a_folder_only_the_first_answer_counts() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = Screen::empty(fake.connect(), &empty_folder("folder"));
+    screen.click("button:Open folder").click("button:Open folder");
+    for folder in [FOLDER.into(), path("src")] {
+        screen.cx.simulate_path_prompt_response(|_| Some(vec![folder.into()]));
+        screen.cx.run_until_parked();
+    }
+    fake.work(&mut screen);
+    assert!(screen.sees("tree:a.txt"));
+}

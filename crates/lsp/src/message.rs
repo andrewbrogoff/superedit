@@ -134,13 +134,17 @@ pub(crate) struct TextDocument {
 #[derive(Deserialize)]
 pub(crate) struct PublishedDiagnostics {
     pub uri: String,
-    pub diagnostics: Vec<Diagnostic>,
+    /// Which text they are about. ZLS does not say it.
+    pub version: Option<i64>,
+    /// See [`crate::answer::problems`].
+    pub diagnostics: Value,
 }
 
 /// The answer when we ask for the problems of one file.
 #[derive(Deserialize)]
 pub(crate) struct DiagnosticReport {
-    pub items: Vec<Diagnostic>,
+    /// See [`crate::answer::problems`].
+    pub items: Value,
 }
 
 #[derive(Deserialize)]
@@ -149,12 +153,25 @@ pub(crate) struct Diagnostic {
     severity: Option<u8>,
     pub message: String,
     pub source: Option<String>,
+    /// The name of the rule, which is a text or a number.
+    #[serde(default)]
+    code: Value,
 }
 
 impl Diagnostic {
+    pub fn code(&self) -> Option<String> {
+        match &self.code {
+            Value::String(name) => Some(name.clone()).filter(|name| !name.is_empty()),
+            Value::Number(number) => Some(number.to_string()),
+            _ => None,
+        }
+    }
+
     /// Reads the protocol's number for how bad the problem is.
     pub fn severity(&self) -> Severity {
         match self.severity {
+            // No `mod` line names the file, so the compiler never sees it. rust-analyzer calls that a hint, and the list leaves hints out.
+            _ if self.code == "unlinked-file" => Severity::Warning,
             Some(2) => Severity::Warning,
             Some(3) => Severity::Info,
             Some(4) => Severity::Hint,

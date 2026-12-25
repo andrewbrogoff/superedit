@@ -23,7 +23,7 @@ pub(crate) fn destination(text: &Rope, from: usize, motion: Motion, column: usiz
         Motion::LineStart => {
             let start = text.line_to_byte(line);
             // An accent behind the last blank makes one visible character with it.
-            let first = in_column(text, line, end_of_blanks(text, line) - start);
+            let first = in_column(text, whole(text, line), end_of_blanks(text, line) - start);
             // A line of blanks has no letter to go to.
             if from > first || from == start && first < line_end(text, line) { first } else { start }
         }
@@ -32,11 +32,59 @@ pub(crate) fn destination(text: &Rope, from: usize, motion: Motion, column: usiz
         Motion::End => text.len_bytes(),
         Motion::Up | Motion::PageUp(_) if line == 0 => 0,
         Motion::Down | Motion::PageDown(_) if line == last => text.len_bytes(),
-        Motion::Up => in_column(text, line - 1, column),
-        Motion::Down => in_column(text, line + 1, column),
-        Motion::PageUp(lines) => in_column(text, line.saturating_sub(lines as usize), column),
-        Motion::PageDown(lines) => in_column(text, line.saturating_add(lines as usize).min(last), column),
+        Motion::Up => in_column(text, whole(text, line - 1), column),
+        Motion::Down => in_column(text, whole(text, line + 1), column),
+        Motion::PageUp(lines) => in_column(text, whole(text, line.saturating_sub(lines as usize)), column),
+        Motion::PageDown(lines) => in_column(text, whole(text, line.saturating_add(lines as usize).min(last)), column),
     }
+}
+
+/// The same for a text whose lines are shown in several rows. What leads to a line, or to its start or end, does that with a row.
+/// `row` returns the first and the last place of the row around an offset.
+pub(crate) fn destination_in_rows(
+    text: &Rope,
+    from: usize,
+    motion: Motion,
+    column: usize,
+    row: impl Fn(usize) -> Range<usize>,
+) -> usize {
+    let (goes_down, count) = match motion {
+        Motion::LineStart => return row(from).start,
+        Motion::LineEnd => return row(from).end,
+        Motion::Up => (false, 1),
+        Motion::Down => (true, 1),
+        Motion::PageUp(rows) => (false, rows),
+        Motion::PageDown(rows) => (true, rows),
+        _ => return destination(text, from, motion, column),
+    };
+    let mut reached = row(from);
+    for passed in 0..count {
+        let edge = if goes_down { reached.end } else { reached.start };
+        let beside = if goes_down { next(text, edge) } else { previous(text, edge) };
+        if beside != edge {
+            reached = row(beside);
+        } else if passed == 0 {
+            return edge; // The caret was in the first or the last row, so this is the start or the end of the text.
+        } else {
+            break;
+        }
+    }
+    in_column(text, reached, column)
+}
+
+/// Returns the row around an offset, if the line has its other rows at `breaks`: from its start to the last place for a caret.
+///
+/// Where one row ends, the next one starts, and a caret there is shown in the next one. So the last place is before the last character.
+pub(crate) fn row(text: &Rope, breaks: &[usize], offset: usize) -> Range<usize> {
+    let line = whole(text, text.byte_to_line(offset));
+    let after = breaks.partition_point(|&start| start <= offset);
+    let start = if after == 0 { line.start } else { breaks[after - 1] };
+    start..breaks.get(after).map_or(line.end, |&next| previous(text, next))
+}
+
+/// Returns a line without its ending.
+fn whole(text: &Rope, line: usize) -> Range<usize> {
+    text.line_to_byte(line)..line_end(text, line)
 }
 
 /// Counts the `char`s between the start of the line and `offset`.
@@ -46,12 +94,11 @@ pub(crate) fn column(text: &Rope, offset: usize) -> usize {
     text.byte_to_char(offset) - text.line_to_char(text.byte_to_line(offset))
 }
 
-/// Returns the place in `line` that is `column` `char`s from its start, or the end of a shorter line.
-fn in_column(text: &Rope, line: usize, column: usize) -> usize {
-    let end = line_end(text, line);
-    let wanted = text.line_to_char(line) + column;
-    if wanted >= text.byte_to_char(end) {
-        return end;
+/// Returns the place that is `column` `char`s from the start of a line or row, or the end of a shorter one.
+fn in_column(text: &Rope, line: Range<usize>, column: usize) -> usize {
+    let wanted = text.byte_to_char(line.start) + column;
+    if wanted >= text.byte_to_char(line.end) {
+        return line.end;
     }
     // If this is inside a visible character, going forward and back leads to its start.
     previous(text, next(text, text.char_to_byte(wanted)))

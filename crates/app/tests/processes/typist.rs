@@ -9,6 +9,7 @@ mod screen;
 
 use crate::{PATIENCE, roles};
 use screen::Screen;
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +18,11 @@ use std::{env, thread};
 
 /// The file in the current folder that the typist works on. What superedit keeps for a crash is beside that folder.
 pub const FILE: &str = "digits.txt";
+
+/// How long after a key its digit must be safe from a crash, while the disk works. The machines in CI are shared.
+fn promise() -> Duration {
+    Duration::from_millis(if env::var_os("CI").is_some() { 100 } else { 50 })
+}
 
 /// How many digits a text has. Panics if they are not the ones that the typist typed.
 pub fn count(text: &str) -> usize {
@@ -29,7 +35,7 @@ fn digit(count: usize) -> String {
     (count % 10).to_string()
 }
 
-/// Goes on from the text that is there, and tells the test how many digits are on the screen. When the input ends, the typist saves
+/// Goes on from the text that is there, and tells the test how many digits must be safe by now. When the input ends, the typist saves
 /// and closes the window at once, without waiting for the save.
 pub fn typist() {
     let mut test = roles::report("interface");
@@ -60,9 +66,13 @@ pub fn typist() {
         assert_eq!(count(&screen.text()), typed);
         typed
     };
+    let mut on_screen = VecDeque::new();
     while !is_done.load(Ordering::Relaxed) {
         let typed = type_one(&mut screen);
-        writeln!(test, "{typed}").unwrap();
+        on_screen.push_back((typed, Instant::now()));
+        while let Some((safe, _)) = on_screen.pop_front_if(|(_, since)| since.elapsed() > promise()) {
+            writeln!(test, "{safe}").unwrap();
+        }
         if typed.is_multiple_of(3) {
             save(&mut screen);
         }

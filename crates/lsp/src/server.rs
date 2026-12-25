@@ -1,4 +1,4 @@
-//! What differs between the five language servers: their names, and when a rename can be trusted.
+//! What differs between the six language servers: their names, and when a rename can be trusted.
 //!
 //! A server that is asked to rename too early misses files and does not say so. Each has its own way to show that it has
 //! finished loading, and its own reason for not seeing the whole project. The design document has the measurements.
@@ -14,13 +14,16 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Server {
     Ty,
+    /// Only looks for problems. Everything else is asked of ty.
+    Ruff,
     TypeScript,
     RustAnalyzer,
     Clangd,
     Zls,
 }
 
-const ALL: [Server; 5] = [Server::Ty, Server::TypeScript, Server::RustAnalyzer, Server::Clangd, Server::Zls];
+const ALL: [Server; 6] =
+    [Server::Ty, Server::Ruff, Server::TypeScript, Server::RustAnalyzer, Server::Clangd, Server::Zls];
 
 /// How many crashes of Zig are too many, because then it hardly crashes by accident. Each costs about a third of a second.
 const TOO_MANY_CRASHES: u32 = 20;
@@ -47,6 +50,7 @@ impl Server {
     pub fn name(self) -> &'static str {
         match self {
             Self::Ty => "ty",
+            Self::Ruff => "ruff",
             Self::TypeScript => "tsc",
             Self::RustAnalyzer => "rust-analyzer",
             Self::Clangd => "clangd",
@@ -57,7 +61,7 @@ impl Server {
     /// The protocol's name for the language. clangd goes by the file's own name instead.
     pub fn language(self) -> &'static str {
         match self {
-            Self::Ty => "python",
+            Self::Ty | Self::Ruff => "python",
             Self::TypeScript => "javascript",
             Self::RustAnalyzer => "rust",
             Self::Clangd => "cpp",
@@ -77,7 +81,7 @@ impl Server {
             // Of several, ZLS prefers the highest.
             Self::Zls => folders_with_build_file(file).last().map(Path::to_owned),
             // rust-analyzer and TypeScript say so themselves, and ty needs no project file.
-            Self::Ty | Self::TypeScript | Self::RustAnalyzer => Some(open_folder.to_owned()),
+            Self::Ty | Self::Ruff | Self::TypeScript | Self::RustAnalyzer => Some(open_folder.to_owned()),
         }
     }
 
@@ -85,7 +89,7 @@ impl Server {
     pub fn is_ready(self, loading: &Loading, has_project: bool, all_documents_checked: bool) -> bool {
         let has_finished = loading.finished == Some(true);
         match self {
-            Self::Ty | Self::TypeScript => true,
+            Self::Ty | Self::Ruff | Self::TypeScript => true,
             Self::RustAnalyzer => has_finished,
             // clangd knows the unsaved text of an open file only once it has reported its problems.
             Self::Clangd => all_documents_checked && (has_finished || !has_project),
@@ -126,6 +130,7 @@ impl Server {
                  Your build tool can write one. With CMake, use -DCMAKE_EXPORT_COMPILE_COMMANDS=ON."
                     .into()
             }),
+            Self::Ruff => None,
             Self::Zls if !has_project => None,
             Self::Zls if trouble.is_some() => Some(
                 "Other files may have been missed, because zls could not load build.zig. \

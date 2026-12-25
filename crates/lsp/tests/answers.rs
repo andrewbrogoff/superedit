@@ -12,7 +12,8 @@ const OPEN: Base = Base::Version(1);
 
 fn read_with(ask: &LanguageAsk, caret: Point, answer: Value, text: &str, base: Base) -> Result<Response, Refusal> {
     let at = Place { path: FILE.into(), version: 1, point: caret };
-    read(ask, &at, answer, &|path| Ok(Source { path: path.into(), text: text.into(), base }))
+    let number = matches!(base, Base::Version(_)).then_some(7); // Not the interface's own number.
+    read(ask, &at, answer, &|path| Ok(Source { path: path.into(), text: text.into(), base, number }))
 }
 
 fn rename_with(answer: Value, text: &str, base: Base) -> Result<Response, Refusal> {
@@ -104,11 +105,11 @@ fn edits_for_another_version_of_a_document_are_stale() {
     let edits = json!([{ "range": range(point(0, 0), point(0, 1)), "newText": "x" }]);
     let on_disk = Base::Disk(Stamp::of(b"abc"));
     for (version, base, fits) in [
-        (json!(1), OPEN, true),
+        (json!(7), OPEN, true),
         (Value::Null, OPEN, true),
-        (json!(2), OPEN, false),
+        (json!(1), OPEN, false),
         (json!(-1), OPEN, false),
-        (json!(1), on_disk, false),
+        (json!(7), on_disk, false),
     ] {
         let document = json!({ "uri": address(), "version": version });
         let answer = json!({ "documentChanges": [{ "textDocument": document, "edits": edits }] });

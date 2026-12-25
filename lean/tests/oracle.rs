@@ -22,7 +22,7 @@ fn rust_gives_the_same_answers_as_the_proved_definitions() {
     let oracle = Oracle::start();
     oracle.compare(any_session(), edit_undo_and_recover);
     oracle.compare(vec((0..=30usize, 0..=30usize), 1..8), tidy_selections);
-    oracle.compare((vec(any_part(), 0..6), any_lines()), stage);
+    oracle.compare((vec(any_part(), 0..6), vec(any::<bool>(), 24), any_lines()), stage);
     oracle.stop();
 }
 
@@ -168,51 +168,63 @@ fn any_lines() -> impl Strategy<Value = Lines> {
     vec(0..3u8, 0..4)
 }
 
-/// One changed part of a file.
-#[derive(Debug)]
-struct Part {
-    unchanged_above: Lines,
-    old: Lines,
-    new: Lines,
-    chosen: bool,
-}
+/// The unchanged lines above a hunk, and its own. Each of these has the number that `Oracle.lean` gives its kind.
+type Part = (Lines, Vec<(usize, u8)>);
+
+/// The signs in a diff, in the order of those numbers.
+const SIGNS: [char; 3] = [' ', '-', '+'];
 
 fn any_part() -> impl Strategy<Value = Part> {
-    let part = |(unchanged_above, old, new, chosen)| Part { unchanged_above, old, new, chosen };
-    (any_lines(), any_lines(), any_lines(), any::<bool>()).prop_map(part)
+    let lines = vec((0..SIGNS.len(), 0..3u8), 1..9);
+    (
+        any_lines(),
+        lines.prop_filter("Git makes no hunk without an edit", |lines| lines.iter().any(|(kind, _)| *kind > 0)),
+    )
 }
 
-fn stage((parts, unchanged_end): (Vec<Part>, Lines)) -> (String, String) {
-    let (mut old_file, mut new_file, mut staged_file) = (Lines::new(), Lines::new(), Lines::new());
-    let (mut diff, mut chosen, mut lean_hunks) = (String::new(), Vec::new(), String::new());
-    for (position, part) in parts.iter().enumerate() {
-        for file in [&mut old_file, &mut new_file, &mut staged_file] {
-            file.extend(&part.unchanged_above);
-        }
-        lean_hunks +=
-            &format!(" | {} {},{},{}", old_file.len(), new_file.len(), numbers(&part.old), numbers(&part.new));
-        let (old, new) = (span(old_file.len(), part.old.len()), span(new_file.len(), part.new.len()));
-        diff += &format!("@@ -{old} +{new} @@ part {position}\n");
-        diff.extend(part.old.iter().map(|line| format!("-{line}\n")));
-        diff.extend(part.new.iter().map(|line| format!("+{line}\n")));
-        staged_file.extend(if part.chosen { &part.new } else { &part.old });
-        old_file.extend(&part.old);
-        new_file.extend(&part.new);
-        chosen.extend(part.chosen.then_some(position));
+fn stage((parts, choices, unchanged_end): (Vec<Part>, Vec<bool>, Lines)) -> (String, String) {
+    let (mut old_file, mut new_length) = (Lines::new(), 0);
+    let (mut diff, mut lean_hunks) = (String::new(), String::new());
+    for (unchanged_above, lines) in &parts {
+        old_file.extend(unchanged_above);
+        new_length += unchanged_above.len();
+        let without = |sign| lines.iter().filter(move |(kind, _)| SIGNS[*kind] != sign).map(|(_, line)| *line);
+        let (old, new) = (span(old_file.len(), without('+').count()), span(new_length, without('-').count()));
+        diff += &format!("@@ -{old} +{new} @@ title\n");
+        diff.extend(lines.iter().map(|(kind, line)| format!("{}{line}\n", SIGNS[*kind])));
+        let numbers_of_lines = numbers(lines.iter().map(|(kind, line)| format!("{kind} {line}")));
+        lean_hunks += &format!(" | {} {new_length}, {numbers_of_lines}", old_file.len());
+        old_file.extend(without('+'));
+        new_length += without('-').count();
     }
     old_file.extend(&unchanged_end);
-    staged_file.extend(&unchanged_end);
 
     let hunks = Patch::parse(diff.as_bytes()).unwrap().hunks;
-    let selected = select_hunks(&hunks, &chosen);
-    let mut expected: Vec<RawHunk> = chosen.iter().map(|position| hunks[*position].clone()).collect();
+    let pieces: Vec<_> = hunks.iter().flat_map(RawHunk::cut).collect();
+    let chosen: Vec<usize> = (0..pieces.len()).filter(|position| choices[*position]).collect();
+    let selected = select_hunks(&pieces, &chosen);
+    let mut expected: Vec<RawHunk> = chosen.iter().map(|position| pieces[*position].clone()).collect();
     for (expected, selected) in expected.iter_mut().zip(&selected) {
         expected.new.start = selected.new.start; // Lean checks this number.
     }
     assert_eq!(selected, expected, "more than the start of a hunk changed");
 
-    let starts = selected.iter().map(|hunk| hunk.new.start - u32::from(hunk.new.count > 0));
-    let answer = format!("{} | {}", numbers(starts), numbers(staged_file));
+    let mut staged_file = Lines::new();
+    let mut next = 0;
+    for (position, piece) in pieces.iter().enumerate() {
+        let start = piece.old.lines_above() as usize;
+        staged_file.extend(&old_file[next..start]);
+        next = start + piece.old.count as usize;
+        let left_out = if choices[position] { b'-' } else { b'+' };
+        staged_file.extend(piece.lines.iter().filter(|line| line[0] != left_out).map(|line| line[1] - b'0'));
+    }
+    staged_file.extend(&old_file[next..]);
+
+    let cut =
+        |piece: &RawHunk| numbers([piece.old.lines_above(), piece.new.lines_above(), piece.old.count, piece.new.count]);
+    let cuts: Vec<_> = pieces.iter().map(cut).collect();
+    let starts = selected.iter().map(|hunk| hunk.new.lines_above());
+    let answer = format!("{} | {} | {}", cuts.join(","), numbers(starts), numbers(staged_file));
     (format!("stage | {} | {}{lean_hunks}", numbers(old_file), numbers(chosen)), answer)
 }
 

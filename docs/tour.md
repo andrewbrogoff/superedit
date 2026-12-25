@@ -10,7 +10,6 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The window uses the language servers. It does not ask Git or the debuggers yet, although the backend can use them.
 
 ## Starting the program
 
@@ -24,12 +23,14 @@ The window uses the language servers. It does not ask Git or the debuggers yet, 
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
-   [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
+   [`bar`](../crates/ui/src/bar.rs) with the folder and the branch, the [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs)
+   or the [`changes`](../crates/ui/src/changes.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
    the list of [`problems`](../crates/ui/src/problems.rs) below them, the lines of [`notice`](../crates/ui/src/notice.rs), and the bar of [`status`](../crates/ui/src/status.rs).
    All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
    except in full screen.
-5. Closing the window ends the program, but first the user is asked about unsaved text. Then `finish_cleanup` closes the outbox of each backend, which
+5. Closing the window ends the program, but first the user is asked about unsaved text. Then `Workspace::finish` waits up to
+   five seconds until the journals are written. Last, `finish_cleanup` closes the outbox of each backend, which
    asks it to end, and waits until it has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
 ## Opening a file
@@ -102,9 +103,9 @@ includes itself. On Windows the system does this when it closes the job of the d
 5. [`apply`](../crates/text/src/history.rs) changes the text, starting with the last edit so that the offsets of the others stay right.
 6. The edit goes on the undo list as a `Step`. If it belongs to the last step, `join` first makes one change out of the two.
 7. `insert` returns the `Change`. All this happened inside [`Document::edit`](../crates/ui/src/document.rs), the only way to change a text, which now
-   hands the `Change` to the system for the journal. So text that anyone has seen survives if superedit dies, unless
-   a line in the window says that the journal cannot be written. A power cut can still take the last
-   second or so. Handing it over nearly always takes a small part of a millisecond, but a busy disk has made it wait for 1.4 seconds.
+   gives a copy of the `Change` to the journal. A thread writes it, so typing goes on even if the disk is stuck. While the disk
+   works, that takes a few milliseconds at most, and then the text survives if superedit dies. If it takes long, a line in the window says so.
+   A power cut can still take the last second or so.
 8. `Editor::changed` passes the `Change` on to the syntax colours, and asks GPUI for a new drawing.
 9. The `Workspace` hears of it too. When nothing was typed for 50 ms, `sync_now` sends the whole text to the backend.
 
@@ -112,7 +113,8 @@ Undo takes the last `Step`, and [`invert`](../crates/text/src/history.rs) turns 
 removed is inserted. That is then applied like any other change, and returned like any other change.
 
 An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crates/text/src/motion.rs) where each caret goes.
-Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
+Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs). Where long lines are wrapped, it is `move_selections_in_rows` instead: the interface
+tells it where the rows of a line start, because `text` knows no widths.
 
 Another thread reads the code again after each edit. If the next bracket or quote comes before it is done, `type_sign` first lets
 `Highlighter::read_near_carets` in [`highlight`](../crates/ui/src/highlight.rs) read the lines that changed near the caret, up to the caret's own. If
@@ -145,10 +147,12 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 ## Drawing the document
 
 1. GPUI calls `lay_out` in [`drawing`](../crates/ui/src/drawing.rs) with the size of the window. If a caret was moved, it scrolls there first.
-2. For each line in view, `lay_out_row` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
+2. For each line in view, `lay_out_line` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
    The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start.
+   If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
+   its part of the line, and everything after this step looks at rows only.
 3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text,
    boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
@@ -157,16 +161,18 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 ## Showing the problems in the code
 
 1. A tool of the backend reports all problems of a file, with a `Diagnostics` event. `problems_were_found` in [`problems`](../crates/ui/src/problems.rs)
-   keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem.
+   keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem, and notes in `reported` which text the
+   tool has reported on.
 2. The problem is about the text that the tool knew, so `Mark::follow` moves its mark along with every edit. If its text is replaced, the mark
    is gone. The tool looks at the new text and reports again, and `change_problems` in [`session`](../crates/lsp/src/session.rs) passes that on after
    each edit, also if the problems are still the same. What rustc finds is about the saved text, so [`change`](../crates/lsp/src/change.rs)
    first compares that text with the one on the screen, and moves each problem to where its line or its words are now.
 3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
-   For a file without a tab it takes the places from the list. Hints are not in the panel.
+   For a file without a tab it takes the places from the list. Hints are not in the panel. If the list is empty, `what_was_reported` in
+   [`tools`](../crates/ui/src/tools.rs) says which tools report no problems in the text in front, and why others do not.
 4. When the mouse rests on a mark, one of the `hints` that lie over the text shows the message. Ctrl+F1 calls `show_problem`, which shows it at the caret.
 5. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
-6. When the next backend starts, all problems are forgotten. Its tools find them again.
+6. When the backend ends, all problems are forgotten. The tools of the next one find them again.
 
 ## Completing a name
 
@@ -222,18 +228,23 @@ small window lists them. Each edit moves the places on the way back along with t
 
 ## Getting unsaved text back after a crash
 
-1. After the first edit of a saved document, and before it is drawn, `Document::record` calls [`Journals::create`](../crates/journal/src/lib.rs). It makes a folder with a
-   random name, locks it, and writes the document's path and text as the first line of a file.
-2. `Journal::append` adds each change as one more line. The text is then with the operating system, so it survives if superedit dies.
-   A thread, `sync_written`, has changed files put on the disk about once a second, so that they also survive a power cut.
-   If that fails, the next `append` returns an error, as if it could not write. A line in the window then says that a crash would lose this
-   text, and `watch_journals` starts the journal again every two seconds until that works.
+1. After the first edit of a saved document, `Document::record` calls [`Journals::create`](../crates/journal/src/lib.rs). Like all calls that follow,
+   it only sends an `Order` to a thread, `write_all` in [`writer`](../crates/journal/src/writer.rs). That makes a folder with a random name, locks it,
+   and writes the document's path and text as the first line of a file.
+2. `Journal::append` adds each change as one more line. Once that is written, the text is with the operating system, so it survives if superedit dies.
+   Another thread, `sync_all` in [`sync`](../crates/journal/src/sync.rs), has changed files put on the disk about once a second, so that they also survive
+   a power cut. The writer does not wait for it.
+   Every two seconds `look_at_journals` asks each journal how it is doing. If something could not be written or synced, or the disk takes longer than a
+   second, a line in the window says that a crash would lose this text. A journal that has stopped starts again from the whole text, until that works.
+   While the disk is stuck, what waits for it is kept in memory, up to a limit. A change for which there is no room is left out, and `append` says so.
+   Then the journal starts again too, with the next edit for which there is room, or when `look_at_journals` or the end of the window comes first.
 3. When the document is saved, `Journal::delete` removes all this. If the user typed on during the save, `Journal::replace` starts a second
-   file from the current text instead. The thread deletes the first file once the second is on the disk.
-4. After a crash the system frees the lock. A window that opens the same folder after that calls [`Journals::recover`](../crates/journal/src/recovery.rs),
-   which looks for journals that nobody has locked. The lock can stay for a moment, while the disk still takes what the thread gave it.
+   file from the current text instead. The sync thread deletes the first file once the second is on the disk.
+4. When the window closes, `Journals::finish` has all that waits written, and then the writer lets go of the locks. After a crash the system frees them.
+   A window that opens the same folder after that calls [`Journals::recover`](../crates/journal/src/recovery.rs), which looks for journals that
+   nobody has locked. A lock can stay for a moment, while the disk still takes what a thread gave it.
    A window that opens just then does not show the text, but one that opens later does.
-5. `replay` takes the text in the first line and makes each change again. It stops at a line that is cut off, which is an edit that never reached the screen.
+5. `replay` takes the text in the first line and makes each change again. It stops at a line that is cut off, which is an edit that was being written.
 6. If a complete line makes no sense, the file is damaged. A copy is kept, and `recover` says where, so that the interface can tell the user.
    Damage that still reads as a valid change is not noticed.
 7. Each text comes back as a tab with unsaved text. Its file is read again, because another program may have changed it since.
@@ -260,19 +271,40 @@ Language servers and debuggers use a slightly different format, in [`content_len
 3. The folders in the tree are listed again at once. When the new backend says that it notices changes, every folder and file on the screen is read
    again, because some may have been missed. A file that was about to be opened is not, and the window says so.
 
+## Showing what has changed
+
+1. [`git_changed`](../crates/ui/src/git.rs) is called whenever Git may answer differently than before: after a save, after news of a file or of Git, when
+   another tab comes to the front, and when the window gets the keyboard. It starts a round of questions. If there is a round already, it only
+   notes that there must be another one after it. So a rebase with hundreds of steps never makes the questions pile up.
+2. A round asks first for the branch and the changed files, and then for the view of differences. Only when the view shows its answer does `show_status`
+   show the other one. The view is asked about only while it is in front, so it keeps the stamp of the status that it came with. A commit is checked against
+   both, so it takes nothing newer than what the view shows, apart from the few milliseconds that [design.md](design.md) names. Last come the lines that have changed in the document in front. What was on the screen stays there until the new answer has come, so nothing flickers.
+3. [`changed_lines`](../crates/ui/src/changed_lines.rs) keeps the changed lines together with the text that they are about. They are only drawn while the editor
+   shows exactly that text, so they are never beside a wrong line. The answer brings the stamp of the text that Git compared, and the lines count only if
+   that is the text in the editor.
+4. `Changes::arrange` in [`changes`](../crates/ui/src/changes.rs) makes the list of the panel, and finds the line again that was chosen before.
+
 ## Staging part of a file
 
-The window has no Git panel yet, but the backend already answers it.
+In the window, this starts in [`staging`](../crates/ui/src/staging.rs). `open_difference` shows a tab with the [`Differences`](../crates/ui/src/differences.rs) of a file, and
+`ask` fills it with the answer to `Diff`. [`rows`](../crates/ui/src/compared.rs) makes lines with colours of that, on another thread. The view knows nothing
+about Git: it gets lines and names for its buttons, and says which button was pressed. `move_seen` then sends step 3 below, or `ApplyFile` for the whole
+file, also with the stamp. If the answer is `Stale`, nothing was staged. The window says so, and the next round of questions shows what the file is like now.
 
 1. A thread of the backend does one Git request after the other, in [`git::run`](../crates/backend/src/git.rs). So a slow commit hook holds up only Git.
    [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out the request by
    starting the user's own `git`.
 2. For `Diff`, it runs `git diff` with options that keep the user's settings from changing its format. [`Patch::parse`](../crates/git/src/patch.rs) takes the
-   output apart into hunks. The interface gets them together with a stamp of the exact output.
-3. The user picks some hunks, and the interface sends `ApplyHunks` with their positions and that stamp.
-4. `Repo` makes the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
-5. [`select_hunks`](../crates/git/src/patch.rs) drops the hunks that were not picked, and corrects the start lines of those below them.
+   output apart into hunks. Git makes one hunk of edits that are close together, so [`RawHunk::cut`](../crates/git/src/patch.rs) cuts it between them, and each
+   run of removed and added lines is a change of its own. The interface gets the changes together with a stamp of the exact output.
+3. The user picks a change, and the interface sends `ApplyHunks` with its position and that stamp.
+4. `Repo` makes and cuts the diff again. If its stamp is another one, the file changed in the meantime, and the answer is `Stale`.
+5. [`select_hunks`](../crates/git/src/patch.rs) drops the changes that were not picked, and corrects the start lines of those below them.
 6. `git apply --cached` puts the result into what is staged. The file in the folder is not touched.
+
+From the list, `move_files` in [`changes`](../crates/ui/src/changes.rs) sends `ApplyFiles` with the paths of one file or of a group, and no stamp. `Repo::move_files`
+refuses if a file came into conflict meanwhile. `sort_out_losses` leaves out each file that would drop what is staged of another one. `move_once` calls Git once for each kind of file. If that fails, `sort_out_moved` asks Git which files are
+still where they were, and only those are tried again. The answer names what is left in the end, and the window says it.
 
 Unstaging takes the same steps. It only starts from another diff: the one that would take the staged changes back, which Git makes with `-R`.
 
@@ -280,7 +312,24 @@ The marks beside changed lines come from `Repo::changed_lines`, which compares t
 which can be a submodule.
 
 When Git is used elsewhere, such as in a terminal, `take_git_news` in [`watch.rs`](../crates/backend/src/watch.rs) sees that Git wrote one of its own files,
-and the interface hears `GitChanged`. The panel for Git, which comes later, will then ask again for what it shows.
+and the interface hears `GitChanged` and asks again.
+
+## Making a commit
+
+1. The message is a text field at the bottom of the panel, in [`commit`](../crates/ui/src/commit.rs). `keep_message` writes it to a file in the state folder with every edit.
+   Its long lines are wrapped, and `message_height` makes the field higher with each row, up to two fifths of the window.
+2. Ctrl+Enter or the button calls `commit`. If there is no message, or nothing is staged, it does not ask Git, and the panel says what is missing.
+   Nor does it while files are being staged. If `shows_older_than` says that the view in front is older than the list, everything is asked again instead. The request has the stamp of the status on the screen.
+3. `Repo::stamp` looks again at the branch, its commit and what is staged, but not at the files in the folder. If the stamp is another one, the answer is `Stale` and there is no commit. Otherwise it starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
+   for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.
+4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
+   (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
+   If the user closes the window all the same after `may_close` has asked, Git and its hooks are killed about three seconds later, so a hook that is still
+   running cannot tidy up, and there is no commit unless Git had already made it.
+5. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
+   line of the message for a moment.
+6. If it failed, [`show_output`](../crates/ui/src/output.rs) shows everything that Git and the hooks have said, and the message stays. If the backend ended meanwhile,
+   nobody knows whether there is a new commit, and the window says that.
 
 ## Debugging a program
 
@@ -291,15 +340,45 @@ and the interface hears `GitChanged`. The panel for Git, which comes later, will
    If another program is being debugged, the answer is a refusal.
 2. [`Session::launch`](../crates/dap/src/session.rs) starts a thread that owns everything about this program, and returns at once. So `Stop`, or
    another folder, can end a slow start. [`Process`](../crates/dap/src/adapter.rs) starts the adapter and connects to it.
-3. `Debugger::start` introduces us, asks for the launch, sends the breakpoints and lets the program run. js-debug needs a second
+3. `Debugger::start` introduces us, asks for the launch, sends the breakpoints, says that errors pause the program too, and lets it run. js-debug needs a second
    connection for the program itself, so there this happens twice. `Launch` is answered once the program runs, or with the reason why it cannot.
    From then on the thread carries out one request at a time in `Debugger::carry_out`: it asks the adapter and waits.
    [`replies`](../crates/dap/src/replies.rs) turns the answer into our own types, and lines counted from one into lines counted from zero.
-4. When the program reaches a breakpoint, the adapter sends an event, and `Debugger::handle_event` passes it on as `Event::Stopped`. The interface then
-   asks for the stack, the scopes of a frame, and the variables in them.
+4. When the program reaches a breakpoint or an error that it does not handle, the adapter sends an event. `Debugger::stopped` finds out what the
+   error is called, and passes it on as `Event::Stopped`. The interface then asks for the stack, the scopes of a frame,
+   and the variables in them.
 5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.
    A program that has to be ended takes along what it has started. One that ends by itself may leave something running, as in a terminal.
    js-debug never says which process it started, so it shares a process group with its program, and `Process::kill_program` ends both.
+
+## From a click on a line number to variables on the screen
+
+The section above tells what the backend does. This is the same program, seen from the window. It is one of several that
+[`debugger`](../crates/ui/src/debugger.rs) sees one after the other, so it numbers them, and drops what belongs to an older one.
+
+1. A click on a line number calls `toggle_breakpoint` in [`breakpoints`](../crates/ui/src/breakpoints.rs). A breakpoint is the place of the first letter
+   in its line, so it goes along with every edit. `send_breakpoints` tells the backend if a program is running. The answer says for each one where it
+   really is, or that it cannot stop there. Then its dot is only an outline. Undo brings back a breakpoint that an edit has taken away, because
+   `breakpoints_follow` remembers those from before each undo step. The debugger counts the lines of the text at the start. When Undo has led back to
+   that text, `look_for_return` sends the breakpoints again, and gives the paused line its colour back. The same happens when a tab is closed without saving.
+2. Shift+F9 calls `start_debugging` in [`starting`](../crates/ui/src/starting.rs). A Python or JavaScript file is run as it is. For any other language the user
+   chooses the built program, once. `save_and_start` saves everything first, because the debugger reads the files on disk, and reads the files again that have breakpoints
+   but no tab. `go_on_starting` waits for both. If the file in front is newer than
+   the built program, the user is asked what to do. Then `launch` sends `DebugRequest::Launch` with all breakpoints, and the panel opens. `Started` keeps the stamps of the files, so the panel can
+   say later that a file has changed since.
+3. `Event::Stopped` arrives, and `has_stopped` in [`paused`](../crates/ui/src/paused.rs) asks one question after the other: the functions that the program is in,
+   the text of the first one that has a source file, or after an error of the first one in the open folder, its groups of variables, and what is in the groups that are open. What was open at the last stop is
+   opened again. Each stop has a number, so an answer that comes after the next step changes nothing.
+4. When all of it is there, `show_stop` makes one copy of it, and [`debug_panel`](../crates/ui/src/debug_panel.rs) draws that. Until then the panel goes on
+   showing the last stop, for 200 ms at most. Otherwise it would flicker with every step.
+   `go_to_paused_line` shows the file in front, unless `is_typing` says that the user is just writing something.
+   `mark_paused_line` gives the line to its `Editor`, and [`drawing`](../crates/ui/src/drawing.rs) draws it in a colour of its own.
+5. F8 calls `step`. The line is no longer marked, because the program runs, and it goes on with 3. Values that differ from the last stop are marked.
+
+What the program prints arrives as `Event::Output`. [`Printout`](../crates/ui/src/printout.rs) collects it, and changes the text on the screen every 60 ms at most.
+[`Printed`](../crates/text/src/printed.rs) leaves out the codes for a terminal, and the oldest lines if it is more than a mebibyte. The rest is an `Editor` that nobody can type in.
+A program can print faster than the window reads. So `start_backend` in [`backend`](../crates/ui/src/backend.rs) rests for a millisecond after four of work,
+and keys and drawing get their turn. The pipe is full meanwhile, and the program waits.
 
 ## Inside the backend
 
@@ -353,21 +432,23 @@ and the interface hears `GitChanged`. The panel for Git, which comes later, will
 
 ## Asking a language server
 
-A language server is a separate program that knows one programming language. The backend runs one for each language in use.
+A language server is a separate program that knows one programming language. The backend runs one for each language in use,
+and two for Python: ty is asked questions, and Ruff only finds problems. [`language_servers`](../crates/protocol/src/servers.rs) lists them.
 As an example, someone renames a function in a Rust file.
 
 1. The interface sends each text it opens or changes as `Sync`. [`Language`](../crates/backend/src/language.rs) sees by the ending of the name
-   that the file is Rust, and puts the text into the `Inbox` for Rust. If older text of the same document is still there, this replaces it.
-2. Each language has a thread, which runs [`Server`](../crates/backend/src/language/server.rs). It takes everything out of its inbox at once.
+   that the file is Rust, and puts the text into the `Inbox` of `rust-analyzer`. If older text of the same document is still there, this replaces it.
+   A Python text goes into two.
+2. Each server has a thread, which runs [`Server`](../crates/backend/src/language/server.rs). It takes everything out of its inbox at once.
    The first text in a folder that the user trusts makes it look for `rust-analyzer` and call [`Client::start`](../crates/lsp/src/lib.rs).
    If the program is not there, the user is told once how to install it.
 3. The question arrives as `Request::Language`. If the server has ended meanwhile, `start_if_needed` starts another one first, unless three in a row ended
-   without answering anything. Before a rename, `prepare_rename` looks through the whole folder and tells the server what changed on disk,
+   without answering or reporting anything. Before a rename, `prepare_rename` looks through the whole folder and tells the server what changed on disk,
    because the watcher needs a moment for that. C, C++ and Zig also get a new server, because theirs lose track of files.
    Then `Client::request` passes on the question: this place, this new name.
 4. The rest happens in the thread of a [`Session`](../crates/lsp/src/session.rs). [`Process`](../crates/lsp/src/process.rs) moves the bytes, on threads of its own.
    The session puts the question in `waiting`. A server that is asked for a rename too early misses files without a word, so
-   [`Server`](../crates/lsp/src/server.rs) decides when this one is ready. That is the part where the five servers differ most.
+   [`Server`](../crates/lsp/src/server.rs) decides when this one is ready. That is the part where the servers differ most.
 5. When it is time, the question moves to `calls` and goes to the server. Whatever happens now, it gets exactly one answer:
    the server's, or the reason why there is none.
 6. The server answers with a list of places. [`answer::read`](../crates/lsp/src/answer.rs) checks that each exists in the current text of its file,
@@ -381,6 +462,7 @@ The servers must also hear what happens on the disk. The watcher and our own sav
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
+It also hears which version of the text the server has reported on, even if there is no problem.
 
 A `Tool` event says when a server starts or loads the project, is ready, stops or is missing. [`tools`](../crates/ui/src/tools.rs) shows that in the status bar, or as a line
 that the user has to dismiss only once.

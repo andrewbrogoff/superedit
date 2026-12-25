@@ -14,20 +14,33 @@ pub(crate) const EDITOR: &str = "Editor";
 pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
 pub(crate) const PROBLEMS: &str = "Problems";
+pub(crate) const CHANGES: &str = "Changes";
+pub(crate) const COMMIT: &str = "Commit";
+pub(crate) const OUTPUT: &str = "Output";
+pub(crate) const DIFFERENCES: &str = "Differences";
 // Around the document while there is a small window at the caret. The document still has the focus then.
 pub(crate) const POPUP: &str = "Popup";
 // Around the field for a new name.
 pub(crate) const NEW_NAME: &str = "NewName";
+pub(crate) const DEBUG: &str = "Debug";
+// What a program has printed. It cannot be changed, so it has only some of the keys of the editor.
+pub(crate) const PRINTOUT: &str = "Printout";
+// The whole window has this name too while a program is paused.
+pub(crate) const PAUSED: &str = "Paused";
 pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
+actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, DebugPanel]);
+actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
+actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
+actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
@@ -88,7 +101,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    for panel in [TREE, PROBLEMS] {
+    for panel in [TREE, PROBLEMS, CHANGES, OUTPUT, DEBUG] {
         bind_in(panel, "up", SelectAbove, cx);
         bind_in(panel, "down", SelectBelow, cx);
         bind_in(panel, "enter", OpenSelected, cx);
@@ -105,8 +118,32 @@ pub fn bind_keys(cx: &mut App) {
     // Shift is often still held after a capital letter. A name has no line below.
     bind_in(&format!("{NEW_NAME} > {EDITOR}"), "shift-enter", OpenSelected, cx);
 
-    bind_in(TREE, "right", OpenFolder, cx);
-    bind_in(TREE, "left", CloseFolder, cx);
+    for tree in [TREE, DEBUG] {
+        bind_in(tree, "right", OpenFolder, cx);
+        bind_in(tree, "left", CloseFolder, cx);
+    }
+    bind_in(DEBUG, "secondary-c", Copy, cx);
+    bind_in(CHANGES, "space", StageSelected, cx);
+    bind_in(CHANGES, "secondary-enter", MakeCommit, cx);
+    bind_in(COMMIT, "secondary-enter", MakeCommit, cx);
+    bind_in(COMMIT, "shift-escape", HidePanel, cx);
+    // Nobody needs a tab in a commit message, and there is no other way to its button.
+    let in_message = format!("{COMMIT} > {EDITOR}");
+    bind_in(&in_message, "tab", NextButton, cx);
+    bind_in(&in_message, "shift-tab", PreviousButton, cx);
+    bind_in(&in_message, "escape", LeavePanel, cx);
+
+    bind_in(DIFFERENCES, "up", SelectAbove, cx);
+    bind_in(DIFFERENCES, "down", SelectBelow, cx);
+    bind_in(DIFFERENCES, "pageup", PageAbove, cx);
+    bind_in(DIFFERENCES, "pagedown", PageBelow, cx);
+    bind_in(DIFFERENCES, "left", ScrollLeft, cx);
+    bind_in(DIFFERENCES, "right", ScrollRight, cx);
+    bind_in(DIFFERENCES, "enter", OpenSelected, cx);
+    bind_in(DIFFERENCES, "space", TakeChange, cx);
+    // F7 steps into a function while a program is paused, see `bind_step_keys`.
+    bind_in(DIFFERENCES, "f7", NextChange, cx);
+    bind_in(DIFFERENCES, "shift-f7", PreviousChange, cx);
 
     for (key, back_key) in [("tab", "shift-tab"), ("right", "left"), ("down", "up")] {
         bind_in(QUESTION, key, NextAnswer, cx);
@@ -116,6 +153,7 @@ pub fn bind_keys(cx: &mut App) {
 
     // The last of several bindings for a key wins, and Option+Up on a Mac also extends the selection.
     bind_caret_keys(cx);
+    bind_step_keys(cx);
     if cx.platform_info().os == OperatingSystem::Windows {
         leave_alt_codes_to_windows(cx);
     }
@@ -161,8 +199,10 @@ pub(crate) fn end_alt_code(event: &ModifiersChangedEvent, _: &mut Window, cx: &m
 fn bind_editor_keys(cx: &mut App) {
     let mac = cx.platform_info().is_mac();
     for (key, motion) in MOTIONS.iter().chain(if mac { MAC_MOTIONS } else { OTHER_MOTIONS }) {
-        bind(key, Move { motion: *motion, extend: false }, cx);
-        bind(&format!("shift-{key}"), Move { motion: *motion, extend: true }, cx);
+        for context in [EDITOR, PRINTOUT] {
+            bind_in(context, key, Move { motion: *motion, extend: false }, cx);
+            bind_in(context, &format!("shift-{key}"), Move { motion: *motion, extend: true }, cx);
+        }
     }
 
     bind("backspace", Delete(Motion::Left), cx);
@@ -180,14 +220,17 @@ fn bind_editor_keys(cx: &mut App) {
     // "secondary" is Command on a Mac, and Ctrl elsewhere.
     bind("secondary-z", Undo, cx);
     bind("secondary-shift-z", Redo, cx);
-    bind("secondary-a", SelectAll, cx);
-    bind("secondary-c", Copy, cx);
+    for context in [EDITOR, PRINTOUT] {
+        bind_in(context, "secondary-a", SelectAll, cx);
+        bind_in(context, "secondary-c", Copy, cx);
+    }
     bind("secondary-x", Cut, cx);
     bind("secondary-v", Paste, cx);
     bind("escape", KeepOneCaret, cx);
     bind("ctrl-space", Complete, cx);
     bind("secondary-b", GoToDefinition, cx);
     bind("shift-f6", Rename, cx);
+    bind("secondary-f8", ToggleBreakpoint, cx);
 
     bind("secondary-d", Duplicate, cx);
     bind("secondary-/", CommentLines, cx);
@@ -205,6 +248,8 @@ fn bind_editor_keys(cx: &mut App) {
         bind("alt-shift-j", DropOccurrence, cx);
         bind("ctrl-w", ExtendSelection, cx);
         bind("ctrl-shift-w", ShrinkSelection, cx);
+        // KDE keeps Ctrl+F8 for itself.
+        bind("ctrl-8", ToggleBreakpoint, cx);
     }
 }
 
@@ -215,9 +260,12 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-}", NextTab, cx);
         bind_in(WORKSPACE, "cmd-{", PreviousTab, cx);
         bind_in(WORKSPACE, "cmd-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "cmd-0", ChangesPanel, cx);
         bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
+        bind_in(WORKSPACE, "cmd-5", DebugPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
         bind_in(WORKSPACE, "cmd-[", GoBack, cx);
+        bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
     } else {
         bind_in(WORKSPACE, "ctrl-f4", CloseTab, cx);
         // KDE keeps Ctrl+F4 for itself.
@@ -225,11 +273,20 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-right", NextTab, cx);
         bind_in(WORKSPACE, "alt-left", PreviousTab, cx);
         bind_in(WORKSPACE, "alt-1", FilesPanel, cx);
+        bind_in(WORKSPACE, "alt-0", ChangesPanel, cx);
         bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
+        bind_in(WORKSPACE, "alt-5", DebugPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
         bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);
+        bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
+    }
+    bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);
+    if !cx.platform_info().is_mac() {
+        // KDE keeps Ctrl+F2 for itself.
+        bind_in(WORKSPACE, "ctrl-2", StopDebugging, cx);
     }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
+    bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);
     bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
     bind_in(WORKSPACE, "shift-f2", PreviousProblem, cx);
@@ -246,6 +303,20 @@ fn bind_caret_keys(cx: &mut App) {
     bind(&format!("{held} {held}-down"), AddCaretBelow, cx);
     bind_in(ADDING_CARETS, &format!("{held}-up"), AddCaretAbove, cx);
     bind_in(ADDING_CARETS, &format!("{held}-down"), AddCaretBelow, cx);
+}
+
+/// While a program is paused, these keys go through it, whatever has the keyboard and whatever else they do there.
+fn bind_step_keys(cx: &mut App) {
+    // Of two elements inside each other, the inner one wins. The second name means everything inside, down to the innermost.
+    for context in [PAUSED, &format!("{PAUSED} > !Nothing")] {
+        bind_in(context, "f9", Resume, cx);
+        if cx.platform_info().is_mac() {
+            bind_in(context, "cmd-alt-r", Resume, cx);
+        }
+        bind_in(context, "f8", StepOver, cx);
+        bind_in(context, "f7", StepInto, cx);
+        bind_in(context, "shift-f8", StepOut, cx);
+    }
 }
 
 fn bind(key: &str, action: impl Action, cx: &mut App) {

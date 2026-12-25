@@ -627,6 +627,17 @@ fn other_carets_follow_if_only_the_name_and_an_import_change() {
     }
 }
 
+/// The text repeats itself, so what is replaced at one caret reaches over the place of the caret before.
+#[test]
+fn carets_whose_places_overlap_do_not_all_follow() {
+    let text = ".b.b.b.b.b.b";
+    let (fake, mut screen) = open(text);
+    screen.press("ctrl-home right shift-right").press(&"alt-j ".repeat(5)).press("right ctrl-space");
+    assert_eq!(fake.questions()[0].0.point, Point { line: 0, utf16: 12 });
+    fake.answer(suggest((8, 12), &["both"]), &mut screen);
+    screen.press("enter").shows("bothbothboth").press("ctrl-z").shows(text);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 100, failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -731,10 +742,13 @@ fn only_the_command_says_that_there_is_nothing() {
     screen.press("ctrl-space");
     fake.answer(suggest((0, 2), &["nothing like it"]), &mut screen);
     assert!(screen.sees("note:Nothing fits here."));
-    fake.say(Event::Tool { name: "rust-analyzer".into(), state: ToolState::Starting }, &mut screen);
-    screen.press("ctrl-space");
-    fake.answer(suggest((0, 2), &[]), &mut screen);
-    assert!(screen.sees("note:Nothing fits here yet. Still loading: rust-analyzer."));
+    // Ruff is not asked, so it does not matter here.
+    for (tool, note) in [("ruff", "Nothing fits here."), ("ty", "Nothing fits here yet. Still loading: ty.")] {
+        fake.say(Event::Tool { name: tool.into(), state: ToolState::Starting }, &mut screen);
+        screen.press("ctrl-space");
+        fake.answer(suggest((0, 2), &[]), &mut screen);
+        assert!(screen.sees(&format!("note:{note}")), "{tool}");
+    }
     screen.press("ctrl-space");
     fake.answer(Err(Failure::Failed("the server is asleep".into())), &mut screen);
     assert!(screen.sees("note:the server is asleep"));

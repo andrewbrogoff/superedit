@@ -9,9 +9,12 @@ use gpui::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
-use std::{fs, io};
+use std::time::{Duration, Instant};
+use std::{env, fs, io};
 use ui::{Link, Workspace};
+
+/// The height of the bar on top of the window.
+pub const BAR: f32 = 32.0;
 
 pub struct Screen {
     pub cx: VisualTestContext,
@@ -57,25 +60,29 @@ impl Screen {
         self.cx.run_until_parked();
     }
 
-    /// Ends the interface as a crash does: nothing is asked, saved or cleaned up.
+    /// Closes the window without asking or saving, as when the system ends. What waits for the journals is still written. The tests in
+    /// `app` kill a real process.
     pub fn kill(mut self) {
-        if self.is_open() {
+        let is_open = self.is_open();
+        drop(self.workspace); // In the program, only the window holds it.
+        if is_open {
             self.cx.update(|window, _| window.remove_window());
         }
+        self.cx.cx.update(|_| {}); // GPUI looks at the end of each update for what nobody holds any more.
         self.cx.run_until_parked();
     }
 
     /// Presses keys, such as `ctrl-z`. Several are separated by spaces. On a Mac, it presses those that do the same there.
     pub fn press(&mut self, keys: &str) -> &mut Self {
-        let keys: Vec<_> =
-            keys.split(' ').map(|key| if cfg!(target_os = "macos") { on_mac(key) } else { key.into() }).collect();
-        self.press_exactly(&keys.join(" "));
+        let keys: Vec<_> = keys.split(' ').map(on_this_system).collect();
+        self.cx.simulate_keystrokes(&keys.join(" "));
         self
     }
 
-    /// Presses these keys on whichever system the test runs. The digits are those above the letters, which have a character on Windows.
+    /// Presses these keys on whichever system the test runs.
     pub fn press_exactly(&mut self, keys: &str) {
-        self.cx.simulate_keystrokes(&keys.replace("alt-1", "alt-1->1").replace("alt-6", "alt-6->6"));
+        let keys: Vec<_> = keys.split(' ').map(above_the_letters).collect();
+        self.cx.simulate_keystrokes(&keys.join(" "));
     }
 
     /// Presses and releases Enter on a button that has the focus.
@@ -103,6 +110,16 @@ impl Screen {
         self
     }
 
+    /// Waits until something with this name is on the screen, or is gone. For what our threads do at their own pace.
+    #[track_caller]
+    pub fn wait_until_sees(&mut self, name: &str, is_there: bool) {
+        let start = Instant::now();
+        while self.wait(500).sees(name) != is_there {
+            assert!(start.elapsed().as_secs() < 60, "{name} is still {}", if is_there { "missing" } else { "there" });
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Whether something with this name is on the screen.
     pub fn sees(&mut self, name: &str) -> bool {
         self.place(name).is_some()
@@ -113,6 +130,15 @@ impl Screen {
         let place = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
         self.cx.simulate_click(place, Modifiers::none());
         self
+    }
+
+    /// Presses the mouse button on something, lets `change` happen, and releases it at the same place.
+    #[track_caller]
+    pub fn click_during(&mut self, name: &str, change: impl FnOnce(&mut Self)) {
+        let place = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        self.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
+        change(self);
+        self.cx.simulate_mouse_up(place, MouseButton::Left, Modifiers::none());
     }
 
     /// Presses a key, and clicks on what is there until the window is drawn again.
@@ -182,6 +208,26 @@ impl Screen {
         self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().text())
     }
 
+    /// The lines with a breakpoint in the document in front.
+    #[track_caller]
+    pub fn breakpoints(&self) -> Vec<u32> {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).breakpoints())
+    }
+
+    /// The line at which the program is paused, in the document in front.
+    #[track_caller]
+    pub fn paused_line(&self) -> Option<u32> {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).paused_line())
+    }
+
+    /// Where the caret is in the document in front.
+    #[track_caller]
+    pub fn caret(&self) -> usize {
+        let editor =
+            self.workspace.read_with(&self.cx, |workspace, _| workspace.editor().expect("no document").clone());
+        editor.read_with(&self.cx, |editor, _| editor.buffer().selections()[0].head)
+    }
+
     /// The texts of all documents, in the order of the tabs.
     pub fn texts(&self) -> Vec<String> {
         self.cx.read(|cx| {
@@ -202,13 +248,29 @@ impl Screen {
     }
 }
 
+/// The key that does here what `key` does on Linux.
+pub fn on_this_system(key: &str) -> String {
+    above_the_letters(&if cfg!(target_os = "macos") { on_mac(key) } else { key.into() })
+}
+
+/// On Windows, a digit without a character is one of the number pad, where Alt and digits write a character by its number.
+fn above_the_letters(key: &str) -> String {
+    match key.strip_prefix("alt-") {
+        Some(digit) if digit.len() == 1 && digit.parse::<u8>().is_ok() => format!("{key}->{digit}"),
+        _ => key.into(),
+    }
+}
+
 fn on_mac(key: &str) -> String {
     match key {
         "ctrl-tab" | "ctrl-shift-tab" => key.into(),
         "ctrl-f4" => "cmd-w".into(),
         "alt-insert" => "cmd-n".into(),
         "alt-1" => "cmd-1".into(),
+        "alt-5" => "cmd-5".into(),
         "alt-6" => "cmd-6".into(),
+        "alt-0" => "cmd-0".into(),
+        "shift-f9" => "ctrl-d".into(),
         "ctrl-space" => key.into(),
         "ctrl-alt-left" => "cmd-[".into(),
         "ctrl-home" => "cmd-up".into(),
@@ -219,11 +281,16 @@ fn on_mac(key: &str) -> String {
     }
 }
 
+/// Set in the process of a test that runs alone, to the name of the test. Such a process counts its folders from 0 again.
+pub const ALONE: &str = "SUPEREDIT_TEST_IS_ALONE";
+
 /// Makes an empty folder that no other test uses. What an earlier run left there is deleted.
 pub fn empty_folder(name: &str) -> PathBuf {
     static NUMBER: AtomicUsize = AtomicUsize::new(0);
     let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-workspace").join(format!("{name}-{number}"));
+    let process = env::var(ALONE).unwrap_or_default();
+    let folder =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-workspace").join(process).join(format!("{name}-{number}"));
     if let Err(error) = fs::remove_dir_all(&folder) {
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "{}: {error}", folder.display());
     }

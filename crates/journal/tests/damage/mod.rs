@@ -2,7 +2,7 @@
 //!
 //! The property tests and the fuzz target `journal` both use it, so a crash found by the fuzzer can be replayed as a test.
 
-use crate::session::{act, document};
+use crate::session::{act, document, let_write};
 use journal::{Document, Journals, Recovery};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,19 +21,20 @@ pub struct Crashed {
 impl Crashed {
     /// Does what `actions` say, two bytes for each, in an empty state folder.
     pub fn new(state: &Path, actions: &[u8]) -> Self {
-        let journals = Journals::new(state).unwrap();
+        let journals = Journals::new(state);
         let mut buffer = Buffer::new("fn main() {\r\n\t\"é\"\n}").unwrap();
         let mut texts = vec![buffer.text()];
-        let mut journal = journals.create(&document(buffer.text())).unwrap();
+        let mut journal = journals.create(document(buffer.text()));
         for action in actions.as_chunks::<2>().0 {
             if let Some(change) = act(&mut buffer, action[0], action[1]) {
-                journal.append(&change).unwrap();
+                journal.append(&change);
                 texts.push(buffer.text());
             }
         }
         drop(journal);
-        let journal = fs::read_dir(state.join("journals")).unwrap().next().unwrap().unwrap().path();
-        let file = journal.join("0");
+        let_write(&journals);
+        let mut entries = fs::read_dir(state.join("journals")).unwrap().map(|entry| entry.unwrap().path());
+        let file = entries.find(|path| path.is_dir()).unwrap().join("0");
         Self { journals, bytes: fs::read(&file).unwrap(), file, texts }
     }
 
@@ -50,7 +51,7 @@ impl Crashed {
         assert_eq!(recovered, document(self.texts[changes].clone()));
 
         let mut buffer = Buffer::new(&recovered.text).unwrap();
-        journal.append(&act(&mut buffer, 0, 1).unwrap()).unwrap();
+        journal.append(&act(&mut buffer, 0, 1).unwrap());
         drop(journal);
         assert_eq!(self.recover().documents[0].0, document(buffer.text()));
     }

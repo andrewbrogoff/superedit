@@ -1,11 +1,13 @@
 //! Finds the journals that a crashed window left behind, and turns each back into a document.
 
-use crate::{Document, Journal, Journals, file_numbers, random_name, sync};
+use crate::sync::{file_numbers, sync};
+use crate::writer::Files;
+use crate::{Document, Journal, Journals, random_number};
 use serde::de::DeserializeOwned;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use text::{Buffer, Change, Group, MAX_BYTES};
 
 /// What was found for one folder.
@@ -20,7 +22,12 @@ pub struct Recovery<Stamp> {
 
 impl Journals {
     /// Takes over the journals of the documents that were open together with `folder`, except those still in use.
+    ///
+    /// Unlike all else here, this waits for the disk. First it lets the writer finish, which may still be busy with a journal that
+    /// was let go.
     pub fn recover<Stamp: DeserializeOwned>(&self, folder: &str) -> io::Result<Recovery<Stamp>> {
+        self.wait(Duration::MAX);
+        fs::create_dir_all(&self.folder)?;
         // One window at a time. Each briefly locks the journals of other folders too, to see whose they are, and a window
         // that is looking for those at the same moment would take them for journals in use.
         let turn = File::options().write(true).create(true).truncate(false).open(self.folder.join("turn"))?;
@@ -62,7 +69,7 @@ impl Journals {
         }
         for number in file_numbers(journal)?.into_iter().rev() {
             let path = journal.join(number.to_string());
-            let kept = journal.with_extension(format!("{}.damaged", random_name()));
+            let kept = journal.with_extension(format!("{:016x}.damaged", random_number()));
             let mut file = File::options().read(true).write(true).open(&path)?;
             let Some(replayed) = replay::<Stamp>(&mut BufReader::new(&file))? else {
                 // If even the first line is incomplete, the file was still being started, and nothing relied on it yet.
@@ -85,11 +92,8 @@ impl Journals {
             file.set_len(replayed.good_bytes)?;
             file.seek(SeekFrom::End(0))?;
 
-            let (lock, folder, written) =
-                (Arc::new(Mutex::new(Some(lock))), journal.to_path_buf(), self.written.clone());
-            let mut recovered = Journal { lock, folder, number, file: None, written };
-            recovered.switch_to(number, file);
-            return Ok(Some((replayed.document, recovered)));
+            let files = Files::taken_over(journal.to_path_buf(), lock, number, file, self.written.clone());
+            return Ok(Some((replayed.document, self.open(files))));
         }
         Ok(None)
     }

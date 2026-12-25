@@ -1,8 +1,14 @@
 //! The recovery journal: a copy on disk of every document with unsaved edits, so that a crash or a power cut does not lose them.
 //!
-//! The interface keeps one [`Journal`] per changed document. It creates the journal just before the first edit, appends each
-//! accepted [`Change`] before drawing it, and deletes the journal when the document is saved. When a folder is opened, the
-//! interface calls [`Journals::recover`], which finds what an earlier window left behind.
+//! The interface keeps one [`Journal`] per changed document. It creates the journal after the first edit, appends each later
+//! [`Change`], and deletes the journal when the document is saved. When a folder is opened, the interface calls
+//! [`Journals::recover`], which finds what an earlier window left behind.
+//!
+//! A disk can be stuck for seconds, and typing must go on. So nothing here waits for it, except [`Journals::recover`],
+//! [`Journals::wait`] and [`Journals::finish`]. All other calls only leave an order for a thread of our own, in `writer`, which
+//! does them one after the other. While the disk works, that takes far less than the 50 ms that the user is promised. Another
+//! thread, in `sync`, makes what was written safe from a power cut about once a second. That can take long, and what is typed
+//! must not wait behind it.
 //!
 //! Each document has a folder of its own, named by a random number, so its path does not matter:
 //!
@@ -13,27 +19,35 @@
 //! ```
 //!
 //! The newest file with a complete first line counts. An older one is deleted only once a newer one is safely on disk, so there
-//! is a usable file at every moment. A damaged file is kept, as `journals/5d1f09c2ab734e60.<random number>.damaged`. Damage that
-//! still reads as a valid change is not noticed. This file writes journals, and `recovery` reads them.
+//! is a usable file at every moment. While that fails, only the oldest and the newest stay. A damaged file is kept, as
+//! `journals/5d1f09c2ab734e60.<random number>.damaged`. Damage that still reads as a valid change is not noticed. `recovery`
+//! reads the files.
 
 mod recovery;
+mod sync;
+mod writer;
 
 pub use recovery::Recovery;
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, Write};
+use std::mem;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use text::Change;
+use sync::Written;
+use text::{Change, Edit};
+use writer::{Files, FirstLine, Order, Status, Task, Waiting};
 
-/// How long an edit may wait before it is made safe from a power cut. Waiting lets one sync serve many edits.
-const SYNC_INTERVAL: Duration = Duration::from_secs(1);
+/// How many bytes may wait for the disk. What would exceed this is left out.
+///
+/// It is the whole text of three of the largest documents and hours of typing. So only a disk that is stuck gets there, and then
+/// superedit still needs far less memory than the 250 MB that it promises for large files.
+const MOST_WAITING: usize = 32 << 20;
+
+/// How long the disk may take before the user hears of it. A busy one can need most of a second, and is not worth a warning.
+const MOMENT: Duration = Duration::from_secs(1);
 
 /// A document at one moment. It is the first line of a journal file, and it is what recovery gives back.
 ///
@@ -50,223 +64,165 @@ pub struct Document<Stamp> {
     pub text: String,
 }
 
-/// The place where all journals are kept, and the thread that syncs them.
+/// The place where all journals are kept, and the threads that write and sync them.
 pub struct Journals {
     folder: PathBuf,
+    orders: Orders,
     written: mpsc::Sender<Written>,
 }
 
 impl Journals {
-    /// Keeps journals in `state_folder`, which is created if needed.
-    pub fn new(state_folder: &Path) -> io::Result<Self> {
-        let folder = state_folder.join("journals");
-        fs::create_dir_all(&folder)?;
+    /// Keeps journals in `state_folder`, which is created when it is needed.
+    ///
+    /// # Panics
+    ///
+    /// If the system has no room for two more threads.
+    pub fn new(state_folder: &Path) -> Self {
         let (written, to_sync) = mpsc::channel();
-        thread::Builder::new().name("journal sync".into()).spawn(move || sync_written(&to_sync))?;
-        Ok(Self { folder, written })
+        thread::spawn(move || sync::sync_all(&to_sync));
+        let (send, orders) = mpsc::channel();
+        let waiting = Arc::new(Waiting::default());
+        let orders_of_window = Orders { send, waiting: Arc::clone(&waiting) };
+        thread::spawn(move || writer::write_all(orders, &waiting));
+        Self { folder: state_folder.join("journals"), orders: orders_of_window, written }
     }
 
     /// Starts the journal of a document. `document` holds the text before the first change that will be appended.
-    pub fn create<Stamp: Serialize>(&self, document: &Document<Stamp>) -> io::Result<Journal> {
-        let folder = self.folder.join(random_name());
-        fs::create_dir(&folder)?;
-        let lock = create_private(&folder.join("lock"))?;
-        lock.lock()?;
-        let mut journal = Journal {
-            lock: Arc::new(Mutex::new(Some(lock))),
-            folder,
-            number: 0,
-            file: None,
-            written: self.written.clone(),
-        };
-        if let Err(error) = journal.start_file(0, document) {
-            // What went wrong first is what the user needs to know.
-            let _ = journal.delete();
-            return Err(error);
-        }
-        Ok(journal)
+    pub fn create<Stamp: Serialize + Send + 'static>(&self, document: Document<Stamp>) -> Journal {
+        let folder = self.folder.join(format!("{:016x}", random_number()));
+        let mut journal = self.open(Files::new(folder, self.written.clone()));
+        journal.replace(document);
+        journal
+    }
+
+    /// Leaves files to the writer, and returns what the interface needs to give orders about them.
+    fn open(&self, files: Files) -> Journal {
+        let journal =
+            Journal { id: random_number(), orders: self.orders.clone(), status: files.status(), has_gap: false };
+        journal.order(Task::Open(files));
+        journal
+    }
+
+    /// Writes all that waits, and lets go of every journal, so that another window can recover it. After that, orders do nothing.
+    ///
+    /// Call this when the window has closed, after giving the whole text to each journal that has stopped. Returns whether it was
+    /// done within `patience`.
+    pub fn finish(&self, patience: Duration) -> bool {
+        self.orders.send(0, 0, Task::LetGoOfAll);
+        self.wait(patience)
+    }
+
+    /// Waits until every order so far was carried out. Returns false if that takes longer than `patience`.
+    pub fn wait(&self, patience: Duration) -> bool {
+        let (done, is_done) = mpsc::channel();
+        self.orders.send(0, 0, Task::Report(done));
+        is_done.recv_timeout(patience).is_ok()
     }
 }
 
-/// The open lock file of a journal, or `None` once the journal is dropped. Whoever needs the journal to stay locked holds the mutex.
-type Lock = Mutex<Option<File>>;
+/// The way to the writer. All clones lead to the same one.
+#[derive(Clone)]
+struct Orders {
+    send: mpsc::Sender<Order>,
+    waiting: Arc<Waiting>,
+}
+
+impl Orders {
+    fn send(&self, journal: u64, bytes: usize, task: Task) {
+        self.waiting.add(bytes);
+        let order = Order { journal, bytes, sent: Instant::now(), task };
+        self.send.send(order).expect("the writer runs as long as anyone can send orders");
+    }
+}
 
 /// The journal of one open document. No other window can recover it while this value exists.
 ///
 /// Dropping it leaves the files for a later recovery. [`Journal::delete`] removes them.
 pub struct Journal {
-    lock: Arc<Lock>,
-    folder: PathBuf,
-    /// The name of the file in use.
-    number: u64,
-    /// The file in use, or `None` after an append or a sync failed.
-    file: Option<Arc<OpenFile>>,
-    written: mpsc::Sender<Written>,
-}
-
-/// The file that a journal writes to and the sync thread syncs.
-struct OpenFile {
-    file: File,
-    /// The lock of its journal.
-    lock: Arc<Lock>,
-    sync_failed: AtomicBool,
+    id: u64,
+    orders: Orders,
+    status: Arc<Status>,
+    /// Whether something was left out since the last whole document, because too much was waiting.
+    has_gap: bool,
 }
 
 impl Journal {
-    /// Adds a change. When this returns, the change survives a crash of superedit, and about a second later also a power cut.
+    /// Adds a change. While the disk works, it survives a crash of superedit a moment later, and about a second later also a power cut.
     ///
-    /// After an error, recovery gives back the text as it was before this change. Later changes are then ignored, without
-    /// another error, until [`Journal::replace`] succeeds: replaying them without this one would produce a wrong text.
-    /// If earlier changes could not be synced, the next one gets the error.
-    pub fn append(&mut self, change: &Change) -> io::Result<()> {
-        if let Some(file) = self.file.take() {
-            if file.sync_failed.load(Ordering::Relaxed) {
-                return Err(io::Error::other("the last edits could not be put on the disk"));
-            }
-            write_line(&file.file, change)?;
-            self.use_file(file);
+    /// If it cannot be written, [`Journal::error`] says so, and recovery gives back the text as it was before this change. Later
+    /// changes are then ignored until [`Journal::replace`] succeeds: replaying them without this one would produce a wrong text.
+    ///
+    /// Returns false if this change or an earlier one was left out, because too much is waiting for the disk. Then the journal needs
+    /// the whole text, as soon as there is room for it.
+    pub fn append(&mut self, change: &Change) -> bool {
+        let inserted = change.edits.iter().map(|edit| size_of::<Edit>() + edit.insert.len());
+        let removed = change.removed.iter().map(|text| size_of::<String>() + text.len());
+        let bytes = inserted.chain(removed).sum();
+        if !self.has_gap && self.has_room(bytes) {
+            self.order_text(bytes, Task::Append(change.clone()));
         }
-        Ok(())
+        !self.has_gap
     }
 
-    /// Starts again from `document`, which holds the current text. Use it after a save that newer edits have overtaken,
-    /// and to make a journal work again after [`Journal::append`] failed.
+    /// Starts again from `document`, which holds the current text. Use it after a save that newer edits have overtaken, and when
+    /// [`Journal::must_restart`] says so.
     ///
-    /// After an error, the journal is as it was before.
-    pub fn replace<Stamp: Serialize>(&mut self, document: &Document<Stamp>) -> io::Result<()> {
-        let next =
-            self.number.checked_add(1).ok_or_else(|| io::Error::other("there is no higher number for a file"))?;
-        self.start_file(next, document)
+    /// If it cannot be written, the journal goes on as it was before. If there is no room for it, it is left out.
+    pub fn replace<Stamp: Serialize + Send + 'static>(&mut self, document: Document<Stamp>) {
+        let bytes = document.text.len();
+        if self.has_room(bytes) {
+            let line: FirstLine = Box::new(move || writer::line(&document));
+            let has_gap = mem::take(&mut self.has_gap);
+            self.order_text(bytes, Task::Replace { line, has_gap });
+        }
     }
 
     /// Removes the journal, because the document is saved or the user gave up its changes.
     ///
-    /// This does not wait for the disk. After a power cut in the next seconds, the document may be offered once more.
-    pub fn delete(self) -> io::Result<()> {
-        // Recovery skips a folder without a lock file, so a crash after this line cannot bring back an old text.
-        fs::remove_file(self.folder.join("lock"))?;
-        fs::remove_dir_all(&self.folder)
+    /// If that fails, or after a power cut in the next seconds, the document may be offered once more.
+    pub fn delete(self) {
+        self.order(Task::Delete);
     }
 
-    /// Writes the first line of a new file, and switches to it.
-    fn start_file<Stamp: Serialize>(&mut self, number: u64, document: &Document<Stamp>) -> io::Result<()> {
-        let path = self.folder.join(number.to_string());
-        let file = create_private(&path)?;
-        if let Err(error) = write_line(&file, document) {
-            // Recovery passes over half a file, but the disk may be full, and the older file still has to grow.
-            let _ = fs::remove_file(path);
-            return Err(error);
+    /// Why a crash would lose text at the moment.
+    pub fn error(&self) -> Option<String> {
+        if self.has_gap || self.status.is_waiting() && self.orders.waiting.is_stuck() {
+            return Some("the disk takes too long".into());
         }
-        self.switch_to(number, file);
-        Ok(())
+        self.status.error()
     }
 
-    /// Uses another file from now on.
-    fn switch_to(&mut self, number: u64, file: File) {
-        self.number = number;
-        self.use_file(Arc::new(OpenFile { file, lock: Arc::clone(&self.lock), sync_failed: AtomicBool::new(false) }));
+    /// Whether the journal has stopped, and needs the whole text to go on. False as long as an earlier order is still to be done.
+    pub fn must_restart(&self) -> bool {
+        !self.status.is_waiting() && (self.has_gap || self.status.error().is_some())
     }
 
-    /// Uses this file for the next change, and has it synced.
-    fn use_file(&mut self, file: Arc<OpenFile>) {
-        self.file = Some(Arc::clone(&file));
-        let written = Written { folder: self.folder.clone(), number: self.number, file };
-        self.written.send(written).expect("the sync thread runs as long as there is a journal");
+    /// Whether so many bytes of text more can wait for the disk. If not, they count as left out, so do not even copy them.
+    pub fn has_room(&mut self, bytes: usize) -> bool {
+        let has_room = self.orders.waiting.bytes() + bytes + size_of::<Order>() <= MOST_WAITING;
+        self.has_gap |= !has_room;
+        has_room
+    }
+
+    fn order_text(&self, bytes: usize, task: Task) {
+        self.status.add_one();
+        // The order counts too, because it needs more memory than the letter that it brings.
+        self.orders.send(self.id, bytes + size_of::<Order>(), task);
+    }
+
+    fn order(&self, task: Task) {
+        self.orders.send(self.id, 0, task);
     }
 }
 
 impl Drop for Journal {
     fn drop(&mut self) {
-        // If the sync thread is deleting older files, normally one or two, this waits. Then another window can take the journal at once.
-        *self.lock.lock().unwrap() = None;
+        self.order(Task::LetGo);
     }
 }
 
-/// Tells the sync thread that a file has something new.
-struct Written {
-    folder: PathBuf,
-    number: u64,
-    file: Arc<OpenFile>,
-}
-
-/// Syncs the files that were written to, all of them about once a second. Ends when nobody can write any more.
-fn sync_written(written: &mpsc::Receiver<Written>) {
-    while let Ok(first) = written.recv() {
-        let start = Instant::now();
-        let mut newest = BTreeMap::from([(first.folder, (first.number, first.file))]);
-        while let Ok(next) = written.recv_timeout(SYNC_INTERVAL.saturating_sub(start.elapsed())) {
-            newest.insert(next.folder, (next.number, next.file));
-        }
-        for (folder, (number, file)) in newest {
-            if sync(&folder, &file.file).is_err() {
-                file.sync_failed.store(true, Ordering::Relaxed);
-            }
-            // Linux reports a failed sync only once, so after one failure a later success proves nothing.
-            if !file.sync_failed.load(Ordering::Relaxed) {
-                delete_older(&folder, number, &file.lock);
-            }
-        }
-    }
-}
-
-/// Puts a file on the disk, and then the names that lead to it: those in its folder and in the two folders above.
-///
-/// Without that, a power cut could take away the lock file or the whole folder, and then recovery would not find the file.
-fn sync(folder: &Path, file: &File) -> io::Result<()> {
-    file.sync_data()?;
-    // Windows does not let us open a folder.
-    if cfg!(unix) {
-        for folder in folder.ancestors().take(3) {
-            File::open(folder)?.sync_all()?;
-        }
-    }
-    Ok(())
-}
-
-/// Deletes the files that the one called `number` replaces.
-fn delete_older(folder: &Path, number: u64, lock: &Lock) {
-    let numbers = file_numbers(folder).unwrap_or_default();
-    // Held until all are deleted: as soon as the journal is dropped, another window may be using these files.
-    let lock = lock.lock().unwrap();
-    if lock.is_none() {
-        return;
-    }
-    for older in numbers.range(..number) {
-        // If the journal was deleted meanwhile, nothing is left to do. A file that cannot be deleted does no harm.
-        if fs::remove_file(folder.join(older.to_string())).is_err() && !folder.exists() {
-            return;
-        }
-    }
-}
-
-/// A name that no other journal has.
-fn random_name() -> String {
+/// A number that nobody else has.
+fn random_number() -> u64 {
     // The standard library gives each `RandomState` its own random keys, which makes this a random number.
-    format!("{:016x}", RandomState::new().hash_one(()))
-}
-
-/// The names of the files in a document's folder, apart from the lock.
-fn file_numbers(folder: &Path) -> io::Result<BTreeSet<u64>> {
-    let mut numbers = BTreeSet::new();
-    for entry in fs::read_dir(folder)? {
-        numbers.extend(entry?.file_name().to_str().and_then(|name| name.parse::<u64>().ok()));
-    }
-    Ok(numbers)
-}
-
-/// Creates a file that only this user can read, from the first moment.
-fn create_private(path: &Path) -> io::Result<File> {
-    let mut options = File::options();
-    options.write(true).create(true).truncate(true);
-    // On Windows, the user's own folders are private already, and so is everything in them.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
-}
-
-/// Writes one line of JSON. JSON escapes line breaks inside a text, so a line always ends where it should.
-fn write_line(mut file: &File, value: &impl Serialize) -> io::Result<()> {
-    let mut line = serde_json::to_vec(value)?;
-    line.push(b'\n');
-    file.write_all(&line)
+    RandomState::new().hash_one(())
 }

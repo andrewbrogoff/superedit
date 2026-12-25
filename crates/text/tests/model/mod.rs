@@ -176,8 +176,8 @@ struct Model {
     /// The moves since anything else happened to the selections, and the selections before them.
     moves: Vec<(Motion, bool)>,
     moved_from: Vec<Selection>,
-    /// The text at every version so far.
-    versions: Vec<String>,
+    /// The text at every version so far, and its state.
+    versions: Vec<(String, u64)>,
     saved: String,
 }
 
@@ -194,7 +194,7 @@ pub fn run(bytes: &[u8]) {
         burst_over: false,
         moves: Vec::new(),
         moved_from: Vec::new(),
-        versions: vec![original.clone()],
+        versions: vec![(original.clone(), 0)],
         saved: original.clone(),
     };
     while !choices.0.is_empty() {
@@ -397,10 +397,11 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
         _ => {
             // Usually the current version; sometimes an older one, as when the user types while a save is running.
             let version = model.versions.len() - 1 - (choices.byte() % 4).min(model.versions.len() - 1);
-            buffer.mark_saved(version as u64);
-            model.saved = model.versions[version].clone();
+            let (text, state) = model.versions[version].clone();
+            buffer.mark_saved(state);
+            model.saved = text;
             model.burst_over = true;
-            assert!(!buffer.is_dirty() || model.saved != model.text || version + 1 < model.versions.len());
+            assert!(!buffer.is_dirty() || version + 1 < model.versions.len());
         }
     }
 }
@@ -442,7 +443,7 @@ impl Model {
             return;
         }
         let mut before = (self.text.clone(), selections);
-        self.follow(change);
+        self.follow(buffer, change);
         if joins && let Some(last) = self.undo.pop() {
             [before, _] = last;
         }
@@ -453,16 +454,16 @@ impl Model {
 
     /// Follows an undo or redo, which should lead to `moment`.
     fn return_to(&mut self, buffer: &Buffer, change: &Change, moment: &Moment) {
-        self.follow(change);
+        self.follow(buffer, change);
         assert_eq!((&self.text, buffer.selections()), (&moment.0, moment.1.as_slice()));
         self.burst_over = true;
     }
 
-    fn follow(&mut self, change: &Change) {
+    fn follow(&mut self, buffer: &Buffer, change: &Change) {
         let version = self.versions.len() as u64;
         assert_eq!((change.before, change.after), (version - 1, version));
         self.text = carry_out(&self.text, change);
-        self.versions.push(self.text.clone());
+        self.versions.push((self.text.clone(), buffer.state()));
         self.moves.clear();
     }
 

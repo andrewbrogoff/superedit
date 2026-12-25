@@ -14,7 +14,9 @@ pub fn run(folder: &Path, request: GitRequest) -> Result<Response, Failure> {
     };
     match Repo::find(file_folder.unwrap_or(folder))? {
         Some(repo) => repo.run(request),
-        None if matches!(request, GitRequest::ChangedLines { .. }) => Ok(Response::ChangedLines(Vec::new())),
+        None if matches!(request, GitRequest::ChangedLines { .. }) => {
+            Ok(Response::ChangedLines { stamp: None, changes: Vec::new() })
+        }
         None => Err(Failure::Unsupported(format!("{} is not in a Git repository.", folder.display()))),
     }
 }

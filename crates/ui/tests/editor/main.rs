@@ -15,3 +15,4 @@ mod picture;
 mod screen;
 mod speed;
 mod typing;
+mod wrap;

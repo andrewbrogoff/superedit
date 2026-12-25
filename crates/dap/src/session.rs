@@ -11,7 +11,7 @@
 //!
 //! 1. We send `initialize` and get an answer.
 //! 2. We send `launch`. The adapter says `initialized` when it can take breakpoints, and may answer `launch` before or after.
-//! 3. We send the breakpoints of each file, then `configurationDone`. Now the program runs.
+//! 3. We send the breakpoints of each file, and that errors pause the program too, then `configurationDone`. Now the program runs.
 //!
 //! js-debug does all this twice. Its first connection starts Node, then asks us to open a second one for the program itself.
 //! Breakpoints, steps and variables use the second one, and only the first can end the program.
@@ -22,8 +22,9 @@ use crate::replies::{self, Breakpoint, Message};
 use protocol::{DebugRequest, Event, Failure, Launch, Response, Step, ToUi};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io;
+use std::iter;
 use std::mem;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,6 +87,8 @@ impl Session {
             initialized: false,
             program_configuration: None,
             breakpoints: HashMap::new(),
+            panics: None,
+            unexplained: None,
             long_arrays: HashMap::new(),
             started: false,
             pid: None,
@@ -156,8 +159,13 @@ struct Debugger {
     initialized: bool,
     /// What js-debug wants us to launch on the second connection.
     program_configuration: Option<Value>,
-    /// Where the breakpoints of each file are, in the order they were asked for.
-    breakpoints: HashMap<String, Vec<Breakpoint>>,
+    /// The breakpoints of each file, in the order they were asked for. The number is the line that was asked for.
+    breakpoints: HashMap<String, Vec<(u32, Breakpoint)>>,
+    /// The adapter's number for the place where Rust panics.
+    panics: Option<i64>,
+    /// An error of JavaScript that the interface was not told yet: the number of our question which one it is, the thread, and what
+    /// to say if that is refused.
+    unexplained: Option<(i64, i64, String)>,
     /// The number of elements of each array that is too long to show, by its reference.
     long_arrays: HashMap<i64, u64>,
     /// Whether the interface was told that the program runs, so that it must also be told of the end.
@@ -227,6 +235,11 @@ impl Debugger {
         for (path, lines) in breakpoints {
             self.set_breakpoints(path, &lines)?;
         }
+        let (command, arguments) = self.adapter.errors_request();
+        // A debugger that cannot do this is still of use.
+        if let Ok(answer) = self.ask(command, arguments) {
+            self.panics = replies::breakpoint_of_lldb(&answer);
+        }
         let done = self.tell_adapter("configurationDone", json!({}));
         // lldb-dap refuses both if the program does not exist, and says so only here.
         self.answer(launch)?;
@@ -258,7 +271,9 @@ impl Debugger {
                 let reason = self.over.as_deref().filter(|reason| *reason != ENDED);
                 Err(failed(reason.unwrap_or("a program is already being debugged")))
             }
-            DebugRequest::Breakpoints { path, lines } => self.set_breakpoints(path, &lines).map(|()| Response::Done),
+            DebugRequest::Breakpoints { path, lines } => {
+                self.unless_it_ends(|debugger| debugger.set_breakpoints(path, &lines))
+            }
             DebugRequest::Step { thread, step } => self.step(thread, step),
             DebugRequest::Stack { thread } => {
                 let range = json!({ "threadId": thread, "startFrame": 0, "levels": MAX_FRAMES });
@@ -282,20 +297,37 @@ impl Debugger {
             Step::Into => "stepIn",
             Step::Out => "stepOut",
         };
+        self.unless_it_ends(|debugger| debugger.ask(command, json!({ "threadId": thread })).map(drop))
+    }
+
+    /// Asks for something that means nothing any more if the program ends meanwhile, so that this is no failure.
+    ///
+    /// js-debug answers on one connection and tells the end of the program on the other, so the end can also come before the answer.
+    fn unless_it_ends(&mut self, ask: impl FnOnce(&mut Self) -> Result<(), Failure>) -> Result<Response, Failure> {
         let was_over = self.over.is_some();
-        let answer = self.ask(command, json!({ "threadId": thread }));
-        // js-debug answers on one connection and tells the end of the program on the other, so the end can come first.
+        let answer = ask(self);
         if !was_over && self.over.as_deref() == Some(ENDED) {
             return Ok(Response::Done);
         }
-        answer.map(|_| Response::Done)
+        answer.map(|()| Response::Done)
     }
 
     fn set_breakpoints(&mut self, path: String, lines: &[u32]) -> Result<(), Failure> {
-        let wanted: Vec<_> = lines.iter().map(|line| json!({ "line": replies::to_adapter(*line) })).collect();
-        let body = self.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": wanted }))?;
-        let mut breakpoints = replies::breakpoints(body)?;
-        breakpoints.resize(lines.len(), Breakpoint::default());
+        // js-debug has a place for only one of two breakpoints in the same line. It has none at all if it gets the lines that it already
+        // has, in whichever order. But then we know the places.
+        let wanted: BTreeSet<u32> = lines.iter().copied().collect();
+        // If the question fails, nobody knows which ones the debugger has. So they are forgotten before.
+        let had = self.breakpoints.remove(&path).map(BTreeMap::from_iter);
+        let places = match had.filter(|had| self.over.is_none() && had.keys().eq(&wanted)) {
+            Some(places) => places,
+            None => {
+                let lines: Vec<_> = wanted.iter().map(|line| json!({ "line": replies::to_adapter(*line) })).collect();
+                let body = self.ask("setBreakpoints", json!({ "source": { "path": path }, "breakpoints": lines }))?;
+                let answers = replies::breakpoints(body)?.into_iter().chain(iter::repeat(Breakpoint::default()));
+                wanted.into_iter().zip(answers).collect()
+            }
+        };
+        let breakpoints: Vec<_> = lines.iter().map(|line| (*line, places[line].clone())).collect();
         self.tell(breakpoints_event(&path, &breakpoints));
         self.breakpoints.insert(path, breakpoints);
         Ok(())
@@ -397,6 +429,10 @@ impl Debugger {
         }
         match message {
             Ok(Some(Message::Response { request_seq, success, message, body })) => {
+                if let Some((_, thread, words)) = self.unexplained.take_if(|(number, ..)| *number == request_seq) {
+                    let reason = body["exceptionId"].as_str().map_or(words, String::from);
+                    self.tell_error(thread, reason);
+                }
                 // An answer that nobody waits for, or a second one, is dropped.
                 if let Some(answer @ None) = self.answers.get_mut(&request_seq) {
                     *answer = Some(if success { Ok(body) } else { Err(replies::refusal(message, &body)) });
@@ -451,13 +487,7 @@ impl Debugger {
             "breakpoint" => self.move_breakpoint(&body["breakpoint"]),
             "stopped" => {
                 self.long_arrays.clear();
-                // For a crash, only the description says which kind, such as "signal SIGSEGV".
-                let reason = match (body["reason"].as_str(), body["description"].as_str()) {
-                    (Some("exception"), Some(description)) => description,
-                    (reason, _) => reason.unwrap_or_default(),
-                };
-                let thread = body["threadId"].as_i64().unwrap_or_default();
-                self.tell(Event::Stopped { thread, reason: reason.into() });
+                self.stopped(connection, body);
             }
             // Other categories are the debugger's own remarks and statistics.
             "output" if matches!(body["category"].as_str(), Some("stdout" | "stderr")) => {
@@ -475,6 +505,45 @@ impl Debugger {
         }
     }
 
+    /// Tells the interface why the program has paused. For an error, that is what the program itself would call it.
+    fn stopped(&mut self, connection: usize, body: &Value) {
+        let word = |name: &str| body[name].as_str().unwrap_or_default();
+        let (reason, details) = (word("reason"), word("description"));
+        let is_error = reason == "exception";
+        let thread = body["threadId"].as_i64().unwrap_or_default();
+        let ask = |command| json!({ "type": "request", "command": command, "arguments": { "threadId": thread } });
+        let has_hit = |place| body["hitBreakpointIds"].as_array().is_some_and(|hit| hit.contains(&json!(place)));
+        let reason = match &self.adapter {
+            // Such as `sys.exit(3)`. The program ends as it wants to.
+            Adapter::Debugpy(..) if is_error && word("text") == "SystemExit" => {
+                self.post(connection, ask("continue"));
+                return;
+            }
+            // This is what it says about an error without a message.
+            Adapter::Debugpy(..) if is_error && details == "exception: no description" => word("text").into(),
+            Adapter::Debugpy(..) if !word("text").is_empty() => {
+                [word("text"), details].join(": ").trim_end_matches(": ").into()
+            }
+            Adapter::JsDebug(_) if is_error => {
+                let question = self.post(connection, ask("exceptionInfo"));
+                self.unexplained = Some((question, thread, details.into()));
+                return;
+            }
+            Adapter::Lldb(_) if self.panics.is_some_and(has_hit) => "a panic, and the output says why".into(),
+            // Only this says which kind of crash it is, such as "signal SIGSEGV".
+            _ if is_error && !details.is_empty() => details.into(),
+            _ => reason.into(),
+        };
+        if is_error { self.tell_error(thread, reason) } else { self.tell(Event::Stopped { thread, reason }) }
+    }
+
+    /// A program can call its errors anything. `throw "step"` must not look like the end of a step.
+    fn tell_error(&mut self, thread: i64, error: String) {
+        let is_usual = matches!(error.as_str(), "" | "breakpoint" | "step" | "pause");
+        let reason = if is_usual { format!("an error: \"{error}\"") } else { error };
+        self.tell(Event::Stopped { thread, reason });
+    }
+
     fn program_started(&mut self, pid: Option<u32>) {
         if !mem::replace(&mut self.started, true) {
             self.pid = pid;
@@ -485,11 +554,12 @@ impl Debugger {
     fn move_breakpoint(&mut self, news: &Value) {
         let Ok(news @ Breakpoint { id: Some(_), .. }) = Breakpoint::deserialize(news) else { return };
         let mut files = self.breakpoints.iter_mut();
-        let Some((path, breakpoints)) = files.find(|(_, all)| all.iter().any(|old| old.id == news.id && *old != news))
+        let Some((path, breakpoints)) =
+            files.find(|(_, all)| all.iter().any(|(_, old)| old.id == news.id && *old != news))
         else {
             return;
         };
-        for breakpoint in breakpoints.iter_mut().filter(|old| old.id == news.id) {
+        for (_, breakpoint) in breakpoints.iter_mut().filter(|(_, old)| old.id == news.id) {
             *breakpoint = news.clone();
         }
         let event = breakpoints_event(path, breakpoints);
@@ -545,6 +615,6 @@ impl Debugger {
     }
 }
 
-fn breakpoints_event(path: &str, breakpoints: &[Breakpoint]) -> Event {
-    Event::Breakpoints { path: path.into(), lines: breakpoints.iter().map(|breakpoint| breakpoint.line).collect() }
+fn breakpoints_event(path: &str, breakpoints: &[(u32, Breakpoint)]) -> Event {
+    Event::Breakpoints { path: path.into(), lines: breakpoints.iter().map(|(_, place)| place.line).collect() }
 }
