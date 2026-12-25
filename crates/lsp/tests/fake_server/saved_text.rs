@@ -1,6 +1,6 @@
 //! Where problems are shown that a tool found in the saved text, after the user has typed on. rust-analyzer sends those of rustc.
 
-use crate::fake::Fake;
+use crate::fake::{Fake, range};
 use crate::folder::Folder;
 use proptest::prelude::*;
 use protocol::{Diagnostic, Event, ToUi};
@@ -248,6 +248,19 @@ fn another_program_can_change_the_saved_text() {
     assert_eq!(rust.shown(), [[3, 0, 3, 5]]);
     rust.send_problems(&[(3, 0, 5), (3, 0, 1)]);
     assert_eq!(rust.shown(), [[3, 0, 3, 5], [3, 0, 3, 1]]);
+}
+
+/// clangd is not asked. What it sends is about the text on the screen, although that is not saved.
+#[test]
+fn problems_of_the_newest_text_are_not_moved() {
+    let folder = Folder::with(&[("a.c", WRONG)]);
+    let mut fake = Fake::start("clangd", &folder);
+    fake.open(&folder.path("a.c"), 1, &format!("\n{WRONG}"));
+    let problem = json!({ "range": range(3, 0, 5), "message": "" });
+    let sent = json!({ "uri": folder.address("a.c"), "diagnostics": [problem] });
+    fake.notify("textDocument/publishDiagnostics", sent);
+    let ToUi::Event(Event::Diagnostics { items, .. }) = fake.next_news() else { panic!("no problems") };
+    assert_eq!(items.iter().map(place).collect::<Vec<_>>(), [[3, 0, 3, 5]]);
 }
 
 #[test]
