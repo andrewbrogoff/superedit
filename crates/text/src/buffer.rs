@@ -394,6 +394,11 @@ impl Buffer {
     pub fn state(&self) -> u64 {
         self.undo.last().map_or(0, |step| step.change.after)
     }
+
+    /// The state to which [`Buffer::undo`] would lead.
+    pub fn state_before(&self) -> u64 {
+        self.undo.iter().nth_back(1).map_or(0, |step| step.change.after)
+    }
 }
 
 /// The places in the old text from which [`follow`] leads to the end of each edit.

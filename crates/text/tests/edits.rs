@@ -53,7 +53,13 @@ proptest! {
             buffer.edit(edits, if join { Group::Join } else { Group::New }).unwrap();
         }
         prop_assert_eq!(buffer.text(), plain.clone());
-        while buffer.undo().is_some() {}
+        loop {
+            let expected = buffer.state_before();
+            if buffer.undo().is_none() {
+                break;
+            }
+            prop_assert_eq!(buffer.state(), expected);
+        }
         prop_assert_eq!(buffer.text(), original);
         while buffer.redo().is_some() {}
         prop_assert_eq!(buffer.text(), plain);
