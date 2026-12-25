@@ -55,7 +55,9 @@ impl Editor {
         let is_in_pair = |caret| {
             let beside =
                 self.document.characters_before(caret).next().zip(self.document.characters_after(caret).next());
-            beside.is_some_and(|(before, after)| before == after || pair_with(before) == pair_with(after))
+            beside.is_some_and(|(before, after)| {
+                before == after || pair_with(before).is_some_and(|pair| pair.ends_with(after))
+            })
         };
         if self.document.selections().iter().any(|one| is_in_pair(one.head)) {
             self.read_code();
@@ -179,15 +181,11 @@ impl Highlighter {
         if let Some(pair) = pair_with(sign) {
             return pair.ends_with(sign) && self.is_code(caret) && !self.lacks_closing(buffer, pair, caret, near);
         }
-        // Behind an odd number of `\`, it does not end the text.
-        let is_escaped = buffer.characters_before(caret).take_while(|before| *before == '\\').count() % 2 == 1;
         let ends = |text: Node| {
             let is_quoted = ["string", "char", "quoted"].iter().any(|kind| text.kind().contains(kind));
             is_quoted && buffer.characters_after(caret).take(text.end_byte() - caret).all(|next| next == sign)
         };
-        !is_escaped
-            && (self.text_around(caret.saturating_sub(1)..caret + 1).is_some_and(ends)
-                || self.closing_behind(buffer, caret) > 0)
+        self.text_around(caret.saturating_sub(1)..caret + 1).is_some_and(ends) || self.closing_behind(buffer, caret) > 0
     }
 
     /// Whether more brackets of this kind were opened around the caret than are closed behind it, as in `foo(bar(1|);`.

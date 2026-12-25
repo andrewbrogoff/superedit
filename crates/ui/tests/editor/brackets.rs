@@ -266,6 +266,7 @@ fn backspace_takes_an_empty_pair() {
     check(C, "backspace", "a = '|';\n", "a = |;\n");
     check(Rust, "backspace", "a(\"(|)\");\n", "a(\"|)\");\n");
     check(Python, "backspace", "a = 'b'|'c'\n", "a = 'b|'c'\n");
+    check(C, "backspace", "a = '|\";\n", "a = |\";\n");
     check(Rust, "backspace", "a(|}\n", "a|}\n");
     check(Rust, "backspace", "a(|b)\n", "a|b)\n");
     check(Rust, "backspace", "|()\n", "|()\n");
@@ -296,6 +297,14 @@ fn brackets_work_before_the_code_was_read_again() {
         }
     });
     screen.shows("a = \"b\";\n{};{\n    (|)\n}\n");
+    // Backspace needs the newest code too: here the first quote makes a text of the brackets.
+    for (before, keys, after) in
+        [("a = |;\n", &["\"", "backspace"][..], "a = |;\n"), ("|()\"\n", &["\"", "right", "backspace"], "\"|)\"\n")]
+    {
+        let mut screen = open(Rust, before);
+        screen.at_once(|screen, now| keys.iter().for_each(|key| now.key(screen, key)));
+        screen.shows(after);
+    }
 }
 
 /// Only a key closes brackets. What comes from elsewhere is complete.

@@ -379,6 +379,17 @@ fn check(language: Language, before: &str, steps: &[&str], after: &str) {
     assert_eq!(screen.marked(), after, "{steps:?} in {before:?}");
 }
 
+/// Only a sign that is still needed there is stepped over.
+#[test]
+fn a_sign_is_added_where_one_is_missing() {
+    check(Rust, "foo(bar(1|), g(2));", &["", ")"], "foo(bar(1)|, g(2));");
+    check(Rust, "foo(bar(1|), g(2);", &["", ")"], "foo(bar(1)|), g(2);");
+    check(Rust, "{ foo(bar(1|) }", &["", ")"], "{ foo(bar(1)|) }");
+    check(Rust, "a|);", &["", ")"], "a)|);");
+    check(JavaScript, "a = \"b '|' c\";", &["", "'"], "a = \"b ''|' c\";");
+    check(JavaScript, "// \"a|\"", &["", "\""], "// \"a\"|\"");
+}
+
 /// There is no difference between a bracket that the editor has closed and any other.
 #[test]
 fn coming_back_to_a_bracket_or_a_text_changes_nothing() {
@@ -389,6 +400,8 @@ fn coming_back_to_a_bracket_or_a_text_changes_nothing() {
     check(Python, "[abc|", &["", "(", "right", ")"], "(abc)|");
     check(Rust, "foo(bar(1|);", &["", ")"], "foo(bar(1)|);");
     check(Rust, "\"b\\|\"", &["", "\""], "\"b\\\"|\"");
+    check(Rust, "r\"b\\|\";", &["", "\""], "r\"b\\\"|;");
+    check(C, "a = |;", &["", "''"], "a = ''|;");
     check(Python, "\"\"\"b|\"\"\"", &["", "\"\"\""], "\"\"\"b\"\"\"|");
     check(JavaScript, "|", &["", "( x", "pause", ")"], "( x)|");
     check(JavaScript, "|", &["", "( x", "pause", ")", "ctrl-z"], "|");
