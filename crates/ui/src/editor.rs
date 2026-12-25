@@ -201,7 +201,7 @@ impl Editor {
                 let is_same_text = editor.document.version() == version;
                 match &mut editor.highlighter {
                     Some(highlighter) if is_same_text && highlighter.language == language => {
-                        std::mem::swap(&mut highlighter.tree, &mut unneeded);
+                        unneeded = unneeded.and_then(|tree| highlighter.tree.replace(tree));
                         cx.notify();
                     }
                     _ => editor.parse(cx),

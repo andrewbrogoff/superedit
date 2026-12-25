@@ -1,9 +1,11 @@
 //! The commands for writing code, on the keys of each system. The rules for whole lines are tested in the `text` crate.
 
 use crate::screen::{LINE, Screen};
-use gpui::{OperatingSystem, px, size};
+use gpui::{Modifiers, OperatingSystem, px, size};
+use proptest::prelude::*;
+use std::iter;
 use text::Buffer;
-use ui::Language;
+use ui::{Language, Syntax};
 
 fn open(marked: &str, language: Language) -> Screen {
     Screen::with(marked, Some(language), size(px(800.0), px(10.0 * LINE)))
@@ -13,10 +15,11 @@ fn open(marked: &str, language: Language) -> Screen {
 #[track_caller]
 fn check(language: Option<Language>, key: &str, before: &str, after: &str) {
     let mut screen = Screen::with(before, language, size(px(800.0), px(10.0 * LINE)));
+    let text = screen.text();
     screen.press(key);
     assert_eq!(screen.marked(), after, "{key} in {language:?}");
-    if screen.text() != screen.press("ctrl-z").text() {
-        assert_eq!(screen.marked(), before, "undoing {key} in {language:?}");
+    if screen.text() != text {
+        assert_eq!(screen.press("ctrl-z").marked(), before, "undoing {key} in {language:?}");
     }
 }
 
@@ -79,7 +82,15 @@ fn script_and_style_in_html_have_the_comments_of_their_own_language() {
     changed("  a();", "[  // a();|");
     changed("  b { }", "[  /* b { } */|");
     changed("<p>", "<!-- [<p> -->|");
-    changed("</style>", "<!-- [</style> -->|");
+}
+
+/// It ends the script or style, also inside a comment of the page, which would then be cut in two.
+#[test]
+fn an_end_tag_alone_never_gets_the_comment_of_the_page() {
+    check(Some(Language::Html), "ctrl-/", "<style>\nb {}\n</style>|\n<p>", "<style>\nb {}\n</style>|\n<p>");
+    let page = "<script>\na();\n[</script>|\n<p>";
+    let mut screen = open(page, Language::Html);
+    screen.press("ctrl-/").shows("<script>\na();\n// [</script>|\n<p>").press("ctrl-/").shows(page);
 }
 
 /// Its end sign would also end the comment around it.
@@ -92,8 +103,15 @@ fn a_line_inside_a_longer_comment_is_left_alone_if_comments_have_an_end() {
     check(Some(Language::Css), "ctrl-/", "[a\n/* b\nc|\n*/", "[a\n/* b\nc|\n*/");
     check(Some(Language::Css), "ctrl-/", "a|\n/* b\nc|\n*/", "a|\n/* b\nc|\n*/");
     check(Some(Language::Html), "ctrl-/", "<p>|\n<!-- a\nb|\n-->", "<p>|\n<!-- a\nb|\n-->");
-    // What looks like a sign in a text starts no comment.
-    check(Some(Language::Css), "ctrl-/", "a { b: \"/*\" }\n[c { }|", "a { b: \"/*\" }\n/* [c { } */|");
+    check(Some(Language::Css), "ctrl-/", "/*/images\na {}|\nb {}\n*/", "/*/images\na {}|\nb {}\n*/");
+    // The first sign is in a string, so the comment is only opened in the second line.
+    let after_string = "a { b: \"/*\" }\n/*/c\nd {}|\ne {}\n*/";
+    check(Some(Language::Css), "ctrl-/", after_string, after_string);
+    // Also if its end is not typed yet, or if there is nothing but a special blank in the line.
+    check(Some(Language::Css), "ctrl-/", "/* a\nb {}|\nc {}", "/* a\nb {}|\nc {}");
+    check(Some(Language::Html), "ctrl-/", "<!-- a\n<p>|\n<b>", "<!-- a\n<p>|\n<b>");
+    check(Some(Language::Html), "ctrl-/", "<!-- a\n\u{a0}|\n-->", "<!-- a\n\u{a0}|\n-->");
+    check(Some(Language::Css), "ctrl-/", "/* a */ b {}\n[c {}|", "/* a */ b {}\n/* [c {} */|");
 }
 
 #[test]
@@ -112,6 +130,59 @@ fn a_comment_in_a_style_of_a_page_counts_too() {
     check("<script>\n[b()|", "<script>\n// [b()|");
     // The end sign would be outside of the style.
     check("<style>\nb {}|</style>", "<style>\nb {}|</style>");
+}
+
+/// The lines of a style sheet, some with signs where they start or end no comment.
+const RULES: &[&str] =
+    &["a {}", "/* b */", "/*", "*/", "/*/", "c { d: \"/*\" }", "e { f: \"*/\" }", "/* /*/", "g {} /* h", "i */ j {}"];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(100))]
+
+    /// Otherwise a rule could come into force, or stop, without the user seeing it.
+    #[test]
+    fn no_other_line_becomes_a_comment_or_code(rules in prop::collection::vec(prop::sample::select(RULES), 1..8)) {
+        let mut screen = open(&[&rules.join("\n"), "\na {}|\nz {}"].concat(), Language::Css);
+        let comments = |screen: &Screen| {
+            let text = screen.text();
+            let syntax = screen.cx.read(|cx| screen.editor.read(cx).syntax(0..text.len()));
+            // For each line but that of the caret, whether its first letter or sign is in a comment.
+            let starts = iter::once(0).chain(text.match_indices('\n').map(|(place, _)| place + 1)).enumerate();
+            let others = starts.filter(|(line, _)| *line != rules.len());
+            others.map(|(_, start)| syntax[start] == Syntax::Comment).collect::<Vec<_>>()
+        };
+        let before = comments(&screen);
+        screen.press("ctrl-/");
+        prop_assert_eq!(comments(&screen), before, "{}", screen.text());
+    }
+}
+
+/// Such as the kinds of files that a page takes, or a comment in another style.
+#[test]
+fn what_looks_like_a_comment_before_a_style_does_not_matter_in_it() {
+    for before in ["<input accept=\"image/*\">", "<style>\n/* a\n</style>"] {
+        let page = format!("{before}\n<style>\n[b {{}}|\n</style>");
+        check(Some(Language::Html), "ctrl-/", &page, &page.replace("[b {}|", "/* [b {} */|"));
+    }
+}
+
+/// Then it is a part of the page like any other.
+#[test]
+fn a_whole_script_or_style_gets_the_comments_of_the_page() {
+    for page in [
+        "[<script>\n  a();\n</script>|\n<p>",
+        "<p>\n[<style>\n  /* a\n  b */\n</style>\n<script>\na();\n</script>|",
+        "[<p><script\n  defer>\na();\n</script>|",
+        "[<script>\na();|",
+    ] {
+        let mut screen = open(page, Language::Html);
+        let count = page.split(['[', '|']).nth(1).unwrap().lines().count();
+        screen.press("ctrl-/");
+        assert_eq!(screen.text().matches("<!-- ").count(), count, "{}", screen.text());
+        assert!(!screen.text().contains("//"), "{}", screen.text());
+        screen.press("ctrl-/");
+        assert_eq!(screen.text(), page.replace(['[', '|'], ""));
+    }
 }
 
 /// There is no sign that is right for all of them.
@@ -145,6 +216,15 @@ fn comments_are_right_while_the_code_is_being_read() {
         }
     });
     screen.shows("\n/* a { } */\n|b");
+
+    // It becomes a style only now.
+    let mut screen = open("<|tyle>\na { }\n</style>", Language::Html);
+    screen.at_once(|screen, now| {
+        for key in ["s", "down", "ctrl-/"] {
+            now.key(screen, key);
+        }
+    });
+    screen.shows("<style>\n/* a { } */\n</|style>");
 }
 
 #[test]
@@ -165,6 +245,12 @@ fn tab_indents_as_the_lines_around_do_or_as_is_usual() {
     check(None, "tab", "a\n\tb\n|", "a\n\tb\n\t|");
     check(None, "tab", "a\n  b\n|", "a\n  b\n  |");
     check(None, "tab", "|", "    |");
+    // Also if the line with the caret is the only one with a tab. Spaces there do not count, so that Shift+Tab takes back one Tab.
+    check(None, "tab", "a\n\t|b", "a\n\t\t|b");
+    for document in ["a\n    |b", "a\n\t|b"] {
+        Screen::open(document).press("tab shift-tab").shows(document);
+    }
+    check(None, "tab", "a\n\t[b|", "a\n\t\t[b|");
     check(Some(Language::Python), "tab", "|", "    |");
     check(Some(Language::Html), "tab", "|", "  |");
     check(Some(Language::Rust), "tab", "fn a() {\n\tb\n[c\nd|", "fn a() {\n\tb\n\t[c\n\td|");
@@ -224,6 +310,15 @@ fn occurrences_from_the_top_are_dropped_before_those_below() {
     screen.press("alt-j alt-j alt-j alt-j alt-j").shows("[b| [b| [b| [b| [b|");
     screen.press("alt-shift-j").shows("[b| b [b| [b| [b|").press("alt-shift-j").shows("b b [b| [b| [b|");
     screen.press("alt-shift-j").shows("b b [b| [b| b").press("alt-shift-j").shows("b b [b| b b");
+}
+
+#[test]
+fn the_next_occurrence_is_that_of_the_last_caret_also_if_two_were_in_its_word() {
+    for column in [2.0, 3.0] {
+        let mut screen = Screen::open("f|oo bar| foo bar");
+        let place = screen.place(0, column);
+        screen.click(place, Modifiers::alt()).press("alt-j alt-j").shows("[foo| [bar| [foo| bar");
+    }
 }
 
 #[test]

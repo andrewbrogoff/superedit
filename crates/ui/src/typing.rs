@@ -5,7 +5,8 @@
 //! language and the tree of the code. A bracket in a string or a comment is no bracket.
 //!
 //! The tree can be older than the text for a moment, since another thread reads the code. It was moved along with each edit, so it
-//! only does not know what was typed in that moment. Before the first reading there is no tree, and then everything counts as code.
+//! only does not know what was typed in that moment. Before the first reading, and after a change in a thousand places, there is no
+//! tree, and then everything counts as code.
 
 use crate::editor::{Burst, Editor, range_of};
 use crate::highlight::{Highlighter, Language};

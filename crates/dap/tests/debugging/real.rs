@@ -6,10 +6,11 @@ use crate::fake::{accept, expect_end};
 use crate::user::{User, last_event_is_the_end};
 use dap::Adapter;
 use protocol::{DebugRequest, Event, Failure, Frame, Launch, Response, Step, ToolCommand, Variable};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 use std::{env, fs};
 
 fn tool(program: &str, args: &[&str]) -> ToolCommand {
@@ -19,7 +20,7 @@ fn tool(program: &str, args: &[&str]) -> ToolCommand {
 fn debugpy() -> Adapter {
     // Many start an editor in the folder of their program. This one has a `json.py`, which debugpy must not use.
     env::set_current_dir(source("json.py").parent().unwrap()).unwrap();
-    Adapter::Debugpy(tool("python", &["-P", "-m", "debugpy.adapter"]))
+    Adapter::Debugpy(tool("python", &["-P", "-m", "debugpy.adapter"]), None)
 }
 
 fn js_debug() -> Adapter {
@@ -89,16 +90,16 @@ fn variable<'a>(variables: &'a [Variable], name: &str) -> &'a Variable {
 
 /// Stops at a breakpoint, steps in, over and out, moves the breakpoint, reads variables and runs to the end.
 fn story(adapter: Adapter, source: &Path, program: &str) {
-    let knows_pid_and_exit = !matches!(adapter, Adapter::JsDebug(_));
+    let knows_exit = !matches!(adapter, Adapter::JsDebug(_));
     let path = source.to_str().unwrap().to_string();
     let call = line_of(source, "= add(40, 2)");
     let comment = line_of(source, "cannot hold a breakpoint");
     // debugpy moves such a breakpoint up, the others down. This also says how many steps later `second` has its value.
-    let (moved, steps) = if matches!(adapter, Adapter::Debugpy(_)) { (comment - 1, 2) } else { (comment + 1, 1) };
+    let (moved, steps) = if matches!(adapter, Adapter::Debugpy(..)) { (comment - 1, 2) } else { (comment + 1, 1) };
     let mut user = launch(adapter, program, &["hello"], vec![(path.clone(), vec![call, call + 1])]);
 
     let pid = user.wait_for(|event| if let Event::DebugStarted { pid } = event { Some(*pid) } else { None });
-    assert_eq!(pid.is_some(), knows_pid_and_exit);
+    assert!(pid.is_some());
     let (thread, reason) = user.wait_for_stop();
     assert_eq!(reason, "breakpoint");
     assert_at(&user.stack(thread)[0], source, call);
@@ -127,7 +128,7 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
 
     assert_eq!(user.ask(DebugRequest::Breakpoints { path, lines: vec![] }), Ok(Response::Done));
     assert_eq!(user.ask(DebugRequest::Step { thread, step: Step::Continue }), Ok(Response::Done));
-    assert_eq!(user.wait_for_end(), knows_pid_and_exit.then_some(3));
+    assert_eq!(user.wait_for_end(), knows_exit.then_some(3));
     assert_eq!(user.ask(DebugRequest::Stack { thread }), Err(Failure::Failed("the program has ended".into())));
     assert!(user.output().contains("hello 43"), "{:?}", user.output());
 }
@@ -168,15 +169,24 @@ fn zig() {
     story(lldb(), &source, &build(&source));
 }
 
+/// Counts the files that a js-debug with this number has in the temporary folder. It deletes them if it is asked to end.
+fn sockets_of(js_debug: u32) -> usize {
+    let start = format!("node-cdp.{js_debug}-");
+    let files = fs::read_dir(env::temp_dir()).unwrap().flatten();
+    files.filter(|file| file.file_name().to_string_lossy().starts_with(&start)).count()
+}
+
 /// Sets a breakpoint while the program runs, then stops the program while it is paused, and once more while it runs.
 /// The child of the program must end too.
 fn endless(adapter: Adapter, source: &Path, program: &str) {
     let path = source.to_str().unwrap().to_string();
     let line = line_of(source, "turn += 1");
+    let is_js_debug = matches!(adapter, Adapter::JsDebug(_));
     for pause in [true, false] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port().to_string();
         let mut user = launch(adapter.clone(), program, &[&port], vec![]);
+        let pid = user.wait_for(|event| if let Event::DebugStarted { pid } = event { *pid } else { None });
         let mut program = BufReader::new(accept(&listener));
         let mut directory = String::new();
         program.read_line(&mut directory).unwrap();
@@ -190,8 +200,12 @@ fn endless(adapter: Adapter, source: &Path, program: &str) {
             assert_at(&user.stack(thread)[0], source, line);
             user.wait_for_breakpoints(&path, &[Some(line)]);
         }
+        assert_eq!(sockets_of(pid), usize::from(cfg!(unix) && is_js_debug));
+        let start = Instant::now();
         let events = user.stop().1;
         last_event_is_the_end(&events);
+        // On a busy computer js-debug may need longer than we wait for it.
+        assert!(sockets_of(pid) == 0 || start.elapsed() > Duration::from_secs(2), "js-debug could not tidy up");
         assert_eq!(events.last(), Some(&Event::DebugEnded { exit: None }), "it was stopped, so its code says nothing");
         expect_end(program.into_inner());
         expect_end(child.into_inner());
@@ -216,6 +230,25 @@ fn a_running_compiled_program_can_be_paused_and_stopped() {
     endless(lldb(), &source, &build(&source));
 }
 
+/// js-debug and its program share a process group, or a job on Windows. Only the program and js-debug end here.
+#[test]
+fn what_a_javascript_program_leaves_running_goes_on() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let mut user = launch(js_debug(), source("endless.js").to_str().unwrap(), &[&port], vec![]);
+    let program = accept(&listener);
+    let mut child = BufReader::new(accept(&listener));
+    child.read_line(&mut String::new()).unwrap();
+    // The program ends by itself when we let go of it.
+    drop(program);
+    user.wait_for_end();
+    user.stop();
+    child.get_mut().write_all(b"still here?\n").unwrap();
+    let mut echo = String::new();
+    child.read_line(&mut echo).unwrap();
+    assert_eq!(echo, "still here?\n");
+}
+
 /// Left to themselves, both debuggers make the program wait forever for its first child.
 #[test]
 fn programs_that_start_others_run_to_their_end() {
@@ -224,6 +257,15 @@ fn programs_that_start_others_run_to_their_end() {
         user.wait_for_end();
         assert!(user.output().contains("the child has ended"), "{name}: {:?}", user.output());
     }
+}
+
+/// As with `uv run python …`. debugpy needs a real Python to start the program, and must not be told to use the other tool.
+#[cfg(unix)]
+#[test]
+fn a_debugger_that_starts_through_another_tool_runs_a_program_in_its_own_python() {
+    let through_env = tool("env", &["-u", "NOTHING", "python", "-P", "-m", "debugpy.adapter"]);
+    let adapter = Adapter::Debugpy(through_env, Some("python".into()));
+    launch(adapter, source("children.py").to_str().unwrap(), &[], vec![]).wait_for_end();
 }
 
 /// js-debug says that something ended when the program shuts it out, and again when the program itself ends.
@@ -281,13 +323,16 @@ fn a_debugger_that_cannot_start_says_why() {
         let launch = Launch { program: program.into(), args: vec![], cwd: ".".into(), breakpoints: vec![] };
         match User::launch(adapter, launch).err().unwrap() {
             (Failure::Failed(reason), events) => {
-                assert_eq!(events, []);
+                // Only js-debug has a number that somebody must know from the start.
+                assert!(
+                    events.is_empty() || matches!(events[..], [Event::DebugStarted { .. }, Event::DebugEnded { .. }])
+                );
                 reason
             }
             other => panic!("{other:?}"),
         }
     };
-    let missing = reason(Adapter::Debugpy(tool("python", &["-m", "no_such_debugger"])), "a.py");
+    let missing = reason(Adapter::Debugpy(tool("python", &["-m", "no_such_debugger"]), None), "a.py");
     assert!(missing.contains("No module named no_such_debugger"), "{missing}");
     let missing = reason(Adapter::JsDebug(tool("node", &["no-such-debugger.js"])), "a.js");
     assert!(missing.contains("Cannot find module"), "{missing}");

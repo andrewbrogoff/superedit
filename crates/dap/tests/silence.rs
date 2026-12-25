@@ -1,9 +1,22 @@
-//! An adapter that never answers. This takes as long as the session's patience, so it runs after the other tests.
+//! Adapters that never answer. This takes as long as the session's patience, so it runs after the other tests.
 
 use dap::{Adapter, Session};
 use protocol::{DebugRequest, Failure, Launch, Response, ToUi, ToolCommand};
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
+
+/// This is what happens if the user's setting names only Python, without what it has to run.
+#[test]
+fn a_python_that_says_nothing_gives_a_hint() {
+    let program = env!("CARGO_BIN_EXE_fake_adapter").into();
+    let adapter = Adapter::Debugpy(ToolCommand { program, args: vec!["initialize:ignore".into()] }, None);
+    let launch = Launch { program: "/program.py".into(), args: vec![], cwd: "/".into(), breakpoints: vec![] };
+    let (send, received) = sync_channel(100);
+    let _session = Session::launch(0, adapter, launch, send);
+    let answer = received.recv_timeout(Duration::from_secs(60)).unwrap();
+    let ToUi::Response { result: Err(Failure::Failed(reason)), .. } = answer else { panic!("{answer:?}") };
+    assert!(reason.contains("within 20 seconds") && reason.contains("tools.json"), "{reason}");
+}
 
 #[test]
 fn a_request_without_an_answer_fails_after_a_while_and_the_next_one_works() {
@@ -11,7 +24,7 @@ fn a_request_without_an_answer_fails_after_a_while_and_the_next_one_works() {
     let adapter = Adapter::Lldb(ToolCommand { program, args: vec!["stackTrace:ignore".into()] });
     let launch = Launch { program: "/program".into(), args: vec![], cwd: "/".into(), breakpoints: vec![] };
     let (send, received) = sync_channel(100);
-    let session = Session::launch(adapter, launch, send).ok().unwrap();
+    let session = Session::launch(0, adapter, launch, send);
     session.request(1, DebugRequest::Stack { thread: 7 });
     session.request(2, DebugRequest::Breakpoints { path: "/a".into(), lines: vec![] });
     let messages = std::iter::from_fn(|| received.recv_timeout(Duration::from_secs(60)).ok());
@@ -20,5 +33,8 @@ fn a_request_without_an_answer_fails_after_a_while_and_the_next_one_works() {
         ToUi::Event(_) => None,
     });
     let silence = Failure::Failed("the debugger did not answer within 20 seconds".into());
-    assert_eq!(answers.take(2).collect::<Vec<_>>(), [(1, Err(silence)), (2, Ok(Response::Done))]);
+    assert_eq!(
+        answers.take(3).collect::<Vec<_>>(),
+        [(0, Ok(Response::Done)), (1, Err(silence)), (2, Ok(Response::Done))]
+    );
 }

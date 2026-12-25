@@ -46,8 +46,9 @@ impl Buffer {
     /// chosen lines, so that the carets are in the lower one.
     pub fn duplicate(&mut self) -> Result<Change, EditError> {
         let mut edits = Vec::new();
-        if self.has_selected_text() {
-            let mut selections = self.selections().to_vec();
+        let mut selections = self.selections().to_vec();
+        let is_text = self.has_selected_text();
+        if is_text {
             let mut added = 0;
             for selection in &mut selections {
                 let range = selection.range();
@@ -55,17 +56,21 @@ impl Buffer {
                 edits.push(insertion(range.end, self.text.byte_slice(range).to_string()));
                 *selection = Selection { anchor: selection.anchor + added, head: selection.head + added };
             }
-            return self.edit_and_select(edits, selections, Group::New);
-        }
-        for block in self.chosen_lines() {
-            let place = self.start(block.start);
-            let mut copy = self.text.byte_slice(place..self.start(block.end)).to_string();
-            if block.end == self.line_count() {
-                copy += &self.break_before(block.end - 1); // The last line has no ending of its own.
+        } else {
+            for block in self.chosen_lines() {
+                let place = self.start(block.start);
+                let mut copy = self.text.byte_slice(place..self.start(block.end)).to_string();
+                if block.end == self.line_count() {
+                    copy += &self.break_before(block.end - 1); // The last line has no ending of its own.
+                }
+                edits.push(insertion(place, copy));
             }
-            edits.push(insertion(place, copy));
         }
-        self.edit(edits, Group::New)
+        // Then a CR and an LF would meet and become one line ending, which belongs to the text and to its copy.
+        if edits.iter().any(|copy| copy.insert.starts_with('\n') && copy.insert.ends_with('\r')) {
+            return self.edit(Vec::new(), Group::New);
+        }
+        if is_text { self.edit_and_select(edits, selections, Group::New) } else { self.edit(edits, Group::New) }
     }
 
     /// Deletes the chosen lines.
@@ -152,39 +157,32 @@ impl Buffer {
     /// each other.
     pub fn toggle_comments(&mut self, signs: CommentSigns) -> Result<Change, EditError> {
         let CommentSigns { start: sign, end, .. } = signs;
-        let mut lines = Vec::new();
-        for line in self.chosen_lines().into_iter().flatten() {
-            let text = self.text.byte_slice(self.start(line)..line_end(&self.text, line)).to_string();
-            let indentation = text.len() - text.trim_start_matches(BLANK).len();
-            let words = text.trim_matches(BLANK);
-            if !words.is_empty() {
-                lines.push((self.start(line), indentation, words.to_owned()));
-            }
-        }
-        let comments: Option<Vec<_>> = lines.iter().map(|(.., words)| inside_comment(words, signs)).collect();
+        let lines: Vec<_> =
+            self.chosen_words().map(|place| (self.text.byte_slice(place.clone()).to_string(), place)).collect();
+        let comments: Option<Vec<_>> = lines.iter().map(|(words, _)| inside_comment(words, signs)).collect();
         let mut edits = Vec::new();
         if let Some(comments) = comments {
-            for ((start, indentation, words), inside) in lines.iter().zip(comments) {
-                let start = start + indentation;
-                edits.push(deletion(start..start + inside.start));
-                edits.push(deletion(start + inside.end..start + words.len()));
+            for ((_, place), inside) in lines.iter().zip(comments) {
+                edits.push(deletion(place.start..place.start + inside.start));
+                edits.push(deletion(place.start + inside.end..place.end));
             }
-        } else if !end.is_empty() && lines.iter().any(|(.., words)| words.contains(sign) || words.contains(end)) {
+        } else if !end.is_empty() && lines.iter().any(|(words, _)| words.contains(sign) || words.contains(end)) {
             return self.edit(edits, Group::New);
         } else {
             // All signs are in one column, so that the lines keep their shape.
-            let column = lines.iter().map(|(_, indentation, _)| *indentation).min().unwrap_or(0);
-            for (start, indentation, words) in &lines {
-                edits.push(insertion(start + column, format!("{sign} ")));
+            let start_of = |place: &Range<usize>| self.start(self.text.byte_to_line(place.start));
+            let column = lines.iter().map(|(_, place)| place.start - start_of(place)).min().unwrap_or(0);
+            for (_, place) in &lines {
+                edits.push(insertion(start_of(place) + column, format!("{sign} ")));
                 if !end.is_empty() {
-                    edits.push(insertion(start + indentation + words.len(), format!(" {end}")));
+                    edits.push(insertion(place.end, format!(" {end}")));
                 }
             }
         }
         let edits = self.check_edits(edits)?;
         let selections = if self.has_selected_text() { self.selections().to_vec() } else { self.one_line_down() };
-        if edits.iter().all(|edit| edit.range.is_empty() && edit.insert.is_empty()) {
-            self.set_selections(selections)?; // The lines were blank.
+        if lines.is_empty() {
+            self.set_selections(selections)?;
             return self.edit(Vec::new(), Group::New);
         }
         Ok(self.commit(edits, selections, Group::New))
@@ -281,8 +279,19 @@ impl Buffer {
         Ok((edits, carets))
     }
 
+    /// The places of the chosen lines without the blanks around them. Blank lines are left out.
+    pub fn chosen_words(&self) -> impl Iterator<Item = Range<usize>> {
+        self.chosen_lines().into_iter().flatten().filter_map(|line| {
+            let (start, end) = (self.start(line), line_end(&self.text, line));
+            let text = self.text.byte_slice(start..end).to_string();
+            let words = text.trim_start_matches(BLANK);
+            let start = end - words.len();
+            Some(start..start + words.trim_end_matches(BLANK).len()).filter(|words| !words.is_empty())
+        })
+    }
+
     /// The numbers of the chosen lines, as blocks that are sorted and never touch each other.
-    pub fn chosen_lines(&self) -> Vec<Range<usize>> {
+    fn chosen_lines(&self) -> Vec<Range<usize>> {
         let mut blocks: Vec<Range<usize>> = Vec::new();
         for selection in self.selections() {
             let range = selection.range();
@@ -334,13 +343,17 @@ impl Buffer {
         self.text.chars_at(self.text.byte_to_char(offset)).reversed()
     }
 
-    /// What one level of indentation is in the lines around this one: a tab, or some spaces. It is `usual` if they do not say.
+    /// What one level of indentation is in the lines around this one: a tab, or some spaces. If they do not say, it is a tab if one of
+    /// them starts with a tab, and otherwise `usual`.
     ///
-    /// Each line that is further in than the line before it is a vote for the difference. But if only one of the two is chosen, it has
-    /// no vote: the user may just have moved it, and moving it back must use the same width.
+    /// Each line that is further in than the line before it is a vote for the difference. But the user may just have moved the chosen
+    /// lines, and moving them back must use the same width. So if only one of the two is chosen, there is no vote. If nothing is
+    /// selected, there is none for two chosen lines either, because Tab moves only what is behind each caret.
     pub fn indent_unit(&self, line: usize, usual: &str) -> String {
         let mut votes: BTreeMap<String, usize> = BTreeMap::new();
         let mut before: Option<(String, bool)> = None;
+        let mut starts_with_tab = false;
+        let has_selected_text = self.has_selected_text();
         let mut chosen = self.chosen_lines().into_iter().peekable();
         for line in line.saturating_sub(AROUND)..self.line_count().min(line.saturating_add(AROUND)) {
             let mut rest = self.text.line(line).chars().peekable();
@@ -351,8 +364,13 @@ impl Buffer {
             if rest.peek().is_none_or(|character| ['\r', '\n'].contains(character)) {
                 continue;
             }
+            starts_with_tab |= blanks.starts_with('\t');
             while chosen.next_if(|block| block.end <= line).is_some() {}
             let is_chosen = chosen.peek().is_some_and(|block| block.start <= line);
+            if is_chosen && !has_selected_text {
+                before = None;
+                continue;
+            }
             let same = before.as_ref().filter(|(_, was_chosen)| *was_chosen == is_chosen);
             match same.and_then(|(outer, _)| blanks.strip_prefix(outer)) {
                 Some(added) if added.starts_with('\t') => *votes.entry("\t".into()).or_default() += 1,
@@ -365,7 +383,8 @@ impl Buffer {
             before = Some((blanks, is_chosen));
         }
         // Of several with as many votes, this takes the smallest.
-        votes.into_iter().rev().max_by_key(|(_, count)| *count).map_or(usual.into(), |(unit, _)| unit)
+        let most = votes.into_iter().rev().max_by_key(|(_, count)| *count);
+        most.map_or(if starts_with_tab { "\t" } else { usual }.into(), |(unit, _)| unit)
     }
 
     /// For each selection, the word that it is in, or that the caret touches: letters, digits and `_`. `None` if it reaches further.
@@ -374,7 +393,8 @@ impl Buffer {
         let word_of = |selection: &Selection| {
             let range = selection.range();
             // One word can be megabytes long and hold many carets.
-            if last.end < range.start || last.is_empty() {
+            let is_known = !last.is_empty() && (last.start..=last.end).contains(&range.start);
+            if !is_known {
                 last = word(&self.text, range.start);
             }
             Some(last.clone()).filter(|word| !word.is_empty() && range.end <= word.end)
@@ -384,8 +404,8 @@ impl Buffer {
 
     /// The next place with the same text as `selection`, going around at the end. `None` if there is no other.
     ///
-    /// If `selection` is a whole word, only whole words count. Places that overlap or touch a selection are passed, because the two
-    /// would become one.
+    /// If `selection` is a whole word, only whole words count. As in any search, a place begins where the one before it ends or later:
+    /// `aa` is in `aaaa` twice. Places that overlap or touch a selection are passed, because the two would become one.
     pub fn next_occurrence(&self, selection: Selection) -> Option<Selection> {
         let known = selection.range();
         if known.is_empty() {

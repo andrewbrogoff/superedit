@@ -73,11 +73,13 @@ Rules for all of it:
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
-  a longer comment, nothing happens: these comments cannot be inside each other. A script or a style in HTML gets the comments of its own language.
-  If the chosen lines need different signs, nothing happens either.
+  a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page get the comments of its own
+  language. If its start tag is chosen too, the whole block is a part of the page and gets those of HTML. If the chosen lines need different signs, nothing
+  happens either.
   Some files have no colours, but their comments are known to begin with `#`: `.toml`, `.yaml`, `.yml`, `.sh`, `.bash`, `.zsh`, `Makefile`, `Dockerfile`
   and `.gitignore`. In all other files, Ctrl+/ does nothing.
-- Known limit: inside the tags of a `.jsx` file, Ctrl+/ writes `//`, which is not a comment there.
+- Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
+  In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.
 - Ctrl twice: the second press is held, and then each Up or Down adds a caret. It ends when Ctrl is let go or the editor loses the focus.

@@ -3,11 +3,11 @@
 //! [`run`] turns bytes into an editing session, does it with both, and compares them after every action.
 //! The property tests and the fuzz target `edits` both use it, so a crash found by the fuzzer can be replayed as a test.
 
-use text::{Buffer, Change, Edit, Group, Motion, Point, Selection};
+use text::{Buffer, Change, CommentSigns, Edit, EditError, Group, LineBreak, Motion, Point, Selection};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Text that has caused trouble in editors: every line ending, and characters made of several bytes, units or `char`s.
-const PIECES: [&str; 16] = [
+/// Text that has caused trouble in editors: every line ending, characters made of several bytes, units or `char`s, and signs of comments.
+const PIECES: &[&str] = &[
     "a",
     "word ",
     "x_1",
@@ -24,6 +24,27 @@ const PIECES: [&str; 16] = [
     "+= ",
     "中文",
     "\u{200d}",
+    "/",
+    "*",
+    "/* ",
+    " */",
+    "// ",
+    "  ",
+];
+
+type Command = fn(&mut Buffer) -> Result<Change, EditError>;
+
+/// The commands on lines. The model does not know what each should do, only that it is one step and does what it says.
+const COMMANDS: &[Command] = &[
+    Buffer::delete_lines,
+    Buffer::duplicate,
+    |buffer| buffer.start_line_below("  ", |_, _| LineBreak::Level),
+    |buffer| buffer.move_lines(true),
+    |buffer| buffer.move_lines(false),
+    |buffer| buffer.indent_lines("\t"),
+    |buffer| buffer.unindent_lines("  "),
+    |buffer| buffer.toggle_comments(CommentSigns { start: "//", end: "", code: &["///"] }),
+    |buffer| buffer.toggle_comments(CommentSigns { start: "/*", end: "*/", code: &[] }),
 ];
 
 /// The bytes that decide what happens. When they run out, the rest are zeros.
@@ -162,7 +183,7 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
     if model.moves.is_empty() {
         model.moved_from = before.clone();
     }
-    match choices.byte() % 17 {
+    match choices.byte() % 19 {
         0..4 => {
             let insert = choices.text(3);
             let group = choices.group();
@@ -281,6 +302,17 @@ fn act(choices: &mut Choices, buffer: &mut Buffer, model: &mut Model) {
                 model.return_to(buffer, &change, &moment);
                 model.redo.clear();
             }
+        }
+        16..18 => {
+            let command = choices.byte() % COMMANDS.len();
+            // Some of them can double the text. After too many of those, it only gets shorter.
+            let command = if model.text.len() < 10_000 { command } else { 0 };
+            let change = COMMANDS[command](buffer).unwrap();
+            model.record(buffer, &change, before, false);
+            // As in the window, typing does not join the step of a command.
+            buffer.set_selections(buffer.selections().to_vec()).unwrap();
+            model.burst_over = true;
+            model.moves.clear();
         }
         _ => {
             // Usually the current version; sometimes an older one, as when the user types while a save is running.

@@ -107,18 +107,20 @@ impl Editor {
     /// Selects the words at the carets. If something is selected already, it adds the next place with the same text.
     pub(crate) fn add_occurrence(&mut self, _: &keys::AddOccurrence, _: &mut Window, cx: &mut Context<Self>) {
         let mut selections = self.document.selections().to_vec();
+        let mut lead = self.lead().head;
         if selections.iter().any(|one| one.anchor == one.head) {
             for (selection, word) in selections.iter_mut().zip(self.document.words()) {
                 if let Some(word) = word.filter(|_| selection.anchor == selection.head) {
                     *selection = Selection { anchor: word.start, head: word.end };
                 }
             }
-            self.select(selections);
         } else if let Some(found) = self.document.next_occurrence(self.lead()) {
-            self.lead = selections.partition_point(|one| one.head < found.head);
+            lead = found.head;
             selections.push(found);
-            self.select(selections);
         }
+        self.select(selections);
+        // Two carets in one word are one selection now, so this looks for the one that holds the lead.
+        self.lead = self.document.selections().partition_point(|one| range_of(one).end < lead);
         self.moved(cx);
     }
 

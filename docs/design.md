@@ -176,7 +176,7 @@ pub enum Event {
     GitChanged,                                                  // ask again: branch, last commit or staging area
     Diagnostics { tool: String, path: String, items: Vec<Diagnostic> }, // replaces what this tool found in the file
     Tool { name: String, state: ToolState },
-    DebugStarted { pid: Option<u32> },                           // None when the debugger does not say, as js-debug does not
+    DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
     Stopped { thread: i64, reason: String }, Output { text: String }, DebugEnded { exit: Option<i32> },
 }
@@ -251,11 +251,12 @@ impl Client {
 }
 // dap
 impl Session {
-    pub fn launch(adapter: Adapter, launch: Launch, send: SyncSender<ToUi>) -> Result<Session, Failure>;
+    pub fn launch(id: u64, adapter: Adapter, launch: Launch, send: SyncSender<ToUi>) -> Session; // at once; answers `id` when it runs
+    pub fn has_ended(&self) -> bool;                 // then another program may start
     pub fn request(&self, id: u64, request: DebugRequest);
     pub fn stop(self);                               // terminate the program and what it started, then the adapter
 }
-pub enum Adapter { Debugpy(ToolCommand), JsDebug(ToolCommand), Lldb(ToolCommand) }
+pub enum Adapter { Debugpy(ToolCommand, Option<String>), JsDebug(ToolCommand), Lldb(ToolCommand) }
 // git: blocking, run on a worker thread
 impl Repo {
     pub fn find(folder: &Path) -> Result<Option<Repo>, Failure>;
@@ -317,6 +318,10 @@ impl Repo {
 - **Marks compare the disk with the last commit in one step** (`git diff -U0 HEAD`). Adding up the unstaged and the staged diff would need line numbers
   moved from one to the other. Before the first commit, Git's empty tree takes the place of `HEAD`.
 - **js-debug's child session stays inside `dap`.** The rest of the program sees one session.
+- **js-debug shares a process group, or a job on Windows, with its program,** and its own number stands for both, because it never says which
+  process it started. So the program ends even if js-debug has crashed or is frozen. For the other two, the program has a group of its own.
+- **Known js-debug limits:** it leaves an empty folder in the temporary folder at each start, and its socket too if it is killed by force. The path of that
+  socket must fit into about 100 characters, so JavaScript cannot be debugged with a very long `TMPDIR`.
 - **The adapter follows the program:** `.py` uses debugpy, `.js`/`.mjs`/`.cjs` uses js-debug, anything else uses lldb-dap.
 
 ### backend (500): `pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()>`
@@ -324,16 +329,21 @@ impl Repo {
 `output` writes a message to the pipe. `app` provides it, so that it also sees which program is being debugged.
 
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
-One file each for language, Git and debug requests; until its panel PR lands, debug answers `Unsupported`.
+One file each for language, Git and debug requests.
 Each language has a thread of its own. A language server that ended is started again for the next text or question, but not after three in a row that answered nothing.
-It watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
+One program is debugged at a time. A second start is refused, because the user may be looking at the first; `Stop` and then `Launch` start it again.
+Another folder, or the end of the backend, ends the program, also while it is still being started.
+The backend watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
 file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are,
 and on Linux `.git` in the open folder, where a repository may be in the making. It tells
 `GitChanged` when `HEAD`, `index`, `logs/HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:
 a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.
 Tools are found on `PATH` (including `.cmd` files on Windows), or through an optional `tools.json` in the user's own settings folder,
-never the opened folder. macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
+never the opened folder. That is also so for debugpy, but the Python program itself runs in the environment in which
+superedit was started (`VIRTUAL_ENV`), or else in the nearest `.venv` between its folder and the open one. If that has lost its Python, the user is told,
+and no other one is used.
+macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
 
 ### ui (3,000) and app (300)
 

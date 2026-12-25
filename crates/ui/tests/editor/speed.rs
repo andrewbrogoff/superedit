@@ -20,9 +20,16 @@ use ui::{Editor, Language};
 /// Most screens show 60 pictures in a second, which leaves this long for each.
 const FRAME: Duration = Duration::from_millis(16);
 
-/// Presses each key in turn, and returns the time that 95% of them did not exceed.
-fn measure(name: &str, text: &str, language: Option<Language>, keys: &[&'static str], turns: usize) -> Duration {
-    measure_from(0, name, text, language, keys, turns)
+/// Presses each key in turn, and returns the time that 95% of them did not exceed. The code is read again after each `pause` keys.
+fn measure(
+    name: &str,
+    text: &str,
+    language: Option<Language>,
+    keys: &[&'static str],
+    turns: usize,
+    pause: usize,
+) -> Duration {
+    measure_from(0, name, text, language, keys, turns, pause)
 }
 
 /// The same with the caret at a place in the document.
@@ -33,6 +40,7 @@ fn measure_from(
     language: Option<Language>,
     keys: &[&'static str],
     turns: usize,
+    pause: usize,
 ) -> Duration {
     let mut cx =
         HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), Arc::new(()), || {
@@ -60,7 +68,7 @@ fn measure_from(
         })
         .unwrap();
         times.push(start.elapsed());
-        if turn % 20 == 19 {
+        if (turn + 1) % pause == 0 {
             cx.run_until_parked(); // Reads the changed code. In between, the old colours are moved along.
         }
     }
@@ -82,7 +90,7 @@ fn lines_of_code(count: usize) -> String {
 #[test]
 #[ignore = "needs a quiet computer and a release build"]
 fn a_hundred_thousand_lines_are_drawn_in_time() {
-    assert!(measure("100,000 lines", &lines_of_code(100_000), Some(Language::Rust), KEYS, 300) < FRAME);
+    assert!(measure("100,000 lines", &lines_of_code(100_000), Some(Language::Rust), KEYS, 300, 20) < FRAME);
 }
 
 #[test]
@@ -100,7 +108,7 @@ fn the_largest_documents_stay_usable() {
         ("one line of emoji", fill("👩‍👩‍👧‍👦👍🏽🇫🇷❤️ é"), None),
     ];
     for (name, text, language) in documents {
-        assert!(measure(name, &text, language, KEYS, 60) < 2 * FRAME, "{name}");
+        assert!(measure(name, &text, language, KEYS, 60, 20) < 2 * FRAME, "{name}");
     }
 }
 
@@ -111,7 +119,22 @@ fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
     let text = lines_of_code(100_000);
     for command in ["ctrl-/", "tab", "shift-tab", "ctrl-d", "ctrl-y", "ctrl-w"] {
         let keys = ["ctrl-a", command, "ctrl-z"];
-        assert!(measure(command, &text, Some(Language::Rust), &keys, 9) < Duration::from_secs(1), "{command}");
+        assert!(measure(command, &text, Some(Language::Rust), &keys, 9, 20) < Duration::from_secs(1), "{command}");
+    }
+    // Then the code has changed in every line, and has been read again since or not.
+    let keys = ["ctrl-a", "ctrl-/", "tab", "ctrl-z", "ctrl-/"];
+    let documents = [
+        ("a { b: c }\n", Language::Css),
+        ("<p>text</p>\n", Language::Html),
+        ("a();\n", Language::Rust),
+        ("a()\n", Language::Python),
+    ];
+    for (line, language) in documents {
+        for pause in [1, 10] {
+            let name = format!("comments in {language:?}, read again after {pause}");
+            let time = measure(&name, &line.repeat(100_000), Some(language), &keys, 10, pause);
+            assert!(time < Duration::from_secs(1), "{name}");
+        }
     }
 }
 
@@ -131,7 +154,7 @@ fn typing_in_a_large_document_is_drawn_in_time() {
             ("home", &["home", "end"]),
         ] {
             let name = format!("{what} in {name}");
-            assert!(measure_from(caret, &name, text, Some(language), keys, 300) < FRAME, "{name}");
+            assert!(measure_from(caret, &name, text, Some(language), keys, 300, 20) < FRAME, "{name}");
         }
     }
 }
