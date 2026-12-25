@@ -11,7 +11,7 @@ const START: &str = "shift-f9";
 const STOP: &str = "ctrl-f2";
 
 /// What the status line says about a breakpoint.
-const REFUSED: &str = "breakpoint:The debugger has no place for this breakpoint yet";
+pub const REFUSED: &str = "breakpoint:The debugger has no place for this breakpoint yet";
 
 /// Opens a window with these files in front, the last one before the others.
 fn open(files: &[&str]) -> (Fake, Screen) {

@@ -223,10 +223,16 @@ impl Workspace {
         files
     }
 
+    /// The open document whose breakpoints the debugger has. A new one that will replace the file has others until then.
+    fn editor_of_file(&self, path: &str, cx: &App) -> Option<Entity<Editor>> {
+        let editor = &self.editors[self.position(path, cx)?];
+        (!editor.read(cx).document.is_new).then(|| editor.clone())
+    }
+
     /// Takes in where the debugger put the breakpoints of a file, in the order in which they were sent.
     pub(crate) fn breakpoints_were_placed(&mut self, path: &str, lines: &[Option<u32>], cx: &mut Context<Self>) {
-        if let Some(index) = self.position(path, cx) {
-            self.editors[index].update(cx, |editor, cx| {
+        if let Some(editor) = self.editor_of_file(path, cx) {
+            editor.update(cx, |editor, cx| {
                 // The debugger counts the lines of the text that it has read. Those of a newer one may be others.
                 let may_move = !editor.has_changed_since_start();
                 place(&mut editor.breakpoints, lines, may_move, &editor.document);
@@ -241,8 +247,8 @@ impl Workspace {
     /// Nobody knows where the debugger has put the breakpoints of a file.
     pub(crate) fn breakpoints_failed(&mut self, path: &str, failure: Failure, cx: &mut Context<Self>) {
         self.tell(format!("The breakpoints of {} were not changed: {}", self.path_inside(path), explain(failure)), cx);
-        if let Some(index) = self.position(path, cx) {
-            self.editors[index].read(cx).forget_answers(State::Refused);
+        if let Some(editor) = self.editor_of_file(path, cx) {
+            editor.read(cx).forget_answers(State::Refused);
         } else if let Some(closed) = self.closed_breakpoints.get(path) {
             set_all(&closed.breakpoints, State::Refused);
         }
