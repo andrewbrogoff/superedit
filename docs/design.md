@@ -384,7 +384,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
 | Messages | `serde` 1, `serde_json` 1 |
-| Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time |
+| Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time. `ui` uses it too, to find the lines of breakpoints again |
 | File addresses | `url` 2 |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |

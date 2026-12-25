@@ -8,7 +8,7 @@ and [docs/plan.md](docs/plan.md) says what comes in which phase and which promis
 
 | Crate | Job | May use |
 | --- | --- | --- |
-| `text` | The text being edited: positions, selections, cursor movement, edits and undo. No files, windows or clocks | |
+| `text` | The text being edited: positions, selections, cursor movement, edits and undo. Also what a program prints, as plain text. No files, windows or clocks | |
 | `journal` | A copy on disk of unsaved text, and getting it back after a crash | `text` |
 | `protocol` | Messages between the interface and the backend, and how they are put on a pipe | `text` |
 | `git` | The branch, changed files and lines, staging and commits, through the user's own `git` program | `text`, `protocol` |

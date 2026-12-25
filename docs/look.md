@@ -6,12 +6,15 @@ All three council members approved this plan. [design.md](design.md) says how ev
 
 ## The window
 From top to bottom:
-- **Bar**: the project and the branch at the left, the debugger at the right. It appears once a panel has something to put there, so not in the first version.
+- **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
+  A click on its name chooses another one. The branch comes with the panel for Git.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
 - **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
-- **Problems** and **Debug** below the text.
+- **Problems** and **Debug** below the text. They share one place, so opening one hides the other.
+  Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
+  In a narrow window, a button changes between the variables and the output.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 Rules for all of it:
@@ -21,6 +24,8 @@ Rules for all of it:
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
   Between the line number and that bar comes one narrow column. From phase 2, a test has a triangle there that runs it, and its last result.
   In phase 3, marks that say how well code was checked join them. A file without either has no such column.
+- The line at which a program is paused has a colour of its own over the whole width, stronger than the line of the caret. No line has it while the program runs.
+- A breakpoint is a filled dot. If the debugger cannot stop there, it is only an outline.
 - A triangle that points to the right starts or resumes something. One that points up means that something is wrong.
 - A message says in plain words what happened, and then the technical name.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
@@ -58,6 +63,7 @@ Rules for all of it:
 | Next, previous match | F3, Shift+F3 | Cmd+G, Cmd+Shift+G | find |
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
 
+- F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
 - A command on lines takes the lines that hold a caret or a part of a selection. Lines next to each other move and are copied as one block.

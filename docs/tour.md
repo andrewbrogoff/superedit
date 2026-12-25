@@ -10,7 +10,7 @@ superedit is one program that runs as two processes:
 - **The backend** works with files, language servers, Git and debuggers. If it crashes, no text is lost, because it never held the only copy.
 
 They talk through two pipes, one for each direction. The interface does everything with files through them.
-The window uses the language servers. It does not ask Git or the debuggers yet, although the backend can use them.
+The window uses the language servers and the debuggers. It does not ask Git yet, although the backend can use it.
 
 ## Starting the program
 
@@ -286,6 +286,30 @@ and the interface hears `GitChanged`. The panel for Git, which comes later, will
 5. When the program ends, or the user stops it, or the adapter dies, `Debugger::shut_down` ends whatever is left and sends `Event::DebugEnded` once.
    A program that has to be ended takes along what it has started. One that ends by itself may leave something running, as in a terminal.
    js-debug never says which process it started, so it shares a process group with its program, and `Process::kill_program` ends both.
+
+## From a click on a line number to variables on the screen
+
+The section above tells what the backend does. This is the same program, seen from the window. It is one of several that
+[`debugger`](../crates/ui/src/debugger.rs) sees one after the other, so it numbers them, and drops what belongs to an older one.
+
+1. A click on a line number calls `toggle_breakpoint` in [`breakpoints`](../crates/ui/src/breakpoints.rs). A breakpoint is the place of the first letter
+   in its line, so it goes along with every edit. `send_breakpoints` tells the backend if a program is running. The answer says for each one where it
+   really is, or that it cannot stop there. Then its dot is only an outline.
+2. Shift+F9 calls `start_debugging` in [`starting`](../crates/ui/src/starting.rs). A Python or JavaScript file is run as it is. For any other language the user
+   chooses the built program, once. `save_and_start` saves everything first, because the debugger reads the files on disk. If the file in front is newer than
+   the built program, the user is asked what to do. Then `launch` sends `DebugRequest::Launch` with all breakpoints, and the panel opens.
+3. `Event::Stopped` arrives, and `has_stopped` in [`paused`](../crates/ui/src/paused.rs) asks one question after the other: the functions that the program is in,
+   the text of the first one that has a source file, its groups of variables, and what is in the groups that are open. What was open at the last stop is
+   opened again. Each stop has a number, so an answer that comes after the next step changes nothing.
+4. When all of it is there, `show_stop` makes one copy of it, and [`debug_panel`](../crates/ui/src/debug_panel.rs) draws that. Until then the panel goes on
+   showing the last stop, for 200 ms at most. Otherwise it would flicker with every step.
+   `mark_paused_line` gives the line to its `Editor`, and [`drawing`](../crates/ui/src/drawing.rs) draws it in a colour of its own.
+5. F8 calls `step`. The line is no longer marked, because the program runs, and it goes on with 3. Values that differ from the last stop are marked.
+
+What the program prints arrives as `Event::Output`. [`Printout`](../crates/ui/src/printout.rs) collects it, and changes the text on the screen every 60 ms at most.
+[`Printed`](../crates/text/src/printed.rs) leaves out the codes for a terminal, and the oldest lines if it is more than a mebibyte. The rest is an `Editor` that nobody can type in.
+A program can print faster than the window reads. So `start_backend` in [`backend`](../crates/ui/src/backend.rs) rests for a millisecond after four of work,
+and keys and drawing get their turn. The pipe is full meanwhile, and the program waits.
 
 ## Inside the backend
 
