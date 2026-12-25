@@ -26,7 +26,7 @@ fn marked(screen: &Screen) -> Vec<String> {
 }
 
 /// Clicks on the number of a line.
-fn click_number(screen: &mut Screen, line: u32) {
+pub fn click_number(screen: &mut Screen, line: u32) {
     let text = screen.cx.debug_bounds("text").unwrap();
     // A line is 22 pixels high.
     let place = text.origin + point(px(12.0), px(22.0 * line as f32 + 11.0));

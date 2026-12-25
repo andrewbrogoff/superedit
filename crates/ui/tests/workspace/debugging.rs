@@ -1,0 +1,198 @@
+//! What a user does with a debugger: set a breakpoint, start, look at a variable, take a step and stop. It is the same script for six
+//! languages, with the real debuggers, the real backend and real files. Only the window is that of the tests.
+//!
+//! `ci/install-debuggers.sh` installs them. A missing one fails the tests.
+
+use crate::breakpoints::click_number;
+use crate::real::Story;
+use crate::screen::empty_folder;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::{env, fs};
+
+#[test]
+fn python() {
+    in_own_process("python", || script("story.py"));
+}
+
+#[test]
+fn javascript() {
+    in_own_process("javascript", || script("story.js"));
+}
+
+#[test]
+fn rust() {
+    in_own_process("rust", || script("story.rs"));
+}
+
+#[test]
+fn c() {
+    in_own_process("c", || script("story.c"));
+}
+
+#[test]
+fn cpp() {
+    in_own_process("cpp", || script("story.cpp"));
+}
+
+#[test]
+fn zig() {
+    in_own_process("zig", || script("story.zig"));
+}
+
+#[test]
+fn output_and_exit_code() {
+    in_own_process("output_and_exit_code", || {
+        let folder = empty_folder("debugging-output");
+        fs::write(folder.join("a.py"), "import sys\nprint('\\033[1mhello')\nsys.exit(3)\n").unwrap();
+        let mut story = Story::open(folder, empty_folder("state"), "Trust");
+        story.sees("tree:a.py").screen.double_click("tree:a.py");
+        story.sees("front:a.py").screen.press("shift-f9");
+        story.sees("why:Ended with exit code 3").screen.wait(100).press("alt-5 ctrl-a ctrl-c");
+        let copied = story.screen.cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("hello\n"));
+        nothing_is_left(&mut story);
+        story.end();
+    });
+}
+
+/// Without trust, nothing of a folder runs, whatever its files are made for.
+#[test]
+fn an_untrusted_folder_runs_nothing() {
+    in_own_process("an_untrusted_folder_runs_nothing", || {
+        let folder = empty_folder("debugging-untrusted");
+        let trap = "open('it-ran', 'w').close()\n";
+        for name in ["a.py", "debugpy.py", "sitecustomize.py", "site.py"] {
+            fs::write(folder.join(name), trap).unwrap();
+        }
+        fs::write(folder.join(".lldbinit"), "script open('it-ran', 'w').close()\n").unwrap();
+        let mut story = Story::open(folder.clone(), empty_folder("state"), "Do not trust");
+        story.sees("tree:a.py").screen.double_click("tree:a.py");
+        story.sees("front:a.py");
+        click_number(&mut story.screen, 0);
+        for start in ["shift-f9", "f9", "f8"] {
+            story.screen.press(start);
+            if story.screen.sees("button:Do not trust") {
+                story.screen.click("button:Do not trust");
+            }
+        }
+        assert!(story.screen.sees("program is:") && !story.screen.sees("lower panel"));
+        // Once this is done, the backend would have started a program that was asked for before.
+        story.screen.type_text("x").press("ctrl-s");
+        story.until("saved", |screen| !screen.sees("●:a.py"));
+        nothing_is_left(&mut story);
+        assert!(!folder.join("it-ran").exists());
+        story.end();
+    });
+}
+
+/// Runs a test again, in a process that has no other children. There, js-debug is one of the user's tools.
+fn in_own_process(test: &str, body: impl FnOnce()) {
+    const MARK: &str = "SUPEREDIT_TEST_IS_ALONE";
+    if env::var_os(MARK).is_some() {
+        return body();
+    }
+    let mut command = Command::new(env::current_exe().unwrap());
+    command.args([&format!("debugging::{test}"), "--exact", "--nocapture"]).env(MARK, "1");
+    if test == "javascript" {
+        let home = empty_folder("home");
+        let settings = home.join(".config/superedit");
+        fs::create_dir_all(&settings).unwrap();
+        let js_debug = env::var("SUPEREDIT_JS_DEBUG").expect("SUPEREDIT_JS_DEBUG names js-debug's dapDebugServer.js");
+        let tools = serde_json::json!({ "js-debug": ["node", js_debug] });
+        fs::write(settings.join("tools.json"), tools.to_string()).unwrap();
+        command.env("HOME", &home).env("USERPROFILE", &home);
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+fn script(source: &str) {
+    let folder = empty_folder(&format!("debugging-{source}")).canonicalize().unwrap();
+    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).with_file_name("dap").join("tests/debugging/programs");
+    for name in [source, "neighbour.py"] {
+        fs::copy(programs.join(name), folder.join(name)).unwrap();
+    }
+    let text = fs::read_to_string(folder.join(source)).unwrap();
+    let line = text.lines().position(|line| line.contains("= add(40, 2)")).unwrap() as u32;
+    let built = build(source, &folder);
+
+    let mut story = Story::open(folder.clone(), empty_folder("state"), "Trust");
+    let row = format!("tree:{source}");
+    story.sees(&row).screen.double_click(&row);
+    story.shows(&text);
+    click_number(&mut story.screen, line);
+    story.screen.press("shift-f9");
+    if let Some(built) = built {
+        story.screen.cx.simulate_path_prompt_response(|_| Some(vec![built]));
+    }
+    story.sees("why:Stopped at a breakpoint");
+    story.until("the line is marked", |screen| screen.paused_line() == Some(line));
+
+    // Over the call: its result is there.
+    story.screen.press("f8");
+    story.sees("why:Stopped after a step");
+    if source == "story.js" {
+        // There are more variables than fit, and `total` is one of the last.
+        story.sees("variable:exports={}").screen.click("variable:exports={}").press(&"down ".repeat(20));
+    }
+    story.until("the result", |screen| screen.sees("changed:total=43") || screen.sees("variable:total=43"));
+    assert!(!story.screen.sees("button:Dismiss"));
+    assert!(story.screen.paused_line().is_some_and(|now| now >= line));
+
+    // Again, and now into it.
+    story.screen.press("ctrl-f2");
+    assert!(story.screen.sees("program is:Stopped") && story.screen.paused_line().is_none());
+    nothing_is_left(&mut story);
+    story.screen.press("shift-f9");
+    story.sees("why:Stopped at a breakpoint").screen.press("f7");
+    let start = text.lines().position(|line| line.contains("first = a + b")).unwrap() as u32;
+    story.until("the function", |screen| screen.paused_line().is_some_and(|line| line <= start));
+    if story.screen.paused_line() != Some(start) {
+        // Zig stops at the head of the function first.
+        story.screen.press("f7");
+    }
+    story.until("the first line of the function", |screen| screen.paused_line() == Some(start));
+    story.until("an argument", |screen| ["variable:a=40", "changed:a=40"].iter().any(|name| screen.sees(name)));
+    story.screen.click("button:Stop");
+    nothing_is_left(&mut story);
+    story.end();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// Waits until no debugger and no debugged program is left. Language servers may stay: they belong to the open folder.
+fn nothing_is_left(story: &mut Story) {
+    const SERVERS: [&str; 5] = ["clangd", "rust-analyzer", "tsc", "ty", "zls"];
+    let folder = story.folder.canonicalize().unwrap();
+    let us = format!("PPid:\t{}\n", std::process::id());
+    story.until("everything has ended", |_| {
+        // Only Linux says this in files. A program whose parent has ended has another one, but still works in the folder.
+        !fs::read_dir("/proc").into_iter().flatten().flatten().any(|process| {
+            let read = |name: &str| fs::read_to_string(process.path().join(name)).unwrap_or_default();
+            let works_there = fs::read_link(process.path().join("cwd")).is_ok_and(|other| other.starts_with(&folder));
+            let command = read("cmdline");
+            let program = Path::new(command.split('\0').next().unwrap_or_default()).file_name().unwrap_or_default();
+            (works_there || read("status").contains(&us))
+                && !SERVERS.iter().any(|server| program.to_string_lossy().starts_with(server))
+        })
+    });
+}
+
+/// Makes the program of a source file, unless the debugger runs that itself.
+fn build(source: &str, folder: &Path) -> Option<PathBuf> {
+    let (_, ending) = source.split_once('.').unwrap();
+    let program = folder.join(format!("built{}", env::consts::EXE_SUFFIX));
+    let output = format!("-femit-bin={}", program.display());
+    let (compiler, arguments): (_, &[&str]) = match ending {
+        "rs" => ("rustc", &["-g", "-o", "built"]),
+        "c" => ("clang", &["-g", "-o", "built"]),
+        "cpp" => ("clang++", &["-g", "-o", "built"]),
+        // Zig's own code generator writes no variables that lldb can read.
+        "zig" => ("zig", &["build-exe", "-fllvm", &output]),
+        _ => return None,
+    };
+    let output = Command::new(compiler).args(arguments).arg(source).current_dir(folder).output();
+    let output = output.expect("the compiler is installed");
+    assert!(output.status.success(), "{output:?}");
+    Some(program)
+}

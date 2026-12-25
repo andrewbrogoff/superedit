@@ -1,13 +1,14 @@
 //! Tests of the whole window through GPUI's own test window, with real keys and clicks.
 //!
 //! Most use a [`fake`] backend, which does nothing until the test says so. The tests in `real` use the real one with real files, and those
-//! in `languages` also real language servers.
+//! in `languages` and `debugging` also real language servers and debuggers.
 
 mod breakpoints;
 mod buttons;
 mod changes;
 mod closing;
 mod completion;
+mod debugging;
 mod definition;
 mod fake;
 mod keyboard;
