@@ -90,13 +90,18 @@ fn kill_after(steps: usize) -> bool {
         texts.push(buffer.text());
     }
     // Windows can take a moment to free the locks of a process that ended.
-    let lock = fs::File::options().write(true).open(only_journal(&state).join("lock")).unwrap();
-    lock.lock().unwrap();
-    lock.unlock().unwrap();
-    let (recovered, _journal) = Journals::new(&state).recover::<u64>("/project").unwrap().documents.remove(0);
-    let Some(safe) = texts.iter().rposition(|text| *text == recovered.text) else {
-        panic!("{:?} was never on the screen", recovered.text);
-    };
+    for folder in fs::read_dir(state.join("journals")).into_iter().flatten() {
+        if let Ok(lock) = fs::File::options().write(true).open(folder.unwrap().path().join("lock")) {
+            lock.lock().unwrap();
+            lock.unlock().unwrap();
+        }
+    }
+    // A process that is killed very early has written nothing yet.
+    let recovered = Journals::new(&state).recover::<u64>("/project").unwrap().documents.pop();
+    let safe = recovered.map_or(0, |(document, _)| {
+        let last = texts.iter().rposition(|text| *text == document.text);
+        last.unwrap_or_else(|| panic!("{:?} was never on the screen", document.text))
+    });
     assert!(safe >= written, "{written} steps were written, and only {safe} came back");
     let promised = typed.iter().filter(|time| **time + promise() < killed).count();
     println!("killed after {} steps: {promised} were promised, and {safe} came back", typed.len());

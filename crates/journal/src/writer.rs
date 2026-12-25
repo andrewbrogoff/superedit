@@ -71,7 +71,7 @@ impl Waiting {
 
     /// Whether the disk takes so long that the user must know.
     pub fn is_stuck(&self) -> bool {
-        self.since.lock().unwrap().is_some_and(|since| since.elapsed() > MOMENT)
+        self.since.lock().unwrap().is_some_and(|since| since.elapsed() >= MOMENT)
     }
 }
 

@@ -90,11 +90,16 @@ fn a_stuck_disk_keeps_nobody_waiting_and_gets_everything_later() {
     let (mut journal, folder) = create(&journals, &state, "old");
     make_pipe(&folder.join("1"));
     let start = document("new".into());
+    let begin = Instant::now();
     journal.replace(start.clone());
     let mut buffer = Buffer::new("new").unwrap();
     let changes: Vec<_> = (0..1000).filter_map(|step: u32| act(&mut buffer, step as u8, (step / 7) as u8)).collect();
     changes.iter().for_each(|change| journal.append(change));
     wait_until(|| journal.error().is_some());
+    assert!(
+        begin.elapsed() >= Duration::from_secs(1),
+        "a disk that is slow for a moment is nothing to tell the user about"
+    );
     assert_eq!(journal.error().unwrap(), "the disk takes too long");
     assert!(!journal.must_restart(), "it only has to wait, and another copy would wait too");
 
