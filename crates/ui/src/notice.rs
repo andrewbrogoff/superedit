@@ -51,7 +51,8 @@ impl Workspace {
                     Conflict::Unreadable(reason) => format!("{}: {reason}", document.describe(conflict)),
                 };
                 let (editor, conflict) = (editor.clone(), conflict.clone());
-                let choose = button("choose", "Choose", cx).on_click(cx.listener(move |workspace, _, window, cx| {
+                let choose = button(("choose", editor.entity_id()), "Choose", cx);
+                let choose = choose.on_click(cx.listener(move |workspace, _, window, cx| {
                     workspace.ask_about_conflict(&editor, conflict.clone(), window, cx);
                 }));
                 add(text, vec![choose]);
@@ -69,8 +70,8 @@ impl Workspace {
         }
         for problem in self.tools.problems() {
             let (tool, reason) = &problem;
-            let (id, text) = (format!("dismiss {tool}"), format!("{tool}: {reason}"));
-            let dismiss = button(ElementId::Name(id.into()), "Dismiss", cx)
+            let text = format!("{tool}: {reason}");
+            let dismiss = dismiss_button(&text, cx)
                 .on_click(cx.listener(move |workspace, _, _, cx| workspace.dismiss_tool(problem.clone(), cx)));
             add(text, vec![dismiss]);
         }
@@ -81,16 +82,21 @@ impl Workspace {
             let text = "Language servers, Git and debuggers are off until you trust this folder.";
             add(text.into(), vec![trust]);
         }
-        for (index, message) in self.messages.iter().enumerate() {
-            let dismiss =
-                button(("dismiss", index), "Dismiss", cx).on_click(cx.listener(move |workspace, _, _, cx| {
-                    workspace.messages.remove(index);
-                    cx.notify();
-                }));
+        for message in &self.messages {
+            let dismissed = message.clone();
+            let dismiss = dismiss_button(message, cx).on_click(cx.listener(move |workspace, _, _, cx| {
+                workspace.messages.retain(|message| *message != dismissed);
+                cx.notify();
+            }));
             add(message.clone(), vec![dismiss]);
         }
         div().id("notices").flex_none().max_h(px(200.0)).overflow_y_scroll().children(lines)
     }
+}
+
+/// Its id names the notice, see [`line_id`](crate::button::line_id).
+fn dismiss_button(notice: &str, cx: &App) -> Stateful<gpui::Div> {
+    button(ElementId::Name(format!("dismiss {notice}").into()), "Dismiss", cx)
 }
 
 /// A question with a few answers. GPUI's own one for Linux cannot be answered with the keyboard.

@@ -3,7 +3,7 @@
 //! The backend needs time to answer, and the user goes on working. So each question remembers its [`Spot`]. An answer counts only if
 //! the user is still there and has done nothing since. The small window closes as soon as they are not there any more.
 
-use crate::button::{choosable, floating};
+use crate::button::{choosable, floating, line_id};
 use crate::completion::Suggestions;
 use crate::definition::Definition;
 use crate::document::explain;
@@ -269,10 +269,11 @@ impl Workspace {
         let popup = self.popup.as_ref()?;
         let (label, detail) = popup.row(index)?;
         let is_chosen = index == popup.chosen;
-        let row = choosable(div().id(index), is_chosen, cx)
+        let name = format!("{label} {detail}");
+        let row = choosable(div().id(line_id(index, &name)), is_chosen, cx)
             .debug_selector(|| format!("{}:{label}:{detail}", if is_chosen { "chosen" } else { "choice" }))
             .role(Role::ListBoxOption)
-            .aria_label(format!("{label} {detail}"))
+            .aria_label(name)
             .aria_selected(is_chosen)
             .w_full()
             .h(ROW)

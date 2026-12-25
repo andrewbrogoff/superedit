@@ -283,15 +283,36 @@ fn the_keyboard_and_the_mouse_choose_a_problem_and_go_there() {
     screen.press("alt-6 down enter").type_text("?").shows("!1\n!?2\n!?3");
 }
 
-/// The key deletes the first problem, and the click comes before the window is drawn again.
+/// The key deletes the first line, and the click comes before the window is drawn again.
 #[test]
 fn a_click_opens_the_problem_that_the_user_saw() {
     let (fake, mut screen) = open(&[("a", "1\n2\n3")]);
     let items = vec![error(0, (0, 1), "a1"), error(1, (0, 1), "a2"), error(2, (0, 1), "a3")];
     report(&fake, &mut screen, "ty", "a", items);
-    screen.press("alt-6 escape ctrl-home");
+    screen.press("alt-6 escape ctrl-home shift-down");
     screen.press_and_click("delete", "problem:Error:a2:ty:a:2");
-    screen.type_text("!").shows("\n!2\n3");
+    screen.type_text("!").shows("!2\n3").press("alt-6");
+    assert!(screen.sees("keyboard:a2"));
+}
+
+/// The tool reports again while the button is down, and another problem is under the mouse.
+#[test]
+fn a_click_that_began_on_another_problem_does_nothing() {
+    let (fake, mut screen) = open(&[("a", "1\n2\n3")]);
+    let [first, second, third] = [0, 1, 2].map(|line| error(line, (0, 1), &format!("a{}", line + 1)));
+    let shown = "problem:Error:a2:ty:a:2";
+    screen.press("alt-6");
+    for (news, text) in [
+        (vec![first, second.clone()], "1\n2\n!3"),
+        (vec![Diagnostic { source: "Ruff".into(), ..second.clone() }], "1\n2\n!!3"),
+        (vec![second.clone(), third], "1\n!2\n!!3"),
+    ] {
+        report(&fake, &mut screen, "ty", "a", vec![second.clone()]);
+        screen.press("escape ctrl-end home");
+        screen.click_during(shown, |screen| report(&fake, screen, "ty", "a", news));
+        screen.press("escape").type_text("!").shows(text); // The list may have the keyboard.
+        screen.press("alt-6");
+    }
 }
 
 #[test]

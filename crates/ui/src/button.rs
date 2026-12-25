@@ -11,6 +11,7 @@ use gpui::{
     Action, AnyView, App, Context, Div, ElementId, MouseButton, Render, Role, SharedString, Stateful, Window, div,
     prelude::*, px, rgb, transparent_black,
 };
+use std::fmt::Display;
 
 /// A button with a text on it.
 pub(crate) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
@@ -24,6 +25,12 @@ pub(crate) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, c
         .bg(rgb(theme.button))
         .hover(|button| button.bg(rgb(theme.chosen)))
         .child(label)
+}
+
+/// The id for a line of a list that can change while the user clicks. GPUI takes a press and a release for a click if both hit the same
+/// id. So it says what the line shows, and not only where it is. Otherwise the click would do something to a line that nobody chose.
+pub(crate) fn line_id(index: usize, shows: impl Display) -> ElementId {
+    ElementId::Name(format!("{index} {shows}").into())
 }
 
 /// Gives something its background: one colour if it is chosen, else another one under the mouse. That one says what a click would
