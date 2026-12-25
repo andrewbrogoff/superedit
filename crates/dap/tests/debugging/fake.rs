@@ -175,9 +175,9 @@ fn after_a_failure_the_debugger_is_told_the_breakpoints_again() {
     let mut set = |lines| user.ask(DebugRequest::Breakpoints { path: "/a".into(), lines });
     assert_eq!(set(vec![1]), Ok(Response::Done));
     assert_eq!(set(vec![1]), Ok(Response::Done), "it has them already");
-    let refused = set(vec![1, 2]);
-    assert!(refused.is_err());
-    assert_eq!(set(vec![1]), refused, "it was asked");
+    let refused = set(vec![]);
+    assert!(refused.is_err(), "it was asked to take the last one away");
+    assert_eq!(set(vec![1]), refused, "it was asked again");
 }
 
 /// All of them say it in another way, and some old versions do not say it at all.
