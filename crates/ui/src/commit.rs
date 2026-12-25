@@ -177,7 +177,7 @@ impl Workspace {
                     Ok(Ok(_)) => {}
                     Err(_) => {
                         let text = "Nobody knows whether the commit was made, because the backend ended meanwhile. \
-                            If its files are still staged, it was not.";
+                            Look at what is staged before you try again.";
                         workspace.tell(text.into(), cx);
                     }
                 }

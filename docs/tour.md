@@ -259,7 +259,7 @@ Language servers and debuggers use a slightly different format, in [`content_len
    notes that there must be another one after it. So a rebase with hundreds of steps never makes the questions pile up.
 2. A round asks first for the branch and the changed files, and then for the view of differences. Only when the view shows its answer does `show_status`
    show the other one. The view is asked about only while it is in front, so it keeps the stamp of the status that it came with. A commit is checked against
-   both, so it never takes something newer than what the view shows. Last come the lines that have changed in the document in front. What was on the screen stays there until the new answer has come, so nothing flickers.
+   both, so it takes nothing newer than what the view shows, apart from the few milliseconds that [design.md](design.md) names. Last come the lines that have changed in the document in front. What was on the screen stays there until the new answer has come, so nothing flickers.
 3. [`changed_lines`](../crates/ui/src/changed_lines.rs) keeps the changed lines together with the text that they are about. They are only drawn while the editor
    shows exactly that text, so they are never beside a wrong line. The answer brings the stamp of the text that Git compared, and the lines count only if
    that is the text in the editor.

@@ -570,6 +570,15 @@ fn a_file_without_lines_to_compare_says_why() {
     }
 }
 
+/// An agent can solve the conflict between the two questions to Git. Then the view shows changes, and only they are staged.
+#[test]
+fn a_conflict_that_is_solved_before_the_view_opens_is_staged_as_it_is_shown() {
+    let (fake, mut screen) = open_with("<<<<<<< a", status(Some(Conflicted)), vec![hunk(0, 0, "+one")]);
+    screen.click("button:Stage file");
+    fake.settle(&mut screen);
+    sees(&mut screen, &["instead:Everything in this file is staged or committed."]);
+}
+
 #[test]
 fn a_new_file_is_shown_and_staged_like_any_change() {
     let (fake, mut screen) = open_with("one\ntwo", status(Some(Untracked)), vec![hunk(0, 0, "+one\n+two\n\\")]);

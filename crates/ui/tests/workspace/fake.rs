@@ -426,9 +426,12 @@ impl Repo {
         for file in self.files.iter_mut().filter(|file| file.path == path) {
             match side {
                 Side::Unstaged => {
-                    let moved = file.unstaged.take();
-                    let is_new = moved == Some(ChangeKind::Untracked);
-                    file.staged = if is_new { Some(ChangeKind::Added) } else { moved }.or(file.staged);
+                    let moved = file.unstaged.take().map(|kind| match kind {
+                        ChangeKind::Untracked => ChangeKind::Added,
+                        ChangeKind::Conflicted => ChangeKind::Modified,
+                        kind => kind,
+                    });
+                    file.staged = moved.or(file.staged);
                 }
                 Side::Staged => {
                     let moved = file.staged.take();

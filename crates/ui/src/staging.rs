@@ -89,14 +89,13 @@ impl Workspace {
     }
 
     fn wished(&mut self, _: &Entity<Differences>, wish: &Wish, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Difference { path, side, newer, .. }) = &self.difference else { return };
+        let Some(Difference { path, side, shown, newer, .. }) = &self.difference else { return };
         let (path, side) = (path.clone(), *side);
+        let shows_conflict = shown.is_some_and(|(.., kind)| kind == Some(ChangeKind::Conflicted));
         match *wish {
             Wish::Change(hunk) => self.move_seen(Some(hunk), cx),
             // The view shows no lines of it, and there may be a question to ask.
-            Wish::Whole if self.git.kind_of(&path, side) == Some(ChangeKind::Conflicted) => {
-                self.move_files(side, Some(path), window, cx);
-            }
+            Wish::Whole if shows_conflict => self.move_files(side, Some(path), window, cx),
             Wish::Whole => self.move_seen(None, cx),
             Wish::Open(line) => {
                 let line = follow(line, newer);
