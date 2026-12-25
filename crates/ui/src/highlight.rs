@@ -192,7 +192,7 @@ impl Highlighter {
         for line in lines {
             // The line with the end tag counts too: the tag ends a script even inside a comment of the page.
             let next = embedded.partition_point(|(code, _)| code.end < line.start);
-            let around = embedded.get(next).filter(|(code, _)| code.start < line.start);
+            let around = embedded.get(next).filter(|(code, _)| (code.start..=code.end).contains(&line.start));
             let signs = around.map_or(usual, |(_, language)| language.comment_signs());
             if agreed.is_some_and(|agreed| agreed != signs) {
                 return None;
