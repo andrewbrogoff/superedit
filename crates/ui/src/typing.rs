@@ -460,7 +460,7 @@ fn goes_to_end_of_line(buffer: &Buffer, node: &Node) -> bool {
 fn begins_expression(buffer: &Buffer, slash: usize) -> bool {
     let is_end = |before: char| before.is_alphanumeric() || "_)]<".contains(before);
     let next = buffer.characters_after(slash + 1).next();
-    !buffer.characters_before(slash).next().is_some_and(is_end) && next.is_none_or(|next| next != ' ' && next != '>')
+    !buffer.characters_before(slash).next().is_some_and(is_end) && next != Some(' ')
 }
 
 fn is_blank(character: char) -> bool {

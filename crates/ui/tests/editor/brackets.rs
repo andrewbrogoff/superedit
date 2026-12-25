@@ -199,6 +199,14 @@ fn nothing_is_closed_in_a_text() {
     check(JavaScript, "(", "a = <p>|</p>;", "a = <p>(|</p>;");
     check(JavaScript, "{", "a = <p>b |</p>;", "a = <p>b {|}</p>;");
     check(JavaScript, "'", "a = <p>b | c</p>;", "a = <p>b '| c</p>;");
+    // A `/` begins a regular expression, divides, or ends a tag.
+    check(JavaScript, "(", "a = /|;\n", "a = /(|;\n");
+    check(JavaScript, "(", "a = (/b |;\n", "a = (/b (|;\n");
+    for code in
+        ["a = b / |;\n", "a = b/|;\n", "a = (b)/|;\n", "a = b / c + |;\n", "a = ‹<br />, |›;\n", "a = ‹<p>b</p>, |›;\n"]
+    {
+        check(JavaScript, "(", code, &code.replace('|', "(|)"));
+    }
     // In C, two quotes with nothing between them are no text, but no start of one either.
     check(C, "(", "a = '' + |;\n", "a = '' + (|);\n");
     check(C, "(", "a = ''' + |;\n", "a = ''' + (|;\n");
@@ -267,6 +275,8 @@ fn backspace_takes_an_empty_pair() {
     check(Rust, "backspace", "a(\"(|)\");\n", "a(\"|)\");\n");
     check(Python, "backspace", "a = 'b'|'c'\n", "a = 'b|'c'\n");
     check(C, "backspace", "a = '|\";\n", "a = |\";\n");
+    check(C, "backspace", "a = \"\\\"|\";\n", "a = \"\\|\";\n");
+    check(Python, "backspace", "a = \"|\"\"\"\"\"\n", "a = |\"\"\"\"\"\n");
     check(Rust, "backspace", "a(|}\n", "a|}\n");
     check(Rust, "backspace", "a(|b)\n", "a|b)\n");
     check(Rust, "backspace", "|()\n", "|()\n");
