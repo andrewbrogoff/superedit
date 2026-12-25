@@ -9,6 +9,11 @@ fn add(a: i32, b: i32) i32 {
 }
 
 pub fn main() void {
+    run();
+}
+
+/// On Windows, Zig makes `main` a part of the code that starts the program, and there lldb finds no variables.
+noinline fn run() void {
     const total = add(40, 2);
     std.debug.print("hello {d}\n", .{total});
     std.process.exit(3);
