@@ -28,6 +28,7 @@ mod rename;
 mod saving;
 mod screen;
 mod speed;
+mod starting;
 mod status;
 mod themes;
 mod title_bar;

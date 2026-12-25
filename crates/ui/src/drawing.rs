@@ -9,9 +9,9 @@ use crate::line::{Line, Look, column_width};
 use crate::problems::Mark;
 use crate::theme::{Theme, theme};
 use gpui::{
-    Bounds, Canvas, ContentMask, Context, CursorStyle, ElementInputHandler, Entity, Hitbox, HitboxBehavior,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, UnderlineStyle, Window, canvas, fill, point, prelude::*,
-    px, rgb, size,
+    BorderStyle, Bounds, Canvas, ContentMask, Context, CursorStyle, ElementInputHandler, Entity, Hitbox,
+    HitboxBehavior, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, UnderlineStyle, Window, canvas, fill,
+    outline, point, prelude::*, px, rgb, size,
 };
 use std::ops::Range;
 use text::Selection;
@@ -266,10 +266,12 @@ impl Editor {
             window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(theme.caret_line)));
         }
         let right = self.screen.area.left() - column_width(window) * 2.0;
-        let breakpoints = self.breakpoints();
+        let (breakpoints, refused) = (self.breakpoints(), self.refused_breakpoints());
         for row in &self.screen.rows {
             let has_breakpoint = breakpoints.contains(&row.number);
+            let is_refused = refused.contains(&row.number);
             let colour = match row.number {
+                _ if is_refused => theme.error,
                 _ if has_breakpoint => theme.background,
                 number if number == current => theme.text,
                 _ => theme.line_number,
@@ -279,7 +281,12 @@ impl Editor {
             if has_breakpoint {
                 let start = place + point(-MARK_MARGIN, MARK_GAP);
                 let end = point(right + MARK_MARGIN, row.top + self.screen.line_height - MARK_GAP);
-                let mark = fill(Bounds::from_corners(start, end), rgb(theme.error));
+                let place = Bounds::from_corners(start, end);
+                let mark = if is_refused {
+                    outline(place, rgb(theme.error), BorderStyle::Solid)
+                } else {
+                    fill(place, rgb(theme.error))
+                };
                 window.paint_quad(mark.corner_radii(MARK_MARGIN));
             }
             number.paint(place, window, cx);

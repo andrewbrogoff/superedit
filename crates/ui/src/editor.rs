@@ -7,7 +7,7 @@
 //! Every edit ends in [`Editor::changed`]. What moves a caret ends in [`Editor::moved`], which scrolls to it. Only the mouse and
 //! what selects a large part of the text do not, because there the view should stay where it is.
 
-use crate::breakpoints::Moves;
+use crate::breakpoints::{Breakpoint, Moves};
 use crate::document::Document;
 use crate::drawing::{self, Screen};
 use crate::font::code_font;
@@ -67,8 +67,9 @@ pub struct Editor {
     pub(crate) drag: Option<Drag>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
-    /// The first letter of each line with a breakpoint.
-    pub(crate) breakpoints: Vec<usize>,
+    pub(crate) breakpoints: Vec<Breakpoint>,
+    /// The state of the text that the debugged program was started with, see [`Buffer::state`].
+    pub(crate) started_with: Option<u64>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -122,6 +123,7 @@ impl Editor {
             drag: None,
             marks: Vec::new(),
             breakpoints: Vec::new(),
+            started_with: None,
         };
         editor.parse(cx);
         editor
@@ -197,6 +199,11 @@ impl Editor {
         self.parse(cx);
         self.document.set_path(path);
         cx.notify();
+    }
+
+    /// Whether the debugged program was started with another text than this one. Then its lines may be others.
+    pub(crate) fn has_changed_since_start(&self) -> bool {
+        self.started_with.is_some_and(|state| state != self.document.state())
     }
 
     /// Whether the document is in a programming language that we know.

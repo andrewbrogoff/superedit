@@ -11,6 +11,9 @@ use gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 use std::path::Path;
 use text::Point;
 
+/// The debugger does not say why.
+const REFUSED: &str = "The debugger has found no code for this breakpoint";
+
 impl Workspace {
     pub(crate) fn render_status(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
@@ -22,10 +25,13 @@ impl Workspace {
         let path = part("path", editor.map_or(String::new(), |editor| self.path_to_show(editor))).flex_1().min_w_0();
         let starting = self.tools.starting().map(|names| part("work", format!("Loading {names}…")));
         let renaming = self.renaming.as_ref().map(|name| part("work", format!("Renaming {name}…")));
+        let is_refused = |editor: &&Editor| editor.refused_breakpoints().contains(&editor.line_of(editor.lead().head));
+        let refused = editor.filter(is_refused).map(|_| part("breakpoint", REFUSED.into()));
         let Choice { theme, mode } = choice(cx);
         bar.child(path.whitespace_nowrap().overflow_hidden().text_ellipsis_start())
             .children(starting)
             .children(renaming)
+            .children(refused)
             .children(editor.map(|editor| part("caret", editor.caret_position())))
             .children(editor.map(|editor| part("ending", editor.line_ending().into())))
             .child(choice_button("theme", "Theme", format!("{theme:?}"), Choice::with_next_theme, cx))

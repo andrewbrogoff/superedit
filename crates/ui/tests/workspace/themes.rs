@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, NOT_TEXT, path};
 use crate::picture::{Glyph, ICON, Picture, Studio, all_themes, contrast};
-use crate::screen::{Screen, empty_folder};
+use crate::screen::{BAR, Screen, empty_folder};
 use gpui::{
     AnyWindowHandle, Corners, Decorations, InputEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
@@ -411,7 +411,8 @@ fn the_tab_in_front_has_the_shape_of_its_theme() {
         window.press("alt-insert enter"); // Its title is `Untitled`, and `a.rs` is behind it.
         let glyphs = window.picture().glyphs;
         let first = |character| {
-            let beside_the_panel = |glyph: &&Glyph| glyph.place.x > px(220.0) && glyph.character == character;
+            let is_there = |place: Point<Pixels>| place.x > px(220.0) && place.y > px(BAR);
+            let beside_the_panel = |glyph: &&Glyph| is_there(glyph.place) && glyph.character == character;
             glyphs.iter().find(beside_the_panel).unwrap()
         };
         let (front, other, text) = (first('U'), first('a'), first('1'));
@@ -446,9 +447,12 @@ fn only_the_tab_in_front_of_paper_has_a_line_under_it() {
             assert_eq!(place(format!("front:{front}")).top(), place(format!("behind:{behind}")).top());
 
             let quads = screen.cx.update(|window, _| window.painted_quads());
-            let row = px(36.0).scale(2.0);
-            let is_line =
-                |quad: &&gpui::Quad| quad.bounds.bottom() < row && quad.bounds.size.height <= px(1.0).scale(2.0);
+            let row = px(BAR).scale(2.0)..px(BAR + 36.0).scale(2.0);
+            let is_line = |quad: &&gpui::Quad| {
+                row.contains(&quad.bounds.bottom())
+                    && row.contains(&quad.bounds.top())
+                    && quad.bounds.size.height <= px(1.0).scale(2.0)
+            };
             let lines: Vec<_> = quads.iter().filter(is_line).collect();
             if choice.theme != ThemeName::Paper {
                 assert!(lines.is_empty(), "{choice:?}");
@@ -482,7 +486,7 @@ fn a_joined_tab_runs_into_the_text() {
     screen.cx.update(|_, cx| ui::choose(Choice { theme: ThemeName::Dusk, mode: Mode::Dark }, cx));
     screen.cx.run_until_parked();
     let tab = screen.cx.debug_bounds("tab:a").unwrap();
-    assert_eq!(tab.bottom(), px(36.0), "the height of the row of tabs");
+    assert_eq!(tab.bottom(), px(BAR + 36.0), "the height of the row of tabs");
     let corners = screen.cx.update(|window, _| {
         // The last one, because GPUI first paints the inside of a box with round corners, as a box without them.
         let is_tab = |quad: &gpui::Quad| quad.bounds == tab.scale(window.scale_factor());
@@ -517,7 +521,7 @@ fn icons_are_painted_on_their_buttons() {
     screen.click("button:Do not trust");
     window.fake.work(&mut screen);
     screen.cx.simulate_resize(WINDOW);
-    let buttons = ["button:Files", "button:Problems", "arrow:src", "button:New file"];
+    let buttons = ["button:Files", "button:Problems", "arrow:src", "button:New file", "button:Debug", "button:Stop"];
     assert_eq!(icons.len(), buttons.len());
     for name in buttons {
         let button = screen.cx.debug_bounds(name).unwrap();
@@ -537,7 +541,7 @@ fn what_is_chosen_looks_chosen_under_the_mouse_too() {
         window.press("escape down down enter");
         let picture = window.picture();
         let find = |character, x: std::ops::Range<f32>, y: std::ops::Range<f32>| {
-            let is_there = |place: Point<Pixels>| x.contains(&place.x.into()) && y.contains(&place.y.into());
+            let is_there = |place: Point<Pixels>| x.contains(&place.x.into()) && y.contains(&(place.y.as_f32() - BAR));
             picture.glyphs.iter().position(|glyph| glyph.character == character && is_there(glyph.place)).unwrap()
         };
         let icon = find(ICON, 0.0..44.0, 0.0..60.0);
@@ -562,11 +566,11 @@ fn nothing_of_the_text_is_painted_over_the_tabs() {
     window.press("escape down down enter");
     let mut above_the_text = || {
         let mut glyphs = window.picture().glyphs;
-        glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y < px(42.0));
+        glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y < px(BAR + 42.0));
         let quads = window.studio.cx.update_window(window.handle, |_, window, _| window.painted_quads()).unwrap();
         let boxes = quads.into_iter().map(|quad| (quad.bounds.intersect(&quad.content_mask.bounds), quad.background));
         // The window has two real pixels for each of ours.
-        let boxes: Vec<_> = boxes.filter(|(visible, _)| visible.top().as_f32() < 84.0).collect();
+        let boxes: Vec<_> = boxes.filter(|(visible, _)| visible.top().as_f32() < 2.0 * (BAR + 42.0)).collect();
         let (position, delta) = (point(px(600.0), px(300.0)), ScrollDelta::Pixels(point(px(0.0), px(-5.0))));
         window.send(ScrollEvent { position, delta, ..Default::default() });
         (glyphs, boxes)

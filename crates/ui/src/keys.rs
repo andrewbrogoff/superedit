@@ -24,7 +24,7 @@ pub(crate) const QUESTION: &str = "Question";
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
-actions!(debugger, [ToggleBreakpoint]);
+actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
@@ -222,6 +222,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
         bind_in(WORKSPACE, "cmd-[", GoBack, cx);
+        bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
     } else {
         bind_in(WORKSPACE, "ctrl-f4", CloseTab, cx);
         // KDE keeps Ctrl+F4 for itself.
@@ -232,6 +233,12 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
         bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);
+        bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
+    }
+    bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);
+    if !cx.platform_info().is_mac() {
+        // KDE keeps Ctrl+F2 for itself.
+        bind_in(WORKSPACE, "ctrl-2", StopDebugging, cx);
     }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);

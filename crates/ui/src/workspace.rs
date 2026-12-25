@@ -9,8 +9,9 @@
 //! So news may be late, repeated or wrong for a moment, and nothing on the screen flickers.
 
 use crate::backend::{Asked, Backend};
-use crate::breakpoints::Closed;
+use crate::breakpoints::{BreakpointsChanged, Closed};
 use crate::completion::Wishes;
+use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Typed};
 use crate::highlight::Language;
@@ -53,6 +54,7 @@ pub struct Workspace {
     pub(crate) problems: Problems,
     /// The breakpoints of files without a tab, by path.
     pub(crate) closed_breakpoints: BTreeMap<String, Closed>,
+    pub(crate) debugger: Debugger,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -144,6 +146,7 @@ impl Workspace {
             tree: Tree::new(cx),
             problems: Problems::new(cx),
             closed_breakpoints: BTreeMap::new(),
+            debugger: Debugger::new(),
             lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
@@ -197,6 +200,8 @@ impl Workspace {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
         self.tree.root = folder.clone();
+        self.debugger_is_gone("Another folder was opened", cx);
+        self.debugger = Debugger::new();
         let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
         self.store = Some(store.clone());
         window.set_window_title(&self.window_title());
@@ -381,6 +386,8 @@ impl Workspace {
             workspace.typed(editor, *typed, window, cx);
         })
         .detach();
+        cx.subscribe(&editor, |workspace, editor, _: &BreakpointsChanged, cx| workspace.send_breakpoints(&editor, cx))
+            .detach();
         self.mark_problems(&editor, None, cx);
         self.editors.push(editor.clone());
         cx.notify();
@@ -388,7 +395,7 @@ impl Workspace {
     }
 
     /// Returns a path as text, or tells the user why that is not possible.
-    fn in_unicode(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<String> {
+    pub(crate) fn in_unicode(&mut self, path: PathBuf, cx: &mut Context<Self>) -> Option<String> {
         let shown = path.display().to_string();
         let path = path.into_os_string().into_string();
         if path.is_err() {
@@ -543,6 +550,8 @@ impl Workspace {
                     self.tell(format!("{name} was not saved: {}", explain(failure)), cx);
                     self.forget_place(editor, cx);
                 }
+                let name = name_of(editor.read(cx).document.path()).to_owned();
+                self.give_up_starting(&name, cx);
             }
             Ok(_) => {
                 // A save that began before a rename has not written the new name.
@@ -553,6 +562,7 @@ impl Workspace {
                     Some(request) => self.ask(request, Asked::Save(editor.entity_id()), cx),
                     None => self.go_on_closing(editor, window, cx),
                 }
+                self.go_on_starting(window, cx);
             }
         }
     }
@@ -771,6 +781,7 @@ impl Workspace {
         if had_keyboard {
             self.focus_document(window, cx);
         }
+        self.go_on_starting(window, cx); // Nobody waits for its save any more.
         cx.notify();
     }
 

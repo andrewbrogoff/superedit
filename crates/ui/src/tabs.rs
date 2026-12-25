@@ -97,11 +97,14 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::start_rename))
+            .on_action(cx.listener(Self::start_debugging))
+            .on_action(cx.listener(Self::stop_debugging))
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // Otherwise a click beside the document would take the keyboard away from it.
             .when(self.editor().is_none() && !self.tree.is_shown, |window| window.track_focus(&self.focus))
             .children(self.render_title_bar(window, cx))
+            .when(self.store.is_some(), |window| window.child(self.render_bar(cx)))
             .child(
                 div()
                     .flex_1()

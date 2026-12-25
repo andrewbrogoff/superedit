@@ -4,6 +4,7 @@
 //! folder, the texts, and the saves that were not answered. The user can type on all the time.
 
 use crate::Link;
+use crate::debugger::DebugAsk;
 use crate::document::explain;
 use crate::workspace::Workspace;
 use futures::{StreamExt, channel::oneshot};
@@ -76,6 +77,7 @@ pub(crate) enum Asked {
     Closed {
         path: String,
     },
+    Debug(DebugAsk),
     /// Something that a single task waits for.
     Once(oneshot::Sender<Result<Response, Failure>>),
 }
@@ -156,6 +158,7 @@ impl Workspace {
         for (_, asked) in mem::take(&mut self.backend.asked) {
             self.has_no_answer(asked, cx);
         }
+        self.debugger_is_gone("The backend ended, and the program with it", cx);
         let now = cx.background_executor().now();
         self.backend.restarts.retain(|start| now.duration_since(*start) < RESTART_PERIOD);
         if self.backend.restarts.len() < MOST_RESTARTS {
@@ -180,6 +183,9 @@ impl Workspace {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
+            Asked::Debug(asked) => {
+                self.debugger_answered(asked, Err(Failure::Failed("the backend ended".into())), cx);
+            }
             Asked::OpenFolder | Asked::List { .. } | Asked::Save(_) | Asked::Closed { .. } | Asked::Once(_) => {}
         }
     }
@@ -195,8 +201,7 @@ impl Workspace {
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
             ToUi::Event(Event::Diagnostics { tool, path, items }) => self.problems_were_found(tool, path, items, cx),
-            // The debugger's panel will use the others.
-            ToUi::Event(_) => {}
+            ToUi::Event(event) => self.debugger_said(event, cx),
         }
     }
 
@@ -238,6 +243,7 @@ impl Workspace {
                 }
             }
             Asked::Closed { path } => self.closed_file_was_read(&path, result),
+            Asked::Debug(asked) => self.debugger_answered(asked, result, cx),
             Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
         }
     }

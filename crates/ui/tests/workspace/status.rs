@@ -1,7 +1,7 @@
 //! The status bar, and that everything fits into a small window.
 
 use crate::fake::Fake;
-use crate::screen::{Screen, empty_folder};
+use crate::screen::{BAR, Screen, empty_folder};
 use gpui::{Modifiers, Pixels, ScrollDelta, ScrollEvent, point, px, size};
 
 fn open(name: &str, text: &str) -> (Fake, Screen) {
@@ -188,7 +188,7 @@ fn a_tab_comes_into_view_when_the_keyboard_gets_to_the_sign_that_closes_it() {
 
 /// Moves the tabs to the right, or to the left if the number is negative.
 fn scroll_tabs(screen: &mut Screen, by: f32) {
-    let (position, delta) = (point(px(300.0), px(18.0)), ScrollDelta::Pixels(point(px(by), px(0.0))));
+    let (position, delta) = (point(px(300.0), px(BAR + 18.0)), ScrollDelta::Pixels(point(px(by), px(0.0))));
     screen.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
 }
 

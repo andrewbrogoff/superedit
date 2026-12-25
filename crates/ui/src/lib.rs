@@ -7,10 +7,12 @@
 //! itself, and what keeps it from being lost, is in a [`Document`].
 
 mod backend;
+mod bar;
 mod breakpoints;
 mod button;
 mod commands;
 mod completion;
+mod debugger;
 mod definition;
 mod document;
 mod drawing;
@@ -27,6 +29,7 @@ mod panel;
 mod popup;
 mod problems;
 mod rename;
+mod starting;
 mod state_file;
 mod status;
 mod tabs;

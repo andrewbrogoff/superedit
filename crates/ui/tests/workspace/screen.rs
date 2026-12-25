@@ -12,6 +12,9 @@ use std::time::Duration;
 use std::{fs, io};
 use ui::{Link, Workspace};
 
+/// The height of the bar on top of the window.
+pub const BAR: f32 = 32.0;
+
 pub struct Screen {
     pub cx: VisualTestContext,
     pub workspace: Entity<Workspace>,

@@ -15,6 +15,12 @@ pub(crate) const WARNING: Icon = &[
     &[(8.0, 10.7), (8.0, 11.6)],
 ];
 pub(crate) const BACK: Icon = &[&[(3.0, 8.0), (13.0, 8.0)], &[(7.0, 4.0), (3.0, 8.0), (7.0, 12.0)]];
+/// A triangle with a dot. Without the dot it would mean that something is resumed.
+pub(crate) const START: Icon = &[
+    &[(3.0, 7.0), (3.0, 2.5), (11.0, 7.0), (3.0, 11.5), (3.0, 7.0)],
+    &[(12.0, 11.0), (13.2, 12.2), (12.0, 13.4), (10.8, 12.2), (12.0, 11.0), (13.2, 12.2)],
+];
+pub(crate) const STOP: Icon = &[&[(8.0, 3.5), (12.5, 3.5), (12.5, 12.5), (3.5, 12.5), (3.5, 3.5), (8.0, 3.5)]];
 pub(crate) const ARROW_DOWN: Icon = &[&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]];
 pub(crate) const ARROW_RIGHT: Icon = &[&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)]];
 
