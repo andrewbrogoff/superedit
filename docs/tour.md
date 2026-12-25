@@ -112,8 +112,22 @@ removed is inserted. That is then applied like any other change, and returned li
 An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crates/text/src/motion.rs) where each caret goes.
 Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
 
+Enter, Tab and the commands on lines take the same way, only with other edits. The next section follows one of them.
+
 With a dead key or an input method, the system calls `replace_and_mark_text_in_range` instead. The text goes into the document at once, but it is
 underlined, and the next call replaces it. All of that is one undo step, and `Buffer::cancel` takes it back if the user gives up.
+
+## Commenting some lines
+
+1. Ctrl+/ leads to `comment_lines` in [`commands`](../crates/ui/src/commands.rs). It asks the [`Highlighter`](../crates/ui/src/highlight.rs) how a comment
+   looks in these lines, because only the interface knows the language. For HTML and CSS, `comment_signs` also looks whether a line is inside a longer comment, and
+   `embedded_code` finds the scripts and styles of a page in the tree. If all lines agree on the signs, it goes on.
+2. `Buffer::toggle_comments` in [`lines`](../crates/text/src/lines.rs) does the rest. `chosen_lines` finds the lines, each only once. If all of them are comments,
+   it makes edits that take the signs away, and otherwise edits that put them there.
+3. All of them go to `Buffer::edit` at once, as one step to undo. From there it goes on as for a typed character.
+
+The other commands on lines are built in the same way. Extending the selection changes no text: `larger_part` in `commands` asks the tree of the code for the next
+larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each step with the version of the text, so shrinking goes back only if nothing else has changed.
 
 ## Drawing the document
 
@@ -177,7 +191,8 @@ small window lists them. Each edit moves the places on the way back along with t
 
 1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
-3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. Then the changed parts are
+3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once
+   that would take too long, so the text has no colours until it is read again.) Then the changed parts are
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
 

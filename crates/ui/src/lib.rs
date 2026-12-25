@@ -8,6 +8,7 @@
 
 mod backend;
 mod button;
+mod commands;
 mod completion;
 mod definition;
 mod document;
