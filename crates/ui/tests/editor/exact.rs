@@ -437,6 +437,13 @@ fn the_other_bracket_can_be_far_away() {
     let near = "a;\n".repeat(5_000);
     check(Rust, &format!("b {{\n{near}  |"), &["", "}"], &format!("b {{\n{near}}}|"));
     check(Rust, &format!("b {{\n{far}  |"), &["", "}"], &format!("b {{\n{far}  }}|"));
+    // Several carets share the search. What the first one does not need is for the second one, but not more.
+    check(Rust, &format!("|\nb {{\n{near}{near}  |"), &["", "}"], &format!("}}|\nb {{\n{near}{near}}}|"));
+    let both = |line| format!("b {{\n{near}{line}\nc {{\n{near}{near}{line}");
+    check(Rust, &both("  |"), &["", "}"], &format!("b {{\n{near}}}|\nc {{\n{near}{near}  }}|"));
+    let comment = |line| format!("{line};\n/*\n{near}{near}{line}");
+    check(Rust, &comment("a |"), &["", "("], &format!("a (|);\n/*\n{near}{near}a (|)"));
+    check(Rust, &format!("/*\n{near}{near}a |"), &["", "("], &format!("/*\n{near}{near}a (|"));
 
     let lines = "x = 1\n".repeat(10_000);
     check(Python, &format!("y = foo(bar(1|)\n{lines}"), &["", ")"], &format!("y = foo(bar(1)|)\n{lines}"));

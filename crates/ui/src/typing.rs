@@ -415,13 +415,13 @@ impl Highlighter {
     /// nothing like it in the tree.
     fn is_behind_loose_start(&self, buffer: &Buffer, caret: usize) -> bool {
         let before: String = near(buffer, caret).collect();
-        let is_code = |behind: usize| self.is_code(caret - behind);
-        // From the caret to the left, so each start is written the other way round.
+        // From the caret to the left, so each start is written the other way round. What is right behind it says whether it has an end.
+        let is_loose = |(behind, _): (usize, &str)| self.is_code(caret - behind);
         let has_comments = !matches!(self.language, Language::Python | Language::Html | Language::Zig);
-        let is_string = |quote: &usize| before[quote + 1..].trim_start_matches('#').starts_with('r');
-        has_comments && before.match_indices("*/").any(|(star, _)| is_code(star + 2))
+        let is_string = |start: usize| before[start + 1..].trim_start_matches('#').starts_with('r');
+        has_comments && before.match_indices("*/").any(is_loose)
             || self.language == Language::Rust
-                && before.match_indices("\"#").map(|(quote, _)| quote).filter(is_string).any(|quote| is_code(quote + 1))
+                && before.match_indices("\"#").any(|found| is_string(found.0) && is_loose(found))
     }
 
     /// Whether a string begins before the caret in its line and has no end.

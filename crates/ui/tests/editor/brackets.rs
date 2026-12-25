@@ -240,7 +240,13 @@ fn nothing_is_closed_in_a_comment() {
             }
         }
     }
-    for (language, before) in [(JavaScript, "/* a |\nb"), (Css, "/* a |"), (Rust, "/*\na |\n"), (C, "b; /* a |\nb")] {
+    for (language, before) in [
+        (JavaScript, "/* a |\nb"),
+        (JavaScript, "a; /*|\nb"),
+        (Css, "/* a |"),
+        (Rust, "/*\na |\n"),
+        (C, "b; /* a |\nb"),
+    ] {
         check(language, "(", before, &before.replace('|', "(|"));
     }
     check(Python, "(", "a = b /*c |\n", "a = b /*c (|)\n");
@@ -288,6 +294,7 @@ fn backspace_takes_an_empty_pair() {
     check(Rust, "backspace", "a(|}\n", "a|}\n");
     check(Rust, "backspace", "a(|b)\n", "a|b)\n");
     check(Rust, "backspace", "|()\n", "|()\n");
+    check(Python, "backspace", "#|#\n", "|#\n");
     Screen::open("(|)").press("backspace").shows("|)");
 }
 
