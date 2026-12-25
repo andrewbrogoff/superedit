@@ -24,9 +24,9 @@ Since 2026-12-24 there are six phases. [plan.md](plan.md) says what comes in eac
 
 ### What superedit promises its users
 - Nothing from a folder runs until the user has trusted that folder. The answer is remembered, so a trusted folder starts its tools again when it is opened,
-  and language servers can run its build scripts. The user can take the trust back. Only the user decides, never an agent, a tool or a file in the folder.
+  and those tools can run its build scripts and fetch the packages it names. The user can take the trust back. Only the user decides, never an agent, a tool or a file in the folder.
 - It never sounds more certain than its evidence. "Not checked" is an honest answer, and an empty list of problems says which tools have looked.
-- None of the user's code or text leaves the computer without the user knowing. superedit downloads nothing by itself: no tool, no model and no update.
+- None of the user's code or text leaves the computer without the user knowing. superedit itself downloads nothing unasked: no tool, no model and no update.
   There is no account.
 - It does not interrupt while the user types, and checks never slow typing down.
 - AI suggests, tools prove, the user decides. Everything in the editor works without AI, and what an AI thinks never counts as proof.
@@ -73,8 +73,7 @@ and reports fields the JS uses that the API does not return. Go ahead with the i
 - Syntax highlighting is required.
 
 ### Owner decisions (2026-12-23)
-- If the backend is force-killed while debugging, the debugged program is ended too, by its process ID. That is for programs that superedit started.
-  Once it can attach to a program that runs already, that one is left running.
+- If the backend is force-killed while debugging, the debugged program is ended too, by its process ID.
 - Unstaging uses a diff that Git itself reverses, so staging and unstaging share one code path.
 - The repo is public. Every push to a PR and to main is tested on Linux, macOS and Windows.
 - macOS means macOS 26 and Ubuntu means 26.04, each tested on both ARM and Intel processors.
