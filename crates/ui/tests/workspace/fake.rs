@@ -68,6 +68,8 @@ pub struct Repo {
     pub changed_lines: BTreeMap<String, Vec<LineChange>>,
     /// What changed in each file, by its path and whether that is staged.
     pub diffs: BTreeMap<(String, bool), Vec<Hunk>>,
+    /// The messages of all commits.
+    pub commits: Vec<String>,
     /// Git says this to everything.
     pub failure: Option<Failure>,
 }
@@ -445,7 +447,12 @@ impl Repo {
                 from.take_if(|_| is_empty);
                 Ok(Response::Done)
             }
-            other => panic!("nothing asks for this yet: {other:?}"),
+            GitRequest::Commit { message } => {
+                self.files.iter_mut().for_each(|file| file.staged = None);
+                self.files.retain(|file| file.unstaged.is_some());
+                self.commits.push(message);
+                Ok(Response::Committed { id: "1a2b3c4d5e6f".into() })
+            }
         }
     }
 

@@ -100,6 +100,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::files_panel))
             .on_action(cx.listener(Self::changes_panel))
             .on_action(cx.listener(Self::problems_panel))
+            .on_action(cx.listener(Self::write_message))
             .on_action(cx.listener(Self::next_problem))
             .on_action(cx.listener(Self::previous_problem))
             .on_action(cx.listener(Self::show_problem))
@@ -133,7 +134,10 @@ impl Render for Workspace {
                                     .children(self.render_panel(window, cx))
                                     .child(self.render_documents(window, cx)),
                             )
-                            .when(self.problems.is_shown, |column| column.child(self.render_problems(window, cx))),
+                            .children(self.output.as_ref().map(|output| self.render_output(output, window, cx)))
+                            .when(self.problems.is_shown && self.output.is_none(), |column| {
+                                column.child(self.render_problems(window, cx))
+                            }),
                     ),
             )
             .child(self.render_notices(cx))

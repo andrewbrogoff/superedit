@@ -96,6 +96,11 @@ impl Changes {
         Some(self.rows.iter().position(is_same).unwrap_or(next))
     }
 
+    /// How many files are on a side.
+    pub fn count(&self, side: Side) -> usize {
+        self.rows.iter().filter(|row| row.side == side && row.path().is_some()).count()
+    }
+
     fn choose(&mut self, index: usize) {
         if index < self.rows.len() {
             self.chosen = Some(index);

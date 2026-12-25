@@ -8,6 +8,7 @@ mod buttons;
 mod changed_files;
 mod changes;
 mod closing;
+mod commit;
 mod completion;
 mod definition;
 mod differences;

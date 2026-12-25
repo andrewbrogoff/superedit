@@ -8,7 +8,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
     point, px, rgb, size,
 };
-use protocol::{ChangeKind, Completion, Diagnostic, Event, FileStatus, Response, Severity, Side, TextEdit};
+use protocol::{ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Response, Severity, Side, TextEdit};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -74,6 +74,9 @@ impl Window {
                 "alt-insert" if cfg!(target_os = "macos") => "cmd-n",
                 "alt-1" if cfg!(windows) => "alt-1->1", // The one above the letters has a character there.
                 "ctrl-a" if cfg!(target_os = "macos") => "cmd-a",
+                "ctrl-k" if cfg!(target_os = "macos") => "cmd-k",
+                "ctrl-f4" if cfg!(target_os = "macos") => "cmd-w",
+                "ctrl-enter" if cfg!(target_os = "macos") => "cmd-enter",
                 _ => key,
             };
             self.studio.take_picture(self.handle); // Keys go to what was drawn last.
@@ -110,6 +113,15 @@ impl Window {
         let keystroke = Keystroke::parse("enter").unwrap();
         self.send(KeyUpEvent { keystroke });
         self.fake.work_with(|| self.studio.cx.run_until_parked());
+    }
+
+    /// Commits what is staged, which a hook does not let through.
+    fn fail_to_commit(&mut self) {
+        self.press("ctrl-k x");
+        self.fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("a.rs: too long".into()));
+        self.press("ctrl-enter");
+        self.fake.state().repo.as_mut().unwrap().failure = None;
+        self.settle();
     }
 
     /// Trusts the folder, opens a file and shows what could be typed there.
@@ -205,10 +217,27 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     window.trust();
     window.settle();
     window.press("alt-0 down down down down");
-    window.is_easy_to_read(&["main", "Staged", "0.rs", "src", "A", "M", "D", "!"]);
+    window.is_easy_to_read(&[
+        "main",
+        "Staged",
+        "0.rs",
+        "src",
+        "A",
+        "M",
+        "D",
+        "!",
+        "Message",
+        "Nothing is staged",
+        "Stage all",
+    ]);
     window.press("enter");
     window.settle();
     window.is_easy_to_read(&["Change 1 of 2, line 1", "Stage file", "Open file", "+", "-"]);
+    window.press("space");
+    window.settle();
+    window.press("ctrl-f4");
+    window.fail_to_commit();
+    window.is_easy_to_read(&["The commit was not made", "too long", "Copy", "Commit"]);
 }
 
 /// Three dots stand for the folders that have no room.

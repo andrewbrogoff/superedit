@@ -15,6 +15,8 @@ pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
 pub(crate) const PROBLEMS: &str = "Problems";
 pub(crate) const CHANGES: &str = "Changes";
+pub(crate) const COMMIT: &str = "Commit";
+pub(crate) const OUTPUT: &str = "Output";
 pub(crate) const DIFFERENCES: &str = "Differences";
 // Around the document while there is a small window at the caret. The document still has the focus then.
 pub(crate) const POPUP: &str = "Popup";
@@ -29,7 +31,7 @@ actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel])
 actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
-actions!(git, [ChangesPanel, StageSelected]);
+actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
@@ -90,7 +92,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    for panel in [TREE, PROBLEMS, CHANGES] {
+    for panel in [TREE, PROBLEMS, CHANGES, OUTPUT] {
         bind_in(panel, "up", SelectAbove, cx);
         bind_in(panel, "down", SelectBelow, cx);
         bind_in(panel, "enter", OpenSelected, cx);
@@ -108,6 +110,13 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(TREE, "right", OpenFolder, cx);
     bind_in(TREE, "left", CloseFolder, cx);
     bind_in(CHANGES, "space", StageSelected, cx);
+    bind_in(CHANGES, "secondary-enter", MakeCommit, cx);
+    bind_in(COMMIT, "secondary-enter", MakeCommit, cx);
+    // Nobody needs a tab in a commit message, and there is no other way to its button.
+    let in_message = format!("{COMMIT} > {EDITOR}");
+    bind_in(&in_message, "tab", NextButton, cx);
+    bind_in(&in_message, "shift-tab", PreviousButton, cx);
+    bind_in(&in_message, "escape", LeavePanel, cx);
 
     bind_in(DIFFERENCES, "up", SelectAbove, cx);
     bind_in(DIFFERENCES, "down", SelectBelow, cx);
@@ -245,6 +254,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);
     }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
+    bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);
     bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
     bind_in(WORKSPACE, "shift-f2", PreviousProblem, cx);

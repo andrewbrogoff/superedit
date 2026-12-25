@@ -10,6 +10,7 @@
 
 use crate::backend::{Asked, Backend};
 use crate::changes::Changes;
+use crate::commit::{Commit, kept_message};
 use crate::completion::Wishes;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Typed};
@@ -17,6 +18,7 @@ use crate::git::Git;
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
+use crate::output::Output;
 use crate::panel::FIRST_HEIGHT;
 use crate::popup::Popup;
 use crate::problems::Problems;
@@ -55,6 +57,9 @@ pub struct Workspace {
     pub(crate) problems: Problems,
     pub(crate) git: Git,
     pub(crate) changes: Changes,
+    pub(crate) commit: Commit,
+    /// Shown instead of the problems, as long as it is there.
+    pub(crate) output: Option<Output>,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -155,6 +160,8 @@ impl Workspace {
             problems: Problems::new(cx),
             git: Git::default(),
             changes: Changes::new(cx),
+            commit: Commit::new("", cx),
+            output: None,
             lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
@@ -209,6 +216,7 @@ impl Workspace {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
         self.tree.root = folder.clone();
+        self.commit = Commit::new(&kept_message(&self.state_dir, &folder), cx);
         let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
         self.store = Some(store.clone());
         window.set_window_title(&self.window_title());

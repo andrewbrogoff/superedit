@@ -68,7 +68,8 @@ impl Workspace {
             .on_click(cx.listener(|workspace, _, window, cx| workspace.files_panel(&FilesPanel, window, cx)));
         let changes = stripe_button("changes", "Changes", &ChangesPanel, PLUS_MINUS, self.changes.is_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.changes_panel(&ChangesPanel, window, cx)));
-        let problems = stripe_button("problems", "Problems", &ProblemsPanel, WARNING, self.problems.is_shown, cx)
+        let are_problems_shown = self.problems.is_shown && self.output.is_none();
+        let problems = stripe_button("problems", "Problems", &ProblemsPanel, WARNING, are_problems_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.problems_panel(&ProblemsPanel, window, cx)));
         let stripe = div().w(STRIPE).flex_none().flex().flex_col().justify_between().items_center().py(px(6.0));
         stripe
@@ -106,8 +107,10 @@ impl Workspace {
                 workspace.tree.width = within_limits(event.event.position.x - STRIPE, window);
                 cx.notify();
             }));
+        let commit = if self.changes.is_shown { self.render_commit(window, cx) } else { None };
         let panel = div()
             .debug_selector(|| "panel".into())
+            .on_action(cx.listener(Self::commit))
             .relative()
             .w(width)
             .flex_none()
@@ -117,6 +120,7 @@ impl Workspace {
             .border_color(rgb(theme.border))
             .child(head.child(title).children(new_file))
             .child(if self.tree.is_shown { self.render_tree(cx) } else { self.render_changes(cx) })
+            .children(commit)
             .child(edge);
         Some(panel)
     }

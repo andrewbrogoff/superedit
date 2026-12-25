@@ -1,0 +1,297 @@
+//! Committing: the message, which never gets lost, and what the window says while Git works, after a commit and after a failure.
+
+use crate::fake::{Fake, Repo, path};
+use crate::screen::{Screen, empty_folder};
+use protocol::ChangeKind::{Added, Modified};
+use protocol::{Event, Failure, FileStatus};
+use std::fs;
+
+/// A repository with one staged file and another one that is not.
+fn repo() -> Repo {
+    let staged = FileStatus { path: path("a"), staged: Some(Modified), unstaged: None };
+    let other = FileStatus { path: path("b"), staged: None, unstaged: Some(Modified) };
+    Repo { branch: "main".into(), files: vec![staged, other], ..Repo::default() }
+}
+
+fn open(repo: Repo) -> (Fake, Screen) {
+    let fake = Fake::with_files(&[("a", "a"), ("b", "b")]);
+    fake.state().repo = Some(repo);
+    let mut screen = fake.open(&empty_folder("commit"));
+    fake.settle(&mut screen);
+    (fake, screen)
+}
+
+fn commits(fake: &Fake) -> Vec<String> {
+    fake.state().repo.as_ref().unwrap().commits.clone()
+}
+
+/// What is in the field.
+#[track_caller]
+fn message(screen: &mut Screen, expected: &str) {
+    assert!(screen.sees(&format!("commit message:{expected}")), "not {expected:?}");
+}
+
+#[test]
+fn a_message_is_written_and_what_is_staged_is_committed() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("Fix").press("enter").type_text("More").press("ctrl-enter");
+    assert!(screen.sees("work:Committing… 0 s"));
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["Fix\nMore"]);
+    message(&mut screen, "");
+    assert!(screen.sees("group:Staged:0") && screen.sees("change:Changes:b:M"));
+    assert!(screen.sees("work:Committed 1a2b3c4"));
+    screen.wait(7000);
+    assert!(screen.sees("work:Committed 1a2b3c4"));
+    screen.wait(1000);
+    assert!(!screen.sees("work:Committed 1a2b3c4"));
+    // It is still there to be used again.
+    screen.press("ctrl-z");
+    message(&mut screen, "Fix\nMore");
+}
+
+#[test]
+fn the_button_and_the_key_in_the_list_commit_too() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("one").press("tab").press_button();
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["one"]);
+    screen.press("ctrl-k").type_text("two").click("button:Stage all");
+    fake.settle(&mut screen);
+    screen.click("button:Commit");
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["one", "two"]);
+    fake.change_repo(&mut screen, |own| own.files = repo().files);
+    screen.press("ctrl-k").type_text("three").press("shift-tab down");
+    assert!(screen.sees("keyboard:group:Staged:1"));
+    screen.press("ctrl-enter");
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["one", "two", "three"]);
+}
+
+#[test]
+fn without_a_message_the_keyboard_goes_there() {
+    let (fake, mut screen) = open(repo());
+    screen.press("alt-0").click("button:Commit").type_text(" ").press("ctrl-enter");
+    fake.settle(&mut screen);
+    assert!(commits(&fake).is_empty());
+    message(&mut screen, " ");
+}
+
+#[test]
+fn with_nothing_staged_it_offers_to_stage_everything() {
+    let (fake, mut screen) = open(repo());
+    fake.change_repo(&mut screen, |repo| repo.files.remove(0).staged = None);
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+    fake.settle(&mut screen);
+    assert!(commits(&fake).is_empty());
+    assert!(screen.sees("commit says:Nothing is staged for a commit yet.") && !screen.sees("button:Commit"));
+    screen.press("tab").press_button();
+    fake.settle(&mut screen);
+    assert!(screen.sees("change:Staged:b:M") && !screen.sees("button:Stage all"));
+    screen.press("ctrl-k ctrl-enter");
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["message"]);
+    assert!(!screen.sees("button:Stage all"), "there is nothing left");
+}
+
+/// A hook can take minutes.
+#[test]
+fn while_a_commit_is_under_way_the_window_works_on_and_says_how_long() {
+    let (fake, mut screen) = open(repo());
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("first").press("ctrl-enter ctrl-enter");
+    screen.wait(2000);
+    assert!(screen.sees("work:Committing… 2 s") && screen.sees("commit says:Committing… 2 s"));
+    assert!(!screen.sees("button:Commit"));
+    screen.wait(60_000);
+    let hint = ". A hook may still be running, or a password is asked for in another window.";
+    assert!(screen.sees(&format!("commit says:Committing… 62 s{hint}")));
+    screen.type_text(" and next");
+    screen.press("alt-1").double_click("tree:b");
+    fake.work(&mut screen);
+    screen.type_text("1").shows("1b");
+    fake.state().git_waits = false;
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["first"], "once, and with the text from then");
+    screen.press("alt-0");
+    message(&mut screen, "first and next");
+}
+
+#[test]
+fn what_a_hook_says_is_shown_and_the_message_stays() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+    let said = "\u{1b}[31mlint\u{1b}[0m: a:1\r\n\ttoo long";
+    fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed(said.into()));
+    fake.take_messages();
+    fake.do_git_work();
+    fake.state().repo.as_mut().unwrap().failure = None;
+    fake.settle(&mut screen);
+    let shown = "[31mlint[0m: a:1\n\ttoo long";
+    assert!(screen.sees("output:The commit was not made") && screen.sees(&format!("output says:{shown}")));
+    message(&mut screen, "message");
+    screen.type_text("!");
+    message(&mut screen, "message!");
+    screen.click("button:Copy");
+    let copied = screen.cx.update(|_, cx| cx.read_from_clipboard()).unwrap().text();
+    assert_eq!(copied.as_deref(), Some(shown));
+
+    // The next try takes it away.
+    screen.press("ctrl-k ctrl-enter");
+    assert!(!screen.sees("output:The commit was not made"));
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["message!"]);
+    screen.check_keyboard();
+}
+
+/// Lets a commit fail with this text, while the problems are open.
+fn fail(said: &str) -> (Fake, Screen) {
+    let (fake, mut screen) = open(repo());
+    screen.press("alt-6 ctrl-k").type_text("message").press("ctrl-enter");
+    fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed(said.into()));
+    fake.settle(&mut screen);
+    (fake, screen)
+}
+
+#[test]
+fn the_output_takes_the_place_of_the_problems_until_it_is_closed() {
+    let (_, mut screen) = fail("no");
+    assert!(screen.sees("output says:no") && !screen.sees("problems:0"));
+    screen.click("button:Close");
+    assert!(!screen.sees("output says:no") && screen.sees("problems:0"));
+    screen.check_keyboard();
+    let (_, mut screen) = fail("no");
+    screen.press("alt-6");
+    assert!(!screen.sees("output says:no") && screen.sees("problems:0"));
+    let (_, mut screen) = fail("no");
+    screen.click("output").press("escape alt-1");
+    assert!(screen.sees("output says:no"));
+    screen.click("output").press("shift-escape");
+    assert!(!screen.sees("output says:no"));
+    screen.check_keyboard();
+}
+
+#[test]
+fn a_long_output_is_cut_and_scrolls_with_the_keyboard() {
+    let all: String = (0..5000).map(|number| format!("{number}\n")).collect();
+    let (_, mut screen) = fail(&all);
+    let shown = format!("output says:… only the end is shown\n{}", &all[all.len() - 1 - 20_000..]);
+    // Git's own spaces at the end are not taken off here.
+    assert!(screen.sees(&shown));
+    let short: String = (0..100).map(|number| format!("{number}\n")).collect();
+    let (_, mut screen) = fail(&short);
+    let place = format!("output says:{short}");
+    screen.click("output");
+    let start = screen.place(&place).unwrap().y;
+    let mut moved = |keys| (start - screen.press(keys).place(&place).unwrap().y).as_f32();
+    assert_eq!(moved("up"), 0.0);
+    assert_eq!(moved("down down down"), 60.0);
+    assert_eq!(moved("up"), 40.0);
+}
+
+#[test]
+fn a_backend_that_ends_meanwhile_leaves_the_message_and_says_what_is_not_known() {
+    let (fake, mut screen) = open(repo());
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+    fake.take_messages();
+    fake.end(&mut screen);
+    fake.state().git_waits = false;
+    fake.settle(&mut screen);
+    let text = "Nobody knows whether the commit was made, because the backend ended meanwhile. \
+        If its files are still staged, it was not.";
+    assert!(screen.sees(&format!("notice:{text}")));
+    message(&mut screen, "message");
+    screen.press("ctrl-enter");
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["message"]);
+}
+
+#[test]
+fn the_message_is_there_after_the_panel_the_window_or_the_program_was_closed() {
+    let state_dir = empty_folder("commit");
+    let fake = Fake::with_files(&[("a", "a")]);
+    fake.state().repo = Some(repo());
+    let mut screen = fake.open(&state_dir);
+    screen.press("ctrl-k").type_text("half a mess").press("shift-escape alt-0 alt-0 alt-1 ctrl-k").type_text("age");
+    message(&mut screen, "half a message");
+    screen.kill();
+    let mut other = Screen::open(fake.connect(), &state_dir, &path("folder"));
+    other.click("button:Trust").press("ctrl-k");
+    message(&mut other, "");
+    other.kill();
+    let mut screen = fake.open(&state_dir);
+    screen.press("alt-0");
+    message(&mut screen, "half a message");
+
+    fake.settle(&mut screen);
+    screen.press("ctrl-k ctrl-end").type_text("!").press("ctrl-enter");
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["half a message!"]);
+    screen.kill();
+    message(fake.open(&state_dir).press("alt-0"), "");
+}
+
+#[test]
+fn it_is_said_if_a_message_cannot_be_kept() {
+    let state_dir = empty_folder("commit");
+    let fake = Fake::with_files(&[]);
+    let mut screen = fake.open(&state_dir);
+    fs::create_dir(state_dir.join("commit-messages.json")).unwrap();
+    screen.press("ctrl-k").type_text("a");
+    assert!(screen.sees("button:Dismiss"));
+    message(&mut screen, "a");
+}
+
+/// The field is no place for a commit without Git. But it is never taken away from someone who writes.
+#[test]
+fn without_a_repository_there_is_no_message_unless_it_is_in_use() {
+    let fake = Fake::with_files(&[("a", "a")]);
+    let mut screen = fake.open(&empty_folder("commit"));
+    fake.settle(&mut screen);
+    screen.press("ctrl-k");
+    assert!(screen.sees("changes") && !screen.sees("commit message:"));
+    screen.check_keyboard();
+
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k");
+    let fail = |repo: &mut Repo| repo.failure = Some(Failure::Failed("no".into()));
+    fake.change_repo(&mut screen, fail);
+    screen.type_text("still here");
+    message(&mut screen, "still here");
+    screen.press("escape");
+    message(&mut screen, "still here");
+}
+
+#[test]
+fn unsaved_text_is_not_in_a_commit_and_that_is_said() {
+    let (fake, mut screen) = open(repo());
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    screen.type_text("1").press("ctrl-k");
+    assert!(screen.sees("commit says:a has changes that are not saved. They will not be in it."));
+    screen.press("alt-1").double_click("tree:b");
+    fake.work(&mut screen);
+    screen.type_text("1").press("alt-0");
+    assert!(screen.sees("commit says:2 files have changes that are not saved. They will not be in it."));
+}
+
+/// Agents stage and commit at any time.
+#[test]
+fn the_button_follows_what_others_stage() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("message");
+    fake.change_repo(&mut screen, |repo| repo.files.clear());
+    assert!(screen.sees("changes say:Nothing has changed since the last commit."));
+    screen.press("ctrl-enter");
+    fake.change_repo(&mut screen, |repo| {
+        repo.files = vec![FileStatus { path: path("new"), staged: Some(Added), unstaged: None }];
+    });
+    fake.say(Event::GitChanged, &mut screen);
+    fake.settle(&mut screen);
+    assert!(commits(&fake).is_empty());
+    screen.press("ctrl-enter");
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["message"]);
+}
