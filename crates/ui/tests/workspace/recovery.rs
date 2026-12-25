@@ -5,6 +5,7 @@ use crate::screen::{Screen, empty_folder};
 use gpui::Keystroke;
 use protocol::ToBackend;
 use std::fs;
+use std::path::{Path, PathBuf};
 
 #[test]
 fn unsaved_text_comes_back_with_everything_that_was_done_to_it() {
@@ -136,24 +137,28 @@ fn without_a_journal_typing_goes_on_and_the_warning_ends_when_it_works_again() {
     fake.work(&mut screen);
     assert!(!screen.sees(&warning), "there is nothing to lose yet");
     screen.type_text("1").type_text("2").shows("12a");
-    assert!(screen.sees(&warning));
+    screen.wait_until_sees(&warning, true);
     screen.wait(10_000);
     assert!(screen.sees(&warning));
 
     fs::remove_file(&state_dir).unwrap();
-    screen.wait(1_000).type_text("3").wait(1_000);
-    assert!(!screen.sees(&warning), "typing must not put this off");
+    let start = std::time::Instant::now();
+    while screen.type_text("3").wait(1_000).sees(&warning) {
+        assert!(start.elapsed().as_secs() < 60, "typing must not put this off");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let text = screen.text();
     screen.kill();
-    fake.open(&state_dir).shows("123a");
+    fake.open(&state_dir).shows(&text);
 }
 
 /// The warning about the journal of `a` while a file is at `state_dir`, with the reason that the system gives.
-fn warning(state_dir: &std::path::Path) -> String {
+fn warning(state_dir: &Path) -> String {
     let reason = fs::create_dir_all(state_dir.join("journals")).unwrap_err();
     format!("notice:A crash would lose the unsaved text of a: {reason}")
 }
 
-/// As when the disk of the journals fails for a while. The journal is told by its thread, which works about once a second.
+/// As when the disk of the journals fails for a while. Nothing is typed meanwhile, so the window must find out by itself.
 #[cfg(unix)]
 #[test]
 fn a_journal_that_fails_later_starts_again() {
@@ -163,26 +168,99 @@ fn a_journal_that_fails_later_starts_again() {
     screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.type_text("1");
-    let folder = fs::read_dir(state_dir.join("journals")).unwrap().map(|entry| entry.unwrap().path());
-    let folder = folder.into_iter().find(|path| path.is_dir()).unwrap();
+    let folder = only_journal(&state_dir);
     fs::rename(&folder, state_dir.join("away")).unwrap();
-    let reason = "notice:A crash would lose the unsaved text of a: the last edits could not be put on the disk";
-    let start = std::time::Instant::now();
-    while !screen.sees(reason) {
-        assert!(start.elapsed().as_secs() < 60);
-        screen.type_text("2");
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    screen.wait(2_000);
+    screen.type_text("2");
     let missing = fs::File::open(&folder).unwrap_err();
-    assert!(screen.sees(&format!("notice:A crash would lose the unsaved text of a: {missing}")));
+    // First the sync fails, and then every new start, until the folder is back.
+    let warning = format!("notice:A crash would lose the unsaved text of a: {missing}");
+    screen.wait_until_sees(&warning, true);
     fs::rename(state_dir.join("away"), &folder).unwrap();
-    screen.wait(2_000);
-    assert!(!screen.sees(&format!("notice:A crash would lose the unsaved text of a: {missing}")));
+    screen.wait_until_sees(&warning, false);
     screen.type_text("3");
-    let text = screen.text();
     screen.kill();
-    fake.open(&state_dir).shows(&text);
+    fake.open(&state_dir).shows("123");
+}
+
+/// The folder of the only journal, once its first file is there.
+fn only_journal(state_dir: &Path) -> PathBuf {
+    let start = std::time::Instant::now();
+    loop {
+        assert!(start.elapsed().as_secs() < 60, "there is no journal");
+        let folders = fs::read_dir(state_dir.join("journals")).unwrap().map(|entry| entry.unwrap().path());
+        if let Some(folder) = folders.into_iter().find(|folder| folder.join("0").exists()) {
+            return folder;
+        }
+    }
+}
+
+/// Puts a pipe that nobody reads where the only journal will have its next file. That is a disk that is stuck. A journal gets another
+/// file when something was typed during a save. Windows has no such pipes.
+pub fn make_stuck(state_dir: &Path) -> PathBuf {
+    let pipe = only_journal(state_dir).join("1");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    pipe
+}
+
+/// Opens a window whose disk is stuck, with the texts `12a` and `b`. Returns the pipe too.
+#[cfg(unix)]
+fn open_stuck(state_dir: &Path) -> (Fake, Screen, PathBuf) {
+    let fake = Fake::with_files(&[("a", "a"), ("b", "b")]);
+    let mut screen = fake.open(state_dir);
+    for name in ["tree:b", "tree:a"] {
+        screen.double_click(name);
+        fake.work(&mut screen);
+    }
+    screen.type_text("1");
+    let pipe = make_stuck(state_dir);
+    screen.press("ctrl-s").type_text("2");
+    fake.work(&mut screen);
+    (fake, screen, pipe)
+}
+
+#[cfg(unix)]
+#[test]
+fn typing_goes_on_while_the_disk_is_stuck_and_everything_is_written_later() {
+    let state_dir = empty_folder("recovery");
+    let (fake, mut screen, pipe) = open_stuck(&state_dir);
+    let warnings =
+        ["a", "b"].map(|name| format!("notice:A crash would lose the unsaved text of {name}: the disk takes too long"));
+    screen.type_text("3").shows("123a").click("tab:b").type_text("1").shows("1b");
+    for warning in &warnings {
+        screen.wait_until_sees(warning, true);
+    }
+    screen.type_text("2").shows("12b").press("ctrl-s");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("b").unwrap(), "12b", "saving does not need the journal");
+    assert!(screen.sees(&warnings[0]) && !screen.sees(&warnings[1]));
+    screen.type_text("3").shows("123b");
+    screen.wait_until_sees(&warnings[1], true);
+
+    // The disk goes on.
+    let reader = std::thread::spawn(move || fs::read_to_string(pipe).unwrap());
+    for warning in &warnings {
+        screen.wait_until_sees(warning, false);
+    }
+    // What went through a pipe cannot be synced, so that journal starts once more.
+    let last = "notice:A crash would lose the unsaved text of a: the last edits could not be put on the disk";
+    screen.wait_until_sees(last, true);
+    screen.wait_until_sees(last, false);
+    assert_eq!(reader.join().unwrap().lines().count(), 2, "the whole text, and the letter after it");
+    screen.kill();
+    let mut texts = fake.open(&state_dir).texts();
+    texts.sort();
+    assert_eq!(texts, ["123a", "123b"]);
+}
+
+/// It waits for a while, and then it must end all the same.
+#[cfg(unix)]
+#[test]
+fn a_window_closes_even_if_the_disk_is_stuck() {
+    let (_, screen, _) = open_stuck(&empty_folder("recovery"));
+    let start = std::time::Instant::now();
+    screen.kill();
+    let time = start.elapsed().as_secs();
+    assert!((5..60).contains(&time), "it took {time} seconds");
 }
 
 #[test]
@@ -211,16 +289,15 @@ fn the_journal_of_a_deleted_file_is_tried_again() {
     fake.work(&mut screen);
     fake.write("a", None);
     fake.work(&mut screen);
-    assert!(screen.sees(&warning));
+    screen.wait_until_sees(&warning, true);
     fs::remove_file(&state_dir).unwrap();
-    screen.wait(2_000);
-    assert!(!screen.sees(&warning));
+    screen.wait_until_sees(&warning, false);
     screen.kill();
     fake.open(&state_dir).shows("a");
 }
 
 /// Two windows die that had the same file open. They leave `1fn` and `2fn`.
-fn edit_twice(state_dir: &std::path::Path) {
+fn edit_twice(state_dir: &Path) {
     let windows = ["1", "2"].map(|letter| {
         let fake = Fake::with_files(&[("a.rs", "fn")]);
         let mut screen = fake.open(state_dir);
@@ -311,8 +388,8 @@ fn the_new_journal_of_a_second_text_is_tried_again() {
     let fake = Fake::default();
     fake.state().cannot_start = true;
     let mut screen = fake.open(&state_dir);
-    allow(0o700);
     let warning = "notice:A crash would lose the unsaved text of Untitled: Permission denied (os error 13)";
-    assert!(screen.sees(warning));
-    assert!(!screen.wait(2_000).sees(warning));
+    screen.wait_until_sees(warning, true);
+    allow(0o700);
+    screen.wait_until_sees(warning, false);
 }

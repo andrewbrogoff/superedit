@@ -20,8 +20,12 @@ use ui::Workspace;
 /// Most screens show 60 pictures in a second, which leaves this long for each.
 const FRAME: Duration = Duration::from_millis(16);
 
-/// Types and saves many times. Returns the time that 95% of the keys did not exceed, from the key press to the finished drawing.
-fn measure(name: &str, text: &str) -> Duration {
+/// What no key may exceed in a document of 100,000 lines.
+const LONGEST: Duration = Duration::from_millis(100);
+
+/// Types and saves many times. Returns the time that 95% of the keys did not exceed, from the key press to the finished drawing, and
+/// the longest one. If `is_stuck`, the disk takes nothing of the journals all the while.
+fn measure(name: &str, text: &str, is_stuck: bool) -> (Duration, Duration) {
     let fake = Fake::with_files(&[("big.rs", text)]);
     let state_dir = empty_folder("speed");
     // Answers the question about trust. A release build has no names to click on.
@@ -30,10 +34,10 @@ fn measure(name: &str, text: &str) -> Duration {
     let mut cx = HeadlessAppContext::with_platform(platform.text_system(), Arc::new(()), || Ok(None));
     cx.update(ui::bind_keys);
     cx.update(|cx| ui::load_fonts(cx));
-    let connect = fake.connect();
+    let (connect, state) = (fake.connect(), state_dir.clone());
     let window = cx.open_window(size(px(1920.0), px(1200.0)), |window, cx| {
         gpui::AppContext::new(cx, |cx| {
-            let mut workspace = Workspace::new(connect, state_dir, window, cx);
+            let mut workspace = Workspace::new(connect, state, window, cx);
             workspace.open_folder(Path::new(FOLDER), window, cx);
             workspace
         })
@@ -43,24 +47,33 @@ fn measure(name: &str, text: &str) -> Duration {
     // Keys go to what was drawn last.
     cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
 
-    let mut press = |key: &'static str| {
-        let key = Keystroke::parse(key).unwrap();
+    // Presses keys so fast that nothing is answered in between, and returns how long that takes.
+    let mut press_all = |keys: &[&'static str]| {
         let start = Instant::now();
-        cx.update_window(window, |_, window, cx| {
-            window.dispatch_keystroke(key, cx);
-            window.draw(cx).clear(cx);
-        })
-        .unwrap();
+        for key in keys {
+            let key = Keystroke::parse(key).unwrap();
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_keystroke(key, cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        }
         let time = start.elapsed();
         cx.advance_clock(Duration::from_millis(60)); // Long enough for the text to be sent.
         fake.work_with(|| cx.run_until_parked());
         time
     };
-    press("down");
-    press("enter");
-    press("ctrl-end");
+    press_all(&["down"]);
+    press_all(&["enter"]);
+    press_all(&["ctrl-end"]);
+    if is_stuck {
+        press_all(&["/"]);
+        crate::recovery::make_stuck(&state_dir);
+        press_all(&["ctrl-s", "/"]);
+        fake.state().received.clear(); // Only the saves from here on count.
+    }
     // The first `x` after a save starts a journal, which writes the whole text. Saving copies the text twice.
-    let rounds: Vec<_> = (0..20).map(|_| ["x", "y", "enter", "z", "ctrl-s"].map(&mut press)).collect();
+    let rounds: Vec<_> = (0..20).map(|_| ["x", "y", "enter", "z", "ctrl-s"].map(|key| press_all(&[key]))).collect();
     let saved = fake.read("big.rs").unwrap();
     assert!(fake.saves().len() == 20 && saved.matches("xy\nz").count() == 20, "{}", &saved[text.len()..]);
     for (index, what) in ["first letter", "second letter", "Enter", "third letter", "save"].iter().enumerate() {
@@ -70,20 +83,32 @@ fn measure(name: &str, text: &str) -> Duration {
     }
     let mut times = rounds.concat();
     times.sort();
-    times[times.len() * 95 / 100]
+    (times[times.len() * 95 / 100], times[times.len() - 1])
+}
+
+fn a_hundred_thousand_lines() -> String {
+    include_str!("../../src/editor.rs").lines().cycle().take(100_000).flat_map(|line| [line, "\n"]).collect()
 }
 
 #[test]
 #[ignore = "needs a quiet computer and a release build"]
 fn a_hundred_thousand_lines_are_typed_and_saved_in_time() {
-    let lines = include_str!("../../src/editor.rs").lines().cycle().take(100_000);
-    assert!(measure("100,000 lines", &lines.flat_map(|line| [line, "\n"]).collect::<String>()) < FRAME);
+    let (most, slowest) = measure("100,000 lines", &a_hundred_thousand_lines(), false);
+    assert!(most < FRAME && slowest < LONGEST, "{most:?}, {slowest:?}");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn a_hundred_thousand_lines_are_typed_in_time_while_the_disk_is_stuck() {
+    let (most, slowest) = measure("100,000 lines, stuck disk", &a_hundred_thousand_lines(), true);
+    assert!(most < FRAME && slowest < LONGEST, "{most:?}, {slowest:?}");
 }
 
 #[test]
 #[ignore = "needs a quiet computer and a release build"]
 fn the_largest_document_stays_usable() {
     let line = "let a = \"b\";\n";
-    let most = measure("8 MiB", &line.repeat((8 * 1024 * 1024 - 1000) / line.len()));
+    let (most, _) = measure("8 MiB", &line.repeat((8 * 1024 * 1024 - 1000) / line.len()), false);
     assert!(most < 3 * FRAME, "{most:?}");
 }

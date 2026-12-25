@@ -5,11 +5,12 @@
 mod session;
 
 use journal::Journals;
-use session::{act, document};
+use session::{act, document, let_write};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::{env, fs};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{env, fs, thread};
 use text::Buffer;
 
 /// Tells the started process where its state folder is, and that it is not the test itself.
@@ -21,65 +22,99 @@ fn empty_folder(name: &str) -> PathBuf {
     folder
 }
 
+/// How long after an edit it must be safe from a crash, while the disk works. The machines in CI are shared.
+fn promise() -> Duration {
+    Duration::from_millis(if env::var_os("CI").is_some() { 100 } else { 50 })
+}
+
 /// The step that the user takes at some moment. It looks random, but it is the same in both processes.
-fn step(buffer: &mut Buffer, number: u32) -> Option<text::Change> {
-    let [action, detail, ..] = number.wrapping_mul(0x9E37_79B9).to_be_bytes();
+fn step(buffer: &mut Buffer, number: usize) -> Option<text::Change> {
+    let [action, detail, ..] = (number as u32).wrapping_mul(0x9E37_79B9).to_be_bytes();
     act(buffer, action, detail)
 }
 
-/// Types until it is killed, and says after each step that the edit was accepted.
+/// Types until it is killed. Says after each step when that was, and now and then that all steps so far must be safe.
 fn type_forever(state: &Path) {
-    let journals = Journals::new(state).unwrap();
+    let journals = Journals::new(state);
     let mut buffer = Buffer::new("").unwrap();
-    let mut journal = journals.create(&document(buffer.text())).unwrap();
-    for number in 0..u32::MAX {
+    let mut journal = journals.create(document(buffer.text()));
+    for number in 0..usize::MAX {
         if let Some(change) = step(&mut buffer, number) {
-            journal.append(&change).unwrap();
+            journal.append(&change);
         }
-        println!("\naccepted {number}");
+        println!("\ntyped {}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
         if number % 20 == 19 {
             // As after a save that newer edits have overtaken.
-            journal.replace(&document(buffer.text())).unwrap();
+            journal.replace(document(buffer.text()));
         }
+        if number % 50 == 49 {
+            let_write(&journals);
+            println!("\nwritten");
+        }
+        thread::sleep(Duration::from_millis(1));
     }
 }
 
+/// Lets a process type so many steps and kills it. Returns whether everything typed longer ago than [`promise`] came back.
+fn kill_after(steps: usize) -> bool {
+    let state = empty_folder("killed");
+    let mut child = Command::new(env::current_exe().unwrap())
+        .args(["--exact", "a_killed_process_loses_only_the_last_moment", "--nocapture"])
+        .env(STATE, &state)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // When each step was, and how many of them are known to be safe.
+    let (mut typed, mut written) = (Vec::new(), 0);
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map(Result::unwrap);
+    let mut note = |line: String, typed: &mut Vec<Duration>| {
+        if let Some(time) = line.strip_prefix("typed ") {
+            typed.push(Duration::from_nanos(time.parse().unwrap()));
+        } else if line == "written" {
+            written = typed.len();
+        }
+    };
+    while typed.len() < steps {
+        note(lines.next().expect("the process types until it is killed"), &mut typed);
+    }
+    let killed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    lines.for_each(|line| note(line, &mut typed));
+
+    let mut buffer = Buffer::new("").unwrap();
+    let mut texts = vec![buffer.text()];
+    // The last step was perhaps not said any more.
+    for number in 0..=typed.len() {
+        step(&mut buffer, number);
+        texts.push(buffer.text());
+    }
+    // Windows can take a moment to free the locks of a process that ended.
+    let lock = fs::File::options().write(true).open(only_journal(&state).join("lock")).unwrap();
+    lock.lock().unwrap();
+    lock.unlock().unwrap();
+    let (recovered, _journal) = Journals::new(&state).recover::<u64>("/project").unwrap().documents.remove(0);
+    let Some(safe) = texts.iter().rposition(|text| *text == recovered.text) else {
+        panic!("{:?} was never on the screen", recovered.text);
+    };
+    assert!(safe >= written, "{written} steps were written, and only {safe} came back");
+    let promised = typed.iter().filter(|time| **time + promise() < killed).count();
+    println!("killed after {} steps: {promised} were promised, and {safe} came back", typed.len());
+    safe >= promised
+}
+
+/// The promise is for a disk that works. Now and then a busy one is stuck for longer, so the best of three counts.
 #[test]
-fn a_killed_process_loses_no_accepted_edit() {
+fn a_killed_process_loses_only_the_last_moment() {
     if let Some(state) = env::var_os(STATE) {
         return type_forever(Path::new(&state));
     }
-    for steps_before_kill in [0, 1, 10, 19, 20, 100, 500, 1000] {
-        let state = empty_folder("killed");
-        let mut child = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "a_killed_process_loses_no_accepted_edit", "--nocapture"])
-            .env(STATE, &state)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        let mut accepted = lines.filter_map(|line| line.unwrap().strip_prefix("accepted ")?.parse::<u32>().ok());
-        let mut last = accepted.nth(steps_before_kill).expect("the process types until it is killed");
-
-        let journals = Journals::new(&state).unwrap();
-        let recovery = journals.recover::<u64>("/project").unwrap();
-        assert!(recovery.documents.is_empty() && recovery.damaged.is_empty(), "the process still has it open");
-        child.kill().unwrap();
-        child.wait().unwrap();
-        // It went on while we were busy.
-        last = accepted.last().unwrap_or(last);
-
-        let mut buffer = Buffer::new("").unwrap();
-        for number in 0..=last {
-            step(&mut buffer, number);
-        }
-        let accepted = buffer.text();
-        step(&mut buffer, last + 1);
-        let being_accepted = buffer.text();
-        // Windows can take a moment to free the locks of a process that ended.
-        fs::File::options().write(true).open(only_journal(&state).join("lock")).unwrap().lock().unwrap();
-        let (recovered, _journal) = journals.recover::<u64>("/project").unwrap().documents.remove(0);
-        assert!([accepted, being_accepted].contains(&recovered.text), "killed after step {last}");
+    for steps in [30, 70, 200, 500, 1000] {
+        assert!(
+            (0..3).any(|_| kill_after(steps)),
+            "after {steps} steps, text was lost that was older than {:?}",
+            promise()
+        );
     }
 }
 
@@ -92,51 +127,63 @@ fn only_journal(state: &Path) -> PathBuf {
 #[cfg(unix)]
 fn wait_for_sync(journals: &Journals, state: &Path) {
     let known = only_journal(state);
-    let mut journal = journals.create(&document(String::new())).unwrap();
-    journal.replace(&document(String::new())).unwrap();
+    let mut journal = journals.create(document(String::new()));
+    journal.replace(document(String::new()));
+    let_write(journals);
     let mut folders = fs::read_dir(state.join("journals")).unwrap().map(|entry| entry.unwrap().path());
     let replaced = folders.find(|path| *path != known).unwrap().join("0");
     while replaced.exists() {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(20));
     }
-    journal.delete().unwrap();
+    journal.delete();
 }
 
 /// The system refuses to let this process write files beyond a small size, much like a full disk.
 #[cfg(unix)]
 fn write_too_much(state: &Path) {
-    let journals = Journals::new(state).unwrap();
+    let journals = Journals::new(state);
     let huge = document("x".repeat(1 << 20));
-    assert!(journals.create(&huge).is_err());
-    assert_eq!(fs::read_dir(state.join("journals")).unwrap().count(), 0, "nothing useless may stay");
+    let refused = journals.create(huge.clone());
+    let_write(&journals);
+    assert!(refused.error().is_some() && refused.must_restart());
+    let folders = fs::read_dir(state.join("journals")).unwrap().filter(|entry| entry.as_ref().unwrap().path().is_dir());
+    assert_eq!(folders.count(), 0, "nothing useless may stay");
+    drop(refused);
 
     let mut buffer = Buffer::new("").unwrap();
-    let mut journal = journals.create(&document(String::new())).unwrap();
+    let mut journal = journals.create(document(String::new()));
     let mut type_word = |journal: &mut journal::Journal| {
-        let change = buffer.insert("word ", text::Group::New).unwrap();
-        (journal.append(&change), buffer.text())
+        journal.append(&buffer.insert("word ", text::Group::New).unwrap());
+        let_write(&journals);
+        buffer.text()
     };
-    type_word(&mut journal).0.unwrap();
+    type_word(&mut journal);
+    let size = |file: &str| fs::metadata(only_journal(state).join(file)).unwrap().len();
+    let before = size("0");
     // A failed replacement does not stop a journal that works.
-    assert!(journal.replace(&huge).is_err());
-    type_word(&mut journal).0.unwrap();
+    journal.replace(huge.clone());
+    let text = type_word(&mut journal);
+    assert!(journal.error().is_some() && size("0") > before);
+    journal.replace(document(text));
+    let_write(&journals);
+    assert_eq!(journal.error(), None);
     wait_for_sync(&journals, state);
     let mut on_disk = String::new();
     let unsaved = loop {
-        match type_word(&mut journal) {
-            (Ok(()), text) => on_disk = text,
-            (Err(_), text) => break text,
+        let text = type_word(&mut journal);
+        if journal.error().is_some() {
+            break text;
         }
+        on_disk = text;
     };
-    assert!(on_disk.len() > "word ".len());
+    assert!(on_disk.len() > "word ".len() && journal.must_restart());
 
-    // The user was told once. The journal must not go on after a gap, not even with a change that would fit.
-    let file = only_journal(state).join("0");
-    let size = fs::metadata(&file).unwrap().len();
-    type_word(&mut journal).0.unwrap();
-    assert!(journal.replace(&huge).is_err());
-    type_word(&mut journal).0.unwrap();
-    assert_eq!(fs::metadata(&file).unwrap().len(), size);
+    // The journal must not go on after a gap, not even with a change that would fit.
+    let full = size("1");
+    type_word(&mut journal);
+    journal.replace(huge);
+    type_word(&mut journal);
+    assert_eq!(size("1"), full);
     drop(journal);
     let mut recovery = journals.recover::<u64>("/project").unwrap();
     assert!(recovery.damaged.is_empty());
@@ -144,9 +191,13 @@ fn write_too_much(state: &Path) {
     assert_eq!(recovered.text, on_disk);
 
     // A complete new journal makes it work again.
-    while type_word(&mut journal).0.is_ok() {}
-    journal.replace(&document(unsaved.clone())).unwrap();
-    journal.append(&Buffer::new(&unsaved).unwrap().insert("again ", text::Group::New).unwrap()).unwrap();
+    while journal.error().is_none() {
+        type_word(&mut journal);
+    }
+    journal.replace(document(unsaved.clone()));
+    journal.append(&Buffer::new(&unsaved).unwrap().insert("again ", text::Group::New).unwrap());
+    let_write(&journals);
+    assert_eq!(journal.error(), None);
     drop(journal);
     let recovery = journals.recover::<u64>("/project").unwrap();
     assert_eq!(recovery.documents[0].0.text, format!("again {unsaved}"));
@@ -177,8 +228,8 @@ fn an_edit_that_cannot_be_written_stops_the_journal_until_it_is_replaced() {
 /// Recovers a small document into which the user pasted 2 MiB and took it back, 25 times.
 #[cfg(target_os = "linux")]
 fn recover_a_long_journal(state: &Path) {
-    let journals = Journals::new(state).unwrap();
-    let mut journal = journals.create(&document("text".into())).unwrap();
+    let journals = Journals::new(state);
+    let mut journal = journals.create(document("text".into()));
     let huge = "x".repeat(2 << 20);
     let change = |range, insert: &str, removed: &str| text::Change {
         before: 0,
@@ -186,10 +237,11 @@ fn recover_a_long_journal(state: &Path) {
         edits: vec![text::Edit { range, insert: insert.into() }],
         removed: vec![removed.into()],
     };
-    journal.append(&change(0..0, "kept ", "")).unwrap();
+    journal.append(&change(0..0, "kept ", ""));
     for _ in 0..25 {
-        journal.append(&change(0..0, &huge, "")).unwrap();
-        journal.append(&change(0..huge.len(), "", &huge)).unwrap();
+        journal.append(&change(0..0, &huge, ""));
+        journal.append(&change(0..huge.len(), "", &huge));
+        let_write(&journals); // Otherwise more would wait than there is room for.
     }
     drop(journal);
     assert_eq!(journals.recover::<u64>("/project").unwrap().documents[0].0.text, "kept text");

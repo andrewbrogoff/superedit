@@ -35,7 +35,7 @@ use text::{Buffer, Point};
 /// The backend gets a new text once nothing was typed for this long.
 const SYNC_DELAY: Duration = Duration::from_millis(50);
 
-/// How often a journal that failed is started again. Each time, the whole text is written.
+/// How often to look whether a journal has failed. Then it is started again, which writes the whole text.
 const REPAIR_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The view that fills the window.
@@ -81,7 +81,7 @@ pub struct Workspace {
     pub(crate) tools: Tools,
     /// Sends the newest texts to the backend after a short pause.
     sync: Task<()>,
-    /// Tries to start failed journals again. `None` while all work.
+    /// Looks at the journals now and then. `None` while there are none.
     repair: Option<Task<()>>,
     /// The tabs to close as soon as they are saved.
     closing: Vec<EntityId>,
@@ -196,7 +196,7 @@ impl Workspace {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
         self.tree.root = folder.clone();
-        let store = Rc::new(Store::new(self.state_dir.clone(), folder.clone()));
+        let store = Rc::new(Store::new(&self.state_dir, folder.clone()));
         self.store = Some(store.clone());
         window.set_window_title(&self.window_title());
         self.show_tree(window, cx);
@@ -462,25 +462,21 @@ impl Workspace {
         }
     }
 
-    /// Starts to repair the journals if one has failed.
+    /// Starts to look after the journals, if there are any. Whatever can start a journal must call this.
     pub(crate) fn watch_journals(&mut self, cx: &mut Context<Self>) {
-        let has_failed = |editor: &Entity<Editor>| editor.read(cx).document.journal_error().is_some();
-        if self.repair.is_some() || !self.editors.iter().any(has_failed) {
+        if self.repair.is_some() || !self.editors.iter().any(|editor| editor.read(cx).document.has_journal()) {
             return;
         }
         self.repair = Some(cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(REPAIR_INTERVAL).await;
             let _ = workspace.update(cx, |workspace, cx| {
                 for editor in &workspace.editors {
-                    editor.update(cx, |editor, _| {
-                        if editor.document.journal_error().is_some() {
-                            editor.document.restart_journal();
-                        }
-                    });
+                    if editor.update(cx, |editor, _| editor.document.look_at_journal()) {
+                        cx.notify();
+                    }
                 }
                 workspace.repair = None;
                 workspace.watch_journals(cx);
-                cx.notify();
             });
         }));
     }
@@ -881,6 +877,10 @@ impl Drop for Workspace {
         // The window was closed, so the backend must end too.
         if let Some(outbox) = self.backend.outbox.take() {
             outbox.close();
+        }
+        // GPUI drops the workspace however the program ends, also when macOS then ends the process at once.
+        if let Some(store) = &self.store {
+            store.finish();
         }
     }
 }

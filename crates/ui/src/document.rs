@@ -8,38 +8,37 @@
 
 use journal::{Journal, Journals, Recovery};
 use protocol::{Failure, Request, Snapshot, Stamp, TextEdit};
-use std::{cell::OnceCell, io, ops::Deref, path::Path, path::PathBuf, rc::Rc};
+use std::{io, ops::Deref, path::Path, rc::Rc, time::Duration};
 use text::{Buffer, Change, Edit, EditError, Group, Motion, Point, Selection};
 
 /// The version of no text at all. Marking it as saved says that the text is not on disk, whatever is undone.
 const NEVER: u64 = u64::MAX;
 
+/// How long the window waits at its end for the journals. A sleeping drive is mostly awake by then. With one that is stuck, the
+/// window can stay on the screen for so long, and after more the user would think that superedit hangs.
+const LAST_WRITES: Duration = Duration::from_secs(5);
+
 /// Where the journals of the documents of one window are kept.
 pub struct Store {
     /// The open folder.
     pub(crate) folder: String,
-    state_dir: PathBuf,
-    /// Empty until it is needed, and as long as it cannot be made.
-    journals: OnceCell<Journals>,
+    journals: Journals,
 }
 
 impl Store {
     /// Keeps journals in `state_dir`, marked as belonging to the open `folder`.
-    pub fn new(state_dir: PathBuf, folder: String) -> Self {
-        Self { folder, state_dir, journals: OnceCell::new() }
+    pub fn new(state_dir: &Path, folder: String) -> Self {
+        Self { folder, journals: Journals::new(state_dir) }
     }
 
     /// Takes over what an earlier window left behind.
     pub(crate) fn recover(&self) -> io::Result<Recovery<Stamp>> {
-        self.journals()?.recover(&self.folder)
+        self.journals.recover(&self.folder)
     }
 
-    fn journals(&self) -> io::Result<&Journals> {
-        if let Some(journals) = self.journals.get() {
-            return Ok(journals);
-        }
-        let journals = Journals::new(&self.state_dir)?;
-        Ok(self.journals.get_or_init(|| journals))
+    /// Waits until all journals are written, but not for ever. From then on another window can take them over.
+    pub(crate) fn finish(&self) {
+        self.journals.finish(LAST_WRITES);
     }
 }
 
@@ -68,6 +67,7 @@ pub struct Document {
     /// The version of the text that the backend has.
     pub(crate) synced: Option<u64>,
     journal: Option<Journal>,
+    /// What the user is told about the journal, see [`Document::look_at_journal`].
     journal_error: Option<String>,
 }
 
@@ -151,8 +151,7 @@ impl Document {
     pub(crate) fn discard(&mut self) {
         self.journal_error = None;
         if let Some(journal) = self.journal.take() {
-            // If this fails, the worst that can happen is that the text is offered once more.
-            let _ = journal.delete();
+            journal.delete();
         }
     }
 }
@@ -192,7 +191,11 @@ impl Document {
         }
     }
 
-    /// Why a crash would lose text at the moment.
+    pub(crate) fn has_journal(&self) -> bool {
+        self.journal.is_some()
+    }
+
+    /// Why a crash would lose text at the moment, as far as is known.
     pub(crate) fn journal_error(&self) -> Option<&str> {
         self.journal_error.as_deref()
     }
@@ -210,7 +213,7 @@ impl Document {
 
 /// Changing the text.
 impl Document {
-    /// Changes the text, and writes the change to the journal before anyone can see it. `make` returns the change it made.
+    /// Changes the text, and gives the change to the journal, which writes it within moments. `make` returns the change it made.
     pub(crate) fn edit(&mut self, make: impl FnOnce(&mut Buffer) -> Option<Change>) -> Option<Change> {
         let change = make(&mut self.buffer)?;
         if !change.edits.is_empty() {
@@ -223,17 +226,25 @@ impl Document {
         if !self.is_unsaved() {
             self.discard(); // The user went back to the saved text.
         } else if let Some(journal) = &mut self.journal {
-            if let Err(error) = journal.append(change) {
-                self.journal_error = Some(error.to_string());
-            }
-        } else if self.journal_error.is_none() {
+            journal.append(change);
+        } else {
             self.restart_journal();
         }
     }
 
+    /// Finds out how the journal is doing, and starts it again if it has stopped. The writing happens behind the scenes, so an error
+    /// shows only here, and `workspace` calls this now and then. Returns whether there is something new to tell the user.
+    pub(crate) fn look_at_journal(&mut self) -> bool {
+        if self.journal.as_ref().is_some_and(Journal::must_restart) {
+            self.restart_journal();
+        }
+        let error = self.journal.as_ref().and_then(Journal::error);
+        let is_new = error != self.journal_error;
+        self.journal_error = error;
+        is_new
+    }
+
     /// Begins a journal with the text as it is now. An older one of this document counts until that has worked.
-    ///
-    /// This writes the whole text, so after an error it is not tried again with each letter, but by `workspace` now and then.
     pub(crate) fn restart_journal(&mut self) {
         let Some(store) = &self.store else { return };
         let document = journal::Document {
@@ -242,14 +253,10 @@ impl Document {
             stamp: self.base,
             text: self.buffer.text(),
         };
-        let result = match &mut self.journal {
-            Some(journal) => journal.replace(&document),
-            None => store
-                .journals()
-                .and_then(|journals| journals.create(&document))
-                .map(|journal| self.journal = Some(journal)),
-        };
-        self.journal_error = result.err().map(|error| error.to_string());
+        match &mut self.journal {
+            Some(journal) => journal.replace(document),
+            None => self.journal = Some(store.journals.create(document)),
+        }
     }
 
     pub(crate) fn set_selections(&mut self, selections: Vec<Selection>) -> Result<(), EditError> {
