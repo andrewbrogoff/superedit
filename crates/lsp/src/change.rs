@@ -32,7 +32,7 @@ pub(crate) fn follow(problems: Vec<Diagnostic>, old: &str, new: &str) -> Vec<Dia
         let (Some(start), Some(end)) = (start, end) else { return Some(problem) };
         let range = start..end;
         let place = moved_lines.follow(&range).or_else(|| follow_changes(&changes, &range));
-        let place = place.or_else(|| follow_sign(&changes, &range, old, new))?;
+        let place = place.or_else(|| follow_only_one(&changes, &range, old, new))?;
         Some(Diagnostic { start: new_buffer.point(place.start)?, end: new_buffer.point(place.end)?, ..problem })
     };
     problems.into_iter().filter_map(follow).collect()
@@ -160,12 +160,12 @@ fn follow_changes(changes: &[Change], range: &Range<usize>) -> Option<Range<usiz
     Some(start..end)
 }
 
-/// Follows a sign such as the `+` in `a + b`, where both names around it were replaced.
-fn follow_sign(changes: &[Change], range: &Range<usize>, old: &str, new: &str) -> Option<Range<usize>> {
-    let sign = old.get(range.clone()).filter(|sign| !sign.is_empty() && words(sign).is_empty())?;
-    let change = changes.iter().find(|Change { old, .. }| old.start <= range.start && range.end <= old.end)?;
-    let is_only_one = |part: &str| part.matches(sign).count() == 1;
-    let (before, now) = (&old[change.old.clone()], &new[change.new.clone()]);
-    let start = change.new.start + now.find(sign).filter(|_| is_only_one(before) && is_only_one(now))?;
-    Some(start..start + sign.len())
+/// Follows what is only once in the replaced part and in the new one, such as the `+` in `a + b` after both names were changed.
+fn follow_only_one(changes: &[Change], range: &Range<usize>, old: &str, new: &str) -> Option<Range<usize>> {
+    let text = old.get(range.clone())?;
+    let change = changes.iter().find(|change| range.end <= change.old.end)?;
+    let place_in = |part: &str| part.find(text).filter(|_| part.matches(text).count() == 1);
+    place_in(&old[change.old.clone()])?;
+    let start = change.new.start + place_in(&new[change.new.clone()])?;
+    Some(start..start + text.len())
 }
