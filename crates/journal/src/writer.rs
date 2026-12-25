@@ -1,7 +1,8 @@
 //! The thread that writes all journals, so that the interface never waits for the disk.
 //!
-//! It alone creates, writes and deletes the files of the journals in use, and it alone locks them and lets go of them. The interface
-//! gives it [`Order`]s, which it carries out one after the other. So a journal is never let go before all of it is written.
+//! It alone creates and writes the files of the journals in use, and it alone locks them and lets go of them. It also deletes whole
+//! journals, while the thread in `sync` deletes the files that a newer one replaces. The interface gives it [`Order`]s, which it carries
+//! out one after the other. So a journal is never let go before all of it is written.
 //!
 //! What goes wrong is noted in the [`Status`] of the journal, where the interface looks from time to time.
 
@@ -31,10 +32,12 @@ pub enum Task {
     Open(Files),
     /// Adds a line to the file in use.
     Append(Change),
-    /// Starts a new file.
-    Replace(FirstLine),
-    /// The interface has left out a change, so no later one may be added to the file in use.
-    Stop,
+    /// Starts a new file. If the interface has left out a change before this, nothing more may be added to the older file, even if the
+    /// new one cannot be written.
+    Replace {
+        line: FirstLine,
+        has_gap: bool,
+    },
     Delete,
     LetGo,
     LetGoOfAll,
@@ -127,14 +130,12 @@ fn carry_out(task: Task, journal: u64, open: &mut BTreeMap<u64, Files>) {
                 files.append(&change);
             }
         }
-        Task::Replace(line) => {
+        Task::Replace { line, has_gap } => {
             if let Some(files) = open.get_mut(&journal) {
+                if has_gap {
+                    files.file = None;
+                }
                 files.replace(line);
-            }
-        }
-        Task::Stop => {
-            if let Some(files) = open.get_mut(&journal) {
-                files.file = None;
             }
         }
         Task::Delete => {
@@ -155,7 +156,7 @@ pub struct Files {
     lock: Option<Arc<Lock>>,
     /// The name of the newest file, or `None` if there is none.
     newest: Option<u64>,
-    /// The file in use, or `None` after an append or a sync failed.
+    /// The file that the next change is added to. `None` before the first one, and after a change is missing in it.
     file: Option<Arc<OpenFile>>,
     status: Arc<Status>,
     written: mpsc::Sender<Written>,
@@ -233,10 +234,7 @@ impl Files {
 
     /// Uses this file for the next change, and has it synced.
     fn use_file(&mut self, file: Arc<OpenFile>) {
-        // Many changes are synced together, so one message is enough for them.
-        if let Some(number) = self.newest
-            && !file.is_to_be_synced.swap(true, Ordering::AcqRel)
-        {
+        if let Some(number) = self.newest {
             let written = Written { folder: self.folder.clone(), number, file: Arc::clone(&file) };
             self.written.send(written).expect("the sync thread runs as long as there is a journal");
         }

@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use session::{act, document, let_write};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -83,18 +83,20 @@ fn recover(state: &Path) -> Vec<Document<u64>> {
     recovery.documents.into_iter().map(|(document, _)| document).collect()
 }
 
+/// One journal waits for a pipe. What is typed in the others then waits too.
 #[test]
 fn a_stuck_disk_keeps_nobody_waiting_and_gets_everything_later() {
     let state = state("later");
     let journals = Journals::new(&state);
-    let (mut journal, folder) = create(&journals, &state, "old");
-    make_pipe(&folder.join("1"));
-    let start = document("new".into());
+    let (mut journal, _) = create(&journals, &state, "");
+    let (mut other, other_folder) = create(&journals, &state, "other");
+    let pipe = other_folder.join("1");
+    make_pipe(&pipe);
     let begin = Instant::now();
-    journal.replace(start.clone());
-    let mut buffer = Buffer::new("new").unwrap();
-    let changes: Vec<_> = (0..1000).filter_map(|step: u32| act(&mut buffer, step as u8, (step / 7) as u8)).collect();
-    changes.iter().for_each(|change| journal.append(change));
+    other.replace(document("other".into()));
+    let mut buffer = Buffer::new("").unwrap();
+    let changes = (0..1000).filter_map(|step: u32| act(&mut buffer, step as u8, (step / 7) as u8));
+    changes.for_each(|change| assert!(journal.append(&change)));
     wait_until(|| journal.error().is_some());
     assert!(
         begin.elapsed() >= Duration::from_secs(1),
@@ -103,15 +105,8 @@ fn a_stuck_disk_keeps_nobody_waiting_and_gets_everything_later() {
     assert_eq!(journal.error().unwrap(), "the disk takes too long");
     assert!(!journal.must_restart(), "it only has to wait, and another copy would wait too");
 
-    let mut lines = BufReader::new(File::open(folder.join("1")).unwrap()).lines().map(Result::unwrap);
-    assert_eq!(serde_json::from_str::<Document<u64>>(&lines.next().unwrap()).unwrap(), start);
-    for change in &changes {
-        assert_eq!(serde_json::from_str::<Change>(&lines.next().unwrap()).unwrap(), *change);
-    }
-    let_write(&journals);
-    // A pipe cannot be synced. So the journal starts again, in a file as it should be.
-    wait_until(|| journal.must_restart());
-    journal.replace(document(buffer.text()));
+    read(pipe, u64::MAX);
+    other.delete();
     let_write(&journals);
     assert_eq!(journal.error(), None);
     drop(journal);
@@ -126,30 +121,37 @@ fn text_that_waits_has_a_limit_and_nothing_follows_a_gap() {
     let (mut journal, folder) = create(&journals, &state, "kept");
     let (mut other, other_folder) = create(&journals, &state, "");
     make_pipe(&other_folder.join("1"));
+    let whole = document("x".repeat(MAX_BYTES));
     let large = "y".repeat(MAX_BYTES / 4);
     let edits = vec![Edit { range: 0..large.len(), insert: "also ".into() }];
-    journal.append(&typed(&large));
-    journal.append(&Change { before: 1, after: 2, edits, removed: vec![large] });
-    for _ in 0..4 {
-        journal.append(&typed("x")); // There is room for this as long as there is some for a whole document.
-        other.replace(document("x".repeat(MAX_BYTES)));
+    assert!(journal.append(&typed(&large)));
+    assert!(journal.append(&Change { before: 1, after: 2, edits, removed: vec![large] }));
+    for _ in 0..3 {
+        assert!(journal.append(&typed("x")));
+        other.replace(whole.clone());
+        assert!(other.append(&typed("")));
     }
-    assert!(!journal.must_restart());
-    other.append(&typed("too much "));
-    journal.append(&typed("too much "));
+    // There is no room for another whole text, but still for letters. All that comes has to fit, not only what is there already.
+    other.replace(whole);
+    assert!(!other.append(&typed("wrong ")));
+    assert!(journal.append(&typed("x")));
+    assert!(!journal.append(&typed(&"too much ".repeat(MAX_BYTES / 18))));
     for journal in [&journal, &other] {
         assert_eq!(journal.error().unwrap(), "the disk takes too long");
+        assert!(!journal.must_restart(), "what waits is written first");
     }
     let reader = read(other_folder.join("1"), u64::MAX);
     wait_until(|| reader.is_finished());
     let_write(&journals);
     assert!(journal.must_restart() && other.must_restart());
+    assert!(!journal.append(&typed("wrong ")), "there is room again, but a change is missing");
 
-    // Now there is room again, but the whole text cannot be written. So the next change must not follow the gap.
+    // The whole text cannot be written. So the next change must not follow the gap.
     fs::create_dir(folder.join("1")).unwrap();
     journal.replace(document("newer".into()));
     journal.append(&typed("wrong "));
     other.replace(document("newer".into()));
+    assert!(other.append(&typed("even ")));
     let_write(&journals);
     assert!(journal.must_restart());
     assert_eq!(other.error(), None);
@@ -322,4 +324,31 @@ proptest! {
         prop_assert!(texts.contains(&found), "{found:?} was never on the screen");
         prop_assert!(!is_well || Some(&found) == texts.last(), "{found:?} is not the last text, and nobody was told");
     }
+}
+
+/// A write fails, the disk works again, and the next change must not follow the one that is missing.
+#[test]
+fn nothing_follows_an_edit_that_could_not_be_written_even_if_the_disk_works_again() {
+    let state = state("broken");
+    let journals = Journals::new(&state);
+    let (mut journal, folder) = create(&journals, &state, "old");
+    thread::sleep(Duration::from_millis(1500)); // The sync thread is idle now, so the next sync is a second away.
+    let pipe = folder.join("1");
+    make_pipe(&pipe);
+    let start = document("new".into());
+    let first_line = serde_json::to_vec(&start).unwrap().len() as u64 + 1;
+    let reader = read(pipe.clone(), first_line);
+    journal.replace(start);
+    reader.join().unwrap(); // The disk took the whole text and broke.
+    journal.append(&typed("lost "));
+    let_write(&journals);
+    assert!(journal.must_restart(), "{:?}", journal.error());
+    // The disk works again.
+    let again = read(pipe.clone(), u64::MAX);
+    let hold = File::options().write(true).open(&pipe).unwrap();
+    journal.append(&typed("wrong "));
+    let_write(&journals);
+    drop(hold);
+    drop(journal); // No look at the journals after this: recovery would read the pipe.
+    assert_eq!(String::from_utf8(again.join().unwrap()).unwrap(), "", "a change followed one that was lost");
 }

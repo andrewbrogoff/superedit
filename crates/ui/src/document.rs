@@ -8,21 +8,17 @@
 
 use journal::{Journal, Journals, Recovery};
 use protocol::{Failure, Request, Snapshot, Stamp, TextEdit};
-use std::{io, ops::Deref, path::Path, rc::Rc, time::Duration};
+use std::{io, ops::Deref, path::Path, rc::Rc};
 use text::{Buffer, Change, Edit, EditError, Group, Motion, Point, Selection};
 
 /// The version of no text at all. Marking it as saved says that the text is not on disk, whatever is undone.
 const NEVER: u64 = u64::MAX;
 
-/// How long the window waits at its end for the journals. A sleeping drive is mostly awake by then. With one that is stuck, the
-/// window can stay on the screen for so long, and after more the user would think that superedit hangs.
-const LAST_WRITES: Duration = Duration::from_secs(5);
-
 /// Where the journals of the documents of one window are kept.
 pub struct Store {
     /// The open folder.
     pub(crate) folder: String,
-    journals: Journals,
+    pub(crate) journals: Journals,
 }
 
 impl Store {
@@ -34,11 +30,6 @@ impl Store {
     /// Takes over what an earlier window left behind.
     pub(crate) fn recover(&self) -> io::Result<Recovery<Stamp>> {
         self.journals.recover(&self.folder)
-    }
-
-    /// Waits until all journals are written, but not for ever. From then on another window can take them over.
-    pub(crate) fn finish(&self) {
-        self.journals.finish(LAST_WRITES);
     }
 }
 
@@ -221,9 +212,7 @@ impl Document {
     fn record(&mut self, change: &Change) {
         if !self.is_unsaved() {
             self.discard(); // The user went back to the saved text.
-        } else if let Some(journal) = &mut self.journal {
-            journal.append(change);
-        } else {
+        } else if !self.journal.as_mut().is_some_and(|journal| journal.append(change)) {
             self.restart_journal();
         }
     }
@@ -231,10 +220,11 @@ impl Document {
     /// Finds out how the journal is doing, and starts it again if it has stopped. The writing happens behind the scenes, so an error
     /// shows only here, and `workspace` calls this now and then. Returns whether there is something new to tell the user.
     pub(crate) fn look_at_journal(&mut self) -> bool {
+        // Before the new start, because nothing is known yet about how that goes.
+        let error = self.journal.as_ref().and_then(Journal::error);
         if self.journal.as_ref().is_some_and(Journal::must_restart) {
             self.restart_journal();
         }
-        let error = self.journal.as_ref().and_then(Journal::error);
         let is_new = error != self.journal_error;
         self.journal_error = error;
         is_new
@@ -243,6 +233,9 @@ impl Document {
     /// Begins a journal with the text as it is now. An older one of this document counts until that has worked.
     pub(crate) fn restart_journal(&mut self) {
         let Some(store) = &self.store else { return };
+        if self.journal.as_mut().is_some_and(|journal| !journal.has_room(self.buffer.len())) {
+            return;
+        }
         let document = journal::Document {
             folder: store.folder.clone(),
             path: self.path.clone(),

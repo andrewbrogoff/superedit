@@ -29,7 +29,8 @@ use gpui::{
     prelude::*,
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
-use std::{io, path::Path, path::PathBuf, rc::Rc, time::Duration};
+use std::time::{Duration, Instant};
+use std::{io, path::Path, path::PathBuf, rc::Rc};
 use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
@@ -37,6 +38,10 @@ const SYNC_DELAY: Duration = Duration::from_millis(50);
 
 /// How often to look whether a journal has failed. Then it is started again, which writes the whole text.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long the window waits at its end for the journals. A sleeping drive is mostly awake by then. The window may stay on the screen
+/// that long. Any longer would look like a hang.
+const LAST_WRITES: Duration = Duration::from_secs(5);
 
 /// The view that fills the window.
 pub struct Workspace {
@@ -128,6 +133,7 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("superedit"); // Until a folder is open.
+        cx.on_release(Self::finish).detach();
         let workspace = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| workspace.may_close(window, cx)).unwrap_or(true)
@@ -467,6 +473,25 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// Ends what does not end by itself when the window is closed. GPUI calls this however the program ends, also when macOS then ends
+    /// the process at once.
+    fn finish(&mut self, cx: &mut App) {
+        // First, so that the backend can end while this waits for the disk.
+        if let Some(outbox) = self.backend.outbox.take() {
+            outbox.close();
+        }
+        if let Some(store) = &self.store {
+            let end = Instant::now() + LAST_WRITES;
+            let patience = || end.saturating_duration_since(Instant::now());
+            for editor in &self.editors {
+                // Once nothing waits, there is room for any text, also for one that was left out before.
+                store.journals.wait(patience());
+                editor.update(cx, |editor, _| editor.document.look_at_journal());
+            }
+            store.journals.finish(patience());
+        }
     }
 
     fn look_at_journals(&mut self, cx: &mut Context<Self>) {
@@ -863,18 +888,5 @@ impl Workspace {
             }
         })
         .detach();
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        // The window was closed, so the backend must end too.
-        if let Some(outbox) = self.backend.outbox.take() {
-            outbox.close();
-        }
-        // GPUI drops the workspace however the program ends, also when macOS then ends the process at once.
-        if let Some(store) = &self.store {
-            store.finish();
-        }
     }
 }

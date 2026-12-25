@@ -263,6 +263,85 @@ fn a_window_closes_even_if_the_disk_is_stuck() {
     assert!((5..60).contains(&time), "it took {time} seconds");
 }
 
+/// Opens a window with the text `1b…` in front, which is so large that its last change found no room in what waits for a disk that is
+/// stuck. Returns the folder of its journal, and the pipe on which the disk waits.
+#[cfg(unix)]
+fn open_full(state_dir: &Path) -> (Fake, Screen, PathBuf, PathBuf) {
+    let large = format!("{}\n", "b".repeat(99)).repeat(70_000);
+    let fake = Fake::with_files(&[("a", "a"), ("b", &large)]);
+    let mut screen = fake.open(state_dir);
+    for name in ["tree:b", "tree:a"] {
+        screen.double_click(name);
+        fake.work(&mut screen);
+    }
+    screen.type_text("1");
+    let pipe = make_stuck(state_dir);
+    screen.click("tab:b").type_text("1");
+    let is_of_b = |folder: &PathBuf| folder.join("0").exists() && !pipe.starts_with(folder);
+    let folder = std::iter::repeat_with(|| fs::read_dir(state_dir.join("journals")).unwrap())
+        .find_map(|folders| folders.map(|entry| entry.unwrap().path()).find(is_of_b))
+        .unwrap();
+    screen.click("tab:a").press("ctrl-s").type_text("2");
+    fake.work(&mut screen);
+    // Each of the last six needs as much room as the text.
+    screen.click("tab:b").press("ctrl-a").type_text("x");
+    screen.press("ctrl-z ctrl-shift-z ctrl-z ctrl-shift-z ctrl-z");
+    assert!(screen.text().starts_with("1bbb"));
+    (fake, screen, folder, pipe)
+}
+
+/// The disk goes on, and has soon written all that waits.
+#[cfg(unix)]
+fn go_on(pipe: PathBuf) {
+    std::thread::spawn(move || fs::read(pipe));
+}
+
+#[cfg(unix)]
+#[test]
+fn text_that_was_left_out_is_written_with_the_next_edit_once_there_is_room() {
+    let state_dir = empty_folder("recovery");
+    let (_fake, mut screen, folder, pipe) = open_full(&state_dir);
+    screen.type_text("2");
+    assert!(!folder.join("1").exists());
+    go_on(pipe);
+    // The clock of the window stands still, so it does not look at the journals by itself.
+    let start = std::time::Instant::now();
+    while !folder.join("1").exists() {
+        assert!(start.elapsed().as_secs() < 60, "only the look at the journals brings it back");
+        screen.type_text("3");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn text_that_was_left_out_is_written_when_the_window_closes() {
+    let state_dir = empty_folder("recovery");
+    let (fake, screen, _, pipe) = open_full(&state_dir);
+    let text = screen.text();
+    go_on(pipe);
+    screen.kill();
+    assert!(fake.open(&state_dir).texts().contains(&text));
+}
+
+/// The disk goes on for a while, but is stuck again when the journal starts anew.
+#[cfg(unix)]
+#[test]
+fn a_new_start_that_hangs_does_not_hide_the_warning() {
+    let state_dir = empty_folder("recovery");
+    let (_fake, mut screen, folder, pipe) = open_full(&state_dir);
+    let next = folder.join("1");
+    assert!(std::process::Command::new("mkfifo").arg(&next).status().unwrap().success());
+    go_on(pipe);
+    let warning = "notice:A crash would lose the unsaved text of b: the disk takes too long";
+    // Whether all is written, which takes a moment, does not matter to the user.
+    for _ in 0..200 {
+        assert!(screen.wait(2_000).sees(warning));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    go_on(next);
+}
+
 #[test]
 fn journals_of_other_folders_and_windows_are_left_alone() {
     let state_dir = empty_folder("recovery");

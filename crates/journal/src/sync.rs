@@ -23,13 +23,11 @@ pub struct OpenFile {
     /// The lock of its journal.
     lock: Arc<Lock>,
     pub sync_failed: Arc<AtomicBool>,
-    /// Whether this thread knows that there is something new in it.
-    pub is_to_be_synced: AtomicBool,
 }
 
 impl OpenFile {
     pub fn new(file: File, lock: Arc<Lock>) -> Self {
-        Self { file, lock, sync_failed: Arc::default(), is_to_be_synced: AtomicBool::new(false) }
+        Self { file, lock, sync_failed: Arc::default() }
     }
 }
 
@@ -49,16 +47,10 @@ pub fn sync_all(written: &mpsc::Receiver<Written>) {
             newest.insert(next.folder, (next.number, next.file));
         }
         for (folder, (number, file)) in newest {
-            // Before the sync, because what is written during it may need another one. A `store` could still be on its way when the sync
-            // begins, and then the writer would not send what comes in between.
-            file.is_to_be_synced.swap(false, Ordering::AcqRel);
             if sync(&folder, &file.file).is_err() {
                 file.sync_failed.store(true, Ordering::Relaxed);
             }
-            // Linux reports a failed sync only once, so after one failure a later success proves nothing.
-            if !file.sync_failed.load(Ordering::Relaxed) {
-                delete_older(&folder, number, &file.lock);
-            }
+            delete_older(&folder, number, &file);
         }
     }
 }
@@ -77,15 +69,18 @@ pub fn sync(folder: &Path, file: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// Deletes the files that the one called `number` replaces.
-fn delete_older(folder: &Path, number: u64, lock: &Lock) {
+/// Deletes the files that the one called `number` replaces. If that one is not surely on the disk, the oldest one stays, because it is the
+/// only one that is. Those in between must go all the same: each new start of the journal adds one, until the disk is full.
+fn delete_older(folder: &Path, number: u64, file: &OpenFile) {
     let numbers = file_numbers(folder).unwrap_or_default();
+    // Linux reports a failed sync only once, so after one failure a later success proves nothing.
+    let sync_failed = file.sync_failed.load(Ordering::Relaxed);
     // Held until all are deleted: as soon as the journal is dropped, another window may be using these files.
-    let lock = lock.lock().unwrap();
+    let lock = file.lock.lock().unwrap();
     if lock.is_none() {
         return;
     }
-    for older in numbers.range(..number) {
+    for older in numbers.range(..number).skip(usize::from(sync_failed)) {
         // If the journal was deleted meanwhile, nothing is left to do. A file that cannot be deleted does no harm.
         if fs::remove_file(folder.join(older.to_string())).is_err() && !folder.exists() {
             return;

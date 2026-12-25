@@ -60,9 +60,12 @@ impl Screen {
     /// Closes the window without asking or saving, as when the system ends. What waits for the journals is still written. The tests in
     /// `app` kill a real process.
     pub fn kill(mut self) {
-        if self.is_open() {
+        let is_open = self.is_open();
+        drop(self.workspace); // In the program, only the window holds it.
+        if is_open {
             self.cx.update(|window, _| window.remove_window());
         }
+        self.cx.cx.update(|_| {}); // GPUI looks at the end of each update for what nobody holds any more.
         self.cx.run_until_parked();
     }
 

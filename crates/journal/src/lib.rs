@@ -29,6 +29,7 @@ pub use recovery::Recovery;
 
 use serde::{Deserialize, Serialize};
 use std::hash::{BuildHasher, RandomState};
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -37,9 +38,9 @@ use sync::Written;
 use text::{Change, Edit};
 use writer::{Files, FirstLine, Order, Status, Task, Waiting};
 
-/// How many bytes may wait for the disk before no more text is collected.
+/// How many bytes may wait for the disk. What would exceed this is left out.
 ///
-/// It is the whole text of four of the largest documents, or hours of typing. So only a disk that is stuck gets there, and then
+/// It is the whole text of three of the largest documents and hours of typing. So only a disk that is stuck gets there, and then
 /// superedit still needs far less memory than the 250 MB that it promises for large files.
 const MOST_WAITING: usize = 32 << 20;
 
@@ -102,14 +103,15 @@ impl Journals {
 
     /// Writes all that waits, and lets go of every journal, so that another window can recover it. After that, orders do nothing.
     ///
-    /// Call this when the window has closed. Returns whether it was done within `patience`.
+    /// Call this when the window has closed, after giving the whole text to each journal that has stopped. Returns whether it was
+    /// done within `patience`.
     pub fn finish(&self, patience: Duration) -> bool {
         self.orders.send(0, 0, Task::LetGoOfAll);
         self.wait(patience)
     }
 
     /// Waits until every order so far was carried out. Returns false if that takes longer than `patience`.
-    fn wait(&self, patience: Duration) -> bool {
+    pub fn wait(&self, patience: Duration) -> bool {
         let (done, is_done) = mpsc::channel();
         self.orders.send(0, 0, Task::Report(done));
         is_done.recv_timeout(patience).is_ok()
@@ -138,7 +140,7 @@ pub struct Journal {
     id: u64,
     orders: Orders,
     status: Arc<Status>,
-    /// Whether text was not collected since the last whole document.
+    /// Whether something was left out since the last whole document, because too much was waiting.
     has_gap: bool,
 }
 
@@ -147,24 +149,29 @@ impl Journal {
     ///
     /// If it cannot be written, [`Journal::error`] says so, and recovery gives back the text as it was before this change. Later
     /// changes are then ignored until [`Journal::replace`] succeeds: replaying them without this one would produce a wrong text.
-    pub fn append(&mut self, change: &Change) {
-        if self.has_room() {
-            let inserted = change.edits.iter().map(|edit| size_of::<Edit>() + edit.insert.len());
-            let removed = change.removed.iter().map(|text| size_of::<String>() + text.len());
-            self.order_text(inserted.chain(removed).sum(), Task::Append(change.clone()));
+    ///
+    /// Returns false if this change or an earlier one was left out, because too much is waiting for the disk. Then the journal needs
+    /// the whole text, as soon as there is room for it.
+    pub fn append(&mut self, change: &Change) -> bool {
+        let inserted = change.edits.iter().map(|edit| size_of::<Edit>() + edit.insert.len());
+        let removed = change.removed.iter().map(|text| size_of::<String>() + text.len());
+        let bytes = inserted.chain(removed).sum();
+        if !self.has_gap && self.has_room(bytes) {
+            self.order_text(bytes, Task::Append(change.clone()));
         }
+        !self.has_gap
     }
 
     /// Starts again from `document`, which holds the current text. Use it after a save that newer edits have overtaken, and when
     /// [`Journal::must_restart`] says so.
     ///
-    /// If it cannot be written, the journal goes on as it was before.
+    /// If it cannot be written, the journal goes on as it was before. If there is no room for it, it is left out.
     pub fn replace<Stamp: Serialize + Send + 'static>(&mut self, document: Document<Stamp>) {
-        self.has_gap = false;
-        if self.has_room() {
-            let bytes = document.text.len();
+        let bytes = document.text.len();
+        if self.has_room(bytes) {
             let line: FirstLine = Box::new(move || writer::line(&document));
-            self.order_text(bytes, Task::Replace(line));
+            let has_gap = mem::take(&mut self.has_gap);
+            self.order_text(bytes, Task::Replace { line, has_gap });
         }
     }
 
@@ -188,13 +195,11 @@ impl Journal {
         !self.status.is_waiting() && (self.has_gap || self.status.error().is_some())
     }
 
-    /// Whether more text can be collected. If not, nothing is until the next whole document.
-    fn has_room(&mut self) -> bool {
-        if !self.has_gap && self.orders.waiting.bytes() >= MOST_WAITING {
-            self.has_gap = true;
-            self.order(Task::Stop);
-        }
-        !self.has_gap
+    /// Whether so many bytes of text more can wait for the disk. If not, they count as left out, so do not even copy them.
+    pub fn has_room(&mut self, bytes: usize) -> bool {
+        let has_room = self.orders.waiting.bytes() + bytes + size_of::<Order>() <= MOST_WAITING;
+        self.has_gap |= !has_room;
+        has_room
     }
 
     fn order_text(&self, bytes: usize, task: Task) {

@@ -408,3 +408,64 @@ fn only_the_user_can_read_a_journal() {
     let recovery = journals.recover::<u64>("/project").unwrap();
     assert_eq!(mode(recovery.damaged[0].clone()), 0o600);
 }
+
+/// The first sync of a file works, a later one fails. The user must hear of it.
+#[cfg(unix)]
+#[test]
+fn a_sync_that_fails_later_is_noticed_too() {
+    let state = state("sync-failed-later");
+    let journals = Journals::new(&state);
+    let mut journal = journals.create(document("old".into()));
+    let folder = only_journal(&journals, &state);
+    journal.replace(document("new".into()));
+    while folder.join("0").exists() {
+        thread::sleep(Duration::from_millis(20)); // Until the new file was synced once.
+    }
+    fs::rename(&folder, state.join("elsewhere")).unwrap();
+    journal.append(&typed("x"));
+    let start = Instant::now();
+    while journal.error().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(15), "nobody says that the disk is broken");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(journal.error().unwrap(), "the last edits could not be put on the disk");
+}
+
+/// Files can be written, but the names of their folders cannot be synced. The interface then starts the journal again and again, also when
+/// nobody types. The first file may be the only one that a power cut leaves, and the others must not fill the disk.
+#[cfg(unix)]
+#[test]
+fn while_no_sync_works_only_the_oldest_and_the_newest_file_stay() {
+    use std::os::unix::fs::PermissionsExt;
+    let state = state("never-synced");
+    let journals = Journals::new(&state);
+    let mut journal = journals.create(document("old".into()));
+    let folder = only_journal(&journals, &state);
+    let allow = |mode| fs::set_permissions(&state, fs::Permissions::from_mode(mode)).unwrap();
+    let wait_for = |files: &[&str]| {
+        let start = Instant::now();
+        loop {
+            let names = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+            let mut names: Vec<_> = names.filter(|name| name != "lock").collect();
+            names.sort();
+            if names == files {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "there are {names:?} instead of {files:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    allow(0o300);
+    for newest in ["1", "2", "3"] {
+        journal.replace(document("new".into()));
+        let_write(&journals);
+        while journal.error().is_none() {
+            thread::sleep(Duration::from_millis(20));
+        }
+        wait_for(&["0", newest]);
+    }
+    allow(0o700);
+    journal.replace(document("newest".into()));
+    let_write(&journals);
+    wait_for(&["4"]);
+}

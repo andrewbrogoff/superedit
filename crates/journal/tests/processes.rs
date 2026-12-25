@@ -184,7 +184,8 @@ fn write_too_much(state: &Path) {
     };
     assert!(on_disk.len() > "word ".len() && journal.must_restart());
 
-    // The journal must not go on after a gap, not even with a change that would fit.
+    // Nothing fits any more, so this only shows that failing again does no harm. That nothing follows a gap when the disk works again
+    // is tested in `stuck`.
     let full = size("1");
     type_word(&mut journal);
     journal.replace(huge);
