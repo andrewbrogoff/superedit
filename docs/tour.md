@@ -143,16 +143,18 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 ## Showing the problems in the code
 
 1. A tool of the backend reports all problems of a file, with a `Diagnostics` event. `problems_were_found` in [`problems`](../crates/ui/src/problems.rs)
-   keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem.
+   keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem, and notes in `reported` which text the
+   tool has reported on.
 2. The problem is about the text that the tool knew, so `Mark::follow` moves its mark along with every edit. If its text is replaced, the mark
    is gone. The tool looks at the new text and reports again, and `change_problems` in [`session`](../crates/lsp/src/session.rs) passes that on after
    each edit, also if the problems are still the same. What rustc finds is about the saved text, so [`change`](../crates/lsp/src/change.rs)
    first compares that text with the one on the screen, and moves each problem to where its line or its words are now.
 3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
-   For a file without a tab it takes the places from the list. Hints are not in the panel.
+   For a file without a tab it takes the places from the list. Hints are not in the panel. If the list is empty, `what_was_reported` in
+   [`tools`](../crates/ui/src/tools.rs) says which tools report no problems in the text in front, and why others do not.
 4. When the mouse rests on a mark, one of the `hints` that lie over the text shows the message. Ctrl+F1 calls `show_problem`, which shows it at the caret.
 5. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
-6. When the next backend starts, all problems are forgotten. Its tools find them again.
+6. When the backend ends, all problems are forgotten. The tools of the next one find them again.
 
 ## Completing a name
 
@@ -339,21 +341,23 @@ and the interface hears `GitChanged`. The panel for Git, which comes later, will
 
 ## Asking a language server
 
-A language server is a separate program that knows one programming language. The backend runs one for each language in use.
+A language server is a separate program that knows one programming language. The backend runs one for each language in use,
+and two for Python: ty is asked questions, and Ruff only finds problems. [`language_servers`](../crates/protocol/src/servers.rs) lists them.
 As an example, someone renames a function in a Rust file.
 
 1. The interface sends each text it opens or changes as `Sync`. [`Language`](../crates/backend/src/language.rs) sees by the ending of the name
-   that the file is Rust, and puts the text into the `Inbox` for Rust. If older text of the same document is still there, this replaces it.
-2. Each language has a thread, which runs [`Server`](../crates/backend/src/language/server.rs). It takes everything out of its inbox at once.
+   that the file is Rust, and puts the text into the `Inbox` of `rust-analyzer`. If older text of the same document is still there, this replaces it.
+   A Python text goes into two.
+2. Each server has a thread, which runs [`Server`](../crates/backend/src/language/server.rs). It takes everything out of its inbox at once.
    The first text in a folder that the user trusts makes it look for `rust-analyzer` and call [`Client::start`](../crates/lsp/src/lib.rs).
    If the program is not there, the user is told once how to install it.
 3. The question arrives as `Request::Language`. If the server has ended meanwhile, `start_if_needed` starts another one first, unless three in a row ended
-   without answering anything. Before a rename, `prepare_rename` looks through the whole folder and tells the server what changed on disk,
+   without answering or reporting anything. Before a rename, `prepare_rename` looks through the whole folder and tells the server what changed on disk,
    because the watcher needs a moment for that. C, C++ and Zig also get a new server, because theirs lose track of files.
    Then `Client::request` passes on the question: this place, this new name.
 4. The rest happens in the thread of a [`Session`](../crates/lsp/src/session.rs). [`Process`](../crates/lsp/src/process.rs) moves the bytes, on threads of its own.
    The session puts the question in `waiting`. A server that is asked for a rename too early misses files without a word, so
-   [`Server`](../crates/lsp/src/server.rs) decides when this one is ready. That is the part where the five servers differ most.
+   [`Server`](../crates/lsp/src/server.rs) decides when this one is ready. That is the part where the servers differ most.
 5. When it is time, the question moves to `calls` and goes to the server. Whatever happens now, it gets exactly one answer:
    the server's, or the reason why there is none.
 6. The server answers with a list of places. [`answer::read`](../crates/lsp/src/answer.rs) checks that each exists in the current text of its file,
@@ -367,6 +371,7 @@ The servers must also hear what happens on the disk. The watcher and our own sav
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
+It also hears which version of the text the server has reported on, even if there is no problem.
 
 A `Tool` event says when a server starts or loads the project, is ready, stops or is missing. [`tools`](../crates/ui/src/tools.rs) shows that in the status bar, or as a line
 that the user has to dismiss only once.

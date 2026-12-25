@@ -559,7 +559,7 @@ impl Workspace {
         let path = editor.update(cx, |editor, _| {
             let path = editor.document.forget_place();
             if path.is_some() {
-                editor.marks.clear(); // They belong to the place.
+                editor.forget_problems(); // They belong to the place.
             }
             path
         });

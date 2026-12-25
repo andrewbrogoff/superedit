@@ -144,10 +144,10 @@ proptest! {
                 }
                 Step::Report(file, is_there) => {
                     let place = Point { line: 0, utf16: 0 };
-                    let (message, source) = ("wrong".into(), "ty".into());
-                    let found = Diagnostic { start: place, end: place, severity: Severity::Error, message, source };
+                    let (message, source, code) = ("wrong".into(), "ty".into(), Some("a-rule".into()));
+                    let found = Diagnostic { start: place, end: place, severity: Severity::Error, message, source, code };
                     let items = is_there.then_some(found).into_iter().collect();
-                    fake.say(Event::Diagnostics { tool: "ty".into(), path: path(file), items }, &mut screen);
+                    fake.say(Event::Diagnostics { tool: "ty".into(), path: path(file), version: Some(1), items }, &mut screen);
                 }
                 Step::Work => fake.work(&mut screen),
                 Step::Write(file) => fake.write(file, Some(&format!("{count}\n{text}"))),

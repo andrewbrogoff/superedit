@@ -1,5 +1,6 @@
-//! One short script for all five real language servers. The tests of `lsp` know the traps of each. This one shows that the
-//! backend starts them the right way and tells them what they must hear.
+//! One short script for the five real language servers that are asked questions. Ruff is not: `lsp` and the window test it.
+//! The tests of `lsp` know the traps of each server. This one shows that the backend starts them the right way and tells them
+//! what they must hear.
 //!
 //! `ci/install-language-servers.sh` installs them. A missing one fails the tests.
 
@@ -185,11 +186,12 @@ impl Editor {
             .wait_for(|event| matches!(event, Event::Tool { name, state: ToolState::Ready } if name == self.server));
     }
 
+    /// Waits until the server has looked at the newest text, and has found some problems or none.
     fn wait_for_problems(&mut self, name: &str, some: bool) {
-        let (wanted, server) = (self.path(name), self.server);
+        let (wanted, server, newest) = (self.path(name), self.server, self.texts[name].0);
         self.interface.wait_for(|event| {
-            matches!(event, Event::Diagnostics { tool, path, items }
-                if tool == server && address(path) == address(&wanted) && !items.is_empty() == some)
+            matches!(event, Event::Diagnostics { tool, path, version, items }
+                if tool == server && *version == Some(newest) && address(path) == address(&wanted) && !items.is_empty() == some)
         });
     }
 

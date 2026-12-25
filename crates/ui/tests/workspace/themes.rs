@@ -83,9 +83,21 @@ impl Window {
         let severities = [Severity::Error, Severity::Warning, Severity::Info];
         let items = severities.map(|severity| {
             let message = "it is wrong".into();
-            Diagnostic { start: place(0), end: place(2), severity, message, source: "rustc".into() }
+            Diagnostic {
+                start: place(0),
+                end: place(2),
+                severity,
+                message,
+                source: "rustc".into(),
+                code: Some("E0308".into()),
+            }
         });
-        let found = Event::Diagnostics { tool: "rust-analyzer".into(), path: path("a.rs"), items: items.into() };
+        let found = Event::Diagnostics {
+            tool: "rust-analyzer".into(),
+            path: path("a.rs"),
+            version: Some(1),
+            items: items.into(),
+        };
         self.fake.send(found);
         self.press("alt-6");
     }
@@ -596,10 +608,16 @@ fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
     let [_, _, in_text, _] = places(&mut window)[..] else { panic!("the tree, the tab, the text and the status bar") };
 
     let [start, end] = [0, 2].map(|utf16| text::Point { line: 0, utf16 });
-    let problem =
-        Diagnostic { start, end, severity: Severity::Error, message: "no 🎉".into(), source: "rustc".into() };
+    let problem = Diagnostic {
+        start,
+        end,
+        severity: Severity::Error,
+        message: "no 🎉".into(),
+        source: "rustc".into(),
+        code: None,
+    };
     let (tool, path) = ("rust-analyzer".into(), path("🎉.rs"));
-    window.fake.send(Event::Diagnostics { tool, path, items: vec![problem] });
+    window.fake.send(Event::Diagnostics { tool, path, version: None, items: vec![problem] });
     window.press("alt-6");
     assert_eq!(places(&mut window).len(), 6, "and in the list, the message and its place");
 

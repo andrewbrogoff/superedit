@@ -22,6 +22,7 @@ use gpui::{
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     ops::Range,
     time::{Duration, Instant},
 };
@@ -66,6 +67,8 @@ pub struct Editor {
     pub(crate) drag: Option<Drag>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
+    /// The newest version of the text that each tool has reported on, by the name of the tool.
+    pub(crate) reported: BTreeMap<String, Option<u64>>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -118,6 +121,7 @@ impl Editor {
             screen: Screen::default(),
             drag: None,
             marks: Vec::new(),
+            reported: BTreeMap::new(),
         };
         editor.parse(cx);
         editor

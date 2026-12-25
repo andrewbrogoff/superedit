@@ -4,8 +4,8 @@
 //! This module does no work of its own on files: the caller hands it the text of each file the answer names.
 
 use crate::address::{HERE, to_path};
-use crate::message::{CompletionItem, Completions, DocumentChange, Edit, Locations, TextDocument, WorkspaceEdit};
-use protocol::{Base, Completion, Failure, FileEdits, LanguageAsk, Location, Place, Response, TextEdit};
+use crate::message::{self, CompletionItem, Completions, DocumentChange, Edit, Locations, TextDocument, WorkspaceEdit};
+use protocol::{Base, Completion, Diagnostic, Failure, FileEdits, LanguageAsk, Location, Place, Response, TextEdit};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -20,6 +20,8 @@ pub struct Source {
     pub text: String,
     /// Which version of the file this text is.
     pub base: Base,
+    /// The number that the server knows this text by, if the file is open.
+    pub number: Option<i64>,
 }
 
 /// Why an answer is not passed on.
@@ -49,6 +51,20 @@ pub fn read(
         LanguageAsk::Definition => locations(answer, find),
         LanguageAsk::Rename { .. } => rename(answer, find),
     }
+}
+
+/// Reads the problems that `tool` found in one file. They may be about an older text, so whoever shows them must check the places.
+pub fn problems(found: Value, tool: &str) -> serde_json::Result<Vec<Diagnostic>> {
+    let found: Vec<message::Diagnostic> = serde_json::from_value(found)?;
+    let problem = |found: message::Diagnostic| Diagnostic {
+        start: found.range.start.into(),
+        end: found.range.end.into(),
+        severity: found.severity(),
+        code: found.code(),
+        message: found.message,
+        source: found.source.unwrap_or_else(|| tool.into()),
+    };
+    Ok(found.into_iter().map(problem).filter(|problem| problem.start <= problem.end).collect())
 }
 
 fn completions(answer: Value, caret: Point, source: &Source) -> Result<Response, Refusal> {
@@ -139,7 +155,7 @@ fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Resu
     for ((address, version), edits) in edits_by_document {
         let path = to_path(&address, HERE).ok_or_else(|| failed(format!("This rename would change {address}.")))?;
         let source = find(&path)?;
-        if version.is_some_and(|version| u64::try_from(version).map(Base::Version) != Ok(source.base)) {
+        if version.is_some() && version != source.number {
             return Err(Failure::Stale.into());
         }
         let edits = in_order(edits.into_iter().map(text_edit).collect())?;

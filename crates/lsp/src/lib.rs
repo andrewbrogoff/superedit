@@ -1,10 +1,10 @@
 //! Talks to one language server, and turns what it says into superedit's own messages.
 //!
-//! The backend starts a [`Client`] for each language in use and passes on what happens in the editor.
+//! The backend starts a [`Client`] for each server in use and passes on what happens in the editor.
 //! Answers and news come back through the channel that was given to [`Client::start`].
 //!
 //! - `session` is the heart: it decides what to ask, when, and what to do with each answer.
-//! - `server` knows what differs between the five servers.
+//! - `server` knows what differs between the six servers.
 //! - `process` runs the server's program and its pipes.
 //! - `change` moves what a tool found in the saved text to where that is now.
 //! - [`answer`] checks every place an answer names. [`address`] turns paths into the addresses servers use.
@@ -13,7 +13,7 @@
 //!
 //! 1. **Give paths without links**, for the folder and for each file. Some servers answer with the real path,
 //!    and then an open document would be taken for a different file.
-//! 2. **Start servers with the right arguments:** `ty server`, `tsc --lsp --stdio`, `rust-analyzer`,
+//! 2. **Start servers with the right arguments:** `ty server`, `ruff server`, `tsc --lsp --stdio`, `rust-analyzer`,
 //!    `clangd --background-index --rename-file-limit=0` and `zls`. Without `--rename-file-limit=0`, clangd refuses renames
 //!    in many files. ZLS needs `zig` on the PATH. Without it, a rename may miss files and comes with a warning.
 //! 3. **Report changes on disk at once** with [`Client::changed_on_disk`], including new and deleted files.

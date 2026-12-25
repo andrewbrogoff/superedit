@@ -4,7 +4,7 @@ use crate::fake::{Fake, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Hsla, Modifiers, MouseButton, OperatingSystem, Pixels, point, px, size};
 use proptest::prelude::*;
-use protocol::{Diagnostic, Event, Severity};
+use protocol::{Diagnostic, Event, Severity, ToolState};
 use text::Point;
 
 /// Opens a window with one file in front.
@@ -20,7 +20,7 @@ fn open(files: &[(&str, &str)]) -> (Fake, Screen) {
 fn problem(severity: Severity, line: u32, columns: (u32, u32), message: &str) -> Diagnostic {
     let place = |utf16| Point { line, utf16 };
     let (start, end) = (place(columns.0), place(columns.1));
-    Diagnostic { start, end, severity, message: message.into(), source: "ty".into() }
+    Diagnostic { start, end, severity, message: message.into(), source: "ty".into(), code: None }
 }
 
 fn error(line: u32, columns: (u32, u32), message: &str) -> Diagnostic {
@@ -28,7 +28,8 @@ fn error(line: u32, columns: (u32, u32), message: &str) -> Diagnostic {
 }
 
 fn report(fake: &Fake, screen: &mut Screen, tool: &str, file: &str, items: Vec<Diagnostic>) {
-    fake.say(Event::Diagnostics { tool: tool.into(), path: path(file), items }, screen);
+    // Which text it is about matters only for what an empty list says. `tools.rs` tests that.
+    fake.say(Event::Diagnostics { tool: tool.into(), path: path(file), version: None, items }, screen);
 }
 
 /// The wavy lines, each with its line, its first column and its width in columns.
@@ -191,6 +192,49 @@ fn two_tools_report_on_one_file() {
     assert!(all.iter().all(|problem| screen.sees(problem)));
     report(&fake, &mut screen, "ruff", "a", vec![]);
     assert!(screen.sees(all[0]) && !screen.sees(all[1]) && screen.sees(all[2]) && screen.sees("problems:2"));
+}
+
+/// Each tool can stop, start and find something at any time, and says nothing about the other. The window must not either.
+#[test]
+fn what_one_tool_says_never_changes_the_problems_of_the_other() {
+    let from = |source: &str, code: &str| Diagnostic {
+        source: source.into(),
+        code: Some(code.into()),
+        ..error(0, (0, 3), "x")
+    };
+    let of_ty = ("ty", from("ty", "invalid-assignment"), "problem:Error:x:ty invalid-assignment:a:1");
+    let of_ruff = ("ruff", from("Ruff", "F401"), "problem:Error:x:Ruff F401:a:1");
+    for [(one, found_by_one, row_of_one), (other, found_by_other, row_of_other)] in
+        [[of_ty.clone(), of_ruff.clone()], [of_ruff, of_ty]]
+    {
+        let (fake, mut screen) = open(&[("a", "one")]);
+        screen.press("alt-6");
+        report(&fake, &mut screen, one, "a", vec![found_by_one]);
+        assert!(screen.sees(row_of_one) && screen.sees("problems:1"));
+        report(&fake, &mut screen, other, "a", vec![found_by_other.clone()]);
+        assert!(screen.sees(row_of_one) && screen.sees(row_of_other) && screen.sees("problems:2"));
+        // The first one stops, which takes its problems away.
+        report(&fake, &mut screen, one, "a", vec![]);
+        fake.say(Event::Tool { name: one.into(), state: ToolState::Stopped { last_error: "x".into() } }, &mut screen);
+        assert!(!screen.sees(row_of_one) && screen.sees(row_of_other) && screen.sees("problems:1"));
+        report(&fake, &mut screen, other, "a", vec![found_by_other.clone(), found_by_other]);
+        assert!(screen.sees("problems:2") && waves(&mut screen).len() == 2);
+    }
+}
+
+/// With its name the user can look a rule up, or switch it off.
+#[test]
+fn the_name_of_the_rule_is_in_the_list_and_at_its_place() {
+    let (fake, mut screen) = open(&[("a", "one two")]);
+    let unused = Diagnostic { source: "Ruff".into(), code: Some("F401".into()), ..error(0, (0, 3), "first") };
+    report(&fake, &mut screen, "ruff", "a", vec![unused, error(0, (4, 7), "second")]);
+    screen.press("alt-6");
+    assert!(screen.sees("problem:Error:first:Ruff F401:a:1") && screen.sees("problem:Error:second:ty:a:1"));
+    screen.press("escape");
+    rest_on(&mut screen, 0, 1);
+    assert!(screen.sees("found by:Ruff F401") && !screen.sees("found by:ty"));
+    rest_on(&mut screen, 0, 5);
+    assert!(screen.sees("found by:ty") && !screen.sees("found by:Ruff F401"));
 }
 
 #[test]
@@ -520,6 +564,30 @@ fn a_long_message_leaves_room_for_its_place() {
     let (fake, mut screen) = open(&[("a", "a")]);
     let message = "word ".repeat(200);
     report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 1), &message)]);
+    screen.press("alt-6").cx.simulate_resize(size(px(420.0), px(400.0)));
+    let place = screen.cx.debug_bounds("place of a problem").unwrap();
+    assert!(place.right() <= px(420.0) && place.left() > px(200.0), "{place:?}");
+}
+
+#[test]
+fn the_list_has_no_room_for_empty_lines() {
+    let height_of = |message: &str| {
+        let (fake, mut screen) = open(&[("a", "one")]);
+        screen.press("alt-6");
+        report(&fake, &mut screen, "ty", "a", vec![error(0, (0, 3), message)]);
+        let row = format!("problem:Error:{message}:ty:a:1");
+        screen.cx.debug_bounds(Box::leak(row.into_boxed_str())).unwrap().size.height
+    };
+    assert_eq!(height_of("unused\n\nhelp: remove it"), height_of("unused\nhelp: remove it"));
+    assert!(height_of("unused") < height_of("unused\nhelp: remove it"));
+}
+
+/// Some are whole sentences, and the message says more than they do.
+#[test]
+fn a_long_name_of_a_rule_leaves_room_for_the_message() {
+    let (fake, mut screen) = open(&[("a", "a")]);
+    let code = Some("report-something-".repeat(20));
+    report(&fake, &mut screen, "ty", "a", vec![Diagnostic { code, ..error(0, (0, 1), "the message") }]);
     screen.press("alt-6").cx.simulate_resize(size(px(420.0), px(400.0)));
     let place = screen.cx.debug_bounds("place of a problem").unwrap();
     assert!(place.right() <= px(420.0) && place.left() > px(200.0), "{place:?}");
