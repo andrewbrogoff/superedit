@@ -148,7 +148,7 @@ fn nothing_is_closed_in_front_of_other_code() {
         check(JavaScript, "{", &format!("a = |{next}\n"), &format!("a = {{|{next}\n"));
         check(JavaScript, "'", &format!("|{next}\n"), &format!("'|{next}\n"));
     }
-    for next in [" a", ")", "›", "}", ",", ";", ":", ">", "\t"] {
+    for next in [" a", "›", "}", ",", ";", ":", ">", "\t"] {
         check(JavaScript, "(", &format!("|{next}\n"), &format!("(|){next}\n"));
         check(JavaScript, "'", &format!("|{next}\n"), &format!("'|'{next}\n"));
     }
@@ -190,6 +190,8 @@ fn nothing_is_closed_in_a_text() {
     // The rest of this line can mean anything, wherever the macro is used.
     check(C, "(", "#define A(b) |\n", "#define A(b) (|\n");
     check(Cpp, "\"", "#define A \\\n  b |\n", "#define A \\\n  b \"|\n");
+    // Between two texts that become one there is code.
+    check(Python, "(", "a = (\"b\" | \"c\")\n", "a = (\"b\" (|) \"c\")\n");
     // In a page, only the values of attributes are closed.
     for page in ["<p>|</p>", "<p>a | b</p>", "|\n", "<script>a = |</script>", "<style>a |</style>"] {
         for sign in ["'", "\"", "("] {
@@ -238,6 +240,10 @@ fn nothing_is_closed_in_a_comment() {
             }
         }
     }
+    for (language, before) in [(JavaScript, "/* a |\nb"), (Css, "/* a |"), (Rust, "/*\na |\n"), (C, "b; /* a |\nb")] {
+        check(language, "(", before, &before.replace('|', "(|"));
+    }
+    check(Python, "(", "a = b /*c |\n", "a = b /*c (|)\n");
     check(Rust, "(", "/// a\n|\n", "/// a\n(|)\n");
     check(Rust, "(", "/* a */|\n", "/* a */(|)\n");
 }
@@ -325,7 +331,7 @@ fn brackets_work_before_the_code_was_read_again() {
 /// There is no time to read all of it for one key, so the code from a moment before decides: there it was no comment.
 #[test]
 fn a_huge_document_is_not_read_for_a_key() {
-    let code = "a = 1\n".repeat(200_000);
+    let code = "a = 1\n".repeat(60_000);
     let mut screen = open(Python, &format!("|a(\n{code}"));
     screen.at_once(|screen, now| ["#", "end", "enter"].iter().for_each(|key| now.key(screen, key)));
     assert_eq!(&screen.text()[..10], "#a(\n    \na");

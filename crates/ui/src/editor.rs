@@ -207,11 +207,12 @@ impl Editor {
 
     /// Reads the document for its colours on another thread, unless that is already going on.
     fn parse(&mut self, cx: &mut Context<Self>) {
-        let Some(highlighter) = &self.highlighter else { return };
+        let Some(highlighter) = &mut self.highlighter else { return };
         if self.parsing {
             return;
         }
         self.parsing = true;
+        highlighter.newer.clear();
         let (language, old_tree) = (highlighter.language, highlighter.tree.clone());
         let (version, text) = (self.document.version(), self.document.text());
         let parsed = cx.background_spawn(async move {
@@ -224,15 +225,17 @@ impl Editor {
             let _ = editor.update(cx, |editor, cx| {
                 editor.parsing = false;
                 let mut unneeded = tree;
-                let is_same_text = editor.document.version() == version;
-                match &mut editor.highlighter {
-                    Some(highlighter) if is_same_text && highlighter.language == language => {
-                        std::mem::swap(&mut unneeded, &mut highlighter.tree);
-                        highlighter.is_read = true;
-                        cx.notify();
-                    }
-                    _ => editor.parse(cx),
+                let now = editor.document.version();
+                // Not if this thread has read a newer text in the meantime.
+                let is_next =
+                    |known: &&mut Highlighter| known.language == language && version + known.newer.len() as u64 == now;
+                if let Some(highlighter) = editor.highlighter.as_mut().filter(is_next) {
+                    unneeded = unneeded.and_then(|tree| highlighter.catch_up(tree));
                 }
+                if editor.highlighter.as_ref().is_some_and(|known| !known.is_read) {
+                    editor.parse(cx);
+                }
+                cx.notify();
                 // Taking a large tree apart can take longer than a frame.
                 cx.background_spawn(async move { drop(unneeded) }).detach();
             });

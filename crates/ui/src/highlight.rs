@@ -173,6 +173,12 @@ pub(crate) struct Highlighter {
     pub tree: Option<Tree>,
     /// Whether the tree belongs to the text as it is now.
     pub is_read: bool,
+    /// Whether the tree still says where texts and brackets are: since it was built, only words and spaces have changed.
+    pub is_close: bool,
+    /// Whether the last try to read the document right here took too long. Until another thread has read it, the next one would too.
+    pub is_slow: bool,
+    /// The changes since the other thread began to read. Its tree is moved along with them.
+    pub newer: Vec<Change>,
 }
 
 /// How long the interface's thread may read for one key. Half a frame is left for the rest.
@@ -186,21 +192,41 @@ const MANY_EDITS: usize = 1000;
 
 impl Highlighter {
     pub fn new(language: Language) -> Self {
-        Self { language, tree: None, is_read: false }
+        Self { language, tree: None, is_read: false, is_close: false, is_slow: false, newer: Vec::new() }
     }
 
     /// Reads right here what has changed since the document was last read. If the limit is too short for that, the old tree stays.
     pub fn read(&mut self, buffer: &Buffer, limit: Duration) {
-        if !self.is_read
-            && let Some(tree) = self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref(), limit)
-        {
-            (self.tree, self.is_read) = (Some(tree), true);
+        if self.is_read {
+            return;
         }
+        match self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref(), limit) {
+            Some(tree) => drop(self.replace_tree(tree)),
+            None => self.is_slow = true,
+        }
+    }
+
+    /// Takes a tree of the text as it is now, and returns the old one.
+    fn replace_tree(&mut self, tree: Tree) -> Option<Tree> {
+        (self.is_read, self.is_close, self.is_slow) = (true, true, false);
+        self.newer.clear();
+        self.tree.replace(tree)
+    }
+
+    /// Takes a tree of the text as it was before the changes in `newer`, and returns the old one.
+    pub fn catch_up(&mut self, tree: Tree) -> Option<Tree> {
+        let newer = std::mem::take(&mut self.newer);
+        let old = self.replace_tree(tree);
+        newer.iter().for_each(|change| self.follow(change));
+        old
     }
 
     /// Moves the tree along with a change. It is only roughly right until the document has been read again.
     pub fn follow(&mut self, change: &Change) {
         self.is_read = false;
+        let mut texts = change.edits.iter().map(|edit| &edit.insert).chain(&change.removed);
+        self.is_close &= texts.all(|text| text.chars().all(|sign| sign.is_alphanumeric() || " _".contains(sign)));
+        self.newer.push(change.clone());
         self.tree.take_if(|_| change.edits.len() >= MANY_EDITS);
         let Some(tree) = &mut self.tree else { return };
         // Rows and columns are for grammars where indentation is counted by tree-sitter itself. None of ours needs them.

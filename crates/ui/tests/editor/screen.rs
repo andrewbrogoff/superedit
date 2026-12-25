@@ -137,9 +137,15 @@ pub struct Now<'a> {
 
 impl Screen {
     pub fn at_once(&mut self, happen: impl FnOnce(&Self, &mut Now)) {
+        self.before_a_step(happen);
+        self.cx.run_until_parked();
+    }
+
+    /// Like `at_once`, but then the other threads and the window get only one of their many steps done.
+    pub fn before_a_step(&mut self, happen: impl FnOnce(&Self, &mut Now)) {
         let mut cx = self.cx.clone();
         cx.update(|window, cx| happen(self, &mut Now { window, cx }));
-        self.cx.run_until_parked();
+        self.cx.executor().tick();
     }
 }
 

@@ -1,17 +1,20 @@
 //! How long the editor takes from a key press to the finished drawing, with the system's own fonts.
 //!
-//! These need a quiet computer and a release build, so they only run when asked for:
+//! These need a release build, so they only run when asked for:
 //!
 //! ```sh
 //! cargo test --release -p ui --test editor -- speed --ignored --nocapture --test-threads 1
 //! ```
 //!
 //! What the graphics card does afterwards is not measured. Neither is the other thread that reads the code for its colours.
+//! On Linux, only the time counts in which the thread was working, so that other programs do not matter. Elsewhere it is the clock.
 
 use crate::screen::document;
 use gpui::{AnyWindowHandle, Focusable, HeadlessAppContext, Keystroke, px, size};
 use std::{
+    fs,
     sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
 use text::{Buffer, Selection};
@@ -19,6 +22,13 @@ use ui::{Editor, Language};
 
 /// Most screens show 60 pictures in a second, which leaves this long for each.
 const FRAME: Duration = Duration::from_millis(16);
+
+/// How long this thread has been working so far, if the system says it without `unsafe` code.
+fn time_at_work() -> Option<Duration> {
+    thread::yield_now(); // The system counts up to here. Otherwise it does so once in a millisecond.
+    let times = fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    Some(Duration::from_nanos(times.split(' ').next()?.parse().ok()?))
+}
 
 /// Presses each key in turn, beginning with the caret at a place in the document, and returns the time that 95% of them did not exceed.
 /// The code is read again after each `pause` keys.
@@ -47,24 +57,27 @@ fn measure(
     let window: AnyWindowHandle = window.unwrap().into();
     cx.run_until_parked();
 
-    let mut times = Vec::new();
+    let (mut times, mut by_clock) = (Vec::new(), Vec::new());
     for turn in 0..turns {
         let key = Keystroke::parse(keys[turn % keys.len()]).unwrap();
-        let start = Instant::now();
+        let (start, before) = (Instant::now(), time_at_work());
         cx.update_window(window, |_, window, cx| {
             window.dispatch_keystroke(key, cx);
             window.draw(cx).clear(cx);
         })
         .unwrap();
-        times.push(start.elapsed());
+        by_clock.push(start.elapsed());
+        times.push(time_at_work().zip(before).map_or(start.elapsed(), |(now, before)| now - before));
         if (turn + 1) % pause == 0 {
             cx.run_until_parked(); // Reads the changed code. In between, the old colours are moved along.
         }
     }
-    times.sort();
-    let slowest = times[times.len() - 1];
-    let most = times[times.len() * 95 / 100];
-    println!("{name}: middle {:?}, 95% {most:?}, slowest {slowest:?}", times[times.len() / 2]);
+    let [(_, most), _] = [(times, "at work"), (by_clock, "by the clock")].map(|(mut times, which)| {
+        times.sort();
+        let [middle, most] = [50, 95].map(|percent| times[times.len() * percent / 100]);
+        println!("{name}, {which}: middle {middle:.1?}, 95% {most:.1?}, slowest {:.1?}", times[times.len() - 1]);
+        (which, most)
+    });
     most
 }
 
@@ -77,13 +90,13 @@ fn lines_of_code(count: usize) -> String {
 }
 
 #[test]
-#[ignore = "needs a quiet computer and a release build"]
+#[ignore = "needs a release build"]
 fn a_hundred_thousand_lines_are_drawn_in_time() {
     assert!(measure("100,000 lines", &lines_of_code(100_000), 0, Some(Language::Rust), KEYS, 300, 20) < FRAME);
 }
 
 #[test]
-#[ignore = "needs a quiet computer and a release build"]
+#[ignore = "needs a release build"]
 fn the_largest_documents_stay_usable() {
     // The keys add a little, so these start slightly below the 8 MiB that a document can have.
     let room = 8 * 1024 * 1024 - 1000;
@@ -103,7 +116,7 @@ fn the_largest_documents_stay_usable() {
 
 /// Nobody does this many times in a row, so it may take longer than a frame.
 #[test]
-#[ignore = "needs a quiet computer and a release build"]
+#[ignore = "needs a release build"]
 fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
     let text = lines_of_code(100_000);
     for command in ["ctrl-/", "tab", "shift-tab", "ctrl-d", "ctrl-y", "ctrl-w"] {
@@ -129,12 +142,18 @@ fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
 
 /// What the editor adds by itself needs the tree of the code, and must not be felt.
 #[test]
-#[ignore = "needs a quiet computer and a release build"]
+#[ignore = "needs a release build"]
 fn typing_in_a_large_document_is_drawn_in_time() {
     let code = lines_of_code(100_000);
     let middle = code[..code.len() / 2].rfind("\n}\n").unwrap() + 3;
-    let flat = "x = 1\n".repeat(100_000);
-    let documents = [("code", &code, middle, Language::Rust), ("flat code", &flat, flat.len() / 2, Language::Python)];
+    // With an empty line in the middle.
+    let flat = |line: &str| [line.repeat(50_000), line.repeat(50_000)].join("\n");
+    let (flat_python, flat_rust) = (flat("x = 1\n"), flat("a;\n"));
+    let documents = [
+        ("code", &code, middle, Language::Rust),
+        ("flat Python", &flat_python, flat_python.len() / 2, Language::Python),
+        ("flat Rust", &flat_rust, flat_rust.len() / 2, Language::Rust),
+    ];
     for (name, text, caret, language) in documents {
         for (what, keys) in [
             ("a letter", &["x"][..]),

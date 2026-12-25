@@ -7,12 +7,13 @@
 //! Two rules matter most. Whoever types without looking at the screen must get what they typed. So nothing is closed where that is
 //! doubtful: a missing sign is better than a wrong one. And there is no memory of what the editor has closed. Everything follows from
 //! the text and its tree, which is read again first, see [`Highlighter::read`]. In a huge document there is no time for that. Then the
-//! tree from before is used, which was moved along with each edit. If there is none at all, everything counts as code.
+//! tree from before is used, which was moved along with each edit. Once more than words has changed since then, nothing is closed any
+//! more until another thread has read the document. If there is no tree at all, everything counts as code.
 
 use crate::editor::{Burst, Editor, range_of};
 use crate::highlight::{Highlighter, Language, MOMENT};
 use gpui::{Context, Window};
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 use text::{Buffer, Change, Companion, Group, LineBreak, Typed};
 use tree_sitter::{Node, TreeCursor};
 
@@ -23,8 +24,8 @@ const BRACKETS: [&str; 3] = ["()", "[]", "{}"];
 /// A tag can begin or end there.
 const ENDS: &str = ")]}<>,;:";
 
-/// How many characters are searched for brackets, before and behind all carets together. Farther away, nobody would see them.
-const SEARCHED: usize = 20_000;
+/// How many characters are searched for one key, by all carets together. Farther away, nobody would see a bracket.
+const SEARCHED: usize = 40_000;
 
 /// How many parts of a piece of code are searched for a bracket. Behind a mistake, all of a document can be one piece.
 const PARTS: usize = 1000;
@@ -40,9 +41,17 @@ impl Editor {
         };
         self.read_code();
         let selections = self.document.selections();
-        let near = SEARCHED / selections.len();
         let typed = |known: &Highlighter| {
-            selections.iter().map(|one| known.typed(&self.document, sign, &range_of(one), near)).collect::<Vec<_>>()
+            let mut all_left = SEARCHED;
+            let each = selections.iter().enumerate().map(|(number, one)| {
+                // What a caret does not need is for those behind it.
+                let share = all_left / (selections.len() - number);
+                let left = Cell::new(share);
+                let typed = known.typed(&self.document, sign, &range_of(one), &left);
+                all_left -= share - left.get();
+                typed
+            });
+            each.collect::<Vec<_>>()
         };
         let typed = self.highlighter.as_ref().map(typed).unwrap_or_default();
         let group = self.group(Burst::Typing, cx);
@@ -69,7 +78,7 @@ impl Editor {
 
     /// Lets the tree of the code fit the text, if that takes no longer than a moment.
     pub(crate) fn read_code(&mut self) {
-        if let Some(highlighter) = &mut self.highlighter {
+        if let Some(highlighter) = self.highlighter.as_mut().filter(|known| !known.is_slow) {
             highlighter.read(&self.document, MOMENT);
         }
     }
@@ -149,84 +158,113 @@ impl Highlighter {
 
 /// Typed signs.
 impl Highlighter {
-    /// What `sign` does when it replaces `place`. Only `near` characters before and behind it are searched for brackets.
-    fn typed(&self, buffer: &Buffer, sign: char, place: &Range<usize>, near: usize) -> Typed {
+    /// What `sign` does when it replaces `place`. `left` says how many characters may still be searched for this caret.
+    fn typed(&self, buffer: &Buffer, sign: char, place: &Range<usize>, left: &Cell<usize>) -> Typed {
         let bracket = pair_with(sign);
-        let is_closing_bracket = bracket.is_some_and(|pair| pair.ends_with(sign));
         let closing = bracket.map_or(self.language.quote(sign), |pair| pair.strip_prefix(sign));
-        let caret = place.is_empty().then_some(place.start);
+        let starts_line = bracket.is_some_and(|pair| pair.ends_with(sign))
+            && buffer.characters_before(place.start).find(|before| !is_blank(*before)).is_none_or(is_line_break);
 
-        let companion = if caret.is_some_and(|caret| self.is_there(buffer, sign, caret, near)) {
+        let is_there = || {
+            let blanks = buffer.characters_after(place.start).take_while(|next| starts_line && is_blank(*next)).count();
+            self.is_there(buffer, sign, place.start + blanks, left)
+        };
+        let companion = if !place.is_empty() {
+            closing.map_or(Companion::Nothing, Companion::Closing)
+        } else if is_there() {
             Companion::Itself
-        } else if let Some(caret) = caret.filter(|_| closing.is_some()) {
-            self.closing_at(buffer, sign, caret, near).map_or(Companion::Nothing, Companion::Closing)
         } else {
+            let closing = closing.and_then(|_| self.closing_at(buffer, sign, place.start, left));
             closing.map_or(Companion::Nothing, Companion::Closing)
         };
         // In Python, the indentation says where a block ends.
-        let moves = is_closing_bracket
-            && self.language != Language::Python
-            && buffer.characters_before(place.start).find(|before| !is_blank(*before)).is_none_or(is_line_break)
-            && !self.is_in_text(buffer, place.start, near);
-        let indentation_of = moves.then(|| self.line_of_opening(buffer, sign, place.start, near)).flatten();
+        let moves = starts_line && self.language != Language::Python && !self.is_in_text(buffer, place.start);
+        let indentation_of = moves.then(|| self.line_of_opening(buffer, sign, place.start, left)).flatten();
         Typed { companion, indentation_of }
     }
 
     /// Whether `sign` stands behind the caret already and closes something, so that no other one is needed.
-    fn is_there(&self, buffer: &Buffer, sign: char, caret: usize, near: usize) -> bool {
-        if buffer.characters_after(caret).next() != Some(sign) {
+    fn is_there(&self, buffer: &Buffer, sign: char, caret: usize, left: &Cell<usize>) -> bool {
+        let pair = pair_with(sign);
+        if buffer.characters_after(caret).next() != Some(sign) || pair.is_some_and(|pair| pair.starts_with(sign)) {
             return false;
         }
-        if let Some(pair) = pair_with(sign) {
-            return pair.ends_with(sign) && self.is_code(caret) && !self.lacks_closing(buffer, pair, caret, near);
+        if !self.is_close {
+            return true; // Nothing is closed at the moment, so it was most likely put there when the opening one was typed.
+        }
+        if let Some(pair) = pair {
+            return self.is_code(caret) && !self.lacks_closing(buffer, pair, caret, 0, left);
         }
         let ends = |text: Node| {
             let is_quoted = ["string", "char", "quoted"].iter().any(|kind| text.kind().contains(kind));
             is_quoted && buffer.characters_after(caret).take(text.end_byte() - caret).all(|next| next == sign)
         };
-        self.text_around(caret.saturating_sub(1)..caret + 1).is_some_and(ends) || self.closing_behind(buffer, caret) > 0
+        !self.is_inside(caret) && self.text_around(caret.saturating_sub(1)..caret + 1).is_some_and(ends)
+            || self.closing_behind(buffer, caret) > 0
     }
 
-    /// Whether more brackets of this kind were opened around the caret than are closed behind it, as in `foo(bar(1|);`.
+    /// Whether more brackets of this kind are opened around the caret than are closed behind it, as in `foo(bar(1|);`. `typed` of them
+    /// are about to be opened there.
     ///
     /// Only what lies between the next brackets of another kind matters: `{ foo(|) }` is fine, however many braces are missing.
-    fn lacks_closing(&self, buffer: &Buffer, pair: &str, caret: usize, near: usize) -> bool {
-        let (mut opened, mut depth, mut at) = (0, 0, caret);
-        for (sign, signs) in buffer.characters_before(caret).take(near).map(|sign| (sign, pair_with(sign))) {
-            at -= sign.len_utf8();
-            match signs.filter(|_| self.is_code(at)) {
-                Some(signs) if signs.ends_with(sign) => depth += 1,
-                Some(_) if depth > 0 => depth -= 1,
-                Some(signs) if signs == pair => opened += 1,
-                Some(_) if opened == 0 => return true,
-                Some(_) => break,
-                None => {}
-            }
-        }
-        if opened == 0 {
-            return at == 0; // Otherwise the one that it closes can be farther away.
-        }
-        (depth, at) = (0, caret);
-        for (sign, signs) in buffer.characters_after(caret).take(near).map(|sign| (sign, pair_with(sign))) {
-            match signs.filter(|_| self.is_code(at)) {
-                Some(signs) if signs.starts_with(sign) => depth += 1,
-                Some(_) if depth > 0 => depth -= 1,
-                Some(signs) if signs == pair && opened > 1 => opened -= 1,
-                Some(signs) => return signs != pair,
-                None => {}
-            }
+    /// If that is not clear, a bracket that is typed gets a closing one, and one that is there is enough.
+    fn lacks_closing(&self, buffer: &Buffer, pair: &str, caret: usize, typed: usize, left: &Cell<usize>) -> bool {
+        let mut at = caret;
+        let behind = buffer.characters_after(caret).map(|sign| {
             at += sign.len_utf8();
+            (at - sign.len_utf8(), sign)
+        });
+        let (closing, is_all) = self.unpaired(behind, pair, 0, left);
+        if closing.len() < typed {
+            return true;
         }
-        at == buffer.len() // As above.
+        let mut at = caret;
+        let before = buffer.characters_before(caret).map(|sign| {
+            at -= sign.len_utf8();
+            (at, sign)
+        });
+        let (opened, is_all_before) = self.unpaired(before, pair, 1, left);
+        if opened.len() + typed <= closing.len() {
+            return if is_all_before { opened.len() + typed == 0 } else { typed > 0 };
+        }
+        // Too far away to be searched for, but the tree can know it.
+        let is_closed = |opening| self.pair_around(opening, pair).is_some_and(|[_, closing]| !closing.is_missing());
+        is_all || typed > 0 || !is_closed(opened[closing.len()])
+    }
+
+    /// The places of the brackets of this kind that have no other one among `signs`, up to the first such bracket of another kind.
+    /// Also whether these are all. Brackets with the number `inner` in their pair begin another pair in this direction.
+    fn unpaired(
+        &self,
+        mut signs: impl Iterator<Item = (usize, char)>,
+        pair: &str,
+        inner: usize,
+        left: &Cell<usize>,
+    ) -> (Vec<usize>, bool) {
+        let (mut places, mut depth) = (Vec::new(), 0);
+        // Not all of what is left, because there is another direction.
+        for _ in 0..left.get() / 2 {
+            left.update(|left| left - 1);
+            let Some((at, sign)) = signs.next() else { return (places, true) };
+            match pair_with(sign).filter(|_| self.is_code(at)) {
+                Some(signs) if signs.find(sign) == Some(inner) => depth += 1,
+                Some(_) if depth > 0 => depth -= 1,
+                Some(signs) if signs == pair => places.push(at),
+                Some(_) => return (places, true),
+                None => {}
+            }
+        }
+        (places, false)
     }
 
     /// What closes `sign` if it is typed at a caret, unless it should stay alone.
-    fn closing_at(&self, buffer: &Buffer, sign: char, caret: usize, near: usize) -> Option<&'static str> {
+    fn closing_at(&self, buffer: &Buffer, sign: char, caret: usize, left: &Cell<usize>) -> Option<&'static str> {
         let ends = |next: char| next.is_whitespace() || ENDS.contains(next);
         let before = buffer.characters_before(caret).next();
-        // Behind these it stands for itself, as in `\(` and `'('`.
-        let is_alone = before == Some('\\') || before == Some('\'') && self.language == Language::Rust;
-        if is_alone || !buffer.characters_after(caret).next().is_none_or(ends) {
+        // Behind these it stands for itself, as in `\(`, `'('` and `r#"`.
+        let is_alone = before == Some('\\')
+            || self.language == Language::Rust && before.is_some_and(|before| "'#".contains(before));
+        if !self.is_close || is_alone || !buffer.characters_after(caret).next().is_none_or(ends) {
             return None;
         }
         if self.language == Language::Html {
@@ -234,10 +272,14 @@ impl Highlighter {
             let is_value = caret > 0 && self.leaf(caret - 1).is_some_and(|leaf| leaf.kind() == "=");
             return self.language.quote(sign).filter(|_| is_value);
         }
-        if self.is_in_text(buffer, caret, near) {
+        if self.is_in_text(buffer, caret) {
             return (sign == '{' && self.is_between_tags(caret)).then_some("}");
         }
-        let Some(quote) = self.language.quote(sign) else { return pair_with(sign)?.strip_prefix(sign) };
+        let Some(quote) = self.language.quote(sign) else {
+            // It can be there already, as when the `{` of `if a {` is typed again.
+            let pair = pair_with(sign).filter(|pair| self.lacks_closing(buffer, pair, caret, 1, left))?;
+            return pair.strip_prefix(sign);
+        };
         let quotes = buffer.characters_before(caret).take_while(|before| *before == sign).count();
         if quotes == 2 && self.language == Language::Python {
             return Some(if sign == '"' { "\"\"\"" } else { "'''" });
@@ -264,6 +306,9 @@ impl Highlighter {
             // Such as `''` in C, which is no character yet.
             return usize::from(self.is_loose(buffer, after, caret));
         };
+        if self.is_inside(caret) {
+            return 0;
+        }
         // The same number of quotes on both sides, and before them only what says which kind of string it is, as in `f""`.
         let behind = text.end_byte() - caret;
         let is_quote = |sign: &char| *sign == before;
@@ -275,11 +320,12 @@ impl Highlighter {
     }
 
     /// The line of the bracket that `sign` closes if it is typed at `from`.
-    fn line_of_opening(&self, buffer: &Buffer, sign: char, from: usize, near: usize) -> Option<usize> {
+    fn line_of_opening(&self, buffer: &Buffer, sign: char, from: usize, left: &Cell<usize>) -> Option<usize> {
         let pair = pair_with(sign)?;
         let mut depth = 0;
         let mut at = from;
-        for character in buffer.characters_before(from).take(near) {
+        for character in buffer.characters_before(from).take(left.get()) {
+            left.update(|left| left - 1);
             at -= character.len_utf8();
             if pair.contains(character) && self.is_code(at) {
                 if character == sign {
@@ -322,7 +368,7 @@ impl Highlighter {
     }
 
     /// Whether a caret is in a string, a comment or other text, also in one that has no end yet.
-    fn is_in_text(&self, buffer: &Buffer, caret: usize, near: usize) -> bool {
+    fn is_in_text(&self, buffer: &Buffer, caret: usize) -> bool {
         if caret == 0 {
             return false;
         }
@@ -330,18 +376,27 @@ impl Highlighter {
             // Some comments hold the line break too.
             let is_open = goes_to_end_of_line(buffer, &node)
                 && buffer.characters_before(caret).next().is_some_and(|before| !is_line_break(before));
-            is_open || ["content", "fragment", "pattern"].iter().any(|kind| node.kind().contains(kind))
+            is_open || is_content(&node)
         };
         self.text_around(caret - 1..caret + 1).is_some()
             || self.text_around(caret - 1..caret).is_some_and(goes_on)
-            || self.is_in_macro(buffer, caret, near)
-            || self.is_behind_loose_quote(buffer, caret, near)
+            || self.is_in_macro(buffer, caret)
+            || self.is_behind_loose_quote(buffer, caret)
+            || self.is_behind_loose_start(buffer, caret)
+    }
+
+    /// Whether the sign at a place belongs to what a text says, also if it looks like the end of the text: `"a|'"`, `"a\|""`.
+    fn is_inside(&self, at: usize) -> bool {
+        self.leaf(at).is_some_and(|leaf| is_content(&leaf) || leaf.kind().contains("escape"))
     }
 
     /// Whether a line is for the preprocessor of C. What it means depends on where it gets used, so the tree says nothing about it.
-    fn is_in_macro(&self, buffer: &Buffer, caret: usize, near: usize) -> bool {
+    fn is_in_macro(&self, buffer: &Buffer, caret: usize) -> bool {
+        if !matches!(self.language, Language::C | Language::Cpp) {
+            return false;
+        }
         let mut first = None;
-        let mut before = buffer.characters_before(caret).take(near).peekable();
+        let mut before = near(buffer, caret).peekable();
         while let Some(sign) = before.next() {
             if is_line_break(sign) {
                 before.next_if_eq(&'\r');
@@ -353,14 +408,27 @@ impl Highlighter {
                 first = Some(sign);
             }
         }
-        matches!(self.language, Language::C | Language::Cpp) && first == Some('#')
+        first == Some('#')
+    }
+
+    /// Whether a comment such as `/* a` or a string such as `r#"a` begins before the caret and has no end in the document. Then there is
+    /// nothing like it in the tree.
+    fn is_behind_loose_start(&self, buffer: &Buffer, caret: usize) -> bool {
+        let before: String = near(buffer, caret).collect();
+        let is_code = |behind: usize| self.is_code(caret - behind);
+        // From the caret to the left, so each start is written the other way round.
+        let has_comments = !matches!(self.language, Language::Python | Language::Html | Language::Zig);
+        let is_string = |quote: &usize| before[quote + 1..].trim_start_matches('#').starts_with('r');
+        has_comments && before.match_indices("*/").any(|(star, _)| is_code(star + 2))
+            || self.language == Language::Rust
+                && before.match_indices("\"#").map(|(quote, _)| quote).filter(is_string).any(|quote| is_code(quote + 1))
     }
 
     /// Whether a string begins before the caret in its line and has no end.
-    fn is_behind_loose_quote(&self, buffer: &Buffer, caret: usize, near: usize) -> bool {
+    fn is_behind_loose_quote(&self, buffer: &Buffer, caret: usize) -> bool {
         let mut at = caret;
         let mut open = String::new();
-        for sign in buffer.characters_before(caret).take_while(|before| !is_line_break(*before)).take(near) {
+        for sign in near(buffer, caret).take_while(|before| !is_line_break(*before)) {
             at -= sign.len_utf8();
             if self.is_loose(buffer, sign, at) {
                 // Two of them can be a pair that is no string yet, such as `''` in C.
@@ -455,6 +523,16 @@ impl Language {
 /// The two brackets of which this is one.
 fn pair_with(bracket: char) -> Option<&'static str> {
     BRACKETS.into_iter().find(|pair| pair.contains(bracket))
+}
+
+/// Whether this is what a text says, without the signs around it.
+fn is_content(node: &Node) -> bool {
+    ["content", "fragment"].iter().any(|kind| node.kind().contains(kind))
+}
+
+/// The characters before a caret, from right to left. All carets together get no more than [`SEARCHED`].
+fn near(buffer: &Buffer, caret: usize) -> impl Iterator<Item = char> {
+    buffer.characters_before(caret).take(SEARCHED / buffer.selections().len())
 }
 
 /// Whether a comment or a string ends with its line and not with a sign.

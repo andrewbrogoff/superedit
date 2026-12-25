@@ -92,7 +92,8 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 1. The system gives the typed text to `replace_text_in_range` in [`input`](../crates/ui/src/input.rs). Keys that type nothing, such as arrows,
    take another way: [`keys`](../crates/ui/src/keys.rs) lists what each one does.
-2. `Editor::type_sign` in [`typing`](../crates/ui/src/typing.rs) looks whether it is a bracket or a quote. All other text goes on to `Editor::type_text`,
+2. `Editor::type_sign` in [`typing`](../crates/ui/src/typing.rs) looks whether it is a bracket or a quote. If so, it reads the code again when that takes at most
+   8 ms, decides what comes with the sign, and calls `Buffer::type_sign`. All other text goes on to `Editor::type_text`,
    which calls `Buffer::insert`. It says whether this belongs to the same undo step as the last edit, because only
    the interface knows how much time passed. From here on, the text is the business of [`Buffer`](../crates/text/src/buffer.rs).
 3. `insert` makes one `Edit` for each caret. Enter becomes the line ending that the document already uses. If the document would grow past

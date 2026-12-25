@@ -71,17 +71,21 @@ Rules for all of it:
 - In code, an opening bracket or quote brings its closing one, if there is nothing right behind the caret but a blank, a closing bracket, `,`, `;`, `:`, `<` or `>`.
   A quote does so only as the first thing of a text: not behind a letter or digit, except behind letters that belong to the text, as in `f""`. Three quotes
   bring three in Python. In Rust, `'` is most often a lifetime and stays alone. With a selection, both signs go around it, and it stays selected.
+  A bracket whose other one is there already gets none, as when the `{` of `if a {` is typed again above its lines.
 - Nothing is closed in strings, comments and macros, nor behind `\`. In HTML only the values of attributes are closed, and in the text between the tags
   of JavaScript only `{`. A missing sign is better than a wrong one.
 - A closing sign that is typed in front of the same sign steps over it, if that one closes something and none is missing around it: `foo(1|)` needs no
   other one, but `foo(bar(1|)` does. It does not matter who typed it or when. Stepping over changes no text, so there is nothing to undo.
+  A closing bracket as the first thing in its line also steps over blanks before the one that is there.
 - Backspace between two signs with nothing in them takes both. With only spaces before the caret, it goes back to the level before.
 - Known limits of typing:
   - Code that no language allows can end up with closing signs too many, as in `f(a b "c")`, where a comma is missing.
   - After `{`, Enter and a line of code, a `}` that is typed in a new line comes on top of the one that is there already. Typed in the line of that one, it does not.
-  - A closing bracket that is missing further down is not added. In scripts and styles of a page, and in files without colours, nothing is closed.
+  - In scripts and styles of a page, and in files without colours, nothing is closed.
+  - About 20,000 characters before and behind the caret are searched for the other bracket. If it is farther away, an opening one gets a new one.
   - A quote or accent that a dead key makes closes nothing.
-  - In a very large document, a burst of keys can be faster than the reading of the code. Then the code from a moment before decides.
+  - Some very large files, such as a list of 100,000 lines, take a fraction of a second to read again after each bracket, quote or Enter.
+    Until then nothing is closed, and a closing sign steps over the same sign right behind the caret.
   - With thousands of carets in broken code, a key can take longer than a moment.
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
   With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
