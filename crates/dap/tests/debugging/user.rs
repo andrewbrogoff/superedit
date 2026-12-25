@@ -23,23 +23,28 @@ pub struct User {
 }
 
 impl User {
-    /// Launches a program. If that fails, gives the reason and the events sent before it.
+    /// Launches a program and waits until it runs. If that fails, gives the reason and the events sent before it.
     pub fn launch(adapter: Adapter, launch: Launch) -> Result<User, (Failure, Vec<Event>)> {
+        let mut user = User::start(adapter, launch);
+        match user.answer(0) {
+            Ok(_) => Ok(user),
+            Err(failure) => {
+                assert!(user.has_ended());
+                Err((failure, user.stop().1))
+            }
+        }
+    }
+
+    /// Launches a program without waiting. The launch is request 0.
+    pub fn start(adapter: Adapter, launch: Launch) -> User {
         // Room for everything a test's program can say while nobody listens.
         let (send, received) = sync_channel(1000);
-        match Session::launch(adapter, launch, send) {
-            Ok(session) => Ok(User { session: Some(session), received, requests: 0, events: Vec::new(), seen: 0 }),
-            Err(failure) => Err((
-                failure,
-                received
-                    .iter()
-                    .map(|message| match message {
-                        ToUi::Event(event) => event,
-                        ToUi::Response { .. } => panic!("nothing was asked, but got {message:?}"),
-                    })
-                    .collect(),
-            )),
-        }
+        let session = Some(Session::launch(0, adapter, launch, send));
+        User { session, received, requests: 0, events: Vec::new(), seen: 0 }
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.session.as_ref().unwrap().has_ended()
     }
 
     /// Sends a request without waiting. Returns its number.
@@ -52,6 +57,11 @@ impl User {
     /// Sends a request and waits for its answer.
     pub fn ask(&mut self, request: DebugRequest) -> Result<Response, Failure> {
         let number = self.send(request);
+        self.answer(number)
+    }
+
+    /// Waits for the answer to a request.
+    pub fn answer(&mut self, number: u64) -> Result<Response, Failure> {
         let start = Instant::now();
         loop {
             match self.receive(start).expect("an answer") {
@@ -110,10 +120,12 @@ impl User {
     }
 
     pub fn wait_for_end(&mut self) -> Option<i32> {
-        self.wait_for(|event| match event {
+        let exit = self.wait_for(|event| match event {
             Event::DebugEnded { exit } => Some(*exit),
             _ => None,
-        })
+        });
+        assert!(self.has_ended());
+        exit
     }
 
     /// Takes a step and waits until the program pauses again.

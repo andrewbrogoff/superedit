@@ -532,8 +532,10 @@ dependencies = [
 name = "backend"
 version = "0.1.0"
 dependencies = [
+ "dap",
  "git",
  "lsp",
+ "nix",
  "notify",
  "proptest",
  "protocol",
@@ -1196,6 +1198,7 @@ name = "dap"
 version = "0.1.0"
 dependencies = [
  "nix",
+ "process-wrap",
  "proptest",
  "protocol",
  "rustix",

@@ -34,7 +34,7 @@ const SETTINGS: &str = "
 ";
 
 /// A folder for one test, with settings for Git.
-pub struct Home(PathBuf);
+pub struct Home(pub PathBuf);
 
 impl Home {
     pub fn new(name: &str, settings: &str) -> Self {
@@ -55,6 +55,7 @@ impl Home {
         }
         command
             .env("HOME", &self.0)
+            .env("USERPROFILE", &self.0)
             .env("XDG_CONFIG_HOME", &self.0)
             .env("GIT_CONFIG_GLOBAL", self.0.join("settings"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -62,10 +63,17 @@ impl Home {
             .env("LC_ALL", "C")
     }
 
+    /// Writes the user's `tools.json`.
+    pub fn set_tools(&self, tools: &serde_json::Value) {
+        let folder = self.0.join(".config/superedit");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("tools.json"), tools.to_string()).unwrap();
+    }
+
     /// A backend that is not started yet.
     pub fn command(&self) -> Command {
         let mut command = this_program();
-        self.isolate(command.arg("backend"));
+        self.isolate(command.arg("--backend"));
         command
     }
 
@@ -91,7 +99,7 @@ impl Home {
     }
 }
 
-fn status(interface: &mut Interface) -> (String, Vec<FileStatus>) {
+pub fn status(interface: &mut Interface) -> (String, Vec<FileStatus>) {
     match interface.ask(Request::Git(GitRequest::Status)) {
         Ok(Response::Status { branch, files }) => (branch, files),
         other => panic!("{other:?}"),
@@ -343,9 +351,8 @@ fn untrusted_repository() {
     end(child, interface);
 }
 
-fn slow_hook() {
-    let home = Home::new("git-hook", "");
-    let folder = home.repository("project");
+/// From now on a commit in this repository tells that it has `started`, and then waits until there is a file `go`.
+pub fn make_hook_slow(folder: &Path) {
     // It waits for the test, but not for ever, so that a failed test leaves nothing running.
     let hook = "#!/bin/sh\ntouch started\nfor i in $(seq 600); do [ -e go ] && exit; sleep 0.1; done\n";
     fs::create_dir_all(folder.join(".git/hooks")).unwrap();
@@ -353,6 +360,12 @@ fn slow_hook() {
     fs::write(&hook_file, hook).unwrap();
     #[cfg(unix)]
     fs::set_permissions(&hook_file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+fn slow_hook() {
+    let home = Home::new("git-hook", "");
+    let folder = home.repository("project");
+    make_hook_slow(&folder);
     fs::write(folder.join("file"), "changed\n").unwrap();
 
     let (child, mut interface) = home.backend();
