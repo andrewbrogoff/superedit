@@ -214,6 +214,8 @@ fn problems_follow_their_text_through_changes_in_many_places() {
         ("a [+] a\n", "sum [+] sum\n"),
         ("a [+] a + a\n", "b + b + b\n"),
         ("a [+] a\n", "b + b + b\n"),
+        // The new word contains the old one.
+        ("let [x] = 1\n", "let _next = 1\n"),
         // One of two lines that are the same is deleted.
         ("x\n1\n[x]\n2\n", "x\n1\n2\n"),
         // The text is replaced.
