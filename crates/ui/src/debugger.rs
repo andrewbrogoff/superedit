@@ -26,10 +26,9 @@ pub(crate) struct Debugger {
     pub last: Option<String>,
     /// The built program that the user chose for this folder.
     pub built: Option<String>,
-    /// The files whose breakpoints were sent since the start and not answered yet.
+    /// The files whose breakpoints were sent since the start and not answered yet, or not taken. What is said about those is about an
+    /// older list.
     sent_breakpoints: HashMap<String, Sent>,
-    /// Where the debugger has the breakpoints of each file, as far as we know. A file without any may be missing.
-    pub known_breakpoints: HashMap<String, Vec<u32>>,
 }
 
 /// The files at the time when the program was started.
@@ -115,7 +114,6 @@ impl Debugger {
             last: None,
             built: None,
             sent_breakpoints: HashMap::new(),
-            known_breakpoints: HashMap::new(),
         }
     }
 
@@ -203,10 +201,9 @@ impl Workspace {
             if sent.get().count > 0 {
                 return;
             }
-            let placed = sent.remove().placed;
             if let Err(failure) = result {
                 self.breakpoints_failed(path, failure, cx);
-            } else if let Some(lines) = placed {
+            } else if let Some(lines) = sent.remove().placed {
                 self.breakpoints_were_placed(path, &lines, cx);
             }
         }
@@ -265,36 +262,26 @@ impl Workspace {
     /// Tells the debugger about the breakpoints of a document, if there is a program.
     pub(crate) fn send_breakpoints(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let editor = editor.read(cx);
-        if let Some(path) = editor.document.path().map(String::from)
-            && self.debugger.was_sent()
-        {
+        if let Some(path) = editor.document.path().map(String::from) {
             self.send_lines(path, editor.breakpoints(), cx);
         }
     }
 
-    fn send_lines(&mut self, path: String, lines: Vec<u32>, cx: &mut Context<Self>) {
-        self.debugger.known_breakpoints.insert(path.clone(), lines.clone());
-        let run = self.debugger.run;
-        let request = DebugRequest::Breakpoints { path: path.clone(), lines };
-        self.ask_debugger(request, DebugAsk::Breakpoints { run, path }, cx);
-    }
-
-    /// Must be called after each change of a document. The debugger counts the lines of the text at the start. If Undo has brought that
-    /// one back, what was lost or sent since is put right.
-    pub(crate) fn look_for_return(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let Editor { document, started_with, .. } = editor.read(cx);
-        if *started_with == Some(document.state()) {
-            if let Some(path) = document.path().map(String::from) {
-                self.correct_breakpoints(&path, editor.read(cx).breakpoints(), cx);
-            }
-            self.mark_paused_line(editor, cx);
+    pub(crate) fn send_lines(&mut self, path: String, lines: Vec<u32>, cx: &mut Context<Self>) {
+        if self.debugger.was_sent() {
+            let run = self.debugger.run;
+            let request = DebugRequest::Breakpoints { path: path.clone(), lines };
+            self.ask_debugger(request, DebugAsk::Breakpoints { run, path }, cx);
         }
     }
 
-    /// Sends the breakpoints of a file that is as it was at the start, unless the debugger has them there already.
-    pub(crate) fn correct_breakpoints(&mut self, path: &str, lines: Vec<u32>, cx: &mut Context<Self>) {
-        if self.debugger.was_sent() && *self.debugger.known_breakpoints.entry(path.into()).or_default() != lines {
-            self.send_lines(path.into(), lines, cx);
+    /// Must be called after each change of a document. The debugger counts the lines of the text at the start. If Undo has brought that
+    /// one back, the debugger gets the breakpoints as they are now, and says where each one is.
+    pub(crate) fn look_for_return(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        let Editor { document, started_with, .. } = editor.read(cx);
+        if *started_with == Some(document.state()) {
+            self.send_breakpoints(editor, cx);
+            self.mark_paused_line(editor, cx);
         }
     }
 }

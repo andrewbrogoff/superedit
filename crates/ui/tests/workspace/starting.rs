@@ -434,38 +434,45 @@ fn after_undo_the_debugger_has_the_breakpoints_that_are_shown() {
     let (fake, mut screen) = open(&["main.py"]);
     screen.press("ctrl-f8 down ctrl-f8").press(START);
     runs(&fake, &mut screen);
-    // Nothing is sent as long as the debugger has the right ones.
-    screen.press("ctrl-y ctrl-z ctrl-shift-z ctrl-z enter ctrl-z");
-    assert_eq!((screen.breakpoints(), fake.debugging()), (vec![0, 1], vec![]));
+    let done = |count, screen: &mut Screen| (0..count).for_each(|_| fake.answer_debugging(Ok(Response::Done), screen));
     screen.press("ctrl-y ctrl-f8");
     assert_eq!(fake.debugging(), [sent("main.py", &[0, 1])]);
-    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    done(1, &mut screen);
     screen.press("x ctrl-z");
     assert_eq!(fake.debugging(), [], "this is not yet the text that the program was started with");
     screen.press("ctrl-z");
     assert_eq!((screen.breakpoints(), fake.debugging()), (vec![0, 1, 2], vec![sent("main.py", &[0, 1, 2])]));
     fake.say(placed("main.py", &[0, 1, 2]), &mut screen);
-    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    done(1, &mut screen);
 
     // The debugger has found another place while its lines were not those on the screen.
     screen.press("ctrl-home ctrl-f8 down ctrl-f8 up");
-    for _ in 0..2 {
-        fake.answer_debugging(Ok(Response::Done), &mut screen);
-    }
+    done(2, &mut screen);
     screen.press("enter");
     fake.say(placed("main.py", &[1]), &mut screen);
     assert_eq!(screen.breakpoints(), [3]);
     screen.press("ctrl-z");
     assert_eq!((screen.breakpoints(), fake.debugging()), (vec![2], vec![sent("main.py", &[2])]));
     fake.say(placed("main.py", &[1]), &mut screen);
-    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    done(1, &mut screen);
     assert_eq!(screen.breakpoints(), [1]);
-    screen.press("enter ctrl-z");
-    assert_eq!(fake.debugging(), [], "it knows this one");
+
+    // What it says while the line is gone counts when the line is back.
+    for (line, is_refused) in [(None, true), (Some(1), false)] {
+        let news = Event::Breakpoints { path: path("main.py"), lines: vec![line] };
+        screen.press("ctrl-home down ctrl-y");
+        assert!(screen.breakpoints().is_empty());
+        fake.say(news.clone(), &mut screen);
+        screen.press("ctrl-z");
+        assert_eq!(fake.debugging(), [sent("main.py", &[1])]);
+        fake.say(news, &mut screen);
+        done(1, &mut screen);
+        assert_eq!((screen.breakpoints(), screen.sees(REFUSED)), (vec![1], is_refused));
+    }
 
     // Without a program, there is nobody to tell.
     screen.press("enter").press(STOP);
-    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    done(1, &mut screen);
     screen.press("ctrl-f8 ctrl-z");
     assert_eq!(fake.debugging(), []);
 }
@@ -484,8 +491,37 @@ fn a_tab_that_is_closed_without_saving_puts_its_breakpoints_right() {
     fake.work(&mut screen);
     assert_eq!(fake.debugging(), [sent(&[0])]);
     fake.answer_debugging(Ok(Response::Done), &mut screen);
+
+    // The only one went away with its line, and Undo with the tab.
+    screen.double_click("tree:other.py");
+    fake.work(&mut screen);
+    screen.press("ctrl-home ctrl-y ctrl-f4").click("button:Discard");
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), [sent(&[])]);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    screen.double_click("tree:other.py");
+    fake.work(&mut screen);
+    assert!(screen.breakpoints().is_empty());
+
     // Another text than at the start has other lines.
+    screen.press("ctrl-f8 ctrl-f4");
+    fake.work(&mut screen);
+    for _ in 0..2 {
+        fake.answer_debugging(Ok(Response::Done), &mut screen);
+    }
     fake.write("other.py", Some("new\none\ntwo\nthree\n"));
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), []);
+
+    // Without a program, there is nobody to tell.
+    fake.write("other.py", Some("one\ntwo\nthree\n"));
+    fake.work(&mut screen);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    screen.double_click("tree:other.py");
+    fake.work(&mut screen);
+    screen.press(STOP);
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    screen.press("ctrl-f4");
     fake.work(&mut screen);
     assert_eq!(fake.debugging(), []);
 }
@@ -560,7 +596,7 @@ fn it_waits_until_files_with_breakpoints_are_read() {
     screen.press(START);
     assert_eq!(fake.debugging(), []);
     fake.work(&mut screen);
-    assert_eq!(fake.debugging(), [launch_of("main.py", &[("main.py", &[1])])]);
+    assert_eq!(fake.debugging()[0], launch_of("main.py", &[("main.py", &[1])]));
 }
 
 /// The debugger counts the lines of the file as it was at the start.
@@ -619,6 +655,20 @@ fn the_user_hears_that_breakpoints_could_not_be_changed() {
     screen.press("down ctrl-f8");
     fake.answer_debugging(failure(), &mut screen);
     assert!(screen.sees("notice:The breakpoints of main.py were not changed: no") && screen.sees(REFUSED));
+    // It still has an older list, and what it says about that one means others.
+    let lines =
+        |lines: &[u32]| Event::Breakpoints { path: path("main.py"), lines: lines.iter().copied().map(Some).collect() };
+    fake.say(lines(&[1, 1, 1]), &mut screen);
+    assert!(screen.breakpoints() == [0, 1, 2] && screen.sees(REFUSED));
+    // Until it takes a new one.
+    screen.press("ctrl-f8 ctrl-f8");
+    fake.say(lines(&[0, 1, 2]), &mut screen);
+    for _ in 0..2 {
+        fake.answer_debugging(Ok(Response::Done), &mut screen);
+    }
+    assert!(!screen.sees(REFUSED));
+    fake.say(Event::Breakpoints { path: path("main.py"), lines: vec![Some(0), Some(1), None] }, &mut screen);
+    assert!(screen.sees(REFUSED));
 
     // Its line is gone when the program ends. But Undo brings it back.
     screen.press("ctrl-y").press(STOP).press("ctrl-z");
@@ -633,7 +683,9 @@ fn a_breakpoint_that_was_not_changed_says_so_wherever_it_is_now() {
     runs(&fake, &mut screen);
     screen.press("alt-left ctrl-f8 ctrl-f4");
     fake.work(&mut screen);
-    fake.answer_debugging(failure(), &mut screen);
+    for _ in 0..2 {
+        fake.answer_debugging(failure(), &mut screen); // It got the list once more when the tab was closed.
+    }
     screen.double_click("tree:other.py");
     fake.work(&mut screen);
     assert!(screen.sees(REFUSED), "its tab was closed");
@@ -744,10 +796,20 @@ fn a_file_that_is_opened_during_a_run_may_have_changed_since_the_start() {
         screen.double_click(&format!("tree:{name}"));
         fake.work(&mut screen);
         assert_eq!(screen.sees(&format!("{CHANGED}{name}")), is_changed, "{name}");
-        screen.press("ctrl-f4");
+        // If the file is as it was at the start, its breakpoints are right again when the tab is closed.
+        screen.press("enter ctrl-f8 ctrl-f4").click("button:Discard");
+        fake.work(&mut screen);
+        let path = folder.join(name).to_str().unwrap().to_owned();
+        let sent = |line| DebugRequest::Breakpoints { path: path.clone(), lines: vec![line] };
+        let expected = if is_changed { vec![sent(1)] } else { vec![sent(1), sent(0)] };
+        assert_eq!(fake.debugging(), expected, "{name}");
+        for _ in expected {
+            fake.answer_debugging(Ok(Response::Done), &mut screen);
+        }
     }
     screen.double_click("tree:old.py");
     fake.work(&mut screen);
+    assert!(!screen.sees(&format!("{CHANGED}old.py")));
     screen.press("enter");
     assert!(screen.sees(&format!("{CHANGED}old.py")));
 }

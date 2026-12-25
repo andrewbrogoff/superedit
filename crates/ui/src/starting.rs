@@ -216,13 +216,11 @@ impl Workspace {
         }
         files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
         self.debugger.started = Started { files, at: SystemTime::now() };
-        let breakpoints = self.all_breakpoints(cx);
-        self.debugger.known_breakpoints = breakpoints.iter().cloned().collect();
         let launch = Launch {
             program: self.debugger.last.clone().unwrap_or_default(),
             args: Vec::new(),
             cwd: self.tree.root.clone(),
-            breakpoints,
+            breakpoints: self.all_breakpoints(cx),
         };
         let asked = DebugAsk::Launch { run: self.debugger.run };
         self.ask_debugger(DebugRequest::Launch(launch), asked, cx);
@@ -246,17 +244,26 @@ impl Workspace {
 
     /// Nobody knows what this file held when the program was started. But its time tells whether it was written since.
     fn compare_time_with_start(&self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let Some(path) = editor.read(cx).document.path().map(String::from) else { return };
-        let start = self.debugger.started.at;
-        let time = cx.background_spawn(async move { fs::metadata(path).and_then(|file| file.modified()) });
+        let document = &editor.read(cx).document;
+        let Some(path) = document.path().map(String::from) else { return };
+        let (start, stamp, file) = (self.debugger.started.at, document.stamp(), path.clone());
+        let time = cx.background_spawn(async move { fs::metadata(file).and_then(|file| file.modified()) });
         let editor = editor.clone();
-        cx.spawn(async move |_, cx| {
-            if !time.await.is_ok_and(|time| time <= start) {
-                editor.update(cx, |editor, cx| {
-                    editor.started_with = editor.started_with.map(|_| NEVER); // Unless the program is over by now.
-                    cx.notify();
-                });
-            }
+        cx.spawn(async move |workspace, cx| {
+            let is_same = time.await.is_ok_and(|time| time <= start);
+            let _ = workspace.update(cx, |workspace, cx| {
+                if workspace.debugger.started.at != start {
+                    return; // This was about an older program.
+                }
+                if is_same {
+                    workspace.debugger.started.files.insert(path, stamp);
+                } else {
+                    editor.update(cx, |editor, cx| {
+                        editor.started_with = editor.started_with.map(|_| NEVER); // Unless the program is over by now.
+                        cx.notify();
+                    });
+                }
+            });
         })
         .detach();
     }

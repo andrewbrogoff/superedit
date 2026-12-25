@@ -297,7 +297,7 @@ The section above tells what the backend does. This is the same program, seen fr
    in its line, so it goes along with every edit. `send_breakpoints` tells the backend if a program is running. The answer says for each one where it
    really is, or that it cannot stop there. Then its dot is only an outline. Undo brings back a breakpoint that an edit has taken away, because
    `breakpoints_follow` remembers those from before each undo step. The debugger counts the lines of the text at the start. When Undo has led back to
-   that text, `look_for_return` sends the breakpoints again if the debugger has others, and gives the paused line its colour back.
+   that text, `look_for_return` sends the breakpoints again, and gives the paused line its colour back. The same happens when a tab is closed without saving.
 2. Shift+F9 calls `start_debugging` in [`starting`](../crates/ui/src/starting.rs). A Python or JavaScript file is run as it is. For any other language the user
    chooses the built program, once. `save_and_start` saves everything first, because the debugger reads the files on disk, and reads the files again that have breakpoints
    but no tab. `go_on_starting` waits for both. If the file in front is newer than

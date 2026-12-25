@@ -539,6 +539,9 @@ fn a_stop_does_not_interrupt_an_edit_of_any_kind() {
         let mut story = Story::new();
         story.screen.cx.write_to_clipboard(gpui::ClipboardItem::new_string("copied".into()));
         story.screen.type_text("#").wait(2000).press(key);
+        if key == "ctrl-z" {
+            story.answer(Response::Done); // The debugger was told again about the breakpoints.
+        }
         assert!(!stop(&mut story), "{key}");
         assert!(
             story.sees("program is:Paused") && story.sees("why:Stopped at a breakpoint"),

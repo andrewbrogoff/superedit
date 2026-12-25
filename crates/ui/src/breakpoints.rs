@@ -165,7 +165,10 @@ impl Workspace {
     /// Keeps the breakpoints of a document whose tab is closed.
     pub(crate) fn keep_breakpoints(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let Editor { document, breakpoints, .. } = editor.read(cx);
-        let Some(path) = document.path().filter(|_| !breakpoints.is_empty()).map(String::from) else { return };
+        if breakpoints.is_empty() {
+            return self.send_breakpoints(editor, cx); // The debugger may still have one whose line was deleted.
+        }
+        let Some(path) = document.path().map(String::from) else { return };
         let closed = Closed { breakpoints: breakpoints.clone(), text: copy(document), stamp: None };
         self.closed_breakpoints.insert(path.clone(), closed);
         self.look_at_closed(&path, cx); // Its text may not be the one in the file.
@@ -192,7 +195,7 @@ impl Workspace {
             let lines = lines_of(&closed.breakpoints, &closed.text);
             // Changes that were not saved went away with the tab.
             if self.debugger.started.is_same(path, Some(stamp)) == Some(true) {
-                self.correct_breakpoints(path, lines, cx);
+                self.send_lines(path.into(), lines, cx);
             }
         }
     }
@@ -213,9 +216,6 @@ impl Workspace {
 
     /// Takes in where the debugger put the breakpoints of a file, in the order in which they were sent.
     pub(crate) fn breakpoints_were_placed(&mut self, path: &str, lines: &[Option<u32>], cx: &mut Context<Self>) {
-        if let Some(known) = self.debugger.known_breakpoints.get_mut(path) {
-            known.iter_mut().zip(lines).for_each(|(known, line)| *known = line.unwrap_or(*known));
-        }
         if let Some(index) = self.position(path, cx) {
             self.editors[index].update(cx, |editor, cx| {
                 // The debugger counts the lines of the text that it has read. Those of a newer one may be others.
