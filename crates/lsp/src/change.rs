@@ -7,6 +7,7 @@
 //! Lines are compared first, and then the words in the lines that changed. A line that was moved is found if there is only one like it.
 //!
 //! Known limit: if the only word of a problem is replaced, the problem goes away until the tool looks again. That is after the next save.
+//! The same happens if that word is only changed and lines are added or taken out right beside it.
 
 use protocol::Diagnostic;
 use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};

@@ -100,6 +100,13 @@ struct Row {
     found: Rc<Diagnostic>,
 }
 
+impl Row {
+    /// From top to bottom. At one place, the order must not depend on which tool reported last, or the list would jump.
+    fn order(&self) -> (Point, u8, &str, &str) {
+        (self.place, self.found.severity as u8, &self.found.source, &self.found.message)
+    }
+}
+
 /// What the tools say.
 impl Workspace {
     pub(crate) fn problems_were_found(
@@ -162,7 +169,7 @@ impl Workspace {
             } else {
                 by_tool.values().flatten().for_each(|found| add(found.start, found));
             }
-            rows[start..].sort_by_key(|row| row.place);
+            rows[start..].sort_by(|a, b| a.order().cmp(&b.order()));
         }
         rows
     }

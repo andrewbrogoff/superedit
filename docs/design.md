@@ -268,7 +268,7 @@ impl Repo {
 - **Diagnostics:** pull from a server that offers it, accept pushes from any. The client joins both lists before sending.
   What rust-analyzer pushes, rustc found in the saved text. It is moved to where that text is now, by comparing the saved text with the
   newest one: first by lines, then by words. Known limit: if the only word of a problem is replaced, the problem goes
-  away until the next save.
+  away until the next save. The same happens if that word is only changed and lines are added or taken out right beside it.
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
   "changed" for a file they have not seen, so `lsp` sends only "deleted" if the path is gone and "created" otherwise.
 - **clangd and ZLS are restarted before every rename** (section 2 shows why). They are asked to stop first, so they clean up after themselves.
