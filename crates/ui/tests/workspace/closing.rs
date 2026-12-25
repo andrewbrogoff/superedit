@@ -43,7 +43,8 @@ fn a_tab_with_unsaved_text_asks_first() {
 #[test]
 fn a_tab_that_is_being_saved_closes_by_itself() {
     let (fake, mut screen, _) = edit_two();
-    screen.press("ctrl-s ctrl-f4");
+    // Also if Undo has made its text.
+    screen.press("right left").type_text("2").press("ctrl-z ctrl-s ctrl-f4");
     assert!(!screen.sees("button:Discard"));
     fake.work(&mut screen);
     assert_eq!(screen.texts(), ["1a"]);

@@ -224,6 +224,11 @@ fn a_new_document_can_have_them_and_keeps_them_when_it_gets_a_place() {
     screen.click("button:Choose").click("button:Save mine");
     fake.work(&mut screen);
     assert_eq!(marked(&screen), ["y"], "those of the text that was replaced are gone");
+    screen.press("ctrl-f8 ctrl-f4");
+    fake.work(&mut screen);
+    screen.double_click("tree:a.py");
+    fake.work(&mut screen);
+    assert_eq!(marked(&screen), [""; 0], "and do not come back");
 }
 
 /// Until the text of the new document is there, the file keeps its own.
