@@ -8,6 +8,7 @@
 
 use crate::address::{self, HERE};
 use crate::answer::{self, Refusal, Source, unreadable};
+use crate::change::{self, Change};
 use crate::message::{self, DiagnosticReport, Message, PublishedDiagnostics, ServerError, position};
 use crate::process::Process;
 use crate::server::{Loading, Server};
@@ -98,9 +99,11 @@ pub(crate) struct Session {
 struct Document {
     path: String,
     version: u64,
-    /// The version that was last saved, as far as we know.
-    saved: u64,
     text: String,
+    /// Names the saved text, if there is one.
+    saved: Option<Base>,
+    /// What leads from the saved text to this one, from the oldest change to the newest.
+    unsaved: Vec<Change>,
     /// Whether the server has sent the problems of this document at least once.
     checked: bool,
     /// Whether we have asked for its problems and wait for the answer.
@@ -112,15 +115,10 @@ struct Document {
 /// The problems of one file. Some servers send them, some must be asked, and rust-analyzer does both.
 #[derive(Default)]
 struct Problems {
-    sent: Found,
-    asked: Found,
-}
-
-#[derive(Default, PartialEq)]
-struct Found {
-    items: Vec<Diagnostic>,
-    /// The version of the document that they are about, if it is open.
-    version: Option<u64>,
+    sent: Vec<Diagnostic>,
+    asked: Vec<Diagnostic>,
+    /// What the interface was told last, and which version of the document was open then.
+    told: (Vec<Diagnostic>, u64),
 }
 
 /// A question from the interface.
@@ -256,6 +254,11 @@ impl Session {
         self.edited = self.clock; // Also for a new document: its first text can have changes that were not saved.
         let Snapshot { path, version, text } = snapshot;
         if let Some(document) = self.documents.get_mut(&address) {
+            if document.saved == Some(Base::Disk(Stamp::of(text.as_bytes()))) {
+                document.unsaved.clear(); // Undo has led back to the saved text, and to all that was found there.
+            } else {
+                document.unsaved.extend(Change::between(&document.text, &text));
+            }
             (document.version, document.text) = (version, text);
             let params = json!({
                 "textDocument": { "uri": address, "version": version },
@@ -263,10 +266,19 @@ impl Session {
             });
             self.notify("textDocument/didChange", params);
         } else {
-            let document =
-                Document { path, version, saved: version, text, checked: false, asked: false, ask_again: false };
+            let document = Document {
+                path,
+                version,
+                text,
+                saved: None,
+                unsaved: vec![],
+                checked: false,
+                asked: false,
+                ask_again: false,
+            };
             self.open(&address, version, &document.text);
-            self.documents.insert(address, document);
+            self.documents.insert(address.clone(), document);
+            self.compare_with_disk(&address);
         }
         self.ask_for_all_problems();
     }
@@ -285,9 +297,30 @@ impl Session {
 
     fn saved(&mut self, path: &str) {
         let Some(address) = address::from_path(path, HERE) else { return };
-        let Some(document) = self.documents.get_mut(&address) else { return };
-        document.saved = document.version;
-        self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
+        if self.documents.contains_key(&address) {
+            self.compare_with_disk(&address);
+            self.notify("textDocument/didSave", json!({ "textDocument": { "uri": address } }));
+        }
+    }
+
+    /// Must be called whenever the saved text of an open document may be another one.
+    fn compare_with_disk(&mut self, address: &str) {
+        let Some(document) = self.documents.get_mut(address) else { return };
+        let Ok(disk) = read_file(&document.path) else { return };
+        let before = document.saved.replace(disk.base);
+        if before == document.saved {
+            return;
+        }
+        let to_disk = Change::between(&document.text, &disk.text);
+        // Until the outside tool has looked at the new text, which can take long, its problems are still those of the last one.
+        if before.is_some()
+            && self.reports_when_asked
+            && let Some(problems) = self.problems.get_mut(address)
+        {
+            let sent = std::mem::take(&mut problems.sent);
+            problems.sent = change::follow(document.unsaved.iter().chain(&to_disk), sent);
+        }
+        document.unsaved = Change::between(&disk.text, &document.text).into_iter().collect();
     }
 
     fn changed_on_disk(&mut self, paths: &[String]) {
@@ -301,6 +334,7 @@ impl Session {
                 if kind == DELETED && !self.documents.contains_key(&address) {
                     self.forget_problems(&address);
                 }
+                self.compare_with_disk(&address);
                 self.changes_on_disk.push(json!({ "uri": address, "type": kind }));
             }
         }
@@ -320,7 +354,7 @@ impl Session {
         let Some(address) = self.note_change(path) else { return };
         if self.documents.contains_key(&address) {
             if Path::new(path).exists() {
-                self.show_problems(&address, true, Vec::new()); // Nobody asks for them any more.
+                self.change_problems(&address, |problems| problems.asked.clear());
             } else {
                 self.forget_problems(&address);
             }
@@ -442,7 +476,7 @@ impl Session {
                     document.checked = true;
                 }
                 let found = self.readable(published.diagnostics);
-                self.show_problems(&address, false, found);
+                self.change_problems(&address, |problems| problems.sent = found);
             }
         }
         Ok(())
@@ -776,7 +810,7 @@ impl Session {
         let ask_again = document.ask_again;
         if let Some(report) = report {
             let found = self.readable(report.items);
-            self.show_problems(&address, true, found);
+            self.change_problems(&address, |problems| problems.asked = found);
         }
         if ask_again {
             self.ask_for_problems(address);
@@ -803,32 +837,27 @@ impl Session {
     }
 
     fn forget_problems(&mut self, address: &str) {
-        self.show_problems(address, false, Vec::new());
-        self.show_problems(address, true, Vec::new());
+        self.change_problems(address, |problems| (problems.sent, problems.asked) = Default::default());
     }
 
-    /// Takes in the problems of one file, which were sent or `asked` for, and tells the interface if that is news.
+    /// Changes the problems of one file, and tells the interface if there is news.
     ///
     /// The same problems are news after an edit: the interface takes a problem off the screen when its text is replaced, as when
     /// `x: str = 1` becomes `y: str = 1`.
-    ///
-    /// A server that is asked sends only what an outside tool found in the saved text, such as `cargo check`. It sends that again
-    /// when any other file is saved. The interface must not go back to those places while it moves them along with new edits. So it
-    /// is told about them separately, and the same problems are news only after the file was saved.
-    fn show_problems(&mut self, address: &str, asked: bool, items: Vec<Diagnostic>) {
+    fn change_problems(&mut self, address: &str, change: impl FnOnce(&mut Problems)) {
         let document = self.documents.get(address);
-        let is_of_saved_text = self.reports_when_asked && !asked;
-        let version = document.map(|document| if is_of_saved_text { document.saved } else { document.version });
         let problems = self.problems.entry(address.to_owned()).or_default();
-        let known = if asked { &mut problems.asked } else { &mut problems.sent };
-        let before = std::mem::replace(known, Found { items, version });
-        if *known != before && !(known.items.is_empty() && before.items.is_empty()) {
+        change(problems);
+        // A server that is asked sends only what an outside tool found in the saved text.
+        let unsaved = document.filter(|_| self.reports_when_asked).map_or(&[][..], |document| &document.unsaved);
+        let mut items = change::follow(unsaved.iter(), problems.sent.clone());
+        items.extend_from_slice(&problems.asked);
+        let news = (items, document.map_or(problems.told.1, |document| document.version));
+        if problems.told != news && !(problems.told.0.is_empty() && news.0.is_empty()) {
+            problems.told = news.clone();
             let path = document.map(|document| document.path.clone());
             let path = path.or_else(|| address::to_path(address, HERE)).unwrap_or_default();
-            let name = self.server.name();
-            let tool = if is_of_saved_text { format!("{name}, saved text") } else { name.into() };
-            let items = known.items.clone();
-            self.tell(ToUi::Event(Event::Diagnostics { tool, path, items }));
+            self.tell(ToUi::Event(Event::Diagnostics { tool: self.server.name().into(), path, items: news.0 }));
         }
     }
 }
@@ -934,7 +963,7 @@ fn hello(folder_address: &str) -> Value {
     })
 }
 
-/// Reads a file that is not open.
+/// Reads a file from the disk.
 fn read_file(path: &str) -> Result<Source, Failure> {
     let refused = |reason: io::Error| Failure::Failed(format!("{path} cannot be read: {reason}"));
     // Opening a pipe would wait until another program writes to it.

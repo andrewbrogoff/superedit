@@ -354,43 +354,164 @@ fn shown(tool: &str, path: &str, messages: &[&str]) -> ToUi {
 }
 
 /// What rust-analyzer finds is about the text on the screen. What `cargo check` finds is about the saved text.
+struct Rust {
+    folder: Folder,
+    fake: Fake,
+    version: u64,
+}
+
+/// The third line is wrong.
+const WRONG: &str = "one\ntwo\nwrong\n";
+
+impl Rust {
+    /// Opens `a.rs`, for which rust-analyzer has sent a problem in the third line.
+    fn start(on_disk: &str, open: &str) -> Self {
+        let folder = Folder::with(&[("a.rs", on_disk)]);
+        let fake = Fake::start_with("rust-analyzer", &folder, json!({ "diagnosticProvider": {} }));
+        let mut rust = Self { folder, fake, version: 0 };
+        rust.edit(open);
+        rust.send_problems(&[(2, 0, 5)]);
+        rust
+    }
+
+    /// Changes the text, and answers the question for problems with none.
+    fn edit(&mut self, text: &str) {
+        self.version += 1;
+        self.fake.sync(&self.folder.path("a.rs"), self.version, text);
+        self.fake.expect(if self.version == 1 { "textDocument/didOpen" } else { "textDocument/didChange" });
+        let question = self.fake.expect("textDocument/diagnostic");
+        self.fake.reply(&question, json!({ "kind": "full", "items": [] }));
+    }
+
+    fn save(&mut self, text: &str) {
+        self.folder.write("a.rs", text);
+        self.fake.client().saved(&self.folder.path("a.rs"));
+        self.fake.expect("textDocument/didSave");
+    }
+
+    /// Each has a line, and the columns where it starts and ends.
+    fn send_problems(&mut self, places: &[(u32, u32, u32)]) {
+        let problem =
+            |&(line, start, end): &(u32, u32, u32)| json!({ "range": range(line, start, end), "message": "" });
+        let problems: Vec<_> = places.iter().map(problem).collect();
+        let sent = json!({ "uri": self.folder.address("a.rs"), "diagnostics": problems });
+        self.fake.notify("textDocument/publishDiagnostics", sent);
+    }
+
+    /// The places that the interface is told next, each as line and column of the start and of the end.
+    fn shown(&mut self) -> Vec<[u32; 4]> {
+        let ToUi::Event(Event::Diagnostics { items, .. }) = self.fake.next_news() else { panic!("no problems") };
+        items.iter().map(|item| [item.start.line, item.start.utf16, item.end.line, item.end.utf16]).collect()
+    }
+}
+
 #[test]
-fn problems_that_were_sent_are_told_apart_from_those_that_were_asked_for() {
-    let folder = Folder::with(&[("a.rs", "")]);
+fn problems_of_the_saved_text_are_shown_where_that_text_is_now() {
+    for (text, expected) in [
+        ("one\ntwo\nwrong\n!", Some([2, 0, 2, 5])),
+        ("one\n\n\ntwo\nwrong\n", Some([4, 0, 4, 5])),
+        ("wrong\n", Some([0, 0, 0, 5])),
+        ("one\ntwo wrong\n", Some([1, 4, 1, 9])),
+        ("one\ntwo\n😀 wrong\n", Some([2, 3, 2, 8])),
+        ("one\ntwo\nwrong!\n", Some([2, 0, 2, 5])),
+        ("one\ntwo\nwroXYng\n", Some([2, 0, 2, 7])),
+        ("one\ntwo\nwr\nong\n", Some([2, 0, 3, 3])),
+        ("one\ntwo\nwr\n", Some([2, 0, 2, 2])),
+        ("one\ntong\n", Some([1, 1, 1, 4])),
+        ("one\ntwo\nright\n", None),
+        ("one\ntwo\n", None),
+        ("", None),
+    ] {
+        let mut rust = Rust::start(WRONG, WRONG);
+        assert_eq!(rust.shown(), [[2, 0, 2, 5]]);
+        rust.edit(text);
+        assert_eq!(rust.shown(), Vec::from_iter(expected), "{text:?}");
+        rust.edit(WRONG); // By Undo.
+        assert_eq!(rust.shown(), [[2, 0, 2, 5]], "{text:?}");
+    }
+}
+
+/// rust-analyzer sends the problems of all files again when any file is saved, and not always all at once.
+#[test]
+fn problems_of_the_saved_text_that_come_again_do_not_go_back() {
+    let mut rust = Rust::start(WRONG, WRONG);
+    assert_eq!(rust.shown(), [[2, 0, 2, 5]]);
+    for lines in 1..=2 {
+        rust.edit(&format!("{}{WRONG}", "\n".repeat(lines)));
+        assert_eq!(rust.shown(), [[lines as u32 + 2, 0, lines as u32 + 2, 5]]);
+    }
+    rust.send_problems(&[(0, 0, 3), (2, 0, 5)]);
+    assert_eq!(rust.shown(), [[2, 0, 2, 3], [4, 0, 4, 5]]);
+    rust.send_problems(&[]);
+    assert_eq!(rust.shown(), [[0; 4]; 0]);
+    rust.send_problems(&[(2, 0, 5)]);
+    assert_eq!(rust.shown(), [[4, 0, 4, 5]]);
+}
+
+#[test]
+fn a_save_does_not_move_the_problems_until_the_tool_has_looked_again() {
+    let mut rust = Rust::start(WRONG, WRONG);
+    assert_eq!(rust.shown(), [[2, 0, 2, 5]]);
+    let text = format!("\n{WRONG}");
+    rust.edit(&text);
+    assert_eq!(rust.shown(), [[3, 0, 3, 5]]);
+    rust.save(&text);
+    // Seeing the save on the disk as well changes nothing.
+    rust.edit(&format!("\n{text}"));
+    assert_eq!(rust.shown(), [[4, 0, 4, 5]]);
+    rust.fake.client().changed_on_disk(&[rust.folder.path("a.rs")]);
+    rust.send_problems(&[(3, 0, 5), (3, 0, 1)]);
+    assert_eq!(rust.shown(), [[4, 0, 4, 5], [4, 0, 4, 1]]);
+}
+
+/// The user had not saved it when the last window closed, or was quick to type on while it was being saved.
+#[test]
+fn the_saved_text_is_the_one_on_the_disk() {
+    let mut rust = Rust::start(WRONG, &format!("\n{WRONG}"));
+    assert_eq!(rust.shown(), [[3, 0, 3, 5]]);
+    rust.edit(&format!("\n\n\n{WRONG}"));
+    assert_eq!(rust.shown(), [[5, 0, 5, 5]]);
+    rust.save(&format!("\n{WRONG}"));
+    rust.send_problems(&[(3, 0, 5), (3, 0, 1)]);
+    assert_eq!(rust.shown(), [[5, 0, 5, 5], [5, 0, 5, 1]]);
+}
+
+/// No text has such a place, but a server can say anything.
+#[test]
+fn a_problem_beyond_all_places_does_no_harm() {
+    let mut rust = Rust::start(WRONG, WRONG);
+    assert_eq!(rust.shown(), [[2, 0, 2, 5]]);
+    rust.edit(&format!("\n{WRONG}"));
+    assert_eq!(rust.shown(), [[3, 0, 3, 5]]);
+    rust.edit("\none\ntwo\nxwrong\n");
+    assert_eq!(rust.shown(), [[3, 1, 3, 6]]);
+    const MAX: u32 = u32::MAX;
+    rust.send_problems(&[(MAX, 0, MAX), (2, 0, MAX)]);
+    assert_eq!(rust.shown(), [[MAX, 0, MAX, MAX], [3, 1, 3, MAX]]);
+}
+
+#[test]
+fn problems_that_were_sent_and_asked_for_are_shown_together() {
+    let folder = Folder::with(&[("a.rs", "text")]);
     let (path, address) = (folder.path("a.rs"), folder.address("a.rs"));
     let mut fake = Fake::start_with("rust-analyzer", &folder, json!({ "diagnosticProvider": {} }));
-    let of_saved_text = |messages: &[&str]| shown("rust-analyzer, saved text", &path, messages);
-    let answer = |fake: &mut Fake| {
-        let question = fake.expect("textDocument/diagnostic");
-        assert_eq!(question["params"], json!({ "textDocument": { "uri": address } }));
-        fake.reply(&question, json!({ "kind": "full", "items": [problem(0, "asked")] }));
-        assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["asked"]));
-    };
-    let publish = |fake: &mut Fake, messages: &[&str]| {
-        let problems: Vec<_> = messages.iter().map(|message| problem(0, message)).collect();
-        let sent = json!({ "uri": address.replace("a.rs", "%61.rs"), "diagnostics": problems });
-        fake.notify("textDocument/publishDiagnostics", sent);
-    };
     fake.open(&path, 1, "text");
-    answer(&mut fake);
-    publish(&mut fake, &["sent"]);
-    assert_eq!(fake.next_news(), of_saved_text(&["sent"]));
+    let question = fake.expect("textDocument/diagnostic");
+    assert_eq!(question["params"], json!({ "textDocument": { "uri": address } }));
+    fake.reply(&question, json!({ "kind": "full", "items": [problem(0, "asked")] }));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["asked"]));
 
-    // After an edit, the same answer is news. What is sent once more, because another file was saved, is still about the old text.
-    fake.sync(&path, 2, "text 2");
-    fake.expect("textDocument/didChange");
-    publish(&mut fake, &["sent"]);
-    answer(&mut fake);
-    fake.client().saved(&path);
-    fake.expect("textDocument/didSave");
-    publish(&mut fake, &["sent"]);
-    assert_eq!(fake.next_news(), of_saved_text(&["sent"]));
+    let publish = |problems: Value| json!({ "uri": address.replace("a.rs", "%61.rs"), "diagnostics": problems });
+    fake.notify("textDocument/publishDiagnostics", publish(json!([problem(0, "sent")])));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["sent", "asked"]));
+    // The same problems again are no news.
+    fake.notify("textDocument/publishDiagnostics", publish(json!([problem(0, "sent")])));
 
     // What was asked for goes away with the tab. What was sent is about the file, and stays until the server says otherwise.
     fake.client().close(&path);
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["sent"]));
+    fake.notify("textDocument/publishDiagnostics", publish(json!([])));
     assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &[]));
-    publish(&mut fake, &[]);
-    assert_eq!(fake.next_news(), of_saved_text(&[]));
 }
 
 /// `x: str = 1` became `y: str = 1`. The interface took the problem off the screen together with the `x`.
@@ -454,7 +575,7 @@ fn problems_go_away_with_the_server_that_found_them() {
         assert_eq!(fake.next_news(), shown("tsc", &path, &["asked"]));
         let sent = json!({ "uri": folder.address("b.js"), "diagnostics": [problem(0, "sent")] });
         fake.notify("textDocument/publishDiagnostics", sent);
-        assert_eq!(fake.next_news(), shown("tsc, saved text", &other, &["sent"]));
+        assert_eq!(fake.next_news(), shown("tsc", &other, &["sent"]));
 
         let news = std::mem::replace(&mut fake.news, std::sync::mpsc::sync_channel(1).1);
         if is_stopped {
@@ -464,7 +585,7 @@ fn problems_go_away_with_the_server_that_found_them() {
         }
         let mut gone = [news.recv_timeout(LIMIT).unwrap(), news.recv_timeout(LIMIT).unwrap()];
         gone.sort_by_key(|news| format!("{news:?}"));
-        assert_eq!(gone, [shown("tsc", &path, &[]), shown("tsc, saved text", &other, &[])]);
+        assert_eq!(gone, [shown("tsc", &path, &[]), shown("tsc", &other, &[])]);
     }
 }
 

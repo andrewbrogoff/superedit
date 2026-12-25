@@ -131,8 +131,9 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 1. A tool of the backend reports all problems of a file, with a `Diagnostics` event. `problems_were_found` in [`problems`](../crates/ui/src/problems.rs)
    keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem.
 2. The problem is about the text that the tool knew, so `Mark::follow` moves its mark along with every edit. If its text is replaced, the mark
-   is gone. The tool looks at the new text and reports again, and `show_problems` in [`session`](../crates/lsp/src/session.rs) passes that on after
-   each edit, also if the problems are still the same. What rustc finds is about the saved text, so it is passed on once for each save.
+   is gone. The tool looks at the new text and reports again, and `change_problems` in [`session`](../crates/lsp/src/session.rs) passes that on after
+   each edit, also if the problems are still the same. What rustc finds is about the saved text, so [`change`](../crates/lsp/src/change.rs)
+   first moves it to where that text is now.
 3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
    For a file without a tab it takes the places from the list. Hints are not in the panel.
 4. When the mouse rests on a mark, one of the `hints` that lie over the text shows the message. Ctrl+F1 calls `show_problem`, which shows it at the caret.

@@ -486,9 +486,9 @@ fn a_rust_definition_is_found_right_after_the_start() {
     assert_eq!(found.iter().map(|found| &found.path).collect::<Vec<_>>(), [&editor.folder.path(RUST.definition)]);
 }
 
-/// rustc reads the saved file. What it finds must not come again, with the old lines, while the user types above it.
+/// rustc reads the saved file. While the user types above a problem that it found, that must not go back to its old line.
 #[test]
-fn problems_of_the_saved_text_are_told_once_for_each_save() {
+fn problems_of_the_saved_text_do_not_go_back_to_their_old_lines() {
     let wrong = "pub fn wrong() -> u8 {\n    \"\"\n}\n";
     let files = [RUST.project[0], ("src/lib.rs", "pub mod a;\npub mod b;\n"), ("src/a.rs", wrong), ("src/b.rs", "")];
     let mut editor = Editor::start(RUST.command, &files);
@@ -503,16 +503,19 @@ fn problems_of_the_saved_text_are_told_once_for_each_save() {
         }
     };
     assert_eq!(next_of_rustc(&editor), (a.clone(), 1));
-
-    // rust-analyzer lets rustc check all files whenever one is saved.
     editor.type_text("src/a.rs", &format!("\n\n{wrong}"));
+    while next_of_rustc(&editor) != (a.clone(), 3) {}
+
+    // rust-analyzer lets rustc check all files whenever one is saved, and then sends the old lines once more.
     editor.folder.write("src/b.rs", "pub fn also_wrong() -> u8 { \"\" }\n");
     editor.open(&["src/b.rs"]);
     editor.client().saved(&b);
-    assert_eq!(next_of_rustc(&editor), (b, 0));
-    editor.folder.write("src/a.rs", format!("\n\n{wrong}"));
-    editor.client().saved(&a);
-    assert_eq!(next_of_rustc(&editor), (a, 3));
+    loop {
+        match next_of_rustc(&editor) {
+            (path, line) if path == a => assert_eq!(line, 3),
+            _ => break,
+        }
+    }
 }
 
 #[test]
