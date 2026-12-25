@@ -72,6 +72,8 @@ pub struct Editor {
     pub(crate) started_with: Option<u64>,
     /// The first letter of the line at which the program is paused.
     pub(crate) paused_at: Option<usize>,
+    /// `None` for a text that the user can change. Otherwise, whether its end stays in view when it gets longer.
+    pub(crate) follows_end: Option<bool>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -127,6 +129,7 @@ impl Editor {
             breakpoints: Vec::new(),
             started_with: None,
             paused_at: None,
+            follows_end: None,
         };
         editor.parse(cx);
         editor
@@ -541,7 +544,7 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut context = KeyContext::default();
-        context.add(keys::EDITOR);
+        context.add(if self.follows_end.is_some() { keys::PRINTOUT } else { keys::EDITOR });
         if self.adding_carets.is_some() {
             context.add(keys::ADDING_CARETS);
         }

@@ -139,6 +139,11 @@ impl Editor {
         self.screen.version == self.document.version()
     }
 
+    /// Whether the last line was in view.
+    pub(crate) fn shows_end(&self) -> bool {
+        self.screen.rows.last().is_none_or(|row| row.number as usize + 1 == self.document.line_count())
+    }
+
     /// Finds what is in view, and where. Returns the place of the line numbers, if there are any.
     fn lay_out(&mut self, bounds: Bounds<Pixels>, window: &mut Window, theme: &Theme) -> Option<Hitbox> {
         let line_height = window.line_height();
@@ -219,8 +224,10 @@ impl Editor {
     }
 
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let input = ElementInputHandler::new(self.screen.area, cx.entity());
-        window.handle_input(&self.focus, input, cx);
+        if self.follows_end.is_none() {
+            let input = ElementInputHandler::new(self.screen.area, cx.entity());
+            window.handle_input(&self.focus, input, cx);
+        }
         self.listen_for_mouse(window, cx);
 
         let theme = theme(cx);

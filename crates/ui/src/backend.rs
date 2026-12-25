@@ -7,7 +7,7 @@ use crate::Link;
 use crate::debugger::DebugAsk;
 use crate::document::explain;
 use crate::workspace::Workspace;
-use futures::{StreamExt, channel::oneshot};
+use futures::{FutureExt, StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
 use protocol::{Event, Failure, Outbox, Request, Response, ToBackend, ToUi};
 use std::{
@@ -20,6 +20,10 @@ use std::{
 /// A backend that ends is started again, but at most `MOST_RESTARTS` times within `RESTART_PERIOD`.
 const MOST_RESTARTS: usize = 5;
 const RESTART_PERIOD: Duration = Duration::from_secs(60);
+
+/// How long the messages of the backend may keep the window busy at a time, and for how long it then has time for everything else.
+const LONGEST_WORK: Duration = Duration::from_millis(4);
+const SHORT_PAUSE: Duration = Duration::from_millis(1);
 
 /// The connection to the backend.
 pub(crate) struct Backend {
@@ -117,9 +121,22 @@ impl Workspace {
         self.tools.clear();
         self.forget_problems(cx); // The tools that found them ended too, and the new ones do not know what to take back.
         self.backend.listening = cx.spawn_in(window, async move |workspace, cx| {
-            while let Some(message) = receive.next().await {
+            let executor = cx.background_executor().clone();
+            let mut busy_since = executor.now();
+            loop {
+                let mut message = receive.next().now_or_never();
+                if message.is_none() {
+                    message = Some(receive.next().await);
+                    busy_since = executor.now();
+                }
+                let Some(Some(message)) = message else { break };
                 if workspace.update_in(cx, |workspace, window, cx| workspace.receive(message, window, cx)).is_err() {
                     return; // The window was closed.
+                }
+                // A program that prints without end would keep the window from drawing and from hearing the user.
+                if executor.now().duration_since(busy_since) > LONGEST_WORK {
+                    executor.timer(SHORT_PAUSE).await;
+                    busy_since = executor.now();
                 }
             }
             let _ = workspace.update_in(cx, |workspace, window, cx| workspace.backend_ended(window, cx));

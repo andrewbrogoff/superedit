@@ -12,6 +12,7 @@
 use crate::fake::{FOLDER, Fake};
 use crate::screen::{Screen, empty_folder};
 use gpui::{AnyWindowHandle, HeadlessAppContext, Keystroke, px, size};
+use protocol::{Event, Response};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,12 +21,11 @@ use ui::Workspace;
 /// Most screens show 60 pictures in a second, which leaves this long for each.
 const FRAME: Duration = Duration::from_millis(16);
 
-/// Types and saves many times. Returns the time that 95% of the keys did not exceed, from the key press to the finished drawing.
-fn measure(name: &str, text: &str) -> Duration {
-    let fake = Fake::with_files(&[("big.rs", text)]);
+/// Opens a large window with real fonts and a trusted folder.
+fn open(fake: &Fake) -> (HeadlessAppContext, AnyWindowHandle) {
     let state_dir = empty_folder("speed");
-    // Answers the question about trust. A release build has no names to click on.
-    Screen::open(fake.connect(), &state_dir, FOLDER).press_button();
+    // Trusts the folder. A release build has no names to click on.
+    Screen::open(fake.connect(), &state_dir, FOLDER).press("tab").press_button();
     let platform = gpui_platform::current_platform(true);
     let mut cx = HeadlessAppContext::with_platform(platform.text_system(), Arc::new(()), || Ok(None));
     cx.update(ui::bind_keys);
@@ -42,7 +42,13 @@ fn measure(name: &str, text: &str) -> Duration {
     fake.work_with(|| cx.run_until_parked());
     // Keys go to what was drawn last.
     cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    (cx, window)
+}
 
+/// Types and saves many times. Returns the time that 95% of the keys did not exceed, from the key press to the finished drawing.
+fn measure(name: &str, text: &str) -> Duration {
+    let fake = Fake::with_files(&[("big.rs", text)]);
+    let (mut cx, window) = open(&fake);
     let mut press = |key: &'static str| {
         let key = Keystroke::parse(key).unwrap();
         let start = Instant::now();
@@ -86,4 +92,52 @@ fn the_largest_document_stays_usable() {
     let line = "let a = \"b\";\n";
     let most = measure("8 MiB", &line.repeat((8 * 1024 * 1024 - 1000) / line.len()));
     assert!(most < 3 * FRAME, "{most:?}");
+}
+
+/// The window takes in messages for at most 4 ms before it hears the user again. So a key can wait that long, and then for the drawing of
+/// everything that came until then.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn a_program_that_prints_without_end_does_not_slow_typing_down() {
+    let fake = Fake::with_files(&[("a.py", "print()\n")]);
+    let (mut cx, window) = open(&fake);
+    let press = |key: &'static str, cx: &mut HeadlessAppContext| {
+        let key = Keystroke::parse(key).unwrap();
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_keystroke(key, cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    };
+    for key in ["down", "enter", if cfg!(target_os = "macos") { "ctrl-d" } else { "shift-f9" }] {
+        press(key, &mut cx);
+        fake.work_with(|| cx.run_until_parked());
+    }
+    fake.send(Event::DebugStarted { pid: None });
+    fake.send_from_debugger(Ok(Response::Done));
+    let line = "\u{1b}[32m2026-01-01\u{1b}[0m a line as programs print them, 80 signs long or a little more\n";
+    let mut times = Vec::new();
+    for _ in 0..60 {
+        let start = Instant::now();
+        // About 5 MB in a second.
+        for _ in 0..60 {
+            fake.send(Event::Output { text: line.repeat(50) });
+        }
+        cx.run_until_parked();
+        let taken_in = start.elapsed();
+        cx.background_executor().advance_clock(Duration::from_millis(60));
+        let start = Instant::now();
+        cx.run_until_parked();
+        press("x", &mut cx);
+        times.push((start.elapsed(), taken_in));
+    }
+    for key in if cfg!(target_os = "macos") { ["cmd-5", "cmd-a", "cmd-c"] } else { ["alt-5", "ctrl-a", "ctrl-c"] } {
+        press(key, &mut cx);
+    }
+    let shown = cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text()).unwrap();
+    assert!(shown.len() > 700_000 && shown.contains("\n2026-01-01 a line"), "{} bytes are shown", shown.len());
+    times.sort();
+    println!("a key during endless output: middle {:?}, slowest {:?}", times[30].0, times[59].0);
+    println!("taking in 60 ms of output: {:?}", times.iter().map(|(_, taken_in)| taken_in).max().unwrap());
+    assert!(times[57].0 + Duration::from_millis(4) < FRAME);
 }

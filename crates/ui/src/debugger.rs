@@ -182,6 +182,10 @@ impl Workspace {
                 self.has_stopped(thread, &reason, cx);
                 self.show_stop(cx);
             }
+            Event::Output { text } => {
+                // Nothing else changes, and there can be very many of these.
+                return self.debug_panel.printout.update(cx, |printout, cx| printout.print(&text, cx));
+            }
             Event::DebugEnded { exit } => {
                 let how = exit.map_or("Ended".into(), |code| format!("Ended with exit code {code}"));
                 self.program_is_over(&how, cx);

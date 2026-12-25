@@ -29,6 +29,7 @@ mod notice;
 mod panel;
 mod paused;
 mod popup;
+mod printout;
 mod problems;
 mod rename;
 mod starting;

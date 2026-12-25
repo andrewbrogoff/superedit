@@ -49,7 +49,7 @@ impl Editor {
             return self.toggle_breakpoint(line, cx);
         }
         self.start_drag(event, cx);
-        if event.modifiers == Modifiers::secondary_key(cx) {
+        if event.modifiers == Modifiers::secondary_key(cx) && self.follows_end.is_none() {
             self.drag = None;
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| focus.dispatch_action(&GoToDefinition, window, cx));

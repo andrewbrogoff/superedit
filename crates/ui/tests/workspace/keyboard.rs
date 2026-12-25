@@ -37,7 +37,7 @@ const KEYS: [&str; 23] = [
     "home",
 ];
 
-const PLACES: [&str; 23] = [
+const PLACES: [&str; 24] = [
     "tree:a.py",
     "tree:b.py",
     "front:a.py",
@@ -55,6 +55,7 @@ const PLACES: [&str; 23] = [
     "button:Resume",
     "stack",
     "variables",
+    "printout",
     "button:Go back",
     "button:Save all",
     "button:Discard",
@@ -90,6 +91,7 @@ fn debug_events() -> Vec<Event> {
         Event::DebugStarted { pid: None },
         Event::Stopped { thread: 1, reason: "breakpoint".into() },
         Event::Stopped { thread: 2, reason: "it is wrong".into() },
+        Event::Output { text: "a line\n".repeat(20) },
         Event::DebugEnded { exit: Some(1) },
     ]
 }

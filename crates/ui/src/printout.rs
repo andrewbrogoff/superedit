@@ -1,0 +1,106 @@
+//! What a program prints: a text that can be read, selected and copied, but not changed. It knows nothing about debuggers, so that
+//! whatever else runs programs can use it too.
+//!
+//! A program can print far faster than anybody reads, and without end. So what it prints is collected, and the text on the screen
+//! follows only a few times in a second. `text::Printed` keeps it plain and short.
+
+use crate::document::Document;
+use crate::editor::Editor;
+use crate::theme::theme;
+use gpui::{Context, Entity, Render, Task, Window, div, prelude::*, px, rgb};
+use std::time::Duration;
+use text::{Edit, Group, Printed};
+
+/// How long new output is collected before it is shown.
+const PAUSE: Duration = Duration::from_millis(60);
+
+pub(crate) struct Printout {
+    printed: Printed,
+    pub editor: Entity<Editor>,
+    /// Shows what was printed since the last time. `None` if nothing was.
+    showing: Option<Task<()>>,
+}
+
+impl Printout {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(|cx| Editor::reader(Document::field(""), cx));
+        Self { printed: Printed::default(), editor, showing: None }
+    }
+
+    /// Adds what a program has printed.
+    pub fn print(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.printed.add(text);
+        if self.showing.is_none() {
+            self.showing = Some(cx.spawn(async move |printout, cx| {
+                loop {
+                    cx.background_executor().timer(PAUSE).await;
+                    // While the user drags over the text, it must not move away under the mouse.
+                    let is_done = printout.update(cx, |printout, cx| {
+                        let is_free = printout.editor.read(cx).drag.is_none();
+                        if is_free {
+                            printout.showing = None;
+                            printout.show(cx);
+                        }
+                        is_free
+                    });
+                    if is_done.unwrap_or(true) {
+                        return;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// Starts with an empty text again.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        let focus = self.editor.read(cx).focus.clone();
+        *self = Self::new(cx);
+        self.editor.update(cx, |editor, _| editor.focus = focus);
+        cx.notify();
+    }
+
+    fn show(&mut self, cx: &mut Context<Self>) {
+        let edits = self.printed.take_edits();
+        self.editor.update(cx, |editor, cx| editor.follow_output(edits, cx));
+    }
+}
+
+impl Render for Printout {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "printout".into())
+            .size_full()
+            .pt_1()
+            .pl(px(18.0))
+            .bg(rgb(theme(cx).background))
+            .child(self.editor.clone())
+    }
+}
+
+impl Editor {
+    /// Shows a text that the user can only read.
+    fn reader(document: Document, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        let mut editor = Self::new(document, None, cx);
+        editor.focus = focus;
+        editor.follows_end = Some(true);
+        editor
+    }
+
+    /// Changes the text of a reader. If its end was in view, it still is. Otherwise the same lines are.
+    fn follow_output(&mut self, edits: Vec<Edit>, cx: &mut Context<Self>) {
+        // Without a drawing since the last time, nobody can have scrolled.
+        if self.is_drawn() {
+            self.follows_end = Some(self.shows_end());
+        }
+        if let Some(Edit { range, insert }) = edits.first().filter(|edit| edit.range.start == 0) {
+            self.top += insert.matches('\n').count() as f64 - f64::from(self.line_of(range.end));
+        }
+        // As one step, because nobody can undo it. Many would need more and more memory.
+        let _ = self.document.edit(|buffer| buffer.edit(edits, Group::Join).ok());
+        if self.follows_end == Some(true) {
+            self.top = self.document.line_count() as f64; // The next drawing goes back as far as it must.
+        }
+        cx.notify();
+    }
+}

@@ -19,6 +19,8 @@ pub(crate) const POPUP: &str = "Popup";
 // Around the field for a new name.
 pub(crate) const NEW_NAME: &str = "NewName";
 pub(crate) const DEBUG: &str = "Debug";
+// What a program has printed. It cannot be changed, so it has only some of the keys of the editor.
+pub(crate) const PRINTOUT: &str = "Printout";
 // The whole window has this name too while a program is paused.
 pub(crate) const PAUSED: &str = "Paused";
 pub(crate) const WORKSPACE: &str = "Workspace";
@@ -170,8 +172,10 @@ pub(crate) fn end_alt_code(event: &ModifiersChangedEvent, _: &mut Window, cx: &m
 fn bind_editor_keys(cx: &mut App) {
     let mac = cx.platform_info().is_mac();
     for (key, motion) in MOTIONS.iter().chain(if mac { MAC_MOTIONS } else { OTHER_MOTIONS }) {
-        bind(key, Move { motion: *motion, extend: false }, cx);
-        bind(&format!("shift-{key}"), Move { motion: *motion, extend: true }, cx);
+        for context in [EDITOR, PRINTOUT] {
+            bind_in(context, key, Move { motion: *motion, extend: false }, cx);
+            bind_in(context, &format!("shift-{key}"), Move { motion: *motion, extend: true }, cx);
+        }
     }
 
     bind("backspace", Delete(Motion::Left), cx);
@@ -189,8 +193,10 @@ fn bind_editor_keys(cx: &mut App) {
     // "secondary" is Command on a Mac, and Ctrl elsewhere.
     bind("secondary-z", Undo, cx);
     bind("secondary-shift-z", Redo, cx);
-    bind("secondary-a", SelectAll, cx);
-    bind("secondary-c", Copy, cx);
+    for context in [EDITOR, PRINTOUT] {
+        bind_in(context, "secondary-a", SelectAll, cx);
+        bind_in(context, "secondary-c", Copy, cx);
+    }
     bind("secondary-x", Cut, cx);
     bind("secondary-v", Paste, cx);
     bind("escape", KeepOneCaret, cx);

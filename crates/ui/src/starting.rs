@@ -190,6 +190,7 @@ impl Workspace {
         self.debugger.state = State::Starting;
         self.paused.typed = None;
         self.show_debug_panel(cx);
+        self.debug_panel.printout.update(cx, |printout, cx| printout.clear(cx));
         for editor in &self.editors {
             editor.update(cx, |editor, _| {
                 // What was typed since the save is not in the file.

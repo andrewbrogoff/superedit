@@ -1,9 +1,10 @@
-//! The panel for debugging: buttons to go through the program step by step, the functions that it is in on the left, and what their
-//! variables hold on the right.
+//! The panel for debugging: buttons to go through the program step by step, the functions that it is in on the left, what their
+//! variables hold beside them, and what the program prints on the right.
 //!
 //! It shows a copy of what `paused` knows, because it must not change with each of the many answers after a step.
 
-use crate::button::{choosable, floating, sign_button};
+use crate::button::{button, choosable, floating, sign_button};
+use crate::editor::Editor;
 use crate::font::code_font;
 use crate::icon::{ARROW_DOWN, ARROW_RIGHT, Icon, RESUME, STEP_INTO, STEP_OUT, STEP_OVER, icon};
 use crate::keys::{
@@ -11,14 +12,19 @@ use crate::keys::{
     SelectAbove, SelectBelow, StepInto, StepOut, StepOver,
 };
 use crate::paused::Row;
+use crate::printout::Printout;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    Action, ClipboardItem, Context, Div, FocusHandle, FontWeight, Pixels, Render, Role, ScrollStrategy, Stateful,
-    UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
+    Action, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Pixels, Render, Role,
+    ScrollStrategy, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black,
+    uniform_list,
 };
 use protocol::Step;
 use std::ops::Range;
+
+/// In a window this wide, there is room for the output beside everything else.
+const WIDE: Pixels = px(900.0);
 
 const LINE: Pixels = px(24.0);
 const INDENT: f32 = 14.0;
@@ -30,12 +36,15 @@ const MOST_IN_HINT: usize = 20_000;
 
 pub(crate) struct DebugPanel {
     pub is_shown: bool,
-    /// Of the whole panel. It has the keyboard itself only while there are no lists.
+    /// Of the whole panel. It has the keyboard itself only while the lists are away.
     pub focus: FocusHandle,
     stack: List,
     variables: List,
     /// Whether the keyboard was in the variables last, and not in the stack.
     was_in_variables: bool,
+    pub printout: Entity<Printout>,
+    /// What a narrow window shows while the program is paused, because there is no room for everything.
+    prefers_output: bool,
 }
 
 struct List {
@@ -47,7 +56,15 @@ impl DebugPanel {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
         let list = || List { focus: cx.focus_handle().tab_stop(true), scroll: UniformListScrollHandle::new() };
         let (stack, variables) = (list(), list());
-        Self { is_shown: false, focus: cx.focus_handle(), stack, variables, was_in_variables: false }
+        Self {
+            is_shown: false,
+            focus: cx.focus_handle(),
+            stack,
+            variables,
+            was_in_variables: false,
+            printout: cx.new(Printout::new),
+            prefers_output: false,
+        }
     }
 }
 
@@ -59,7 +76,9 @@ impl Workspace {
             self.hide_debug_panel(&HidePanel, window, cx);
         } else if self.store.is_some() {
             self.show_debug_panel(cx);
-            window.focus(&self.debug_panel.focus, cx);
+            let printout = self.debug_panel.printout.read(cx).editor.focus_handle(cx);
+            let focus = if self.paused.shown.frames.is_empty() { &printout } else { &self.debug_panel.focus };
+            window.focus(focus, cx);
         }
     }
 
@@ -82,15 +101,19 @@ impl Workspace {
 
     /// The lists come and go with each stop. Whoever works in them must not lose the keyboard over that.
     fn keep_keyboard(&mut self, has_lists: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let DebugPanel { focus, stack, variables, was_in_variables, .. } = &mut self.debug_panel;
+        let DebugPanel { focus, stack, variables, was_in_variables, printout, .. } = &mut self.debug_panel;
         let is_in_variables = variables.focus.is_focused(window);
         if is_in_variables || stack.focus.is_focused(window) {
             *was_in_variables = is_in_variables;
             if !has_lists {
                 window.focus(focus, cx);
             }
-        } else if has_lists && focus.is_focused(window) {
-            window.focus(if *was_in_variables { &variables.focus } else { &stack.focus }, cx);
+        } else if focus.is_focused(window) {
+            if has_lists {
+                window.focus(if *was_in_variables { &variables.focus } else { &stack.focus }, cx);
+            } else if !self.debugger.is_active() {
+                window.focus(&printout.read(cx).editor.focus_handle(cx), cx);
+            }
         }
     }
 
@@ -162,16 +185,34 @@ impl Workspace {
 /// Drawing it.
 impl Workspace {
     pub(crate) fn render_debug_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_lists = !self.paused.shown.frames.is_empty();
+        let is_paused = !self.paused.shown.frames.is_empty();
+        let is_wide = window.viewport_size().width >= WIDE;
+        let has_lists = is_paused && (is_wide || !self.debug_panel.prefers_output);
         self.keep_keyboard(has_lists, window, cx);
         let border = rgb(theme(cx).border);
         let lists = div().flex_1().min_h_0().flex().when(has_lists, |lists| {
-            let stack = div().w(gpui::relative(0.32)).min_w(px(140.0)).flex_none().flex().border_r_1();
+            let stack = div()
+                .w(gpui::relative(if is_wide { 0.24 } else { 0.36 }))
+                .min_w(px(140.0))
+                .flex_none()
+                .flex()
+                .border_r_1();
             let stack = stack.border_color(border).child(self.render_stack(cx));
             lists.child(stack).child(self.render_variables(cx))
         });
+        let printout = div().h_full().min_w_0().child(self.debug_panel.printout.clone());
+        let printout =
+            if has_lists { printout.w(gpui::relative(0.36)).flex_none().border_l_1() } else { printout.flex_1() };
+        let lists = lists.when(is_wide || !has_lists, |lists| lists.child(printout.border_color(border)));
         let content = div().flex_1().min_h_0().flex().flex_col().child(self.render_notes(cx)).child(lists);
-        let title = self.render_debug_title(cx);
+        let other = if has_lists { "Show output" } else { "Show variables" };
+        let toggle = (is_paused && !is_wide).then(|| {
+            button("output or variables", other, cx).on_click(cx.listener(|workspace, _, _, cx| {
+                workspace.debug_panel.prefers_output ^= true;
+                cx.notify();
+            }))
+        });
+        let title = self.render_debug_title(cx).children(toggle);
         self.render_lower_panel(title, content, window, cx)
             .key_context(keys::DEBUG)
             .track_focus(&self.debug_panel.focus)
@@ -215,7 +256,7 @@ impl Workspace {
     /// What the user has to know about the stop, each in a line of its own. An error can be long.
     fn render_notes(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let mut notes = self.paused.shown.notes.clone();
-        let is_other = |editor: &&gpui::Entity<crate::editor::Editor>| {
+        let is_other = |editor: &&Entity<Editor>| {
             let editor = editor.read(cx);
             editor.is_code() && editor.has_changed_since_start()
         };
