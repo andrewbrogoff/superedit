@@ -1,6 +1,6 @@
 //! A paused program: its line, the functions, the variables and the steps. And what happens when any of that ends or comes too late.
 
-use crate::fake::{FOLDER, Fake, hunk, path};
+use crate::fake::{FOLDER, Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{EntityInputHandler, Modifiers, px, size};
 use protocol::{
@@ -601,6 +601,45 @@ fn a_stop_does_not_close_a_box_or_end_a_word_that_is_not_finished() {
     story.stop("breakpoint");
     story.describe(frames(), vec![]);
     assert!(story.sees("front:a.py"));
+
+    // The same in the message of a commit. Whoever goes away from it has given up the word.
+    for (key, front) in [(None, "front:a.py"), (Some(PANEL), "front:b.py")] {
+        let mut story = Story::new();
+        story.screen.press("ctrl-k");
+        let message = story.screen.workspace.read_with(&story.screen.cx, |workspace, _| workspace.message().clone());
+        story.screen.cx.update(|window, cx| {
+            message.update(cx, |field, cx| field.replace_and_mark_text_in_range(None, "ni", None, window, cx));
+        });
+        story.screen.wait(5000);
+        if let Some(key) = key {
+            story.screen.press(key);
+        }
+        story.stop("breakpoint");
+        story.describe(frames(), vec![]);
+        assert!(story.sees(front), "{key:?}");
+    }
+}
+
+/// Emptying the message is no edit of the user.
+#[test]
+fn a_commit_that_ends_does_not_hide_that_somebody_types() {
+    let fake = Fake::with_files(&[("a.py", TEXT), ("b.py", TEXT)]);
+    let staged = FileStatus { path: path("b.py"), staged: Some(ChangeKind::Modified), unstaged: None };
+    fake.state().repo = Some(Repo { files: vec![staged], ..Repo::default() });
+    let mut screen = fake.open(&empty_folder("paused after a commit"));
+    fake.settle(&mut screen);
+    screen.double_click("tree:a.py");
+    fake.settle(&mut screen);
+    let mut story = Story { fake, screen };
+    story.start();
+    story.fake.state().git_waits = true;
+    story.screen.press("ctrl-k").type_text("message").press("ctrl-enter escape").type_text("#");
+    story.fake.state().git_waits = false;
+    story.fake.settle(&mut story.screen);
+    assert!(story.sees("commit message:") && story.sees("front:a.py"));
+    story.stop("breakpoint");
+    story.describe(vec![frame(1, "main", Some(("b.py", 4)))], vec![]);
+    assert!(story.sees("front:a.py") && story.sees("behind:b.py"));
 }
 
 #[test]

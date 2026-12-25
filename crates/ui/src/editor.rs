@@ -178,7 +178,7 @@ impl Editor {
     }
 
     /// Must be called with every change of the text, whoever made it.
-    fn follow(&mut self, change: Change, cx: &mut Context<Self>) {
+    pub(crate) fn follow(&mut self, change: Change, cx: &mut Context<Self>) {
         if !change.edits.is_empty() {
             if let Some(highlighter) = &mut self.highlighter {
                 highlighter.follow(&change);
