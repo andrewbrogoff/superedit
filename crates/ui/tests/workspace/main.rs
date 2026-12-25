@@ -3,6 +3,7 @@
 //! Most use a [`fake`] backend, which does nothing until the test says so. The tests in `real` use the real one with real files, and those
 //! in `languages` also real language servers.
 
+mod bar;
 mod buttons;
 mod changes;
 mod closing;

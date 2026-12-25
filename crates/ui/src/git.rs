@@ -9,7 +9,8 @@
 
 use crate::changed_lines;
 use crate::workspace::Workspace;
-use gpui::Context;
+use gpui::{AsyncApp, Context, WeakEntity};
+use protocol::{Failure, FileStatus, GitRequest, Request, Response};
 use std::time::Duration;
 
 /// How long to wait before the next round, if something has changed since the last one began.
@@ -17,10 +18,19 @@ const PAUSE: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(crate) struct Git {
+    /// What Git said last about the folder, or why it could not. `None` until the first answer.
+    pub status: Option<Result<Status, Failure>>,
     /// Whether something may have changed since the last round began.
     pub is_outdated: bool,
     /// Whether a round is under way, or the pause after it.
     is_asking: bool,
+}
+
+#[derive(PartialEq)]
+pub(crate) struct Status {
+    /// Its name. If no branch is checked out, it is the start of the commit's.
+    pub branch: String,
+    pub files: Vec<FileStatus>,
 }
 
 impl Workspace {
@@ -35,6 +45,7 @@ impl Workspace {
             // It ends when nothing is left to ask, or when the window was closed.
             while let Ok(true) = workspace.update(cx, |workspace, _| workspace.start_round()) {
                 changed_lines::ask(&workspace, cx).await;
+                ask_status(&workspace, cx).await;
                 if let Ok(true) = workspace.update(cx, |workspace, _| workspace.git.is_outdated) {
                     cx.background_executor().timer(PAUSE).await;
                 }
@@ -53,4 +64,21 @@ impl Workspace {
     fn may_ask_git(&self) -> bool {
         self.trusted == Some(true) && self.backend.outbox.is_some()
     }
+}
+
+/// Asks which files have changed, and on which branch.
+async fn ask_status(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> Option<()> {
+    let request = Request::Git(GitRequest::Status);
+    let answer = workspace.update(cx, |workspace, cx| workspace.request(request, cx)).ok()?.await;
+    workspace
+        .update(cx, |workspace, cx| {
+            let status = match answer {
+                Ok(Response::Status { branch, files }) => Ok(Status { branch, files }),
+                Err(failure) if !workspace.git.is_outdated => Err(failure),
+                _ => return, // It is asked again anyway, such as after the end of the backend.
+            };
+            workspace.git.status = Some(status);
+            cx.notify();
+        })
+        .ok()
 }

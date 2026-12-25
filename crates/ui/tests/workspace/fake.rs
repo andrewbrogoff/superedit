@@ -8,8 +8,8 @@
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    Entry, Event, Failure, GitRequest, LanguageAsk, LineChange, Outbox, Place, Request, Response, Snapshot, Stamp,
-    ToBackend, ToUi,
+    Entry, Event, Failure, FileStatus, GitRequest, LanguageAsk, LineChange, Outbox, Place, Request, Response, Snapshot,
+    Stamp, ToBackend, ToUi,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -62,6 +62,8 @@ pub struct State {
 
 #[derive(Clone, Default)]
 pub struct Repo {
+    pub branch: String,
+    pub files: Vec<FileStatus>,
     /// The lines that changed in each file, by its path.
     pub changed_lines: BTreeMap<String, Vec<LineChange>>,
     /// Git says this to everything.
@@ -196,7 +198,11 @@ impl Fake {
         let state = &mut *self.state();
         let Some(running) = state.running.as_mut().filter(|_| !state.git_waits) else { return false };
         let Some((id, request)) = running.git_work.pop_front() else { return false };
-        let result = state.repo.as_ref().map_or(Err(no_repository()), |repo| repo.answer(request));
+        let result = match (&state.repo, request) {
+            (Some(repo), request) => repo.answer(request),
+            (None, GitRequest::ChangedLines { .. }) => Ok(Response::ChangedLines(Vec::new())),
+            (None, _) => Err(no_repository()),
+        };
         let _ = running.send.try_send(ToUi::Response { id, result });
         true
     }
@@ -382,6 +388,7 @@ impl Repo {
             return Err(failure.clone());
         }
         match request {
+            GitRequest::Status => Ok(Response::Status { branch: self.branch.clone(), files: self.files.clone() }),
             GitRequest::ChangedLines { path } => {
                 Ok(Response::ChangedLines(self.changed_lines.get(&path).cloned().unwrap_or_default()))
             }

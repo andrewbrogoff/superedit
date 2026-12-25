@@ -103,6 +103,7 @@ impl Render for Workspace {
             // Otherwise a click beside the document would take the keyboard away from it.
             .when(self.editor().is_none() && !self.tree.is_shown, |window| window.track_focus(&self.focus))
             .children(self.render_title_bar(window, cx))
+            .when(self.store.is_some(), |window| window.child(self.render_bar(cx)))
             .child(
                 div()
                     .flex_1()

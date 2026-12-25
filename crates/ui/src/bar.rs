@@ -1,0 +1,41 @@
+//! The bar on top of the window: the name of the open folder, and the branch it is on.
+//!
+//! It only informs. The parts that start and stop a program will be at its right end.
+
+use crate::document::name_of;
+use crate::git::Status;
+use crate::icon::{BRANCH, icon};
+use crate::theme::theme;
+use crate::workspace::Workspace;
+use gpui::{Context, Div, FontWeight, Pixels, div, prelude::*, px, rgb};
+
+const HEIGHT: Pixels = px(32.0);
+
+impl Workspace {
+    pub(crate) fn render_bar(&self, cx: &mut Context<Self>) -> Div {
+        let theme = theme(cx);
+        let folder = name_of(Some(&self.tree.root)).to_owned();
+        let folder = div()
+            .debug_selector(|| format!("folder:{folder}"))
+            .min_w_0()
+            .truncate()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(folder);
+        let branch =
+            self.git.status.as_ref().and_then(|status| status.as_ref().ok()).map(|Status { branch, .. }| {
+                let name =
+                    div().debug_selector(|| format!("branch:{branch}")).min_w_0().truncate().child(branch.clone());
+                let sign = icon(BRANCH, px(14.0), theme.faint_text);
+                div()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_color(rgb(theme.faint_text))
+                    .child(sign)
+                    .child(name)
+            });
+        let bar = div().h(HEIGHT).flex_none().flex().items_center().gap(px(14.0)).px(px(14.0));
+        bar.border_b_1().border_color(rgb(theme.border)).child(folder).children(branch)
+    }
+}

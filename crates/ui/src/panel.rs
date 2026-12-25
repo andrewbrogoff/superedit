@@ -23,7 +23,7 @@ const LEAST_TEXT: Pixels = px(200.0);
 pub(crate) const FIRST_HEIGHT: Pixels = px(170.0);
 const LEAST_HEIGHT: Pixels = px(80.0);
 /// What a high panel leaves for the text and the bars.
-const LEAST_ABOVE: Pixels = px(160.0);
+const LEAST_ABOVE: Pixels = px(192.0);
 
 /// What the user drags to make the panel wider or narrower.
 struct Edge;
