@@ -39,7 +39,8 @@ fn of_too_much_the_end_is_kept_and_a_line_says_so() {
     let text = plain(&lines);
     let (first, rest) = text.split_once('\n').unwrap();
     assert_eq!(first, "… Earlier output was left out.");
-    assert!(lines.ends_with(rest) && rest.starts_with("line ") && rest.len() > 700_000, "{}", rest.len());
+    assert!(lines.ends_with(rest) && rest.starts_with("line "));
+    assert!((700_000..800_000).contains(&rest.len()), "there must be room before it is too much again: {}", rest.len());
 
     let text = plain(&format!("{}\nend", "é".repeat(1 << 20)));
     assert!(text.ends_with("éé\nend") && text.len() > 700_000);
