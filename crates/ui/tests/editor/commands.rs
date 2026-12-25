@@ -79,7 +79,15 @@ fn script_and_style_in_html_have_the_comments_of_their_own_language() {
     changed("  a();", "[  // a();|");
     changed("  b { }", "[  /* b { } */|");
     changed("<p>", "<!-- [<p> -->|");
-    changed("</style>", "<!-- [</style> -->|");
+}
+
+/// It ends the script or style, also inside a comment of the page, which would then be cut in two.
+#[test]
+fn an_end_tag_never_gets_the_comment_of_the_page() {
+    check(Some(Language::Html), "ctrl-/", "<style>\nb {}\n</style>|\n<p>", "<style>\nb {}\n</style>|\n<p>");
+    let page = "<script>\na();\n[</script>|\n<p>";
+    let mut screen = open(page, Language::Html);
+    screen.press("ctrl-/").shows("<script>\na();\n// [</script>|\n<p>").press("ctrl-/").shows(page);
 }
 
 /// Its end sign would also end the comment around it.
