@@ -241,11 +241,12 @@ fn nothing_is_left(story: &mut Story) {
 fn build(source: &str, folder: &Path) -> Option<PathBuf> {
     let (_, ending) = source.split_once('.').unwrap();
     let program = folder.join(format!("built{}", env::consts::EXE_SUFFIX));
-    let output = format!("-femit-bin={}", program.display());
+    let path = program.to_str().unwrap();
+    let output = format!("-femit-bin={path}");
     let (compiler, arguments): (_, &[&str]) = match ending {
-        "rs" => ("rustc", &["-g", "-o", "built"]),
-        "c" => ("clang", &["-g", "-o", "built"]),
-        "cpp" => ("clang++", &["-g", "-o", "built"]),
+        "rs" => ("rustc", &["-g", "-o", path]),
+        "c" => ("clang", &["-g", "-o", path]),
+        "cpp" => ("clang++", &["-g", "-o", path]),
         // Zig's own code generator writes no variables that lldb can read.
         "zig" => ("zig", &["build-exe", "-fllvm", &output]),
         _ => return None,
