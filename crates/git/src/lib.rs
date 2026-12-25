@@ -8,7 +8,7 @@
 
 pub mod patch;
 
-use patch::{Patch, RawHunk, select_hunks};
+use patch::{Patch, RawHunk, Span, select_hunks};
 use protocol::{
     ChangeKind, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES, Response,
     Side, Stamp,
@@ -230,6 +230,11 @@ impl Repo {
         }
         // The user chose lines. A changed file mode was not on the screen.
         patch.header.retain(|line| !line.starts_with(b"old mode ") && !line.starts_with(b"new mode "));
+        // `-1,0` means below line 1, but Git takes any hunk with a 1 there for the top of the file, and refuses it. It uses this number
+        // for nothing else: the new start says where the lines go.
+        for hunk in patch.hunks.iter_mut().filter(|hunk| hunk.old == Span { start: 1, count: 0 }) {
+            hunk.old.start = 2;
+        }
         self.git(&["apply", "--cached", "--whitespace=nowarn"], &patch.to_bytes())?;
         Ok(Response::Done)
     }

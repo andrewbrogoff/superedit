@@ -155,6 +155,45 @@ fn only_the_chosen_changes_are_unstaged() {
     isolated(HOSTILE, &[], |sandbox| only_the_chosen_changes_move(&sandbox, Side::Staged));
 }
 
+/// Git has rules of its own for the first and the last line of a file. In a small file, most changes touch one of them.
+#[test]
+fn each_change_of_every_small_file_moves_alone() {
+    isolated("", &[], |sandbox| {
+        let files = |most: u32| (0..=most).flat_map(|lines| (0..1 << lines).map(move |letters| (lines, letters)));
+        let text = |(lines, letters): (u32, u32)| -> Lines {
+            (0..lines).map(|line| if letters >> line & 1 == 0 { b"a\n".to_vec() } else { b"b\n".to_vec() }).collect()
+        };
+        let pairs: Vec<_> = files(3).flat_map(|old| files(4).map(move |new| (text(old), text(new)))).collect();
+        let name = |number: usize| format!("file{number}");
+        for (number, (old, _)) in pairs.iter().enumerate() {
+            sandbox.write(&name(number), old.concat());
+        }
+        sandbox.git(&["add", "."]);
+        sandbox.git(&["commit", "--quiet", "--message=before"]);
+        for (number, (_, new)) in pairs.iter().enumerate() {
+            sandbox.write(&name(number), new.concat());
+        }
+        for side in [Side::Unstaged, Side::Staged] {
+            if side == Side::Staged {
+                sandbox.git(&["add", "."]);
+            }
+            for (number, (old, new)) in pairs.iter().enumerate() {
+                let file = name(number);
+                let (_, changes) = sandbox.diff(&file, side);
+                for position in 0..changes.len() {
+                    sandbox.apply_hunks(&file, side, &[position]);
+                    let new_ones: Vec<_> =
+                        (0..changes.len()).map(|change| (change == position) == (side == Side::Unstaged)).collect();
+                    let expected = rebuild(old, new, &changes, &new_ones);
+                    assert_eq!(sandbox.staged(&file), expected, "{side:?} change {position} of {old:?} to {new:?}");
+                    let back: &[&str] = if side == Side::Staged { &["add"] } else { &["reset", "--quiet"] };
+                    sandbox.git(&[back, &["--", &file]].concat());
+                }
+            }
+        }
+    });
+}
+
 /// One letter for each line.
 fn letters(text: &str) -> String {
     text.chars().map(|letter| format!("{letter}\n")).collect()

@@ -26,6 +26,10 @@ Where the model is simpler than the real thing:
 - Lines count from 0 everywhere. A Git diff counts from 1, except that a side without lines has the line before it.
 - When the old lines of a hunk are not at its new line, real Git looks for them nearby. The model gives `none` instead.
   `stage_exact` proves that this never happens, so Git has no reason to look elsewhere.
+- Real Git also refuses a hunk that it takes for the top or the end of the file, if the file has other lines there. For the top it
+  goes by an old start of 0 or 1, and for the end by there being no unchanged lines below the last edit. The model has neither rule. Our
+  hunks fit both: `RawHunk::cut` leaves the unchanged lines with the edit above them, and `Repo::apply_hunks` writes the old
+  start 2 for lines that go in right below line 1. A test in `git` stages each change of every small file with the real Git.
 -/
 
 namespace Superedit

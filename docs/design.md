@@ -312,7 +312,8 @@ impl Repo {
   The diff is recomputed first and must match the stamp the user saw.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
-  that ends with its edit for the end of the file. `-U0` is no way to get this. Without unchanged lines around the edits, Git staged
+  that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that
+  go in below line 1. So we write `-2,0` for that: Git finds the place by the new start. `-U0` is no way to get this. Without unchanged lines around the edits, Git staged
   something else in 19 of 2,000 random files. A diff of more than 100,000 lines is not shown, so it is not cut either.
 - **The user's Git settings must not change what is staged.** Always run at the top of the work tree, with
   `--literal-pathspecs -c diff.suppressBlankEmpty=false -c diff.autoRefreshIndex=false diff --no-ext-diff --no-textconv --no-color --no-renames --no-relative --submodule=short --src-prefix=a/ --dst-prefix=b/ --inter-hunk-context=0 -U3`
@@ -440,7 +441,8 @@ theorem stage_exact (h : Hunks old hs) : gitApply old (select keep hs) = some (r
 ```
 
 `gitApply` puts each hunk at its new start line, as Git does, so a wrong shift breaks the proof. It gives `none` if the hunk's old lines
-are not there, so the `some` says that Git never has to look for them elsewhere. `rebuild` is written separately:
+are not there, so the `some` says that Git never has to look for them elsewhere. Git's rules for the top and the end of a file are not in it;
+a test tries them on every file of up to three lines. `rebuild` is written separately:
 it walks the old file and swaps in exactly the chosen hunks. `Hunks` requires ordered, separate ranges whose old lines match the file,
 and each new start equal to its old start plus the net lines added by the hunks before it.
 `cut_hunks` says that cutting the hunks of a correct diff gives a correct diff, so `stage_exact` holds for what the user sees.
