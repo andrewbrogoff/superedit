@@ -1,6 +1,6 @@
 //! Which language servers look at which files.
 //!
-//! The backend starts them, and the window says which of them have looked at a text. Both must mean the same ones, so the list is here.
+//! The backend starts them, and the window says which of them have reported on a text. Both must mean the same ones, so the list is here.
 
 use std::path::Path;
 

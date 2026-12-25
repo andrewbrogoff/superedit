@@ -53,12 +53,12 @@ fn script(project: &Project) {
     assert!(!story.screen.sees("note:There is no problem here."));
     story.screen.press("escape ctrl-z").shows(user);
     story.sees("problems:0");
-    // Every server says in its own way that it has looked and found nothing.
-    let looked = match language_servers(project.user) {
-        [one] => format!("{one} has looked"),
-        several => format!("{} have looked", several.join(" and ")),
+    // Every server says in its own way that it has found nothing.
+    let report = match language_servers(project.user) {
+        [one] => format!("{one} reports no problems"),
+        several => format!("{} report no problems", several.join(" and ")),
     };
-    story.sees(&format!("no problems:No problems. {looked}."));
+    story.sees(&format!("no problems:{report}."));
 
     // To the definition and back.
     let last_use = user.rfind("foo").unwrap();
@@ -153,7 +153,7 @@ fn ty_and_ruff_look_at_the_same_file() {
     paste(&mut story, "x: str = 1\n");
     story.until("nothing is unused", |screen| screen.sees("problems:1") && in_last_line(screen, wrong));
     paste(&mut story, "x: str = \"1\"\n");
-    story.sees("no problems:No problems. ty and ruff have looked.");
+    story.sees("no problems:ty and ruff report no problems.");
     end(story);
 }
 

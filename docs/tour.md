@@ -144,17 +144,17 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 
 1. A tool of the backend reports all problems of a file, with a `Diagnostics` event. `problems_were_found` in [`problems`](../crates/ui/src/problems.rs)
    keeps the list, one for each tool and file. If the file has a tab, its `Editor` gets a `Mark` for each problem, and notes in `looked` which text the
-   tool has looked at.
+   tool has reported on.
 2. The problem is about the text that the tool knew, so `Mark::follow` moves its mark along with every edit. If its text is replaced, the mark
    is gone. The tool looks at the new text and reports again, and `change_problems` in [`session`](../crates/lsp/src/session.rs) passes that on after
    each edit, also if the problems are still the same. What rustc finds is about the saved text, so [`change`](../crates/lsp/src/change.rs)
    first compares that text with the one on the screen, and moves each problem to where its line or its words are now.
 3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
-   For a file without a tab it takes the places from the list. Hints are not in the panel. If the list is empty, `who_has_looked` in
-   [`tools`](../crates/ui/src/tools.rs) says which tools have looked at the text in front, and why others have not.
+   For a file without a tab it takes the places from the list. Hints are not in the panel. If the list is empty, `what_was_reported` in
+   [`tools`](../crates/ui/src/tools.rs) says which tools report no problems in the text in front, and why others do not.
 4. When the mouse rests on a mark, one of the `hints` that lie over the text shows the message. Ctrl+F1 calls `show_problem`, which shows it at the caret.
 5. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
-6. When the next backend starts, all problems are forgotten. Its tools find them again.
+6. When the backend ends, all problems are forgotten. The tools of the next one find them again.
 
 ## Completing a name
 
@@ -371,7 +371,7 @@ The servers must also hear what happens on the disk. The watcher and our own sav
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
-It also hears which version of the text the server has looked at, even if there is no problem.
+It also hears which version of the text the server has reported on, even if there is no problem.
 
 A `Tool` event says when a server starts or loads the project, is ready, stops or is missing. [`tools`](../crates/ui/src/tools.rs) shows that in the status bar, or as a line
 that the user has to dismiss only once.

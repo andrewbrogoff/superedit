@@ -108,8 +108,6 @@ impl Workspace {
         };
         self.backend.start_error = None;
         self.backend.outbox = Some(outbox);
-        self.tools.clear();
-        self.forget_problems(cx); // The tools that found them ended too, and the new ones do not know what to take back.
         self.backend.listening = cx.spawn_in(window, async move |workspace, cx| {
             while let Some(message) = receive.next().await {
                 if workspace.update_in(cx, |workspace, window, cx| workspace.receive(message, window, cx)).is_err() {
@@ -152,6 +150,8 @@ impl Workspace {
         for (_, asked) in mem::take(&mut self.backend.asked) {
             self.has_no_answer(asked, cx);
         }
+        self.tools.clear();
+        self.forget_problems(cx); // The tools that found them ended too, and the next ones do not know what to take back.
         let now = cx.background_executor().now();
         self.backend.restarts.retain(|start| now.duration_since(*start) < RESTART_PERIOD);
         if self.backend.restarts.len() < MOST_RESTARTS {

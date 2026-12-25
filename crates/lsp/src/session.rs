@@ -86,6 +86,8 @@ pub(crate) struct Session {
     changed: HashMap<PathBuf, u64>,
     /// When the text of any open document last changed, by that clock.
     edited: u64,
+    /// How many texts the backend has sent.
+    texts: i64,
     /// Changes that the server has not been told, because it is still starting. It may have read those files already.
     changes_on_disk: Vec<Value>,
 
@@ -102,9 +104,13 @@ pub(crate) struct Session {
 struct Document {
     path: String,
     version: u64,
+    /// What the server knows this text by. No other text ever gets the same number. `version` starts anew when a tab is opened again.
+    number: i64,
     text: String,
     /// The newest version of which the server has reported the problems, or that there are none.
     looked: Option<u64>,
+    /// Whether the server has reported on any version. clangd says nothing about a text that is the same as the last one.
+    checked: bool,
     /// Whether we have asked for its problems and wait for the answer.
     asked: bool,
     /// Whether something changed since we asked, so that we must ask again.
@@ -181,6 +187,7 @@ impl Session {
             clock: 0,
             changed: HashMap::new(),
             edited: 0,
+            texts: 0,
             changes_on_disk: vec![],
             waiting: vec![],
             calls: HashMap::new(),
@@ -192,7 +199,7 @@ impl Session {
     /// Runs until [`Input::Stop`]. If the server fails, every later question is answered with the reason.
     pub fn run(mut self, folder_address: &str) {
         self.show_state(ToolState::Starting);
-        self.call("initialize", hello(folder_address), Purpose::Initialize);
+        self.call("initialize", hello(self.server, folder_address), Purpose::Initialize);
         loop {
             let outcome = match self.next_input() {
                 Some(Input::Stop) => return self.stop(),
@@ -254,17 +261,20 @@ impl Session {
     fn sync(&mut self, snapshot: Snapshot) {
         let Some(address) = self.note_change(&snapshot.path) else { return };
         self.edited = self.clock; // Also for a new document: its first text can have changes that were not saved.
+        self.texts += 1;
+        let number = self.texts;
         let Snapshot { path, version, text } = snapshot;
         if let Some(document) = self.documents.get_mut(&address) {
-            (document.version, document.text) = (version, text);
+            (document.version, document.number, document.text) = (version, number, text);
             let params = json!({
-                "textDocument": { "uri": address, "version": version },
+                "textDocument": { "uri": address, "version": number },
                 "contentChanges": [{ "text": document.text }],
             });
             self.notify("textDocument/didChange", params);
         } else {
-            let document = Document { path, version, text, looked: None, asked: false, ask_again: false };
-            self.open(&address, version, &document.text);
+            self.open(&address, number, &text);
+            let (looked, checked, asked, ask_again) = (None, false, false, false);
+            let document = Document { path, version, number, text, looked, checked, asked, ask_again };
             self.documents.insert(address.clone(), document);
         }
         if self.files_depend {
@@ -274,12 +284,12 @@ impl Session {
         }
     }
 
-    fn open(&mut self, address: &str, version: u64, text: &str) {
+    fn open(&mut self, address: &str, number: i64, text: &str) {
         let params = json!({
             "textDocument": {
                 "uri": address,
                 "languageId": self.server.language(),
-                "version": version,
+                "version": number,
                 "text": text,
             },
         });
@@ -323,6 +333,14 @@ impl Session {
         let Some(address) = self.note_change(path) else { return };
         // Taken out first, because now the problems are where they are in the saved text.
         if self.documents.remove(&address).is_some() {
+            // A late answer is about this document, and not about one that is opened there later.
+            self.calls.retain(|number, call| {
+                let is_over = matches!(&call.purpose, Purpose::Problems(about) if *about == address);
+                if is_over {
+                    self.abandoned.insert(*number);
+                }
+                !is_over
+            });
             if Path::new(path).exists() {
                 self.change_problems(&address, |problems| problems.asked.clear());
             } else {
@@ -436,7 +454,9 @@ impl Session {
         if self.loading.is_going_on() != was_loading {
             self.show_loading();
             // What the server said before it had loaded the project was not worth much.
-            if !self.loading.is_going_on() {
+            if self.loading.is_going_on() {
+                self.forget_reports();
+            } else {
                 self.ask_for_all_problems();
             }
         }
@@ -449,9 +469,16 @@ impl Session {
                 if !self.reports_when_asked
                     && let Some(document) = self.documents.get_mut(&address)
                 {
+                    document.checked = true;
                     // ZLS does not say which text this is about. It looks at each one, so if this was not the newest, more comes at once.
-                    let version = published.version.and_then(|version| version.try_into().ok());
-                    document.looked = version.or(Some(document.version));
+                    // clangd says it, except when it takes back the problems of a document that was closed.
+                    let is_newest = match published.version {
+                        Some(number) => number == document.number,
+                        None => self.server != Server::Clangd,
+                    };
+                    if is_newest {
+                        document.looked = Some(document.version);
+                    }
                 }
                 // A server that is asked sends only what an outside tool found in the saved text.
                 let is_about_saved_text = self.reports_when_asked && !found.is_empty();
@@ -506,7 +533,7 @@ impl Session {
         self.tell_changes_on_disk();
         let documents = std::mem::take(&mut self.documents);
         for (address, document) in &documents {
-            self.open(address, document.version, &document.text);
+            self.open(address, document.number, &document.text);
         }
         self.documents = documents;
         self.ask_for_all_problems();
@@ -525,7 +552,7 @@ impl Session {
         if !self.initialized {
             return;
         }
-        let all_checked = self.documents.values().all(|document| document.looked.is_some());
+        let all_checked = self.documents.values().all(|document| document.checked);
         for mut question in std::mem::take(&mut self.waiting) {
             let may_be_early = match question.ask_again_at {
                 Some(time) => Instant::now() >= time,
@@ -656,8 +683,9 @@ impl Session {
             return Err(Failure::Stale);
         }
         let address = address::from_path(path, HERE).unwrap_or_default();
-        if let Some(Document { path, version, text, .. }) = self.documents.get(&address) {
-            return Ok(Source { path: path.clone(), text: text.clone(), base: Base::Version(*version) });
+        if let Some(Document { path, version, number, text, .. }) = self.documents.get(&address) {
+            let base = Base::Version(*version);
+            return Ok(Source { path: path.clone(), text: text.clone(), base, number: Some(*number) });
         }
         let source = read_file(path)?;
         // TypeScript does not count this invisible first character in files it reads itself, so its edits would be off by one.
@@ -805,6 +833,17 @@ impl Session {
         Ok(())
     }
 
+    /// The server loads the project again, so what it reported may be wrong by now. One that is not asked does not say it again, so what
+    /// that one said still counts.
+    fn forget_reports(&mut self) {
+        if self.reports_when_asked {
+            self.documents.values_mut().for_each(|document| document.looked = None);
+            for address in self.documents.keys().cloned().collect::<Vec<_>>() {
+                self.change_problems(&address, |_| {});
+            }
+        }
+    }
+
     /// Takes all problems off the screen. The next server does not know of them, so it would never say that one is solved.
     fn clear_problems(&mut self) {
         for address in self.problems.keys().cloned().collect::<Vec<_>>() {
@@ -927,8 +966,8 @@ impl Question {
 }
 
 /// The first message. It says who we are and what we understand, which decides what the server will send us.
-fn hello(folder_address: &str) -> Value {
-    json!({
+fn hello(server: Server, folder_address: &str) -> Value {
+    let mut hello = json!({
         "processId": std::process::id(),
         "rootUri": folder_address,
         "workspaceFolders": [{ "uri": folder_address, "name": "folder" }],
@@ -946,7 +985,12 @@ fn hello(folder_address: &str) -> Value {
             // rust-analyzer reports on its loading only with this.
             "experimental": { "serverStatusNotification": true },
         },
-    })
+    });
+    if server == Server::Ruff {
+        // ty reports them too.
+        hello["initializationOptions"] = json!({ "settings": { "showSyntaxErrors": false } });
+    }
+    hello
 }
 
 /// Reads a file from the disk.
@@ -963,7 +1007,7 @@ fn read_file(path: &str) -> Result<Source, Failure> {
     }
     let base = Base::Disk(Stamp::of(&bytes));
     let text = String::from_utf8(bytes).map_err(|_| Failure::Failed(format!("{path} is not UTF-8 text.")))?;
-    Ok(Source { path: path.to_owned(), text, base })
+    Ok(Source { path: path.to_owned(), text, base, number: None })
 }
 
 /// The text of a file as it is on the disk, if it can be read.

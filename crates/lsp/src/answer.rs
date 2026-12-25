@@ -20,6 +20,8 @@ pub struct Source {
     pub text: String,
     /// Which version of the file this text is.
     pub base: Base,
+    /// The number that the server knows this text by, if the file is open.
+    pub number: Option<i64>,
 }
 
 /// Why an answer is not passed on.
@@ -153,7 +155,7 @@ fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Resu
     for ((address, version), edits) in edits_by_document {
         let path = to_path(&address, HERE).ok_or_else(|| failed(format!("This rename would change {address}.")))?;
         let source = find(&path)?;
-        if version.is_some_and(|version| u64::try_from(version).map(Base::Version) != Ok(source.base)) {
+        if version.is_some() && version != source.number {
             return Err(Failure::Stale.into());
         }
         let edits = in_order(edits.into_iter().map(text_edit).collect())?;

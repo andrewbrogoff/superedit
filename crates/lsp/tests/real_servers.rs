@@ -819,4 +819,24 @@ fn ruff_reports_what_the_configuration_asks_for() {
     editor.wait_for_problems("a.py", |items| codes(items) == ["E703"]);
     editor.type_text("a.py", "import os\nx = 1\n");
     editor.wait_for_problems("a.py", |items| items.is_empty());
+    // ty reports the syntax errors, with a configuration of Ruff's and without one.
+    editor.type_text("a.py", "x = 1;\ny = (\n");
+    editor.wait_for_problems("a.py", |items| codes(items) == ["E703"]);
+    fs::remove_file(editor.folder.path("ruff.toml")).unwrap();
+    editor.client().changed_on_disk(&[editor.folder.path("ruff.toml")]);
+    editor.wait_for_problems("a.py", |items| codes(items).is_empty());
+}
+
+/// Nobody else says it, and the compiler never sees such a file.
+#[test]
+fn a_rust_file_without_its_mod_line_is_a_problem() {
+    let manifest = "[package]\nname = \"x\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n";
+    let files = [("Cargo.toml", manifest), ("src/lib.rs", ""), ("src/new.rs", "pub fn new() {}\n")];
+    let mut editor = Editor::start("rust-analyzer", &files);
+    editor.open(&["src/new.rs"]);
+    editor.wait_for_problems("src/new.rs", |items| {
+        items
+            .iter()
+            .any(|item| item.code.as_deref() == Some("unlinked-file") && item.severity == protocol::Severity::Warning)
+    });
 }

@@ -3,7 +3,7 @@
 //! A tool that is missing or has stopped gets a line at the bottom of the window. It stays until the tool works or the user dismisses it.
 //! The same line then never comes back in this window, however often the tool stops in the same way. The status bar names those
 //! that are starting or loading the project, because until then suggestions are missing, and nobody would know why.
-//! While the list of problems is empty, it says which tools have looked at the text.
+//! While the list of problems is empty, it says which tools report that there are none.
 
 use crate::workspace::Workspace;
 use gpui::{App, Context};
@@ -63,8 +63,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What an empty list of problems means for the text in front: which tools have looked at it, and why others have not.
-    pub(crate) fn who_has_looked(&self, cx: &App) -> String {
+    /// What an empty list of problems means for the text in front: which tools report that there are none, and why others do not.
+    /// It says no more than they did, because a tool can also be told to leave a file out, and then reports none.
+    pub(crate) fn what_was_reported(&self, cx: &App) -> String {
         let Some(editor) = self.editor() else { return "No file is open.".into() };
         let editor = editor.read(cx);
         let Some(path) = editor.document.path() else {
@@ -79,14 +80,14 @@ impl Workspace {
         }
 
         // What can be said of one tool, and of two. A tool that is still loading the project has not seen everything that matters.
-        const LOOKED: [&str; 2] = ["has looked", "have looked"];
+        const NONE: [&str; 2] = ["reports no problems", "report no problems"];
         const MISSING: [&str; 2] = ["is missing", "are missing"];
         const STOPPED: [&str; 2] = ["has stopped", "have stopped"];
         let what = |tool: &str| match self.tools.states.get(tool) {
             Some(ToolState::Starting) => ["is still starting", "are still starting"],
             Some(ToolState::Missing { .. }) => MISSING,
             Some(ToolState::Stopped { .. }) => STOPPED,
-            _ if editor.looked.get(tool) == Some(&Some(editor.document.version())) => LOOKED,
+            _ if editor.looked.get(tool) == Some(&Some(editor.document.version())) => NONE,
             _ => ["has not reported on this text yet", "have not reported on this text yet"],
         };
         let mut said = BTreeMap::<_, Vec<_>>::new();
@@ -96,8 +97,11 @@ impl Workspace {
         };
         let text = said.iter().map(sentence).collect::<Vec<_>>().join(". ");
         match said.keys().collect::<Vec<_>>()[..] {
-            [&LOOKED] => format!("No problems. {text}."),
             [&MISSING | &STOPPED] => format!("{text}, so nothing has checked this."),
+            // rust-analyzer runs it, and it reads the file on the disk.
+            [&NONE] if tools == ["rust-analyzer"] && editor.document.is_unsaved() => {
+                format!("{text}. rustc looks at it when you save.")
+            }
             _ => format!("{text}."),
         }
     }

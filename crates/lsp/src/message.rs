@@ -170,6 +170,8 @@ impl Diagnostic {
     /// Reads the protocol's number for how bad the problem is.
     pub fn severity(&self) -> Severity {
         match self.severity {
+            // No `mod` line names the file, so the compiler never sees it. rust-analyzer calls that a hint, and the list leaves hints out.
+            _ if self.code == "unlinked-file" => Severity::Warning,
             Some(2) => Severity::Warning,
             Some(3) => Severity::Info,
             Some(4) => Severity::Hint,

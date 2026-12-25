@@ -175,13 +175,13 @@ pub enum Event {
     /// so the marks of the open files must be asked for again when the window gets the focus.
     GitChanged,
     /// The problems that one tool found in one file. They replace those that the same tool found there before, and no others.
-    /// Of an open document this also comes when there are none, so that the user knows that the tool has looked.
+    /// Of an open document this also comes when there are none, so that the user knows that the tool has reported.
     Diagnostics {
         /// The tool's name, as in [`Event::Tool`].
         tool: String,
         /// The file's path.
         path: String,
-        /// The newest version of the open document that the tool has looked at. `None` if it has looked at none, if it has ended since, or
+        /// The newest version of the open document that the tool has reported on. `None` if it has reported on none, if it has ended since, or
         /// if the file is not open.
         version: Option<u64>,
         /// The problems.

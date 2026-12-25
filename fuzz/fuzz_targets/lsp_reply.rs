@@ -45,7 +45,7 @@ fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
 
 fn check(text: &str, caret: Point, answer: Value) {
     let at = Place { path: FILE.into(), version: 1, point: caret };
-    let find = |path: &str| Ok(Source { path: path.into(), text: text.into(), base: Base::Version(1) });
+    let find = |path: &str| Ok(Source { path: path.into(), text: text.into(), base: Base::Version(1), number: Some(1) });
     for ask in [LanguageAsk::Complete, LanguageAsk::Definition, LanguageAsk::Rename { name: "new".into() }] {
         let edits = match read(&ask, &at, answer.clone(), &find) {
             Ok(Response::Locations(found)) => {

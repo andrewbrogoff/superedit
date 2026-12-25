@@ -381,7 +381,7 @@ impl Workspace {
             workspace.render_problem(index, &rows[index], window, cx).into_any_element()
         });
         let (label, content) = if count == 0 {
-            let answer = self.who_has_looked(cx);
+            let answer = self.what_was_reported(cx);
             let text = div().debug_selector(|| format!("no problems:{answer}")).text_color(rgb(theme(cx).faint_text));
             (format!("Problems: {answer}"), text.px_2().child(answer).into_any_element())
         } else {

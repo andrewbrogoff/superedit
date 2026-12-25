@@ -67,7 +67,7 @@ pub struct Editor {
     pub(crate) drag: Option<Drag>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
-    /// The newest version of the text that each tool has looked at, by the name of the tool.
+    /// The newest version of the text that each tool has reported on, by the name of the tool.
     pub(crate) looked: BTreeMap<String, Option<u64>>,
 }
 

@@ -24,11 +24,11 @@ fn a_document_is_opened_changed_saved_and_closed() {
     let mut fake = Fake::start("ty", &folder);
 
     let opened = fake.open(&path, 3, "one");
-    let document = json!({ "uri": address, "languageId": "python", "version": 3, "text": "one" });
+    let document = json!({ "uri": address, "languageId": "python", "version": 1, "text": "one" });
     assert_eq!(opened["params"], json!({ "textDocument": document }));
 
     fake.sync(&path, 4, "two");
-    let changed = json!({ "textDocument": { "uri": address, "version": 4 }, "contentChanges": [{ "text": "two" }] });
+    let changed = json!({ "textDocument": { "uri": address, "version": 2 }, "contentChanges": [{ "text": "two" }] });
     assert_eq!(fake.expect("textDocument/didChange")["params"], changed);
 
     let only_document = json!({ "textDocument": { "uri": address } });
@@ -385,21 +385,21 @@ fn problems_that_were_sent_and_asked_for_are_shown_together() {
 fn the_same_problems_are_news_after_an_edit() {
     let folder = Folder::with(&[]);
     let path = folder.path("a.c");
-    let mut fake = Fake::start("clangd", &folder);
+    let mut fake = Fake::start("zls", &folder);
     let publish = |fake: &mut Fake, problems: Value| {
         let sent = json!({ "uri": folder.address("a.c"), "diagnostics": problems });
         fake.notify("textDocument/publishDiagnostics", sent);
     };
     fake.open(&path, 1, "x");
     publish(&mut fake, json!([problem(0, "wrong")]));
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(1), &["wrong"]));
+    assert_eq!(fake.next_news(), shown("zls", &path, Some(1), &["wrong"]));
     publish(&mut fake, json!([problem(0, "wrong")]));
     fake.sync(&path, 2, "y");
     fake.expect("textDocument/didChange");
     publish(&mut fake, json!([problem(0, "wrong")]));
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(2), &["wrong"]));
+    assert_eq!(fake.next_news(), shown("zls", &path, Some(2), &["wrong"]));
     publish(&mut fake, json!([]));
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(2), &[]));
+    assert_eq!(fake.next_news(), shown("zls", &path, Some(2), &[]));
 
     // That there are still none is news too, but only once: now the newest text was looked at.
     fake.sync(&path, 3, "z");
@@ -407,28 +407,28 @@ fn the_same_problems_are_news_after_an_edit() {
     publish(&mut fake, json!([]));
     publish(&mut fake, json!([]));
     publish(&mut fake, json!([problem(0, "other")]));
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(3), &[]));
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(3), &["other"]));
+    assert_eq!(fake.next_news(), shown("zls", &path, Some(3), &[]));
+    assert_eq!(fake.next_news(), shown("zls", &path, Some(3), &["other"]));
 }
 
 /// Not every server says so.
 #[test]
 fn problems_go_away_with_their_file() {
     let folder = Folder::with(&[("deleted.c", ""), ("open.c", ""), ("changed.c", "")]);
-    let mut fake = Fake::start("clangd", &folder);
+    let mut fake = Fake::start("zls", &folder);
     fake.open(&folder.path("open.c"), 1, "");
     for name in ["deleted.c", "open.c", "changed.c"] {
         let sent = json!({ "uri": folder.address(name), "diagnostics": [problem(0, "sent")] });
         fake.notify("textDocument/publishDiagnostics", sent);
         let version = (name == "open.c").then_some(1);
-        assert_eq!(fake.next_news(), shown("clangd", &folder.path(name), version, &["sent"]));
+        assert_eq!(fake.next_news(), shown("zls", &folder.path(name), version, &["sent"]));
     }
     std::fs::remove_file(folder.path("deleted.c")).unwrap();
     std::fs::remove_file(folder.path("open.c")).unwrap(); // Its text is still there, in its tab.
     fake.client().changed_on_disk(&["changed.c", "open.c", "deleted.c"].map(|name| folder.path(name)));
-    assert_eq!(fake.next_news(), shown("clangd", &folder.path("deleted.c"), None, &[]));
+    assert_eq!(fake.next_news(), shown("zls", &folder.path("deleted.c"), None, &[]));
     fake.client().close(&folder.path("open.c"));
-    assert_eq!(fake.next_news(), shown("clangd", &folder.path("open.c"), None, &[]));
+    assert_eq!(fake.next_news(), shown("zls", &folder.path("open.c"), None, &[]));
 }
 
 /// The server that takes its place does not know what was on the screen.
@@ -482,39 +482,83 @@ fn how_bad_a_problem_is_who_found_it_and_the_name_of_the_rule_are_kept() {
     let ToUi::Event(Event::Diagnostics { items, .. }) = fake.next_news() else { panic!("no problems") };
     let codes: Vec<_> = items.iter().map(|item| item.code.as_deref()).collect();
     assert_eq!(codes, [Some("F401"), Some("2322"), Some("-1"), None, None, None, None, None]);
+
+    // rust-analyzer calls it a hint that no `mod` line names the file. But then the compiler never sees it, and the list leaves hints out.
+    let unlinked = json!([{ "range": range(0, 0, 1), "severity": 4, "code": "unlinked-file", "message": "m" }]);
+    fake.notify("textDocument/publishDiagnostics", json!({ "uri": folder.address("a.c"), "diagnostics": unlinked }));
+    let ToUi::Event(Event::Diagnostics { items, .. }) = fake.next_news() else { panic!("no problems") };
+    assert_eq!(items[0].severity, Severity::Warning);
 }
 
-/// The window says which tools have looked at the newest text, so a report about an older one must not count as such.
+/// ty finds them too, and nobody wants to read each one twice.
 #[test]
-fn a_report_says_which_text_it_is_about() {
+fn ruff_leaves_syntax_errors_to_ty() {
+    let folder = Folder::with(&[]);
+    for (name, options) in [("ruff", json!({ "settings": { "showSyntaxErrors": false } })), ("ty", Value::Null)] {
+        let mut fake = Fake::silent(name, &folder, "");
+        assert_eq!(fake.expect("initialize")["params"]["initializationOptions"], options);
+    }
+}
+
+/// The window says which tools have reported on the newest text, so a report about any other one must not count as such.
+#[test]
+fn a_report_counts_only_for_the_text_that_it_names() {
     let folder = Folder::with(&[("a.c", "")]);
     let path = folder.path("a.c");
     let mut fake = Fake::start("clangd", &folder);
+    let number = |message: Value| message["params"]["textDocument"]["version"].clone();
     let publish = |fake: &mut Fake, version: Value| {
         let sent = json!({ "uri": folder.address("a.c"), "version": version, "diagnostics": [] });
         fake.notify("textDocument/publishDiagnostics", sent);
     };
-    fake.open(&path, 1, "1");
+    let first = number(fake.open(&path, 1, "1"));
     fake.sync(&path, 2, "2");
-    fake.expect("textDocument/didChange");
-    publish(&mut fake, json!(1));
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(1), &[]));
-    publish(&mut fake, json!(2));
+    let second = number(fake.expect("textDocument/didChange"));
+    // The older text, numbers that are none of ours, and none at all, which clangd sends when a tab is closed.
+    for version in [first.clone(), json!(-1), json!(i64::MAX), Value::Null] {
+        publish(&mut fake, version);
+    }
+    publish(&mut fake, second.clone());
     assert_eq!(fake.next_news(), shown("clangd", &path, Some(2), &[]));
 
-    // ZLS does not say it, but looks at each text.
-    fake.sync(&path, 3, "3");
-    fake.expect("textDocument/didChange");
-    publish(&mut fake, Value::Null);
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(3), &[]));
-
-    // The next one who opens the file has a new text, about which nothing is known.
+    // The next one who opens the file has a new text, about which nothing is known. What was said about the closed one can still arrive.
     fake.client().close(&path);
     assert_eq!(fake.next_news(), shown("clangd", &path, None, &[]));
     fake.expect("textDocument/didClose");
-    fake.open(&path, 1, "1");
-    publish(&mut fake, json!(1));
-    assert_eq!(fake.next_news(), shown("clangd", &path, Some(1), &[]));
+    let third = number(fake.open(&path, 1, "1"));
+    for version in [first, second, Value::Null] {
+        publish(&mut fake, version);
+    }
+    fake.sync(&path, 2, "2");
+    publish(&mut fake, third);
+    let fourth = number(fake.expect("textDocument/didChange"));
+    publish(&mut fake, fourth);
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(2), &[]));
+}
+
+/// An answer about the closed document says nothing about the new one.
+#[test]
+fn a_late_answer_does_not_erase_the_problems_of_a_tab_that_was_opened_again() {
+    let folder = Folder::with(&[("a.js", "")]);
+    let (path, other) = (folder.path("a.js"), folder.path("b.js"));
+    let mut fake = Fake::start_with("tsc", &folder, json!({ "diagnosticProvider": {} }));
+    let nothing = || json!({ "kind": "full", "items": [] });
+    fake.open(&other, 1, "text");
+    let about_other = fake.expect("textDocument/diagnostic");
+    fake.open(&path, 1, "text");
+    let late = fake.expect("textDocument/diagnostic");
+    fake.client().close(&path);
+    fake.expect("textDocument/didClose");
+    fake.open(&path, 1, "text");
+    let question = fake.expect("textDocument/diagnostic");
+    fake.reply(&question, json!({ "kind": "full", "items": [problem(0, "real")] }));
+    assert_eq!(fake.next_news(), shown("tsc", &path, Some(1), &["real"]));
+    fake.reply(&late, nothing());
+    // The question about the other document is still open, and is asked once more because of all that happened since.
+    fake.reply(&about_other, nothing());
+    let about_other = fake.expect("textDocument/diagnostic");
+    fake.reply(&about_other, nothing());
+    assert_eq!(fake.next_news(), shown("tsc", &other, Some(1), &[]));
 }
 
 #[test]
@@ -568,6 +612,34 @@ fn an_answer_from_a_project_that_is_still_loading_does_not_count_as_a_look() {
     let question = fake.expect("textDocument/diagnostic");
     fake.reply(&question, nothing);
     assert_eq!(fake.next_news(), shown("rust-analyzer", &path, Some(1), &[]));
+
+    // When the project is loaded anew, what was said before no longer counts, also if the server then has no answer.
+    quiet(&mut fake, false);
+    assert_eq!(fake.next_news(), tool("rust-analyzer", ToolState::Starting));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, None, &[]));
+    quiet(&mut fake, true);
+    assert_eq!(fake.next_news(), tool("rust-analyzer", ToolState::Ready));
+    let question = fake.expect("textDocument/diagnostic");
+    fake.reply_error(&question, -32802, "try later");
+    assert!(fake.read_until_silence().is_empty());
+    assert!(fake.news.try_recv().is_err());
+}
+
+/// They say it only once for each text, so nobody would say it again after the project is loaded.
+#[test]
+fn a_server_that_is_not_asked_is_believed_also_after_it_has_loaded_the_project_again() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.zig");
+    let mut fake = Fake::start("zls", &folder);
+    fake.open(&path, 1, "text");
+    fake.notify("textDocument/publishDiagnostics", json!({ "uri": folder.address("a.zig"), "diagnostics": [] }));
+    assert_eq!(fake.next_news(), shown("zls", &path, Some(1), &[]));
+    for (kind, state) in [("begin", ToolState::Starting), ("end", ToolState::Ready)] {
+        fake.notify("$/progress", json!({ "token": "loading", "value": { "kind": kind } }));
+        assert_eq!(fake.next_news(), tool("zls", state));
+    }
+    assert!(fake.read_until_silence().is_empty());
+    assert!(fake.news.try_recv().is_err());
 }
 
 /// Ruff looks at each file on its own. So a change in one is no reason to ask about all the others.
