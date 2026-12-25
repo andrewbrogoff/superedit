@@ -2,8 +2,10 @@
 
 use crate::screen::{LINE, Screen};
 use gpui::{Modifiers, OperatingSystem, px, size};
+use proptest::prelude::*;
+use std::iter;
 use text::Buffer;
-use ui::Language;
+use ui::{Language, Syntax};
 
 fn open(marked: &str, language: Language) -> Screen {
     Screen::with(marked, Some(language), size(px(800.0), px(10.0 * LINE)))
@@ -102,7 +104,9 @@ fn a_line_inside_a_longer_comment_is_left_alone_if_comments_have_an_end() {
     check(Some(Language::Css), "ctrl-/", "a|\n/* b\nc|\n*/", "a|\n/* b\nc|\n*/");
     check(Some(Language::Html), "ctrl-/", "<p>|\n<!-- a\nb|\n-->", "<p>|\n<!-- a\nb|\n-->");
     check(Some(Language::Css), "ctrl-/", "/*/images\na {}|\nb {}\n*/", "/*/images\na {}|\nb {}\n*/");
-    check(Some(Language::Css), "ctrl-/", "/* /*/\n[a {}|", "/* /*/\n/* [a {} */|");
+    // The first sign is in a string, so the comment is only opened in the second line.
+    let after_string = "a { b: \"/*\" }\n/*/c\nd {}|\ne {}\n*/";
+    check(Some(Language::Css), "ctrl-/", after_string, after_string);
     // Also if its end is not typed yet, or if there is nothing but a special blank in the line.
     check(Some(Language::Css), "ctrl-/", "/* a\nb {}|\nc {}", "/* a\nb {}|\nc {}");
     check(Some(Language::Html), "ctrl-/", "<!-- a\n<p>|\n<b>", "<!-- a\n<p>|\n<b>");
@@ -126,6 +130,31 @@ fn a_comment_in_a_style_of_a_page_counts_too() {
     check("<script>\n[b()|", "<script>\n// [b()|");
     // The end sign would be outside of the style.
     check("<style>\nb {}|</style>", "<style>\nb {}|</style>");
+}
+
+/// The lines of a style sheet, some with signs where they start or end no comment.
+const RULES: &[&str] =
+    &["a {}", "/* b */", "/*", "*/", "/*/", "c { d: \"/*\" }", "e { f: \"*/\" }", "/* /*/", "g {} /* h", "i */ j {}"];
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(100))]
+
+    /// Otherwise a rule could come into force, or stop, without the user seeing it.
+    #[test]
+    fn no_other_line_becomes_a_comment_or_code(rules in prop::collection::vec(prop::sample::select(RULES), 1..8)) {
+        let mut screen = open(&[&rules.join("\n"), "\na {}|\nz {}"].concat(), Language::Css);
+        let comments = |screen: &Screen| {
+            let text = screen.text();
+            let syntax = screen.cx.read(|cx| screen.editor.read(cx).syntax(0..text.len()));
+            // For each line but that of the caret, whether its first letter or sign is in a comment.
+            let starts = iter::once(0).chain(text.match_indices('\n').map(|(place, _)| place + 1)).enumerate();
+            let others = starts.filter(|(line, _)| *line != rules.len());
+            others.map(|(_, start)| syntax[start] == Syntax::Comment).collect::<Vec<_>>()
+        };
+        let before = comments(&screen);
+        screen.press("ctrl-/");
+        prop_assert_eq!(comments(&screen), before, "{}", screen.text());
+    }
 }
 
 /// Such as the kinds of files that a page takes, or a comment in another style.

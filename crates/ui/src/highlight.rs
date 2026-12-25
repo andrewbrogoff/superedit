@@ -205,12 +205,14 @@ impl Highlighter {
             if block != start {
                 (block, looked_until, is_inside) = (start, start, false);
             }
-            // The signs before a line say whether a comment is open there, also if its end is not typed yet. A sign in a string counts
-            // too. Then nothing happens, which does no harm.
-            let mut before = &text[looked_until..line.start];
-            while let Some((_, rest)) = before.split_once(if is_inside { signs.end } else { signs.start }) {
-                (before, is_inside) = (rest, !is_inside);
-            }
+            // The last sign that opens a comment decides, also if its end is not typed yet. One in a string counts too. Then this may
+            // see a comment where there is none, and nothing happens. The other way round, a sign would end a real comment too early.
+            let before = &text[looked_until..line.start];
+            is_inside = match before.rfind(signs.start) {
+                // Behind the sign, because `/*/` opens a comment and does not close it.
+                Some(last) => !before[last + signs.start.len()..].contains(signs.end),
+                None => is_inside && !before.contains(signs.end),
+            };
             looked_until = line.start;
             // Such as the end of a style in the same line as its last rule. The end sign would be outside.
             let reaches_out = around.is_some_and(|(code, _)| code.end < line.end);
