@@ -170,7 +170,7 @@ impl Editor {
     /// While the code is being read, the tree is only roughly right. Then, and in plain text, there is the line instead.
     fn larger_part(&self, part: Range<usize>, word: Option<Range<usize>>) -> Range<usize> {
         let is_larger = |other: &Range<usize>| other.start <= part.start && part.end <= other.end && *other != part;
-        let tree = self.highlighter.as_ref().filter(|known| known.is_read).and_then(|known| known.tree.as_ref());
+        let tree = self.highlighter.as_ref().filter(|known| known.is_read()).and_then(|known| known.tree.as_ref());
         let line = || {
             let start = Point { line: self.line_of(part.start), utf16: 0 };
             let place = |point| self.document.offset(point).expect("the line exists");

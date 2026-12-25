@@ -162,10 +162,15 @@ fn typing_in_a_large_document_is_drawn_in_time() {
     // With an empty line in the middle.
     let flat = |line: &str| [line.repeat(50_000), line.repeat(50_000)].join("\n");
     let (flat_python, flat_rust) = (flat("x = 1\n"), flat("a;\n"));
+    let nested = ["f(".repeat(500), ")".repeat(500)].concat();
+    // Behind a mistake, each word of the rest is a part of the same piece of code.
+    let broken = format!("x = (\n{flat_python}");
     let documents = [
         ("code", &code, middle, Language::Rust),
         ("flat Python", &flat_python, flat_python.len() / 2, Language::Python),
         ("flat Rust", &flat_rust, flat_rust.len() / 2, Language::Rust),
+        ("nested calls", &nested, nested.len() * 2 / 3, Language::JavaScript),
+        ("broken Python", &broken, broken.len() / 2 + 3, Language::Python),
     ];
     for (name, text, caret, language) in documents {
         for (what, keys) in [

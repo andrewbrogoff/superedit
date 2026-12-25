@@ -114,9 +114,10 @@ removed is inserted. That is then applied like any other change, and returned li
 An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crates/text/src/motion.rs) where each caret goes.
 Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs).
 
-For a bracket or a quote, `type_sign` first lets `Highlighter::read` in [`highlight`](../crates/ui/src/highlight.rs) read what has changed in the code since
-the last time, but only up to a fixed amount of work. If that is too little, `Highlighter::in_line` reads just the line of the caret and
-asks there. `Highlighter::typed` decides for each caret what the sign does: it
+For a bracket or a quote, `type_sign` first lets `Highlighter::read_for_key` in [`highlight`](../crates/ui/src/highlight.rs) read what has changed in the code since
+the last time, but only up to a fixed amount of work. If that is too little, it reads just the lines that changed near the caret, up to the caret's own.
+If the first or the last of them begins or ends in a string, a comment or between tags, all of that is read too, from its start to its end. For everything farther
+away, the old tree still answers, moved along with the edits. `Highlighter::typed` decides for each caret what the sign does: it
 brings what closes it, steps over the same sign, or moves to the indentation of the line with its opening one. There is no memory of what was closed
 before, so all of that follows from the text and its tree. `Buffer::type_sign`, in the [file of the same name](../crates/text/src/typing.rs) in the `text`
 crate, makes the edits. Enter works in the same way: `line_break` says whether the new line goes deeper, and `Buffer::insert_line_break` does it.

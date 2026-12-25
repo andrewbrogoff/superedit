@@ -202,6 +202,21 @@ fn colours_stay_on_their_words_also_with_several_carets() {
     assert_eq!(screen.syntax(), expected);
 }
 
+/// No key waits until all of a large document has been read again. So its colours come a moment later.
+#[test]
+fn a_key_in_a_large_document_does_not_wait_for_the_colours() {
+    let far = "a;\n".repeat(20_000);
+    let marked = format!("{far}|\"b\" 1 \"c\";\n{far}");
+    let mut screen = Screen::with(&marked, Some(Language::Rust), size(px(800.0), px(10.0 * LINE)));
+    press_only(&mut screen, "\"");
+    press_only(&mut screen, "(");
+    let text = screen.text();
+    assert_eq!(&text[far.len()..text.len() - far.len()], "\"(\"b\" 1 \"c\";\n");
+    assert_eq!(screen.syntax_of("1"), Syntax::Number);
+    screen.cx.run_until_parked();
+    assert_eq!(screen.syntax_of("1"), Syntax::String);
+}
+
 /// Until the text is read again, no colour is better than a wrong one.
 #[test]
 fn after_a_thousand_edits_at_once_the_colours_are_right_again() {

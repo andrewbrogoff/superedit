@@ -5,9 +5,10 @@
 //!
 //! Reading a large document takes longer than a frame, so [`Editor`](crate::Editor) does it on another thread. Until the new
 //! tree is ready, [`Highlighter::follow`] moves the old one along with each edit, so that the colours stay on their words.
-//! What must know the code as it is now, such as a typed bracket, calls [`Highlighter::read`] first.
+//! What must know the code as it is now, such as a typed bracket, calls [`Highlighter::read_for_key`] first.
 
-use crate::editor::clip;
+use crate::editor::{clip, range_of};
+use crate::walk::Walk;
 use std::cell::Cell;
 use std::ops::{ControlFlow, Range};
 use std::{cmp::Reverse, iter, path::Path, sync::OnceLock};
@@ -102,29 +103,11 @@ impl Language {
         })
     }
 
-    /// Builds the tree of a document. With the moved tree of an older text, it only reads again what changed. `text_from` gives the
-    /// text from an offset on, or a first piece of it.
-    ///
-    /// This can take a second for a large document. So the interface's thread gives it a `limit`, and gets `None` if that is too low.
-    /// It counts pieces of work instead of time, so that the same keys do the same on every computer.
-    pub(crate) fn parse<'text>(
-        self,
-        text_from: impl Fn(usize) -> &'text [u8],
-        old: Option<&Tree>,
-        limit: usize,
-    ) -> Option<Tree> {
+    /// What `parse` needs to read this language.
+    pub(crate) fn parser(self) -> Parser {
         let mut parser = Parser::new();
         parser.set_language(&self.grammar().language).expect("the grammars fit this version of tree-sitter");
-        let left = Cell::new(limit);
-        let is_late = || {
-            left.set(left.get().saturating_sub(1));
-            left.get() == 0
-        };
-        // A single word or text can be as long as the document. Without more of it, the reader comes to its end.
-        let mut next = |offset, _| if is_late() { &[] } else { text_from(offset) };
-        let mut go_on = |_: &_| if is_late() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) };
-        let tree = parser.parse_with_options(&mut next, old, Some(ParseOptions::new().progress_callback(&mut go_on)));
-        tree.filter(|_| !is_late())
+        parser
     }
 
     /// Making sense of a query takes many milliseconds, so it is done once per language, by the first `parse`.
@@ -161,44 +144,144 @@ impl Language {
     }
 }
 
+/// Builds the tree of a document. With the moved tree of an older text, it only reads again what changed. `text_from` gives the text
+/// from an offset on, or a first piece of it.
+///
+/// This can take a second for a large document. So the interface's thread gives it a `limit`, and gets `None` if that is too low.
+/// It counts pieces of work instead of time, so that the same keys do the same on every computer.
+pub(crate) fn parse<'text>(
+    parser: &mut Parser,
+    text_from: impl Fn(usize) -> &'text [u8],
+    old: Option<&Tree>,
+    limit: usize,
+) -> Option<Tree> {
+    let left = Cell::new(limit);
+    let is_late = || {
+        left.set(left.get().saturating_sub(1));
+        left.get() == 0
+    };
+    // A single word or text can be as long as the document. Without more of it, the reader comes to its end.
+    let mut next = |offset, _| if is_late() { &[] } else { text_from(offset) };
+    let mut go_on = |_: &_| if is_late() { ControlFlow::Break(()) } else { ControlFlow::Continue(()) };
+    parser.reset(); // Otherwise it would go on with a text that took too long.
+    let tree = parser.parse_with_options(&mut next, old, Some(ParseOptions::new().progress_callback(&mut go_on)));
+    tree.filter(|_| !is_late())
+}
+
 /// What gives one document its colours.
 pub(crate) struct Highlighter {
     pub language: Language,
     /// `None` until the document has been read for the first time, and after a change with [`MANY_EDITS`] until it is read again.
     pub tree: Option<Tree>,
-    /// Whether the tree belongs to the text as it is now.
-    pub is_read: bool,
+    /// Up to where the tree belongs to the text as it is now, or `usize::MAX` if all of it does.
+    read_until: usize,
+    /// What was read around the carets since then, from top to bottom. Each piece has a tree of its own.
+    near: Vec<(Range<usize>, Tree)>,
     /// Whether the last try to read the document right here took too long. Until another thread has read it, the next one would too.
-    pub is_slow: bool,
+    is_slow: bool,
     /// The changes since the other thread began to read. Its tree is moved along with them.
     pub newer: Vec<Change>,
 }
 
-/// How much work the interface's thread may do to read for one key: enough for thousands of lines, and at most about half a frame.
-pub(crate) const MOMENT: usize = 200;
+/// How much work the interface's thread may do to read for one key: enough for thousands of lines, and mostly a few milliseconds.
+const MOMENT: usize = 200;
+
+/// How many characters before and as many behind the carets are looked at for one key. Farther away, nobody would see a bracket.
+pub(crate) const NEAR: usize = 20_000;
+
+/// So much of a line is read on each side of a caret. A line can be as long as the document.
+const LINE: usize = 1000;
+
+/// Rows and columns are for grammars where indentation is counted by tree-sitter itself. None of ours needs them.
+const UNUSED: Point = Point::new(0, 0);
 
 /// So many edits at once are too slow for a tree. Each can take it as long as there are lines, also when the text is read again with it.
 const MANY_EDITS: usize = 1000;
 
 impl Highlighter {
     pub fn new(language: Language) -> Self {
-        Self { language, tree: None, is_read: false, is_slow: false, newer: Vec::new() }
+        Self { language, tree: None, read_until: 0, near: Vec::new(), is_slow: false, newer: Vec::new() }
     }
 
-    /// Reads right here what has changed since the document was last read. If the limit is too short for that, the old tree stays.
-    pub fn read(&mut self, buffer: &Buffer, limit: usize) {
-        if self.is_read {
+    /// Whether the tree belongs to the text as it is now.
+    pub fn is_read(&self) -> bool {
+        self.read_until == usize::MAX
+    }
+
+    /// Reads right here what has changed since the document was last read. If the limit is too low for that, the old tree stays.
+    fn read(&mut self, buffer: &Buffer, limit: usize) {
+        if self.is_read() {
             return;
         }
-        match self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref(), limit) {
+        match parse(&mut self.language.parser(), |offset| buffer.piece_at(offset), self.tree.as_ref(), limit) {
             Some(tree) => drop(self.replace_tree(tree)),
             None => self.is_slow = true,
         }
     }
 
+    /// Reads what one key needs to know. If the document takes too long, that is only the code near each caret.
+    pub fn read_for_key(&mut self, buffer: &Buffer) {
+        if !self.is_slow {
+            self.read(buffer, MOMENT);
+        }
+        if self.is_read() || !self.near.is_empty() {
+            return;
+        }
+        let mut parser = self.language.parser();
+        let mut near: Vec<(Range<usize>, Tree)> = Vec::new();
+        for selection in buffer.selections() {
+            let caret = range_of(selection).start;
+            // What was typed at the first caret can begin above its line. For the others that is not known.
+            let is_changed = near.is_empty() && caret.saturating_sub(self.read_until) <= NEAR;
+            let from = if is_changed { self.read_until.min(caret) } else { caret };
+            if near.last().is_some_and(|(piece, _)| caret < piece.end) {
+                continue; // Two carets in a line.
+            }
+            near.extend(self.piece_around(buffer, from..caret).and_then(|piece| {
+                let whole = tree_sitter::Range {
+                    start_byte: piece.start,
+                    end_byte: piece.end,
+                    start_point: UNUSED,
+                    end_point: UNUSED,
+                };
+                parser.set_included_ranges(&[whole]).ok()?;
+                let tree = parse(&mut parser, |offset| buffer.piece_at(offset), None, MOMENT)?;
+                Some((piece, tree))
+            }));
+        }
+        self.near = near;
+    }
+
+    /// The part of the text that must be read to know what is code in the lines of `part`: these lines, and if one end of them is in a
+    /// string or a comment, or between tags, all of those too. `None` if that is too long, so that the old tree must do.
+    fn piece_around(&self, buffer: &Buffer, part: Range<usize>) -> Option<Range<usize>> {
+        let is_line_break = |sign: &char| *sign == '\n';
+        let before = buffer.characters_before(part.start).take(LINE).take_while(|sign| !is_line_break(sign));
+        let start = part.start - before.map(char::len_utf8).sum::<usize>();
+        let mut end = part.end;
+        for sign in buffer.characters_after(part.end).take(LINE) {
+            end += sign.len_utf8();
+            if is_line_break(&sign) {
+                break;
+            }
+        }
+        let mut walk = Walk::new(self);
+        let mut text_around = |place: usize| walk.outer_text_around(place.checked_sub(1)?..place + 1);
+        let start = text_around(start).map_or(start, |text| text.start_byte());
+        let end = text_around(end).map_or(end, |text| text.end_byte());
+        (end - start <= 2 * NEAR).then_some(start..end)
+    }
+
+    /// The tree that knows what is at a place.
+    pub fn tree_at(&self, at: usize) -> Option<&Tree> {
+        let next = self.near.partition_point(|(piece, _)| piece.end <= at);
+        let near = self.near.get(next).filter(|(piece, _)| piece.contains(&at));
+        near.map(|(_, tree)| tree).or(self.tree.as_ref())
+    }
+
     /// Takes a tree of the text as it is now, and returns the old one.
     fn replace_tree(&mut self, tree: Tree) -> Option<Tree> {
-        (self.is_read, self.is_slow) = (true, false);
+        (self.read_until, self.is_slow, self.near) = (usize::MAX, false, Vec::new());
         self.newer.clear();
         self.tree.replace(tree)
     }
@@ -213,21 +296,20 @@ impl Highlighter {
 
     /// Moves the tree along with a change. It is only roughly right until the document has been read again.
     pub fn follow(&mut self, change: &Change) {
-        self.is_read = false;
+        self.read_until = self.read_until.min(change.edits.first().map_or(usize::MAX, |edit| edit.range.start));
+        self.near.clear();
         self.newer.push(change.clone());
         self.tree.take_if(|_| change.edits.len() >= MANY_EDITS);
         let Some(tree) = &mut self.tree else { return };
-        // Rows and columns are for grammars where indentation is counted by tree-sitter itself. None of ours needs them.
-        let unused = Point::new(0, 0);
         // From the last to the first, so that the offsets of the edits still to do stay right.
         for edit in change.edits.iter().rev() {
             tree.edit(&InputEdit {
                 start_byte: edit.range.start,
                 old_end_byte: edit.range.end,
                 new_end_byte: edit.range.start + edit.insert.len(),
-                start_position: unused,
-                old_end_position: unused,
-                new_end_position: unused,
+                start_position: UNUSED,
+                old_end_position: UNUSED,
+                new_end_position: UNUSED,
             });
         }
     }

@@ -35,6 +35,7 @@ mod tools;
 mod tree;
 mod trust;
 mod typing;
+mod walk;
 mod workspace;
 
 pub use document::{Document, Store};

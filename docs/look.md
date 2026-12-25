@@ -74,8 +74,8 @@ Rules for all of it:
   A bracket whose other one is there already gets none, as when the `{` of `if a {` is typed again above its lines.
 - Nothing is closed in strings, comments and macros, nor behind `\`. In HTML only the values of attributes are closed, and in the text between the tags
   of JavaScript only `{`. A missing sign is better than a wrong one.
-- A closing sign that is typed in front of the same sign steps over it, if that one closes something and none is missing around it: `foo(1|)` needs no
-  other one, but `foo(bar(1|)` does. It does not matter who typed it or when. Stepping over changes no text, so there is nothing to undo.
+- A closing sign that is typed in front of the same sign steps over it, if none is missing around it: `foo(1|)` needs no other one, but
+  `foo(bar(1|)` does. It does not matter who typed it or when. Stepping over changes no text, so there is nothing to undo.
   A closing bracket as the first thing in its line also steps over blanks before the one that is there.
 - Backspace between two signs with nothing in them takes both. With only spaces before the caret, it goes back to the level before.
 - Known limits of typing:
@@ -86,9 +86,8 @@ Rules for all of it:
     If it is farther away, an opening one gets a new one.
   - A quote or accent that a dead key makes closes nothing.
   - Some very large files, such as a list of 100,000 lines, take a fraction of a second to read again after each bracket, quote or Enter. Until then
-    only the line of the caret counts. So an opening bracket gets a closing one even if there is one in a line below, and a text over several
-    lines that was begun a moment ago is not known as one yet.
-  - With thousands of carets in broken code, a key can take longer than a moment.
+    only the code near the caret is known as it is now. With several carets, a text over several lines that was begun a moment ago is only known at the first one.
+  - With many carets, a bracket, a quote or Enter takes longer: about a frame or two with 900 in a very large file, and up to a quarter of a second with 3,000.
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
   With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
 - Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.

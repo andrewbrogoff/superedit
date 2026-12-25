@@ -10,7 +10,7 @@
 use crate::document::Document;
 use crate::drawing::{self, Screen};
 use crate::font::code_font;
-use crate::highlight::{Highlighter, Language, Syntax};
+use crate::highlight::{Highlighter, Language, Syntax, parse};
 use crate::keys::{self, Delete, Move};
 use crate::mouse::Drag;
 use crate::problems::{Mark, hints};
@@ -217,7 +217,7 @@ impl Editor {
         let (version, text) = (self.document.version(), self.document.text());
         let parsed = cx.background_spawn(async move {
             let text_from = |offset| text.as_bytes().get(offset..).unwrap_or_default();
-            language.parse(text_from, old_tree.as_ref(), usize::MAX)
+            parse(&mut language.parser(), text_from, old_tree.as_ref(), usize::MAX)
         });
         cx.spawn(async move |editor, cx| {
             let tree = parsed.await;
@@ -232,7 +232,7 @@ impl Editor {
                 if let Some(highlighter) = editor.highlighter.as_mut().filter(is_next) {
                     unneeded = unneeded.and_then(|tree| highlighter.catch_up(tree));
                 }
-                if editor.highlighter.as_ref().is_some_and(|known| !known.is_read) {
+                if editor.highlighter.as_ref().is_some_and(|known| !known.is_read()) {
                     editor.parse(cx);
                 }
                 cx.notify();
