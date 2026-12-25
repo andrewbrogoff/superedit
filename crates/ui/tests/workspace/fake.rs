@@ -8,8 +8,8 @@
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    ChangeKind, Entry, Event, Failure, FileStatus, GitRequest, LanguageAsk, LineChange, Outbox, Place, Request,
-    Response, Side, Snapshot, Stamp, ToBackend, ToUi,
+    ChangeKind, Entry, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LanguageAsk, LineChange, LineKind,
+    Outbox, Place, Request, Response, Side, Snapshot, Stamp, ToBackend, ToUi,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -66,8 +66,23 @@ pub struct Repo {
     pub files: Vec<FileStatus>,
     /// The lines that changed in each file, by its path.
     pub changed_lines: BTreeMap<String, Vec<LineChange>>,
+    /// What changed in each file, by its path and whether that is staged.
+    pub diffs: BTreeMap<(String, bool), Vec<Hunk>>,
     /// Git says this to everything.
     pub failure: Option<Failure>,
+}
+
+/// Makes a hunk from lines that start with ` `, `+` or `-`, as Git writes them.
+pub fn hunk(old_start: u32, new_start: u32, lines: &str) -> Hunk {
+    let line = |line: &str| {
+        let kind = match &line[..1] {
+            "+" => LineKind::Added,
+            "-" => LineKind::Removed,
+            _ => LineKind::Context,
+        };
+        HunkLine { kind, text: line[1..].into() }
+    };
+    Hunk { old_start, new_start, lines: lines.split('\n').map(line).collect() }
 }
 
 struct Running {
@@ -407,8 +422,35 @@ impl Repo {
                 }
                 Ok(Response::Done)
             }
+            GitRequest::Diff { path, side } => {
+                let hunks = self.hunks(&path, side).clone();
+                Ok(Response::Diff { stamp: stamp(&format!("{hunks:?}")), hunks })
+            }
+            GitRequest::ApplyHunks { path, side, diff, hunks } => {
+                let own = self.hunks(&path, side);
+                if stamp(&format!("{own:?}")) != diff {
+                    return Err(Failure::Stale);
+                }
+                let moved: Vec<_> = hunks.iter().map(|index| own[*index].clone()).collect();
+                own.retain(|hunk| !moved.contains(hunk));
+                let is_empty = own.is_empty();
+                let other = if side == Side::Staged { Side::Unstaged } else { Side::Staged };
+                self.hunks(&path, other).extend(moved);
+                let file = self.files.iter_mut().find(|file| file.path == path).expect("only what changed is moved");
+                let (from, to) = match side {
+                    Side::Unstaged => (&mut file.unstaged, &mut file.staged),
+                    Side::Staged => (&mut file.staged, &mut file.unstaged),
+                };
+                *to = *from;
+                from.take_if(|_| is_empty);
+                Ok(Response::Done)
+            }
             other => panic!("nothing asks for this yet: {other:?}"),
         }
+    }
+
+    pub fn hunks(&mut self, path: &str, side: Side) -> &mut Vec<Hunk> {
+        self.diffs.entry((path.into(), side == Side::Staged)).or_default()
     }
 }
 

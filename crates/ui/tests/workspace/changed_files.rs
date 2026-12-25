@@ -2,6 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
+use gpui::{KeyUpEvent, Keystroke};
 use protocol::ChangeKind::{self, Added, Conflicted, Deleted, Modified, Untracked};
 use protocol::{Event, Failure, FileStatus, GitRequest, Request, Side, ToBackend};
 use std::path::MAIN_SEPARATOR_STR;
@@ -202,7 +203,11 @@ fn without_trust_git_is_not_asked() {
     sees(&mut screen, &["changes say:Git is off until you trust this folder."]);
     let to_git = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::Git(_), .. });
     assert!(!fake.state().received.iter().any(to_git));
-    screen.press("tab").press_button().press("tab").press_button();
+    screen.press("tab").press_button();
+    sees(&mut screen, &["button:Trust"]);
+    screen.press("escape alt-0 tab space");
+    screen.cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("space").unwrap() });
+    screen.press("tab").press_button();
     fake.settle(&mut screen);
     sees(&mut screen, &["change:Changes:a:M"]);
 }

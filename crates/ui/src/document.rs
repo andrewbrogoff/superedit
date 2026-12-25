@@ -396,7 +396,7 @@ fn follow_file(buffer: &mut Buffer, text: &str) -> Change {
 }
 
 /// Returns the shortest single edit that turns `old` into `new`.
-fn difference(old: &str, new: &str) -> Edit {
+pub(crate) fn difference(old: &str, new: &str) -> Edit {
     let same = |(one, other): &(char, char)| one == other;
     let length = |pair: (char, char)| pair.0.len_utf8();
     let start = old.chars().zip(new.chars()).take_while(same).map(length).sum();

@@ -10,6 +10,7 @@ mod changes;
 mod closing;
 mod completion;
 mod definition;
+mod differences;
 mod fake;
 mod keyboard;
 mod keys;

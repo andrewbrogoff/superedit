@@ -15,6 +15,7 @@ pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
 pub(crate) const PROBLEMS: &str = "Problems";
 pub(crate) const CHANGES: &str = "Changes";
+pub(crate) const DIFFERENCES: &str = "Differences";
 // Around the document while there is a small window at the caret. The document still has the focus then.
 pub(crate) const POPUP: &str = "Popup";
 pub(crate) const WORKSPACE: &str = "Workspace";
@@ -27,6 +28,7 @@ actions!(language, [Complete, GoToDefinition, GoBack, Rename]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
+actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(git, [ChangesPanel, StageSelected]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
@@ -106,6 +108,18 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(TREE, "right", OpenFolder, cx);
     bind_in(TREE, "left", CloseFolder, cx);
     bind_in(CHANGES, "space", StageSelected, cx);
+
+    bind_in(DIFFERENCES, "up", SelectAbove, cx);
+    bind_in(DIFFERENCES, "down", SelectBelow, cx);
+    bind_in(DIFFERENCES, "pageup", PageAbove, cx);
+    bind_in(DIFFERENCES, "pagedown", PageBelow, cx);
+    bind_in(DIFFERENCES, "left", ScrollLeft, cx);
+    bind_in(DIFFERENCES, "right", ScrollRight, cx);
+    bind_in(DIFFERENCES, "enter", OpenSelected, cx);
+    bind_in(DIFFERENCES, "space", TakeChange, cx);
+    // The debugger has F7 too. Here, nobody steps through a program.
+    bind_in(DIFFERENCES, "f7", NextChange, cx);
+    bind_in(DIFFERENCES, "shift-f7", PreviousChange, cx);
 
     for (key, back_key) in [("tab", "shift-tab"), ("right", "left"), ("down", "up")] {
         bind_in(QUESTION, key, NextAnswer, cx);

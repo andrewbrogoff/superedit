@@ -8,9 +8,10 @@
 //! In a folder that the user does not trust, nothing is asked, because the settings of a repository can start programs.
 
 use crate::changed_lines;
+use crate::staging;
 use crate::workspace::Workspace;
 use gpui::{AsyncApp, Context, WeakEntity};
-use protocol::{Failure, FileStatus, GitRequest, Request, Response};
+use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Request, Response, Side};
 use std::time::Duration;
 
 /// How long to wait before the next round, if something has changed since the last one began.
@@ -33,6 +34,19 @@ pub(crate) struct Status {
     pub files: Vec<FileStatus>,
 }
 
+impl Git {
+    /// How a file changed on one side, if it did.
+    pub fn kind_of(&self, path: &str, side: Side) -> Option<ChangeKind> {
+        let status = self.status.as_ref()?.as_ref().ok()?;
+        status.files.iter().find(|file| file.path == path).and_then(|file| kind_on(file, side))
+    }
+}
+
+/// How a file changed on one side, if it did.
+pub(crate) fn kind_on(file: &FileStatus, side: Side) -> Option<ChangeKind> {
+    if side == Side::Staged { file.staged } else { file.unstaged }
+}
+
 impl Workspace {
     /// Must be called whenever an answer of Git may be another one than before. That may be wrong or too often, and costs little.
     pub(crate) fn git_changed(&mut self, cx: &mut Context<Self>) {
@@ -44,6 +58,8 @@ impl Workspace {
         cx.spawn(async move |workspace, cx| {
             // It ends when nothing is left to ask, or when the window was closed.
             while let Ok(true) = workspace.update(cx, |workspace, _| workspace.start_round()) {
+                // What the user looks at comes first.
+                staging::ask(&workspace, cx).await;
                 changed_lines::ask(&workspace, cx).await;
                 ask_status(&workspace, cx).await;
                 if let Ok(true) = workspace.update(cx, |workspace, _| workspace.git.is_outdated) {
@@ -67,7 +83,7 @@ impl Workspace {
 }
 
 /// Asks which files have changed, and on which branch.
-async fn ask_status(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> Option<()> {
+pub(crate) async fn ask_status(workspace: &WeakEntity<Workspace>, cx: &mut AsyncApp) -> Option<()> {
     let request = Request::Git(GitRequest::Status);
     let answer = workspace.update(cx, |workspace, cx| workspace.request(request, cx)).ok()?.await;
     workspace

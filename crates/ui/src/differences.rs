@@ -1,0 +1,391 @@
+//! A view of differences: the old and the new lines of a text in one column, change by change, with a button for each.
+//!
+//! It shows what it is given and knows nothing about Git. Whoever fills it says what the buttons are called, and gets a [`Wish`] when
+//! the user presses one. So the same view can show a conflict, an older version, or what an agent did.
+//!
+//! What it shows can be replaced at any moment. Then the same lines stay in view, and the same line stays chosen. A click that was
+//! meant for the old content does nothing.
+
+use crate::button::{button, sign_button};
+use crate::compared::{Row, RowKind};
+use crate::drawing::plain_line;
+use crate::font::code_font;
+use crate::icon::{ARROW_DOWN, ARROW_UP, icon};
+use crate::keys::{
+    self, NextChange, OpenSelected, PageAbove, PageBelow, PreviousChange, ScrollLeft, ScrollRight, SelectAbove,
+    SelectBelow, TakeChange,
+};
+use crate::line::{Line, Look, column_width};
+use crate::theme::{Theme, theme};
+use gpui::{
+    App, Bounds, Canvas, ClickEvent, ContentMask, Context, Div, EventEmitter, FocusHandle, Focusable, Pixels, Render,
+    Role, ScrollEvent, ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, fill, point, prelude::*,
+    px, rgb, size, uniform_list,
+};
+use protocol::LineKind;
+use std::{ops::Range, rc::Rc};
+
+/// As high as a line of the editor.
+const ROW: Pixels = px(22.0);
+
+/// How many columns an arrow key scrolls sideways.
+const STEP: f32 = 8.0;
+
+/// What to show.
+pub(crate) struct Content {
+    /// What is compared, such as the path of a file.
+    pub title: String,
+    pub rows: Vec<Row>,
+    /// Shown if there are no rows, and says why.
+    pub instead: String,
+    /// What the button of each change is called, if there is something to do with a single one.
+    pub change_button: Option<&'static str>,
+    /// What the button for everything at once is called.
+    pub whole_button: Option<&'static str>,
+}
+
+/// What the user wants to be done.
+pub(crate) enum Wish {
+    /// What the button of a change says, for the change at this position.
+    Change(usize),
+    /// What the button for everything says.
+    Whole,
+    /// Show the file itself, at this line of the new version.
+    Open(u32),
+}
+
+pub(crate) struct Differences {
+    content: Rc<Content>,
+    /// The row that the keyboard works on.
+    chosen: usize,
+    pub focus: FocusHandle,
+    /// Of the sign on its tab that closes it.
+    pub close_focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    /// How far the code is scrolled sideways, in columns.
+    left: f32,
+}
+
+impl EventEmitter<Wish> for Differences {}
+
+impl Differences {
+    pub fn new(content: Content, cx: &mut Context<Self>) -> Self {
+        Self {
+            content: Rc::new(content),
+            chosen: 0,
+            focus: cx.focus_handle().tab_stop(true),
+            close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
+            scroll: UniformListScrollHandle::new(),
+            left: 0.0,
+        }
+    }
+
+    /// Replaces what is shown. As much of it as is still there stays where it is on the screen.
+    pub fn show(&mut self, content: Content, cx: &mut Context<Self>) {
+        let old = std::mem::replace(&mut self.content, Rc::new(content));
+        let base = self.scroll.0.borrow().base_handle.clone();
+        let offset = base.offset();
+        let top = (-offset.y / ROW) as usize;
+        let moved = find_again(&old.rows, top, &self.content.rows) as f32 - top as f32;
+        base.set_offset(point(offset.x, (offset.y - ROW * moved).min(px(0.0))));
+        self.chosen = find_again(&old.rows, self.chosen, &self.content.rows);
+        cx.notify();
+    }
+
+    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.chosen = index.min(self.content.rows.len().saturating_sub(1));
+        self.scroll.scroll_to_item(self.chosen, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn choose_above(&mut self, _: &SelectAbove, _: &mut Window, cx: &mut Context<Self>) {
+        self.choose(self.chosen.saturating_sub(1), cx);
+    }
+
+    fn choose_below(&mut self, _: &SelectBelow, _: &mut Window, cx: &mut Context<Self>) {
+        self.choose(self.chosen + 1, cx);
+    }
+
+    fn page_above(&mut self, _: &PageAbove, _: &mut Window, cx: &mut Context<Self>) {
+        self.choose(self.chosen.saturating_sub(self.page()), cx);
+    }
+
+    fn page_below(&mut self, _: &PageBelow, _: &mut Window, cx: &mut Context<Self>) {
+        self.choose(self.chosen + self.page(), cx);
+    }
+
+    fn page(&self) -> usize {
+        ((self.scroll.0.borrow().base_handle.bounds().size.height / ROW) as usize).max(1)
+    }
+
+    fn next_change(&mut self, _: &NextChange, _: &mut Window, cx: &mut Context<Self>) {
+        let is_next = |(index, row): (usize, &Row)| index > self.chosen && row.kind == RowKind::Title;
+        self.go_to_change(self.content.rows.iter().enumerate().position(is_next), cx);
+    }
+
+    fn previous_change(&mut self, _: &PreviousChange, _: &mut Window, cx: &mut Context<Self>) {
+        self.go_to_change(self.content.rows.iter().take(self.chosen).rposition(|row| row.kind == RowKind::Title), cx);
+    }
+
+    /// Chooses the title of a change, and brings it to the top, so that as much of the change as possible is in view.
+    fn go_to_change(&mut self, title: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(title) = title {
+            self.chosen = title;
+            self.scroll.scroll_to_item_strict(title, ScrollStrategy::Top);
+            cx.notify();
+        }
+    }
+
+    fn take_change(&mut self, _: &TakeChange, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(row) = self.content.rows.get(self.chosen).filter(|_| self.content.change_button.is_some()) {
+            cx.emit(Wish::Change(row.hunk));
+        }
+    }
+
+    fn open_file(&mut self, _: &OpenSelected, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(Wish::Open(self.content.rows.get(self.chosen).map_or(0, |row| row.new)));
+    }
+
+    fn scroll_left(&mut self, _: &ScrollLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_sideways(-STEP, cx);
+    }
+
+    fn scroll_right(&mut self, _: &ScrollRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.scroll_sideways(STEP, cx);
+    }
+
+    /// Goes as far as to the end of the longest line.
+    fn scroll_sideways(&mut self, columns: f32, cx: &mut Context<Self>) {
+        // A tab takes up to four columns.
+        let columns_of = |row: &Row| row.text.chars().map(|character| if character == '\t' { 4 } else { 1 }).sum();
+        let widest: usize = self.content.rows.iter().map(columns_of).max().unwrap_or(0);
+        self.left = (self.left + columns).min(widest as f32 - STEP).max(0.0);
+        cx.notify();
+    }
+
+    fn scrolled(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The list scrolls up and down by itself.
+        let x = event.delta.pixel_delta(ROW).x;
+        if x != px(0.0) {
+            self.scroll_sideways(-x / column_width(window), cx);
+        }
+    }
+}
+
+/// Where a row is in the new content. If it is gone, that is the change that comes next, or else the last one.
+fn find_again(old: &[Row], index: usize, new: &[Row]) -> usize {
+    // A title says nothing about its change, but the line below it does.
+    let title = |rows: &[Row], index: usize| rows[..=index].iter().rposition(|row| row.kind == RowKind::Title);
+    let Some(row) = old.get(index) else { return 0 };
+    let is_title = row.kind == RowKind::Title;
+    let line = old.get(index + usize::from(is_title)).unwrap_or(row);
+    let is_same = |other: &Row| {
+        (other.old == line.old || other.new == line.new) && other.kind == line.kind && other.text == line.text
+    };
+    match new.iter().position(is_same) {
+        Some(found) if is_title => title(new, found).unwrap_or(found),
+        Some(found) => found,
+        None => {
+            let is_next = |other: &Row| other.kind == RowKind::Title && other.new >= row.new;
+            let last = || title(new, new.len().checked_sub(1)?);
+            new.iter().position(is_next).or_else(last).unwrap_or(0)
+        }
+    }
+}
+
+impl Focusable for Differences {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Differences {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx);
+        let content = self.content.clone();
+        let view = div().size_full().flex().flex_col().bg(rgb(theme.background)).child(self.render_head(cx));
+        if content.rows.is_empty() {
+            let text = content.instead.clone();
+            let text = div().debug_selector(|| format!("instead:{text}")).text_color(rgb(theme.faint_text)).child(text);
+            return self.listen(view.child(div().flex_1().p_4().child(text)), cx);
+        }
+        let count = content.rows.len();
+        let rows = cx.processor(move |view, range: Range<usize>, window, cx| {
+            range.map(|index| view.render_row(&content, index, window, cx)).collect()
+        });
+        let list = div()
+            .id("lines")
+            .role(Role::ListBox)
+            .aria_label("Differences")
+            .flex_1()
+            .min_h_0()
+            .font(code_font())
+            .line_height(ROW)
+            .on_scroll(cx.listener(Self::scrolled))
+            .child(uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll));
+        self.listen(view.child(list), cx)
+    }
+}
+
+impl Differences {
+    fn listen(&self, view: Div, cx: &mut Context<Self>) -> Div {
+        view.debug_selector(|| "differences".into())
+            .key_context(keys::DIFFERENCES)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::choose_above))
+            .on_action(cx.listener(Self::choose_below))
+            .on_action(cx.listener(Self::page_above))
+            .on_action(cx.listener(Self::page_below))
+            .on_action(cx.listener(Self::next_change))
+            .on_action(cx.listener(Self::previous_change))
+            .on_action(cx.listener(Self::take_change))
+            .on_action(cx.listener(Self::open_file))
+            .on_action(cx.listener(Self::scroll_left))
+            .on_action(cx.listener(Self::scroll_right))
+    }
+
+    /// The line above everything: what is compared, and the buttons that are not about a single change.
+    fn render_head(&self, cx: &mut Context<Self>) -> Div {
+        let theme = theme(cx);
+        let title = self.content.title.clone();
+        let title = div().debug_selector(|| format!("compared:{title}")).child(title).flex_1().min_w_0().truncate();
+        let sign = |lines| icon(lines, px(14.0), theme.faint_text);
+        let previous = sign_button("previous", "Previous change", Some(&PreviousChange), sign(ARROW_UP), false, cx)
+            .on_click(cx.listener(|view, _, window, cx| view.previous_change(&PreviousChange, window, cx)));
+        let next = sign_button("next", "Next change", Some(&NextChange), sign(ARROW_DOWN), false, cx)
+            .on_click(cx.listener(|view, _, window, cx| view.next_change(&NextChange, window, cx)));
+        let whole = self
+            .content
+            .whole_button
+            .map(|name| button("whole", name, cx).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Whole))));
+        let open = button("open", "Open file", cx)
+            .on_click(cx.listener(|view, _, window, cx| view.open_file(&OpenSelected, window, cx)));
+        let head = div().h(px(36.0)).flex_none().flex().items_center().gap_2().pl(px(14.0)).pr(px(8.0));
+        let head = head.border_b_1().border_color(rgb(theme.border)).text_color(rgb(theme.faint_text)).child(title);
+        let head = head.when(!self.content.rows.is_empty(), |head| {
+            head.children([previous, next].map(|button| button.size(px(24.0)).rounded_md()))
+        });
+        head.child(div().flex().gap_2().text_color(rgb(theme.text)).children(whole).child(open))
+    }
+
+    fn render_row(
+        &self,
+        content: &Rc<Content>,
+        index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = theme(cx);
+        let row = &content.rows[index];
+        let has_keyboard = index == self.chosen && self.focus.is_focused(window);
+        let label = self.label(row);
+        let (drawn, clicked) = (content.clone(), content.clone());
+        div()
+            .id(index)
+            .debug_selector(|| format!("{}:{label}", if has_keyboard { "keyboard" } else { "row" }))
+            .role(Role::ListBoxOption)
+            .aria_label(label.clone())
+            .aria_selected(index == self.chosen)
+            .relative()
+            .w_full()
+            .h(ROW)
+            .flex()
+            .items_center()
+            .when(row.kind == RowKind::Title, |line| {
+                let text = div().flex_1().pl(px(14.0)).text_color(rgb(theme.faint_text)).child(label.clone());
+                let hunk = row.hunk;
+                let button = content.change_button.map(|name| {
+                    let button = button("change", name, cx).py_0().line_height(px(18.0)).tab_stop(false);
+                    let drawn = drawn.clone();
+                    button.on_click(cx.listener(move |view, _, _, cx| {
+                        cx.stop_propagation(); // Or the click would also choose the line.
+                        if view.is_drawn(&drawn) {
+                            cx.emit(Wish::Change(hunk));
+                        }
+                    }))
+                });
+                line.bg(rgb(theme.panel)).pr(px(8.0)).text_size(px(12.0)).child(text).children(button)
+            })
+            .when(row.kind != RowKind::Title, |line| line.child(lines(content.clone(), index, self.left)))
+            // Not a border of the row itself, because that would take room from the colours behind the code.
+            .when(has_keyboard, |row| {
+                row.child(div().absolute().size_full().border_1().border_color(rgb(theme.accent)))
+            })
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                window.focus(&view.focus, cx);
+                if !view.is_drawn(&clicked) {
+                    return;
+                }
+                view.choose(index, cx);
+                if event.click_count().is_multiple_of(2) {
+                    view.open_file(&OpenSelected, window, cx);
+                }
+            }))
+    }
+
+    /// Whether this is still what is shown. If a new content was not drawn yet, the user has not seen what a click would do.
+    fn is_drawn(&self, content: &Rc<Content>) -> bool {
+        Rc::ptr_eq(&self.content, content)
+    }
+
+    /// What a screen reader says for a row. People count lines from one.
+    fn label(&self, row: &Row) -> String {
+        match row.kind {
+            RowKind::Title => {
+                let count = self.content.rows.last().map_or(0, |row| row.hunk + 1);
+                format!("Change {} of {count}, line {}", row.hunk + 1, row.new + 1)
+            }
+            RowKind::Line(LineKind::Context) => format!("line {}: {}", row.new + 1, row.text),
+            RowKind::Line(LineKind::Added) => format!("new line {}: {}", row.new + 1, row.text),
+            RowKind::Line(LineKind::Removed) => format!("old line {}: {}", row.old + 1, row.text),
+            RowKind::NoNewline => row.text.clone(),
+        }
+    }
+}
+
+/// Draws one line: its two numbers, a sign for what happened to it, and the code.
+fn lines(content: Rc<Content>, index: usize, left: f32) -> Canvas<()> {
+    let paint = move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+        let theme = theme(cx);
+        let row = &content.rows[index];
+        let column = column_width(window);
+        // The numbers of the last row are the largest.
+        let largest = content.rows.last().map_or(0, |row| row.old.max(row.new) + 1);
+        let digits = largest.to_string().len() as f32;
+        let (sign, colours) = match row.kind {
+            RowKind::Line(LineKind::Added) => ("+", Some((theme.added, theme.added_line, theme.added_word))),
+            RowKind::Line(LineKind::Removed) => ("-", Some((theme.removed, theme.removed_line, theme.removed_word))),
+            _ => ("", None),
+        };
+        let is_line = |other| matches!(row.kind, RowKind::Line(kind) if kind != other);
+        let numbers = [(is_line(LineKind::Added), row.old), (is_line(LineKind::Removed), row.new)];
+        for (index, (_, number)) in numbers.into_iter().enumerate().filter(|(_, (is_there, _))| *is_there) {
+            let number = plain_line(&(number + 1).to_string(), theme.line_number, window);
+            let right = bounds.left() + column * ((digits + 1.0) * (index as f32 + 1.0));
+            number.paint(point(right - number.width(), bounds.top()), window, cx);
+        }
+        let start = bounds.left() + column * (2.0 * digits + 3.0);
+        let area = Bounds::from_corners(point(start, bounds.top()), bounds.bottom_right());
+        if let Some((colour, line, _)) = colours {
+            window.paint_quad(fill(area, rgb(line)));
+            plain_line(sign, colour, window).paint(area.origin + point(column / 2.0, px(0.0)), window, cx);
+        }
+        let area = Bounds::from_corners(point(start + column * 2.0, bounds.top()), bounds.bottom_right());
+        window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+            let origin = area.origin - point(column * left, px(0.0));
+            let line = Line::new(row.text.clone(), &looks(row, theme), window);
+            if let Some((_, _, word)) = colours.filter(|_| !row.words.is_empty()) {
+                let (from, to) = (line.x(row.words.start), line.x(row.words.end));
+                let words = Bounds::new(origin + point(from, px(0.0)), size(to - from, area.size.height));
+                window.paint_quad(fill(words, rgb(word)));
+            }
+            line.paint(origin, window, cx);
+        });
+    };
+    canvas(|_, _, _| (), paint).absolute().size_full()
+}
+
+fn looks(row: &Row, theme: &Theme) -> Vec<Look> {
+    let colour = |syntax: &_| if row.kind == RowKind::NoNewline { theme.faint_text } else { theme.code(*syntax) };
+    row.code.iter().map(|syntax| Look { colour: colour(syntax), underlined: false }).collect()
+}

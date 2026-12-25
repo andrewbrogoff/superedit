@@ -21,6 +21,7 @@ use crate::panel::FIRST_HEIGHT;
 use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::rename::LastRename;
+use crate::staging::Difference;
 use crate::tabs::TabsInView;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
@@ -58,8 +59,9 @@ pub struct Workspace {
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
     pub(crate) editors: Vec<Entity<Editor>>,
-    /// The tab in front, as an index into `editors`. It means nothing while there are none.
+    /// The tab in front, as an index into `editors`. One past the end is the view of differences, or nothing if there is none.
     pub(crate) active: usize,
+    pub(crate) difference: Option<Difference>,
     /// The file that the user asked for last and where to go in it, as long as they have done nothing else since. See
     /// [`Workspace::open_file`].
     pub(crate) wanted: Option<(String, Option<Goal>)>,
@@ -156,6 +158,7 @@ impl Workspace {
             lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
+            difference: None,
             wanted: None,
             acts: 0,
             tabs_scroll: ScrollHandle::new(),
@@ -391,6 +394,7 @@ impl Workspace {
         })
         .detach();
         self.mark_problems(&editor, None, cx);
+        self.active += usize::from(self.difference_in_front().is_some()); // It stays behind all documents.
         self.editors.push(editor.clone());
         cx.notify();
         editor
@@ -721,6 +725,8 @@ impl Workspace {
     pub(crate) fn close_active(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor().cloned() {
             self.close_tab(&editor, window, cx);
+        } else {
+            self.close_difference(window, cx);
         }
     }
 
@@ -779,6 +785,7 @@ impl Workspace {
         if had_keyboard {
             self.focus_document(window, cx);
         }
+        self.git_changed(cx); // About the one that is in front now.
         cx.notify();
     }
 

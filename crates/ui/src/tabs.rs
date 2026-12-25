@@ -5,12 +5,13 @@ use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
 use crate::icon::{BACK, icon};
 use crate::keys::{self, CloseTab, FilesPanel, GoBack, NextButton, NextTab, PreviousButton, PreviousTab};
+use crate::staging::Difference;
 use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{
-    App, ClickEvent, Context, Entity, Focusable, FontWeight, Pixels, Render, Role, Stateful, Window, div, prelude::*,
-    px, rgb,
+    App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, Pixels, Render, Role, Stateful,
+    Window, div, prelude::*, px, rgb,
 };
 use std::mem;
 
@@ -50,6 +51,7 @@ impl Workspace {
         if !window.has_active_prompt() {
             let focus = match self.editor() {
                 Some(editor) => editor.focus_handle(cx),
+                None if let Some(difference) = self.difference_in_front() => difference.view.focus_handle(cx),
                 None if self.tree.is_shown => self.tree.focus.clone(),
                 None if self.changes.is_shown => self.changes.focus.clone(),
                 None => self.focus.clone(),
@@ -60,18 +62,23 @@ impl Workspace {
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
         let after = self.active + 1;
-        self.activate(if after < self.editors.len() { after } else { 0 }, window, cx);
+        self.activate(if after < self.tab_count() { after } else { 0 }, window, cx);
     }
 
     fn previous_tab(&mut self, _: &PreviousTab, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.active.checked_sub(1).unwrap_or(self.editors.len().saturating_sub(1));
+        let before = self.active.checked_sub(1).unwrap_or(self.tab_count().saturating_sub(1));
         self.activate(before, window, cx);
+    }
+
+    fn tab_count(&self) -> usize {
+        self.editors.len() + usize::from(self.difference.is_some())
     }
 }
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.close_old_popup(window, cx);
+        let has_content = self.editor().is_some() || self.difference_in_front().is_some();
         let theme = theme(cx);
         div()
             .size_full()
@@ -103,9 +110,7 @@ impl Render for Workspace {
             .on_action(|_: &NextButton, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousButton, window, cx| window.focus_prev(cx))
             // Otherwise a click beside the document would take the keyboard away from it.
-            .when(self.editor().is_none() && self.panel_width(window).is_none(), |window| {
-                window.track_focus(&self.focus)
-            })
+            .when(!has_content && self.panel_width(window).is_none(), |window| window.track_focus(&self.focus))
             .children(self.render_title_bar(window, cx))
             .when(self.store.is_some(), |window| window.child(self.render_bar(cx)))
             .child(
@@ -140,11 +145,11 @@ impl Render for Workspace {
 impl Workspace {
     /// Brings the tab in front into view, or the one that Enter would close, whenever any of this has changed.
     fn keep_tab_in_view(&mut self, window: &Window, cx: &App) {
-        let has_keyboard = |editor: &Entity<Editor>| editor.read(cx).close_focus.is_focused(window);
         let labels = self.editors.iter().map(|editor| (self.title(editor, cx), mark(&editor.read(cx).document)));
+        let labels = labels.chain(self.difference.iter().map(|difference| (difference.title(), "")));
         let now = TabsInView {
             front: self.active,
-            closing: self.editors.iter().position(has_keyboard),
+            closing: (0..self.tab_count()).position(|index| self.tab(index, cx).1.is_focused(window)),
             window_width: window.viewport_size().width,
             panel_width: self.panel_width(window),
             shape: theme(cx).tab_in_front,
@@ -166,8 +171,10 @@ impl Workspace {
         self.keep_tab_in_view(window, cx);
         let theme = theme(cx);
         let column = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(theme.background));
-        if let Some(editor) = self.editor() {
-            let tabs: Vec<_> = (0..self.editors.len()).map(|index| self.render_tab(index, cx)).collect();
+        let editor = self.editor().cloned();
+        let difference = self.difference_in_front().map(|difference| difference.view.clone());
+        if editor.is_some() || difference.is_some() {
+            let tabs: Vec<_> = (0..self.tab_count()).map(|index| self.render_tab(index, cx)).collect();
             let row = div().id("tabs").role(Role::TabList).flex_1().min_w_0().h_full().flex();
             let bar = div().h(px(36.0)).flex_none().flex().items_center();
             let (bar, row) = match theme.tab_in_front {
@@ -181,8 +188,12 @@ impl Workspace {
                 let back = sign_button("back", "Go back", Some(&GoBack), sign, false, cx).size(px(26.0)).rounded_md();
                 bar.child(back.on_click(cx.listener(|workspace, _, window, cx| workspace.go_back(&GoBack, window, cx))))
             });
-            let text = div().flex_1().min_h_0().pt(px(6.0)).child(editor.clone());
-            return column.child(bar).child(self.with_popup(text, cx));
+            let place = div().flex_1().min_h_0();
+            let content = match editor {
+                Some(editor) => self.with_popup(place.pt(px(6.0)).child(editor), cx).into_any_element(),
+                None => place.children(difference).into_any_element(),
+            };
+            return column.child(bar).child(content);
         }
         let is_open = self.store.is_some();
         let hint = match (is_open, self.tree.is_shown) {
@@ -199,21 +210,20 @@ impl Workspace {
 
     fn render_tab(&self, index: usize, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let theme = theme(cx);
-        let editor = &self.editors[index];
+        let (id, close_focus) = self.tab(index, cx);
         let (title, mark) = &self.tabs_in_view.labels[index];
         let is_active = index == self.active;
-        let (tab, closing) = (editor.clone(), editor.clone());
         let close = sign_button("close", "Close", Some(&CloseTab), "×", false, cx)
-            .track_focus(&editor.read(cx).close_focus)
+            .track_focus(&close_focus)
             .debug_selector(|| format!("close:{title}"))
             .px_1()
             .rounded_sm()
             .text_color(rgb(theme.faint_text))
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 cx.stop_propagation(); // Or the click would show the tab first.
-                workspace.close_tab(&closing, window, cx);
+                workspace.close_tab_with(id, window, cx);
             }));
-        let shape = div().id(("tab", editor.entity_id()));
+        let shape = div().id(("tab", id));
         let shape = match theme.tab_in_front {
             TabInFront::Joined => shape.h(px(31.0)).rounded_t_lg(),
             _ => shape.h(px(26.0)).rounded_md(),
@@ -259,18 +269,31 @@ impl Workspace {
             })
             .child(close)
             .on_click(cx.listener(move |workspace, _, window, cx| {
-                if let Some(index) = workspace.editors.iter().position(|editor| *editor == tab) {
+                if let Some(index) = (0..workspace.tab_count()).find(|index| workspace.tab(*index, cx).0 == id) {
                     workspace.activate(index, window, cx);
                 }
             }))
-            .on_aux_click(cx.listener({
-                let editor = editor.clone();
-                move |workspace, event: &ClickEvent, window, cx| {
-                    if event.is_middle_click() {
-                        workspace.close_tab(&editor, window, cx);
-                    }
+            .on_aux_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
+                if event.is_middle_click() {
+                    workspace.close_tab_with(id, window, cx);
                 }
             }))
+    }
+
+    /// What names a tab, and what has the keyboard while Enter would close it. The view of differences comes after all documents.
+    fn tab(&self, index: usize, cx: &App) -> (EntityId, FocusHandle) {
+        let of_editor = |editor: &Entity<Editor>| (editor.entity_id(), editor.read(cx).close_focus.clone());
+        let of_view =
+            |difference: &Difference| (difference.view.entity_id(), difference.view.read(cx).close_focus.clone());
+        let editor = self.editors.get(index).map(of_editor);
+        editor.or_else(|| self.difference.as_ref().map(of_view)).expect("only tabs that are there are asked for")
+    }
+
+    fn close_tab_with(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        match self.find(id) {
+            Some(editor) => self.close_tab(&editor, window, cx),
+            None => self.close_difference(window, cx),
+        }
     }
 
     /// The file's name, with its folders if another tab has the same name.

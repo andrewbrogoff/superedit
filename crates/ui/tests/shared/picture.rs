@@ -154,9 +154,10 @@ impl PlatformHeadlessRenderer for Recorder {
 /// GPUI's font for tests, except that the number of each glyph is its character.
 struct Letters;
 
-const ONE_PIXEL: Bounds<DevicePixels> = Bounds {
+/// Each letter has this size, so that its middle is clearly inside of the box behind it.
+const LETTER: Bounds<DevicePixels> = Bounds {
     origin: Point { x: DevicePixels(0), y: DevicePixels(0) },
-    size: Size { width: DevicePixels(1), height: DevicePixels(1) },
+    size: Size { width: DevicePixels(4), height: DevicePixels(4) },
 };
 
 impl PlatformTextSystem for Letters {
@@ -171,7 +172,7 @@ impl PlatformTextSystem for Letters {
     }
 
     fn glyph_raster_bounds(&self, _: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
-        Ok(ONE_PIXEL)
+        Ok(LETTER)
     }
 
     fn rasterize_glyph(
@@ -179,7 +180,7 @@ impl PlatformTextSystem for Letters {
         _: &RenderGlyphParams,
         bounds: Bounds<DevicePixels>,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
-        Ok((bounds.size, vec![0; 4]))
+        Ok((bounds.size, vec![0; 16]))
     }
 
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
@@ -226,7 +227,7 @@ impl PlatformAtlas for Letters {
         let texture_id = AtlasTextureId { index: 0, kind: key.texture_kind() };
         let AtlasKey::Glyph(glyph) = key else { panic!("only text is painted") };
         let tile_id = TileId(glyph.glyph_id.0 + if glyph.font_id == FontId(1) { BOLD } else { 0 });
-        Ok(Some(AtlasTile { texture_id, tile_id, padding: 0, bounds: ONE_PIXEL }))
+        Ok(Some(AtlasTile { texture_id, tile_id, padding: 0, bounds: LETTER }))
     }
 
     fn remove(&self, _: &AtlasKey) {}

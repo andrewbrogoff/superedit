@@ -5,14 +5,15 @@
 
 use crate::button::{button, choosable, sign_button, tooltip};
 use crate::document::{explain, name_of};
-use crate::git::Status;
+use crate::git::{Status, kind_on};
 use crate::icon::{MINUS, PLUS, icon};
-use crate::keys::{self, ChangesPanel, HidePanel, LeavePanel, SelectAbove, SelectBelow, StageSelected};
+use crate::keys::{self, ChangesPanel, HidePanel, LeavePanel, OpenSelected, SelectAbove, SelectBelow, StageSelected};
+use crate::staging::moved;
 use crate::theme::{Theme, theme};
 use crate::workspace::Workspace;
 use gpui::{
-    AnyElement, App, Context, Div, FocusHandle, FontWeight, Role, ScrollStrategy, Stateful, UniformListScrollHandle,
-    Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
+    AnyElement, App, ClickEvent, Context, Div, FocusHandle, FontWeight, Role, ScrollStrategy, Stateful,
+    UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
 };
 use protocol::{ChangeKind, Failure, GitRequest, Request, Side};
 use std::{ops::Range, path::Path};
@@ -67,8 +68,8 @@ impl Changes {
         let mut rows = Vec::new();
         for side in [Side::Staged, Side::Unstaged] {
             let changes = files.iter().filter_map(|file| {
-                let kind = if side == Side::Staged { file.staged } else { file.unstaged };
-                Some(Row { side, content: Content::File { path: file.path.clone(), kind: kind? } })
+                let kind = kind_on(file, side)?;
+                Some(Row { side, content: Content::File { path: file.path.clone(), kind } })
             });
             let mut changes: Vec<_> = changes.collect();
             changes.sort_by(|one, other| one.path().cmp(&other.path()));
@@ -147,15 +148,28 @@ impl Workspace {
         cx.notify();
     }
 
-    fn stage_selected(&mut self, _: &StageSelected, _: &mut Window, cx: &mut Context<Self>) {
+    fn stage_selected(&mut self, _: &StageSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.changes.focus.is_focused(window) {
+            return cx.propagate(); // The key is for a button in the panel.
+        }
         if let Some(index) = self.changes.chosen {
             let row = &self.changes.rows[index];
             self.move_files(row.side, row.path().map(String::from), cx);
         }
     }
 
+    fn open_change(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.changes.focus.is_focused(window) {
+            return cx.propagate();
+        }
+        let Some(row) = self.changes.chosen.and_then(|index| self.changes.rows.get(index)) else { return };
+        if let (side, Some(path)) = (row.side, row.path().map(String::from)) {
+            self.open_difference(path, side, window, cx);
+        }
+    }
+
     /// Moves a file to the other side, or all files of the group, one after the other. Doing it twice is harmless.
-    fn move_files(&mut self, side: Side, path: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn move_files(&mut self, side: Side, path: Option<String>, cx: &mut Context<Self>) {
         let files = path.map_or_else(|| self.changes.group(side), |path| vec![path]);
         cx.spawn(async move |workspace, cx| {
             for path in files {
@@ -164,8 +178,8 @@ impl Workspace {
                 let updated = workspace.update(cx, |workspace, cx| {
                     workspace.git_changed(cx);
                     let Err(failure) = answer else { return true };
-                    let what = if side == Side::Unstaged { "staged" } else { "unstaged" };
-                    workspace.tell(format!("{} was not {what}: {}", name_of(Some(&path)), explain(failure)), cx);
+                    workspace
+                        .tell(format!("{} was not {}: {}", name_of(Some(&path)), moved(side), explain(failure)), cx);
                     false // The others would most likely fail too.
                 });
                 updated.ok().filter(|is_done| *is_done)?;
@@ -205,6 +219,7 @@ impl Workspace {
             .on_action(cx.listener(Self::change_above))
             .on_action(cx.listener(Self::change_below))
             .on_action(cx.listener(Self::stage_selected))
+            .on_action(cx.listener(Self::open_change))
             .flex_1()
             .min_h_0()
             .px_2()
@@ -270,9 +285,12 @@ impl Workspace {
             .when(has_keyboard, |row| row.border_color(rgb(theme.accent)))
             .children(parts)
             .when(!is_empty, |row| row.child(self.render_stage_button(index, cx)))
-            .on_click(cx.listener(move |workspace, _, window, cx| {
+            .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                 window.focus(&workspace.changes.focus, cx);
                 workspace.changes.choose(index);
+                if event.click_count().is_multiple_of(2) {
+                    workspace.open_change(&OpenSelected, window, cx);
+                }
                 cx.notify();
             }))
     }

@@ -16,7 +16,7 @@ use std::ops::Range;
 use text::Selection;
 
 /// A line is drawn up to this many characters.
-const DRAWN_CHARACTERS: usize = 10_000;
+pub(crate) const DRAWN_CHARACTERS: usize = 10_000;
 
 /// Columns behind that many characters, which have one or two UTF-16 units each. If one of these is inside a character, the other is not.
 const ENOUGH_COLUMNS: [u32; 2] = [20_000, 20_001];
@@ -25,7 +25,7 @@ const ENOUGH_COLUMNS: [u32; 2] = [20_000, 20_001];
 const ASKED_AT_ONCE: usize = 16_384;
 
 /// Shown after a line that is not drawn to its end.
-const CUT_OFF: &str = " … this line is too long to show in full";
+pub(crate) const CUT_OFF: &str = " … this line is too long to show in full";
 
 /// The columns beside the line numbers: one before them and two behind.
 const GUTTER_COLUMNS: usize = 3;
@@ -323,6 +323,6 @@ impl Editor {
 }
 
 /// A short text in one colour, such as a line number.
-fn plain_line(text: &str, colour: u32, window: &Window) -> Line {
+pub(crate) fn plain_line(text: &str, colour: u32, window: &Window) -> Line {
     Line::new(text.into(), &vec![Look { colour, underlined: false }; text.len()], window)
 }
