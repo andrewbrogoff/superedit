@@ -6,8 +6,7 @@
 //!
 //! Lines are compared first, and then the words in the lines that changed. A line that was moved is found if there is only one like it.
 //!
-//! Known limit: if the only word of a problem is itself changed, and lines are added or taken out right beside that word, the problem
-//! goes away until the tool looks again. That is after the next save.
+//! Known limit: if the only word of a problem is replaced, the problem goes away until the tool looks again. That is after the next save.
 
 use protocol::Diagnostic;
 use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
@@ -31,7 +30,9 @@ pub(crate) fn follow(problems: Vec<Diagnostic>, old: &str, new: &str) -> Vec<Dia
         let (start, end) = (old_buffer.offset(problem.start), old_buffer.offset(problem.end));
         // The server can name any place, also one that no text has.
         let (Some(start), Some(end)) = (start, end) else { return Some(problem) };
-        let place = moved_lines.follow(&(start..end)).or_else(|| follow_changes(&changes, &(start..end)))?;
+        let range = start..end;
+        let place = moved_lines.follow(&range).or_else(|| follow_changes(&changes, &range));
+        let place = place.or_else(|| follow_sign(&changes, &range, old, new))?;
         Some(Diagnostic { start: new_buffer.point(place.start)?, end: new_buffer.point(place.end)?, ..problem })
     };
     problems.into_iter().filter_map(follow).collect()
@@ -157,4 +158,14 @@ fn follow_changes(changes: &[Change], range: &Range<usize>) -> Option<Range<usiz
         if range.end <= change.old.end { change.new.start } else { change.new.end + range.end - change.old.end }
     });
     Some(start..end)
+}
+
+/// Follows a sign such as the `+` in `a + b`, where both names around it were replaced.
+fn follow_sign(changes: &[Change], range: &Range<usize>, old: &str, new: &str) -> Option<Range<usize>> {
+    let sign = old.get(range.clone()).filter(|sign| !sign.is_empty() && words(sign).is_empty())?;
+    let change = changes.iter().find(|Change { old, .. }| old.start <= range.start && range.end <= old.end)?;
+    let is_only_one = |part: &str| part.matches(sign).count() == 1;
+    let (before, now) = (&old[change.old.clone()], &new[change.new.clone()]);
+    let start = change.new.start + now.find(sign).filter(|_| is_only_one(before) && is_only_one(now))?;
+    Some(start..start + sign.len())
 }

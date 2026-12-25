@@ -16,6 +16,8 @@ pub(crate) const TREE: &str = "Tree";
 pub(crate) const PROBLEMS: &str = "Problems";
 // Around the document while there is a small window at the caret. The document still has the focus then.
 pub(crate) const POPUP: &str = "Popup";
+// Around the field for a new name.
+pub(crate) const NEW_NAME: &str = "NewName";
 pub(crate) const WORKSPACE: &str = "Workspace";
 pub(crate) const QUESTION: &str = "Question";
 
@@ -100,6 +102,8 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(&in_popup, "enter", OpenSelected, cx);
     bind_in(&in_popup, "tab", OpenSelected, cx);
     bind_in(&in_popup, "escape", LeavePanel, cx);
+    // Shift is often still held after a capital letter. A name has no line below.
+    bind_in(&format!("{NEW_NAME} > {EDITOR}"), "shift-enter", OpenSelected, cx);
 
     bind_in(TREE, "right", OpenFolder, cx);
     bind_in(TREE, "left", CloseFolder, cx);

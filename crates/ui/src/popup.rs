@@ -241,7 +241,8 @@ impl Workspace {
         }
         if let Content::NewName { field, .. } = &popup.content {
             let label = div().text_color(rgb(theme(cx).faint_text)).child("New name");
-            let field = div().debug_selector(|| "new name".into()).w(px(240.0)).h(px(22.0)).child(field.clone());
+            let field = div().key_context(keys::NEW_NAME).w(px(240.0)).h(px(22.0)).child(field.clone());
+            let field = field.debug_selector(|| "new name".into());
             return frame.flex().items_center().gap_3().child(label).child(field).into_any_element();
         }
         let rows = cx.processor(|workspace, range: Range<usize>, _, cx| {

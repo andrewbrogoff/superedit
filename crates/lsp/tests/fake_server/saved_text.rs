@@ -210,6 +210,12 @@ fn problems_follow_their_text_through_changes_in_many_places() {
         // Of several lines that are the same, it is the one with the same lines around it.
         ("x\n1\n[x]\n2\nx\n", "0\nx\n1\n[x]\n2\nx\n3\n"),
         ("é\r\n😀 [wrong😀]\r\nb\r\n", "é\r\n\r\n1 😀 [wrong😀]\r\nc\r\n"),
+        // Both names around a sign are replaced.
+        ("a [+] a\n", "sum [+] sum\n"),
+        ("a [+] a + a\n", "b + b + b\n"),
+        ("a [+] a\n", "b + b + b\n"),
+        // One of two lines that are the same is deleted.
+        ("x\n1\n[x]\n2\n", "x\n1\n2\n"),
         // The text is replaced.
         ("add([wrong], add(1))\n", "sum(right, sum(1))\n"),
         ("a\n[c + d]\nb\n", "1\na\ne + f\n2\n"),

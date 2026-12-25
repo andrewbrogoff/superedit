@@ -60,6 +60,14 @@ fn nothing_was_changed(fake: &Fake, screen: &mut Screen, reason: &str) {
     assert!(screen.sees(&line), "{line}");
 }
 
+/// Shift is often still held after a capital letter.
+#[test]
+fn enter_confirms_the_name_also_with_shift() {
+    let (fake, mut screen) = open();
+    screen.press("ctrl-right ctrl-right shift-f6").type_text("AREA").press("shift-enter");
+    assert_eq!(fake.questions().remove(0).1, LanguageAsk::Rename { name: "AREA".into() });
+}
+
 /// The box has no line numbers, so its text starts at its edge.
 #[test]
 fn a_click_in_the_box_goes_to_that_letter() {
