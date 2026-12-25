@@ -199,6 +199,9 @@ fn nothing_is_closed_in_a_text() {
     check(JavaScript, "(", "a = <p>|</p>;", "a = <p>(|</p>;");
     check(JavaScript, "{", "a = <p>b |</p>;", "a = <p>b {|}</p>;");
     check(JavaScript, "'", "a = <p>b | c</p>;", "a = <p>b '| c</p>;");
+    // In C, two quotes with nothing between them are no text, but no start of one either.
+    check(C, "(", "a = '' + |;\n", "a = '' + (|);\n");
+    check(C, "(", "a = ''' + |;\n", "a = ''' + (|;\n");
     // Behind a text it is code again, also at the end of the document.
     for end in ["", "\n"] {
         check(Python, "(", &format!("a = 'b'|{end}"), &format!("a = 'b'(|){end}"));
@@ -341,11 +344,13 @@ fn the_bracket_beside_the_caret_and_its_other_one_are_marked() {
     assert_eq!(boxes_in(Rust, "fn a() {}|"), [(0, 7), (0, 8)], "the one before the caret");
     assert_eq!(boxes_in(Rust, "fn a()|{}"), [(0, 6), (0, 7)], "the one behind the caret goes first");
     assert_eq!(boxes_in(Rust, "fn a(|)\t {}"), [(0, 4), (0, 5)]);
-    // With several carets, the newest decides.
-    let mut screen = open(Rust, "fn a() {}\nfn |b() {}\n");
-    screen.press("end").hold_ctrl().press("ctrl-up").let_go();
-    assert_eq!(screen.carets().len(), 2);
-    assert_eq!(screen.bracket_boxes(), [(0, 7), (0, 8)]);
+    // With several carets, the newest decides, whether it is above the others or below.
+    let marked = "a();\nb()|;\nc();\n";
+    for (key, line) in [("ctrl-up", 0), ("ctrl-down", 2)] {
+        let mut screen = open(Rust, marked);
+        assert_eq!(screen.hold_ctrl().press(key).let_go().carets().len(), 2);
+        assert_eq!(screen.bracket_boxes(), [(line, 1), (line, 2)]);
+    }
     // Behind a mistake, several pairs can be in the same piece of code.
     assert_eq!(boxes_in(Css, "|(a) b (c)"), [(0, 0), (0, 2)]);
     assert_eq!(boxes_in(Css, "(a) b |(c)"), [(0, 6), (0, 8)]);

@@ -83,7 +83,9 @@ proptest! {
         let text = "é😀b\n".repeat(count);
         let buffer = Buffer::new(&text).unwrap();
         let mut read = text.as_bytes().get(..from).unwrap_or(text.as_bytes()).to_vec();
-        while let piece = buffer.piece_at(read.len()) && !piece.is_empty() {
+        while read.len() < text.len() {
+            let piece = buffer.piece_at(read.len());
+            prop_assert!(!piece.is_empty());
             read.extend(piece);
         }
         prop_assert_eq!(read, text.as_bytes());
