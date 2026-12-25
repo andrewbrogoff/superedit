@@ -29,12 +29,20 @@ pub(crate) struct Changes {
     /// The line that the keyboard works on, as an index into `rows`.
     chosen: Option<usize>,
     scroll: UniformListScrollHandle,
-    /// Counts the lists that Git has given. With it is the stamp of what a commit would take.
-    version: (usize, Option<Stamp>),
+    version: Version,
     /// The one that was drawn when a key or a mouse button went down last.
-    pressed: (usize, Option<Stamp>),
+    pressed: Version,
     /// Whether the chosen line is at another place since it was brought into view.
     has_moved: Cell<bool>,
+}
+
+/// Names a list that Git has given.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Version {
+    /// How many lists there were before it.
+    number: usize,
+    /// What a commit would take.
+    stamp: Option<Stamp>,
 }
 
 struct Row {
@@ -68,8 +76,8 @@ impl Changes {
             rows: Vec::new(),
             chosen: None,
             scroll: UniformListScrollHandle::new(),
-            version: (0, None),
-            pressed: (0, None),
+            version: Version::default(),
+            pressed: Version::default(),
             has_moved: Cell::new(false),
         }
     }
@@ -95,28 +103,29 @@ impl Changes {
         let chosen = self.chosen.and_then(|chosen| self.find_again(&old, chosen));
         self.has_moved.set(chosen != self.chosen);
         self.chosen = chosen;
-        self.version = (self.version.0 + 1, status.as_ref().ok().map(|status| status.stamp));
+        let stamp = status.as_ref().ok().map(|status| status.stamp);
+        self.version = Version { number: self.version.number + 1, stamp };
     }
 
     /// Names the list as it is now.
-    pub fn version(&self) -> (usize, Option<Stamp>) {
+    pub fn version(&self) -> Version {
         self.version
     }
 
     /// Must be called when a key or a mouse button goes down, with the version that was drawn.
-    pub fn press(&mut self, drawn: (usize, Option<Stamp>)) {
+    pub fn press(&mut self, drawn: Version) {
         self.pressed = drawn;
     }
 
     /// Whether the list is still what the user saw when they pressed something. Otherwise a button for a whole group would take what they
     /// never saw.
     pub fn is_as_pressed(&self) -> bool {
-        self.pressed.0 == self.version.0
+        self.pressed.number == self.version.number
     }
 
     /// The same for a commit. It takes only what is staged, and an agent that writes files all the time must not make it impossible.
     pub fn commits_as_pressed(&self) -> bool {
-        self.pressed.1 == self.version.1
+        self.pressed.stamp == self.version.stamp
     }
 
     /// Where a line of the old list is now. If it has gone, that is the line that took its place in the group, or else the last one.
@@ -225,19 +234,24 @@ impl Workspace {
     }
 
     /// Staging a file in conflict tells Git that it is solved. If it still has Git's marks in it, the user has most likely forgotten it.
+    /// If it cannot be read, such as a picture, only the user can know.
     fn stage_conflict(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.request(Request::ReadFile { path: path.clone() }, cx);
         cx.spawn_in(window, async move |workspace, cx| {
             let file = file.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 let is_marked = |text: &str| text.lines().any(|line| line.starts_with("<<<<<<< "));
-                if !matches!(file, Ok(Response::File { text, .. }) if is_marked(&text)) {
-                    return workspace.move_now(Side::Unstaged, vec![path], true, cx);
-                }
+                let found = match file {
+                    Ok(Response::File { text, .. }) if is_marked(&text) => {
+                        "It still has lines that start with <<<<<<<."
+                    }
+                    Err(_) => "superedit cannot read it, so nobody has looked for lines that start with <<<<<<<.",
+                    Ok(_) => return workspace.move_now(Side::Unstaged, vec![path], true, cx),
+                };
                 let question = format!("Is the conflict in {} solved?", name_of(Some(&path)));
-                let detail = "It still has lines that start with <<<<<<<. Staging it tells Git that you are done.";
+                let detail = format!("{found} Staging it tells Git that you are done.");
                 let answers = &["Do not stage", "Stage"];
-                workspace.ask_user(&question, detail, answers, window, cx, |workspace, answer, _, cx| {
+                workspace.ask_user(&question, &detail, answers, window, cx, |workspace, answer, _, cx| {
                     if answer == 1 {
                         workspace.move_now(Side::Unstaged, vec![path], true, cx);
                     }

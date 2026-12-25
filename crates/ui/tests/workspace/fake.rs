@@ -414,7 +414,8 @@ impl Repo {
     /// What a commit would depend on.
     fn stamp(&self) -> Stamp {
         let staged: Vec<_> = self.files.iter().filter(|file| file.staged.is_some()).map(|file| &file.path).collect();
-        let hunks: Vec<_> = self.diffs.iter().filter(|((_, is_staged), _)| *is_staged).collect();
+        let hunks: Vec<_> =
+            self.diffs.iter().filter(|((_, is_staged), hunks)| *is_staged && !hunks.is_empty()).collect();
         stamp(&format!("{} {} {staged:?} {hunks:?}", self.branch, self.commits.len()))
     }
 

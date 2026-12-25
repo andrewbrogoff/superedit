@@ -546,12 +546,18 @@ fn a_file_that_git_was_told_to_leave_alone_is_not_staged() {
         sandbox.git(&["update-index", "--skip-worktree", "file"]);
         refuses("file");
         std::fs::remove_file(sandbox.root.join("file")).unwrap();
+        // As a sparse checkout does it.
+        refuses("file");
         sandbox.write("file/child", "child\n");
+        refuses("file");
+        sandbox.git(&["update-index", "--no-skip-worktree", "file"]);
+        sandbox.git(&["update-index", "--assume-unchanged", "file"]);
         refuses("file");
 
         // Files of a repository inside this one belong to that one.
         sandbox.git(&["clone", "--quiet", ".", "inner"]);
         sandbox.git(&["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
+        sandbox.git(&["commit", "--quiet", "--message=inner"]);
         sandbox.write("inner/file", "new\n");
         refuses("inner/file");
         // Git refuses all files because of that one, and does not say either which of them it ignores.
@@ -782,7 +788,7 @@ fn unstaging_a_file_does_not_unstage_the_folder_in_its_place() {
         let before = sandbox.status();
         let left = sandbox.apply_files(&["file.txt", "file"], Side::Staged);
         let child = Path::new("file").join("child");
-        let reason = format!("{} would be unstaged with it. Unstage that first", child.display());
+        let reason = format!("what is staged of {} would be lost. Unstage that first", child.display());
         assert_eq!(left, [("file".into(), reason)]);
         assert_eq!(sandbox.staged("file/child"), b"staged\n");
         // Together the user has chosen both.
@@ -790,6 +796,137 @@ fn unstaging_a_file_does_not_unstage_the_folder_in_its_place() {
         assert_eq!(sandbox.status().len(), before.len());
         assert_eq!(sandbox.apply_files(&["file", "file/child"], Side::Staged), []);
         assert_eq!(sandbox.git(&["ls-files"]), b"file\nfile.txt\n");
+    });
+}
+
+/// Git cannot keep a file and a folder of the same name, so staging or unstaging one of them drops the other.
+#[test]
+fn a_staged_version_is_not_lost_with_a_folder_that_became_a_file() {
+    isolated("", &[], |sandbox| {
+        let become_file = |text: &str| {
+            let _ = std::fs::remove_dir_all(sandbox.root.join("folder"));
+            sandbox.write("folder", text);
+        };
+        let become_folder = || {
+            std::fs::remove_file(sandbox.root.join("folder")).unwrap();
+            sandbox.write("folder/deep/one", "new\n");
+        };
+        let refused = |name: &str, side: Side, other: &str, advice: &str| {
+            let before = sandbox.git(&["ls-files", "--stage"]);
+            let other = Path::new(other).components().collect::<std::path::PathBuf>();
+            let reason = format!("what is staged of {} would be lost. {advice} that first", other.display());
+            assert_eq!(sandbox.apply_files(&[name], side), [(name.into(), reason)]);
+            assert_eq!(sandbox.git(&["ls-files", "--stage"]), before);
+        };
+        sandbox.commit("folder/deep/one", "old\n");
+        sandbox.commit("folder/two", "old\n");
+
+        // Nothing is staged that could be lost.
+        become_file("mine\n");
+        sandbox.apply_file("folder", Side::Unstaged);
+        assert_eq!(sandbox.git(&["ls-files"]), b"folder\n");
+
+        // The way back would put the folder in the place of the file.
+        become_file("later\n");
+        refused("folder/deep/one", Side::Staged, "folder", "Unstage");
+        assert_eq!(sandbox.staged("folder"), b"mine\n");
+        // The same with a new file in a folder that is back.
+        become_folder();
+        refused("folder/deep/one", Side::Unstaged, "folder", "Stage");
+        sandbox.apply_file("folder", Side::Unstaged);
+        sandbox.apply_file("folder/deep/one", Side::Unstaged);
+        assert_eq!(sandbox.staged("folder/deep/one"), b"new\n");
+
+        // And a file in the place of a folder with something staged in it.
+        become_file("mine\n");
+        refused("folder", Side::Unstaged, "folder/deep/one", "Stage");
+        sandbox.apply_file("folder/deep/one", Side::Unstaged);
+        sandbox.apply_file("folder", Side::Unstaged);
+        assert_eq!(sandbox.git(&["ls-files"]), b"folder\n");
+
+        // Whoever chooses both, means both.
+        let all = ["folder", "folder/deep/one", "folder/two"];
+        assert_eq!(sandbox.apply_files(&all, Side::Staged), []);
+        assert_eq!(sandbox.git(&["diff", "--cached", "--name-only"]), b"");
+        become_folder();
+        assert_eq!(sandbox.apply_files(&["folder/deep/one", "folder/two"], Side::Unstaged), []);
+        become_file("mine\n");
+        assert_eq!(sandbox.apply_files(&all, Side::Unstaged), []);
+        assert_eq!(sandbox.git(&["ls-files"]), b"folder\n");
+    });
+}
+
+/// A file that cannot be reached is not gone. What is staged of it can be the only good copy.
+#[cfg(unix)]
+#[test]
+fn a_file_in_a_locked_folder_is_not_staged_as_deleted() {
+    use std::os::unix::fs::PermissionsExt;
+    isolated("", &[], |sandbox| {
+        sandbox.commit("folder/file", "old\n");
+        sandbox.write("folder/file", "staged\n");
+        sandbox.apply_file("folder/file", Side::Unstaged);
+        sandbox.write("folder/file", "later\n");
+        sandbox.write("new", "new\n");
+        let permit = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(sandbox.root.join("folder"), mode).unwrap();
+        };
+        permit(0o000);
+        let left = sandbox.apply_files(&["folder/file", "new"], Side::Unstaged);
+        let staged = ["folder/file", "new"].map(|name| sandbox.staged(name));
+        // To unstage it, nobody has to look at the file.
+        let left_staged = sandbox.apply_files(&["folder/file"], Side::Staged);
+        permit(0o755); // First, or the folder could not be deleted after a failure.
+        assert_eq!(names_of(&left), ["folder/file"]);
+        assert!(left[0].1.contains("Permission denied"), "{left:?}");
+        assert_eq!(staged, [b"staged\n".to_vec(), b"new\n".to_vec()]);
+        assert_eq!(left_staged, []);
+        assert_eq!(sandbox.staged("folder/file"), b"old\n");
+    });
+}
+
+/// The conflict comes while Git stages the files, and that fails. The next try must not tell Git that it is solved.
+#[test]
+fn a_file_that_comes_into_conflict_between_two_tries_is_not_staged() {
+    isolated("", &[], |sandbox| {
+        let script = "if [ -e conflict ]; then mv conflict .git/index; exit 1; fi; cat";
+        sandbox.script("filter.sh", script);
+        sandbox.git(&["config", "filter.agent.clean", "sh filter.sh"]);
+        sandbox.git(&["config", "filter.agent.required", "true"]);
+        sandbox.commit("file", "old\n");
+        sandbox.git(&["switch", "--quiet", "--create", "other"]);
+        sandbox.commit("file", "theirs\n");
+        sandbox.git(&["switch", "--quiet", "main"]);
+        sandbox.commit("file", "ours\n");
+        std::fs::copy(sandbox.root.join(".git/index"), sandbox.home.join("before")).unwrap();
+        sandbox.git(&["read-tree", "-m", "other~1", "main", "other"]);
+        std::fs::rename(sandbox.root.join(".git/index"), sandbox.root.join("conflict")).unwrap();
+        std::fs::rename(sandbox.home.join("before"), sandbox.root.join(".git/index")).unwrap();
+        sandbox.write("file", "a merge with marks\n");
+        sandbox.write("filtered", "new\n");
+        sandbox.write(".git/info/attributes", "filtered filter=agent\n");
+        let paths = ["file", "filtered"].map(|name| sandbox.path(name)).to_vec();
+        let left = sandbox.run(GitRequest::ApplyFiles { paths, side: Side::Unstaged, solved: false });
+        assert_eq!(left, Ok(Response::LeftOut(vec![(sandbox.path("file"), "it is in conflict by now".into())])));
+        assert_eq!(sandbox.staged("filtered"), b"new\n");
+        assert!(sandbox.status().contains(&(sandbox.path("file"), None, Some(ChangeKind::Conflicted))));
+    });
+}
+
+/// The list still has them on the other side, as staged, and that is no answer.
+#[test]
+fn an_ignored_file_is_named_although_its_deletion_is_staged() {
+    isolated("", &[], |sandbox| {
+        for name in ["local", "became a folder"] {
+            sandbox.commit(name, "content\n");
+        }
+        sandbox.git(&["rm", "--quiet", "--cached", "local"]);
+        std::fs::remove_file(sandbox.root.join("became a folder")).unwrap();
+        sandbox.write("became a folder/inside", "content\n");
+        sandbox.write(".git/info/exclude", "local\nbecame a folder\n");
+        let left = sandbox.apply_files(&["local", "became a folder"], Side::Unstaged);
+        assert_eq!(left, [("local".into(), "Git ignores it".into())]);
+        assert_eq!(sandbox.git(&["ls-files"]), b"");
     });
 }
 

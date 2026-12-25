@@ -1,6 +1,6 @@
 //! The panel "Changes": the two groups of files, staging, and what it says when there is nothing to show.
 
-use crate::fake::{FOLDER, Fake, path};
+use crate::fake::{FOLDER, Fake, NOT_TEXT, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{KeyUpEvent, Keystroke};
 use protocol::ChangeKind::{self, Added, Conflicted, Deleted, Modified, Untracked};
@@ -96,6 +96,7 @@ fn a_whole_group_moves_without_what_is_in_conflict() {
         file("b", Some(Modified), Some(Modified)),
         file("clash", None, Some(Conflicted)),
     ]);
+    fake.write("clash", Some("solved"));
     screen.click("button:Stage all");
     fake.settle(&mut screen);
     sees(&mut screen, &["group:Staged:2", "group:Changes:1", "change:Changes:clash:!"]);
@@ -204,13 +205,18 @@ fn a_conflict_that_still_has_its_marks_is_staged_only_after_a_question() {
         assert_eq!(moves(&fake), 1);
         sees(&mut screen, &["change:Staged:a:!"]);
     }
-    for text in [Some("a <<<<<<< b\n"), None] {
+    // Nobody can see marks in what cannot be read, such as a picture.
+    for text in [Some("a <<<<<<< b\n"), Some(NOT_TEXT), None] {
         let (fake, mut screen) = open(clash());
         fake.write("a", text);
         screen.click("button:Stage a");
         fake.settle(&mut screen);
-        assert!(!screen.sees("question:Is the conflict in a solved?"));
-        assert_eq!(moves(&fake), 1);
+        let is_read = text.is_some_and(|text| text != NOT_TEXT);
+        assert_eq!(screen.sees("question:Is the conflict in a solved?"), !is_read);
+        assert!(
+            !screen.sees("detail:It still has lines that start with <<<<<<<. Staging it tells Git that you are done.")
+        );
+        assert_eq!(moves(&fake), usize::from(is_read));
     }
 }
 

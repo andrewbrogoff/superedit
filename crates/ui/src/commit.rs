@@ -4,7 +4,7 @@
 //! message for each folder. The field is only emptied after a commit with exactly this message was made.
 //!
 //! Agents stage files and switch branches meanwhile. So a commit takes along the stamp of what the panel shows, and Git makes it only
-//! if that is still so.
+//! if that is still so. If a view of differences is in front, that must show the same.
 //!
 //! A commit can take minutes, because Git runs the user's hooks, and signing may ask for a password. The window works on meanwhile
 //! and says how long it has been.
@@ -149,6 +149,12 @@ impl Workspace {
         let Some(Ok(Status { stamp: seen, .. })) = self.git.status else { return };
         if is_busy || self.changes.count(Side::Staged) == 0 {
             return; // The window says it.
+        }
+        if self.shows_older_than(seen) {
+            let text =
+                "Nothing was committed, because the changes in front were not up to date. Look at them again first.";
+            self.tell(text.into(), cx);
+            return self.git_changed(cx);
         }
         let name = first_line(&message);
         let (send, receive) = oneshot::channel();

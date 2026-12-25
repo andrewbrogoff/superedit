@@ -278,6 +278,90 @@ fn a_commit_never_takes_more_than_the_view_shows() {
     assert!(commits_made > 0 && commits_made < 8, "{commits_made}");
 }
 
+/// The view is not asked about while another tab is in front, but the list is. And one of the two questions can fail.
+#[test]
+fn nothing_is_committed_while_the_view_in_front_is_older_than_the_list() {
+    let text = "Nothing was committed, because the changes in front were not up to date. Look at them again first.";
+    let staged = |fake: &Fake, line: &str| {
+        *fake.state().repo.as_mut().unwrap().hunks(&path("a"), Side::Staged) = vec![hunk(0, 0, line)];
+    };
+    for fails in [false, true] {
+        let (fake, mut screen) = open(repo());
+        staged(&fake, "+mine");
+        fake.change_repo(&mut screen, |_| {});
+        screen.press("ctrl-k").type_text("message").double_click("change:Staged:a:M");
+        fake.settle(&mut screen);
+        if fails {
+            let answer = |screen: &mut Screen| {
+                assert!(fake.take_messages() && fake.do_git_work());
+                screen.cx.run_until_parked();
+            };
+            staged(&fake, "+agent");
+            fake.say(Event::GitChanged, &mut screen);
+            answer(&mut screen);
+            fake.say(Event::GitChanged, &mut screen);
+            fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("index.lock exists".into()));
+            answer(&mut screen);
+            fake.state().repo.as_mut().unwrap().failure = None;
+            fake.work(&mut screen);
+        } else {
+            screen.press("alt-insert");
+            staged(&fake, "+agent");
+            fake.change_repo(&mut screen, |_| {});
+            screen.press("ctrl-tab");
+        }
+        let sees = |screen: &mut Screen, text| screen.sees(&format!("{}:Change 1 of 1, line 1", text));
+        assert!(sees(&mut screen, "row") || sees(&mut screen, "keyboard"));
+        assert!(!screen.sees("row:new line 1: agent"), "{fails}");
+        screen.press("ctrl-k ctrl-enter");
+        assert!(screen.sees(&format!("notice:{text}")), "{fails}");
+        // It is asked again at once.
+        fake.settle(&mut screen);
+        assert!(screen.sees("row:new line 1: agent") && commits(&fake).is_empty());
+        screen.press("ctrl-enter");
+        fake.settle(&mut screen);
+        assert_eq!(commits(&fake), ["message"]);
+    }
+    // If nothing has changed meanwhile, there is nothing to wait for.
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("message").double_click("change:Staged:a:M");
+    fake.settle(&mut screen);
+    screen.press("alt-insert");
+    fake.settle(&mut screen);
+    screen.press("ctrl-tab ctrl-k ctrl-enter");
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["message"]);
+    // Nor behind a view that shows nothing yet.
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("message").double_click("change:Staged:a:M").press("ctrl-k ctrl-enter");
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["message"]);
+}
+
+/// Otherwise the user sees a list, and beside it a view that is older.
+#[test]
+fn the_list_changes_only_after_the_view_in_front() {
+    let (fake, mut screen) = open(repo());
+    screen.press("alt-0").double_click("change:Staged:a:M");
+    fake.settle(&mut screen);
+    {
+        let mut state = fake.state();
+        let repo = state.repo.as_mut().unwrap();
+        *repo.hunks(&path("a"), Side::Staged) = vec![hunk(0, 0, "+agent")];
+        repo.files.push(FileStatus { path: path("agent"), staged: Some(Added), unstaged: None });
+    }
+    fake.say(Event::GitChanged, &mut screen);
+    let mut steps = 0;
+    while !screen.sees("change:Staged:agent:A") {
+        assert!(steps < 20);
+        steps += 1;
+        fake.take_messages();
+        let _ = fake.do_git_work() || fake.do_file_work() || fake.tell(true);
+        screen.cx.run_until_parked();
+    }
+    assert!(screen.sees("row:new line 1: agent"));
+}
+
 /// Agents stage files and switch branches while the user writes.
 #[test]
 fn a_commit_of_something_else_than_what_is_shown_is_not_made() {

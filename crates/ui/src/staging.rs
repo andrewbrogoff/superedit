@@ -25,6 +25,8 @@ pub(crate) struct Difference {
     pub side: Side,
     /// What the view shows: the diff, unless Git failed, the text of the file, and what happened to the file if there is no diff.
     shown: Option<(Option<Stamp>, Option<Stamp>, Option<ChangeKind>)>,
+    /// The stamp of the status that Git gave just before that.
+    as_of: Option<Stamp>,
     /// If the view shows what is staged: the changes from there to the file as it is now.
     newer: Vec<Hunk>,
     /// Whether a change is on its way to the other side. It takes until the view shows the result. A second press would mean something
@@ -46,6 +48,12 @@ impl Workspace {
         self.difference.as_ref().filter(|_| self.active == self.editors.len())
     }
 
+    /// Whether the view in front shows something older than the status with this stamp. It is asked about only while it is in front, and
+    /// that can fail.
+    pub(crate) fn shows_older_than(&self, status: Stamp) -> bool {
+        self.difference_in_front().is_some_and(|view| view.shown.is_some() && view.as_of != Some(status))
+    }
+
     /// Shows what changed in a file on one side, and gives the view the keyboard.
     pub(crate) fn open_difference(&mut self, path: String, side: Side, window: &mut Window, cx: &mut Context<Self>) {
         if self.difference.as_ref().is_none_or(|difference| difference.path != path || difference.side != side) {
@@ -59,7 +67,8 @@ impl Workspace {
                 Content { title, rows: vec![], instead: instead.into(), change_button: None, whole_button: None };
             let view = cx.new(|cx| Differences::new(content, cx));
             cx.subscribe_in(&view, window, Self::wished).detach();
-            self.difference = Some(Difference { view, path, side, shown: None, newer: vec![], is_moving: false });
+            self.difference =
+                Some(Difference { view, path, side, shown: None, as_of: None, newer: vec![], is_moving: false });
         }
         self.activate(self.editors.len(), window, cx);
     }
@@ -168,6 +177,7 @@ pub(crate) async fn ask(
         Err(failure) => (None, Err(failure)),
         Ok(_) => return None,
     };
+    let as_of = status.as_ref().ok().map(|status| status.stamp);
     let mut kind = None;
     if hunks.as_ref().is_ok_and(Vec::is_empty) {
         // Then only the kind of the change can say why there is nothing to see.
@@ -201,7 +211,7 @@ pub(crate) async fn ask(
         difference.newer = newer;
         let shown = (stamp, file.as_ref().ok().map(|(_, stamp)| *stamp), kind);
         if hunks.is_ok() && difference.shown == Some(shown) {
-            difference.is_moving = false; // Whatever was tried has changed nothing.
+            (difference.as_of, difference.is_moving) = (as_of, false); // Whatever was tried has changed nothing.
             return None;
         }
         Some((shown, workspace.path_inside(&path)))
@@ -214,7 +224,7 @@ pub(crate) async fn ask(
         .update(cx, |workspace, cx| {
             if let Some(difference) = workspace.difference.as_mut().filter(|difference| difference.view == view) {
                 // At the same moment, so that no press on a change ever comes with the stamp of another diff.
-                (difference.shown, difference.is_moving) = (Some(shown), false);
+                (difference.shown, difference.as_of, difference.is_moving) = (Some(shown), as_of, false);
                 view.update(cx, |view, cx| view.show(content, cx));
             }
         })

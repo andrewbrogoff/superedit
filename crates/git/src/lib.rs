@@ -13,11 +13,11 @@ use protocol::{
     ChangeKind, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES, Response,
     Side, Stamp,
 };
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{ErrorKind, Write};
 use std::path::{Display, MAIN_SEPARATOR, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::{fs, mem, thread};
+use std::{fs, io, mem, thread};
 use text::MAX_BYTES;
 
 /// Settings that Git passes to programs it starts, such as an editor, and that would point us at another repository,
@@ -60,6 +60,9 @@ const DIFF: [&str; 16] = [
 
 /// Why Git is not asked about a file.
 const UNUSABLE: &str = "a name that may not be valid Unicode cannot be used";
+
+/// A file that was not moved, and why.
+type LeftOut = (String, String);
 
 /// One Git repository with its files.
 #[derive(Debug)]
@@ -148,7 +151,7 @@ impl Repo {
     /// folder, because filters of the user can make that slow, and an agent could stage something meanwhile.
     fn stamp(&self) -> Result<Stamp, Failure> {
         let (branch, commit) = self.head()?;
-        let staged = self.staged(&commit, "--raw")?;
+        let staged = self.staged(&commit, &["--raw"])?;
         Ok(Stamp::of(&[branch.as_bytes(), commit.as_bytes(), &staged].join(&0)))
     }
 
@@ -166,10 +169,10 @@ impl Repo {
     }
 
     /// What differs between a commit and what is staged, in one of Git's formats, each part with a zero byte at its end.
-    fn staged(&self, commit: &str, format: &str) -> Result<Vec<u8>, Failure> {
-        // A file that Git was only told to expect is not in a commit yet, and a repository inside this one is only as staged.
-        let options = ["--no-renames", "--ita-invisible-in-index", "--ignore-submodules=dirty"];
-        self.git(&[&["diff-index", "--cached", format, "-z"], &options[..], &[commit]].concat(), b"")
+    fn staged(&self, commit: &str, format: &[&str]) -> Result<Vec<u8>, Failure> {
+        // A file that Git was only told to expect is not in a commit yet.
+        let options = ["diff-index", "--cached", "-z", "--no-renames", "--ita-invisible-in-index"];
+        self.git(&[&options, format, &[commit]].concat(), b"")
     }
 
     /// Asks for the branch and the files that changed.
@@ -178,8 +181,8 @@ impl Repo {
             ["--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--no-renames", "--untracked-files=all"];
         let listing = self.git(&[&["status"], &options[..]].concat(), b"")?;
         let (mut branch, mut files) = (String::new(), Vec::new());
-        // Each entry ends with a zero byte. The last field can have spaces in it: the name of the branch, or the path of a file.
-        for entry in listing.split(|byte| *byte == 0).filter(|entry| !entry.is_empty()) {
+        // The last field can have spaces in it: the name of the branch, or the path of a file.
+        for entry in entries(&listing) {
             let field_count = match entry[0] {
                 b'1' => 9, // `1 M. N... <mode in the commit> <staged> <in the folder> <hash in the commit> <staged> src/main.rs`
                 b'u' => 11, // The same for a conflict, with one more mode and hash.
@@ -310,27 +313,30 @@ impl Repo {
 
     /// Moves whole files to the other side. Returns those that are still where they were, each with the reason. Agents write meanwhile,
     /// so a file can be gone, ignored or in conflict since the interface has listed it.
-    fn move_files(&self, paths: Vec<String>, side: Side, solved: bool) -> Result<Vec<(String, String)>, Failure> {
+    fn move_files(&self, mut paths: Vec<String>, side: Side, solved: bool) -> Result<Vec<LeftOut>, Failure> {
+        let unusual = self.unusual()?;
         // Staging one tells Git that its conflict is solved, and unstaging it would lose the other version.
-        if !solved && let Some(path) = self.conflict_in(&paths)? {
-            return Err(failed(format!("{} is in conflict by now", self.inside(&path))));
+        if !solved && let Some(path) = paths.iter().find(|path| unusual.get(*path) == Some(&b'M')) {
+            return Err(failed(format!("{} is in conflict by now", self.inside(path))));
         }
-        let (unusable, mut rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| is_unusable(path));
-        let mut left: Vec<_> = unusable.into_iter().map(|path| (path, UNUSABLE.into())).collect();
-        if side == Side::Staged {
-            self.sort_out_folders(&mut rest, &mut left)?;
-        }
+        let mut left = take_out(&mut paths, |path| match unusual.get(path) {
+            _ if is_unusable(path) => Some(UNUSABLE.into()),
+            _ if side == Side::Staged => None,
+            Some(b'S' | b'a'..=b'z') => Some("Git was told to leave it alone".into()),
+            _ => self.is_there(Path::new(path)).err().map(|error| error.to_string()),
+        });
+        left.extend(self.sort_out_losses(&mut paths, side)?);
         // Each time, an agent can have deleted another file. Then Git refuses, and it takes one more look at what is there.
         const TRIES: usize = 3;
         let mut reason = String::new();
         for _ in 0..TRIES {
-            let Err(Failure::Failed(said) | Failure::Unsupported(said)) = self.move_once(&rest, side) else {
+            let Err(Failure::Failed(said) | Failure::Unsupported(said)) = self.move_once(&paths, side) else {
                 return Ok(left);
             };
             reason = said;
             // Git may have moved some of them all the same. If it does not even answer this, nobody knows, and all are named.
-            let Ok(ignored) = self.sort_out_moved(&mut rest, side, &reason) else { break };
-            left.extend(ignored.into_iter().map(|path| (path, "Git ignores it".into())));
+            let Ok(others) = self.sort_out_moved(&mut paths, side, solved) else { break };
+            left.extend(others);
             if reason.contains("index.lock") {
                 break; // Another Git is at work, and that can take long.
             }
@@ -338,7 +344,7 @@ impl Repo {
         // Without its advice for the terminal. It can say two lines about each of thousands of files, and one reason is enough.
         let is_worth_it = |line: &&str| !["hint:", "warning:"].iter().any(|start| line.starts_with(start));
         let reason: Vec<_> = reason.lines().filter(is_worth_it).take(3).collect();
-        left.extend(rest.into_iter().map(|path| (path, reason.join("\n"))));
+        left.extend(paths.into_iter().map(|path| (path, reason.join("\n"))));
         Ok(left)
     }
 
@@ -359,7 +365,8 @@ impl Repo {
             return run(&[&[LITERAL, "reset"], &NAMES[..]].concat(), paths);
         }
         // `add` refuses all files if one is gone.
-        let (gone, there): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| !self.is_there(Path::new(path)));
+        let (gone, there): (Vec<_>, Vec<_>) =
+            paths.into_iter().partition(|path| matches!(self.is_there(Path::new(path)), Ok(false)));
         // A folder that took the place of a deleted file. Without `-u`, Git would also stage what is in the folder.
         let (folders, files) = there.into_iter().partition(|path| self.is_plain_folder(Path::new(path)));
         let gone = run(&["update-index", "--force-remove", "-z", "--stdin"], gone);
@@ -368,51 +375,65 @@ impl Repo {
         gone.and(folders).and(files)
     }
 
-    /// Keeps only the files that a call of Git has left on their side, and returns those that it ignores by now.
-    fn sort_out_moved(&self, paths: &mut Vec<String>, side: Side, said: &str) -> Result<Vec<String>, Failure> {
+    /// Keeps only the files that a call of Git has left on their side, and returns those that must stay there.
+    fn sort_out_moved(&self, paths: &mut Vec<String>, side: Side, solved: bool) -> Result<Vec<LeftOut>, Failure> {
         let (_, files) = self.status()?;
-        let listed: HashSet<_> = files.iter().map(|file| &file.path).collect();
-        let is_on_side = |file: &&FileStatus| if side == Side::Staged { file.staged } else { file.unstaged }.is_some();
-        let on_side: HashSet<_> = files.iter().filter(is_on_side).map(|file| &file.path).collect();
-        let is_hidden = |path: &&String| !listed.contains(path) && self.is_there(Path::new(path));
-        let hidden: Vec<_> = paths.iter().filter(is_hidden).map(String::as_str).collect();
+        let all = |is_meant: &dyn Fn(&FileStatus) -> bool| -> HashSet<_> {
+            files.iter().filter(|file| is_meant(file)).map(|file| file.path.as_str()).collect()
+        };
+        if side == Side::Staged {
+            let staged = all(&|file| file.staged.is_some());
+            paths.retain(|path| staged.contains(&**path));
+            return Ok(Vec::new());
+        }
+        let unstaged = all(&|file| file.unstaged.is_some());
+        let conflicts = all(&|file| !solved && file.unstaged == Some(ChangeKind::Conflicted));
+        // Git does not list what it ignores, or only that the file is staged as deleted.
+        let moved = all(&|file| file.staged.is_some_and(|kind| kind != ChangeKind::Deleted));
+        let is_hidden = |path: &&str| {
+            let is_there = |path| self.is_there(path).unwrap_or(true) && !self.is_plain_folder(path);
+            !unstaged.contains(path) && !moved.contains(path) && is_there(Path::new(path))
+        };
+        let hidden: Vec<_> = paths.iter().map(String::as_str).filter(is_hidden).collect();
         let ignored = match self.git(&["check-ignore", "-z", "--stdin"], hidden.join("\0").as_bytes()) {
             Err(Failure::Failed(said)) if said.is_empty() => Vec::new(), // It ignores none.
             answer => answer?,
         };
-        let ignored = ignored.split(|byte| *byte == 0).filter(|path| !path.is_empty());
-        let ignored: Vec<_> = ignored.map(|path| String::from_utf8_lossy(path).into_owned()).collect();
-        // Git does not list what it was told to leave alone either, but says that it did.
-        let is_left_alone = |path: &String| !listed.contains(path) && said.contains(path) && !ignored.contains(path);
-        paths.retain(|path| on_side.contains(path) || is_left_alone(path));
-        Ok(ignored)
-    }
-
-    /// If a folder took the place of a file, Git would unstage what is in the folder together with the file. The user may not know
-    /// that, and it can be the only copy.
-    fn sort_out_folders(&self, paths: &mut Vec<String>, left: &mut Vec<(String, String)>) -> Result<(), Failure> {
-        let (_, commit) = self.head()?;
-        let staged = self.staged(&commit, "--name-only")?;
-        let staged: BTreeSet<_> = staged.split(|byte| *byte == 0).map(|path| self.full_path(path)).collect();
-        let chosen: HashSet<_> = paths.iter().cloned().collect();
-        paths.retain(|path| {
-            let folder = format!("{path}{MAIN_SEPARATOR}");
-            let mut inside = staged.range(folder.clone()..).take_while(|other| other.starts_with(&folder));
-            let Some(other) = inside.find(|other| !chosen.contains(*other)) else { return true };
-            let reason = format!("{} would be unstaged with it. Unstage that first", self.inside(other));
-            left.push((path.clone(), reason));
-            false
+        let ignored: HashSet<_> = entries(&ignored).collect();
+        let left = take_out(paths, |path| {
+            let is_ignored = ignored.contains(path.as_bytes()).then_some("Git ignores it");
+            is_ignored.or(conflicts.contains(path).then_some("it is in conflict by now")).map(String::from)
         });
-        Ok(())
+        paths.retain(|path| unstaged.contains(&**path));
+        Ok(left)
     }
 
-    /// The first of these files that is in conflict.
-    fn conflict_in(&self, paths: &[String]) -> Result<Option<String>, Failure> {
-        let listing = self.git(&["ls-files", "--unmerged", "-z"], b"")?;
-        // `100644 <hash> 2\tsrc/main.rs`
-        let path = |entry: &[u8]| entry.splitn(2, |byte| *byte == b'\t').nth(1).map(|path| self.full_path(path));
-        let conflicts: HashSet<_> = listing.split(|byte| *byte == 0).filter_map(path).collect();
-        Ok(paths.iter().find(|path| conflicts.contains(*path)).cloned())
+    /// Git cannot keep a file and a folder of the same name. So with one of them, it would drop what is staged of the other. The user
+    /// may not know that, and it can be the only copy.
+    fn sort_out_losses(&self, paths: &mut Vec<String>, side: Side) -> Result<Vec<LeftOut>, Failure> {
+        let (_, commit) = self.head()?;
+        let staged = self.staged(&commit, &["--name-only", "--diff-filter=d"])?;
+        let staged: BTreeSet<_> = entries(&staged).map(|path| self.full_path(path)).collect();
+        let chosen: HashSet<_> = paths.iter().cloned().collect();
+        let first = if side == Side::Staged { "Unstage" } else { "Stage" };
+        Ok(take_out(paths, |path| {
+            let folder = format!("{path}{MAIN_SEPARATOR}");
+            let inside = staged.range(folder.clone()..).take_while(|other| other.starts_with(&folder));
+            let above = Path::new(path).ancestors().skip(1).filter_map(|folder| staged.get(folder.to_str()?));
+            let other = inside.chain(above).find(|other| !chosen.contains(*other))?;
+            // To stage that a file is gone, Git only drops the file itself.
+            let is_gone = side == Side::Unstaged && matches!(self.is_there(Path::new(path)), Ok(false));
+            (!is_gone).then(|| format!("what is staged of {} would be lost. {first} that first", self.inside(other)))
+        }))
+    }
+
+    /// The files that Git does not treat like the others, each with its letter: `M` if it is in conflict, and `S` or a small letter if
+    /// the user told Git to leave it alone, as in a sparse checkout.
+    fn unusual(&self) -> Result<HashMap<String, u8>, Failure> {
+        let listing = self.git(&["ls-files", "-v", "-z"], b"")?;
+        // `H src/main.rs`
+        let unusual = entries(&listing).filter(|entry| entry[0] != b'H');
+        Ok(unusual.map(|entry| (self.full_path(&entry[2..]), entry[0])).collect())
     }
 
     /// A path for the user to read.
@@ -420,10 +441,14 @@ impl Repo {
         Path::new(path).strip_prefix(&self.root).unwrap_or(Path::new(path)).display()
     }
 
-    /// Whether Git finds something at this path. It does not follow links to a folder.
-    fn is_there(&self, path: &Path) -> bool {
+    /// Whether Git finds something at this path. It does not follow links to a folder. If nobody may look there, that is no answer.
+    fn is_there(&self, path: &Path) -> io::Result<bool> {
         let mut folders = path.ancestors().skip(1).take_while(|folder| *folder != self.root);
-        fs::symlink_metadata(path).is_ok() && !folders.any(Path::is_symlink)
+        match fs::symlink_metadata(path) {
+            Ok(_) => Ok(!folders.any(Path::is_symlink)),
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Whether this is a folder that Git sees as one, and not as a link or as a repository of its own.
@@ -509,6 +534,22 @@ fn change_kind(letter: u8) -> Option<ChangeKind> {
 /// The status shows a name that is not Unicode with a mark in it, and another file may really be called that.
 fn is_unusable(path: &str) -> bool {
     path.contains(char::REPLACEMENT_CHARACTER)
+}
+
+/// Takes a listing of Git apart. Each entry ends with a zero byte.
+fn entries(listing: &[u8]) -> impl Iterator<Item = &[u8]> {
+    listing.split(|byte| *byte == 0).filter(|entry| !entry.is_empty())
+}
+
+/// Takes out the files that have a reason to stay where they are.
+fn take_out(paths: &mut Vec<String>, reason: impl Fn(&str) -> Option<String>) -> Vec<LeftOut> {
+    let mut left = Vec::new();
+    paths.retain(|path| {
+        let reason = reason(path);
+        left.extend(reason.clone().map(|reason| (path.clone(), reason)));
+        reason.is_none()
+    });
+    left
 }
 
 /// The diff of a file that Git does not follow yet: all lines are new. Not a diff if there is nothing to read in it. Of a link, Git
