@@ -338,8 +338,8 @@ fn a_suggestion_that_contradicts_itself_is_not_shown() {
 fn a_click_on_a_line_that_is_gone_does_nothing() {
     let (fake, mut screen) = open("");
     screen.type_text("p");
-    fake.answer(suggest((0, 1), &["print", "pass", "pop"]), &mut screen);
-    let position = screen.place("choice:pop:").unwrap();
+    fake.answer(suggest((0, 1), &["print", "pass"]), &mut screen);
+    let position = screen.place("choice:pass:").unwrap();
     screen.cx.update(|window, cx| {
         window.dispatch_keystroke(Keystroke::parse("r").unwrap(), cx);
         // GPUI draws only after everything that waits is done, and this comes right after the letter.

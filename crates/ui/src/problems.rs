@@ -245,14 +245,15 @@ pub(crate) fn hints(editor: Entity<Editor>) -> Canvas<AnyElement> {
         let text = editor.read(cx).screen.area;
         let line_height = editor.read(cx).screen.line_height;
         let marks = editor.read(cx).marks_in_view(window);
-        // Problems can overlap. So there is an area for each stretch from one edge to the next.
+        // Problems can overlap. So there is an area for each stretch from one edge to the next. From the last edge in one line to
+        // the first in the next, it has no width, so the mouse is never in it.
         let edges = |(_, place): &(&Mark, Bounds<Pixels>)| [place.left(), place.right()].map(|x| (place.top(), x));
         let mut edges: Vec<_> = marks.iter().flat_map(edges).collect();
         edges.sort();
         let area = |(index, pair): (usize, &[(Pixels, Pixels)])| {
             let [(top, left), (_, right)] = *pair else { return None };
             let is_here = |place: &Bounds<Pixels>| place.top() == top && place.left() <= left && right <= place.right();
-            let found = marks.iter().filter(|(_, place)| left < right && is_here(place));
+            let found = marks.iter().filter(|(_, place)| is_here(place));
             let found: Vec<_> = found.map(|(mark, _)| mark.found.clone()).collect();
             if found.is_empty() {
                 return None;

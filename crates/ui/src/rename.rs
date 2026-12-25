@@ -15,7 +15,7 @@ use crate::popup::{Content, Popup};
 use crate::workspace::Workspace;
 use gpui::{App, AsyncWindowContext, Context, Entity, Focusable, PromptLevel, WeakEntity, Window, prelude::*};
 use protocol::{Base, Failure, FileEdits, LanguageAsk, Request, Response, Stamp, TextEdit};
-use std::{collections::HashMap, ops::Range};
+use std::{cmp::Ordering, collections::HashMap, ops::Range};
 use text::{Buffer, Edit, Group, Selection};
 
 /// Every open document, with the version of its text. One that is closed meanwhile is kept here, so that it can still be compared.
@@ -220,17 +220,20 @@ impl Workspace {
     pub(crate) fn undo_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut kept = 0;
         for (id, state) in std::mem::take(&mut self.last_rename) {
-            let now = self.find(id).map(|editor| (editor.read(cx).document.state(), editor));
-            let Some((_, editor)) = now.as_ref().filter(|(now, _)| *now == state) else {
-                kept += usize::from(now.is_none_or(|(now, _)| now > state)); // An older one was undone by the user.
-                continue;
-            };
-            editor.update(cx, |editor, cx| {
-                let reveal = editor.reveal;
-                editor.undo(&Undo, window, cx);
-                editor.reveal = reveal;
-            });
-            self.renamed.retain(|other| *other != id);
+            // The number rises with each edit, and falls again with Undo.
+            let found = self.find(id).map(|editor| (editor.read(cx).document.state().cmp(&state), editor));
+            match found {
+                Some((Ordering::Equal, editor)) => {
+                    editor.update(cx, |editor, cx| {
+                        let reveal = editor.reveal;
+                        editor.undo(&Undo, window, cx);
+                        editor.reveal = reveal;
+                    });
+                    self.renamed.retain(|other| *other != id);
+                }
+                Some((Ordering::Less, _)) => {} // The user has undone it already.
+                _ => kept += 1,
+            }
         }
         if kept > 0 {
             self.tell(format!("Nothing was undone in {}: changed or closed since the rename", files(kept)), cx);
