@@ -76,7 +76,9 @@ impl Workspace {
             self.hide_debug_panel(&HidePanel, window, cx);
         } else if self.store.is_some() {
             self.show_debug_panel(cx);
-            let printout = self.debug_panel.printout.read(cx).editor.focus_handle(cx);
+            let editor = self.debug_panel.printout.read(cx).editor.clone();
+            editor.update(cx, |editor, _| editor.drag = None); // The mouse button may have been released while it was hidden.
+            let printout = editor.focus_handle(cx);
             let focus = if self.paused.shown.frames.is_empty() { &printout } else { &self.debug_panel.focus };
             window.focus(focus, cx);
         }
@@ -100,21 +102,26 @@ impl Workspace {
         self.focus_document(window, cx);
     }
 
-    /// The lists come and go with each stop. Whoever works in them must not lose the keyboard over that.
-    fn keep_keyboard(&mut self, has_lists: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// The lists come and go with each stop, and in a narrow window the output does too. Whoever works in them must not lose the
+    /// keyboard over that.
+    fn keep_keyboard(&mut self, has_lists: bool, has_output: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let will_have_lists = self.debugger.is_active() && self.paused.shown.frames.is_empty();
         let DebugPanel { focus, stack, variables, was_in_variables, printout, .. } = &mut self.debug_panel;
+        let output = printout.read(cx).editor.focus_handle(cx);
         let is_in_variables = variables.focus.is_focused(window);
-        if is_in_variables || stack.focus.is_focused(window) {
+        let is_in_lists = is_in_variables || stack.focus.is_focused(window);
+        if is_in_lists {
             *was_in_variables = is_in_variables;
-            if !has_lists {
-                window.focus(focus, cx);
-            }
-        } else if focus.is_focused(window) {
-            if has_lists {
-                window.focus(if *was_in_variables { &variables.focus } else { &stack.focus }, cx);
-            } else if !self.debugger.is_active() {
-                window.focus(&printout.read(cx).editor.focus_handle(cx), cx);
-            }
+        }
+        let is_gone = is_in_lists && !has_lists || output.is_focused(window) && !has_output;
+        if is_gone || focus.is_focused(window) {
+            let next = match (has_lists, will_have_lists) {
+                (true, _) if *was_in_variables => &variables.focus,
+                (true, _) => &stack.focus,
+                (false, true) => focus,
+                (false, false) => &output,
+            };
+            window.focus(next, cx);
         }
     }
 
@@ -189,7 +196,8 @@ impl Workspace {
         let is_paused = !self.paused.shown.frames.is_empty();
         let is_wide = window.viewport_size().width >= WIDE;
         let has_lists = is_paused && (is_wide || !self.debug_panel.prefers_output);
-        self.keep_keyboard(has_lists, window, cx);
+        let has_output = is_wide || !has_lists;
+        self.keep_keyboard(has_lists, has_output, window, cx);
         let border = rgb(theme(cx).border);
         let lists = div().flex_1().min_h_0().flex().when(has_lists, |lists| {
             let stack = div()
@@ -204,7 +212,7 @@ impl Workspace {
         let printout = div().h_full().min_w_0().child(self.debug_panel.printout.clone());
         let printout =
             if has_lists { printout.w(gpui::relative(0.36)).flex_none().border_l_1() } else { printout.flex_1() };
-        let lists = lists.when(is_wide || !has_lists, |lists| lists.child(printout.border_color(border)));
+        let lists = lists.when(has_output, |lists| lists.child(printout.border_color(border)));
         let content = div().flex_1().min_h_0().flex().flex_col().child(self.render_notes(cx)).child(lists);
         let other = if has_lists { "Show output" } else { "Show variables" };
         let toggle = (is_paused && !is_wide).then(|| {

@@ -225,6 +225,27 @@ fn a_new_document_can_have_them_and_keeps_them_when_it_gets_a_place() {
     assert_eq!(marked(&screen), ["y"], "those of the text that was replaced are gone");
 }
 
+/// Until the text of the new document is there, the file keeps its own.
+#[test]
+fn a_file_whose_text_is_not_replaced_keeps_them() {
+    for answer in ["Cancel", "Use theirs"] {
+        let (fake, mut screen) = open(CODE);
+        click_number(&mut screen, 1);
+        screen.press("ctrl-f4");
+        fake.work(&mut screen);
+        screen.press("alt-insert").type_text("x").press("ctrl-s");
+        screen.cx.simulate_new_path_selection(|_| Some(crate::fake::path("a.py").into()));
+        fake.work(&mut screen);
+        screen.click("button:Choose").click(&format!("button:{answer}"));
+        fake.work(&mut screen);
+        if answer == "Cancel" {
+            screen.double_click("tree:a.py");
+            fake.work(&mut screen);
+        }
+        assert_eq!(marked(&screen), ["two"], "{answer}");
+    }
+}
+
 /// What to do, at which line, with which other line, and how often.
 type Step = (u8, usize, usize, usize);
 

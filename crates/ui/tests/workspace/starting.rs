@@ -736,6 +736,8 @@ fn what_is_typed_during_the_start_is_not_in_the_program() {
     fake.work(&mut screen);
     assert_eq!(started(&fake), path("main.py"));
     assert!(screen.sees(&format!("{CHANGED}main.py")));
+    screen.press("ctrl-z").shows("xone\ntwo\nthree\n");
+    assert!(!screen.sees(&format!("{CHANGED}main.py")), "the program has this text");
 }
 
 #[test]

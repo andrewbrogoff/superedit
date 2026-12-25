@@ -113,8 +113,9 @@ fn story(adapter: Adapter, source: &Path, program: &str) {
     let notes = folder().join("notes.md").to_str().unwrap().to_string();
     for (path, lines) in [(&path, vec![call, call + 1]), (&notes, vec![]), (&path, vec![call + 1, call])] {
         let places = lines.iter().copied().map(Some).collect();
+        let before = user.events.len();
         assert_eq!(user.ask(DebugRequest::Breakpoints { path: path.clone(), lines }), Ok(Response::Done));
-        let told = user.events.iter().rfind(|event| matches!(event, Event::Breakpoints { .. }));
+        let told = user.events[before..].iter().rfind(|event| matches!(event, Event::Breakpoints { .. }));
         assert_eq!(told, Some(&Event::Breakpoints { path: path.clone(), lines: places }));
     }
 

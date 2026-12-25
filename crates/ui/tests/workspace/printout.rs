@@ -145,6 +145,19 @@ fn what_is_being_selected_does_not_move_away() {
 }
 
 #[test]
+fn output_goes_on_if_the_panel_is_hidden_during_a_selection() {
+    let (fake, mut screen) = running();
+    print(&fake, &mut screen, "first\n");
+    let start = screen.cx.debug_bounds("printout").unwrap().origin + point(px(19.0), px(10.0));
+    screen.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    screen.press("alt-5");
+    screen.cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+    print(&fake, &mut screen, "second\n");
+    screen.press("alt-5").wait(PAUSE);
+    assert_eq!(copied(&mut screen, "ctrl-a"), "first\nsecond\n");
+}
+
+#[test]
 fn what_is_selected_up_to_the_end_does_not_grow_with_the_output() {
     let (fake, mut screen) = running();
     print(&fake, &mut screen, "zero\nfirst");

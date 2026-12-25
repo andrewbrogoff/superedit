@@ -210,8 +210,7 @@ impl Workspace {
                 let document = &editor.document;
                 files.extend(document.path().map(|path| (path.to_owned(), document.stamp())));
                 // What was typed since the save is not in the file.
-                let state = if document.is_unsaved() { NEVER } else { document.state() };
-                editor.started_with = Some(state);
+                editor.started_with = Some(document.saved_state());
             });
         }
         files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));

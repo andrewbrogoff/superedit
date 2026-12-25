@@ -241,6 +241,19 @@ fn only_the_same_function_can_have_changed_values() {
     assert!(story.sees("variable:a=9"));
 }
 
+#[test]
+fn a_function_of_that_name_in_another_file_is_another_one() {
+    let mut story = Story::stopped();
+    story.screen.press("f8");
+    story.answer(Response::Done);
+    story.stop("step");
+    story.describe(
+        vec![frame(10, "add", Some(("b.py", 1))), frame(11, "main", Some(("b.py", 4)))],
+        vec![variable("a", "9", 0)],
+    );
+    assert!(story.sees("variable:a=9"));
+}
+
 /// A function without source called the one that is shown. When it has returned, that is still the same function.
 #[test]
 fn a_function_that_was_not_the_first_can_have_changed_values() {
@@ -864,6 +877,25 @@ fn everything_has_room_in_a_small_window() {
         let place = story.screen.cx.debug_bounds(name).unwrap();
         assert!(place.right() <= edge && place.size.width > px(20.0), "{name}: {place:?}");
     }
+}
+
+/// There, the output and the lists take turns, and so does the keyboard.
+#[test]
+fn in_a_narrow_window_the_keyboard_goes_to_what_is_shown() {
+    let mut story = Story::stopped();
+    story.say(Event::Output { text: "printed".into() });
+    story.screen.wait(100);
+    let copied = |story: &mut Story, keys| {
+        story.screen.press(keys).press("ctrl-c");
+        story.screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap()
+    };
+    story.screen.cx.simulate_resize(size(px(600.0), px(500.0)));
+    story.screen.click("variable:a=1");
+    assert_eq!(copied(&mut story, "down"), "[1, 2]");
+    story.screen.click("button:Show output");
+    assert_eq!(copied(&mut story, "ctrl-a"), "printed");
+    story.screen.click("button:Show variables");
+    assert_eq!(copied(&mut story, "up"), "1");
 }
 
 /// The problems panel can have the keyboard when the program starts.

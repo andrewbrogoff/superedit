@@ -421,6 +421,11 @@ impl Buffer {
         self.state() != self.saved
     }
 
+    /// Names the text on disk, as [`Buffer::state`] names the current one.
+    pub fn saved_state(&self) -> u64 {
+        self.saved
+    }
+
     /// Names the current text by the version at which an edit first produced it.
     ///
     /// Unlike the version, it goes back to its earlier value on undo.

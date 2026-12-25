@@ -66,11 +66,13 @@ enum Inside {
     Failed(String),
 }
 
+/// The name of a function, its file, and how many others were called before it.
+type Function = (String, Option<String>, usize);
+
 /// What the last stop has shown, to find out what has changed since.
 #[derive(Default)]
 struct Before {
-    /// The name of the function, and how many others were called before it.
-    function: Option<(String, usize)>,
+    function: Option<Function>,
     values: HashMap<Key, String>,
 }
 
@@ -151,8 +153,10 @@ impl Paused {
         self.before.values.extend(values);
     }
 
-    fn function(&self) -> Option<(String, usize)> {
-        Some((self.frames.get(self.chosen)?.name.clone(), self.frames.len() - self.chosen))
+    fn function(&self) -> Option<Function> {
+        let frame = self.frames.get(self.chosen)?;
+        let file = frame.place.as_ref().map(|(path, _)| path.clone());
+        Some((frame.name.clone(), file, self.frames.len() - self.chosen))
     }
 
     fn rows(&self) -> Vec<Row> {

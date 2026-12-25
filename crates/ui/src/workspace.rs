@@ -209,7 +209,8 @@ impl Workspace {
             let Ok(chosen) = chosen.await else { return };
             let _ = workspace.update_in(cx, |workspace, window, cx| match chosen {
                 Ok(paths) => {
-                    if let Some(folder) = paths.into_iter().flatten().next() {
+                    // There can be two dialogs, if the user clicked again before the first one was there.
+                    if let Some(folder) = paths.into_iter().flatten().next().filter(|_| workspace.store.is_none()) {
                         workspace.open_folder(&folder, window, cx);
                     }
                 }
@@ -594,6 +595,9 @@ impl Workspace {
             }
             Ok(_) => {
                 self.git_changed(cx);
+                if let Some(path) = editor.read(cx).document.path() {
+                    self.closed_breakpoints.remove(path); // This text has replaced the one that had them.
+                }
                 // A save that began before a rename has not written the new name.
                 if !editor.read(cx).document.is_unsaved() {
                     self.renamed.retain(|id| *id != editor.entity_id());
@@ -653,7 +657,6 @@ impl Workspace {
                         workspace.tell(format!("{path} is already open in another tab"), cx);
                     }
                     Some(path) => {
-                        workspace.closed_breakpoints.remove(&path); // This text replaces the one that had them.
                         editor.update(cx, |editor, cx| editor.set_path(path, cx));
                         workspace.save(&editor, window, cx);
                     }

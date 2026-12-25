@@ -106,7 +106,7 @@ fn a_file_with_breakpoints_is_read_again_in_time() {
         let fake = Fake::with_files(&[("big.txt", &text("first\n"))]);
         let (mut cx, window) = open(&fake);
         for key in ["down", "enter", "ctrl-end"] {
-            let key = Keystroke::parse(key).unwrap();
+            let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
             cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx)).unwrap();
             fake.work_with(|| cx.run_until_parked());
         }
@@ -177,6 +177,9 @@ fn a_program_that_prints_without_end_does_not_slow_typing_down() {
         press("x", &mut cx);
         times.push((start.elapsed(), taken_in));
     }
+    let workspace = window.downcast::<Workspace>().unwrap();
+    let text = cx.update(|cx| workspace.read(cx).unwrap().editor().unwrap().read(cx).buffer().text());
+    assert_eq!(text, "x".repeat(60) + "print()\n", "every key has arrived");
     for key in if cfg!(target_os = "macos") { ["cmd-5", "cmd-a", "cmd-c"] } else { ["alt-5->5", "ctrl-a", "ctrl-c"] } {
         press(key, &mut cx);
     }
