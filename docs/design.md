@@ -153,7 +153,7 @@ pub enum GitRequest {
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
     ApplyHunks { path: String, side: Side, diff: Stamp, hunks: Vec<usize> }, // stages Unstaged hunks, unstages Staged ones
     ApplyFile { path: String, side: Side, diff: Stamp },    // the whole file, if its diff is still the one that was seen
-    ApplyFiles { paths: Vec<String>, side: Side },   // whole files, as they are now
+    ApplyFiles { paths: Vec<String>, side: Side, solved: bool }, // whole files, as they are now. solved: the user knows of a conflict
 }
 pub enum Side { Unstaged, Staged }
 pub enum DebugRequest {
@@ -169,9 +169,9 @@ pub enum Response {
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
-    LeftOut(Vec<(String, String)>),                              // the files that ApplyFiles could not move, each with the reason
+    LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
-    Diff { stamp: Stamp, hunks: Vec<Hunk> }, Committed { id: String },
+    Diff { stamp: Stamp, hunks: Vec<Hunk> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
 }
 pub enum Event {
@@ -313,13 +313,19 @@ impl Repo {
   and removed swapped, so hunk 2 on screen is hunk 2 in the patch. From there staging and unstaging are the same: one pure function drops the hunks
   the user did not choose, then corrects the start lines of the rest, because the dropped hunks no longer move them.
   The diff is recomputed first and must match the stamp the user saw. That also holds for the button for the whole file in the view.
-- **From the list, a file is staged as it is now**, because the list shows only names. One call of Git takes all files (`--pathspec-from-file=-`), and
-  takes none if one of them has just vanished. So both halves are tried again, and the window names what was left out.
+- **From the list, a file is staged as it is now**, because the list shows only names. There is one call of Git for each kind:
+  `update-index --force-remove` for files that are gone, `add -u` for folders in the place of a file, and `add --ignore-errors` for the rest. The last one
+  stages what it can and still fails if a file is ignored or cannot be read. So after a failure we ask `status` what is really left, sort again because an agent
+  may have deleted something, and try up to three times, but not at a lock. 5,000 files with 500 gone, 200 ignored and one that cannot be read take about 1.2 s.
+- **A file that came into conflict unseen is not moved,** nor anything that was to be moved with it. Staging would tell Git that the conflict is solved.
+  Nor does unstaging `file` take `file/child` along, as Git would: that can be the only copy of what is staged there.
 - **Git has no diff for a file that it does not follow.** We make one in which every line is new, so that it is shown, and staged only as it was seen.
 - **A commit takes what the panel shows.** `Status` has a stamp of the branch, its commit and what is staged, and `Commit` brings it back.
-  Changes that are not staged do not count, and what a hook changes after the check is Git's business.
-- **Between checking a stamp and Git's own lock, another program can still change what is staged.** The gap is one start of Git: about 2 ms for a change,
-  2 ms for a commit, and up to 13 ms with 20,000 files. A lock of our own would only stop our own program.
+  Changes that are not staged do not count, and what a hook changes after the check is Git's business. The stamp comes from `diff-index --cached`, which does
+  not look at the files in the folder: a slow filter would hold up the check, and an agent could stage something meanwhile.
+  Each round asks for the status first and shows it after the diff in front. So a change in between makes the commit fail, and never slips into it.
+- **Between checking a stamp and Git's own lock, another program can still change what is staged.** The gap is one or two starts of Git: about 2 ms,
+  and 3 to 4 ms with 20,000 files. A lock of our own would only stop our own program.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that

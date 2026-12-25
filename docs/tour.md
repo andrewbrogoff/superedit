@@ -255,8 +255,9 @@ Language servers and debuggers use a slightly different format, in [`content_len
 1. [`git_changed`](../crates/ui/src/git.rs) is called whenever Git may answer differently than before: after a save, after news of a file or of Git, when
    another tab comes to the front, and when the window gets the keyboard. It starts a round of questions. If there is a round already, it only
    notes that there must be another one after it. So a rebase with hundreds of steps never makes the questions pile up.
-2. A round asks first for the view of differences, then for the lines that have changed in the document in front, and then for the branch and the
-   changed files. What was on the screen stays there until the new answer has come, so nothing flickers.
+2. A round asks first for the branch and the changed files, and then for the view of differences. Only when the view shows its answer does `show_status`
+   show the other one. A commit is checked against that, so it never takes something newer than what the view shows. Last come the lines that have changed in
+   the document in front. What was on the screen stays there until the new answer has come, so nothing flickers.
 3. [`changed_lines`](../crates/ui/src/changed_lines.rs) keeps the changed lines together with the text that they are about. They are only drawn while the editor
    shows exactly that text, so they are never beside a wrong line. The answer brings the stamp of the text that Git compared, and the lines count only if
    that is the text in the editor.
@@ -280,8 +281,9 @@ file, also with the stamp. If the answer is `Stale`, nothing was staged. The win
 5. [`select_hunks`](../crates/git/src/patch.rs) drops the changes that were not picked, and corrects the start lines of those below them.
 6. `git apply --cached` puts the result into what is staged. The file in the folder is not touched.
 
-From the list, `move_files` in [`changes`](../crates/ui/src/changes.rs) sends `ApplyFiles` with the paths of one file or of a group, and no stamp. `Repo::move_each`
-calls Git once for all of them. The answer names the files that could not be moved, and the window says which.
+From the list, `move_files` in [`changes`](../crates/ui/src/changes.rs) sends `ApplyFiles` with the paths of one file or of a group, and no stamp. `Repo::move_files`
+refuses if a file came into conflict meanwhile. `move_once` calls Git once for each kind of file. If that fails, `sort_out_moved` asks Git which files are
+still where they were, and only those are tried again. The answer names what is left in the end, and the window says it.
 
 Unstaging takes the same steps. It only starts from another diff: the one that would take the staged changes back, which Git makes with `-R`.
 
@@ -297,13 +299,14 @@ and the interface hears `GitChanged` and asks again.
    Its long lines are wrapped, and `message_height` makes the field higher with each row, up to two fifths of the window.
 2. Ctrl+Enter or the button calls `commit`. If there is no message, or nothing is staged, it does not ask Git, and the panel says what is missing.
    Nor does it while files are being staged. The request has the stamp of the status on the screen.
-3. `Repo::run` asks for the status again. If its stamp is another one, the answer is `Stale` and there is no commit. Otherwise it starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
+3. `Repo::stamp` looks again at the branch, its commit and what is staged, but not at the files in the folder. If the stamp is another one, the answer is `Stale` and there is no commit. Otherwise it starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
    for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
    If the user closes the window all the same after `may_close` has asked, Git and its hooks are killed about three seconds later, so a hook that is still
    running cannot tidy up, and there is no commit unless Git had already made it.
-5. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar names the commit for a moment.
+5. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
+   line of the message for a moment.
 6. If it failed, [`show_output`](../crates/ui/src/output.rs) shows everything that Git and the hooks have said, and the message stays. If the backend ended meanwhile,
    nobody knows whether there is a new commit, and the window says that.
 
