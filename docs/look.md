@@ -13,6 +13,11 @@ From top to bottom:
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
+  In that tab, "Stage" and "Stage file" stage what it shows, or nothing if the file has changed since. In the list, which shows only names, staging a file means the
+  file as it is now. Files that could not be staged are named. A file that still has the marks of a conflict in it asks first.
+  A commit takes what the panel shows, or is not made: if the branch or what is staged has changed, the window says so and keeps the message. While files are
+  being staged, the panel says "Staging…" and does not commit. "Stage all" is above its text, so that a second click never hits "Commit", which comes below it.
+  A click counts only if the list, or the content of the tab, is still the one that was there when the button went down.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
@@ -73,6 +78,8 @@ Rules for all of it:
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
 - F7 means "step into" everywhere else. Only where changes are shown, and nobody steps through a program, does it go to the next one. The two signs above the
   changes do the same.
+- Shift+Escape in the commit message hides the panel, as in its list. Escape only goes back to the text.
+- Enter on a staged change goes to that line in the file as it is now, also if there are newer changes above it.
 - In the commit message, Tab goes on to the button, because there is no other way to it with the keyboard.
 - A command on lines takes the lines that hold a caret or a part of a selection. Lines next to each other move and are copied as one block.
 - Ctrl+D copies what is selected behind itself, and selects the copy. Without a selection, it copies the line.

@@ -149,10 +149,11 @@ pub enum Request {
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
 pub enum LanguageAsk { Complete, Definition, Rename { name: String } }
 pub enum GitRequest {
-    Status, Diff { path: String, side: Side }, Commit { message: String },
+    Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
     ApplyHunks { path: String, side: Side, diff: Stamp, hunks: Vec<usize> }, // stages Unstaged hunks, unstages Staged ones
-    ApplyFile { path: String, side: Side },
+    ApplyFile { path: String, side: Side, diff: Stamp },    // the whole file, if its diff is still the one that was seen
+    ApplyFiles { paths: Vec<String>, side: Side },   // whole files, as they are now
 }
 pub enum Side { Unstaged, Staged }
 pub enum DebugRequest {
@@ -167,8 +168,10 @@ pub enum Response {
     Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
-    Status { branch: String, files: Vec<FileStatus> },           // branch: the short commit if none is checked out
-    ChangedLines(Vec<LineChange>), Diff { stamp: Stamp, hunks: Vec<Hunk> }, Committed { id: String },
+    Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
+    LeftOut(Vec<(String, String)>),                              // the files that ApplyFiles could not move, each with the reason
+    ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
+    Diff { stamp: Stamp, hunks: Vec<Hunk> }, Committed { id: String },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
 }
 pub enum Event {
@@ -196,7 +199,7 @@ pub enum ChangeKind { Added, Modified, Deleted, Untracked, Conflicted }
 pub struct LineChange { pub start: u32, pub added: u32, pub removed: u32 } // added 0: they were right above `start`
 pub const MOST_SHOWN_LINES: usize = 100_000;         // a larger diff is not shown
 pub struct Hunk { pub old_start: u32, pub new_start: u32, pub lines: Vec<HunkLine> }
-pub struct HunkLine { pub kind: LineKind, pub text: String }     // bytes that are not UTF-8 are shown as replacement marks
+pub struct HunkLine { pub kind: LineKind, pub text: String, pub ends: bool } // ends: with a line ending. Bytes that are not UTF-8 are replacement marks
 pub enum LineKind { Context, Added, Removed }
 pub struct Frame { pub id: i64, pub name: String, pub place: Option<(String, u32)> }
 pub struct Variable { pub name: String, pub value: String, pub reference: i64 } // 0: nothing inside
@@ -309,7 +312,14 @@ impl Repo {
 - **To unstage, we ask Git for the diff that would undo what is staged** (`git diff --cached -R`). The panel shows that same diff with added
   and removed swapped, so hunk 2 on screen is hunk 2 in the patch. From there staging and unstaging are the same: one pure function drops the hunks
   the user did not choose, then corrects the start lines of the rest, because the dropped hunks no longer move them.
-  The diff is recomputed first and must match the stamp the user saw.
+  The diff is recomputed first and must match the stamp the user saw. That also holds for the button for the whole file in the view.
+- **From the list, a file is staged as it is now**, because the list shows only names. One call of Git takes all files (`--pathspec-from-file=-`), and
+  takes none if one of them has just vanished. So both halves are tried again, and the window names what was left out.
+- **Git has no diff for a file that it does not follow.** We make one in which every line is new, so that it is shown, and staged only as it was seen.
+- **A commit takes what the panel shows.** `Status` has a stamp of the branch, its commit and what is staged, and `Commit` brings it back.
+  Changes that are not staged do not count, and what a hook changes after the check is Git's business.
+- **Between checking a stamp and Git's own lock, another program can still change what is staged.** The gap is one start of Git: about 2 ms for a change,
+  2 ms for a commit, and up to 13 ms with 20,000 files. A lock of our own would only stop our own program.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that
@@ -322,7 +332,7 @@ impl Repo {
   A diff must not lock the repository, and `GIT_OPTIONAL_LOCKS=0` alone does not stop that; `diff.autoRefreshIndex=false` does.
   `status --no-renames --untracked-files=all` shows a rename as a deletion and an addition, each staged on its own.
   File-mode changes are left out of a hunk patch, and a file that became a link is staged only whole. Whole files, also new and binary ones, are staged with
-  `git --literal-pathspecs add` and unstaged with `git --literal-pathspecs reset`. If a folder took the place of a deleted file, `git add` would also stage
+  `git --literal-pathspecs add` and unstaged with `git --literal-pathspecs reset`. (`update-index` is faster with thousands of files, but it also adds ignored ones.) If a folder took the place of a deleted file, `git add` would also stage
   what is in the folder, so there it gets `-u`, which stages only what Git already follows.
 - **Marks compare the disk with the last commit in one step** (`git diff -U0 HEAD`). Adding up the unstaged and the staged diff would need line numbers
   moved from one to the other. Before the first commit, Git's empty tree takes the place of `HEAD`.
