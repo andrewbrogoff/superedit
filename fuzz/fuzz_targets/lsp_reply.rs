@@ -1,11 +1,12 @@
 //! Feeds random answers to the reader of what language servers say about code.
 //! Every place in an answer it accepts must exist in the text, or an edit there would damage the user's file.
+//! Problems may have any place, but each one that can be read must arrive, whatever the server uses as the name of the rule.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use lsp::address::{HERE, from_path};
-use lsp::answer::{Source, read};
+use lsp::answer::{Source, problems, read};
 use protocol::{Base, LanguageAsk, Place, Response};
 use serde_json::{Value, json};
 use text::Point;
@@ -15,7 +16,9 @@ const FILE: &str = "/a";
 fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
     let (text, [line, utf16], ranges, raw) = input;
     let caret = Point { line: line.into(), utf16: utf16.into() };
-    if let Ok(answer) = serde_json::from_slice(raw) {
+    let raw: Option<Value> = serde_json::from_slice(raw).ok();
+    if let Some(answer) = raw.clone() {
+        let _ = problems(answer.clone(), "tool");
         check(&text, caret, answer);
     }
     // Random bytes are rarely a good answer, so build some around random places.
@@ -23,6 +26,16 @@ fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
     let ranges = ranges.iter().map(|[line, start, end_line, end]| {
         json!({ "start": { "line": line, "character": start }, "end": { "line": end_line, "character": end } })
     });
+    for code in [json!(text), raw.unwrap_or_default()] {
+        let found = ranges.clone().map(|range| json!({ "range": range, "message": "", "code": code })).collect();
+        let forwards = ranges.clone().filter(|range| {
+            let of = |end: &str| (range[end]["line"].as_u64(), range[end]["character"].as_u64());
+            of("start") <= of("end")
+        });
+        let read = problems(found, "tool").unwrap();
+        assert_eq!(read.len(), forwards.count());
+        assert!(read.iter().all(|problem| problem.code.as_deref() != Some("")));
+    }
     let edits: Vec<Value> = ranges.clone().map(|range| json!({ "range": range, "newText": text })).collect();
     let locations: Vec<Value> = ranges.map(|range| json!({ "uri": uri, "range": range })).collect();
     check(&text, caret, json!([{ "label": "a" }, { "label": "b", "additionalTextEdits": edits }]));

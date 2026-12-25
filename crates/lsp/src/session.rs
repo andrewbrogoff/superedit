@@ -9,7 +9,7 @@
 use crate::address::{self, HERE};
 use crate::answer::{self, Refusal, Source, unreadable};
 use crate::change;
-use crate::message::{self, DiagnosticReport, Message, PublishedDiagnostics, ServerError, position};
+use crate::message::{DiagnosticReport, Message, PublishedDiagnostics, ServerError, position};
 use crate::process::Process;
 use crate::server::{Loading, Server};
 use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Place};
@@ -74,6 +74,8 @@ pub(crate) struct Session {
     initialized: bool,
     /// Whether the server wants to be asked for problems.
     reports_when_asked: bool,
+    /// Whether a change in one file can cause problems in another. For Ruff it cannot.
+    files_depend: bool,
     loading: Loading,
 
     documents: HashMap<String, Document>,
@@ -101,8 +103,8 @@ struct Document {
     path: String,
     version: u64,
     text: String,
-    /// Whether the server has sent the problems of this document at least once.
-    checked: bool,
+    /// The newest version of which the server has reported the problems, or that there are none.
+    looked: Option<u64>,
     /// Whether we have asked for its problems and wait for the answer.
     asked: bool,
     /// Whether something changed since we asked, so that we must ask again.
@@ -116,8 +118,8 @@ struct Problems {
     /// The saved text at the time when `sent` came, if that is what those are about.
     saved_text: Option<String>,
     asked: Vec<Diagnostic>,
-    /// What the interface was told last, and which version of the document was open then.
-    told: (Vec<Diagnostic>, u64),
+    /// What the interface was told last, and which version of the document the server had looked at then.
+    told: (Vec<Diagnostic>, Option<u64>),
 }
 
 /// A question from the interface.
@@ -172,6 +174,7 @@ impl Session {
             process: Ok(process),
             initialized: false,
             reports_when_asked: false,
+            files_depend: true,
             loading: Loading::default(),
             documents: HashMap::new(),
             problems: HashMap::new(),
@@ -260,11 +263,15 @@ impl Session {
             });
             self.notify("textDocument/didChange", params);
         } else {
-            let document = Document { path, version, text, checked: false, asked: false, ask_again: false };
+            let document = Document { path, version, text, looked: None, asked: false, ask_again: false };
             self.open(&address, version, &document.text);
-            self.documents.insert(address, document);
+            self.documents.insert(address.clone(), document);
         }
-        self.ask_for_all_problems();
+        if self.files_depend {
+            self.ask_for_all_problems();
+        } else {
+            self.ask_for_problems(address);
+        }
     }
 
     fn open(&mut self, address: &str, version: u64, text: &str) {
@@ -428,16 +435,22 @@ impl Session {
         }
         if self.loading.is_going_on() != was_loading {
             self.show_loading();
+            // What the server said of a project that it had not loaded was not worth much.
+            self.ask_for_all_problems();
         }
         if method == "textDocument/publishDiagnostics" {
             let published: PublishedDiagnostics = serde_json::from_value(params)?;
             // Our own spelling of the address.
             let address = address::to_path(&published.uri, HERE).and_then(|path| address::from_path(&path, HERE));
             if let Some(address) = address {
-                if let Some(document) = self.documents.get_mut(&address) {
-                    document.checked = true;
+                let found = answer::problems(published.diagnostics, self.server.name())?;
+                if !self.reports_when_asked
+                    && let Some(document) = self.documents.get_mut(&address)
+                {
+                    // ZLS does not say which text this is about. It looks at each one, so if this was not the newest, more comes at once.
+                    let version = published.version.and_then(|version| version.try_into().ok());
+                    document.looked = version.or(Some(document.version));
                 }
-                let found = self.readable(published.diagnostics);
                 // A server that is asked sends only what an outside tool found in the saved text.
                 let is_about_saved_text = self.reports_when_asked && !found.is_empty();
                 let saved_text = is_about_saved_text.then(|| saved_text(&address)).flatten();
@@ -476,8 +489,7 @@ impl Session {
             Purpose::Prepare(question) => self.prepared(question, answer),
             Purpose::Answer(question) => return self.finish(question, answer),
             Purpose::Problems(address) => {
-                let report = answer.ok().map(serde_json::from_value).transpose().map_err(|error| unreadable(&error))?;
-                self.problems_answered(address, report);
+                self.problems_answered(address, answer.ok()).map_err(|error| unreadable(&error))?;
             }
         }
         Ok(())
@@ -487,6 +499,7 @@ impl Session {
     fn begin(&mut self, capabilities: &Value) {
         self.initialized = true;
         self.reports_when_asked = !capabilities["diagnosticProvider"].is_null();
+        self.files_depend = capabilities["diagnosticProvider"]["interFileDependencies"] != false;
         self.notify("initialized", json!({}));
         self.tell_changes_on_disk();
         let documents = std::mem::take(&mut self.documents);
@@ -510,7 +523,7 @@ impl Session {
         if !self.initialized {
             return;
         }
-        let all_checked = self.documents.values().all(|document| document.checked);
+        let all_checked = self.documents.values().all(|document| document.looked.is_some());
         for mut question in std::mem::take(&mut self.waiting) {
             let may_be_early = match question.ask_again_at {
                 Some(time) => Instant::now() >= time,
@@ -710,7 +723,9 @@ impl Session {
                         Err(Failure::Failed(format!("{} did not answer in time.", self.server.name()))),
                     );
                 }
-                Purpose::Problems(address) => self.problems_answered(address, None),
+                Purpose::Problems(address) => {
+                    self.problems_answered(address, None).map_err(|error| unreadable(&error))?;
+                }
                 Purpose::Shutdown => {}
             }
         }
@@ -768,30 +783,24 @@ impl Session {
         }
     }
 
-    /// Takes in the answer to [`Self::ask_for_problems`]. There is no report if the server could not make one.
-    fn problems_answered(&mut self, address: String, report: Option<DiagnosticReport>) {
-        let Some(document) = self.documents.get_mut(&address) else { return };
+    /// Takes in the answer to [`Self::ask_for_problems`]. There is none if the server could not make a report.
+    fn problems_answered(&mut self, address: String, answer: Option<Value>) -> serde_json::Result<()> {
+        let Some(document) = self.documents.get_mut(&address) else { return Ok(()) };
         document.asked = false;
         let ask_again = document.ask_again;
-        if let Some(report) = report {
-            let found = self.readable(report.items);
+        if let Some(answer) = answer {
+            let report: DiagnosticReport = serde_json::from_value(answer)?;
+            let found = answer::problems(report.items, self.server.name())?;
+            // Otherwise the server has looked at an older text, or not at the whole project.
+            if !ask_again && !self.loading.is_going_on() {
+                document.looked = Some(document.version);
+            }
             self.change_problems(&address, |problems| problems.asked = found);
         }
         if ask_again {
             self.ask_for_problems(address);
         }
-    }
-
-    /// Turns the server's problems into ours. They may be about an older text, so whoever shows them must check the places.
-    fn readable(&self, diagnostics: Vec<message::Diagnostic>) -> Vec<Diagnostic> {
-        let readable = |diagnostic: message::Diagnostic| Diagnostic {
-            start: diagnostic.range.start.into(),
-            end: diagnostic.range.end.into(),
-            severity: diagnostic.severity(),
-            message: diagnostic.message,
-            source: diagnostic.source.unwrap_or_else(|| self.server.name().into()),
-        };
-        diagnostics.into_iter().map(readable).filter(|diagnostic| diagnostic.start <= diagnostic.end).collect()
+        Ok(())
     }
 
     /// Takes all problems off the screen. The next server does not know of them, so it would never say that one is solved.
@@ -802,6 +811,9 @@ impl Session {
     }
 
     fn forget_problems(&mut self, address: &str) {
+        if let Some(document) = self.documents.get_mut(address) {
+            document.looked = None;
+        }
         self.change_problems(address, |problems| {
             (problems.sent, problems.saved_text, problems.asked) = Default::default()
         });
@@ -809,8 +821,8 @@ impl Session {
 
     /// Changes the problems of one file, and tells the interface if there is news.
     ///
-    /// The same problems are news after an edit: the interface takes a problem off the screen when its text is replaced, as when
-    /// `x: str = 1` becomes `y: str = 1`.
+    /// The same problems, or that there are still none, are news after an edit: the interface takes a problem off the screen when its text
+    /// is replaced, as when `x: str = 1` becomes `y: str = 1`. It also shows whether the newest text was looked at.
     fn change_problems(&mut self, address: &str, change: impl FnOnce(&mut Problems)) {
         let document = self.documents.get(address);
         let problems = self.problems.entry(address.to_owned()).or_default();
@@ -823,12 +835,13 @@ impl Session {
             items = change::follow(items, old, new.as_deref().unwrap_or(old));
         }
         items.extend_from_slice(&problems.asked);
-        let news = (items, document.map_or(problems.told.1, |document| document.version));
-        if problems.told != news && !(problems.told.0.is_empty() && news.0.is_empty()) {
+        let news = (items, document.and_then(|document| document.looked));
+        if problems.told != news {
             problems.told = news.clone();
             let path = document.map(|document| document.path.clone());
             let path = path.or_else(|| address::to_path(address, HERE)).unwrap_or_default();
-            self.tell(ToUi::Event(Event::Diagnostics { tool: self.server.name().into(), path, items: news.0 }));
+            let tool = self.server.name().into();
+            self.tell(ToUi::Event(Event::Diagnostics { tool, path, version: news.1, items: news.0 }));
         }
     }
 }

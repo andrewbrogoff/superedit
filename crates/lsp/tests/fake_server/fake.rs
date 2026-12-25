@@ -149,13 +149,15 @@ impl Fake {
         self.news.recv_timeout(LIMIT).expect("there should be more news")
     }
 
-    /// The next news, which must be the answer to this question. Only that the server is loading or has finished may come before it.
+    /// The next news, which must be the answer to this question. Only that the server is loading or has finished may come before it, and
+    /// that it found no problems.
     #[track_caller]
     pub fn answer_to(&self, id: u64) -> Result<Response, Failure> {
         loop {
             match self.next_news() {
                 ToUi::Response { id: answered, result } if answered == id => return result,
                 ToUi::Event(Event::Tool { state: ToolState::Starting | ToolState::Ready, .. }) => {}
+                ToUi::Event(Event::Diagnostics { items, .. }) if items.is_empty() => {}
                 other => panic!("expected the answer to {id}, got {other:?}"),
             }
         }

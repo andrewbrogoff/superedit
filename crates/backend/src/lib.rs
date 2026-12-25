@@ -115,8 +115,8 @@ impl Dispatcher {
     fn handle(&mut self, message: ToBackend) {
         match message {
             // Only language servers care about text that is not saved.
-            ToBackend::Sync(snapshot) => self.language.sync(snapshot),
-            ToBackend::Close { path } => self.language.close(path),
+            ToBackend::Sync(snapshot) => self.language.sync(&snapshot),
+            ToBackend::Close { path } => self.language.close(&path),
             ToBackend::Request { id, body } => self.request(id, body),
         }
     }

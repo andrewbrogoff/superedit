@@ -342,15 +342,18 @@ fn problem(line: u32, message: &str) -> Value {
     json!({ "range": range(line, 0, 1), "severity": 2, "message": message, "source": "test" })
 }
 
-fn shown(tool: &str, path: &str, messages: &[&str]) -> ToUi {
+/// What the interface hears of a tool that has looked at this version of the open document.
+fn shown(tool: &str, path: &str, version: Option<u64>, messages: &[&str]) -> ToUi {
     let item = |message: &&str| Diagnostic {
         start: Point { line: 0, utf16: 0 },
         end: Point { line: 0, utf16: 1 },
         severity: Severity::Warning,
         message: message.to_string(),
         source: "test".into(),
+        code: None,
     };
-    ToUi::Event(Event::Diagnostics { tool: tool.into(), path: path.into(), items: messages.iter().map(item).collect() })
+    let items = messages.iter().map(item).collect();
+    ToUi::Event(Event::Diagnostics { tool: tool.into(), path: path.into(), version, items })
 }
 
 #[test]
@@ -362,19 +365,19 @@ fn problems_that_were_sent_and_asked_for_are_shown_together() {
     let question = fake.expect("textDocument/diagnostic");
     assert_eq!(question["params"], json!({ "textDocument": { "uri": address } }));
     fake.reply(&question, json!({ "kind": "full", "items": [problem(0, "asked")] }));
-    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["asked"]));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, Some(1), &["asked"]));
 
     let publish = |problems: Value| json!({ "uri": address.replace("a.rs", "%61.rs"), "diagnostics": problems });
     fake.notify("textDocument/publishDiagnostics", publish(json!([problem(0, "sent")])));
-    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["sent", "asked"]));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, Some(1), &["sent", "asked"]));
     // The same problems again are no news.
     fake.notify("textDocument/publishDiagnostics", publish(json!([problem(0, "sent")])));
 
     // What was asked for goes away with the tab. What was sent is about the file, and stays until the server says otherwise.
     fake.client().close(&path);
-    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &["sent"]));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, None, &["sent"]));
     fake.notify("textDocument/publishDiagnostics", publish(json!([])));
-    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, &[]));
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, None, &[]));
 }
 
 /// `x: str = 1` became `y: str = 1`. The interface took the problem off the screen together with the `x`.
@@ -389,21 +392,23 @@ fn the_same_problems_are_news_after_an_edit() {
     };
     fake.open(&path, 1, "x");
     publish(&mut fake, json!([problem(0, "wrong")]));
-    assert_eq!(fake.next_news(), shown("clangd", &path, &["wrong"]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(1), &["wrong"]));
     publish(&mut fake, json!([problem(0, "wrong")]));
     fake.sync(&path, 2, "y");
     fake.expect("textDocument/didChange");
     publish(&mut fake, json!([problem(0, "wrong")]));
-    assert_eq!(fake.next_news(), shown("clangd", &path, &["wrong"]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(2), &["wrong"]));
     publish(&mut fake, json!([]));
-    assert_eq!(fake.next_news(), shown("clangd", &path, &[]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(2), &[]));
 
-    // That there are still none is never news.
+    // That there are still none is news too, but only once: now the newest text was looked at.
     fake.sync(&path, 3, "z");
     fake.expect("textDocument/didChange");
     publish(&mut fake, json!([]));
+    publish(&mut fake, json!([]));
     publish(&mut fake, json!([problem(0, "other")]));
-    assert_eq!(fake.next_news(), shown("clangd", &path, &["other"]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(3), &[]));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(3), &["other"]));
 }
 
 /// Not every server says so.
@@ -415,14 +420,15 @@ fn problems_go_away_with_their_file() {
     for name in ["deleted.c", "open.c", "changed.c"] {
         let sent = json!({ "uri": folder.address(name), "diagnostics": [problem(0, "sent")] });
         fake.notify("textDocument/publishDiagnostics", sent);
-        assert_eq!(fake.next_news(), shown("clangd", &folder.path(name), &["sent"]));
+        let version = (name == "open.c").then_some(1);
+        assert_eq!(fake.next_news(), shown("clangd", &folder.path(name), version, &["sent"]));
     }
     std::fs::remove_file(folder.path("deleted.c")).unwrap();
     std::fs::remove_file(folder.path("open.c")).unwrap(); // Its text is still there, in its tab.
     fake.client().changed_on_disk(&["changed.c", "open.c", "deleted.c"].map(|name| folder.path(name)));
-    assert_eq!(fake.next_news(), shown("clangd", &folder.path("deleted.c"), &[]));
+    assert_eq!(fake.next_news(), shown("clangd", &folder.path("deleted.c"), None, &[]));
     fake.client().close(&folder.path("open.c"));
-    assert_eq!(fake.next_news(), shown("clangd", &folder.path("open.c"), &[]));
+    assert_eq!(fake.next_news(), shown("clangd", &folder.path("open.c"), None, &[]));
 }
 
 /// The server that takes its place does not know what was on the screen.
@@ -435,10 +441,10 @@ fn problems_go_away_with_the_server_that_found_them() {
         fake.open(&path, 1, "text");
         let question = fake.expect("textDocument/diagnostic");
         fake.reply(&question, json!({ "kind": "full", "items": [problem(0, "asked")] }));
-        assert_eq!(fake.next_news(), shown("tsc", &path, &["asked"]));
+        assert_eq!(fake.next_news(), shown("tsc", &path, Some(1), &["asked"]));
         let sent = json!({ "uri": folder.address("b.js"), "diagnostics": [problem(0, "sent")] });
         fake.notify("textDocument/publishDiagnostics", sent);
-        assert_eq!(fake.next_news(), shown("tsc", &other, &["sent"]));
+        assert_eq!(fake.next_news(), shown("tsc", &other, None, &["sent"]));
 
         let news = std::mem::replace(&mut fake.news, std::sync::mpsc::sync_channel(1).1);
         if is_stopped {
@@ -448,12 +454,12 @@ fn problems_go_away_with_the_server_that_found_them() {
         }
         let mut gone = [news.recv_timeout(LIMIT).unwrap(), news.recv_timeout(LIMIT).unwrap()];
         gone.sort_by_key(|news| format!("{news:?}"));
-        assert_eq!(gone, [shown("tsc", &path, &[]), shown("tsc", &other, &[])]);
+        assert_eq!(gone, [shown("tsc", &path, None, &[]), shown("tsc", &other, None, &[])]);
     }
 }
 
 #[test]
-fn how_bad_a_problem_is_and_who_found_it_are_kept() {
+fn how_bad_a_problem_is_who_found_it_and_the_name_of_the_rule_are_kept() {
     let folder = Folder::with(&[]);
     let mut fake = Fake::start("clangd", &folder);
     let with = |severity: Value| json!({ "range": range(0, 0, 1), "severity": severity, "message": "m" });
@@ -461,11 +467,130 @@ fn how_bad_a_problem_is_and_who_found_it_are_kept() {
     let problems =
         json!([with(json!(1)), with(json!(2)), with(json!(3)), with(json!(4)), with(Value::Null), backwards]);
     fake.notify("textDocument/publishDiagnostics", json!({ "uri": folder.address("a.c"), "diagnostics": problems }));
-    let ToUi::Event(Event::Diagnostics { tool, path, items }) = fake.next_news() else { panic!("no problems") };
+    let ToUi::Event(Event::Diagnostics { tool, path, items, .. }) = fake.next_news() else { panic!("no problems") };
     assert_eq!((tool, path), ("clangd".into(), folder.path("a.c")));
     assert!(items.iter().all(|item| item.source == "clangd"));
     let severities: Vec<_> = items.iter().map(|item| item.severity).collect();
     assert_eq!(severities, [Severity::Error, Severity::Warning, Severity::Info, Severity::Hint, Severity::Error]);
+
+    // The rule has a name or a number, or none that we could show.
+    let codes = [json!("F401"), json!(2322), json!(-1), json!(""), json!(["x"]), json!(true), Value::Null];
+    let mut problems: Vec<_> =
+        codes.map(|code| json!({ "range": range(0, 0, 1), "code": code, "message": "m" })).into();
+    problems.push(json!({ "range": range(0, 0, 1), "message": "m" }));
+    fake.notify("textDocument/publishDiagnostics", json!({ "uri": folder.address("a.c"), "diagnostics": problems }));
+    let ToUi::Event(Event::Diagnostics { items, .. }) = fake.next_news() else { panic!("no problems") };
+    let codes: Vec<_> = items.iter().map(|item| item.code.as_deref()).collect();
+    assert_eq!(codes, [Some("F401"), Some("2322"), Some("-1"), None, None, None, None, None]);
+}
+
+/// The window says which tools have looked at the newest text, so a report about an older one must not count as such.
+#[test]
+fn a_report_says_which_text_it_is_about() {
+    let folder = Folder::with(&[("a.c", "")]);
+    let path = folder.path("a.c");
+    let mut fake = Fake::start("clangd", &folder);
+    let publish = |fake: &mut Fake, version: Value| {
+        let sent = json!({ "uri": folder.address("a.c"), "version": version, "diagnostics": [] });
+        fake.notify("textDocument/publishDiagnostics", sent);
+    };
+    fake.open(&path, 1, "1");
+    fake.sync(&path, 2, "2");
+    fake.expect("textDocument/didChange");
+    publish(&mut fake, json!(1));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(1), &[]));
+    publish(&mut fake, json!(2));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(2), &[]));
+
+    // ZLS does not say it, but looks at each text.
+    fake.sync(&path, 3, "3");
+    fake.expect("textDocument/didChange");
+    publish(&mut fake, Value::Null);
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(3), &[]));
+
+    // The next one who opens the file has a new text, about which nothing is known.
+    fake.client().close(&path);
+    assert_eq!(fake.next_news(), shown("clangd", &path, None, &[]));
+    fake.expect("textDocument/didClose");
+    fake.open(&path, 1, "1");
+    publish(&mut fake, json!(1));
+    assert_eq!(fake.next_news(), shown("clangd", &path, Some(1), &[]));
+}
+
+#[test]
+fn an_answer_about_an_older_text_does_not_count_as_a_look() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.js");
+    let mut fake = Fake::start_with("tsc", &folder, json!({ "diagnosticProvider": {} }));
+    let answer = |fake: &mut Fake, question: &Value, message: &str| {
+        fake.reply(question, json!({ "kind": "full", "items": [problem(0, message)] }));
+    };
+    fake.open(&path, 1, "text");
+    let question = fake.expect("textDocument/diagnostic");
+    fake.sync(&path, 2, "text 2");
+    fake.expect("textDocument/didChange");
+    answer(&mut fake, &question, "old");
+    assert_eq!(fake.next_news(), shown("tsc", &path, None, &["old"]));
+    let question = fake.expect("textDocument/diagnostic");
+    answer(&mut fake, &question, "new");
+    assert_eq!(fake.next_news(), shown("tsc", &path, Some(2), &["new"]));
+
+    // What it could not answer it has not looked at.
+    fake.sync(&path, 3, "text 3");
+    fake.expect("textDocument/didChange");
+    let question = fake.expect("textDocument/diagnostic");
+    fake.reply_error(&question, -32802, "try later");
+    assert!(fake.read_until_silence().is_empty());
+    fake.sync(&path, 4, "text 4");
+    fake.expect("textDocument/didChange");
+    let question = fake.expect("textDocument/diagnostic");
+    answer(&mut fake, &question, "newer");
+    assert_eq!(fake.next_news(), shown("tsc", &path, Some(4), &["newer"]));
+}
+
+#[test]
+fn an_answer_from_a_project_that_is_still_loading_does_not_count_as_a_look() {
+    let folder = Folder::with(&[]);
+    let path = folder.path("a.rs");
+    let mut fake = Fake::start_with("rust-analyzer", &folder, json!({ "diagnosticProvider": {} }));
+    let nothing = json!({ "kind": "full", "items": [] });
+    let quiet = |fake: &mut Fake, quiet: bool| {
+        fake.notify("experimental/serverStatus", json!({ "quiescent": quiet, "health": "ok" }));
+    };
+    quiet(&mut fake, false);
+    assert_eq!(fake.next_news(), tool("rust-analyzer", ToolState::Starting));
+    fake.open(&path, 1, "text");
+    let question = fake.expect("textDocument/diagnostic");
+    fake.reply(&question, nothing.clone());
+    assert!(fake.read_until_silence().is_empty());
+    quiet(&mut fake, true);
+    assert_eq!(fake.next_news(), tool("rust-analyzer", ToolState::Ready));
+    let question = fake.expect("textDocument/diagnostic");
+    fake.reply(&question, nothing);
+    assert_eq!(fake.next_news(), shown("rust-analyzer", &path, Some(1), &[]));
+}
+
+/// Ruff looks at each file on its own. So a change in one is no reason to ask about all the others.
+#[test]
+fn a_server_that_looks_at_each_file_alone_is_asked_only_about_the_one_that_changed() {
+    let folder = Folder::with(&[]);
+    let capabilities = json!({ "diagnosticProvider": { "interFileDependencies": false } });
+    let mut fake = Fake::start_with("ruff", &folder, capabilities);
+    let mut asks_about = |names: &[&str], cause: &dyn Fn(&mut Fake)| {
+        cause(&mut fake);
+        let mut questions = fake.read_until_silence();
+        questions.retain(|message| message["method"] == "textDocument/diagnostic");
+        let mut asked: Vec<_> =
+            questions.iter().map(|question| question["params"]["textDocument"]["uri"].clone()).collect();
+        asked.sort_unstable_by_key(Value::to_string);
+        assert_eq!(asked, names.iter().map(|name| json!(folder.address(name))).collect::<Vec<_>>());
+        questions.iter().for_each(|question| fake.reply(question, json!({ "kind": "full", "items": [] })));
+    };
+    for (name, version) in [("a.py", 1), ("b.py", 1), ("a.py", 2), ("b.py", 2)] {
+        asks_about(&[name], &|fake| fake.sync(&folder.path(name), version, "text"));
+    }
+    // This can be its configuration.
+    asks_about(&["a.py", "b.py"], &|fake| fake.client().changed_on_disk(&[folder.path("ruff.toml")]));
 }
 
 #[test]

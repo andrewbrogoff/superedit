@@ -43,33 +43,129 @@ fn a_server_starts_with_the_first_document_in_a_trusted_folder_and_never_before(
 }
 
 #[test]
-fn each_file_goes_to_the_server_of_its_language() {
-    let mut editor = Editor::trusted("languages", &["ty", "tsc", "rust-analyzer", "clangd", "zls"]);
-    for (name, args, endings) in [
-        ("ty", &["server"][..], &["py", "pyi"][..]),
-        ("tsc", &["--lsp", "--stdio"], &["js", "mjs", "cjs", "jsx"]),
-        ("rust-analyzer", &[], &["rs"]),
-        (
-            "clangd",
-            &["--background-index", "--rename-file-limit=0"],
-            &["c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx"],
-        ),
-        ("zls", &[], &["zig"]),
+fn each_file_goes_to_the_servers_of_its_language() {
+    let mut editor = Editor::trusted("languages", &["ty", "ruff", "tsc", "rust-analyzer", "clangd", "zls"]);
+    let clangd = ("clangd", &["--background-index", "--rename-file-limit=0"][..]);
+    for (servers, endings) in [
+        (&[("ty", &["server"][..]), ("ruff", &["server"])][..], &["py", "pyi"][..]),
+        (&[("tsc", &["--lsp", "--stdio"])], &["js", "mjs", "cjs", "jsx"]),
+        (&[("rust-analyzer", &[])], &["rs"]),
+        (&[clangd], &["c", "h", "cc", "cpp", "cxx", "hh", "hpp", "hxx"]),
+        (&[("zls", &[])], &["zig"]),
     ] {
         let files: Vec<_> = endings.iter().map(|ending| format!("a.{ending}")).collect();
         editor.sync(&files[0], 1, "text");
-        let mut server = editor.server(name);
-        assert_eq!(server.args, args);
-        assert_eq!(server.folder, editor.folder);
-        assert_eq!(server.expect_text("textDocument/didOpen").0, files[0]);
+        let names = Vec::from_iter(servers.iter().map(|(name, _)| *name));
+        let mut started = editor.servers(&names);
+        for (server, (_, args)) in started.iter_mut().zip(servers) {
+            assert_eq!(server.args, *args);
+            assert_eq!(server.folder, editor.folder);
+            assert_eq!(server.expect_text("textDocument/didOpen").0, files[0]);
+        }
         for file in &files[1..] {
             editor.sync(file, 1, "text");
-            assert_eq!(&server.expect_text("textDocument/didOpen").0, file);
+            started.iter_mut().for_each(|server| assert_eq!(&server.expect_text("textDocument/didOpen").0, file));
         }
     }
     editor.sync("notes.txt", 1, "text");
     let answer = editor.ask("notes.txt", LanguageAsk::Complete);
     assert!(matches!(&answer, Err(Failure::Unsupported(reason)) if reason.contains("notes.txt")), "{answer:?}");
+}
+
+/// Python has two servers. Ruff is there for its problems, so it hears everything that ty does, and nobody asks it anything.
+#[test]
+fn ruff_hears_what_happens_and_is_asked_nothing() {
+    let mut editor = Editor::start("two", &["ty", "ruff"]);
+    editor.interface.open(&editor.folder.clone(), false);
+    editor.sync("a.py", 1, "one");
+    // The answer shows that the backend has dealt with the text.
+    assert_eq!(editor.ask("a.py", LanguageAsk::Complete), Err(Failure::Untrusted));
+    assert!(editor.started.is_empty());
+
+    editor.interface.open(&editor.folder.clone(), true);
+    let mut servers = editor.servers(&["ty", "ruff"]);
+    servers.iter_mut().for_each(|server| assert_eq!(server.expect_text("textDocument/didOpen").1, "one"));
+    for (ask, method) in
+        [(LanguageAsk::Complete, "completion"), (LanguageAsk::Definition, "definition"), (rename(), "rename")]
+    {
+        editor.request("a.py", ask);
+        servers[0].expect(&format!("textDocument/{method}"));
+    }
+    editor.sync("a.py", 2, "two");
+    let path = editor.folder.join("a.py");
+    servers.iter_mut().for_each(|server| assert_eq!(server.expect_text("textDocument/didChange").1, "two"));
+    assert_eq!(editor.interface.save(&path, "two", None), saved("two"));
+    servers.iter_mut().for_each(|server| drop(server.expect("textDocument/didSave")));
+    editor.close("a.py");
+    servers.iter_mut().for_each(|server| drop(server.expect("textDocument/didClose")));
+    // Neither of them stops by itself.
+    assert_eq!(editor.end().len(), 2);
+    servers.into_iter().for_each(Fake::wait_until_killed);
+}
+
+/// Reports one problem of a document, and waits until the interface has heard of it.
+fn report(editor: &mut Editor, server: &mut Fake, name: &str) {
+    let range = json!({ "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 1 } });
+    let problem = json!({ "range": range, "message": format!("from {}", server.name), "code": "F401" });
+    let path = editor.path(name);
+    let sent = json!({ "uri": address(&path), "diagnostics": [problem] });
+    server.notify("textDocument/publishDiagnostics", sent);
+    let news =
+        editor.interface.wait_for(|event| matches!(event, Event::Diagnostics { items, .. } if !items.is_empty()));
+    let Event::Diagnostics { tool, path: about, items, .. } = news else { unreachable!() };
+    assert_eq!((&tool, about, items.len()), (&server.name, path, 1));
+    assert_eq!((&items[0].message, items[0].code.as_deref()), (&format!("from {}", server.name), Some("F401")));
+}
+
+#[test]
+fn each_of_two_servers_works_without_the_other() {
+    let mut editor = Editor::trusted("alone", &["ty", "ruff"]);
+    editor.sync("a.py", 1, "text");
+    let mut servers = editor.servers(&["ty", "ruff"]);
+    let mut ruff = servers.pop().unwrap();
+    let mut ty = servers.pop().unwrap();
+    ty.expect("textDocument/didOpen");
+    // Ruff never answers a question. A report shows just as well that it works, so it could end any number of times.
+    for version in 2..=5 {
+        ruff.expect("textDocument/didOpen");
+        report(&mut editor, &mut ruff, "a.py");
+        drop(ruff);
+        editor.wait_for_end_of("ruff");
+        report(&mut editor, &mut ty, "a.py");
+        editor.sync("a.py", version, &format!("text {version}"));
+        ty.expect("textDocument/didChange");
+        ruff = editor.server("ruff");
+    }
+    drop(ruff);
+    editor.wait_for_end_of("ruff");
+
+    // Now it ends before it has said anything, until it is not started any more. ty does not mind.
+    for version in 6..=7 {
+        editor.sync("a.py", version, &format!("text {version}"));
+        ty.expect("textDocument/didChange");
+        drop(editor.silent_server());
+        editor.wait_for_end_of("ruff");
+    }
+    editor.sync("a.py", 8, "last");
+    ty.expect("textDocument/didChange");
+    report(&mut editor, &mut ty, "a.py");
+    drop(ty);
+    assert_eq!(editor.end().iter().filter(|name| *name == "ruff").count(), 7);
+}
+
+#[test]
+fn python_works_without_ruff() {
+    let mut editor = Editor::trusted("no-ruff", &["ty"]);
+    editor.sync("a.py", 1, "one");
+    let missing =
+        editor.interface.wait_for(|event| matches!(event, Event::Tool { state: ToolState::Missing { .. }, .. }));
+    let Event::Tool { name, state: ToolState::Missing { hint } } = missing else { unreachable!() };
+    assert!(name == "ruff" && hint.contains("uv tool install ruff"), "{name}: {hint}");
+    let mut ty = editor.server("ty");
+    ty.expect("textDocument/didOpen");
+    editor.sync("a.py", 2, "two");
+    ty.expect("textDocument/didChange");
+    report(&mut editor, &mut ty, "a.py");
 }
 
 #[test]
@@ -94,12 +190,15 @@ fn a_missing_server_is_told_once_and_used_as_soon_as_it_is_installed() {
 
     let mut told = Vec::new();
     editor.interface.wait_for(|event| {
-        if let Event::Tool { name, state: ToolState::Missing { hint } } = event {
-            told.push((name.clone(), hint.contains("not found")));
+        // Ruff is missing too.
+        if let Event::Tool { name, state: ToolState::Missing { hint } } = event
+            && name == "ty"
+        {
+            told.push(hint.contains("not found"));
         }
         matches!(event, Event::Tool { state: ToolState::Starting, .. })
     });
-    assert_eq!(told, [("ty".into(), true), ("ty".into(), false)]);
+    assert_eq!(told, [true, false]);
 }
 
 /// Listens to what a server is told about files on disk until all of this was said: which files are there now, and which are gone.

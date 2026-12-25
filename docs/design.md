@@ -13,7 +13,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Editor | One window, one folder, lazy file tree, new file, tabs, mouse and keyboard editing, multiple cursors, clipboard, input methods, atomic save, syntax highlighting |
 | Look and feel | A window and shortcuts that are familiar from other IDEs, three themes of our own, find in the file, go to a file by its name. See [look.md](look.md) |
 | Backend | Second process for files, watching and tools; restart without losing text |
-| Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig |
+| Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig. Python also gets the problems that Ruff finds, and nothing else from it |
 | Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
@@ -174,7 +174,8 @@ pub enum Response {
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
     GitChanged,                                                  // ask again: branch, last commit or staging area
-    Diagnostics { tool: String, path: String, items: Vec<Diagnostic> }, // replaces what this tool found in the file
+    // Replaces what this tool found in the file. `version` is the newest text of the open document that the tool has looked at.
+    Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },
     Tool { name: String, state: ToolState },
     DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
@@ -188,7 +189,7 @@ pub struct Completion { pub label: String, pub detail: Option<String>, pub edits
 pub struct Location { pub path: String, pub start: Point, pub end: Point }
 pub struct FileEdits { pub path: String, pub base: Base, pub edits: Vec<TextEdit> }
 pub enum Base { Version(u64), Disk(Stamp) }          // the text the edits are for: an open document, or an unopened file
-pub struct Diagnostic { pub start: Point, pub end: Point, pub severity: Severity, pub message: String, pub source: String }
+pub struct Diagnostic { pub start: Point, pub end: Point, pub severity: Severity, pub message: String, pub source: String, pub code: Option<String> }
 pub enum Severity { Error, Warning, Info, Hint }
 pub enum ToolState { Starting, Ready, Missing { hint: String }, Stopped { last_error: String } }
 pub struct FileStatus { pub path: String, pub staged: Option<ChangeKind>, pub unstaged: Option<ChangeKind> }
@@ -266,6 +267,12 @@ impl Repo {
 
 - **LSP types are a dozen small serde structs.** `lsp-types` has had no release since 2024, and server output needs tolerant parsing.
 - **Diagnostics:** pull from a server that offers it, accept pushes from any. The client joins both lists before sending.
+  After an edit it asks again about every open document, except where the server says that files do not depend on each other, as Ruff does.
+- **Who has looked:** an empty list must not look like "no problems" when nobody has looked, so each report says which text it is about.
+  A pull is about the text at the time of the question. It does not count if the text has changed since, or while the server loads the project.
+  A push says it itself. ZLS leaves it out, so for ZLS it is the newest text.
+- **Python has two servers.** `language_servers` in `protocol` lists the servers of each kind of file. All of them get the texts, and only the first one is asked questions.
+  Ruff runs no other program for this, only its own rules with the user's configuration. A syntax error that both find is shown twice, each with the name of its tool.
   What rust-analyzer pushes, rustc found in the saved text. It is moved to where that text is now, by comparing the saved text with the
   newest one: first by lines, then by words. Known limit: if the only word of a problem is replaced, the problem goes
   away until the next save. The same happens if that word is only changed and lines are added or taken out right beside it.
@@ -333,7 +340,7 @@ impl Repo {
 
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
 One file each for language, Git and debug requests.
-Each language has a thread of its own. A language server that ended is started again for the next text or question, but not after three in a row that answered nothing.
+Each language server has a thread of its own. One that ended is started again for the next text or question, but not after three in a row that answered and reported nothing.
 One program is debugged at a time. A second start is refused, because the user may be looking at the first; `Stop` and then `Launch` start it again.
 Another folder, or the end of the backend, ends the program, also while it is still being started.
 The backend watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
@@ -461,7 +468,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 | Council | Every PR | 9.9 or higher from each member |
 
 Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), LSP and DAP replies (every range is valid
-or refused), Git diffs (a parsed diff prints back the same raw bytes), journals (recovery gives a text that existed), file addresses (round trip), and editing
+or refused, and no problem is lost because of the name of its rule), Git diffs (a parsed diff prints back the same raw bytes), journals (recovery gives a text that existed), file addresses (round trip), and editing
 sequences (same result as a plain `String`, and undo returns to the start). The interface is tested through GPUI's own test window with real
 keystrokes and mouse events, and the assembled program by scripts that start it.
 
@@ -476,7 +483,7 @@ The Macs are paused since 2026-12-24, because GitHub often has none free. They c
 | 1 Foundation: workspace, all of `protocol`, the data types of `text`, CI with every check above except Lean, `.coderabbit.yaml`, AGENTS.md, `docs/tour.md`, licence | | A real window draws a second frame; damaged and oversized frames return errors |
 | 2 text | 1 | 10,000 random edits undo to the original and redo to the end |
 | 3 git | 1 | Random files and hunk choices match real Git in both directions; part of a file is committed |
-| 4 lsp | 1 | A hostile fake server, then one script against all five real servers |
+| 4 lsp | 1 | A hostile fake server, then one script against the five real servers that are asked questions. Ruff's problems have a test of their own |
 | 5 dap | 1 | A fake adapter, then a breakpoint with variables in all six languages |
 | 6 backend | 1 | Save, watch, conflict and trust over in-memory pipes; killed mid-save leaves the old or new file |
 | 7 editor | 2 | Typing, input methods, mouse, colours. 100,000 lines: 95% of our layout and paint times under 16 ms, measured on Linux in release |

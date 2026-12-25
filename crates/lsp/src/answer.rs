@@ -4,8 +4,8 @@
 //! This module does no work of its own on files: the caller hands it the text of each file the answer names.
 
 use crate::address::{HERE, to_path};
-use crate::message::{CompletionItem, Completions, DocumentChange, Edit, Locations, TextDocument, WorkspaceEdit};
-use protocol::{Base, Completion, Failure, FileEdits, LanguageAsk, Location, Place, Response, TextEdit};
+use crate::message::{self, CompletionItem, Completions, DocumentChange, Edit, Locations, TextDocument, WorkspaceEdit};
+use protocol::{Base, Completion, Diagnostic, Failure, FileEdits, LanguageAsk, Location, Place, Response, TextEdit};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -49,6 +49,20 @@ pub fn read(
         LanguageAsk::Definition => locations(answer, find),
         LanguageAsk::Rename { .. } => rename(answer, find),
     }
+}
+
+/// Reads the problems that `tool` found in one file. They may be about an older text, so whoever shows them must check the places.
+pub fn problems(found: Value, tool: &str) -> serde_json::Result<Vec<Diagnostic>> {
+    let found: Vec<message::Diagnostic> = serde_json::from_value(found)?;
+    let problem = |found: message::Diagnostic| Diagnostic {
+        start: found.range.start.into(),
+        end: found.range.end.into(),
+        severity: found.severity(),
+        code: found.code(),
+        message: found.message,
+        source: found.source.unwrap_or_else(|| tool.into()),
+    };
+    Ok(found.into_iter().map(problem).filter(|problem| problem.start <= problem.end).collect())
 }
 
 fn completions(answer: Value, caret: Point, source: &Source) -> Result<Response, Refusal> {

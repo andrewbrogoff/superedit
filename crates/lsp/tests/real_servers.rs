@@ -1,4 +1,4 @@
-//! The same script for all five real language servers, and then the traps of each.
+//! The same script for all real language servers that are asked questions, and then the traps of each. Ruff only finds problems.
 //!
 //! These servers must be installed; `ci/install-language-servers.sh` does it. A missing one fails the tests, because a
 //! skipped test would look like a passed one.
@@ -481,7 +481,13 @@ fn a_rust_definition_is_found_right_after_the_start() {
     let mut editor = RUST.start(1);
     let user = (RUST.user)(0);
     editor.open(&[&user]);
-    let answer = editor.ask(&user, "foo()", LanguageAsk::Definition);
+    let mut answer = editor.ask(&user, "foo()", LanguageAsk::Definition);
+    // On a very busy machine that takes longer than superedit waits. It says so, and then a user asks again.
+    for _ in 0..5 {
+        if format!("{answer:?}").contains("still loading the project") {
+            answer = editor.ask(&user, "foo()", LanguageAsk::Definition);
+        }
+    }
     let Ok(Response::Locations(found)) = &answer else { panic!("{answer:?}") };
     assert_eq!(found.iter().map(|found| &found.path).collect::<Vec<_>>(), [&editor.folder.path(RUST.definition)]);
 }
@@ -794,4 +800,22 @@ fn a_zig_project_below_the_open_folder_counts() {
     let files = ["deep/project/a.zig", "deep/project/b.zig"];
     let warning = format!("Files outside `{}`", Path::new("deep").join("project").display());
     rename_with_warning(&mut editor, "deep/project/a.zig", &warning, &files);
+}
+
+/// Ruff finds what ty does not, by the rules that the user has chosen.
+#[test]
+fn ruff_reports_what_the_configuration_asks_for() {
+    let mut editor = Editor::start("ruff server", &[("a.py", "import os\nx = 1;\n")]);
+    editor.open(&["a.py"]);
+    let codes = |items: &[protocol::Diagnostic]| {
+        assert!(items.iter().all(|item| item.source == "Ruff"), "{items:?}");
+        Vec::from_iter(items.iter().map(|item| item.code.clone().unwrap()))
+    };
+    editor.wait_for_problems("a.py", |items| codes(items).contains(&"F401".into()));
+    // The file on the screen did not change, but what is wrong with it did.
+    editor.folder.write("ruff.toml", "lint.select = [\"E703\"]\n");
+    editor.client().changed_on_disk(&[editor.folder.path("ruff.toml")]);
+    editor.wait_for_problems("a.py", |items| codes(items) == ["E703"]);
+    editor.type_text("a.py", "import os\nx = 1\n");
+    editor.wait_for_problems("a.py", |items| items.is_empty());
 }

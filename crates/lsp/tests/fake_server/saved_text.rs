@@ -24,6 +24,7 @@ impl Rust {
         let fake = Fake::start_with("rust-analyzer", &folder, json!({ "diagnosticProvider": {} }));
         let mut rust = Self { folder, fake, version: 0, news: 0 };
         rust.edit(open);
+        assert!(rust.items().is_empty());
         rust.send_problems(&[(2, 0, 5)]);
         rust
     }
@@ -270,6 +271,7 @@ fn another_program_can_change_the_saved_text() {
     rust.fake.expect("workspace/didChangeWatchedFiles");
     let question = rust.fake.expect("textDocument/diagnostic");
     rust.fake.reply(&question, json!({ "kind": "full", "items": [] }));
+    assert!(rust.fake.read_until_silence().is_empty());
     rust.edit(&text);
     assert_eq!(rust.shown(), [[3, 0, 3, 5]]);
     rust.send_problems(&[(3, 0, 5), (3, 0, 1)]);

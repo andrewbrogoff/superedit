@@ -79,9 +79,21 @@ impl Window {
         let severities = [Severity::Error, Severity::Warning, Severity::Info];
         let items = severities.map(|severity| {
             let message = "it is wrong".into();
-            Diagnostic { start: place(0), end: place(2), severity, message, source: "rustc".into() }
+            Diagnostic {
+                start: place(0),
+                end: place(2),
+                severity,
+                message,
+                source: "rustc".into(),
+                code: Some("E0308".into()),
+            }
         });
-        let found = Event::Diagnostics { tool: "rust-analyzer".into(), path: path("a.rs"), items: items.into() };
+        let found = Event::Diagnostics {
+            tool: "rust-analyzer".into(),
+            path: path("a.rs"),
+            version: Some(1),
+            items: items.into(),
+        };
         self.fake.send(found);
         self.press("alt-6");
     }
