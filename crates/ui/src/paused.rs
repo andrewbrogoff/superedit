@@ -13,7 +13,7 @@ use crate::document::explain;
 use crate::editor::{Editor, LastEdit};
 use crate::popup::{Content, Popup};
 use crate::workspace::{Goal, Workspace};
-use gpui::{App, Context, Entity, ScrollStrategy, Task, Window};
+use gpui::{App, Context, Entity, Focusable, ScrollStrategy, Task, Window};
 use protocol::{DebugRequest, Failure, Frame, Request, Response, Step, Variable};
 use std::collections::HashMap;
 use std::path::Path;
@@ -506,23 +506,25 @@ impl Workspace {
     /// type in, and also if they have stopped to think in the box for a new name, or before a word that an input method has not finished.
     fn is_typing(&self, window: &Window, cx: &App) -> bool {
         let has_box = matches!(&self.popup, Some(Popup { content: Content::NewName { .. }, .. }));
-        let is_composing = |editor: &Entity<Editor>| {
-            let editor = editor.read(cx);
-            !editor.composing.is_empty() && editor.focus.is_focused(window)
-        };
+        let is_composing = self.editor().is_some_and(|editor| !editor.read(cx).composing.is_empty());
         let has_edited = cx.try_global::<LastEdit>().and_then(|last| last.0.as_ref()).is_some_and(|(focus, time)| {
             let is_recent = cx.background_executor().now().duration_since(*time) < TYPING;
             is_recent && window.focused(cx).is_some_and(|focused| *focus == focused)
         });
-        has_box || self.editor().into_iter().chain([self.message()]).any(is_composing) || has_edited
+        has_box || is_composing || has_edited
     }
 
-    /// Goes to the chosen line, unless the user is typing. Whoever works in the panel keeps the keyboard there.
+    /// Goes to the chosen line, unless the user is typing. The keyboard goes along only from a document. In a panel the user can be about
+    /// to press Enter, or to go on with the message of a commit.
     fn go_to_paused_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_typing(window, cx) {
             return;
         }
-        let keyboard = window.focused(cx).filter(|_| self.debug_panel.focus.contains_focused(window, cx));
+        let document = match self.editor() {
+            Some(editor) => Some(editor.focus_handle(cx)),
+            None => self.difference_in_front().map(|difference| difference.view.focus_handle(cx)),
+        };
+        let keyboard = window.focused(cx).filter(|focus| *focus != self.focus && document.as_ref() != Some(focus));
         self.open_paused_line(window, cx);
         if let Some(focus) = keyboard {
             window.focus(&focus, cx);

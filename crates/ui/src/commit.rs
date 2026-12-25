@@ -138,11 +138,6 @@ impl Workspace {
 
 /// Committing.
 impl Workspace {
-    /// The field with the message of the next commit.
-    pub fn message(&self) -> &Entity<Editor> {
-        &self.commit.message
-    }
-
     pub(crate) fn commit(&mut self, _: &MakeCommit, window: &mut Window, cx: &mut Context<Self>) {
         let field = self.commit.message.read(cx);
         let (message, state) = (field.document.text(), field.document.state());

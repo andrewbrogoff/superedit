@@ -601,23 +601,6 @@ fn a_stop_does_not_close_a_box_or_end_a_word_that_is_not_finished() {
     story.stop("breakpoint");
     story.describe(frames(), vec![]);
     assert!(story.sees("front:a.py"));
-
-    // The same in the message of a commit. Whoever goes away from it has given up the word.
-    for (key, front) in [(None, "front:a.py"), (Some(PANEL), "front:b.py")] {
-        let mut story = Story::new();
-        story.screen.press("ctrl-k");
-        let message = story.screen.workspace.read_with(&story.screen.cx, |workspace, _| workspace.message().clone());
-        story.screen.cx.update(|window, cx| {
-            message.update(cx, |field, cx| field.replace_and_mark_text_in_range(None, "ni", None, window, cx));
-        });
-        story.screen.wait(5000);
-        if let Some(key) = key {
-            story.screen.press(key);
-        }
-        story.stop("breakpoint");
-        story.describe(frames(), vec![]);
-        assert!(story.sees(front), "{key:?}");
-    }
 }
 
 /// Emptying the message is no edit of the user.
@@ -716,6 +699,55 @@ fn who_works_in_the_panel_keeps_the_keyboard_there() {
     assert_eq!(story.asked(), [DebugRequest::Variables { reference: 7 }], "in the same list, at the same line");
     story.screen.press("shift-escape").type_text("x");
     assert!(!story.sees("lower panel") && story.screen.text() != TEXT);
+}
+
+/// Otherwise the message of a commit goes on in the code. The line comes to the front all the same.
+#[test]
+fn a_stop_takes_the_keyboard_only_from_a_document() {
+    for (keys, is_open) in
+        ["ctrl-k", "alt-0", "alt-1", "alt-6", PANEL].map(|keys| [(keys, false), (keys, true)]).concat()
+    {
+        let mut story = Story::new();
+        story.fake.change_repo(&mut story.screen, |_| ());
+        if is_open {
+            story.screen.double_click("tree:b.py");
+            story.fake.work(&mut story.screen);
+            story.screen.click("tab:a.py");
+        }
+        story.screen.press(keys);
+        story.stop("breakpoint");
+        story.describe(vec![frame(1, "main", Some(("b.py", 4)))], vec![]);
+        assert!(story.sees("front:b.py"), "{keys}");
+        story.screen.check_keyboard();
+        story.screen.type_text("Z").press("enter").shows(TEXT);
+        assert_eq!(story.sees("commit message:Z\n"), keys == "ctrl-k", "{keys}");
+    }
+    // A step is asked for without leaving the message, so there is no need to wait here.
+    let mut story = Story::stopped();
+    story.fake.change_repo(&mut story.screen, |_| ());
+    story.screen.press("ctrl-k").type_text("Fix").press("f8");
+    story.answer(Response::Done);
+    story.stop("step");
+    story.describe(vec![frame(1, "main", Some(("b.py", 4)))], vec![]);
+    story.screen.type_text("Z");
+    assert!(story.sees("front:b.py") && story.sees("commit message:FixZ"));
+
+    // From a text or its differences, the keyboard goes to the line.
+    for has_differences in [false, true] {
+        let mut story = Story::new();
+        story.fake.change_repo(&mut story.screen, |repo| {
+            repo.files = vec![FileStatus { path: path("a.py"), staged: None, unstaged: Some(ChangeKind::Modified) }];
+        });
+        if has_differences {
+            story.screen.press("alt-0 down down down enter");
+            story.fake.settle(&mut story.screen);
+        }
+        assert_ne!(story.sees("front:a.py"), has_differences);
+        story.stop("breakpoint");
+        story.describe(vec![frame(1, "main", Some(("b.py", 4)))], vec![]);
+        story.screen.type_text("Z");
+        assert!(story.sees("front:b.py") && story.screen.text() != TEXT, "{has_differences}");
+    }
 }
 
 #[test]
