@@ -395,3 +395,66 @@ fn the_button_follows_what_others_stage() {
     fake.settle(&mut screen);
     assert_eq!(commits(&fake), ["message"]);
 }
+
+#[test]
+fn closing_the_window_during_a_commit_asks_first() {
+    let (fake, mut screen) = open(repo());
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+    // The first answer has the keyboard, and Escape does the same.
+    let harmless: [fn(&mut Screen) -> &mut Screen; 2] = [Screen::press_button, |screen| screen.press("escape")];
+    for answer in harmless {
+        assert!(!screen.cx.simulate_close());
+        assert!(screen.sees("question:A commit is still running"));
+        answer(&mut screen);
+        assert!(screen.is_open() && !screen.sees("question:A commit is still running"));
+    }
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Close");
+    assert!(!screen.is_open());
+    assert_eq!(commits(&fake), [""; 0]);
+}
+
+#[test]
+fn a_commit_can_end_under_the_question_about_it() {
+    for (answer, is_open) in [("Keep the window open", true), ("Close", false)] {
+        let (fake, mut screen) = open(repo());
+        screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+        assert!(!screen.cx.simulate_close());
+        fake.settle(&mut screen);
+        assert_eq!(commits(&fake), ["message"]);
+        assert!(screen.is_open() && screen.sees("question:A commit is still running"));
+        screen.click(&format!("button:{answer}"));
+        assert_eq!(screen.is_open(), is_open);
+        if is_open {
+            message(&mut screen, "");
+            assert!(screen.cx.simulate_close(), "nothing is in the way any more");
+        }
+    }
+}
+
+#[test]
+fn texts_are_asked_about_after_the_commit() {
+    let (fake, mut screen) = open(repo());
+    screen.double_click("tree:a");
+    fake.settle(&mut screen);
+    screen.type_text("1").press("ctrl-k").type_text("message").press("ctrl-enter");
+    assert!(!screen.cx.simulate_close());
+    screen.click("button:Close");
+    assert!(screen.is_open());
+    screen.click("button:Discard");
+    assert!(!screen.is_open());
+}
+
+/// The window waits for a save when the commit starts.
+#[test]
+fn a_commit_keeps_a_window_open_that_was_about_to_close() {
+    let (fake, mut screen) = open(repo());
+    screen.double_click("tree:a");
+    fake.settle(&mut screen);
+    screen.press("ctrl-k").type_text("message").click("tab:a").type_text("1").press("ctrl-s");
+    assert!(!screen.cx.simulate_close());
+    screen.press("ctrl-k ctrl-enter");
+    fake.settle(&mut screen);
+    assert!(screen.is_open());
+    assert_eq!((commits(&fake), fake.read("a").unwrap()), (vec!["message".into()], "1a".into()));
+}

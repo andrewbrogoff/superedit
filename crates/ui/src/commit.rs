@@ -39,7 +39,7 @@ const ROW: Pixels = px(22.0);
 pub(crate) struct Commit {
     pub message: Entity<Editor>,
     /// When the commit that is under way was started.
-    started: Option<Instant>,
+    pub started: Option<Instant>,
     /// What the status bar says about the last commit, for a moment.
     made: Option<String>,
     /// Draws the time that a commit takes, and later takes back `made`.
@@ -132,6 +132,7 @@ impl Workspace {
         let (send, receive) = oneshot::channel();
         self.ask(Request::Git(GitRequest::Commit { message }), Asked::Once(send), cx);
         self.output = None;
+        self.stop_closing(); // Or the window would close when a text is saved, and stop the commit.
         self.start_clock(cx);
         cx.spawn(async move |workspace, cx| {
             let answer = receive.await;

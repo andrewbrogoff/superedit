@@ -817,6 +817,23 @@ impl Workspace {
 
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.commit.started.is_none() {
+            return self.may_lose_texts(window, cx);
+        }
+        self.stop_closing();
+        let detail =
+            "If the window closes now, Git and its hooks are stopped after a few seconds, and there may be no commit.";
+        let answers = &["Keep the window open", "Close"];
+        self.ask_user("A commit is still running", detail, answers, window, cx, |workspace, answer, window, cx| {
+            if answer == 1 && workspace.may_lose_texts(window, cx) {
+                window.remove_window();
+            }
+        });
+        false
+    }
+
+    /// The same, when nothing else is in the way than texts that are not saved.
+    fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = self.unsaved(cx);
         if unsaved.is_empty() {
             return true;
@@ -866,9 +883,9 @@ impl Workspace {
         }
     }
 
-    /// Any edit, any failure, any other answer and a new question about closing end a pending close. Otherwise a later save would
-    /// close something, or would save a text that was not meant to be saved.
-    fn stop_closing(&mut self) {
+    /// Any edit, any failure, a commit, any other answer and a new question about closing end a pending close. Otherwise a later save
+    /// would close something, or would save a text that was not meant to be saved.
+    pub(crate) fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;
     }

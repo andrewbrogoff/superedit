@@ -296,6 +296,8 @@ and the interface hears `GitChanged` and asks again.
    for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
+   If the user closes the window all the same after `may_close` has asked, Git and its hooks are killed about three seconds later, so a hook that is still
+   running cannot tidy up, and there is no commit unless Git had already made it.
 5. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar names the commit for a moment.
 6. If it failed, [`show_output`](../crates/ui/src/output.rs) shows everything that Git and the hooks have said, and the message stays. If the backend ended meanwhile,
    nobody knows whether there is a new commit, and the window says that.
