@@ -14,9 +14,11 @@ From top to bottom:
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
   In that tab, "Stage" and "Stage file" stage what it shows, or nothing if the file has changed since. In the list, which shows only names, staging a file means the
-  file as it is now. Files that could not be staged are named. A file that still has the marks of a conflict in it asks first.
+  file as it is now. Files that could not be staged are named, also those that would drop what is staged of another file. A file in conflict asks first if it
+  still has the marks in it, or cannot be read.
   If a file came into conflict and the list did not show that yet, nothing is staged or unstaged, and the window says why.
-  A commit takes what the panel shows, or is not made: if the branch or what is staged has changed, the window says so and keeps the message. While files are
+  A commit takes what the panel shows, or is not made: if the branch or what is staged has changed, the window says so and keeps the message.
+  It does the same if the tab in front still shows something older than the list. While files are
   being staged, the panel says "Changing what is staged…" and does not commit. "Stage all" is above its text, so that a second click never hits "Commit", which comes below it.
   A click counts only if the list, or the content of the tab, is still the one that was there when the button went down.
   A click on "Commit" counts as long as the branch and what is staged are the same. After a commit, the status bar shows the first line of its message.

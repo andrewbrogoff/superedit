@@ -317,13 +317,20 @@ impl Repo {
   `update-index --force-remove` for files that are gone, `add -u` for folders in the place of a file, and `add --ignore-errors` for the rest. The last one
   stages what it can and still fails if a file is ignored or cannot be read. So after a failure we ask `status` what is really left, sort again because an agent
   may have deleted something, and try up to three times, but not at a lock. 5,000 files with 500 gone, 200 ignored and one that cannot be read take about 1.2 s.
+  If a filter that Git requires fails, such as Git LFS when it is not installed, Git stages none of the files. Neither do we: the reason names the file.
 - **A file that came into conflict unseen is not moved,** nor anything that was to be moved with it. Staging would tell Git that the conflict is solved.
-  Nor does unstaging `file` take `file/child` along, as Git would: that can be the only copy of what is staged there.
+  If the conflict comes between two tries, only that file is left out.
+- **What is staged can be the only copy, so no other file takes it along.** Git cannot keep a file and a folder of the same name: with `folder` it drops what is
+  staged of `folder/file`, and the other way round. So `diff-index --cached --diff-filter=d` says which files have a staged version that no commit has. If one of
+  them is above or below the file to be moved, and was not chosen too, that file stays, and the reason says what to do first.
+  A file is gone only if the system says that there is none. If it may not look, or `ls-files -v` says that Git was told to leave the file alone, it stays too.
 - **Git has no diff for a file that it does not follow.** We make one in which every line is new, so that it is shown, and staged only as it was seen.
 - **A commit takes what the panel shows.** `Status` has a stamp of the branch, its commit and what is staged, and `Commit` brings it back.
   Changes that are not staged do not count, and what a hook changes after the check is Git's business. The stamp comes from `diff-index --cached`, which does
   not look at the files in the folder: a slow filter would hold up the check, and an agent could stage something meanwhile.
   Each round asks for the status first and shows it after the diff in front. So a change in between makes the commit fail, and never slips into it.
+  The view keeps the stamp of the status that its content came with. If that is not the one of the list, because the view was behind another tab or its question
+  failed, there is no commit, and everything is asked again.
 - **Between checking a stamp and Git's own lock, another program can still change what is staged.** The gap is one or two starts of Git: about 2 ms,
   and 3 to 4 ms with 20,000 files. A lock of our own would only stop our own program.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
