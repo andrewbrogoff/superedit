@@ -218,6 +218,8 @@ fn problems_follow_their_text_through_changes_in_many_places() {
         // All line endings are converted.
         ("a\r\n[bad\r\n]b\r\n", "a\n[bad\n]b\n"),
         ("a\r\nx [bad] y\r\n", "a\n1 [bad] 2\n"),
+        // It has no text, such as a missing sign.
+        ("a[]b\nc\nd\n", "c\nd\na[]b\n"),
         // It is only the end of a line.
         ("a[\n]b\n", "1\na[\n]b\n"),
         // Its first and its last line change places, so only one of them can be followed.

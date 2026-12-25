@@ -21,7 +21,7 @@ const PATIENCE: Duration = Duration::from_millis(100);
 
 /// Moves what was found in one text to where it is in another. What was replaced there is left out.
 pub(crate) fn follow(problems: Vec<Diagnostic>, old: &str, new: &str) -> Vec<Diagnostic> {
-    if problems.is_empty() || old == new {
+    if old == new {
         return problems;
     }
     let (Ok(old_buffer), Ok(new_buffer)) = (Buffer::new(old), Buffer::new(new)) else { return problems };
