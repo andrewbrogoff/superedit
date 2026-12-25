@@ -616,7 +616,7 @@ fn a_line_number_looks_like_what_its_line_is() {
     }
 }
 
-/// What the keyboard would act on has a ring. The buttons for steps are pale while there is nothing to step through.
+/// What the keyboard would act on has a ring. A button is pale while there is nothing to step through, or nothing to stop.
 #[test]
 fn the_debugger_panel_shows_what_can_be_used() {
     for choice in all_themes() {
@@ -637,18 +637,23 @@ fn the_debugger_panel_shows_what_can_be_used() {
         window.press("escape");
         assert_eq!(rings(&mut window), 0);
 
-        let colour_of_step = |window: &mut Window| {
-            let is_step =
-                |glyph: &&Glyph| glyph.character == ICON && glyph.place.x > px(100.0) && glyph.place.y > px(330.0);
-            let picture = window.picture();
-            let glyph = picture.glyphs.iter().find(is_step).unwrap().clone();
-            (contrast(glyph.behind.blend(glyph.colour.unwrap().into()), glyph.behind), glyph.place)
+        // The first button for steps, and the last one in the bar, which stops the program.
+        let buttons = |window: &mut Window| {
+            let mut icons = window.picture().glyphs;
+            icons.retain(|glyph| glyph.character == ICON && glyph.place.x > px(100.0));
+            let step = icons.iter().find(|glyph| glyph.place.y > px(330.0)).unwrap();
+            let stop = icons.iter().rfind(|glyph| glyph.place.y < px(BAR)).unwrap();
+            [step, stop]
+                .map(|glyph| (contrast(glyph.behind.blend(glyph.colour.unwrap().into()), glyph.behind), glyph.place))
         };
-        let paused = colour_of_step(&mut window);
+        let [paused, _] = buttons(&mut window);
         window.press("f9");
         window.studio.cx.update(|cx| cx.background_executor().clone()).advance_clock(Duration::from_millis(200));
-        let running = colour_of_step(&mut window);
+        let [running, can_stop] = buttons(&mut window);
         assert!(paused.0 > running.0 && paused.1 == running.1, "{choice:?}: {paused:?} {running:?}");
+        window.press("ctrl-f2");
+        let [_, stopped] = buttons(&mut window);
+        assert!(can_stop.0 > stopped.0 && can_stop.1 == stopped.1, "{choice:?}: {can_stop:?} {stopped:?}");
     }
 }
 

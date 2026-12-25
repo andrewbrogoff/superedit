@@ -206,6 +206,7 @@ fn unsaved_text_is_saved_before_the_start() {
     screen.type_text("x").press("alt-left").type_text("y");
     screen.press("alt-insert").type_text("no part of the program");
     screen.press("alt-right").press(START);
+    assert!(!screen.cx.did_prompt_for_new_path(), "nobody asked to save the new document");
     assert_eq!(fake.debugging(), [], "the debugger would read the old text");
     // What is typed now is not saved, and does not hold up the start.
     screen.type_text("z");

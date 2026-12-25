@@ -133,7 +133,7 @@ impl Workspace {
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
             // A new document without a place is no part of the program.
-            if document.is_unsaved() && document.path().is_some() && document.conflict().is_none() {
+            if document.path().is_some() && document.conflict().is_none() {
                 self.save(&editor, window, cx);
             }
         }
