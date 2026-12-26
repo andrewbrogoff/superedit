@@ -172,8 +172,12 @@ fn a_save_that_is_under_way_is_waited_for_without_a_question() {
     let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
     screen.type_text("x").press("ctrl-s").press(RUN);
     assert_eq!(fake.debugging(), []);
+    // The tests will read this file as it is now.
+    fake.say(Event::FileChanged { path: path("b.rs"), stamp: Some(stamp("")) }, &mut screen);
     fake.work(&mut screen);
     assert_eq!((fake.debugging(), fake.saves().len()), (vec![CARGO], 1));
+    runs(&fake, &mut screen);
+    assert!(!screen.sees("program is:Tests: Running, out of date"));
 }
 
 #[test]
@@ -387,6 +391,14 @@ fn what_is_typed_during_the_save_is_not_tested_and_makes_the_result_out_of_date(
     fake.answer_debugging(Ok(Response::TestsStarted { command: COMMAND.into() }), &mut screen);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
     assert!(screen.sees("program is:Tests: Running, out of date"));
+    assert!(screen.sees("note:Out of date: a.rs has changed since the start."));
+
+    // The same while another file is left out.
+    let (fake, mut screen) = open(&["Cargo.toml", "a.rs", "b.rs"]);
+    screen.type_text("x").press("alt-left").type_text("y").press("ctrl-s").press(RUN);
+    screen.click("button:Run saved files").type_text("z");
+    fake.work(&mut screen);
+    runs(&fake, &mut screen);
     assert!(screen.sees("note:Out of date: a.rs has changed since the start."));
 }
 

@@ -181,9 +181,12 @@ impl Workspace {
         if self.tools.has_stopped(FILE_WATCHER) {
             self.watcher_has_stopped(cx);
         }
-        if !self.leaves_out_some() {
-            // The user can have typed something while the files were being saved.
-            self.editors.clone().iter().for_each(|editor| self.look_at_edit(editor, cx));
+        // The user can have typed something while the files were being saved.
+        for editor in self.editors.clone() {
+            let path = editor.read(cx).document.path().map(|path| self.path_inside(path)).unwrap_or_default();
+            if !self.debugger.tests.iter().any(|tests| tests.left_out.contains(&path)) {
+                self.look_at_edit(&editor, cx);
+            }
         }
     }
 

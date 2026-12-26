@@ -178,7 +178,7 @@ impl Workspace {
     }
 
     /// Whether the user wants to run the tests without some of the unsaved texts.
-    pub(crate) fn leaves_out_some(&self) -> bool {
+    fn leaves_out_some(&self) -> bool {
         self.debugger.tests.as_ref().is_some_and(|tests| !tests.left_out.is_empty())
     }
 
