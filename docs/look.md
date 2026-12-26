@@ -18,10 +18,6 @@ From top to bottom:
   file as it is now. Files that could not be staged are named, also those that would drop what is staged of another file. A file in conflict asks first if it
   still has the marks in it, or cannot be read.
   If a file came into conflict and the list did not show that yet, nothing is staged or unstaged, and the window says why.
-- **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
-  A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
-  all documents. There "Put back" takes one change from the version and "Put back all" takes all of them. Both edit the document, so Undo takes them back
-  and the file changes only with a save. Without a list, a sentence says why and what to do. The foot says what is copied, for how long, and how much room it takes.
   A commit takes what the panel shows, or is not made: if the branch or what is staged has changed, the window says so and keeps the message.
   It does the same if the tab in front still shows something older than the list. While files are
   being staged, the panel says "Changing what is staged…" and does not commit. "Stage all" is above its text, so that a second click never hits "Commit", which comes below it.
@@ -33,6 +29,14 @@ From top to bottom:
   also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
   also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
+- **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
+  A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
+  all documents. There "Put back" takes one change from the version and "Put back all" takes all of them. Both edit the document, so Undo takes them back
+  and the file changes only with a save. Without a list, a sentence says why and what to do.
+  A link has no list: the panel names the file that it leads to, which is the one to open.
+  The foot says in one or two lines that the copies are kept on this computer for 30 days, and how much room they take. They take at most 1 GB: then the
+  oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
+  the mouse rests on it.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.

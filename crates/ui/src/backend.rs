@@ -295,6 +295,7 @@ impl Workspace {
                 if let Some(file) = compared {
                     self.compare_with(file, &editor, window, cx);
                 }
+                self.leave_earlier_of_read_only(&editor, window, cx);
                 // Language servers may know the text from before the file grew. They do not get this one.
                 let was_known = editor.update(cx, |editor, _| {
                     editor.document.read_only().is_some() && editor.document.synced.take().is_some()

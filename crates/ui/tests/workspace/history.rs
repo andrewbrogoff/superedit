@@ -18,8 +18,7 @@ const NOW: &str = "one\ntwo\nthree\nfour\nfive\n6\n";
 /// What is kept of `a.rs`, the oldest first, each with its age in seconds. The file holds the last.
 const KEPT: [(u64, &str); 3] = [(3 * DAY, OLDEST), (2 * HOUR, EARLIER), (5 * MINUTE, NOW)];
 
-const FOOT: &str = "history says:superedit keeps private copies of the files in this folder for 30 days, up to 1 GB. It \
-    leaves out what Git ignores and files over 8 MiB, so a secret in any other file is copied too.";
+const FOOT: &str = "history says:Kept on this computer for 30 days.";
 const WAITS: &str = "history says:Asking the local history…";
 const NONE_OF_B: &str = "history says:No earlier version of b.rs is kept yet that differs from this text. Each save adds \
     one, and so does a change by another program.";
@@ -91,24 +90,28 @@ fn sees_none(screen: &mut Screen, names: &[&str]) {
 #[test]
 fn it_lists_the_versions_that_differ_from_the_text_with_the_newest_first() {
     let (fake, mut screen) = open(&KEPT);
-    sees(
-        &mut screen,
-        &["history", "version:2 h ago", "version:3 days ago", &format!("{FOOT} They take less than 1 MB now.")],
-    );
+    sees(&mut screen, &["history", "version:2 h ago", "version:3 days ago", &format!("{FOOT} 0 MB used.")]);
     sees_none(&mut screen, &["version:5 min ago", "tree", WAITS]);
     assert!(screen.place("version:2 h ago").unwrap().y < screen.place("version:3 days ago").unwrap().y);
     let rows = hears(&mut screen, "ListBoxOption");
     let labels: Vec<_> = rows.iter().map(|row| row["label"].as_str().unwrap()).collect();
     assert_eq!(labels, ["Version of 2 h ago", "Version of 3 days ago"]);
 
-    fake.state().history_bytes = 2_999_999;
+    let foot = screen.place(&format!("{FOOT} 0 MB used.")).unwrap();
+    screen.cx.simulate_mouse_move(foot, None, Modifiers::none());
+    screen.wait(600);
+    let more = "tooltip:The copies take at most 1 GB.\nWhat Git ignores and files over 8 MiB are left out.\n\
+        A secret in any other file is copied too.";
+    sees(&mut screen, &[more]);
+
+    fake.state().history_bytes = 2_000_001;
     fake.state()
         .history
         .get_mut(&path("a.rs"))
         .unwrap()
         .extend([(now(), "newest".into()), (now() - 26 * HOUR, "x".into())]);
     record(&fake, &mut screen);
-    sees(&mut screen, &["version:just now", "version:1 day ago", &format!("{FOOT} They take 2 MB now.")]);
+    sees(&mut screen, &["version:just now", "version:1 day ago", &format!("{FOOT} 3 MB used.")]);
 }
 
 #[test]
@@ -216,7 +219,9 @@ fn enter_or_two_clicks_compare_a_version_with_the_text_and_single_changes_are_pu
 #[test]
 fn all_of_a_version_is_put_back_in_one_step_that_undo_takes_back() {
     let (fake, mut screen) = open(&KEPT);
-    screen.press("down enter");
+    screen.press("escape").type_text("typed ");
+    settle(&fake, &mut screen);
+    screen.click("version:2 h ago").press("enter");
     fake.work(&mut screen);
     screen.click("button:Put back all");
     settle(&fake, &mut screen);
@@ -227,9 +232,51 @@ fn all_of_a_version_is_put_back_in_one_step_that_undo_takes_back() {
     screen.check_keyboard();
     screen.press("ctrl-z");
     settle(&fake, &mut screen);
-    assert_eq!(screen.texts(), [NOW]);
+    assert_eq!(screen.texts(), [format!("typed {NOW}")], "what was typed before is another step");
     sees(&mut screen, &["button:Put back all", "version:2 h ago"]);
     assert!(fake.saves().is_empty());
+}
+
+/// The second press is about a text that the view does not show yet. What it would put back is no longer where it was.
+#[test]
+fn a_press_right_after_a_change_was_put_back_does_nothing() {
+    let (fake, mut screen) = open(&KEPT);
+    screen.press("down enter");
+    fake.work(&mut screen);
+    screen.press("f7");
+    sees(&mut screen, &["keyboard:Change 2 of 2, line 6"]);
+    screen.click_and_press("button:Put back", "space");
+    settle(&fake, &mut screen);
+    assert_eq!(screen.texts(), [NOW.replace("6", "six")]);
+    sees(&mut screen, &["keyboard:Change 1 of 1, line 2"]);
+}
+
+/// Nothing can be put back into such a text, and the view would show only its beginning.
+#[test]
+fn the_comparison_goes_when_the_file_grows_beyond_what_can_be_changed() {
+    for is_in_front in [true, false] {
+        let (fake, mut screen) = open(&KEPT);
+        screen.press("down enter");
+        fake.work(&mut screen);
+        sees(&mut screen, &["front:a.rs (earlier)"]);
+        let large = format!("{LARGE}the rest");
+        if !is_in_front {
+            // Such a text in another file is nothing to the view.
+            fake.write("large", Some(&large));
+            fake.work(&mut screen);
+            screen.press("alt-1").double_click("tree:large");
+            fake.work(&mut screen);
+            sees(&mut screen, &["front:large", "behind:a.rs (earlier)"]);
+            screen.press("alt-9");
+        }
+        fake.write("a.rs", Some(&large));
+        fake.work(&mut screen);
+        let why = "history says:Earlier versions cannot be compared with this text: it is larger than 8 MiB, and only \
+            the first 8 MiB are shown.";
+        sees(&mut screen, &[if is_in_front { "front:a.rs" } else { "front:large" }, why]);
+        sees_none(&mut screen, &["differences", "front:a.rs (earlier)", "behind:a.rs (earlier)"]);
+        screen.check_keyboard();
+    }
 }
 
 #[test]
@@ -259,7 +306,7 @@ fn it_says_why_there_is_no_list_and_what_to_do() {
         fake.work(&mut screen);
         sees(&mut screen, &[&format!("history says:{says}")]);
     }
-    let reason = "Git ignores this file, so nothing of it is recorded. The rule is .gitignore:1:*.rs";
+    let reason = "Git ignores this file, so nothing of it is recorded (rule `*.rs` in .gitignore, line 1).";
     fake.state().history_says.push_back(Err(Failure::Unsupported(reason.into())));
     record(&fake, &mut screen);
     sees(&mut screen, &[&format!("history says:{reason}")]);
@@ -281,7 +328,7 @@ fn without_trust_nothing_is_asked_and_a_button_asks_for_it() {
     assert_eq!(questions(&fake), 0);
     screen.press("tab").press_button().click("button:Trust");
     settle(&fake, &mut screen);
-    sees(&mut screen, &["version:2 h ago", &format!("{FOOT} They take less than 1 MB now.")]);
+    sees(&mut screen, &["version:2 h ago", &format!("{FOOT} 0 MB used.")]);
 }
 
 /// The other systems do not let anyone create such a folder.
@@ -351,6 +398,15 @@ fn a_version_that_went_meanwhile_is_said_to_be_gone_and_leaves_the_list() {
     sees(&mut screen, &["instead:This version cannot be compared: it is no longer kept", "version:2 h ago"]);
     sees_none(&mut screen, &["version:3 days ago", "button:Put back all"]);
     screen.check_keyboard();
+    // Another failure may be over by now, so opening the version again reads it again.
+    let failed = || Err(Failure::Failed("the disk is slow".into()));
+    fake.state().history_says.extend([failed(), failed()]);
+    screen.press("alt-9 down enter");
+    settle(&fake, &mut screen);
+    sees(&mut screen, &["instead:This version cannot be compared: the disk is slow"]);
+    screen.press("alt-9 enter");
+    settle(&fake, &mut screen);
+    sees(&mut screen, &["row:earlier line 2: TWO"]);
     // The view goes with its document.
     screen.press("alt-left ctrl-f4");
     sees_none(&mut screen, &["front:a.rs (earlier)", "behind:a.rs (earlier)", "behind:a.rs", "version:2 h ago"]);
@@ -379,6 +435,44 @@ fn the_list_follows_the_file_in_front_and_shows_nothing_of_another() {
     sees_none(&mut screen, &[NONE_OF_B]);
 }
 
+/// Nobody asks while the panel is hidden.
+#[test]
+fn what_was_recorded_while_the_panel_was_hidden_is_listed_when_it_is_shown() {
+    let (fake, mut screen) = open(&KEPT);
+    screen.press("alt-9");
+    sees_none(&mut screen, &["history"]);
+    fake.state().history.get_mut(&path("a.rs")).unwrap().push((now(), "newest".into()));
+    record(&fake, &mut screen);
+    screen.press("alt-9");
+    settle(&fake, &mut screen);
+    sees(&mut screen, &["version:just now"]);
+}
+
+/// Each question holds the whole text, and the backend answers every one that it got, also those that nobody waits for.
+#[test]
+fn only_one_question_about_the_list_is_under_way() {
+    let (fake, mut screen) = open(&KEPT);
+    screen.press("alt-1").double_click("tree:b.rs");
+    fake.work(&mut screen);
+    screen.press("alt-9");
+    fake.work(&mut screen);
+    let before = questions(&fake);
+    fake.state().history_waits = true;
+    for _ in 0..8 {
+        screen.press("alt-left");
+        fake.work(&mut screen);
+    }
+    sees(&mut screen, &["front:b.rs"]);
+    assert_eq!(questions(&fake), before + 1, "the one about a.rs");
+    fake.state().history_waits = false;
+    fake.work(&mut screen);
+    sees_none(&mut screen, &["version:2 h ago"]);
+    settle(&fake, &mut screen);
+    sees(&mut screen, &[NONE_OF_B]);
+    sees_none(&mut screen, &["version:2 h ago"]);
+    assert_eq!(questions(&fake), before + 2, "then the newest wish, and none of those between");
+}
+
 #[test]
 fn the_list_follows_the_text_once_the_user_stops_typing() {
     let (fake, mut screen) = open(&KEPT);
@@ -403,7 +497,10 @@ fn the_list_follows_the_text_once_the_user_stops_typing() {
 /// Nothing else happens in the window, and still "just now" must not stay there for ever.
 #[test]
 fn the_ages_go_on_while_the_panel_is_shown() {
-    let (_, mut screen) = open(&[(38, OLDEST), (0, NOW)]);
+    let (fake, mut screen) = open(&KEPT);
+    // It is recorded only now, and a slow machine has ten seconds to show it.
+    fake.state().history.get_mut(&path("a.rs")).unwrap().insert(0, (now() - 50, OLDEST.into()));
+    record(&fake, &mut screen);
     sees(&mut screen, &["version:just now"]);
     screen.wait_until_sees("version:1 min ago", true);
 }

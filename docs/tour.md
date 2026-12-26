@@ -443,18 +443,22 @@ What a recording does:
    Once a history has reached 1 GB, this needs Git 2.31 or newer.
 4. `commit` makes a commit of that, unless everything is as it was.
 5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version. They refuse like `record` if a link has moved.
-   `versions` leaves out what holds the text that the window sent along, and a version in which only the right to run the file has changed.
-   If nothing is left, `why_not` says whether Git ignores the file and by which rule, or whether it is too large or in a repository of its own.
+   `versions` leaves out what holds the text that the window sent along, a version in which only the right to run the file has changed, and
+   where a link led, because the window shows the text of the file behind it.
+   If nothing is left, `why_not` says whether the file is outside the folder or a link, whether Git ignores it and by which rule, or whether it is
+   too large or in a repository of its own.
 
 The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
 
 1. `history_panel` shows it in the place of the files. Before each drawing, `keep_history_fresh` looks whether another file is in front, its text has
    changed, or the "local history" has recorded something. Then `list` asks for the versions again, with the text of the document. For the same file it
    first waits until nothing was typed for a moment, and the old list stays. It says that it waits only after a moment, and a question that fails is asked once more.
+   Only one question is under way, because each holds the whole text. What changes meanwhile is asked after the answer.
 2. Enter or two clicks call `open_version`. It puts a `Source::History` into the tab that also shows what Git says, and reads the version.
    `compare_with_earlier` compares that with the text of the document, with the same `content` as the comparison with the file on disk, and again after each edit.
 3. "Put back" and "Put back all" reach `wished_of_earlier`, which makes the edits that came with the comparison. The document is edited as by typing.
    Ctrl+S in the tab saves the document. If the version is no longer kept when it is read, the tab says so, and the list is asked for again.
+   If the file grows until its text can only be read, `leave_earlier_of_read_only` closes the tab.
 
 ## Debugging a program
 

@@ -4,7 +4,7 @@
 //! beside the text in the window, in the view of differences. There the user puts back single changes, or all of them. That edits
 //! the document as typing does. So Undo takes it back, and the file changes only when the user saves.
 
-use crate::button::{DoubleClick, button, choosable};
+use crate::button::{DoubleClick, button, choosable, tooltip};
 use crate::differences::Wish;
 use crate::document::{explain, name_of};
 use crate::editor::Editor;
@@ -14,9 +14,9 @@ use crate::theme::theme;
 use crate::two_texts::{Names, content};
 use crate::workspace::Workspace;
 use gpui::{
-    AnyElement, App, AsyncApp, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, MouseButton, Role,
-    ScrollStrategy, Stateful, Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, rgb,
-    transparent_black, uniform_list,
+    AnyElement, AsyncApp, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, MouseButton, Role, ScrollStrategy,
+    Stateful, Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, rgb, transparent_black,
+    uniform_list,
 };
 use protocol::{Failure, HistoryRequest, Request, Response, Version};
 use std::time::{Duration, SystemTime};
@@ -52,13 +52,16 @@ pub(crate) struct History {
     answer: Option<Result<Vec<Version>, String>>,
     /// How many bytes the history of the open folder takes, as last heard.
     bytes: Option<u64>,
+    /// Whether a question about the list is with the backend. Each holds the whole text and is answered even if nobody waits any
+    /// more, so the next one goes only after the answer.
+    is_asking: bool,
     /// Whether an answer has been awaited for longer than a moment.
     is_waiting: bool,
     /// The [`Version::at`] of the line that the keyboard works on.
     chosen: Option<String>,
     double_click: DoubleClick,
     scroll: UniformListScrollHandle,
-    /// Asks, and takes in the answer. A newer question takes its place.
+    /// Asks once the user stops typing, and takes in the answer.
     asking: Task<()>,
     /// Has the panel drawn again from time to time, as long as it is shown.
     clock: Task<()>,
@@ -87,6 +90,7 @@ impl History {
             is_outdated: false,
             answer: None,
             bytes: None,
+            is_asking: false,
             is_waiting: false,
             chosen: None,
             double_click: DoubleClick::default(),
@@ -128,18 +132,15 @@ fn ago(time: u64, now: u64) -> String {
     }
 }
 
-/// What the foot of the panel says: what is copied, and how much room that takes.
+/// What the foot of the panel says, and how much room the copies take.
 fn kept(bytes: Option<u64>) -> String {
-    let room = match bytes.map(|bytes| bytes / 1_000_000) {
-        None => String::new(),
-        Some(0) => " They take less than 1 MB now.".into(),
-        Some(megabytes) => format!(" They take {megabytes} MB now."),
-    };
-    format!(
-        "superedit keeps private copies of the files in this folder for 30 days, up to 1 GB. It leaves out what Git \
-        ignores and files over 8 MiB, so a secret in any other file is copied too.{room}"
-    )
+    let room = bytes.map(|bytes| format!(" {} MB used.", bytes.div_ceil(1_000_000))).unwrap_or_default();
+    format!("Kept on this computer for 30 days.{room}")
 }
+
+/// What the foot says when the mouse rests on it, in lines that are short enough for a narrow window.
+const KEPT_MORE: &str = "The copies take at most 1 GB.\nWhat Git ignores and files over 8 MiB are left out.\n\
+    A secret in any other file is copied too.";
 
 /// Showing and hiding it.
 impl Workspace {
@@ -152,7 +153,6 @@ impl Workspace {
             return;
         }
         (self.tree.is_shown, self.changes.is_shown, self.history.is_shown) = (false, false, true);
-        self.history.is_outdated = true; // Nobody has asked while it was hidden.
         self.history.clock = cx.spawn(async move |workspace, cx| {
             let draw = |workspace: &mut Self, cx: &mut Context<Self>| {
                 cx.notify();
@@ -212,7 +212,7 @@ impl Workspace {
     }
 
     /// Asks for the list again if it can be another one by now: another file is in front, its text has changed, or something was
-    /// recorded. This is called before each drawing.
+    /// recorded. This is called before each drawing, and it waits for the answer to the question before.
     pub(crate) fn keep_history_fresh(&mut self, cx: &mut Context<Self>) {
         if !self.history.is_shown {
             return;
@@ -221,17 +221,21 @@ impl Workspace {
             let document = &editor.read(cx).document;
             Some((document.path()?.to_owned(), document.version()))
         });
-        if front == self.history.asked && !self.history.is_outdated {
+        let history = &mut self.history;
+        if front == history.asked && !history.is_outdated {
             return;
         }
         let path = |file: &Option<(String, u64)>| file.as_ref().map(|(path, _)| path.clone());
-        let is_same_file = path(&front) == path(&self.history.asked);
-        (self.history.asked, self.history.is_outdated) = (front.clone(), false);
+        let is_same_file = path(&front) == path(&history.asked);
+        (history.asked, history.is_outdated) = (front.clone(), history.is_asking);
         if !is_same_file {
             // Nothing of another file stays on the screen.
-            (self.history.answer, self.history.chosen, self.history.is_waiting) = (None, None, false);
+            (history.answer, history.chosen, history.is_waiting) = (None, None, false);
         }
-        self.history.asking = match path(&front) {
+        if history.is_asking {
+            return;
+        }
+        history.asking = match path(&front) {
             Some(path) => cx.spawn(async move |workspace, cx| list(workspace, path, is_same_file, cx).await),
             None => Task::ready(()),
         };
@@ -244,10 +248,12 @@ async fn list(workspace: WeakEntity<Workspace>, path: String, is_same_file: bool
         // While the user types, there is another text all the time. Until then, the list that is there stays.
         cx.background_executor().timer(PAUSE).await;
     }
-    let text = |workspace: &Workspace, cx: &App| {
-        Some(workspace.editors[workspace.position(&path, cx)?].read(cx).document.text())
+    let text = |workspace: &mut Workspace, cx: &mut Context<Workspace>| {
+        let text = workspace.editors[workspace.position(&path, cx)?].read(cx).document.text();
+        workspace.history.is_asking = true;
+        Some(text)
     };
-    let Ok(Some(text)) = workspace.read_with(cx, text) else { return };
+    let Ok(Some(text)) = workspace.update(cx, text) else { return };
     let late = cx.spawn({
         let workspace = workspace.clone();
         async move |cx| {
@@ -258,17 +264,20 @@ async fn list(workspace: WeakEntity<Workspace>, path: String, is_same_file: bool
             });
         }
     });
-    let answer = ask(&workspace, HistoryRequest::Versions { path, text: Some(text) }, cx).await;
+    let answer = ask(&workspace, HistoryRequest::Versions { path: path.clone(), text: Some(text) }, cx).await;
     drop(late);
     let _ = workspace.update(cx, |workspace, cx| {
         let history = &mut workspace.history;
-        history.is_waiting = false;
+        (history.is_asking, history.is_waiting) = (false, false);
         let versions = answer.map_err(explain).map(|answer| {
             let Response::Versions { versions, bytes } = answer else { return Vec::new() };
             history.bytes = Some(bytes);
             versions
         });
-        history.answer = Some(versions);
+        // Another file may be in front by now. Its list is asked for next.
+        if history.asked.as_ref().is_some_and(|(asked, _)| *asked == path) {
+            history.answer = Some(versions);
+        }
         cx.notify();
     });
 }
@@ -279,8 +288,10 @@ impl Workspace {
     fn open_version(&mut self, at: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Ok(versions)) = &self.history.answer else { return };
         let Some(Version { at, path, .. }) = versions.iter().find(|version| version.at == at).cloned() else { return };
+        // A version that could not be read is read again.
         let shows_it = |open: &Difference| {
-            open.path == path && matches!(&open.source, Source::History(earlier) if earlier.at == at)
+            let is_it = |earlier: &Earlier| earlier.at == at && !matches!(earlier.text, Some(Err(_)));
+            open.path == path && matches!(&open.source, Source::History(earlier) if is_it(earlier))
         };
         if !self.difference.as_ref().is_some_and(shows_it) {
             let request = HistoryRequest::Read { at: at.clone(), path: path.clone() };
@@ -326,6 +337,22 @@ impl Workspace {
         });
         if let Some(Difference { source: Source::History(earlier), .. }) = &mut self.difference {
             earlier.comparing = comparing;
+        }
+    }
+
+    /// Must be called when the file of a document was read. Nothing can be put back into a text that can only be read, so a view
+    /// that compares it with an earlier version goes, as the one that compares it with the file does.
+    pub(crate) fn leave_earlier_of_read_only(
+        &mut self,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let document = &editor.read(cx).document;
+        let is_of_it =
+            |open: &Difference| document.path() == Some(&*open.path) && matches!(open.source, Source::History(_));
+        if document.read_only().is_some() && self.difference.as_ref().is_some_and(is_of_it) {
+            self.close_difference(window, cx);
         }
     }
 
@@ -408,7 +435,8 @@ impl Workspace {
         let waits = self.history.is_waiting.then(|| says("Asking the local history…".into()).px_2().pt_1());
         let foot = self.why_history_is_off().is_none().then(|| {
             let foot = says(kept(self.history.bytes)).flex_none().px_2().py_1().text_size(px(12.0));
-            foot.border_t_1().border_color(rgb(theme.border))
+            let foot = foot.border_t_1().border_color(rgb(theme.border));
+            foot.id("kept").tooltip(|_, cx| tooltip(KEPT_MORE.into(), cx))
         });
         div()
             .id("history list")
