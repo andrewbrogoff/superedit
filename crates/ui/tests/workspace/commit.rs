@@ -443,6 +443,7 @@ fn a_window_takes_away_only_its_own_message() {
     let mut second = other.open(&state_dir);
     fake.settle(&mut first);
     first.press("ctrl-k").type_text("first");
+    wait_for_file(&state_dir.join("commit-messages.json"), "first"); // Whoever writes last has the place.
     second.press("ctrl-k").type_text("second");
     second.kill();
     first.press("ctrl-enter");

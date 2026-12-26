@@ -673,7 +673,6 @@ impl Workspace {
         });
         self.tell_closed(path);
         self.mark_paused_line(editor, cx);
-        self.compare_with_start(editor, cx);
         cx.notify();
     }
 

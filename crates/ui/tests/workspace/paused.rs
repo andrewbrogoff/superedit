@@ -513,6 +513,25 @@ fn the_panel_says_that_lines_may_be_wrong_after_a_change() {
     assert_eq!(story.screen.paused_line(), Some(1));
 }
 
+/// The program still runs the old file, and its breakpoint is in that one.
+#[test]
+fn a_text_that_goes_to_another_file_leaves_the_program_with_the_old_one() {
+    let mut story = Story::stopped();
+    story.screen.press("ctrl-f8").type_text("#");
+    story.fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    story.screen.press("ctrl-s");
+    story.fake.work(&mut story.screen);
+    story.fake.state().save_failure = None;
+    story.screen.click("button:Save as");
+    story.screen.cx.simulate_new_path_selection(|_| Some(path("c.py").into()));
+    story.fake.work(&mut story.screen);
+    assert!(story.sees("tab:c.py") && !story.sees("tab:a.py"));
+    assert_eq!(story.screen.paused_line(), None);
+    story.screen.double_click("tree:a.py");
+    story.fake.work(&mut story.screen);
+    assert_eq!((story.screen.paused_line(), story.screen.breakpoints()), (Some(1), vec![1]));
+}
+
 /// What they type next would go into another file.
 #[test]
 fn a_stop_does_not_interrupt_somebody_who_types() {

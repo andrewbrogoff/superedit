@@ -287,6 +287,7 @@ fn the_text_of_a_failed_save_comes_back_after_a_crash() {
 #[test]
 fn a_save_that_takes_long_is_mentioned_until_it_is_over() {
     const LINE: &str = "notice:Saving a.txt takes long";
+    const OTHER: &str = "notice:Saving b.txt takes long";
     let (fake, mut screen) = save_twice(&empty_folder("saving"));
     screen.wait(999);
     assert!(!screen.sees(LINE));
@@ -297,16 +298,16 @@ fn a_save_that_takes_long_is_mentioned_until_it_is_over() {
     assert!(screen.wait(1).sees(LINE));
     screen.press("alt-insert").type_text("new").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
-    assert!(screen.wait(999).sees(LINE));
-    assert!(screen.wait(1).sees("notice:Saving 2 files takes long") && !screen.sees(LINE));
+    assert!(screen.wait(999).sees(LINE) && !screen.sees(OTHER));
+    assert!(screen.wait(1).sees(LINE) && screen.sees(OTHER));
     fake.work(&mut screen);
-    assert!(!screen.sees(LINE) && !screen.sees("●:a.txt") && !screen.sees("●:b.txt"));
+    assert!(!screen.sees(LINE) && !screen.sees(OTHER) && !screen.sees("●:a.txt") && !screen.sees("●:b.txt"));
 
     // Without a backend nothing is being saved, and another line says so.
     screen.type_text("1").press("ctrl-s").wait(1000);
     fake.state().cannot_start = true;
     fake.end(&mut screen);
-    assert!(screen.sees("button:Restart") && !screen.sees("notice:Saving b.txt takes long"));
+    assert!(screen.sees("button:Restart") && !screen.sees(OTHER));
 }
 
 /// The backend reads and saves on two threads. What was read before a save may arrive after the answer to the save.
@@ -317,9 +318,14 @@ fn a_text_that_was_read_before_a_save_does_not_come_back_after_it() {
     screen.type_text("1").press("ctrl-s");
     fake.take_messages();
     while fake.do_file_work() {}
-    assert!(fake.let_save_overtake() && fake.tell(true));
-    screen.cx.run_until_parked();
-    assert!(!screen.shows("1old").sees("●:a.txt"));
+    assert!(fake.let_save_overtake());
+    let mut answers = 0;
+    while fake.tell(true) {
+        screen.cx.run_until_parked();
+        assert!(!screen.shows("1old").sees("●:a.txt"));
+        answers += 1;
+    }
+    assert!(answers >= 2);
     fake.work(&mut screen);
     assert!(!screen.shows("1old").sees("●:a.txt"));
 }

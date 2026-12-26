@@ -2,6 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
+use crate::state_files::wait_for_file;
 use protocol::{Request, ToBackend};
 use std::fs;
 
@@ -78,7 +79,7 @@ fn windows_that_answer_at_the_same_moment_keep_all_answers() {
                     screen.open_folder(&folder);
                     screen.click("button:Trust");
                 }
-                screen.kill();
+                wait_for_file(&state_dir.join("trusted-folders.json"), &format!("{window}-24"));
             });
         }
     });

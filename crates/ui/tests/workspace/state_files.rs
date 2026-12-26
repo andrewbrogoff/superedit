@@ -97,5 +97,10 @@ mod permissions {
         assert!(!screen.sees("button:Dismiss"));
         set_mode(&state_dir, 0o755);
         wait_for_file(&state_dir.join(MESSAGES), "\"ab\"");
+
+        // If it stays blocked, the user hears of it.
+        set_mode(&state_dir, 0o555);
+        screen.type_text("c").wait_until_sees("button:Dismiss", true);
+        set_mode(&state_dir, 0o755);
     }
 }
