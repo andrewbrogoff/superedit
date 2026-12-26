@@ -54,7 +54,7 @@ pub enum TerminalAction {
 }
 
 /// How much input may wait for a program that does not read, in bytes. More is refused, and never cut.
-pub const MOST_TERMINAL_INPUT: usize = 1 << 20;
+pub const MOST_TERMINAL_INPUT: usize = 1_048_576;
 
 /// How large a terminal is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

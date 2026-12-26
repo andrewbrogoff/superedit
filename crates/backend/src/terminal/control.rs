@@ -292,7 +292,7 @@ impl Control {
             }
         });
         let mut bytes_left = MOST_AFTER_END;
-        while result.is_ok() && !terminal.is_drained() && bytes_left > 0 {
+        while result.is_ok() && !terminal.is_drained() && bytes_left != 0 {
             match self.step(&mut terminal, Some(QUIET)) {
                 // Nothing came although there was room for it, so the last output is through.
                 Ok(Activity { control: false, written: 0, read: None, .. }) if self.flow.room() > 0 => break,
