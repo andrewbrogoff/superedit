@@ -266,6 +266,11 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     window.is_easy_to_read(&["measure", "scale", "fn(Shape)"]);
     window.press("escape end shift-f6");
     window.is_easy_to_read(&["New name"]);
+    // Every kind of code is a match.
+    window.press("escape ctrl-r alt-x . tab");
+    window.is_easy_to_read(&["of 50", "Aa", "Replace with", "Replace all"]);
+    window.press("shift-tab (");
+    window.is_easy_to_read(&["This is not a valid regular expression: unclosed group"]);
 
     let mut window = Window::open(choice);
     window.trust();
@@ -395,6 +400,8 @@ fn everything_follows_the_system_from_dark_to_light_and_back() {
     window.find_suggestions();
     follows(&mut window);
     window.press("escape end shift-f6");
+    follows(&mut window);
+    window.press("escape ctrl-r r");
     follows(&mut window);
     window.press("escape alt-0 down down down down");
     follows(&mut window);

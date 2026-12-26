@@ -15,6 +15,7 @@ mod debugging;
 mod definition;
 mod differences;
 mod fake;
+mod find;
 mod format;
 mod keyboard;
 mod keys;

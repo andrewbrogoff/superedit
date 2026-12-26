@@ -22,6 +22,8 @@ pub(crate) const DIFFERENCES: &str = "Differences";
 pub(crate) const POPUP: &str = "Popup";
 // Around the field for a new name.
 pub(crate) const NEW_NAME: &str = "NewName";
+// Around the bar that finds and replaces.
+pub(crate) const FIND: &str = "Find";
 pub(crate) const DEBUG: &str = "Debug";
 // What a program has printed. It cannot be changed, so it has only some of the keys of the editor.
 pub(crate) const PRINTOUT: &str = "Printout";
@@ -42,6 +44,7 @@ actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, 
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
+actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
 /// Moves every caret.
@@ -117,6 +120,19 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(&in_popup, "escape", LeavePanel, cx);
     // Shift is often still held after a capital letter. A name has no line below.
     bind_in(&format!("{NEW_NAME} > {EDITOR}"), "shift-enter", OpenSelected, cx);
+
+    let in_find = format!("{FIND} > {EDITOR}");
+    bind_in(&in_find, "enter", OpenSelected, cx);
+    bind_in(&in_find, "shift-enter", PreviousMatch, cx);
+    bind_in(&in_find, "tab", NextButton, cx);
+    bind_in(&in_find, "shift-tab", PreviousButton, cx);
+    for context in [FIND, &in_find] {
+        bind_in(context, "escape", LeavePanel, cx);
+    }
+    let held = if cx.platform_info().is_mac() { "cmd-alt" } else { "alt" };
+    bind_in(FIND, &format!("{held}-c"), MatchCase, cx);
+    bind_in(FIND, &format!("{held}-w"), WholeWords, cx);
+    bind_in(FIND, &format!("{held}-x"), RegularExpression, cx);
 
     for tree in [TREE, DEBUG] {
         bind_in(tree, "right", OpenFolder, cx);
@@ -270,6 +286,8 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
         bind_in(WORKSPACE, "cmd-[", GoBack, cx);
         bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
+        bind_in(WORKSPACE, "cmd-g", NextMatch, cx);
+        bind_in(WORKSPACE, "cmd-shift-g", PreviousMatch, cx);
     } else {
         bind_in(WORKSPACE, "ctrl-f4", CloseTab, cx);
         // KDE keeps Ctrl+F4 for itself.
@@ -283,6 +301,8 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
         bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);
         bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
+        bind_in(WORKSPACE, "f3", NextMatch, cx);
+        bind_in(WORKSPACE, "shift-f3", PreviousMatch, cx);
     }
     bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);
     if !cx.platform_info().is_mac() {
@@ -291,6 +311,8 @@ fn bind_workspace_keys(cx: &mut App) {
     }
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
+    bind_in(WORKSPACE, "secondary-f", FindText, cx);
+    bind_in(WORKSPACE, "secondary-r", ReplaceText, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);
     bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
     bind_in(WORKSPACE, "shift-f2", PreviousProblem, cx);
