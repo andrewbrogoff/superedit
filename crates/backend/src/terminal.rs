@@ -21,9 +21,14 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
 use std::{env, fs};
 
 const CHANGES: &str = "SUPEREDIT_TERMINAL_ENV";
+
+/// What the backend and the starter tell each other. In no words that the system may print first, as about a missing library, and a
+/// terminal that repeats its input shows it as `^F`.
+const READY: u8 = 6;
 
 /// The user's shell. Never look for it in the project, even when PATH includes the current folder.
 pub fn shell() -> io::Result<ToolCommand> {
@@ -135,23 +140,25 @@ fn prepare(command: &mut Command, folder: &Path, expected: &OsStr) -> io::Result
     let mut quiet = original.clone();
     quiet.make_raw();
     tcsetattr(&input, OptionalActions::Now, &quiet)?;
-    let result = io::stderr().write_all(b"R").and_then(|_| expect(&input, b'G'));
+    io::stderr().write_all(&[READY])?;
+    wait_until_ready(&input)?;
     tcsetattr(&input, OptionalActions::Now, &original)?;
-    result?;
     check()?;
-    io::stderr().write_all(b"G")
+    io::stderr().write_all(&[READY])
 }
 
-/// A single byte each way. Never read ahead into the program's input or output.
-fn expect(file: &impl AsFd, expected: u8) -> io::Result<()> {
-    let mut descriptors = [PollFd::new(file, PollFlags::IN)];
-    let limit = Timespec { tv_sec: 10, tv_nsec: 0 };
-    if retry_on_intr(|| poll(&mut descriptors, Some(&limit)))? == 0 {
-        return Err(Error::new(ErrorKind::TimedOut, "the terminal took too long to start"));
-    }
+/// Reads single bytes, so that nothing of the program's own input or output is taken.
+fn wait_until_ready(file: &impl AsFd) -> io::Result<()> {
+    let end = Instant::now() + Duration::from_secs(10);
     let mut byte = [0];
-    match retry_on_intr(|| rustix::io::read(file, &mut byte)) {
-        Ok(1) if byte == [expected] => Ok(()),
-        _ => Err(Error::other("the terminal could not start in the chosen folder")),
+    while byte != [READY] {
+        let rest = Timespec::try_from(end.saturating_duration_since(Instant::now())).map_err(Error::other)?;
+        if retry_on_intr(|| poll(&mut [PollFd::new(file, PollFlags::IN)], Some(&rest)))? == 0 {
+            return Err(Error::new(ErrorKind::TimedOut, "the terminal took too long to start"));
+        }
+        if !matches!(retry_on_intr(|| rustix::io::read(file, &mut byte)), Ok(1)) {
+            return Err(Error::other("the terminal could not start in the chosen folder"));
+        }
     }
+    Ok(())
 }

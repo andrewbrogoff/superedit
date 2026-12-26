@@ -1,7 +1,7 @@
 //! Wait for terminal traffic, worker commands and program exit together. Exit and end of output can come
 //! in either order. Keep the leader unreaped until the owner has finished with the session number.
 
-use super::{WindowSize, expect};
+use super::{READY, WindowSize, wait_until_ready};
 use alacritty_terminal::tty::{self, ToWinsize};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::{Errno, retry_on_intr};
@@ -47,13 +47,13 @@ impl Terminal {
     }
 
     pub(super) fn ready(&self) -> io::Result<()> {
-        expect(self.device().file(), b'R')
+        wait_until_ready(self.device().file())
     }
 
     pub(super) fn go(&self) -> io::Result<()> {
-        self.device().file().write_all(b"G")?;
+        self.device().file().write_all(&[READY])?;
         // Do not accept keys until the child has restored the terminal modes.
-        expect(self.device().file(), b'G')
+        wait_until_ready(self.device().file())
     }
 
     /// The session number is also the process number of the starter and then of the program.

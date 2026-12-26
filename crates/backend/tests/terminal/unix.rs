@@ -1,12 +1,14 @@
 //! Real shells on a controlling terminal. Hold back reads and registration at known points in the child.
 
 use crate::support::{PATIENCE, empty_folder, text_of};
+use alacritty_terminal::tty;
 use backend::terminal::{Activity, Terminal, WindowSize, start};
 use protocol::ToolCommand;
+use rustix::event::{PollFd, PollFlags, poll};
 use rustix::process::{Pid, WaitId, WaitIdOptions, getsid, waitid};
 use std::collections::HashMap;
 use std::io::{self, Error, Write};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
@@ -25,6 +27,7 @@ pub fn run() {
         shell_choice();
         cancelled_or_replaced(&root);
         command_and_environment(&root);
+        wrong_folder(&root);
         after_an_update(&root);
         slow_reader(&root);
         full_in_both_directions(&root);
@@ -179,7 +182,7 @@ fn command_and_environment(root: &Path) {
         r#"
         test -t 0 && test -t 1 && test -t 2 || exit 81
         printf '%s\n' "$$" "$PWD" "$TERM" "$COLORTERM" "$NAME" "${HOME-unset}" "$0" "$#" "$1" "$2" >/dev/tty
-        printf '%s\n' "${WINDOWID-missing}" "${ALACRITTY_WINDOW_ID-missing}"
+        printf '%s\n' "${WINDOWID-missing}" "${ALACRITTY_WINDOW_ID-missing}" "${SUPEREDIT_TERMINAL_ENV-missing}"
         stty size
         read line
         printf '<%s>' "$line"
@@ -197,7 +200,7 @@ fn command_and_environment(root: &Path) {
     let value = |key| env::var(key).unwrap_or_else(|_| "missing".into());
     let text = String::from_utf8(session.output).unwrap().replace("\r\n", "\n");
     let expected = format!(
-        "{leader}\n{}\nxterm-256color\ntruecolor\na value\nunset\nname\n2\n$(touch bad) ' ☀\n\n{}\n{}\n24 80\nü界\n<ü界>",
+        "{leader}\n{}\nxterm-256color\ntruecolor\na value\nunset\nname\n2\n$(touch bad) ' ☀\n\n{}\n{}\nmissing\n24 80\nü界\n<ü界>",
         folder.canonicalize().unwrap().display(),
         value("WINDOWID"),
         value("ALACRITTY_WINDOW_ID")
@@ -213,12 +216,31 @@ fn command_and_environment(root: &Path) {
     assert!(String::from_utf8(session.output).unwrap().contains(&format!("Cannot start {}:", command.program)));
 }
 
+/// The folder can be replaced by another one of the same name just before the starter enters it.
+fn wrong_folder(root: &Path) {
+    let metadata = fs::metadata(root).unwrap();
+    let right = format!("{}:{}", metadata.dev(), metadata.ino());
+    for (number, starts) in [(right, true), ("0:0".into(), false)] {
+        let args = ["--terminal-child".into(), text_of(&root.canonicalize().unwrap()), number, "/bin/sh".into()];
+        let options = tty::Options {
+            shell: Some(tty::Shell::new(text_of(&env::current_exe().unwrap()), args.into())),
+            env: HashMap::from([("SUPEREDIT_TERMINAL_ENV".into(), "{}".into())]),
+            ..Default::default()
+        };
+        let device = tty::new(&options, SIZE, 0).unwrap();
+        poll(&mut [PollFd::new(device.file(), PollFlags::IN)], None).unwrap();
+        assert_eq!(matches!(rustix::io::read(device.file(), &mut [0]), Ok(1)), starts);
+    }
+}
+
 /// An update can replace the file of a running program. On a Mac, there is no other way to the old one.
 fn after_an_update(root: &Path) {
     if cfg!(target_os = "linux") {
         let program = root.join("old");
         fs::hard_link(env::current_exe().unwrap(), &program).unwrap();
-        let output = Command::new(&program).arg("--deleted").arg(root).output().unwrap();
+        // The system complains about the library on the terminal before the starter can say a word.
+        let output =
+            Command::new(&program).arg("--deleted").arg(root).env("LD_PRELOAD", "/missing.so").output().unwrap();
         assert!(output.status.success(), "{output:?}");
     }
 }
@@ -227,7 +249,7 @@ pub fn deleted(root: &Path) {
     fs::remove_file(root.join("old")).unwrap();
     let mut session = Session::open(root, "printf done");
     session.finish(&[], 0);
-    assert_eq!(session.output, b"done");
+    assert!(session.output.ends_with(b"done"));
 }
 
 fn slow_reader(root: &Path) {
