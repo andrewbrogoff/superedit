@@ -6,7 +6,7 @@ use crate::cargo_tests;
 use crate::environment::{self, Environment, PYTHON};
 use crate::tools::{find_on_path, find_or_explain};
 use git::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
-use protocol::{Event, Failure, TestNews, TestRunner, ToUi, ToolCommand, Variables};
+use protocol::{Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, ToUi, ToolCommand, Variables};
 use std::io::{BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -62,11 +62,21 @@ impl TestRun {
                 .flatten()
                 .unwrap_or_default();
             is_over.store(true, SeqCst);
-            if runner == TestRunner::Cargo {
-                match tests.map(|tests| tests.finish(exit)) {
-                    Some(report) if report.complete => tell(&send, Event::Tests(vec![TestNews::End])),
-                    Some(report) if !report.results.is_empty() => {}
-                    _ => tell(&send, Event::Tests(vec![TestNews::Discard])),
+            if let Some(tests) = tests {
+                let report = tests.finish(exit);
+                if report.complete {
+                    tell(&send, Event::Tests(vec![TestNews::End]));
+                }
+                for group in report.unchecked {
+                    let result = TestResult {
+                        group,
+                        name: String::new(),
+                        outcome: TestOutcome::Unreadable,
+                        message: "Cargo did not give a complete report for this target. See the output.".into(),
+                        microseconds: 0,
+                        place: None,
+                    };
+                    tell(&send, Event::Tests(vec![TestNews::Found(1), TestNews::Result(result)]));
                 }
             }
             if let Some(python) = python
@@ -166,27 +176,40 @@ fn read_cargo(output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) 
 }
 
 /// Sends what is printed until the end of it, and nothing after the end was told. Returns the first piece.
-fn pass_on(mut output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> String {
+fn pass_on(output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> String {
     let mut start = String::new();
-    let mut part = vec![0; 1 << 16];
-    let mut kept = 0;
-    // It goes on after the end, or a program that was set free would wait at a full pipe.
-    while let Ok(count @ 1..) = output.read(&mut part[kept..]) {
-        let length = kept + count;
-        let read = &part[..length];
-        // The last character can be there only in part.
-        let is_part = |rest: &&[u8]| str::from_utf8(rest).is_err_and(|error| error.error_len().is_none());
-        kept = read.utf8_chunks().last().map(|chunk| chunk.invalid()).filter(is_part).map_or(0, <[u8]>::len);
-        let text = String::from_utf8_lossy(&read[..length - kept]).into_owned();
-        part.copy_within(length - kept..length, 0);
+    let _ = pieces(output, |bytes| {
+        let text = String::from_utf8_lossy(bytes).into_owned();
         if start.is_empty() {
             start.clone_from(&text);
         }
         if !is_over.load(SeqCst) {
             tell(send, Event::Output { text });
         }
-    }
+    });
     start
+}
+
+/// Show even a partial line straight away, but never split a character between pieces.
+pub(super) fn pieces(mut output: impl Read, mut take: impl FnMut(&[u8])) -> std::io::Result<()> {
+    let mut part = vec![0; 1 << 16];
+    let mut kept = 0;
+    // It goes on after the end, or a program that was set free would wait at a full pipe.
+    loop {
+        let count = output.read(&mut part[kept..])?;
+        if count == 0 {
+            if kept != 0 {
+                take(&part[..kept]);
+            }
+            return Ok(());
+        }
+        let length = kept + count;
+        let read = &part[..length];
+        let is_part = |rest: &&[u8]| str::from_utf8(rest).is_err_and(|error| error.error_len().is_none());
+        kept = read.utf8_chunks().last().map(|chunk| chunk.invalid()).filter(is_part).map_or(0, <[u8]>::len);
+        take(&read[..length - kept]);
+        part.copy_within(length - kept..length, 0);
+    }
 }
 
 /// Whether this is what a Python without pytest says, a single line: `/usr/bin/python3: No module named pytest`.

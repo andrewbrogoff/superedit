@@ -483,8 +483,8 @@ The tests take the place of a debugged program, in the window and in the backend
 
 For Cargo, `read_cargo` uses [`cargo_tests`](../crates/backend/src/cargo_tests.rs) on the one pipe for both streams.
 Cargo prints the diagnostics itself and gives the names of the programs in JSON. `read` matches them to the headings above their tests.
-When a target's tests agree with its summary, the reader passes them on as `Event::Tests`. `finish` checks the exit code before the backend sends
-`TestNews::End`. If that code contradicts the results, `TestNews::Discard` takes them back.
+When a target's tests agree with its summary, the reader passes them on as `Event::Tests`. A target without a reliable count gets one row of its own.
+Only when every target was counted and the exit code agrees does the backend send `TestNews::End`.
 
 ## Inside the backend
 

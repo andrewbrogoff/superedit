@@ -41,7 +41,6 @@ pub struct CargoTests {
     docs: HashMap<String, Option<String>>,
     expected_docs: HashSet<String>,
     current: Option<Target>,
-    checked: Vec<String>,
     bytes: usize,
     cut: bool,
 }
@@ -54,14 +53,14 @@ struct Target {
 }
 
 /// Shows ordinary output and rendered compiler messages as they arrive. Keeps at most one target's raw report.
-/// Each target's results are provisional until [`CargoTests::finish`] checks Cargo's exit code.
+/// Each target stands on its own. Only [`CargoTests::finish`] can confirm the whole run.
 pub fn read(
     mut input: impl BufRead,
     mut show: impl FnMut(&str),
     mut completed: impl FnMut(&[TestResult]),
 ) -> CargoTests {
     let mut tests = CargoTests::default();
-    loop {
+    while tests.built.is_none() {
         let bytes = match read_line(&mut input, 1 << 20) {
             Ok(Some(Line::Whole(bytes))) => bytes,
             Ok(Some(Line::TooLong)) => {
@@ -79,7 +78,7 @@ pub fn read(
         if !text.ends_with('\n') || matches!(text, std::borrow::Cow::Owned(_)) {
             tests.cut = true;
         }
-        if tests.built.is_none() && text.starts_with('{') {
+        if text.starts_with('{') {
             let Ok(value) = serde_json::from_str::<Value>(&text) else {
                 tests.cut = true;
                 continue;
@@ -95,16 +94,41 @@ pub fn read(
             }
         } else {
             show(&text);
-            if tests.built == Some(true) && tests.reserve(bytes.len()) {
-                tests.line(&text, &mut completed);
+        }
+    }
+    let mut line = Vec::new();
+    let read = crate::test_run::pieces(input, |bytes| {
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            if tests.built != Some(true) || !tests.reserve(part.len()) {
+                break;
+            }
+            line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                match str::from_utf8(&line) {
+                    Ok(text) if line.len() <= 1 << 20 => tests.line(text, &mut completed),
+                    _ => tests.incomplete(),
+                }
+                line.clear();
             }
         }
+        show(&String::from_utf8_lossy(bytes));
+    });
+    if read.is_err() || !line.is_empty() || tests.cut {
+        tests.incomplete();
     }
     tests.end_target(&mut completed);
     tests
 }
 
 impl CargoTests {
+    fn incomplete(&mut self) {
+        if let Some(target) = self.current.take() {
+            self.report.unchecked.push(target.group);
+        } else {
+            self.cut = true;
+        }
+    }
+
     // Includes all artifacts, headings and test output, even for thousands of tiny targets.
     fn reserve(&mut self, count: usize) -> bool {
         self.bytes = self.bytes.saturating_add(count);
@@ -146,7 +170,7 @@ impl CargoTests {
 
     fn line(&mut self, text: &str, completed: &mut impl FnMut(&[TestResult])) {
         let line = text.trim_end();
-        // A test can itself have run Cargo and printed its headings.
+        // A test can itself have run Cargo. Ignore its headings until the FAILED summary.
         if let Some(target) = &mut self.current {
             if line == "failures:" {
                 target.in_failure = true;
@@ -188,14 +212,14 @@ impl CargoTests {
         let start = self.report.results.len();
         if target.parse(&mut self.report.results).is_some() {
             completed(&self.report.results[start..]);
-            self.checked.push(target.group);
+            self.report.complete = true;
         } else {
             self.report.results.truncate(start);
             self.report.unchecked.push(target.group);
         }
     }
 
-    /// A stopped run has no exit code. A contradiction with Cargo cannot be assigned to any one target.
+    /// Even if another target aborted, keep each target that gave a complete report.
     pub fn finish(mut self, exit: Option<i32>) -> Report {
         let report = &mut self.report;
         report.build_failed = self.built == Some(false);
@@ -206,12 +230,7 @@ impl CargoTests {
             }
         }
         let failed = report.results.iter().any(|case| case.outcome == TestOutcome::Failed);
-        if self.cut || exit != Some(if failed { 101 } else { 0 }) {
-            report.unchecked.extend(self.checked);
-            report.results.clear();
-        } else {
-            report.complete = !self.checked.is_empty() && report.unchecked.is_empty();
-        }
+        report.complete &= !self.cut && report.unchecked.is_empty() && exit == Some(if failed { 101 } else { 0 });
         self.report
     }
 }
@@ -255,23 +274,17 @@ impl Target {
         let mut passed = 0;
         let mut ignored = 0;
         let mut failures = HashMap::new();
-        let mut slow = HashSet::new();
         for _ in 0..count {
-            let (name, state) = loop {
-                let line = lines.next()?.strip_prefix("test ")?;
-                if let Some(result) = line.split_once(" ... ") {
-                    break result;
-                }
-                if !slow.insert(line.strip_suffix(" has been running for over 60 seconds")?) {
-                    return None;
-                }
-            };
+            // Slow-test warnings and output from child processes can fall between the rows.
+            let (name, state) = lines
+                .by_ref()
+                .take_while(|line| *line != "failures:")
+                .find_map(|line| line.strip_prefix("test ")?.split_once(" ... "))?;
             // Warnings and failure headings omit the mode printed on the result line.
             let name = match name.rsplit_once(" - ") {
                 Some((name, "should panic" | "compile" | "compile fail")) => name,
                 _ => name,
             };
-            slow.remove(name);
             if name.is_empty() || !names.insert(name) || results.len() == 50_000 || self.group.len() > 256 {
                 return None;
             }
@@ -298,9 +311,6 @@ impl Target {
                 message: state.strip_prefix("ignored, ").unwrap_or_default().into(),
                 place: None,
             });
-        }
-        if !slow.is_empty() {
-            return None;
         }
         let failed = failures.len();
         let status = if failed == 0 {

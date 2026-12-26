@@ -131,18 +131,18 @@ fn a_cut_report_another_harness_or_contradictions_are_not_counted() {
     }
     let failed = format!("{ARTIFACT}{FAIL}");
     assert!(parse(&failed, Some(101)).complete);
+    for (text, exit) in [(&good, None), (&good, Some(1)), (&good, Some(101)), (&failed, Some(0))] {
+        let report = parse(text, exit);
+        assert!(!report.complete && report.results.len() == 1);
+    }
     let longest = "x".repeat(256 - " · test unit".len());
     assert!(parse(&good.replace("my-package", &longest), Some(0)).passed());
     for (text, exit) in [
-        (good.clone(), None),
-        (good.clone(), Some(101)),
-        (failed.clone(), Some(0)),
         (failed.replace("---- one", "---- two"), Some(101)),
         (failed.replacen("failures:", "missing:", 1), Some(101)),
         (failed.replace("---- one", "noise\n---- one"), Some(101)),
         (good.replace("1 passed", "0 passed"), Some(101)),
         (good.replace("target/unit-123)", "target/unit-123"), Some(0)),
-        (good.clone(), Some(1)),
         (failed.replace("    one", "    two"), Some(101)),
         (good.replace("target/unit-123)", "other/unit-123)"), Some(0)),
         (good.replace("build-finished", "something"), Some(0)),
@@ -154,7 +154,6 @@ fn a_cut_report_another_harness_or_contradictions_are_not_counted() {
         (good.replace("0 filtered", "1 filtered"), Some(0)),
         (good.replace("0.00s", ""), Some(0)),
         (good.replace("test one", "test fake ... ok\ntest one"), Some(0)),
-        (good.replace("test one", "hello\ntest one"), Some(0)),
         (good.replace("... ok", "... unknown"), Some(0)),
         (good.replace("... ok", "... ok, really"), Some(0)),
         (good.replace("test one", "test "), Some(0)),
@@ -237,7 +236,11 @@ fn a_limit_does_not_stop_the_output() {
     let report =
         read(format!("{ARTIFACT}{PASS}{long}\nlast line\n").as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(!report.complete && report.results.is_empty());
-    assert!(shown.ends_with("[Long line omitted]\nlast line\n"));
+    assert!(shown.ends_with("last line\n"));
+    for (length, counted) in [(long.len() - 1, true), (long.len(), false)] {
+        let block = PASS.replace("test one", &format!("{}\ntest one", &long[..length]));
+        assert_eq!(parse(&format!("{ARTIFACT}{block}"), Some(0)).complete, counted);
+    }
 }
 
 #[test]
@@ -284,6 +287,9 @@ fn incomplete_input_still_shows_what_could_be_read() {
     let report = read(&broken[..], |line| shown += line, |_| {}).finish(Some(0));
     assert!(!report.passed() && report.results.is_empty());
     assert!(shown.ends_with("\u{fffd}\n"));
+    let cut = [good.as_bytes(), b"partial \xc3"].concat();
+    let report = read(&cut[..], |line| shown += line, |_| {}).finish(Some(0));
+    assert!(!report.complete && shown.ends_with("partial \u{fffd}"));
 
     struct Broken;
     impl io::Read for Broken {
@@ -342,11 +348,6 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
         let documentation = text.replace("should panic", mode);
         assert!(parse(&documentation, Some(0)).passed());
     }
-
-    for warning in ["unknown", "quick", "other"] {
-        let wrong = text.replace("slow has", &format!("{warning} has"));
-        assert!(!parse(&wrong, Some(0)).complete);
-    }
 }
 
 #[test]
@@ -392,8 +393,18 @@ fn cargo_shows_the_whole_warning() {
     fs::write(folder.join("Cargo.toml"), "[workspace]\n[package]\nname='warn'\nedition='2024'\n").unwrap();
     fs::write(folder.join("src/main.rs"), "fn main() { let mut unused = 1; }").unwrap();
     let (_, shown) = run(&folder);
-    assert!(shown.contains("warning: variable does not need to be mutable"), "{shown}");
-    assert!(shown.contains("generated 2 warnings") && shown.contains("cargo fix"), "{shown}");
+    fs::remove_dir_all(folder.join("target")).unwrap();
+    let plain = Command::new("cargo")
+        .current_dir(&folder)
+        .env("CARGO_TARGET_DIR", folder.join("target"))
+        .args(["test", "--workspace", "--no-fail-fast", "--color", "never"])
+        .output()
+        .unwrap();
+    let plain = String::from_utf8(plain.stderr).unwrap();
+    let warnings =
+        |text: &str| text.lines().filter(|line| line.starts_with("warning:")).map(str::to_owned).collect::<Vec<_>>();
+    assert!(plain.contains("generated 2 warnings") && plain.contains("cargo fix"), "{plain}");
+    assert_eq!(warnings(&shown), warnings(&plain));
 }
 
 #[test]
@@ -424,7 +435,7 @@ fn cargo_tells_each_target_in_order_and_captures_test_output() {
                 Event::Output { text } => {
                     if text.contains("test last ... ok") {
                         assert!(
-                            matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(first)] if first.name == "first"),
+                            matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(first), ..] if first.name == "first"),
                             "{shown} {news:?}"
                         );
                     }
@@ -441,17 +452,60 @@ fn cargo_tells_each_target_in_order_and_captures_test_output() {
         println!("test fake ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s");
         std::process::exit(0);
     }"#;
-    let news = run(fake);
-    assert!(
-        matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(first)] if first.name == "first"),
-        "{news:?}"
-    );
+    for broken in [fake, "#[test] fn last() { std::process::exit(1); }"] {
+        let news = run(broken);
+        assert!(
+            matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(first), TestNews::Found(1), TestNews::Result(last)] if first.name == "first" && last.name.is_empty() && last.outcome == Unreadable && last.group == "news · test last"),
+            "{news:?}"
+        );
+    }
     let news = run("#[test] fn last() {}");
     assert!(
         matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(_), TestNews::Found(1), TestNews::Result(last), TestNews::End] if last.name == "last"),
         "{news:?}"
     );
-    let news = run("#[test] fn last() { std::process::exit(1); }");
-    assert!(matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(_), TestNews::Discard]), "{news:?}");
     interface.end(end);
+}
+
+#[test]
+fn child_output_does_not_hide_a_test() {
+    let text = PASS.replace("test one", "hello\ntest one");
+    assert!(parse(&format!("{ARTIFACT}{text}"), Some(0)).passed());
+    for mode in ["compile", "compile fail"] {
+        let failed = FAIL.replace("one ...", &format!("one - {mode} ..."));
+        let report = parse(&format!("{ARTIFACT}{failed}"), Some(101));
+        assert!(report.complete);
+        assert_eq!(report.results[0].message, "why");
+    }
+}
+
+#[test]
+fn bad_bytes_or_an_unfinished_line_spoil_only_their_target() {
+    let lib = ARTIFACT.replace("\"unit\"", "\"unit\",\"doctest\":true").replace("[\"test\"]", "[\"lib\"]");
+    for broken in [&b"bad \xff\n"[..], b"cut"] {
+        let text = [format!("{lib}{PASS}   Doc-tests unit\n{PASS}").as_bytes(), broken].concat();
+        let report = read(&text[..], |_| {}, |_| {}).finish(Some(0));
+        assert!(!report.complete);
+        assert_eq!(report.results.len(), 1);
+        assert_eq!(report.unchecked, ["my-package · doc unit"]);
+    }
+}
+
+#[test]
+fn a_test_name_is_shown_before_the_test_ends() {
+    use std::io::Write;
+    use std::sync::mpsc;
+    let (input, mut output) = io::pipe().unwrap();
+    let (send, receive) = mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        read(BufReader::new(input), |text| send.send(text.to_owned()).unwrap(), |_| {}).finish(Some(0))
+    });
+    write!(output, "{ARTIFACT}running 1 test\ntest one ... ").unwrap();
+    let mut shown = String::new();
+    while !shown.ends_with("test one ... ") {
+        shown += &receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    }
+    output.write_all(PASS.split_once(" ... ").unwrap().1.as_bytes()).unwrap();
+    drop(output);
+    assert!(thread.join().unwrap().passed());
 }
