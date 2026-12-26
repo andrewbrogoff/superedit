@@ -85,8 +85,8 @@ impl Terminals {
 
     /// Reserve the number before the starter can ask to be registered.
     pub fn add(&mut self, id: u64, send: SyncSender<ToUi>) -> io::Result<Control> {
-        // A shell may have exited without Stop. This end only writes, so a read can only see EOF or WouldBlock.
-        self.0.retain(|_, worker| !matches!(worker.wake.read(&mut [0]), Ok(0)));
+        // A shell may have exited without Stop. Then nobody else holds this.
+        self.0.retain(|_, worker| Arc::strong_count(&worker.shared) > 1);
         if self.0.contains_key(&id) {
             return Err(Error::other("the terminal is already running"));
         }
@@ -210,14 +210,19 @@ impl Control {
     /// Use in the registration callback of `start`. Stop ends the wait too, and `start` asks `cancelled` after this.
     pub fn register(&mut self, leader: u32) -> io::Result<()> {
         let _ = self.send.send(ToUi::Event(Event::TerminalSession { id: self.id, leader }));
-        self.socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-        // Before Registered nothing else is sent. Unlike `read`, this goes on after the news that some program of ours has ended.
-        if let Err(error) = self.socket.read_exact(&mut [0])
-            && error.kind() != ErrorKind::UnexpectedEof
-        {
-            return Err(Error::other("the window did not register the terminal in ten seconds"));
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            // Zero is not allowed.
+            let rest = end.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+            self.socket.set_read_timeout(Some(rest))?;
+            // Before Registered nothing else is sent.
+            match self.socket.read(&mut [0]) {
+                Ok(_) => return self.socket.set_nonblocking(true),
+                // Some program of ours has ended, for example the starter, which waits no longer than this either.
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return Err(Error::other("the window did not register the terminal in ten seconds")),
+            }
         }
-        self.socket.set_nonblocking(true)
     }
 
     /// Serves the terminal until all of it is over, and says so. That finishes the registration even if the folder changed or the

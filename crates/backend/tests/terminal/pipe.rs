@@ -409,8 +409,11 @@ fn job_after_the_shell() {
 fn never_registered() {
     let mut window = Window::open("never-registered");
     let (id, _) = window.begin();
+    let start = Instant::now();
     let reason = "the window did not register the terminal in ten seconds".to_string();
     assert_eq!(window.interface.answer(id), Err(Failure::Failed(reason.clone())));
+    // The starter ends first. The ten seconds must not begin again then.
+    assert!(start.elapsed() < Duration::from_secs(19));
     assert_eq!(window.finish(id), (None, reason));
     assert!(!window.has_run());
     window.close();
@@ -561,15 +564,19 @@ fn link_in_place_of_the_folder() {
 fn too_early() {
     let mut window = Window::open("too-early");
     let (id, leader) = window.begin();
-    let signal =
-        |name| assert!(Command::new("kill").args(["-s", name, &leader.to_string()]).status().unwrap().success());
-    signal("STOP");
+    let signal = |name, to: &str| assert!(Command::new("kill").args(["-s", name, to]).status().unwrap().success());
+    // The news that some program has ended can reach the thread that waits for the window. That is no reason to give up.
+    #[cfg(target_os = "linux")]
+    for thread in fs::read_dir(format!("/proc/{}/task", window.backend.id())).unwrap() {
+        signal("CHLD", thread.unwrap().file_name().to_str().unwrap());
+    }
+    signal("STOP", &leader.to_string());
     window.tell(id, TerminalAction::Registered);
     window.tell(id, TerminalAction::Input(b"exit 9\n".to_vec()));
     // The answer shows that the input was dealt with.
     let path = text_of(&window.folder);
     assert!(window.interface.ask(Request::ReadDir { path }).is_ok());
-    signal("CONT");
+    signal("CONT", &leader.to_string());
     window.read_until(id, "R");
     window.tell(id, TerminalAction::Input(b"exit 3\n".to_vec()));
     assert_eq!(window.finish(id), ended(3));
