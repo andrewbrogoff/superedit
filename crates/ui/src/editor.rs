@@ -19,7 +19,7 @@ use crate::problems::{Mark, hints};
 use crate::theme::theme;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
-    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, WeakFocusHandle, Window, div,
+    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, Task, WeakFocusHandle, Window, div,
     prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
@@ -84,6 +84,8 @@ pub struct Editor {
     pub(crate) reported: BTreeMap<String, Option<u64>>,
     /// `None` as long as Git has not said it.
     pub(crate) changed_lines: Option<ChangedLines>,
+    /// Waits for the text to be reformatted. Dropping it means that nobody wants that any more.
+    pub(crate) reformatting: Option<Task<()>>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -156,6 +158,7 @@ impl Editor {
             follows_end: None,
             reported: BTreeMap::new(),
             changed_lines: None,
+            reformatting: None,
         };
         editor.parse(cx);
         editor

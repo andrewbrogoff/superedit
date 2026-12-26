@@ -1,4 +1,4 @@
-//! The same script for all real language servers that are asked questions, and then the traps of each. Ruff only finds problems.
+//! The same script for all real language servers that are asked questions, and then the traps of each. Ruff only finds problems and reformats.
 //!
 //! These servers must be installed; `ci/install-language-servers.sh` does it. A missing one fails the tests, because a
 //! skipped test would look like a passed one.

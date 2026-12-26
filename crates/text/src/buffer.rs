@@ -242,7 +242,7 @@ impl Buffer {
     /// Insertions at the same place keep their order. Selections move along with the text around them.
     pub fn edit(&mut self, edits: Vec<Edit>, group: Group) -> Result<Change, EditError> {
         let edits = self.check_edits(edits)?;
-        Ok(self.commit(edits, self.selections.clone(), group))
+        Ok(self.commit(edits, self.selections.clone(), group, false))
     }
 
     /// Like [`Buffer::edit`], but puts a caret behind each edit, as typing does. Redo brings these carets back.
@@ -250,7 +250,7 @@ impl Buffer {
     pub fn replace(&mut self, edits: Vec<Edit>, group: Group) -> Result<Change, EditError> {
         let edits = self.check_edits(edits)?;
         let carets = carets_behind(&edits);
-        Ok(self.commit(edits, carets, group))
+        Ok(self.commit(edits, carets, group, false))
     }
 
     /// Like [`Buffer::set_selections`] and then [`Buffer::edit`], as one step: undo brings back the selections from before both.
@@ -258,7 +258,7 @@ impl Buffer {
         let edits = self.check_edits(edits)?;
         let before = self.selections.clone();
         self.set_selections(selections)?;
-        let change = self.commit(edits, self.selections.clone(), Group::New);
+        let change = self.commit(edits, self.selections.clone(), Group::New, false);
         if !change.edits.is_empty() {
             self.undo.last_mut().expect("the edit made one").selections_before = before;
         }
@@ -397,11 +397,17 @@ impl Buffer {
     /// Makes edits that put a caret after each of them.
     pub(crate) fn type_over(&mut self, edits: Vec<Edit>, group: Group) -> Change {
         let carets = carets_behind(&edits);
-        self.commit(edits, carets, if self.burst_over { Group::New } else { group })
+        self.commit(edits, carets, if self.burst_over { Group::New } else { group }, false)
     }
 
-    /// Makes checked, sorted edits and records them for undo. `selections` are places in the old text.
-    pub(crate) fn commit(&mut self, mut edits: Vec<Edit>, selections: Vec<Selection>, group: Group) -> Change {
+    /// Makes checked, sorted edits and records them for undo. `selections` are places in the old text, and `grow` as [`follow`] says.
+    pub(crate) fn commit(
+        &mut self,
+        mut edits: Vec<Edit>,
+        selections: Vec<Selection>,
+        group: Group,
+        grow: bool,
+    ) -> Change {
         edits.retain(|edit| !edit.range.is_empty() || !edit.insert.is_empty());
         let removed = edits.iter().map(|edit| self.text.byte_slice(edit.range.clone()).to_string()).collect();
         let change = Change { before: self.version, after: self.version, edits, removed };
@@ -411,7 +417,7 @@ impl Buffer {
 
         let old_text = self.text.clone(); // Cheap: the two share their pieces.
         let selections_before = self.selections.clone();
-        let selections = follow(&selections, &change.edits);
+        let selections = follow(&selections, &change.edits, grow);
         let change = self.make(change, selections);
         let mut step = Step { change: change.clone(), selections_before, selections_after: self.selections.clone() };
         if group == Group::Join

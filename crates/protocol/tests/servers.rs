@@ -1,6 +1,6 @@
-//! Which language servers a file has. The tests of the backend show that each of them is really started.
+//! Which language servers a file has, and which one reformats it. The tests of the backend show that each of them is really started.
 
-use protocol::language_servers;
+use protocol::{formatter, language_servers};
 
 #[test]
 fn a_file_has_the_servers_of_its_language() {
@@ -17,5 +17,19 @@ fn a_file_has_the_servers_of_its_language() {
         ("", &[]),
     ] {
         assert_eq!(language_servers(path), servers, "{path}");
+    }
+}
+
+#[test]
+fn ruff_reformats_python_and_every_other_server_its_own_language() {
+    for (path, server) in [
+        ("a.py", Some("ruff")),
+        ("a.js", Some("tsc")),
+        ("a.rs", Some("rust-analyzer")),
+        ("a.c", Some("clangd")),
+        ("a.zig", Some("zls")),
+        ("notes.txt", None),
+    ] {
+        assert_eq!(formatter(path), server, "{path}");
     }
 }

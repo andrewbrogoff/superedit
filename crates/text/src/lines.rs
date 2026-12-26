@@ -185,7 +185,8 @@ impl Buffer {
             self.set_selections(selections)?;
             return self.edit(Vec::new(), Group::New);
         }
-        Ok(self.commit(edits, selections, Group::New))
+        // The sign at the end belongs to the line that is selected.
+        Ok(self.commit(edits, selections, Group::New, true))
     }
 
     /// The carets, each one line further down. In the last line they stay.

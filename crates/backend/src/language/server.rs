@@ -56,7 +56,7 @@ struct Running {
 /// What the server's two threads share: what we have heard about it, and what it was asked.
 #[derive(Default)]
 struct Health {
-    /// Whether it has answered a question or reported on a document. Ruff is never asked anything.
+    /// Whether it has answered a question or reported on a document. Ruff is seldom asked anything.
     has_answered: AtomicBool,
     /// Whether it ended by itself.
     has_ended: AtomicBool,

@@ -437,6 +437,9 @@ fn follow_file(buffer: &mut Buffer, text: &str) -> Change {
     let places: Vec<_> = buffer.selections().iter().map(|one| (place(one.anchor), place(one.head))).collect();
 
     let change = buffer.edit(vec![edit], Group::New).expect("no file larger than a document is ever read");
+    if changed.is_empty() {
+        return change; // The buffer has moved the carets already, and Redo will do the same.
+    }
 
     let moved = |(offset, point): (usize, Point)| {
         if offset >= changed.end {
