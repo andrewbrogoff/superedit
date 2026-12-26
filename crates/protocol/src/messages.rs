@@ -17,6 +17,13 @@ pub enum ToBackend {
         /// The document's path.
         path: String,
     },
+    /// A command for a terminal on this connection.
+    Terminal {
+        /// The number of the request that started it.
+        id: u64,
+        /// What to do with it.
+        action: TerminalAction,
+    },
     /// Something to do. The backend answers each request exactly once.
     Request {
         /// Chosen by the interface, and returned with the answer.
@@ -24,6 +31,15 @@ pub enum ToBackend {
         /// What to do.
         body: Request,
     },
+}
+
+/// A command that needs no answer of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TerminalAction {
+    /// The interface can now clean up if the backend dies.
+    Registered,
+    /// Cancel a start or end the whole session.
+    Stop,
 }
 
 /// A message from the backend to the interface.
@@ -98,6 +114,11 @@ pub enum Request {
     /// Stop the last [`GitRequest::Commit`], which can wait for a hook that hangs. Answered with `Done`, also if it is over already. The
     /// commit gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`, goes on.
     StopCommit,
+    /// Which programs would closing these terminals end?
+    Running {
+        /// The start request numbers.
+        terminals: Vec<u64>,
+    },
     /// Do something with the debugger.
     Debug(DebugRequest),
 }
@@ -183,6 +204,11 @@ pub enum Response {
         /// The changes, from top to bottom.
         changes: Vec<LineChange>,
     },
+    /// Programs besides the shell and its prompt helpers.
+    Running {
+        /// Terminal number and program name, without arguments.
+        programs: Vec<(u64, String)>,
+    },
     /// The functions being run, innermost first.
     Frames(Vec<Frame>),
     /// Variables, or the groups of variables ("scopes") of a frame.
@@ -261,6 +287,20 @@ pub enum Event {
     GroupEnded {
         /// The number of the group, which can soon belong to a stranger.
         group: u32,
+    },
+    /// The starter is waiting for registration before it can run the shell.
+    TerminalSession {
+        /// The start request number.
+        id: u64,
+        /// The starter's process number, also that of its session.
+        leader: u32,
+    },
+    /// Cleanup of one terminal has finished.
+    TerminalEnded {
+        /// The start request number.
+        id: u64,
+        /// Empty on success. Otherwise the error or the names of programs left running.
+        reason: String,
     },
     /// Where the debugger really put the breakpoints of one file.
     Breakpoints {

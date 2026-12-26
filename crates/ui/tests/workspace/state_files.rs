@@ -70,8 +70,10 @@ fn typing_does_not_wait_for_the_state_folder_but_the_end_of_the_window_does() {
         });
         screen.kill();
     });
-    // A window does not wait longer than that, however slow the disk is.
-    let has_waited = end.elapsed().as_secs() >= 5;
+    // A window does not wait longer than that, however slow the disk is. The rest is for a busy computer.
+    let waited = end.elapsed().as_secs();
+    assert!(waited < 20, "{waited} s");
+    let has_waited = waited >= 5;
     assert!(has_waited || fs::read_to_string(state_dir.join(MESSAGES)).unwrap().contains("a message"));
 }
 

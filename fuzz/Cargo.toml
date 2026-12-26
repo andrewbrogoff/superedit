@@ -62,6 +62,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "place"
+path = "fuzz_targets/place.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "printed"
 path = "fuzz_targets/printed.rs"
 test = false
@@ -88,6 +94,18 @@ doc = false
 [[bin]]
 name = "pyvenv_cfg"
 path = "fuzz_targets/pyvenv_cfg.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "terminal_process"
+path = "fuzz_targets/terminal_process.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "toolchains"
+path = "fuzz_targets/toolchains.rs"
 test = false
 doc = false
 

@@ -105,6 +105,8 @@ pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
     // How to end each tool politely.
     let mut endings: Vec<Box<dyn FnOnce()>> = Vec::new();
     let mut is_slow = false;
+    #[cfg(unix)]
+    let mut terminals = backend::terminal::Terminals::default();
     for tool in env::var(TOOLS).unwrap().split_whitespace() {
         match tool {
             "polite" | "stubborn" => {
@@ -133,7 +135,7 @@ pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
                 let (send, messages) = mpsc::sync_channel(100);
                 thread::spawn(move || messages.into_iter().for_each(drop));
                 let folder = env::current_dir().unwrap();
-                let client = lsp::Client::start(tool, &command(tool, &[]), &folder, &vec![], send).unwrap();
+                let client = lsp::Client::start(tool, &command(tool, &[]), &folder, &vec![], None, send).unwrap();
                 endings.push(Box::new(|| client.stop()));
             }
             "flood" => {
@@ -143,6 +145,8 @@ pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
                 }
             }
             "nonsense" => println!("This is not a message."),
+            #[cfg(unix)]
+            "shells" | "pending" => crate::terminals::start(&mut terminals, tool, output.clone()),
             "terminal" => {}
             "slow" => is_slow = true,
             // A program was debugged, and has ended. Its number is that of a tool of ours, or the one after the colon.
@@ -158,7 +162,12 @@ pub fn backend_with_tools(input: Stdin, output: Output) -> io::Result<()> {
             }
         }
     }
-    let result = backend::run(input, output.clone());
+    let result = backend::run_with_terminals(
+        input,
+        output.clone(),
+        #[cfg(unix)]
+        terminals,
+    );
     endings.into_iter().for_each(|end| end());
     if is_slow {
         // The interface no longer listens. That must not stop the rest of the work.
@@ -221,6 +230,10 @@ fn start_tool(name: &str, in_its_own_group: bool) -> (u32, ChildStdin) {
 
 /// The polite tool ends when its input does. All others go on until someone kills them.
 pub fn tool(name: &str) {
+    #[cfg(unix)]
+    if name == "detached" {
+        nix::unistd::setsid().unwrap();
+    }
     let mut test = report(name);
     match name {
         "polite" => {
