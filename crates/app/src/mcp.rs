@@ -4,14 +4,14 @@
 //! An agent can ask only about that one folder, and only as long as the user trusts it. Nothing here can give that trust.
 //!
 //! One thread reads the messages, so that a call can be cancelled while others wait. Another one answers the calls in their order.
+//! If it cannot write any more, the program ends, whatever the other thread waits for.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
-use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use ui::{is_trusted, real_folder};
 
@@ -42,27 +42,66 @@ struct Message {
     params: Value,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
 enum Id {
-    Number(serde_json::Number),
+    /// Larger ones and fractions are refused, because two of them can look the same to us.
+    Number(i64),
     Text(String),
+}
+
+/// The calls that still get an answer. The first one stays here while it is worked on, so that it can be cancelled too.
+#[derive(Default)]
+struct Calls {
+    waiting: Mutex<Waiting>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Waiting {
+    ids: VecDeque<Id>,
+    /// No more calls will come.
+    is_over: bool,
+}
+
+impl Calls {
+    fn lock(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().expect("no code panics while holding this lock")
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Waiting)) {
+        change(&mut self.lock());
+        self.changed.notify_one();
+    }
+
+    /// Waits for a call. `None` if all are answered and no more will come.
+    fn first(&self) -> Option<Id> {
+        let is_idle = |waiting: &mut Waiting| waiting.ids.is_empty() && !waiting.is_over;
+        let waiting = self.changed.wait_while(self.lock(), is_idle);
+        waiting.expect("no code panics while holding this lock").ids.front().cloned()
+    }
+
+    /// Takes out the first call. Returns whether it is still this one, and was not cancelled.
+    fn finish(&self, id: &Id) -> bool {
+        self.lock().ids.pop_front_if(|first| first == id).is_some()
+    }
 }
 
 /// Answers an agent that works in `folder`, until our standard input ends.
 pub fn serve_agent(folder: &Path, state_dir: &Path) -> io::Result<()> {
     let folder = real_folder(folder);
-    let waiting = Mutex::new(HashSet::new());
-    let (calls, received) = sync_channel(MAX_WAITING);
-    thread::scope(|scope| {
-        let answering = scope.spawn(|| answer_calls(received, &waiting, &folder, state_dir));
-        read_messages(calls, &waiting)?;
-        answering.join().expect("a crashed thread has ended the program")
-    })
+    let calls = Arc::new(Calls::default());
+    let received = Arc::clone(&calls);
+    let reader = thread::Builder::new().spawn(move || {
+        let result = read_messages(&received);
+        received.change(|waiting| waiting.is_over = true);
+        result
+    })?;
+    answer_calls(&calls, &folder, state_dir)?;
+    reader.join().expect("a crashed thread has ended the program")
 }
 
-/// `waiting` has the calls that still get an answer.
-fn read_messages(calls: SyncSender<Id>, waiting: &Mutex<HashSet<Id>>) -> io::Result<()> {
+fn read_messages(calls: &Calls) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut line = Vec::new();
     loop {
@@ -77,7 +116,7 @@ fn read_messages(calls: SyncSender<Id>, waiting: &Mutex<HashSet<Id>>) -> io::Res
             continue;
         }
         match serde_json::from_slice(&line) {
-            Ok(message) => receive(message, &calls, waiting)?,
+            Ok(message) => receive(message, calls)?,
             Err(error) => {
                 refuse(None, if error.is_data() { INVALID_REQUEST } else { NOT_JSON }, &error.to_string())?;
             }
@@ -85,16 +124,20 @@ fn read_messages(calls: SyncSender<Id>, waiting: &Mutex<HashSet<Id>>) -> io::Res
     }
 }
 
-fn receive(message: Message, calls: &SyncSender<Id>, waiting: &Mutex<HashSet<Id>>) -> io::Result<()> {
+fn receive(message: Message, calls: &Calls) -> io::Result<()> {
     let Message { id, method, params } = message;
     let Some(id) = id else {
         if method == "notifications/cancelled"
             && let Ok(id) = Id::deserialize(&params["requestId"])
         {
-            waiting.lock().unwrap().remove(&id);
+            calls.change(|waiting| waiting.ids.retain(|waiting| *waiting != id));
         }
         return Ok(());
     };
+    if calls.lock().ids.contains(&id) {
+        // With the id, this would look like the answer to the first call.
+        return refuse(None, INVALID_REQUEST, "A call with the same id is still waiting");
+    }
     match method.as_str() {
         "initialize" => {
             let server = json!({ "name": "superedit", "version": env!("CARGO_PKG_VERSION") });
@@ -103,15 +146,11 @@ fn receive(message: Message, calls: &SyncSender<Id>, waiting: &Mutex<HashSet<Id>
         "ping" => answer(&id, json!({})),
         "tools/list" => answer(&id, json!({ "tools": tools() })),
         "tools/call" if params["name"] != "folder" => refuse(Some(&id), INVALID_PARAMETERS, "There is no such tool"),
+        "tools/call" if calls.lock().ids.len() == MAX_WAITING => {
+            refuse(Some(&id), BUSY, "Too many calls are waiting. Try again")
+        }
         "tools/call" => {
-            if !waiting.lock().unwrap().insert(id.clone()) {
-                // With the id, this would look like the answer to the first call.
-                return refuse(None, INVALID_REQUEST, "A call with the same id is still waiting");
-            }
-            if calls.try_send(id.clone()).is_err() {
-                waiting.lock().unwrap().remove(&id);
-                return refuse(Some(&id), BUSY, "Too many calls are waiting. Try again");
-            }
+            calls.change(|waiting| waiting.ids.push_back(id));
             Ok(())
         }
         _ => refuse(Some(&id), UNKNOWN_METHOD, "There is no such method"),
@@ -128,12 +167,12 @@ fn tools() -> Value {
     }])
 }
 
-fn answer_calls(calls: Receiver<Id>, waiting: &Mutex<HashSet<Id>>, folder: &Path, state_dir: &Path) -> io::Result<()> {
-    for id in calls {
+fn answer_calls(calls: &Calls, folder: &Path, state_dir: &Path) -> io::Result<()> {
+    while let Some(id) = calls.first() {
         // The user can take the trust back at any time.
         let is_trusted = is_trusted(state_dir, folder);
         let text = if is_trusted { folder.display().to_string() } else { NOT_TRUSTED.into() };
-        if waiting.lock().unwrap().remove(&id) {
+        if calls.finish(&id) {
             answer(&id, json!({ "content": [{ "type": "text", "text": text }], "isError": !is_trusted }))?;
         }
     }

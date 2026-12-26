@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Nothing takes this long, so a hang fails a test and does not block it.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -200,6 +200,14 @@ fn the_folder_can_be_an_argument() {
     let mut agent = Agent::start(project.superedit().arg(place).current_dir(&project.home));
     agent.call("a");
     assert_eq!(agent.next(), tool_answer("a", project.folder.to_str().unwrap(), false));
+
+    fs::rename(&project.folder, project.home.join("moved")).unwrap();
+    agent.call("gone");
+    assert_eq!(agent.next(), tool_answer("gone", NOT_TRUSTED, true));
+    fs::write(&project.folder, "a file").unwrap();
+    agent.call("file");
+    assert_eq!(agent.next(), tool_answer("file", NOT_TRUSTED, true));
+    assert!(agent.end().is_empty());
 }
 
 /// While the file with the user's answers is locked, no call can be answered. So the test knows which ones wait.
@@ -220,8 +228,11 @@ fn waiting_calls_are_answered_in_order_unless_they_are_cancelled() {
     agent.cancel(9);
     agent.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled" }));
     agent.call(4);
-    let refusal = agent.next();
-    assert_eq!((&refusal["error"]["code"], refusal.get("id")), (&json!(-32600), None), "{refusal}");
+    agent.send(json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" }));
+    for _ in 0..2 {
+        let refusal = agent.next();
+        assert_eq!((&refusal["error"]["code"], refusal.get("id")), (&json!(-32600), None), "{refusal}");
+    }
     agent.is_read();
     lock.unlock().unwrap();
 
@@ -238,21 +249,39 @@ fn a_flood_of_calls_is_refused_and_each_gets_one_answer() {
     let lock = File::open(project.answers()).unwrap();
     lock.lock().unwrap();
     let mut agent = project.agent();
-    // 128 wait, and one more may be on its way already.
-    for id in 0..130 {
+    // A cancelled call takes no place from the others.
+    for id in 0..200 {
+        agent.call(id);
+        agent.cancel(id);
+    }
+    for id in 0..129 {
         agent.call(id);
     }
     let refusal = agent.next();
     assert_eq!(refusal["error"]["code"], -32000, "{refusal}");
     lock.unlock().unwrap();
-    let refused = refusal["id"].as_u64().unwrap();
-    let mut ids = vec![refused];
-    ids.extend((1..130).map(|_| agent.next()["id"].as_u64().unwrap()));
-    ids.sort_unstable();
-    assert_eq!(ids, Vec::from_iter(0..130));
+    assert_eq!(refusal["id"], 128);
+    for id in 0..128 {
+        assert_eq!(agent.next()["id"], id);
+    }
 
-    agent.call(refused);
-    assert_eq!(agent.end(), [tool_answer(refused, project.folder.to_str().unwrap(), false)]);
+    agent.call(128);
+    assert_eq!(agent.end(), [tool_answer(128, project.folder.to_str().unwrap(), false)]);
+}
+
+/// Its input may stay open, for example because another program has it too.
+#[test]
+fn superedit_ends_when_nobody_reads_its_answers() {
+    let project = Project::new("mcp-deaf");
+    let mut superedit = project.superedit().stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    drop(superedit.stdout.take());
+    let mut input = superedit.stdin.take().unwrap();
+    writeln!(input, r#"{{"id":1,"method":"tools/call","params":{{"name":"folder"}}}}"#).unwrap();
+    let start = Instant::now();
+    while superedit.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < LIMIT, "superedit still runs");
+        thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]
@@ -273,6 +302,7 @@ fn what_makes_no_sense_is_refused_and_the_next_message_still_works() {
     refuses("[]", -32600, None);
     refuses(r#"{"id":1}"#, -32600, None);
     refuses(r#"{"id":[1],"method":"ping"}"#, -32600, None);
+    refuses(r#"{"id":18446744073709551616,"method":"ping"}"#, -32600, None);
     refuses(&filled(limit), -32600, None);
     refuses(&filled(3 * limit), -32600, None);
     // Newer agents ask this first. The refusal tells them which version of the protocol to use.
