@@ -103,5 +103,11 @@ path = "fuzz_targets/terminal_process.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "terminal_flow"
+path = "fuzz_targets/terminal_flow.rs"
+test = false
+doc = false
+
 # Fuzzing needs special compiler settings, so it stays out of the main workspace.
 [workspace]

@@ -2,12 +2,14 @@
 //! directory and wait for registration before any code from the project runs. The worker reads through `unix`.
 
 mod control;
+mod flow;
 mod process;
 mod session;
 mod unix;
 
 pub use alacritty_terminal::event::WindowSize;
 pub use control::{Control, Terminals};
+pub use flow::{Flow, MOST_IN_PIECE};
 pub use session::{SWEEP, Session, end_sessions};
 pub use unix::{Activity, Terminal};
 

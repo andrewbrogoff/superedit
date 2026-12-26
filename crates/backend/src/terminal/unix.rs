@@ -3,7 +3,7 @@
 
 use super::{READY, Session, WindowSize, end_sessions, wait_until_ready};
 use alacritty_terminal::tty::{self, ToWinsize};
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{Errno, retry_on_intr};
 use rustix::process::{Pid, WaitId, WaitIdOptions, WaitIdStatus, waitid};
 use rustix::termios::tcsetwinsize;
@@ -12,6 +12,7 @@ use std::io::{self, Error, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::thread;
+use std::time::Duration;
 
 /// The settings of a shell can start another one in its place, for example bash can start fish. That is still a shell without work.
 const SHELLS: [&str; 14] =
@@ -88,10 +89,19 @@ impl Terminal {
     }
 
     /// End all jobs before reporting that the terminal ended. Keep the device for any last output.
-    pub fn stop(&mut self) -> io::Result<Vec<String>> {
-        let left = end_sessions(self.session.as_slice())?;
-        self.session = None;
-        Ok(left)
+    /// A job can only save something and go if its output is read meanwhile. So `pause` gets the terminal and the time to spend on that.
+    pub fn stop(&mut self, mut pause: impl FnMut(&mut Self, Duration)) -> io::Result<Vec<String>> {
+        let session = self.session.take();
+        let left = end_sessions(session.as_slice(), |time| pause(self, time));
+        if left.is_err() {
+            self.session = session;
+        }
+        left
+    }
+
+    /// Whether the end of the output was read. Then there will be no more.
+    pub fn is_drained(&self) -> bool {
+        self.remaining.is_empty()
     }
 
     pub(super) fn go(&self) -> io::Result<()> {
@@ -108,13 +118,21 @@ impl Terminal {
     /// Change the size and have the kernel tell the foreground program.
     pub fn resize(&self, size: WindowSize) -> io::Result<()> {
         check_size(size)?;
-        // Alacritty's on_resize exits the entire backend if the ioctl fails.
-        Ok(tcsetwinsize(self.device().file(), size.to_winsize())?)
+        // Alacritty's on_resize exits the entire backend if the ioctl fails. It can fail once the program has gone, and then nobody
+        // needs the size.
+        let _ = tcsetwinsize(self.device().file(), size.to_winsize());
+        Ok(())
     }
 
-    /// Wait for work. An empty output buffer pauses reads without blocking input or control.
-    /// Stop calling after both a zero read and an exit. A hangup alone does not mean the buffer is empty.
-    pub fn wait(&mut self, control: &UnixStream, output: &mut [u8], input: &[u8]) -> io::Result<Activity> {
+    /// Wait for work, but no longer than `limit`. An empty output buffer pauses reads without blocking input or control.
+    /// Without a limit, stop calling after both a zero read and an exit. A hangup alone does not mean the buffer is empty.
+    pub fn wait(
+        &mut self,
+        control: Option<&UnixStream>,
+        output: &mut [u8],
+        input: &[u8],
+        limit: Option<Duration>,
+    ) -> io::Result<Activity> {
         let mut interest = self.remaining;
         if output.is_empty() {
             interest.remove(PollFlags::IN);
@@ -122,7 +140,7 @@ impl Terminal {
         if input.is_empty() {
             interest.remove(PollFlags::OUT);
         }
-        let (control, exited, mut events) = self.poll(control, interest)?;
+        let (control, exited, mut events) = self.poll(control, interest, limit)?;
         let mut activity = Activity { control, ..Activity::default() };
         if exited {
             self.exit = None;
@@ -164,20 +182,29 @@ impl Terminal {
         Ok(activity)
     }
 
-    fn poll(&self, control: &UnixStream, interest: PollFlags) -> io::Result<(bool, bool, PollFlags)> {
+    fn poll(
+        &self,
+        control: Option<&UnixStream>,
+        interest: PollFlags,
+        limit: Option<Duration>,
+    ) -> io::Result<(bool, bool, PollFlags)> {
+        let limit = limit.map(Timespec::try_from).transpose().map_err(Error::other)?;
         // Even with no interest, a hung-up descriptor would wake us on every call.
         let mut descriptors = Vec::with_capacity(3);
-        descriptors.push(PollFd::new(control, PollFlags::IN));
+        if let Some(control) = control {
+            descriptors.push(PollFd::new(control, PollFlags::IN));
+        }
         if let Some(exit) = &self.exit {
             descriptors.push(PollFd::new(exit, PollFlags::IN));
         }
         if !interest.is_empty() {
             descriptors.push(PollFd::new(self.device().file(), interest));
         }
-        retry_on_intr(|| poll(&mut descriptors, None))?;
-        let events = if interest.is_empty() { PollFlags::empty() } else { descriptors.pop().unwrap().revents() };
-        let exited = descriptors.get(1).is_some_and(|exit| !exit.revents().is_empty());
-        Ok((!descriptors[0].revents().is_empty(), exited, events))
+        retry_on_intr(|| poll(&mut descriptors, limit.as_ref()))?;
+        let mut last =
+            |is_there: bool| if is_there { descriptors.pop().unwrap().revents() } else { PollFlags::empty() };
+        let (events, exit, control) = (last(!interest.is_empty()), last(self.exit.is_some()), last(control.is_some()));
+        Ok((!control.is_empty(), !exit.is_empty(), events))
     }
 }
 
@@ -187,7 +214,7 @@ impl Drop for Terminal {
         let device = self.device.take();
         let session = self.session.take();
         thread::spawn(move || {
-            let _ = end_sessions(session.as_slice());
+            let _ = end_sessions(session.as_slice(), thread::sleep);
             #[cfg(target_os = "macos")]
             if let Some(device) = &device {
                 // macOS may hold the last close of the slave until the master takes the pending output.

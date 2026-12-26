@@ -110,7 +110,7 @@ impl Groups {
     #[cfg(unix)]
     pub fn end_terminals(&self) {
         let sessions = std::mem::take(&mut self.0.lock().expect(NEVER_POISONED).terminals);
-        match backend::terminal::end_sessions(&sessions.into_values().collect::<Vec<_>>()) {
+        match backend::terminal::end_sessions(&sessions.into_values().collect::<Vec<_>>(), std::thread::sleep) {
             Ok(left) if left.is_empty() => {}
             Ok(left) => drop(writeln!(io::stderr(), "Still running in the terminal: {}", left.join(", "))),
             Err(error) => drop(writeln!(io::stderr(), "Cannot check the terminal: {error}")),

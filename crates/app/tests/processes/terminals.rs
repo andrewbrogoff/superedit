@@ -5,6 +5,7 @@ use backend::terminal::{self, Session, Terminals, WindowSize};
 use protocol::{Event, Request, Response, TerminalAction, ToBackend, ToUi, ToolCommand};
 use std::io;
 use std::os::unix::net::UnixStream;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -19,8 +20,17 @@ pub fn start(terminals: &mut Terminals, tool: &str, output: impl Fn(&ToUi) -> io
         }
     }
     for id in 1..=if pending { 1 } else { 2 } {
-        let mut commands = terminals.add(id).unwrap();
+        let (send, messages) = mpsc::sync_channel(0);
+        let mut commands = terminals.add(id, send).unwrap();
         let output = output.clone();
+        thread::spawn(move || {
+            for message in messages {
+                let _ = output(&message);
+                if pending && matches!(message, ToUi::Event(Event::TerminalSession { .. })) {
+                    drop(roles::report("waiting"));
+                }
+            }
+        });
         thread::spawn(move || {
             let root = env::current_dir().unwrap();
             let script = if pending {
@@ -43,26 +53,19 @@ pub fn start(terminals: &mut Terminals, tool: &str, output: impl Fn(&ToUi) -> io
             let program = env::current_exe().unwrap().to_str().unwrap().to_owned();
             let shell = ToolCommand { program: "/bin/sh".into(), args: vec!["-c".into(), script.into(), program] };
             let launch = if id == 2 { terminal::Launch::Program(shell) } else { terminal::Launch::Shell(shell) };
-            let mut result = terminal::start(&root, &root, launch, Default::default(), SIZE, |leader| {
-                commands.register(leader, |message| {
-                    output(message)?;
-                    if pending {
-                        drop(roles::report("waiting"));
-                    }
-                    Ok(())
-                })
-            });
+            let mut result =
+                terminal::start(&root, &root, launch, Default::default(), SIZE, |leader| commands.register(leader));
             if pending {
                 assert!(result.is_err());
             } else if id == 1 {
                 let terminal = result.as_mut().unwrap();
                 let (reader, _writer) = UnixStream::pair().unwrap();
                 let mut byte = [0];
-                while terminal.wait(&reader, &mut byte, &[]).unwrap().read.is_none() {}
+                while terminal.wait(Some(&reader), &mut byte, &[], None).unwrap().read.is_none() {}
                 assert_eq!(byte, [b'R']);
-                while terminal.wait(&reader, &mut [], b"\n").unwrap().written == 0 {}
+                while terminal.wait(Some(&reader), &mut [], b"\n", None).unwrap().written == 0 {}
             }
-            let _ = output(&ToUi::Event(commands.run(result)));
+            commands.run(result);
         });
     }
 }
@@ -146,7 +149,7 @@ fn stop_one() {
     assert_eq!(programs[0].0, 1);
     assert_eq!(programs[1].0, 2);
     editor.send(ToBackend::Terminal { id: 1, action: TerminalAction::Stop });
-    editor.wait_for(|event| matches!(event, Event::TerminalEnded { id: 1, reason } if reason.is_empty()));
+    editor.wait_for(|event| matches!(event, Event::TerminalEnded { id: 1, reason, .. } if reason.is_empty()));
     jobs.into_iter().for_each(Witness::wait_until_gone);
     assert_eq!(editor.ask(list), Ok(Response::Running { programs: programs[1..].to_vec() }));
     assert!(detached.is_there() && sibling.is_there());
@@ -157,7 +160,7 @@ fn stop_one() {
             .any(|line| { line.split_whitespace().next() == Some(&backend.process) && line.contains("rust-analyzer") })
     );
     sibling.kill();
-    editor.wait_for(|event| matches!(event, Event::TerminalEnded { id: 2, reason } if reason.is_empty()));
+    editor.wait_for(|event| matches!(event, Event::TerminalEnded { id: 2, reason, .. } if reason.is_empty()));
     editor.end();
     sibling.wait_until_gone();
     backend.wait_until_gone();

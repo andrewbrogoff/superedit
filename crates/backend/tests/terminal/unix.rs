@@ -63,6 +63,10 @@ pub fn run() {
     end.recv_timeout(PATIENCE).expect("terminal tests did not finish");
 }
 
+fn sleep(_: &mut Terminal, time: Duration) {
+    thread::sleep(time);
+}
+
 fn open_files() -> usize {
     fs::read_dir("/dev/fd").unwrap().count()
 }
@@ -168,7 +172,7 @@ impl Session {
 
     fn advance(&mut self, capacity: usize, input: &mut &[u8]) -> Activity {
         let mut bytes = [0; 8192];
-        let activity = self.terminal.wait(&self.control, &mut bytes[..capacity], input).unwrap();
+        let activity = self.terminal.wait(Some(&self.control), &mut bytes[..capacity], input, None).unwrap();
         *input = &input[activity.written..];
         if let Some(count) = activity.read {
             assert!(!self.end);
@@ -184,9 +188,10 @@ impl Session {
 
     fn finish(&mut self, mut input: &[u8], code: i32) {
         while !self.end || self.code.is_none() {
+            assert_eq!(self.terminal.is_drained(), self.end);
             assert!(!self.advance(8192, &mut input).control);
         }
-        assert!(input.is_empty());
+        assert!(input.is_empty() && self.terminal.is_drained());
         assert_eq!(self.code, Some(code));
     }
 }
@@ -414,7 +419,7 @@ fn suspended_job(root: &Path) {
     );
     let pid = Pid::from_raw(session.terminal.leader() as i32).unwrap();
     waitid(WaitId::Pid(pid), WaitIdOptions::STOPPED).unwrap();
-    assert!(session.terminal.stop().unwrap().is_empty());
+    assert!(session.terminal.stop(sleep).unwrap().is_empty());
     // The HUP handler must have run and its new child must have gone too.
     let late = fs::read_to_string(root.join("saved")).unwrap();
     let status = Command::new("/bin/ps").args(["-p", late.trim(), "-o", "state="]).output().unwrap();
@@ -459,7 +464,7 @@ fn direct_program(root: &Path) {
         thread::yield_now();
     }
     let start = Instant::now();
-    assert!(terminal.stop().unwrap().is_empty());
+    assert!(terminal.stop(sleep).unwrap().is_empty());
     assert!(start.elapsed() < Duration::from_secs(5), "the program did not end in time");
 }
 
@@ -485,14 +490,14 @@ fn no_list_at_the_first_key(root: &Path) {
         session.advance(1, &mut &[][..]);
     }
     let (files, limit) = use_up_descriptors();
-    let key = session.terminal.wait(&session.control, &mut [], b"\n");
+    let key = session.terminal.wait(Some(&session.control), &mut [], b"\n", None);
     drop(files);
     setrlimit(Resource::Nofile, limit).unwrap();
     assert_eq!(key.unwrap().written, 1);
     session.advance(0, &mut &b"\n"[..]);
     // Until it has started, it can still have the name of the shell.
     assert_eq!(session.terminal.programs().unwrap().len(), 1);
-    assert!(session.terminal.stop().unwrap().is_empty());
+    assert!(session.terminal.stop(sleep).unwrap().is_empty());
 }
 
 /// Leaves enough for the folder `/proc`, but not for a file in it. Whoever drops the files sets the limit back too.
@@ -514,14 +519,14 @@ fn no_descriptors(root: &Path) {
         session.advance(1, &mut &[][..]);
     }
     let (files, limit) = use_up_descriptors();
-    let result = session.terminal.stop();
+    let result = session.terminal.stop(sleep);
     // Keep the next sweep from sending HUP for its first 400 ms.
     let start = Instant::now();
     let release = thread::spawn(move || {
         thread::sleep(Duration::from_millis(400));
         drop(files);
     });
-    let retry = session.terminal.stop();
+    let retry = session.terminal.stop(sleep);
     let elapsed = start.elapsed();
     release.join().unwrap();
     setrlimit(Resource::Nofile, limit).unwrap();
@@ -544,7 +549,7 @@ fn many_jobs(root: &Path) {
     while session.output.is_empty() {
         session.advance(1, &mut &[][..]);
     }
-    assert!(session.terminal.stop().unwrap().is_empty());
+    assert!(session.terminal.stop(sleep).unwrap().is_empty());
 }
 
 fn wrong_identity(root: &Path) {
@@ -554,7 +559,7 @@ fn wrong_identity(root: &Path) {
     }
     let mut old = backend::terminal::Session::record(session.terminal.leader(), std::process::id()).unwrap();
     old.start = "an earlier process".into();
-    assert!(backend::terminal::end_sessions(&[old]).unwrap().is_empty());
+    assert!(backend::terminal::end_sessions(&[old], thread::sleep).unwrap().is_empty());
     session.finish(b"\n", 0);
     assert!(session.output.ends_with(b"saved"));
 }
