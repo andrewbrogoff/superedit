@@ -347,15 +347,15 @@ fn the_signs_of_ten_thousand_tests_do_not_slow_scrolling_down() {
         iter::once("import test from 'node:test';\n".into()).chain(tests).collect::<String>()
     };
     let mut without = Duration::ZERO;
-    for (file, name, text) in [
-        ("test_a.py", "help", python("help")),
-        ("test_a.py", "test", python("test")),
-        ("test_a.js", "help", node("help")),
-        ("test_a.js", "test", node("test")),
+    for (project, file, name, text) in [
+        ("pytest.ini", "test_a.py", "help", python("help")),
+        ("pytest.ini", "test_a.py", "test", python("test")),
+        ("package.json", "test_a.js", "help", node("help")),
+        ("package.json", "test_a.js", "test", node("test")),
     ] {
-        let fake = Fake::with_files(&[(file, &text)]);
+        let fake = Fake::with_files(&[(project, ""), (file, &text)]);
         let mut opened = open(&fake, &empty_folder("speed"));
-        for key in ["down", "enter", "shift-f10"] {
+        for key in ["down", "down", "enter", "shift-f10"] {
             time_of(&[key], &fake, &mut opened);
         }
         fake.send(Event::DebugStarted { pid: None });

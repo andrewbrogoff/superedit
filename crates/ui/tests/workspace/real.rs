@@ -481,9 +481,10 @@ fn a_part_of_the_tests_runs_with_node() {
     story.sees("button:Run prices (in $)").screen.click("button:Run prices (in $)");
     story.sees("button:prices (in $): 1 failed, 1 passed. Run again").sees("cross before all");
     assert!(story.screen.sees("button:Run total"), "only what ran has a result");
+    story.until("the end", |screen| !screen.sees("why:Running: 1 failed, 1 passed · prices (in $)"));
 
     story.screen.press("down down down ctrl-shift-f10");
-    story.sees("tick before all").sees("button:prices (in $) > total: passed. Run again");
+    story.sees("button:prices (in $) > total: passed. Run again").sees("tick before all");
     assert!(story.screen.sees("button:Run prices (in $) > of [1]") && story.screen.sees("button:Run total"));
     story.screen.press("down down down ctrl-shift-f10").click("button:Run the whole file");
     story.sees("button:total: passed. Run again").sees("test:[shop].test.js: 1 failed, 3 passed");
