@@ -168,7 +168,11 @@ fn a_cut_report_another_harness_or_contradictions_are_not_counted() {
         (good.replace("0 filtered", "1 filtered"), Some(0)),
         (good.replace("0.00s", ""), Some(0)),
         (good.replace("test one", "test fake ... ok\ntest one"), Some(0)),
-        (good.replace("... ok", "... unknown"), Some(0)),
+        // Nothing but the word itself is wrong here.
+        (
+            good.replace("... ok", "... unknown").replace("1 passed", "0 passed").replace("0 ignored", "1 ignored"),
+            Some(0),
+        ),
         (good.replace("... ok", "... ok, really"), Some(0)),
         (good.replace("test one", "test "), Some(0)),
         (good.replace("1 test\n", "2 tests\ntest one ... ok\n").replace("1 passed", "2 passed"), Some(0)),
