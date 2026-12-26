@@ -204,8 +204,8 @@ fn documentation(answer: Value) -> Result<Response, Refusal> {
     };
     let text = |content| match content {
         Content::Code { value, .. } => value,
-        Content::Text { kind, value } => without_markup(&value, kind.as_deref() == Some("plaintext")),
-        Content::Plain(value) => without_markup(&value, false),
+        Content::Text { kind, value } if kind.as_deref() == Some("plaintext") => without_long_lines(&value),
+        Content::Text { value, .. } | Content::Plain(value) => without_markup(&value),
     };
     let texts: Vec<_> = contents.into_iter().map(text).collect();
     // The first line can be code that is indented.
@@ -217,36 +217,41 @@ fn documentation(answer: Value) -> Result<Response, Refusal> {
     Ok(Response::Documentation(text))
 }
 
+/// Takes out the line of 45 dashes that ty puts below the code. A shorter one is from the user.
+fn without_long_lines(plain: &str) -> String {
+    let is_long = |line: &&str| line.len() >= 40 && line.trim_start_matches('-').is_empty();
+    plain.lines().map(|line| if is_long(&line) { "" } else { line }).collect::<Vec<_>>().join("\n")
+}
+
 /// Takes out what only a program needs that draws Markdown. The lines around code and those of `---` become empty lines, and `&lt;` and
 /// `\*` the signs that they stand for. Code stays letter for letter. Marks such as `**` stay too, because they do not disturb.
-///
-/// Even in plain text, users write the lines of Markdown around their code. But there, `\*` means itself.
-fn without_markup(markdown: &str, is_plain: bool) -> String {
+fn without_markup(markdown: &str) -> String {
     let mut lines = vec![];
     let mut fence = None; // The signs that began the code.
     for line in markdown.lines() {
         let text = line.trim();
-        let sign = if text.starts_with('~') { '~' } else { '`' };
-        let signs = &text[..text.len() - text.trim_start_matches(sign).len()];
+        let in_list = text.trim_start_matches(|sign: char| sign.is_ascii_digit() || "-*+. ".contains(sign));
+        let sign = if in_list.starts_with('~') { '~' } else { '`' };
+        let signs = &in_list[..in_list.len() - in_list.trim_start_matches(sign).len()];
+        let is_code = line.starts_with("    ") || line.starts_with('\t'); // Markdown knows this kind too.
         let is_empty = match fence {
             Some(start) if text.starts_with(start) && signs == text => {
                 fence = None;
                 true
             }
-            Some(_) => {
+            _ if fence.is_some() || is_code => {
                 lines.push(line.to_owned());
                 continue;
             }
             // Code within a line can stand between three signs too.
-            None if signs.len() >= 3 && (sign == '~' || !text[signs.len()..].contains(sign)) => {
+            _ if signs.len() >= 3 && (sign == '~' || !in_list[signs.len()..].contains(sign)) => {
                 fence = Some(signs);
                 true
             }
-            None => text.is_empty() || text.len() >= 3 && text.trim_start_matches('-').is_empty(),
+            _ => text.is_empty() || text.len() >= 3 && text.trim_start_matches('-').is_empty(),
         };
         if !is_empty {
-            let line = line.trim_end();
-            lines.push(if is_plain { line.to_owned() } else { without_escapes(line) });
+            lines.push(without_escapes(line.trim_end()));
         } else if lines.last().is_some_and(|last| !last.is_empty()) {
             lines.push(String::new());
         }
@@ -260,7 +265,8 @@ fn without_escapes(mut line: &str) -> String {
         [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&nbsp;", " "), ("<code>", ""), ("</code>", "")];
     let mut result = String::new();
     let mut code = ""; // The signs that began it.
-    while let Some(start) = line.find(['`', '\\', '&', '<', ']']) {
+    let mut name = None; // Where the last `[` is.
+    while let Some(start) = line.find(['`', '\\', '&', '<', '[', ']']) {
         result.push_str(&line[..start]);
         line = &line[start..];
         let signs = &line[..line.len() - line.trim_start_matches('`').len()];
@@ -276,7 +282,9 @@ fn without_escapes(mut line: &str) -> String {
             (name.len(), *sign)
         } else if code.is_empty()
             && line.starts_with("](file:")
-            && let Some((name, end)) = result.rfind('[').zip(line.find(')'))
+            && let Some(name) = name.take()
+            // An address has no `[`. If the search went on behind that, its time would grow with the square of the length.
+            && let Some(end) = line.find([')', '[']).filter(|end| line[*end..].starts_with(')'))
         {
             result.remove(name);
             (end + 1, "")
@@ -286,6 +294,9 @@ fn without_escapes(mut line: &str) -> String {
         {
             (2, &line[1..2])
         } else {
+            if code.is_empty() && line.starts_with('[') {
+                name = Some(result.len());
+            }
             (1, &line[..1])
         };
         result.push_str(meant);

@@ -259,6 +259,10 @@ fn documentation(answer: Value) -> String {
     text
 }
 
+/// A user's own text, with everything that is taken out of Markdown.
+const TWO_DOCUMENTS: &str =
+    "Title\n-----\n```yaml\nname: a\\*b\n---\nname: &lt;\n```\n---------------------------------------\nc";
+
 /// The protocol has had several ways to send it, and some servers still use the older ones.
 #[test]
 fn documentation_is_read_in_every_form() {
@@ -269,7 +273,9 @@ fn documentation_is_read_in_every_form() {
         (json!("a"), "a"),
         (code.clone(), "int a"),
         (json!([code, "b", { "value": "\\*c" }, { "language": "c", "value": "a\\*" }]), "int a\n\nb\n\n*c\n\na\\*"),
-        (json!({ "kind": "plaintext", "value": "a\\*b\n---\n```c\n&lt; \n```" }), "a\\*b\n\n&lt;"),
+        // ty puts such a line below the code. The rest is as the user wrote it.
+        (json!({ "kind": "plaintext", "value": format!("a\n{}\nb", "-".repeat(45)) }), "a\n\nb"),
+        (json!({ "kind": "plaintext", "value": TWO_DOCUMENTS }), TWO_DOCUMENTS),
         (json!([]), ""),
         (json!(" \n"), ""),
     ] {
@@ -300,6 +306,13 @@ fn documentation_has_no_markup_that_only_a_program_needs() {
         ("```a``` \\*", "```a``` *"),
         ("an <code>Option\\<[String](file:///a%20b.rs#1,2)\\></code>", "an Option<String>"),
         ("[a](file:///a) [b](https://b) `[c](file:///c)` [d](file:", "a [b](https://b) `[c](file:///c)` [d](file:"),
+        (
+            "a\n\n    const re = /\\./g;\n\tconst escaped = \"&lt;\";\n    ---\n    ```\n   \\*",
+            "a\n\n    const re = /\\./g;\n\tconst escaped = \"&lt;\";\n    ---\n    ```\n   *",
+        ),
+        ("[`b[0]`](file:///b) c](file:///c)", "`b[0]` c](file:///c)"),
+        ("[a](file:[b](file:c)", "[a](file:b"),
+        ("- ```rust\n  a\\*\n  ```\n- \\*\n1. ~~~\n&lt;\n~~~", "  a\\*\n\n- *\n\n&lt;"),
         // These stand for nothing.
         ("C:\\new \\é &a \\", "C:\\new \\é &a \\"),
         ("\\`a\\* \\\\*", "`a* \\*"),
@@ -308,6 +321,16 @@ fn documentation_has_no_markup_that_only_a_program_needs() {
         let contents = json!({ "kind": "markdown", "value": markdown });
         assert_eq!(documentation(json!({ "contents": contents })), expected, "{markdown}");
     }
+}
+
+/// With time that grows with the square of the length, each of these would need minutes.
+#[test]
+fn a_huge_documentation_is_read_in_time() {
+    let start = Instant::now();
+    for part in ["](file:", "[](file:", "[a](file:b)", "`", "`a", "&", "\\", "[", "- ", "~~~\n", "- ```\n"] {
+        documentation(json!({ "contents": part.repeat(4 * 1024 * 1024 / part.len()) }));
+    }
+    assert!(start.elapsed() < Duration::from_secs(60), "{:?}", start.elapsed());
 }
 
 #[test]
