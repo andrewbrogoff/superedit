@@ -290,7 +290,8 @@ fn news_of_every_kind_of_repository() {
 
     // Without its folder it is no repository any more.
     fs::remove_dir_all(other.join(".git")).unwrap();
-    interface.wait_for(|event| *event == Event::GitChanged);
+    // Windows can give up a watched folder before it has told what was deleted in it. Then everything is looked at again.
+    interface.wait_for(|event| matches!(event, Event::GitChanged | Event::ChangesMissed));
     end(child, interface);
     fs::remove_dir_all(elsewhere.0).unwrap();
 }
