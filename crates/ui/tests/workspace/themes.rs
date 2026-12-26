@@ -221,6 +221,21 @@ impl Window {
         self.studio.take_picture(self.handle)
     }
 
+    /// Two tests have ended, and the keyboard is on the line of the bad one.
+    fn show_tests(&mut self) {
+        self.press("shift-f10");
+        self.fake.send(Event::DebugStarted { pid: None });
+        self.debugger_says(Response::TestsStarted { command: "python -m pytest".into() });
+        let test = |name: &str, outcome| {
+            let (group, name, message) = ("a.py".into(), name.into(), "assert 1 == 2".into());
+            TestNews::Result(TestResult { group, name, outcome, microseconds: 0, message, place: None })
+        };
+        let (good, bad) = (test("test_good", TestOutcome::Passed), test("test_bad", TestOutcome::SetupFailed));
+        self.fake.send(Event::Tests(vec![TestNews::Found(2), good, bad]));
+        self.press("alt-4 down down");
+        self.settle();
+    }
+
     /// Fails if anything on the screen is hard to read, wherever the mouse is.
     #[track_caller]
     fn is_easy_to_read(&mut self, words: &[&str]) {
@@ -313,17 +328,7 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
 
     window.press("ctrl-f2");
     window.debugger_says(Response::Done);
-    window.press("shift-f10");
-    window.fake.send(Event::DebugStarted { pid: None });
-    window.debugger_says(Response::TestsStarted { command: "python -m pytest".into() });
-    let test = |name: &str, outcome| {
-        let (group, name, message) = ("a.py".into(), name.into(), "assert 1 == 2".into());
-        TestNews::Result(TestResult { group, name, outcome, microseconds: 0, message, place: None })
-    };
-    let (good, bad) = (test("test_good", TestOutcome::Passed), test("test_bad", TestOutcome::SetupFailed));
-    window.fake.send(Event::Tests(vec![TestNews::Found(2), good, bad]));
-    window.press("alt-4 down down");
-    window.settle();
+    window.show_tests();
     window.is_easy_to_read(&[
         "2 of 2",
         "All tests",
@@ -394,6 +399,20 @@ fn the_ring_around_the_button_with_the_keyboard_is_easy_to_see_in_every_theme() 
             assert!(contrast(*ring, other) >= 3.0, "{ring:?} beside {other:?}");
         }
     }
+}
+
+#[test]
+fn only_the_chosen_test_has_a_ring_while_the_keyboard_is_there() {
+    let mut window = Window::open(Choice { theme: ThemeName::Slate, mode: Mode::Dark });
+    window.trust();
+    window.fake.write("a.py", Some(""));
+    window.settle();
+    window.show_tests();
+    let with_keyboard = window.picture().boxes;
+    window.press("escape");
+    let without = window.picture().boxes;
+    let ring: Vec<_> = with_keyboard.iter().filter(|colour| !without.contains(colour)).collect();
+    assert_eq!(ring.len(), 4, "one for each side: {ring:?}");
 }
 
 /// Every single colour of a theme differs between dark and light, so this fails if anything on the screen keeps an old one.

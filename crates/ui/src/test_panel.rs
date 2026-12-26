@@ -4,7 +4,7 @@
 //! `test_run` starts the tests, and `test_results` sorts what is told about them.
 
 use crate::button::{DoubleClick, line_id, sign_button};
-use crate::debug_panel::{LINE, List, WIDE, line, render_notes};
+use crate::debug_panel::{LINE, List, line, render_notes};
 use crate::debugger::Debugger;
 use crate::font::with_keycaps;
 use crate::icon::{CHECK, CROSS, Icon, MINUS, TESTS, WARNING, icon};
@@ -26,7 +26,10 @@ use std::path::Path;
 use std::time::Duration;
 use text::Point;
 
-const SIGN: Pixels = px(14.0);
+const SIZE: Pixels = px(14.0);
+
+/// Its name, its shape and its colour.
+type Sign = (&'static str, Icon, u32);
 
 const NO_MESSAGE: &str = "There is no message here. \u{201c}All tests\u{201d} above shows the whole output.";
 
@@ -62,23 +65,28 @@ impl TestPanel {
     }
 }
 
-/// How a test ended, as a shape and a colour.
-fn sign_of(outcome: TestOutcome, theme: &Theme) -> (Icon, u32) {
+/// How a test ended.
+fn sign_of(outcome: TestOutcome, theme: &Theme) -> Sign {
     match outcome {
-        TestOutcome::Passed => (CHECK, theme.added),
-        TestOutcome::Skipped | TestOutcome::ExpectedFailure => (MINUS, theme.faint_text),
-        _ => (CROSS, theme.error),
+        TestOutcome::Passed => ("tick", CHECK, theme.added),
+        _ if is_failure(outcome) => ("cross", CROSS, theme.error),
+        _ => ("line", MINUS, theme.faint_text),
     }
 }
 
-/// The same for the whole run, once it is over, and what it means.
-fn sign_of_all(tests: &TestRun, theme: &Theme) -> Option<(&'static str, Icon, u32)> {
+/// The same for the whole run. It has none while it can still pass.
+fn sign_of_all(tests: &TestRun, theme: &Theme) -> Option<Sign> {
     if tests.results.has_failures() {
-        return Some(("failed", CROSS, theme.error));
+        return Some(sign_of(TestOutcome::Failed, theme));
     }
     let is_over = !tests.how.is_empty();
-    let (passed, unclear) = (("passed", CHECK, theme.added), ("unclear", WARNING, theme.warning));
-    is_over.then_some(if tests.has_passed() { passed } else { unclear })
+    let unclear = ("warning", WARNING, theme.warning);
+    is_over.then_some(if tests.has_passed() { sign_of(TestOutcome::Passed, theme) } else { unclear })
+}
+
+/// `before` is what it stands before.
+fn render_sign((name, lines, colour): Sign, before: &str) -> Div {
+    div().debug_selector(|| format!("{name} before {before}")).child(icon(lines, SIZE, colour))
 }
 
 fn results_of(debugger: &Debugger) -> Option<&TestResults> {
@@ -182,8 +190,7 @@ impl Workspace {
         let count = results_of(&self.debugger).map(TestResults::row_count);
         let is_outdated = self.debugger.tests.as_ref().is_some_and(TestRun::is_outdated);
         let list = count.map(|count| {
-            let width = if window.viewport_size().width >= WIDE { 0.4 } else { 0.5 };
-            let list = self.render_tests(count, cx).flex_none().w(relative(width));
+            let list = self.render_tests(count, cx).flex_none().w(relative(0.45));
             list.border_r_1().border_color(rgb(theme(cx).border)).when(is_outdated, |list| list.opacity(0.5))
         });
         let (printout, is_searched) = self.render_printout(self.test_panel.shown_printout(), window, cx);
@@ -212,11 +219,8 @@ impl Workspace {
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.run_all_tests(&RunAllTests, window, cx)));
         let buttons = div().flex_none().flex().child(run).child(self.stop_button("stop tests", cx));
         let sign = self.debugger.tests.as_ref().and_then(|tests| sign_of_all(tests, theme));
-        let sign = sign.map(|(name, lines, colour)| {
-            let sign = div().debug_selector(|| format!("sign:{name}")).child(icon(lines, SIGN, colour));
-            sign.when(is_outdated, |sign| sign.opacity(0.5))
-        });
         let why = self.debugger.tests_doing();
+        let sign = sign.map(|sign| render_sign(sign, "all").when(is_outdated, |sign| sign.opacity(0.5)));
         let why = div().debug_selector(|| format!("why:{why}")).min_w_0().truncate().child(why);
         let why = div().min_w_0().flex().items_center().gap_2().children(sign).child(why);
         div().min_w_0().flex().items_center().gap_3().child(title).child(buttons).child(why)
@@ -254,7 +258,7 @@ impl Workspace {
             }
             Row::Failed(..) | Row::Other(..) => {
                 let TestResult { name, outcome, microseconds, .. } = results.test(row).expect("this row has a test");
-                let name = if name.is_empty() { "The whole file" } else { name };
+                let name = if name.is_empty() { "All of it" } else { name };
                 let time = time_in_words(Duration::from_micros(*microseconds));
                 (name.into(), format!("{}, {time}", in_words(*outcome)), Some(sign_of(*outcome, theme)))
             }
@@ -263,6 +267,7 @@ impl Workspace {
         let is_chosen = row == self.test_panel.chosen;
         let has_keyboard = is_chosen && self.test_panel.list.focus.is_focused(window);
         let label = format!("{name}: {state}");
+        let sign = sign.map(|sign| render_sign(sign, &label));
         let (pressed, clicked) = (label.clone(), label.clone());
         line(line_id(index, &label), is_chosen, has_keyboard, cx)
             .debug_selector(|| format!("{}:{label}", if is_chosen { "chosen test" } else { "test" }))
@@ -271,7 +276,7 @@ impl Workspace {
             .aria_selected(is_chosen)
             .gap_2()
             .when(sign.is_some(), |row| row.pl(px(14.0)))
-            .children(sign.map(|(lines, colour)| icon(lines, SIGN, colour)))
+            .children(sign)
             .child(div().min_w_0().flex_1().truncate().child(with_keycaps(name)))
             .child(
                 div()

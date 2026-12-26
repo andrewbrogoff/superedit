@@ -97,7 +97,7 @@ impl TestReport {
     /// Whether there is a whole line now.
     fn reads_line(&mut self) -> bool {
         let Some(results) = &mut self.results else { return false };
-        let room = LONGEST_LINE - self.line.len();
+        let room = LONGEST_LINE.saturating_sub(self.line.len());
         // What cannot be read counts as not written, and then the end is missing.
         let _ = results.take(room as u64).read_until(b'\n', &mut self.line);
         self.line.ends_with(b"\n") || self.line.len() == LONGEST_LINE
@@ -106,7 +106,8 @@ impl TestReport {
     fn within_limits(&mut self, mut news: TestNews) -> Option<TestNews> {
         if let TestNews::Result(TestResult { group, name, message, place, .. }) = &mut news {
             let place = place.as_ref().map_or(0, |(path, _)| path.len());
-            self.room_for_names = self.room_for_names.checked_sub(EACH + group.len() + name.len() + place)?;
+            self.room_for_names =
+                self.room_for_names.checked_sub([EACH, group.len(), name.len(), place].iter().sum())?;
             match self.room_for_messages.checked_sub(message.len()) {
                 Some(room) => self.room_for_messages = room,
                 None => *message = NO_ROOM.into(),

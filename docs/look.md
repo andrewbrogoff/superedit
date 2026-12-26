@@ -47,7 +47,7 @@ From top to bottom:
   and the chosen line stays the chosen one. For Cargo and Node there is no list yet, only the output and the exit code, and the panel says that nothing was counted.
   A tick means that all is well: pytest has told what became of every test, at least one has passed, none has failed, and the exit code is 0. With a failure the sign is
   a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
-  failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, and tests without a result.
+  failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, not counted, and tests without a result.
   A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
   If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date and gets fainter, and the first line says why.
   If the file watcher may miss changes, every result is out of date, also if only one folder cannot be watched. What tests write themselves, such as reports of coverage, does not count.

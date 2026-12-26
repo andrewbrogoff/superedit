@@ -128,7 +128,10 @@ fn report(interface: &mut Interface) -> (Vec<TestNews>, Option<i32>) {
     let mut told = Vec::new();
     loop {
         match interface.next_news() {
-            Event::Tests(news) => told.extend(news),
+            Event::Tests(news) => {
+                assert!(news.len() <= 500, "the window would do nothing else for too long");
+                told.extend(news);
+            }
             Event::DebugEnded { exit } => return (told, exit),
             _ => {}
         }

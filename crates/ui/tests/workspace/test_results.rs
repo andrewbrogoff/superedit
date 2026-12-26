@@ -78,7 +78,7 @@ fn the_list_fills_while_the_tests_run() {
     assert!(screen.sees("program is:Tests: Running, 2 of 4: 1 failed, 1 passed"));
     assert!(screen.sees("chosen test:All tests: 1 failed, 1 passed") && screen.sees("test:test_a.py: 1 of 2 failed"));
     assert!(screen.sees("test:test_two: failed, 12 ms") && screen.sees("test:test_one: passed, 12 ms"));
-    assert!(screen.sees("sign:failed"), "nobody has to wait for the end to know that");
+    assert!(screen.sees("cross before all"), "nobody has to wait for the end to know that");
     screen.press("down down");
     assert!(screen.sees("chosen test:test_two: failed, 12 ms"), "the list has the keyboard, although it is new");
 
@@ -93,8 +93,8 @@ fn the_list_fills_while_the_tests_run() {
     };
     tell(&fake, &mut screen, vec![TestNews::Result(whole)]);
     assert!(screen.sees("test:package (lib): 1 of 1 failed"));
-    assert!(screen.sees("test:The whole file: could not be read, 1.5 s"));
-    screen.click("test:The whole file: could not be read, 1.5 s").press("enter up enter");
+    assert!(screen.sees("test:All of it: could not be read, 1.5 s"));
+    screen.click("test:All of it: could not be read, 1.5 s").press("enter up enter");
     fake.work(&mut screen);
     assert!(screen.sees("chosen test:package (lib): 1 of 1 failed") && screen.texts().is_empty());
 
@@ -131,17 +131,18 @@ fn a_run_has_passed_only_if_everything_says_so() {
         (vec![Found(1), one(SetupFailed), End], Some(1), "1 failed in setup", true),
         (vec![Found(1), one(CleanupFailed), End], Some(1), "1 failed in cleanup", true),
         (vec![Found(1), one(Unreadable), End], Some(1), "1 could not be read", true),
+        (vec![Found(2), one(NotCounted), one(Passed)], Some(0), "1 passed, 1 not counted, exit code 0", false),
         (vec![], Some(0), "Exit code 0", true),
     ] {
         let is_counted = !news.is_empty();
         run_all(&fake, &mut screen, news, exit);
         assert!(screen.sees(&format!("why:{how} after 3.2 s")), "{how}");
         let expected = match how {
-            "2 passed" | "1 passed, 1 skipped, 1 failed as expected" => "passed",
-            _ if how.contains("1 failed, ") || how.contains("failed in") || how.contains("not be read") => "failed",
-            _ => "unclear",
+            "2 passed" | "1 passed, 1 skipped, 1 failed as expected" => "tick",
+            _ if how.contains("1 failed, ") || how.contains("failed in") || how.contains("not be read") => "cross",
+            _ => "warning",
         };
-        let signs = ["passed", "failed", "unclear"].map(|sign| (sign, screen.sees(&format!("sign:{sign}"))));
+        let signs = ["tick", "cross", "warning"].map(|sign| (sign, screen.sees(&format!("{sign} before all"))));
         assert_eq!(signs, signs.map(|(sign, _)| (sign, sign == expected)), "{how}");
         assert_eq!(screen.sees(NOT_ALL), !is_whole, "{how}");
         let uncounted = "note:Tests are not counted. Look in the output for how many ran.";
@@ -154,11 +155,11 @@ fn a_stopped_run_keeps_what_it_has_told_and_has_not_passed() {
     let (fake, mut screen) = open();
     runs(&fake, &mut screen);
     tell(&fake, &mut screen, vec![TestNews::Found(1), passed("test_one"), TestNews::End]);
-    assert!(!screen.sees("sign:passed"), "it is not over yet");
+    assert!(!screen.sees("tick before all"), "it is not over yet");
     screen.click("button:Stop");
     tell(&fake, &mut screen, vec![failed("late", "")]);
     fake.answer_debugging(Ok(Response::Done), &mut screen);
-    assert!(screen.sees("why:Stopped") && screen.sees("sign:unclear") && !screen.sees(NOT_ALL));
+    assert!(screen.sees("why:Stopped") && screen.sees("warning before all") && !screen.sees(NOT_ALL));
     assert!(screen.sees("chosen test:All tests: 1 passed"));
 }
 
@@ -211,10 +212,22 @@ fn a_file_opens_from_its_line_and_the_first_line_shows_the_whole_output() {
     screen.press("down enter");
     fake.work(&mut screen);
     assert_eq!(screen.text(), "one\n");
+    assert!(screen.sees("chosen test:test_b.py: 1"), "without a failure, only their number is there");
     screen.click("test:test: skipped, 12 ms");
     assert_eq!(beside(&mut screen), "not here");
     screen.click("test:All tests: 1 skipped");
     assert_eq!(beside(&mut screen), "all of it\n");
+}
+
+#[test]
+fn the_chosen_test_stays_in_view() {
+    let (fake, mut screen) = open();
+    let news = (0..40).map(|number| passed(&format!("test_{number}"))).collect();
+    run_all(&fake, &mut screen, news, Some(0));
+    screen.press("alt-4").press(&["down"; 32].join(" "));
+    assert!(screen.sees("chosen test:test_30: passed, 12 ms"));
+    screen.press(&["up"; 32].join(" "));
+    assert!(screen.sees("chosen test:All tests: 40 passed"));
 }
 
 /// A user debugs the program that the tests are about, and comes back.
@@ -237,7 +250,7 @@ fn the_results_stay_while_a_program_is_debugged() {
     screen.wait(100);
     assert!(screen.sees("program is:Running") && screen.sees("lower title:Debug"));
     screen.press("alt-4");
-    assert!(screen.sees("why:1 passed after 3.2 s") && screen.sees("sign:passed"));
+    assert!(screen.sees("why:1 passed after 3.2 s") && screen.sees("tick before all"));
     assert!(screen.sees("test:test_one: passed, 12 ms") && !beside(&mut screen).contains("by the program"));
     fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
     assert!(screen.sees("why:1 passed after 3.2 s") && screen.sees("program is:Ended with exit code 1"));
@@ -314,7 +327,7 @@ fn a_narrow_window_shows_the_list_and_what_the_test_says() {
     assert!(row.size.width > px(100.0) && printout.size.width > px(100.0), "{row:?} {printout:?}");
 }
 
-const OUTCOMES: [TestOutcome; 7] = [
+const OUTCOMES: [TestOutcome; 8] = [
     TestOutcome::Failed,
     TestOutcome::SetupFailed,
     TestOutcome::CleanupFailed,
@@ -322,6 +335,7 @@ const OUTCOMES: [TestOutcome; 7] = [
     TestOutcome::Passed,
     TestOutcome::Skipped,
     TestOutcome::ExpectedFailure,
+    TestOutcome::NotCounted,
 ];
 
 proptest! {
@@ -360,10 +374,14 @@ proptest! {
             here.sort_by_key(|number| !is_bad(tests[*number].1));
             order.extend(here);
         }
-        let words = ["failed", "failed in setup", "failed in cleanup", "could not be read", "passed", "skipped", "failed as expected"];
+        let words = ["failed", "failed in setup", "failed in cleanup", "could not be read", "passed", "skipped", "failed as expected", "not counted"];
         let mut last = px(0.0);
         for number in order {
-            let row = format!("test:test_{number}: {}, 12 ms", words[tests[number].1]);
+            let outcome = tests[number].1;
+            let row = format!("test_{number}: {}, 12 ms", words[outcome]);
+            let sign = if is_bad(outcome) { "cross" } else if outcome == 4 { "tick" } else { "line" };
+            prop_assert!(screen.sees(&format!("{sign} before {row}")), "{sign} before {row}");
+            let row = format!("test:{row}");
             let row = screen.cx.debug_bounds(row.leak()).unwrap();
             prop_assert!(row.top() > last, "test_{number} of {tests:?}");
             last = row.top();

@@ -24,7 +24,7 @@ use protocol::Step;
 use std::ops::Range;
 
 /// In a window this wide, there is room for the output beside everything else.
-pub(crate) const WIDE: Pixels = px(900.0);
+const WIDE: Pixels = px(900.0);
 /// A line of the output, and the space above it.
 const LEAST_OUTPUT: Pixels = px(26.0);
 

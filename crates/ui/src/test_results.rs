@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::iter;
 
 /// How the tests can end, in the order in which they are counted for the user.
-const OUTCOMES: [TestOutcome; 7] = [
+const OUTCOMES: [TestOutcome; 8] = [
     TestOutcome::Failed,
     TestOutcome::SetupFailed,
     TestOutcome::CleanupFailed,
@@ -16,6 +16,7 @@ const OUTCOMES: [TestOutcome; 7] = [
     TestOutcome::Passed,
     TestOutcome::Skipped,
     TestOutcome::ExpectedFailure,
+    TestOutcome::NotCounted,
 ];
 
 pub(crate) fn in_words(outcome: TestOutcome) -> &'static str {
@@ -27,11 +28,13 @@ pub(crate) fn in_words(outcome: TestOutcome) -> &'static str {
         TestOutcome::Passed => "passed",
         TestOutcome::Skipped => "skipped",
         TestOutcome::ExpectedFailure => "failed as expected",
+        TestOutcome::NotCounted => "not counted",
     }
 }
 
 pub(crate) fn is_failure(outcome: TestOutcome) -> bool {
-    !matches!(outcome, TestOutcome::Passed | TestOutcome::Skipped | TestOutcome::ExpectedFailure)
+    use TestOutcome::{CleanupFailed, Failed, SetupFailed, Unreadable};
+    matches!(outcome, Failed | SetupFailed | CleanupFailed | Unreadable)
 }
 
 #[derive(Default)]
