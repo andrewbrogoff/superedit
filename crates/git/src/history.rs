@@ -290,8 +290,8 @@ impl History {
         let is_too_much = |used| used + needed >= MOST_BYTES;
         let (loose, mut used) = self.weight()?;
         if !is_too_much(used) {
-            if loose >= MOST_LOOSE {
-                // It only makes Git faster, so if it fails, that is no reason to record nothing.
+            if loose >= MOST_LOOSE && !self.unfinished().exists() {
+                // It only makes Git faster, so if it fails, that is no reason to record nothing. It is tried again on the next day.
                 let _ = self.pack(None);
             }
             return Ok(());

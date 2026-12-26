@@ -910,6 +910,9 @@ fn many_small_files_are_packed() {
         assert_eq!(sandbox.contents("small"), [b"small\n"]);
         sandbox.set_gc(false);
         sandbox.record();
+        assert!(loose() > 10_000, "each try can fill the disk for a moment, so there is one a day");
+        sandbox.begin_a_day();
+        sandbox.record();
         assert_eq!(loose(), 0);
         assert_eq!(sandbox.contents("1/9901"), [b"9901"]);
         sandbox.write("new", "new\n");
