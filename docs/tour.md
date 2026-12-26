@@ -487,7 +487,7 @@ and the interface hears `GitChanged` and asks again.
 ## Keeping earlier versions
 
 [`History`](../crates/git/src/history.rs) keeps copies of the files in the opened folder, in a Git repository of its own in the state folder.
-The project's own repository is only asked which files there are. The window cannot show the copies yet. It only says when a recording has failed.
+The project's own repository is only asked which files there are. The panel "History" lists the copies of the file in front, see below.
 
 [`history.rs`](../crates/backend/src/history.rs) in the backend decides when to record. `OpenFolder` starts a thread for it if the user trusts the folder and the
 request names the state folder. Three kinds of `Work` reach it:
@@ -497,6 +497,7 @@ request names the state folder. Three kinds of `Work` reach it:
 - The interface asks for versions with `HistoryRequest`. If a recording is due, that comes first, so the answer has what was just saved.
 
 After each recording, the event `Tool` for the "local history" says whether it worked, and `tool_changed` shows a line if not.
+A recording can run while a save is on its way. The file that the save writes first, such as `.main.rs.superedit-0`, is not recorded.
 If one fails, it is tried once more at once, unless the folder was closed or the user took back their trust meanwhile.
 Another folder gets another thread, and the old one records nothing new. When the backend ends, it does not wait for this thread, and `run_backend` kills its Git.
 
@@ -520,6 +521,37 @@ What a recording does:
    Once a history has reached 1 GB, this needs Git 2.31 or newer.
 4. `commit` makes a commit of that, unless everything is as it was.
 5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version. They refuse like `record` if a link has moved.
+   `versions` leaves out what holds the text that the window sent along, a version in which only the right to run the file has changed, and
+   where a link led, because the window shows the text of the file behind it. A file behind a link, also one to a folder, has no list.
+   If nothing is left, `why_not` says whether the file is outside the folder or a link, whether Git ignores it and by which rule, or whether it is
+   too large or in a repository of its own.
+
+The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
+
+1. `history_panel` shows it in the place of the files. Before each drawing, `keep_history_fresh` looks whether another file is in front, its text has
+   changed, or the "local history" has recorded something. Then `list` asks for the versions again, with the text of the document. For the same file it
+   first waits until nothing was typed for a moment, and the old list stays. It says that it waits only after a moment, and a question that fails is asked once more.
+   Only one question is under way, because each holds the whole text. What changes meanwhile is asked after the answer.
+2. Enter or two clicks call `open_version`. It puts a `Source::History` into the tab that also shows what Git says, and reads the version.
+   `compare_with_earlier` compares that with the text of the document, with the same `content` as the comparison with the file on disk, and again after each edit.
+3. "Put back" and "Put back all" reach `wished_of_earlier`, which makes the edits that came with the comparison. The document is edited as by typing.
+   Ctrl+S in the tab saves the document. If the version is no longer kept when it is read, the tab says so, and the list is asked for again.
+   When the file of the document was read again, `file_of_earlier_was_read` closes the tab if the text can only be read by now. It also
+   closes it if the backend has read the file through a link, as `File` says: the file, or a folder between the open folder and it, is
+   a link by now, so the text is that of another file. The list of that file goes with it, and until the next answer is there the old
+   rows may still be clicked: so the backend refuses `Read` for a file behind a link, which is the one way to a version.
+   A file that is gone has no file behind the link that a save could write into, so its last text is still shown.
+4. "Deleted files" at the top of the panel has `list` ask for `Deleted`. `History::deleted` lists the files that are gone from the disk, with
+   the last one first. It leaves out links, and a file that only got another name: Git sees that if nothing else about the file changed
+   in the same recording, and not if its text changed too. A file whose content came under a new name in the recording in which it went
+   counts as moved there too, unless it was empty. The tab shows the last text of the chosen file as lines that are gone.
+   "Put back file" reaches `put_back_file`, which sends `PutBack`. `History::gone` gives its content and
+   whether it may be run, which is all that Git keeps of its rights, and `create_whole` in `names.rs` writes it: beside its place, under the
+   name of a save on its way, and for the user alone, because nobody knows any more whether it was private. Once the disk has all of it,
+   it gets its name, with the folders that are missing, but only if nothing has that name, and never through a link. So a backend that is
+   killed in the middle leaves the file to be put back again. Then the window opens the file if it is text, unless the user did something
+   else meanwhile. A line in the window says that it is back, and on Unix that only the user can read it, or what was refused, also if the
+   user looks at another file by then: that view stays.
 
 ## Debugging a program
 
@@ -782,10 +814,20 @@ This part is in the window's process.
    chooses in the dialog that `ask_for_path` in [`workspace`](../crates/ui/src/workspace.rs) opens. While that is open, no second one opens for the
    same document, and it is not saved. If the backend has not answered after a second, a line in the window says that saving takes long.
 2. The backend saves on a thread of its own, so a save waits only for other saves, and not until a large folder was read.
-   [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
-   when the interface repeats a save because the backend died before it answered.
+   [`save`](../crates/backend/src/save.rs) follows links to the real file, once: `RealPlace::of` finds it, and all that follows works there.
+   If that file already holds the text, there is nothing to do. This happens when the interface repeats a save because the backend
+   died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
-   A file that has grown too large is an error, because its stamp covers only the start.
+   A file that has grown too large is an error, because its stamp covers only the start. `Stamp::of_file` in
+   [`stamp`](../crates/protocol/src/stamp.rs) makes the stamp, here and wherever else a file is read: from its content, and from its real
+   place too if the file is a link or a folder on the way to it is one. So a file that became a link to another file with the same
+   text has changed. The window hears of it, and a save that did not know it is a conflict and not a change to that other file.
+   Every reader finds the real place first, reads there and makes the stamp of that place, and the save does the same with what it
+   writes. Nobody looks up the path a second time, so a link that turns in that moment cannot give a file the stamp of another one:
+   the next save finds another place than its stamp names, and is a conflict.
+   The real place can itself get a link while the save runs: where the file was, or where a folder above it was. So each look ends
+   by finding the place of the real file again, and a place that is another one by now is a `Conflict` too. Otherwise the swap
+   would take the link away, or go through it to another file.
 4. Otherwise it writes the text to a temporary file beside the real one, with the same group and permissions.
 5. It looks at the file once more, as in steps 2 and 3. Then the temporary file takes the real one's name in one step. Whoever looks sees the old file or the
    new one, never a mix.

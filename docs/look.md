@@ -21,7 +21,7 @@ From top to bottom:
   that comes before the answer is not held up. Without trust nothing is looked for, and the box says that. If the file of the choices
   cannot be read, a line above the bar says so.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
-- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Tests`, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
+- **Stripe** at the left edge: one icon for each panel, `Files`, `Changes` and `History` above, `Tests`, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
   The file in front is chosen here whenever another one comes to the front, and the folders around it open. While the keyboard is in Files, nothing moves by itself.
   Typing goes to the next name that begins with these letters. What "go to file" leaves out, such as what Git ignores and `.git`, is faint.
@@ -50,6 +50,27 @@ From top to bottom:
   also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
   also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
+- **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
+  A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
+  all documents. There "Put back" takes one change from the version and "Put back all" takes all of them. Both edit the document, so Undo takes them back
+  and the file changes only with a save. Without a list, a sentence says why and what to do.
+  A link has no list: the panel names the file that it leads to, which is the one to open. A comparison closes when its file becomes a link.
+  "This file" and "Deleted files" at the top choose the list. The second names the files that are gone from the folder, the last one first,
+  each with when it went. Enter or two clicks show the last text of one, and "Put back file" writes it to its place, also if it is no text.
+  Each line shows the name of the file first, and its folder after it if all of it or a useful part fits there. A dot or two of it
+  would say nothing, so then it is left out. The whole path appears when the mouse rests there. The list of changed files does the same.
+  When the file went stands at the right. In a short line it gives way before the folder does, because files with the same name
+  differ only in their folders. Then the mouse shows it with the path: "tools/measure.sh, deleted 2 h ago".
+  Nothing is written over: if something has the name by now, a line in the window says so, and the tab keeps the text.
+  The file opens when it is back, unless the user went on to something else meanwhile: then nothing moves. A line in the window says
+  that it is back. A file comes back for the user alone, with its right to be run, because who else could read it before is not kept.
+  On Unix the line says that too: "notes.txt is back in its place. Only you can read it, because it may have been private."
+  The line of the file before goes when the next one is back.
+  A file that only got another name is not listed. If superedit ends while it writes a file back, the file is still in the list.
+  A file that went to the trash is listed like one that was deleted, and comes back from here without the trash being touched.
+  The foot says in one or two lines that the copies are kept on this computer for 30 days, and how much room they take. They take at most 1 GB: then the
+  oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
+  the mouse rests on it.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
@@ -159,7 +180,7 @@ Rules for all of it:
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
-| Changes, Tests, Debug, Problems, Terminal | Alt+0, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
+| Changes, History, Tests, Debug, Problems, Terminal | Alt+0, Alt+9, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+9, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
 | New terminal, while the terminal has the focus | Ctrl+Shift+T | Ctrl+Shift+T | terminal |
 | Close the terminal, while it has the focus | Ctrl+Shift+W | Cmd+W | terminal |
 | Paste into the terminal | Ctrl+Shift+V or Shift+Insert | Cmd+V | terminal |

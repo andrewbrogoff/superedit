@@ -33,7 +33,7 @@ fn identity(interface: &mut Interface, path: &Path) -> Result<String, Failure> {
     }
 }
 
-fn trash(interface: &mut Interface, path: &Path) -> Result<Response, Failure> {
+pub fn trash(interface: &mut Interface, path: &Path) -> Result<Response, Failure> {
     let identity = identity(interface, path)?;
     interface.ask(Request::Trash { path: text_of(path), identity })
 }
@@ -195,7 +195,7 @@ fn with_mount(home: &Home, place: &Path, mount: &str, prepare: &str) -> Command 
 }
 
 /// The home itself becomes the disk, with a trash in `data`.
-fn at_home(home: &Home) -> Command {
+pub fn at_home(home: &Home) -> Command {
     let mut command = with_mount(home, &home.0, "mount --bind \"$1\" \"$1\"", "true");
     command.env("XDG_DATA_HOME", home.0.join("data"));
     command

@@ -21,6 +21,7 @@ mod fake;
 mod find;
 mod format;
 mod go_to;
+mod history;
 mod keyboard;
 mod keys;
 mod languages;

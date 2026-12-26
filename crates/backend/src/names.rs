@@ -1,6 +1,7 @@
 //! Names in the file tree. Even in an untrusted project these operations run no tools and ask the system for an unused name.
 
 use crate::files::{exact, failed};
+use crate::save;
 use crate::trash::move_to_trash;
 use protocol::{Failure, Request, Response};
 use std::ffi::OsStr;
@@ -58,6 +59,26 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
         _ => unreachable!(),
     }
     Ok(Response::Done)
+}
+
+/// Makes a file with this content, for the user alone, and the folders on the way to it. Whenever the backend ends, the file is
+/// whole or not there. It never takes the place of something, and no link leads to it.
+pub fn create_whole(root: &Path, path: &Path, content: &[u8], may_run: bool) -> io::Result<()> {
+    let place = Place::new(root, path, true)?;
+    let (temporary, file) = save::create_temporary(path, true)?;
+    let moved = (|| {
+        if may_run {
+            #[cfg(unix)]
+            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        }
+        save::fill(file, None, content)?;
+        Place::new(root, &temporary, false)?.rename(&place)
+    })();
+    if moved.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    // The systems say in different words that something has the name by now.
+    moved.map_err(|error| if path.symlink_metadata().is_ok() { io::ErrorKind::AlreadyExists.into() } else { error })
 }
 
 /// Open a source file without following links. A hard link could be another name for an ignored file.
@@ -199,6 +220,7 @@ impl Place {
     }
 
     // Some network disks have no exclusive rename. Reserve the name first, then move the source in one operation.
+    // A backend that is killed in between leaves the empty file that reserves the name.
     fn rename_without_exclusive(&self, new: &Self) -> io::Result<()> {
         let folder = fs::FileType::from_raw_mode(self.stat()?.st_mode).is_dir();
         // A writer that could open the reservation would silently lose later appends.

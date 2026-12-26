@@ -23,7 +23,7 @@ mod stamp;
 pub use messages::*;
 pub use outbox::Outbox;
 pub use servers::{formatter, language_servers};
-pub use stamp::Stamp;
+pub use stamp::{RealPlace, Stamp};
 
 use std::ffi::OsString;
 use std::io;

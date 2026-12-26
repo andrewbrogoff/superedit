@@ -22,6 +22,7 @@ use crate::find::Find;
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
+use crate::history::History;
 use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
 use crate::notice::show_questions;
 use crate::output::Output;
@@ -77,6 +78,7 @@ pub struct Workspace {
     pub(crate) problems: Problems,
     pub(crate) git: Git,
     pub(crate) changes: Changes,
+    pub(crate) history: History,
     pub(crate) commit: Commit,
     /// Shown instead of the problems, as long as it is there.
     pub(crate) output: Option<Output>,
@@ -204,6 +206,7 @@ impl Workspace {
             problems: Problems::new(cx),
             git: Git::default(),
             changes: Changes::new(cx),
+            history: History::new(cx),
             commit: Commit::new("", cx),
             output: None,
             closed_breakpoints: BTreeMap::new(),
@@ -388,7 +391,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (text, stamp, is_whole) = match result {
-            Ok(Response::File { text, stamp }) => (text, stamp, true),
+            Ok(Response::File { text, stamp, .. }) => (text, stamp, true),
             Ok(Response::Start { text, stamp }) => (text, stamp, false),
             Err(failure) => {
                 self.forget_recent(&path);

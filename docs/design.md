@@ -173,6 +173,8 @@ Paths are absolute UTF-8 strings. A frame is a little-endian `u32` length then J
 ```rust
 pub struct Stamp(u64);                               // FNV-1a of the content; detects change, not attackers
 impl Stamp { pub fn of(bytes: &[u8]) -> Self; }
+pub struct RealPlace { pub path: PathBuf, .. }       // where a file is without links, found once: read and write there
+impl Stamp { pub fn of_file(place: &RealPlace, bytes: &[u8]) -> Self; } // behind a link: also of the real place, so a save cannot go elsewhere
 pub struct Snapshot { pub path: String, pub version: u64, pub text: String }
 pub enum ToBackend {
     Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request },
@@ -210,14 +212,14 @@ pub enum DebugRequest {
     Launch(Launch), Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
     Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
 }
-pub enum HistoryRequest { Versions { path: String }, Deleted, Read { at: String, path: String } } // Read answers with File
+pub enum HistoryRequest { Versions { path: String, text: Option<String> }, Deleted, Read { at: String, path: String }, PutBack { at: String, path: String } } // PutBack writes a deleted file to its place, never over something. text: what the window has; versions that hold it, and where a link led, are left out. Read answers with File
 pub struct Version { pub at: String, pub time: u64, pub path: String } // at: the recording. time: in seconds since 1970
 pub enum Step { Continue, Over, Into, Out }
 pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String, pub breakpoints: Vec<(String, Vec<u32>)> }
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Identity(Option<String>), Entries(Vec<Entry>), Ignored(BTreeSet<String>), Paths { more: bool }, File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Done, Identity(Option<String>), Entries(Vec<Entry>), Ignored(BTreeSet<String>), Paths { more: bool }, File { text: String, stamp: Stamp, through_link: bool }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
@@ -229,7 +231,7 @@ pub enum Response {
     Running { programs: Vec<(u64, String)> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
     Environment { used: Result<String, String>, offers: Vec<Offer> }, // used: a word for the bar, or why nothing can be used
-    Versions(Vec<Version>),                                      // the newest first
+    Versions { versions: Vec<Version>, bytes: u64 },             // the newest first. bytes: what the whole history takes
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
@@ -572,7 +574,7 @@ Standard library for the rest: atomic save, locks, threads, channels, state fold
 - **Queued messages:** snapshot, rename, snapshot with a blocked pipe still gives the rename the first snapshot.
 - **Stale answers:** a completion, definition or rename for an old version, or for a closed tab, is dropped. Diagnostics may be old; they only decorate.
 - **Rename:** real servers, including Rust's shorthand fields, `r#type` and Zig's `@"odd name"`. Files changed, created or deleted on disk just before are treated as they now are, for all five servers. So is a rename straight after opening a large project. A file changed between the answer and reading it rejects the rename. A file whose tab was opened, edited, saved and closed is still renamed. Unsaved uses in ten other open tabs are renamed too, for all five servers. A JavaScript folder without a config file, a C folder whose `compile_commands.json` is missing, empty or unreadable (also with ten unsaved tabs), and one with a broken `build.zig` get an answer with a warning, not a wait. `build/compile_commands.json` and a `build.zig` below the opened folder count as found. All files change or none. Unopened files open as unsaved tabs, so nothing is written silently. Links are resolved before checking that a file is inside the folder. File creation and deletion are refused.
-- **Save:** resolve links. If the disk already holds the text, report success. If the stamp is not the expected one, report a conflict before anything is created. A file grown past the size limit is an error. Otherwise write a temporary file beside it, never open to more people than the old file, keep the group and permissions, sync, look at the file again in the same way, rename, sync the folder on Unix. After any error, such as a Windows sharing violation, start again from the links for about a second. If the group cannot be kept, group and others get only the rights that both had. Hard links are broken by the rename, and a small race with other writers remains; `save.rs` documents these and the other limits.
+- **Save:** resolve links. If the disk already holds the text, report success. If the stamp is not the expected one, or a link stands in the resolved place by now, report a conflict before anything is created. A file grown past the size limit is an error. Otherwise write a temporary file beside it, never open to more people than the old file, keep the group and permissions, sync, look at the file again in the same way, rename, sync the folder on Unix. After any error, such as a Windows sharing violation, start again from the links for about a second. If the group cannot be kept, group and others get only the rights that both had. Hard links are broken by the rename, and a small race with other writers remains; `save.rs` documents these and the other limits.
 - **Outside changes:** a clean buffer reloads as an undoable edit. A changed one shows a conflict and is never overwritten without a choice.
 - **Staging, both directions:** repeated identical blocks with an earlier hunk left out, missing final newline, CRLF, spaces, leading dashes, wildcard characters in names, mode changes, added and deleted files, renamed files, and hostile user Git settings. The diff must be one whose forward and reversed hunks differ.
 - **Windows addresses:** drive-letter case, `%3A`, network paths, spaces, `#`.

@@ -248,8 +248,11 @@ pub enum Response {
     File {
         /// The whole text.
         text: String,
-        /// The stamp of the file's bytes, to pass to a later save.
+        /// The stamp of the file, to pass to a later save.
         stamp: Stamp,
+        /// Whether the file is a link, or a folder between the open folder and it is one. Only a folder that the user trusts is
+        /// looked at: elsewhere nothing has earlier versions, which must not be put back through a link.
+        through_link: bool,
     },
     /// The first [`text::MAX_BYTES`] of a file that has more. It must never be saved, because the rest would be lost.
     Start {
@@ -337,7 +340,12 @@ pub enum Response {
     /// Variables, or the groups of variables ("scopes") of a frame.
     Variables(Vec<Variable>),
     /// Files as they were recorded in the local history.
-    Versions(Vec<Version>),
+    Versions {
+        /// The versions that were asked for.
+        versions: Vec<Version>,
+        /// How many bytes the history of the open folder takes on the disk.
+        bytes: u64,
+    },
     /// The tests are running.
     TestsStarted {
         /// The command, for the user to read. What superedit adds to it to hear of each test is left out, because that works only here.
@@ -999,14 +1007,27 @@ pub struct Variable {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryRequest {
     /// Which versions of a file are there? Answered with `Versions`, the newest first. After a save, that one is among them.
+    /// A version in which only the right to run the file has changed is left out. If there is none and nothing of the file is
+    /// recorded as things are, such as because Git ignores it, that is `Unsupported`.
     Versions {
         /// The file's path.
         path: String,
+        /// What the user has in the window, if the file is open there. Versions that hold the same are left out.
+        text: Option<String>,
     },
     /// Which files are gone? Answered with `Versions`: the last one of each file, and first the file that was deleted last.
+    /// A link is not among them, nor a file that only got another name.
     Deleted,
     /// What was in this version? Answered with `File`. It is `Unsupported` if that is no text.
     Read {
+        /// The [`Version::at`].
+        at: String,
+        /// The [`Version::path`].
+        path: String,
+    },
+    /// Write a file that is gone back to its place, text or not, with its right to be run. Answered with `Done`. It is
+    /// `Unsupported` if something has its name or its folder's by now, or if a folder on the way there is a link: nothing is written over.
+    PutBack {
         /// The [`Version::at`].
         at: String,
         /// The [`Version::path`].

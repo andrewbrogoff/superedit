@@ -15,6 +15,7 @@ pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
 pub(crate) const PROBLEMS: &str = "Problems";
 pub(crate) const CHANGES: &str = "Changes";
+pub(crate) const HISTORY: &str = "History";
 pub(crate) const COMMIT: &str = "Commit";
 pub(crate) const OUTPUT: &str = "Output";
 pub(crate) const DIFFERENCES: &str = "Differences";
@@ -46,7 +47,8 @@ actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash]);
-actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
+actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, HistoryPanel]);
+actions!(workspace, [NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
@@ -112,7 +114,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    for panel in [TREE, PROBLEMS, CHANGES, OUTPUT, DEBUG, TESTS] {
+    for panel in [TREE, PROBLEMS, CHANGES, HISTORY, OUTPUT, DEBUG, TESTS] {
         bind_in(panel, "up", SelectAbove, cx);
         bind_in(panel, "down", SelectBelow, cx);
         bind_in(panel, "enter", OpenSelected, cx);
@@ -341,6 +343,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(context, &format!("{held}-5"), DebugPanel, cx);
         bind_in(context, &format!("{held}-6"), ProblemsPanel, cx);
         bind_in(context, &format!("{held}-7"), TerminalPanel, cx);
+        bind_in(context, &format!("{held}-9"), HistoryPanel, cx);
         bind_in(context, "ctrl-tab", NextTab, cx);
         bind_in(context, "ctrl-shift-tab", PreviousTab, cx);
     }

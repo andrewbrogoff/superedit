@@ -2,7 +2,7 @@
 //!
 //! Any path is allowed, trusted or not and inside the open folder or not: "go to definition" often leads to a library elsewhere.
 
-use protocol::{Entry, Failure, Response, Stamp};
+use protocol::{Entry, Failure, RealPlace, Response, Stamp};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::Path;
@@ -27,15 +27,24 @@ pub fn read_dir(path: &str) -> Result<Response, Failure> {
     Ok(Response::Entries(entries))
 }
 
-/// Reads a text file, or the start of a large one.
-pub fn read_file(path: &str) -> Result<Response, Failure> {
-    let input = open_regular(exact(path)?, OpenOptions::new().read(true)).map_err(|error| failed(path, error))?;
-    read_text(path, input)
+/// Reads a text file, or the start of a large one. It also says whether a link leads to it from the folder that the user trusts.
+pub fn read_file(path: &str, trusted_folder: Option<&Path>) -> Result<Response, Failure> {
+    let file = exact(path)?;
+    let (bytes, stamp) = read_with_stamp(file).map_err(|error| failed(path, error))?;
+    let through_link = trusted_folder.is_some_and(|folder| {
+        file.starts_with(folder) && file.ancestors().take_while(|part| *part != folder).any(Path::is_symlink)
+    });
+    text_of(bytes, stamp, through_link)
 }
 
+/// The same for a file that was opened without following a link.
 pub fn read_text(path: &str, input: File) -> Result<Response, Failure> {
-    let mut bytes = first_bytes(input).map_err(|error| failed(path, error))?;
+    let bytes = first_bytes(input).map_err(|error| failed(path, error))?;
     let stamp = Stamp::of(&bytes);
+    text_of(bytes, stamp, false)
+}
+
+fn text_of(mut bytes: Vec<u8>, stamp: Stamp, through_link: bool) -> Result<Response, Failure> {
     let is_whole = bytes.len() <= MAX_BYTES;
     if !is_whole {
         bytes.truncate(MAX_BYTES);
@@ -47,7 +56,7 @@ pub fn read_text(path: &str, input: File) -> Result<Response, Failure> {
         }
     }
     let text = to_unicode(bytes)?;
-    Ok(if is_whole { Response::File { text, stamp } } else { Response::Start { text, stamp } })
+    Ok(if is_whole { Response::File { text, stamp, through_link } } else { Response::Start { text, stamp } })
 }
 
 /// Gives the text in these bytes, or says why there is none.
@@ -61,6 +70,14 @@ pub fn to_unicode(bytes: Vec<u8>) -> Result<String, Failure> {
     }
     String::from_utf8(bytes)
         .map_err(|_| Failure::Unsupported("it is not text in UTF-8, the only encoding that superedit can read".into()))
+}
+
+/// Reads the start of a file in the place where it really is, and makes its stamp from that place: see [`RealPlace`].
+pub fn read_with_stamp(path: &Path) -> io::Result<(Vec<u8>, Stamp)> {
+    let place = RealPlace::of(path)?;
+    let bytes = read_start(&place.path)?;
+    let stamp = Stamp::of_file(&place, &bytes);
+    Ok((bytes, stamp))
 }
 
 /// Reads a file, but at most one byte more than a document may have.

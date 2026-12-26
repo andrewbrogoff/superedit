@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs, process, thread};
 
-pub const TESTS: [(&str, fn()); 9] = [
+pub const TESTS: [(&str, fn()); 10] = [
     ("git_answers_for_the_open_folder_and_for_the_repository_of_each_file", places),
     ("the_interface_hears_what_git_does_elsewhere", news_of_every_kind_of_repository),
     ("a_folder_can_become_a_repository_while_it_is_open", new_repository),
@@ -18,6 +18,7 @@ pub const TESTS: [(&str, fn()); 9] = [
     ("a_commit_can_be_stopped_while_git_is_busy_with_it", stopped_commit),
     ("a_missing_git_is_explained", missing_git),
     ("a_repository_behind_a_link_is_not_trusted", link_to_a_stranger),
+    ("the_marks_of_a_file_behind_a_link_have_the_stamp_of_that_file", opened_through_a_link),
 ];
 
 const SETTINGS: &str = "
@@ -49,7 +50,7 @@ impl Home {
     }
 
     /// Lets a program see only this folder's settings. The tests are inside superedit's own repository, which must not be found.
-    fn isolate<'a>(&self, command: &'a mut Command) -> &'a mut Command {
+    pub fn isolate<'a>(&self, command: &'a mut Command) -> &'a mut Command {
         // Git sets some for its hooks. If the tests are started by one, these would lead them into the user's repository.
         for (name, _) in env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) {
             command.env_remove(name);
@@ -487,3 +488,26 @@ fn link_to_a_stranger() {
 /// Making a link needs special rights on Windows.
 #[cfg(not(unix))]
 fn link_to_a_stranger() {}
+
+/// The window draws the marks only if they are for the text that it has. So Git's stamp of a file must be the one that reading
+/// the file gives, also in a folder that was opened through a link: there it is made of the place of the file too.
+#[cfg(unix)]
+fn opened_through_a_link() {
+    let home = Home::new("git-through-a-link", "");
+    let project = home.repository("project");
+    let link = home.0.join("link");
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    fs::write(project.join("file"), "a\nB\nc\n").unwrap();
+    let (child, mut interface) = home.backend();
+    interface.open(&link, true);
+    let path = text_of(&link.join("file"));
+    let read = interface.ask(Request::ReadFile { path: path.clone() });
+    let Ok(Response::File { stamp, .. }) = read else { panic!("{read:?}") };
+    assert_ne!(stamp, crate::support::stamp("a\nB\nc\n"));
+    let marked = interface.ask(Request::Git(GitRequest::ChangedLines { path }));
+    assert_eq!(marked, Ok(Response::ChangedLines { stamp: Some(stamp), changes: marks(&[(1, 1, 1)]).unwrap() }));
+    end(child, interface);
+}
+
+#[cfg(not(unix))]
+fn opened_through_a_link() {}

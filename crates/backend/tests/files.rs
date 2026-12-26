@@ -7,7 +7,7 @@ use protocol::{Entry, Failure, Request, Response, Stamp};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
-use support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
+use support::{Interface, empty_folder, names_in, save_request, saved, stamp, stamp_at, text_of};
 
 fn read(interface: &mut Interface, path: &Path) -> Result<Response, Failure> {
     interface.ask(Request::ReadFile { path: text_of(path) })
@@ -25,9 +25,10 @@ fn save_while_blocked<B>(file: &Path, block: impl Fn() -> B, end_block: impl Fn(
     // A save may give up after a second. If this machine is so slow that it did, the test starts again.
     for _ in 0..10 {
         fs::write(file, "a").unwrap();
+        let expected = stamp_at(file, "a");
         let blocker = block();
         let start = Instant::now();
-        let id = interface.request(save_request(file, "b", Some(stamp("a"))));
+        let id = interface.request(save_request(file, "b", Some(expected)));
         // Time for a few tries to fail. A slow machine may get to none, which hides a mistake but fails no test.
         thread::sleep(Duration::from_millis(300));
         end_block(blocker);
@@ -126,7 +127,10 @@ fn a_file_is_read_with_the_stamp_that_a_save_needs() {
     let text = "\u{feff}one\r\ntwo\rthree\n😀";
     fs::write(&file, text).unwrap();
     let (mut interface, _end) = Interface::with_backend();
-    assert_eq!(read(&mut interface, &file), Ok(Response::File { text: text.into(), stamp: stamp(text) }));
+    assert_eq!(
+        read(&mut interface, &file),
+        Ok(Response::File { text: text.into(), stamp: stamp(text), through_link: false })
+    );
 }
 
 #[test]
@@ -137,7 +141,10 @@ fn the_size_limit_is_the_same_for_reading_and_saving() {
     let (mut interface, _end) = Interface::with_backend();
 
     assert!(interface.save(&file, &largest, None) == saved(&largest));
-    assert!(read(&mut interface, &file) == Ok(Response::File { text: largest.clone(), stamp: stamp(&largest) }));
+    assert!(
+        read(&mut interface, &file)
+            == Ok(Response::File { text: largest.clone(), stamp: stamp(&largest), through_link: false })
+    );
 
     assert_eq!(interface.save(&file, &too_large, Some(stamp(&largest))), Err(Failure::TooLarge));
     assert!(fs::read_to_string(&file).unwrap() == largest);
@@ -316,17 +323,63 @@ mod unix {
         symlink("real", folder.join("linked-folder")).unwrap();
         symlink("linked-folder/file.txt", folder.join("link")).unwrap();
         let (mut interface, _end) = Interface::with_backend();
+        let mut save = |name: &str, text: &str, expected| match interface.save(&folder.join(name), text, expected) {
+            Ok(Response::Saved { stamp, .. }) => Some(stamp),
+            answer => panic!("{name} was not saved: {answer:?}"),
+        };
 
-        assert_eq!(interface.save(&folder.join("link"), "new", Some(stamp("old"))), saved("new"));
-        assert_eq!(fs::read_to_string(folder.join("real/file.txt")).unwrap(), "new");
+        // The stamp that a save gives back is the one for the next save, as the stamp is that reading the file gives.
+        let after = save("link", "new", Some(stamp_at(&folder.join("link"), "old")));
+        save("link", "newer", after);
+        assert_eq!(fs::read_to_string(folder.join("real/file.txt")).unwrap(), "newer");
         assert!(folder.join("link").is_symlink() && folder.join("linked-folder").is_symlink());
 
-        assert_eq!(interface.save(&folder.join("linked-folder/more.txt"), "more", None), saved("more"));
+        let after = save("linked-folder/more.txt", "more", None);
+        save("linked-folder/more.txt", "and more", after);
         assert_eq!(names_in(&folder.join("real")), ["file.txt", "more.txt"]);
 
         let entry = |name: &str, is_dir| Entry { name: name.into(), is_dir };
         let expected = [entry("linked-folder", true), entry("real", true), entry("link", false)];
         assert_eq!(interface.ask(Request::ReadDir { path: text_of(&folder) }), Ok(Response::Entries(expected.into())));
+    }
+
+    /// Another program can put a link where a file or its folder was. Whoever saves without knowing that has seen another file.
+    #[test]
+    fn a_save_is_refused_if_the_file_or_its_folder_became_a_link_even_to_an_equal_file() {
+        let folder = empty_folder("became-a-link");
+        for name in ["sub/file.txt", "elsewhere/file.txt", "other.txt"] {
+            fs::create_dir_all(folder.join(name).parent().unwrap()).unwrap();
+            fs::write(folder.join(name), "same").unwrap();
+        }
+        let (mut interface, _end) = Interface::with_backend();
+        interface.open(&folder, true);
+        let look = |interface: &mut Interface, file: &Path| match read(interface, file) {
+            Ok(Response::File { stamp, through_link, .. }) => (stamp, through_link),
+            answer => panic!("{answer:?}"),
+        };
+        let file = folder.join("sub/file.txt");
+        assert_eq!(look(&mut interface, &file), (stamp("same"), false));
+
+        fs::rename(folder.join("sub"), folder.join("old")).unwrap();
+        symlink("elsewhere", folder.join("sub")).unwrap();
+        let behind_folder = look(&mut interface, &file);
+        let was_file = folder.join("old/file.txt");
+        fs::remove_file(&was_file).unwrap();
+        symlink("../other.txt", &was_file).unwrap();
+        let behind_file = look(&mut interface, &was_file);
+        assert!(behind_folder.1 && behind_file.1, "both are read through a link");
+        // In a folder that was opened through a link, no link leads to the file from there.
+        interface.open(&folder.join("sub"), true);
+        assert!(!look(&mut interface, &file).1 && !look(&mut interface, &was_file).1, "nor to a file outside it");
+
+        for (path, now) in [(&file, behind_folder.0), (&was_file, behind_file.0)] {
+            assert_eq!(interface.save(path, "mine", Some(stamp("same"))), Err(Failure::Conflict));
+            assert_eq!(fs::read_to_string(path).unwrap(), "same");
+            // Who has read the file through the link may write it, as after "Save mine" in the window.
+            assert!(matches!(interface.save(path, "mine", Some(now)), Ok(Response::Saved { .. })));
+        }
+        let texts = ["elsewhere/file.txt", "other.txt"].map(|name| fs::read_to_string(folder.join(name)).unwrap());
+        assert_eq!(texts, ["mine", "mine"]);
     }
 
     #[test]
@@ -405,8 +458,44 @@ mod unix {
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
     }
 
+    /// The stamp of a save names the file that was written. Here another program turns the link as soon as the text is there,
+    /// to a file that holds the same. A stamp for which the save looks at the path again would name that one, and the next
+    /// save would change it without a question.
     #[test]
-    fn a_link_that_leads_elsewhere_after_a_block_is_followed_there() {
+    fn a_link_that_turns_right_after_a_save_makes_the_next_save_a_conflict() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let folder = empty_folder("turning-link");
+        let (mut interface, _end) = Interface::with_backend();
+        for round in 0..20 {
+            let name = |part: &str| folder.join(format!("{part}-{round}"));
+            let (seen, other, link) = (name("seen"), name("other"), name("link"));
+            fs::write(&seen, "old").unwrap();
+            fs::write(&other, "new").unwrap();
+            symlink(&seen, &link).unwrap();
+            let (read, written) = (stamp_at(&link, "old"), stamp_at(&link, "new"));
+            let is_over = AtomicBool::new(false);
+            let answer = thread::scope(|scope| {
+                scope.spawn(|| {
+                    // Not for ever, so that a save that fails ends the test.
+                    while fs::read(&seen).unwrap_or_default() != b"new" && !is_over.load(Ordering::Relaxed) {
+                        std::hint::spin_loop();
+                    }
+                    symlink(&other, name("turned")).unwrap();
+                    fs::rename(name("turned"), &link).unwrap();
+                });
+                let answer = interface.save(&link, "new", Some(read));
+                is_over.store(true, Ordering::Relaxed);
+                answer
+            });
+            assert_eq!(answer, Ok(Response::Saved { version: 7, stamp: written }), "round {round}");
+            assert_eq!(interface.save(&link, "newest", Some(written)), Err(Failure::Conflict), "round {round}");
+            assert_eq!(fs::read_to_string(&other).unwrap(), "new");
+        }
+    }
+
+    /// Each try looks at the link again. The file it leads to by now is not the one that the user has seen, even with the same text.
+    #[test]
+    fn a_link_that_leads_elsewhere_after_a_block_is_not_followed_there() {
         let folder = empty_folder("blocked-link");
         let [first, second] = ["first", "second"].map(|name| folder.join(name));
         for place in [&first, &second] {
@@ -426,9 +515,9 @@ mod unix {
         let answer = save_while_blocked(&link, block, |()| lead_to("second/file.txt"));
         // Not before: a try that began before the link changed may still end at the first file.
         set_mode(&first, 0o755);
-        assert_eq!(answer, saved("b"));
+        assert_eq!(answer, Err(Failure::Conflict));
         let texts = [first, second].map(|place| fs::read_to_string(place.join("file.txt")).unwrap());
-        assert_eq!(texts, ["a", "b"]);
+        assert_eq!(texts, ["a", "a"]);
     }
 
     /// Writing a large text takes time, in which another program can save too.

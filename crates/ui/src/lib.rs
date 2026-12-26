@@ -32,6 +32,7 @@ mod format;
 mod git;
 mod go_to;
 mod highlight;
+mod history;
 mod icon;
 mod input;
 mod keys;
