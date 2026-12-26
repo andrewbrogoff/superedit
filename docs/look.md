@@ -95,14 +95,14 @@ From top to bottom:
   A list shows each test with its state, and with pytest and Node its time from 1 ms. Files with a failure come first, and in each
   file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   "Run again" beside "Run all tests" runs what is chosen in the list: a test, a file, or on the first line the same as last time. A test that has got cases since then runs with all of them. After a run of only a part, the first line has the name of that part,
-  which also stands behind the result, here and in the bar. The list then holds only what this run told. For Node, only the first line can be run again so far. A Cargo target chosen after a full run runs the whole target again. After a selection, it repeats the listed names.
+  which also stands behind the result, here and in the bar. The list then holds only what this run told. A Cargo target chosen after a full run runs the whole target again. After a selection, it repeats the listed names. Node cannot run a test alone that is inside of another test, so the outer one runs.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
   Cargo tells less than pytest. A program of tests stands where a file would, such as "shop · lib shop", and its tests come together when it has ended. So there is no
   number of tests to come and no time per test. Enter on a failed test goes to its panic if it names a file in the open folder. Otherwise Enter says that its place is not known. A program that does not report as Rust's own tests
   do gets a line of its own, "not counted".
-  Node lists each test under its file, with the names of its parents. Suites do not count. If Node passes a file without reporting any tests,
+  Node lists each test under the file that it ran, also if a helper in another file has made it, with the names of its parents. Three limits: with `--test-isolation=none`, a helper's test that is in no suite stands under the helper. So it does if Node starts the helper as a file of its own later in the run, as it does with everything in a folder `test`; "Run again" then repeats the whole run, because the helper alone has no tests. And if a file with a failed test ends itself early, Node does not say so, and a helper's tests for the next file can stand under it. Such a run gets no tick. Suites do not count, unless one is broken itself. If Node passes a file without reporting any tests,
   the file gets its own line and a separate count. It may be a helper. It may also have ended early and hidden tests that never ran.
   Such a file still allows a tick if another test passed. A test that Node says began and never finished rules out a tick.
   A file that cannot run gets a failure of its own. Node runs only its own tests, including TypeScript files if that version of Node finds them.
@@ -158,9 +158,9 @@ Rules for all of it:
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running all tests is a triangle in front of a list, and running a part of them is a triangle alone.
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
-  Between the line number and that bar comes one narrow column. In Rust, tests and their inline modules have triangles there. In a Python file that pytest looks for, each test and each class
-  of tests has one too. A click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
-  cases, or a class, it is a cross as soon as one has failed, and it is a tick only when all have run that the project's own settings choose, for example with `addopts = -m "not slow"`.
+  Between the line number and that bar comes one narrow column. In Rust, tests and their inline modules have triangles there. In a Python file that pytest looks for, and in a JavaScript file that imports `node:test`,
+  each test and each class of tests or suite has one too. A click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
+  cases, a class or a suite, it is a cross as soon as one has failed, and it is a tick only when all have run that the project's own settings choose, for example with `addopts = -m "not slow"`.
   If a file has several tests of one name, such as in the branches of an `if`, only the one that ran has a result. A click on one that a later one replaces runs nothing and says so. Out of date, it gets fainter. If the file itself has changed, the triangles are back.
   In phase 3, marks that say how well code was checked join them. A file without either has no such column.
 - The line at which a program is paused has a colour of its own over the whole width, stronger than the line of the caret. No line has it while the program runs.
@@ -260,7 +260,7 @@ Rules for all of it:
 - What is directly in the open folder says which tool runs the tests: `Cargo.toml` means Cargo, `package.json` means `node --test`, and a Python file, `pyproject.toml`, `pytest.ini`,
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
-  With pytest and Cargo the key takes the smallest test around the caret, or else the class or module, or else the file. A right click in Files offers "Run its tests".
+  The key takes the smallest test around the caret, or else the class, module or suite, or else the file. A right click in Files offers "Run its tests".
   For Rust, the file itself must be saved. The signs use test attributes such as `#[test]` and `#[tokio::test]`. rust-analyzer supplies the exact names in that file.
   For a module with a child in another file, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign.
   In a doc comment or `#[doc]` above a test, the key runs that test. In other Rust documentation it starts nothing. Run all tests to include documentation tests.
@@ -271,6 +271,14 @@ Rules for all of it:
   project names in `addopts` runs too, also another file. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the
   tests of the folder `tests` instead of those in `tests[one]`. So superedit does not start pytest for a part with such a path, nor for all tests if the path of the open folder has one, and says why.
   That is so even if the project names its `testpaths`. If a class is defined twice in a file and its first test comes from a class above it there, both definitions show the result.
+  For Node, `test`, `it`, `describe` and `suite` count, also with `.only`, `.skip` and `.todo`, if `node:test` is within the first 10,000 characters of the file. The tests of
+  other runners look the same, so without it there are no signs, and the key says that superedit runs only Node's own. Node finds a test by its name and the names of the suites around it.
+  If one of these is not a plain text in the code, such as `` `takes ${count}` ``, a question offers to run the whole file instead. All tests in the file that Node calls the same run
+  together: those of one name in one suite, which then have no sign of their own result, and for a name at the top also one like it in a suite. The panel says if others ran too. If the test itself has not passed, the run gets no tick.
+  Tests that share a line share its sign too: it is a cross as soon as one has failed, and a tick only when all have a result. A click opens a list to choose one from. So does the key, unless the caret is inside of one of them.
+  If a function with another name has made the test, that has a result in the panel, but no sign.
+  One test alone needs Node 22.15, 23.9 or newer, because older ones do not tell enough to check the result. In TypeScript, only whole files run so far. A path with a `{` is refused, because Node would
+  read it as a choice between several files.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
   Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, from `cargo test` and from `node --test`.
   Node needs 22.15 or later in the 22 series, or 23.9 or newer. Older versions, a reporter of the user's own and Node options from a config or env file

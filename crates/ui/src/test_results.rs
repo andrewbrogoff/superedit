@@ -3,7 +3,7 @@
 //! There can be very many tests, and more come while the list is on the screen. So each is only added at the end of a list, and its
 //! [`Row`] stays the same from then on.
 
-use protocol::{RustTest, TestNews, TestOutcome, TestResult};
+use protocol::{RustTest, TestNews, TestOutcome, TestResult, TestRunner};
 use std::collections::HashMap;
 use std::iter;
 
@@ -19,6 +19,9 @@ const OUTCOMES: [TestOutcome; 9] = [
     TestOutcome::NotCounted,
     TestOutcome::NoTests,
 ];
+
+/// The separator in the names of Node.
+pub(crate) const NODE: &str = " > ";
 
 pub(crate) fn in_words(outcome: TestOutcome) -> &'static str {
     match outcome {
@@ -39,8 +42,16 @@ pub(crate) fn is_failure(outcome: TestOutcome) -> bool {
     matches!(outcome, Failed | SetupFailed | CleanupFailed | Unreadable)
 }
 
+/// The one of these that counts most.
+pub(crate) fn worst(outcomes: &[TestOutcome]) -> Option<TestOutcome> {
+    OUTCOMES.into_iter().find(|outcome| outcomes.contains(outcome))
+}
+
 /// How many tests ended in each way.
 type Counts = [usize; OUTCOMES.len()];
+
+/// The first and the last line of some tests in their file.
+pub(crate) type Lines = Option<(u32, u32)>;
 
 /// Such as "2 failed, 17 passed". It is empty if no test is over.
 fn sum(counts: &Counts) -> String {
@@ -58,6 +69,8 @@ fn sum(counts: &Counts) -> String {
 
 #[derive(Default)]
 pub(crate) struct TestResults {
+    /// What stands between the name of a class or suite and that of a test in it.
+    pub separator: &'static str,
     groups: Vec<Group>,
     /// Where each group is, by its name.
     places: HashMap<String, usize>,
@@ -79,20 +92,35 @@ pub(crate) struct Group {
     pub name: String,
     pub failed: Vec<TestResult>,
     pub others: Vec<TestResult>,
-    /// The same tests by their names in the code: all cases of a test together, and all tests of a class.
+    /// The same tests by their names in the code: all cases of a test together, and all tests of a class or suite.
     by_name: HashMap<String, Named>,
 }
 
 #[derive(Default)]
 struct Named {
     counts: Counts,
-    /// In Rust, `parse` and `parse::fails` can be separate tests in the same target.
+    /// Where those are that have exactly this name. One from another file is behind every line.
+    own: Lines,
+    /// How they ended. With several, one that has not passed counts. In Rust, `parse` and `parse::fails` can be separate tests.
     exact: Option<TestOutcome>,
-    /// The line of the first of them, if that is in this file.
-    line: Option<u32>,
+    /// Where all of them are that stand in this file.
+    lines: Lines,
 }
 
 impl Group {
+    /// The outermost test around this one, or else itself. Node cannot run one alone that is inside of another test and not of a suite.
+    pub fn outermost<'test>(&self, test: &'test TestResult) -> &'test str {
+        // Only a test has a result of its own, or a suite that has failed as a whole.
+        let is_test = |outer: &&str| self.by_name.get(*outer).is_some_and(|named| named.exact.is_some());
+        test.around.iter().filter_map(|end| test.name.get(..*end as usize)).find(is_test).unwrap_or(&test.name)
+    }
+
+    /// Whether this is only a helper of other files: Node found no test in it, but some that it has made for them.
+    pub fn is_helper(&self) -> bool {
+        let empty = self.counts[TestOutcome::NoTests as usize];
+        empty > 0 && self.failed.len() + self.others.len() > empty
+    }
+
     pub fn sum(&self) -> String {
         if self.counts[TestOutcome::NoTests as usize] == 1 && self.failed.len() + self.others.len() == 1 {
             return in_words(TestOutcome::NoTests).into();
@@ -101,20 +129,26 @@ impl Group {
     }
 
     /// Takes in a result for each name in the code that it belongs to, such as `TestA::test_b` and `TestA` for `TestA::test_b[1]`.
-    fn add_by_name(&mut self, result: &TestResult) {
+    fn add_by_name(&mut self, result: &TestResult, separator: &str) {
         let line = result.place.as_ref().filter(|(path, _)| *path == self.name).map(|(_, line)| *line);
-        let mut names = result.name.split('[').next();
-        while let Some(name) = names.filter(|name| !name.is_empty()) {
+        // In a name of Node, these signs can be ones like any other.
+        let is_plain = separator != NODE;
+        let whole = result.name.split('[').next().filter(|_| is_plain).unwrap_or(&result.name);
+        let classes = whole.match_indices(separator).map(|(end, _)| end).filter(|_| is_plain);
+        let ends = classes.chain(result.around.iter().map(|end| *end as usize));
+        for name in ends.filter_map(|end| whole.get(..end)).chain([whole]).filter(|name| !name.is_empty()) {
             if !self.by_name.contains_key(name) {
                 self.by_name.insert(name.into(), Named::default());
             }
             let named = self.by_name.get_mut(name).expect("it was just added");
             named.counts[result.outcome as usize] += 1;
+            let with =
+                |lines: Lines, line| lines.map_or((line, line), |(first, last)| (first.min(line), last.max(line)));
             if name == result.name {
-                named.exact = Some(result.outcome);
+                named.own = Some(with(named.own, line.unwrap_or(u32::MAX)));
+                named.exact = named.exact.filter(|exact| *exact != TestOutcome::Passed).or(Some(result.outcome));
             }
-            named.line = named.line.or(line);
-            names = name.rsplit_once("::").map(|(class, _)| class);
+            named.lines = line.map(|line| with(named.lines, line)).or(named.lines);
         }
     }
 }
@@ -132,6 +166,10 @@ pub(crate) enum Row {
 }
 
 impl TestResults {
+    pub fn new(runner: TestRunner) -> Self {
+        Self { separator: if runner == TestRunner::Node { NODE } else { "::" }, ..Self::default() }
+    }
+
     pub fn add(&mut self, news: TestNews) {
         match news {
             TestNews::Found(count) => self.found += count as usize,
@@ -148,7 +186,7 @@ impl TestResults {
                     self.groups.push(Group { name: result.group.clone(), ..Group::default() });
                 }
                 self.counts[result.outcome as usize] += 1;
-                self.groups[index].add_by_name(&result);
+                self.groups[index].add_by_name(&result, self.separator);
                 let Group { counts, failed, others, .. } = &mut self.groups[index];
                 counts[result.outcome as usize] += 1;
                 if !is_failure(result.outcome) {
@@ -191,10 +229,6 @@ impl TestResults {
         !self.bad.is_empty()
     }
 
-    pub fn has_passed_one(&self) -> bool {
-        self.counts[TestOutcome::Passed as usize] > 0
-    }
-
     pub fn sum(&self) -> String {
         sum(&self.counts)
     }
@@ -212,19 +246,22 @@ impl TestResults {
 
     /// What became of all that has this name in the code of a file, and the same in words. `None` as long as that is not known. A failure
     /// counts at once. But other cases can still fail after a good one, or were not run. `had_all_to_run` says whether they were asked for.
-    /// `is_here` says whether what ran in a line can be the one that is meant.
+    /// `is_here` says whether what ran in some lines can be the one that is meant. The second ones are of those that have the name itself.
     pub fn became(
         &self,
         file: &str,
         name: &str,
-        is_here: impl Fn(u32) -> bool,
+        is_here: impl Fn(Lines, Lines) -> bool,
         had_all_to_run: bool,
     ) -> Option<(TestOutcome, String)> {
-        let named = self.groups[*self.places.get(file)?].by_name.get(name)?;
-        if !named.line.is_none_or(is_here) {
+        let named = self.named(file, name)?;
+        if !is_here(named.lines, named.own) {
             return None;
         }
-        outcome(&named.counts, named.exact.is_some() || had_all_to_run && self.is_whole())
+        let (worst, words) = outcome(&named.counts, named.exact.is_some() || had_all_to_run && self.is_whole())?;
+        // A test of Node can be left out after one in it has passed.
+        let own = named.exact.filter(|_| self.separator == NODE && !is_failure(worst));
+        Some((own.unwrap_or(worst), words))
     }
 
     /// A function can have several exact names, for example with `#[rstest]`.
@@ -240,6 +277,33 @@ impl TestResults {
             }
         }
         outcome(&counts, complete)
+    }
+
+    fn named(&self, file: &str, name: &str) -> Option<&Named> {
+        self.groups[*self.places.get(file)?].by_name.get(name)
+    }
+
+    /// How the tests ended that have this name in the code of a file, or are in the class or suite with this name.
+    pub fn counts_of(&self, file: &str, name: &str) -> Counts {
+        self.named(file, name).map_or(Counts::default(), |named| named.counts)
+    }
+
+    /// Whether the test with this name in a file has passed itself, or for a suite, one in it.
+    pub fn has_one_passed(&self, file: &str, name: &str) -> bool {
+        let passed = |named: &Named| named.counts[TestOutcome::Passed as usize] > 0;
+        self.named(file, name).is_some_and(|named| named.exact.map_or(passed(named), |own| own == TestOutcome::Passed))
+    }
+
+    /// Whether tests of Node ran besides these. A file or a suite that is broken itself is told whatever was asked for.
+    pub fn has_others(&self, asked: &Counts) -> bool {
+        use TestOutcome::{CleanupFailed, NoTests, SetupFailed, Unreadable};
+        let is_test = |outcome: &TestOutcome| !matches!(outcome, NoTests | Unreadable | SetupFailed | CleanupFailed);
+        OUTCOMES.into_iter().filter(is_test).any(|outcome| self.count_with(outcome) > asked[outcome as usize])
+    }
+
+    /// How many tests ended in this way.
+    pub fn count_with(&self, outcome: TestOutcome) -> usize {
+        self.counts[outcome as usize]
     }
 
     pub fn row_count(&self) -> usize {

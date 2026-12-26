@@ -203,7 +203,7 @@ impl Editor {
             }
             TestScope::Cargo { .. } => false,
         };
-        run.results.became(group, &name, |_| true, all)
+        run.results.became(group, &name, |_, _| true, all)
     }
 }
 

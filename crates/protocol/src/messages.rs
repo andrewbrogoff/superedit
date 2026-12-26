@@ -974,7 +974,7 @@ pub enum TestScope {
         /// Exact names, never a filter that matches other tests too.
         names: Vec<String>,
     },
-    /// What has a name in a file: a class, a test with all its cases, or one of the cases.
+    /// What has a name in a file: a class or suite, a test with all its cases, or one of the cases.
     Named {
         /// The path of the file.
         path: String,
@@ -1003,6 +1003,9 @@ pub struct TestResult {
     pub group: String,
     /// Its name in there. It is empty if this is about the whole group. A name of more than 1000 characters has lost its middle.
     pub name: String,
+    /// Where in this name that of each suite or test around it ends, from the outermost one. A name can contain ` > ` itself. Only for Node.
+    #[serde(default)]
+    pub around: Vec<u32>,
     /// How it ended.
     pub outcome: TestOutcome,
     /// How long it took.

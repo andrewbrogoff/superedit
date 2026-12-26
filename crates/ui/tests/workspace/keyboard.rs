@@ -137,6 +137,7 @@ fn test_events() -> Vec<Event> {
     let failed = TestResult {
         group: path("a.py"),
         name: "test_a".into(),
+        around: Vec::new(),
         outcome: TestOutcome::Failed,
         microseconds: 0,
         message: "wrong".into(),

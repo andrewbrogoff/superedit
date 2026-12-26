@@ -8,8 +8,8 @@ use gpui::{ClipboardItem, Keystroke, Modifiers, MouseButton, point, px, size};
 use proptest::prelude::*;
 use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
-const HERE: &str = "ctrl-shift-f10";
-const NO_TEST: &str = "notice:There is no test of Python here. The names of files with tests are like test_prices.py. Shift+F10 runs all tests.";
+pub const HERE: &str = "ctrl-shift-f10";
+const NO_TEST: &str = "notice:There is no test of Python or JavaScript here. The names of Python’s files with tests are like test_prices.py. Shift+F10 runs all tests.";
 
 const TESTS: &str = "\
 import pytest
@@ -54,7 +54,7 @@ const SIGNS: [&str; 8] = [
     "test_last",
 ];
 
-fn open(name: &str, text: &str) -> (Fake, Screen) {
+pub fn open(name: &str, text: &str) -> (Fake, Screen) {
     let fake = Fake::with_files(&[(name, text), ("other.py", "one\n")]);
     let mut screen = fake.open(&empty_folder("test-signs"));
     screen.cx.simulate_resize(size(px(1200.0), px(1200.0))); // All signs are in view, also above the panel.
@@ -86,17 +86,21 @@ fn named(name: &str) -> TestScope {
 /// The part of the tests that was asked for last. The request is answered, so they run.
 #[track_caller]
 fn asked(fake: &Fake, screen: &mut Screen) -> TestScope {
+    asked_of(TestRunner::Pytest, fake, screen)
+}
+
+#[track_caller]
+pub fn asked_of(runner: TestRunner, fake: &Fake, screen: &mut Screen) -> TestScope {
     fake.work(screen);
-    let [DebugRequest::RunTests(TestRunner::Pytest, scope)] = &fake.debugging()[..] else {
-        panic!("{:?}", fake.debugging())
-    };
+    let [DebugRequest::RunTests(asked, scope)] = &fake.debugging()[..] else { panic!("{:?}", fake.debugging()) };
+    assert_eq!(*asked, runner);
     fake.say(Event::DebugStarted { pid: Some(7) }, screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), screen);
     scope.clone()
 }
 
 /// Tells how the tests ended that run now.
-fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
+pub fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
     let mut news = vec![TestNews::Found(results.len() as u32)];
     news.extend(results);
     news.push(TestNews::End);
@@ -105,10 +109,10 @@ fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
 }
 
 /// The names of the signs, as screen readers say them, from top to bottom.
-fn signs(screen: &mut Screen) -> Vec<String> {
+pub fn signs(screen: &mut Screen) -> Vec<String> {
     let names = hears(screen, "Button").into_iter().map(|aria| aria["label"].as_str().unwrap().to_owned());
     let mut signs: Vec<_> = names
-        .filter(|name| name.strip_prefix("Run ").is_some_and(|name| name.to_lowercase().starts_with(['t', 'p'])))
+        .filter(|name| name.strip_prefix("Run ").is_some_and(|name| name.to_lowercase().starts_with(['t', 'p', 'o'])))
         .map(|name| (screen.place(&format!("button:{name}")).unwrap().y, name["Run ".len()..].to_owned()))
         .collect();
     signs.sort_by_key(|(y, _)| *y);
@@ -437,6 +441,8 @@ fn one_test_that_has_passed_is_not_taken_for_all() {
         );
         ends(&fake, &mut screen, results.iter().map(|name| passed(name)).collect());
         assert!(screen.sees(&format!("chosen test:{what}")) && screen.sees("tick before all"));
+        // pytest runs only what was asked for.
+        assert!(!screen.sees("note:This test did not run, only others in this file with the same name."));
         assert!(screen.sees(&format!("why:{} passed after 0.0 s · {what}", results.len())));
         let has_tick = |name: &&str| screen.sees(&format!("tick before {name}"));
         assert_eq!(SIGNS.into_iter().filter(has_tick).collect::<Vec<_>>(), ticks_in_order(&ticks), "{what}");
@@ -480,21 +486,6 @@ fn the_panel_runs_again_what_is_chosen() {
     // The first line stands for what ran, and not for all.
     screen.click(&format!("button:Run again: {}", "test_total[a b]"));
     assert_eq!(asked(&fake, &mut screen), named("test_total[a b]"));
-
-    // Node cannot narrow a run yet.
-    let fake = Fake::with_files(&[("package.json", "")]);
-    let mut screen = fake.open(&empty_folder("test-signs"));
-    let start = |screen: &mut Screen| {
-        fake.say(Event::DebugStarted { pid: Some(7) }, screen);
-        fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), screen);
-        ends(&fake, screen, vec![result("a", "right", TestOutcome::Passed, "")]);
-    };
-    screen.press("shift-f10");
-    start(&mut screen);
-    screen.click("button:Run again: All tests");
-    start(&mut screen);
-    screen.click("test:right: passed, 12 ms").press(HERE);
-    assert!(fake.debugging().is_empty() && screen.sees("notice:For Node, superedit can only run all tests so far."));
 }
 
 #[test]
@@ -685,6 +676,7 @@ fn rust_uses_exact_names_only_after_saving_and_asking_the_server() {
                 TestNews::Result(TestResult {
                     group: "shop · lib prices".into(),
                     name: name.clone(),
+                    around: Vec::new(),
                     outcome: TestOutcome::Passed,
                     microseconds: 0,
                     message: String::new(),
@@ -731,6 +723,22 @@ fn the_file_menu_can_ask_for_exact_tests_before_the_tab_is_open() {
 }
 
 #[test]
+fn rust_tests_that_share_a_line_share_a_sign_and_can_be_chosen() {
+    let (fake, mut screen) = open("tax.rs", "#[test] fn one() {} #[test] fn two() {}\n");
+    screen.click("button:Run one of one, two");
+    assert!(fake.questions().is_empty());
+    screen.click("choice:two:");
+    let cases = [("one".into(), 0), ("two".into(), 0)];
+    fake.work(&mut screen);
+    let Response::RustTests(mut found) = rust_answer(&cases) else { unreachable!() };
+    found[1].at.utf16 = 31;
+    fake.answer(Ok(Response::RustTests(found)), &mut screen);
+    assert!(
+        matches!(&fake.debugging()[..], [DebugRequest::RunTests(TestRunner::Cargo, TestScope::Cargo { names, .. })] if names == &["root::two"])
+    );
+}
+
+#[test]
 fn rust_does_not_use_unsaved_or_stale_locations() {
     for save in [false, true] {
         let (fake, mut screen) = open("tax.rs", RUST);
@@ -762,6 +770,7 @@ fn a_rust_test_does_not_take_the_result_of_another_package() {
     let other = TestNews::Result(TestResult {
         group: "other · lib other".into(),
         name: "tax::tests::one".into(),
+        around: Vec::new(),
         outcome: TestOutcome::Passed,
         microseconds: 0,
         message: String::new(),
@@ -806,6 +815,7 @@ fn rust_result(name: &str, outcome: TestOutcome) -> TestNews {
     TestNews::Result(TestResult {
         group: "shop · lib shop".into(),
         name: format!("root::{name}"),
+        around: Vec::new(),
         outcome,
         place: None,
         microseconds: 0,

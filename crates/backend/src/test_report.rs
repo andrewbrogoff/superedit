@@ -9,6 +9,7 @@ use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{self, Command};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::SystemTime;
 use std::{env, mem};
 
@@ -63,7 +64,10 @@ impl Drop for PrivateFolder {
 impl TestReport {
     pub fn new(command: &mut Command, node_reporter: Option<&str>) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let folder = env::temp_dir().join(format!("superedit-tests-{}-{now}", process::id()));
+        // Two of the same process can ask within one tick of the clock.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Relaxed);
+        let folder = env::temp_dir().join(format!("superedit-tests-{}-{now}-{number}", process::id()));
         #[cfg_attr(windows, expect(unused_mut, reason = "on Windows, the folder for such files is private already"))]
         let mut builder = DirBuilder::new();
         #[cfg(unix)]
@@ -139,10 +143,11 @@ impl TestReport {
     }
 
     fn within_limits(&mut self, mut news: TestNews) -> Option<TestNews> {
-        if let TestNews::Result(TestResult { group, name, message, place, .. }) = &mut news {
+        if let TestNews::Result(TestResult { group, name, around, message, place, .. }) = &mut news {
             let place = place.as_ref().map_or(0, |(path, _)| path.len());
-            self.room_for_names =
-                self.room_for_names.checked_sub([EACH, group.len(), name.len(), place].iter().sum())?;
+            self.room_for_names = self
+                .room_for_names
+                .checked_sub([EACH, group.len(), name.len(), 4 * around.len(), place].iter().sum())?;
             match self.room_for_messages.checked_sub(message.len()) {
                 Some(room) => self.room_for_messages = room,
                 None => *message = NO_ROOM.into(),

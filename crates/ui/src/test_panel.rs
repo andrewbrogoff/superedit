@@ -13,7 +13,7 @@ use crate::keys::{
 };
 use crate::printout::Printout;
 use crate::test_results::{Row, TestResults, in_words, is_failure};
-use crate::test_run::{NO_TEST, NOT_READ, REPLACED, TestRun, time_in_words};
+use crate::test_run::{NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, TestRun, time_in_words};
 use crate::theme::{Theme, theme};
 use crate::workspace::{Goal, Workspace};
 use gpui::{
@@ -39,7 +39,6 @@ pub(crate) const FADED: f32 = 0.7;
 const NO_PLACE: &str = "It is not known where this is in the code.";
 
 const DOCS: &str = "Run all tests to include Rust documentation tests.";
-const ONLY_ALL: &str = "For Node, superedit can only run all tests so far.";
 
 const NO_MESSAGE: &str = "There is no message here.\nThe first line shows the whole output.";
 
@@ -148,7 +147,8 @@ impl Workspace {
     /// Must be called when other tests take the place of the last ones.
     pub(crate) fn forget_chosen_test(&mut self) {
         self.test_panel.chosen = Row::All;
-        self.messages.retain(|message| ![NO_PLACE, NO_TEST, NOT_READ, REPLACED, ONLY_ALL].contains(&message.as_str()));
+        self.messages
+            .retain(|message| ![NO_PLACE, NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, DOCS].contains(&message.as_str()));
     }
 
     /// The chosen test keeps its place on the screen, even if others come above it. If the user has scrolled away from it, it stays away.
@@ -225,32 +225,30 @@ impl Workspace {
     /// The tests that the chosen line stands for. `None` if their tool cannot run them without others.
     fn chosen_tests(&self) -> Option<TestScope> {
         let tests = self.debugger.tests.as_ref()?;
-        let results = results_of(&self.debugger).filter(|_| self.test_panel.chosen != Row::All);
-        let Some(results) = results else { return Some(tests.scope.clone()) };
-        let (path, name) = match self.test_panel.chosen {
-            Row::Group(group) => (&results.group(group).name, ""),
-            row => results.test(row).map(|test| (&test.group, test.name.as_str()))?,
+        let Some(results) = results_of(&self.debugger) else { return Some(tests.scope.clone()) };
+        let group = match self.test_panel.chosen {
+            Row::All => return Some(tests.scope.clone()),
+            Row::Group(group) | Row::Failed(group, _) | Row::Other(group, _) => results.group(group),
         };
         if tests.runner == TestRunner::Cargo {
-            let group = protocol::cargo_group(path).to_owned();
-            if !group.contains(" · ") || group.contains(" · doc ") {
+            let target = protocol::cargo_group(&group.name).to_owned();
+            if !target.contains(" · ") || target.contains(" · doc ") {
                 return None;
             }
-            let names = match self.test_panel.chosen {
-                Row::Group(_)
-                    if results.is_whole() && matches!(tests.scope, TestScope::All | TestScope::CargoTarget(_)) =>
-                {
-                    return Some(TestScope::CargoTarget(group));
+            let names = match results.test(self.test_panel.chosen) {
+                Some(test) => vec![test.name.clone()],
+                None if results.is_whole() && matches!(tests.scope, TestScope::All | TestScope::CargoTarget(_)) => {
+                    return Some(TestScope::CargoTarget(target));
                 }
-                Row::Group(index) => {
-                    let target = results.group(index);
-                    target.failed.iter().chain(&target.others).map(|test| test.name.clone()).collect()
-                }
-                _ => vec![name.to_owned()],
+                None => group.failed.iter().chain(&group.others).map(|test| test.name.clone()).collect(),
             };
-            return Some(TestScope::Cargo { group, names });
+            return Some(TestScope::Cargo { group: target, names });
         }
-        let path = (tests.runner == TestRunner::Pytest).then(|| path.clone())?;
+        if group.is_helper() {
+            return Some(tests.scope.clone()); // Nobody knows which file has called it, and alone it has no tests.
+        }
+        let name = results.test(self.test_panel.chosen).map_or("", |test| group.outermost(test));
+        let path = group.name.clone();
         Some(if name.is_empty() { TestScope::File(path) } else { TestScope::Named { path, name: name.into() } })
     }
 
@@ -258,8 +256,7 @@ impl Workspace {
         match (self.debugger.tests.as_ref().map(|tests| tests.runner), self.chosen_tests()) {
             (None, _) => self.run_all_tests(&RunAllTests, window, cx),
             (Some(runner), Some(scope)) => self.run_tests(runner, scope, window, cx),
-            (Some(TestRunner::Cargo), None) => self.tell(DOCS.into(), cx),
-            (Some(_), None) => self.tell(ONLY_ALL.into(), cx),
+            (Some(_), None) => self.tell(DOCS.into(), cx),
         }
     }
 }
@@ -308,7 +305,6 @@ impl Workspace {
         // Elsewhere, the key is for the test at the caret.
         let key = self.test_panel.focus.contains_focused(window, cx).then_some(&RunTest as &dyn Action);
         let again = self.debugger.tests.as_ref().map(|tests| {
-            let why = if tests.runner == TestRunner::Cargo { DOCS } else { ONLY_ALL };
             let what = match (tests.runner, self.test_panel.chosen, results_of(&self.debugger)) {
                 (_, Row::All, _) => Some(tests.what.clone()),
                 (TestRunner::Cargo, Row::Group(group), Some(results)) => {
@@ -317,7 +313,7 @@ impl Workspace {
                 }
                 _ => self.chosen_tests().map(|scope| self.name_of_tests(&scope)),
             };
-            let name = what.as_ref().map_or(why.into(), |what| format!("Run again: {what}"));
+            let name = what.as_ref().map_or(DOCS.into(), |what| format!("Run again: {what}"));
             sign_button("tests again", name, key, icon(RUN, px(16.0), theme.accent), false, cx)
                 .size(LINE)
                 .rounded_md()

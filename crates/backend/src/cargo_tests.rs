@@ -423,6 +423,7 @@ impl Target {
             results.push(TestResult {
                 group: self.group.clone(),
                 name: name.into(),
+                around: Vec::new(),
                 outcome,
                 microseconds: 0,
                 message: state.strip_prefix("ignored, ").unwrap_or_default().into(),
