@@ -430,6 +430,39 @@ fn put_back() {
     end(child, interface);
 }
 
+/// For the local history, a file that went to the trash is a file that is gone: it is listed, shown and put back like any other.
+#[cfg(target_os = "linux")]
+pub fn trashed() {
+    use crate::trash::{at_home, trash};
+    let home = Home::new("history-trash", "");
+    let project = home.repository("project");
+    let file = project.join("file");
+    let (child, mut interface) = start(&mut at_home(&home));
+    open(&mut interface, &project, true, &state(&home));
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    assert_eq!(trash(&mut interface, &file), Ok(Response::Done));
+    let [Version { at, path, .. }] = &gone(&mut interface)[..] else { panic!() };
+    assert_eq!(*path, text_of(&file));
+    let read = interface.ask(Request::History(HistoryRequest::Read { at: at.clone(), path: path.clone() }));
+    assert!(matches!(&read, Ok(Response::File { text, .. }) if text == "a\nb\nc\n"), "{read:?}");
+
+    // Its name can be taken again meanwhile. What has it now stays, until that goes to the trash too.
+    let put_back = |interface: &mut Interface| {
+        interface.ask(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }))
+    };
+    fs::write(&file, "newer\n").unwrap();
+    let refused = put_back(&mut interface);
+    assert!(matches!(&refused, Err(Failure::Unsupported(why)) if why.contains("has its name")), "{refused:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "newer\n");
+    assert_eq!(trash(&mut interface, &file), Ok(Response::Done));
+    assert_eq!(
+        (put_back(&mut interface), fs::read_to_string(&file).unwrap()),
+        (Ok(Response::Done), "a\nb\nc\n".into())
+    );
+    assert_eq!(crate::support::names_in(&home.0.join("data/Trash/files")), ["file", "file.2"]);
+    end(child, interface);
+}
+
 /// Half a file under its name would look like the file. It would be gone from the list, and stand in the way of the next try.
 #[cfg(unix)]
 fn put_back_that_stops() {

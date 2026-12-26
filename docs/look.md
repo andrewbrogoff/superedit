@@ -67,6 +67,7 @@ From top to bottom:
   On Unix the line says that too: "notes.txt is back in its place. Only you can read it, because it may have been private."
   The line of the file before goes when the next one is back.
   A file that only got another name is not listed. If superedit ends while it writes a file back, the file is still in the list.
+  A file that went to the trash is listed like one that was deleted, and comes back from here without the trash being touched.
   The foot says in one or two lines that the copies are kept on this computer for 30 days, and how much room they take. They take at most 1 GB: then the
   oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
   the mouse rests on it.

@@ -81,6 +81,8 @@ fn run_tests() {
     #[cfg(target_os = "linux")]
     tests.extend(trash::TESTS);
     #[cfg(target_os = "linux")]
+    tests.push(("what_went_to_the_trash_is_listed_as_deleted_and_can_be_put_back", history::trashed));
+    #[cfg(target_os = "linux")]
     tests.push(("a_file_whose_group_cannot_be_kept_opens_to_nobody_new", foreign_group));
     // All at once. A failure ends the program with an error when the scope ends.
     thread::scope(|scope| {
