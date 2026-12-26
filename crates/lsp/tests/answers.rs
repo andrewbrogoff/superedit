@@ -313,6 +313,7 @@ fn documentation_has_no_markup_that_only_a_program_needs() {
         ("[`b[0]`](file:///b) c](file:///c)", "`b[0]` c](file:///c)"),
         ("[a](file:[b](file:c)", "[a](file:b"),
         ("- ```rust\n  a\\*\n  ```\n- \\*\n1. ~~~\n&lt;\n~~~", "  a\\*\n\n- *\n\n&lt;"),
+        ("1) ```js\n   /\\./g\n   ```", "   /\\./g"),
         // These stand for nothing.
         ("C:\\new \\é &a \\", "C:\\new \\é &a \\"),
         ("\\`a\\* \\\\*", "`a* \\*"),

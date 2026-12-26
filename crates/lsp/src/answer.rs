@@ -268,7 +268,7 @@ fn without_markup(markdown: &str) -> String {
     let mut fence = None; // The signs that began the code.
     for line in markdown.lines() {
         let text = line.trim();
-        let in_list = text.trim_start_matches(|sign: char| sign.is_ascii_digit() || "-*+. ".contains(sign));
+        let in_list = text.trim_start_matches(|sign: char| sign.is_ascii_digit() || "-*+.) ".contains(sign));
         let sign = if in_list.starts_with('~') { '~' } else { '`' };
         let signs = &in_list[..in_list.len() - in_list.trim_start_matches(sign).len()];
         let is_code = line.starts_with("    ") || line.starts_with('\t'); // Markdown knows this kind too.
