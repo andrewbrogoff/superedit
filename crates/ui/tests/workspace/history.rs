@@ -80,6 +80,12 @@ fn sees(screen: &mut Screen, names: &[&str]) {
     }
 }
 
+/// What the window says once a file is back. On Unix it is then for the user alone, and nothing else would say so.
+fn is_back(name: &str) -> String {
+    let rights = if cfg!(unix) { " Only you can read it, because it may have been private." } else { "" };
+    format!("notice:{name} is back in its place.{rights}")
+}
+
 #[track_caller]
 fn sees_none(screen: &mut Screen, names: &[&str]) {
     for name in names {
@@ -620,7 +626,7 @@ fn files_that_are_gone_are_listed_shown_and_put_back() {
     sees_none(&mut screen, &["button:Put back file", "button:Open file"]);
     fake.state().history_waits = false;
     fake.work(&mut screen);
-    sees(&mut screen, &["front:gone.rs"]);
+    sees(&mut screen, &["front:gone.rs", &is_back("gone.rs")]);
     sees_none(&mut screen, &["behind:gone.rs (deleted)"]);
     assert_eq!((screen.texts(), fake.read("deep/gone.rs")), (vec!["last\n".to_owned()], Some("last\n".into())));
     // It leaves the list by itself, and not only with the next recording.
@@ -634,7 +640,8 @@ fn files_that_are_gone_are_listed_shown_and_put_back() {
     sees(&mut screen, &["front:picture (deleted)", "instead:This file cannot be shown: only text can be opened"]);
     screen.click("button:Put back file");
     fake.work(&mut screen);
-    sees(&mut screen, &["front:gone.rs", "notice:picture is back in its place."]);
+    sees(&mut screen, &["front:gone.rs", &is_back("picture")]);
+    sees_none(&mut screen, &[&is_back("gone.rs")]);
     assert_eq!(fake.read("picture").unwrap(), NOT_TEXT);
     screen.check_keyboard();
 }
@@ -693,7 +700,7 @@ fn a_file_that_comes_back_late_does_not_take_the_keyboard() {
     screen.click("tab:a.rs").type_text("mine ");
     fake.state().history_waits = false;
     fake.work(&mut screen);
-    sees(&mut screen, &["front:a.rs", "notice:also.rs is back in its place."]);
+    sees(&mut screen, &["front:a.rs", &is_back("also.rs")]);
     sees_none(&mut screen, &["behind:also.rs (deleted)", "behind:also.rs"]);
     assert_eq!((screen.texts(), fake.read("also.rs")), (vec![format!("mine {NOW}")], Some("also\n".into())));
 }
@@ -732,7 +739,7 @@ fn a_file_that_comes_back_behind_another_view_is_told() {
     screen.double_click("deleted:picture");
     fake.state().history_waits = false;
     fake.work(&mut screen);
-    sees(&mut screen, &["notice:also.rs is back in its place.", "front:picture (deleted)", "button:Put back file"]);
+    sees(&mut screen, &[&is_back("also.rs"), "front:picture (deleted)", "button:Put back file"]);
     settle(&fake, &mut screen);
     sees_none(&mut screen, &["deleted:also.rs"]);
     assert_eq!(fake.read("also.rs"), Some("also\n".into()));

@@ -494,9 +494,14 @@ impl Workspace {
                         // If the user went on working meanwhile, the file must not come to the front and take what is typed.
                         if is_text && workspace.acts == acts {
                             workspace.open_file(path, None, window, cx);
-                        } else {
-                            workspace.tell(format!("{name} is back in its place."), cx);
                         }
+                        // It was written for the user alone. Nothing else says why a server or a container cannot read it.
+                        let rights =
+                            if cfg!(unix) { " Only you can read it, because it may have been private." } else { "" };
+                        let back = format!(" is back in its place.{rights}");
+                        // One line says it, however many files come back.
+                        workspace.messages.retain(|message| !message.ends_with(&back));
+                        workspace.tell(format!("{name}{back}"), cx);
                         workspace.history.is_outdated = true;
                     }
                     Err(failure) => {

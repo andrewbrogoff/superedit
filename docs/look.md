@@ -55,9 +55,11 @@ From top to bottom:
   Each line shows the name of the file first, and its folder after it if all of it or a useful part fits there. A dot or two of it
   would say nothing, so then it is left out. The whole path appears when the mouse rests there. The list of changed files does the same.
   Nothing is written over: if something has the name by now, a line in the window says so, and the tab keeps the text.
-  The file opens when it is back. If the user went on to something else meanwhile, a line says that it is back, and nothing moves.
-  A file that only got another name is not listed. A file comes back for the user alone, with its right to be run:
-  who else could read it before is not kept.
+  The file opens when it is back, unless the user went on to something else meanwhile: then nothing moves. A line in the window says
+  that it is back. A file comes back for the user alone, with its right to be run, because who else could read it before is not kept.
+  On Unix the line says that too: "notes.txt is back in its place. Only you can read it, because it may have been private."
+  The line of the file before goes when the next one is back.
+  A file that only got another name is not listed. If superedit ends while it writes a file back, the file is still in the list.
   The foot says in one or two lines that the copies are kept on this computer for 30 days, and how much room they take. They take at most 1 GB: then the
   oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
   the mouse rests on it.
