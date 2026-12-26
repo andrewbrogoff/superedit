@@ -178,9 +178,13 @@ fn format(answer: Value, source: &Source) -> Result<Response, Refusal> {
     check_points(&source.text, edits.iter().flat_map(both_ends))?;
     // clangd takes the CR of a CRLF for a part of the line. An end behind it means the end of the line, so the CR stays, and the one in
     // the new text would be a second line ending.
-    for edit in edits.iter_mut().filter(|edit| edit.insert.ends_with('\r')) {
-        let line = lines(&source.text).nth(edit.end.line as usize).expect("it was checked");
-        if edit.end.utf16 as usize > line.encode_utf16().count() {
+    let mut lines = lines(&source.text).enumerate();
+    for same_line in edits.chunk_by_mut(|above, below| above.end.line == below.end.line) {
+        let number = same_line[0].end.line as usize;
+        let (_, line) = lines.find(|(index, _)| *index == number).expect("it was checked");
+        let length = line.encode_utf16().count();
+        for edit in same_line.iter_mut().filter(|edit| edit.end.utf16 as usize > length && edit.insert.ends_with('\r'))
+        {
             edit.insert.pop();
         }
     }
