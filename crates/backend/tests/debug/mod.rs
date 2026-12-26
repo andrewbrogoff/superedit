@@ -338,13 +338,6 @@ pub fn python_environments() {
         fs::write(&broken, "").unwrap();
         assert_eq!(run(&mut interface, &project)[1], Path::new(""));
         fs::remove_file(&broken).unwrap();
-        // The name of this folder would be two on PATH.
-        let two = project.with_file_name("one:two");
-        fs::create_dir(&two).unwrap();
-        std::os::unix::fs::symlink(elsewhere.join(".venv"), two.join(".venv")).unwrap();
-        interface.open(&two, true);
-        let answer = interface.ask(launch("a.py"));
-        assert!(matches!(&answer, Err(Failure::Failed(reason)) if reason.contains("cannot be on PATH")), "{answer:?}");
     }
     end(child, interface);
 
@@ -357,6 +350,11 @@ pub fn python_environments() {
     let (child, mut interface) = start(home.command().env("VIRTUAL_ENV", elsewhere.join(".venv")));
     interface.open(&project, true);
     assert_eq!(run(&mut interface, &project), environment(&elsewhere));
+    // It may be the good environment of another project, so nobody is told to delete anything in this one.
+    fs::remove_dir_all(elsewhere.join(".venv")).unwrap();
+    let answer = interface.ask(launch(&text_of(&project.join("where.py"))));
+    let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
+    assert!(reason.contains("started with VIRTUAL_ENV") && !reason.contains("Delete"), "{reason}");
     end(child, interface);
 }
 

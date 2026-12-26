@@ -22,7 +22,7 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_backend-or-fake-server");
 pub fn start_backend(path: Option<&Path>, change: impl FnOnce(&mut Command)) -> (Child, Interface) {
     let mut command = Command::new(PROGRAM);
     // The one who runs the tests may use an environment of their own.
-    command.env_remove("VIRTUAL_ENV");
+    command.env_remove("VIRTUAL_ENV").env_remove("CONDA_PREFIX");
     if let Some(path) = path {
         // A home without settings, so that those of the user do not count.
         command.env("PATH", path).env("HOME", path).env("USERPROFILE", path);
@@ -209,7 +209,7 @@ impl Editor {
         self.interface.close();
         assert!(self.backend.wait().unwrap().success());
         // Connections arrive in order, so all servers have arrived once this one has.
-        let hello = ("nobody", Vec::<String>::new(), "", [None::<String>, None]);
+        let hello = ("nobody", Vec::<String>::new(), "", [None::<String>, None, None]);
         content_length::write_frame(&mut TcpStream::connect(self.address).unwrap(), &hello).unwrap();
         let names = std::iter::from_fn(|| Some(self.connections.recv().expect("a server said nothing").name));
         self.started.extend(names.take_while(|name| name != "nobody"));
@@ -223,8 +223,8 @@ pub struct Fake {
     pub args: Vec<String>,
     /// The folder it was started in.
     pub folder: PathBuf,
-    /// Its `VIRTUAL_ENV` and its `PATH`.
-    pub variables: [Option<String>; 2],
+    /// Its `VIRTUAL_ENV`, its `PATH` and its `CONDA_PREFIX`.
+    pub variables: [Option<String>; 3],
     input: BufReader<TcpStream>,
     output: TcpStream,
 }

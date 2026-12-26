@@ -847,14 +847,14 @@ fn a_rename_that_comes_with_the_first_text_starts_one_server() {
     assert_eq!(editor.end().len(), 2);
 }
 
-/// Checks what a new ty was started with: the `.venv` of the open folder, or no environment.
+/// Checks what a new server was started with: the `.venv` of the open folder, or no environment.
 fn check_start(editor: &Editor, ty: &mut Fake, has_environment: bool, text: &str) {
     let programs = editor.program("ty").parent().unwrap().to_owned();
     let expected = if has_environment {
         let path = env::join_paths([editor.python().parent().unwrap(), &programs]).unwrap();
-        [Some(editor.path(".venv")), Some(path.into_string().unwrap())]
+        [Some(editor.path(".venv")), Some(path.into_string().unwrap()), None]
     } else {
-        [None, Some(text_of(&programs))]
+        [None, Some(text_of(&programs)), None]
     };
     assert_eq!(ty.variables, expected);
     assert_eq!(ty.expect_text("textDocument/didOpen").1, text);
@@ -865,8 +865,9 @@ fn check_start(editor: &Editor, ty: &mut Fake, has_environment: bool, text: &str
 fn ty_gets_the_environment_of_the_folder_and_is_started_again_for_another_one() {
     let mut editor = Editor::trusted("an environment", &["ty", "ruff"]);
     editor.sync("a.py", 1, "text");
-    let [mut ty, ruff] = <[Fake; 2]>::try_from(editor.servers(&["ty", "ruff"])).ok().unwrap();
+    let [mut ty, mut ruff] = <[Fake; 2]>::try_from(editor.servers(&["ty", "ruff"])).ok().unwrap();
     check_start(&editor, &mut ty, false, "text");
+    check_start(&editor, &mut ruff, false, "text");
 
     // It appears, and is made again for another version, with exactly the same paths.
     for version in ["3.13", "3.14"] {
@@ -878,6 +879,12 @@ fn ty_gets_the_environment_of_the_folder_and_is_started_again_for_another_one() 
     // New libraries need no other server.
     editor.write(".venv/lib/library.py", "");
     news_until(&mut ty, &BTreeMap::from([(address(&editor.path(".venv/lib/library.py")), true)]));
+
+    // But ty looks for the folder of all libraries only when it starts, and whoever makes the environment may need a while for that.
+    fs::create_dir_all(editor.folder.join(LIBRARIES)).unwrap();
+    ty.expect_stop();
+    ty = editor.server("ty");
+    check_start(&editor, &mut ty, true, "text");
 
     // Whoever deletes it may still be busy, so nobody is told until it is needed.
     fs::remove_file(editor.python()).unwrap();
@@ -903,8 +910,67 @@ fn ty_gets_the_environment_of_the_folder_and_is_started_again_for_another_one() 
     fs::remove_dir_all(environment).unwrap();
     ty = editor.server("ty");
     check_start(&editor, &mut ty, false, "new text");
-    drop((ty, ruff));
-    assert_eq!(editor.end().iter().filter(|name| *name == "ruff").count(), 1);
+    // Nobody has asked this one to stop.
+    assert_eq!(ruff.expect_text("textDocument/didChange").1, "new text");
+}
+
+/// The folder of all libraries in an environment.
+const LIBRARIES: &str = if cfg!(windows) { ".venv/Lib/site-packages" } else { ".venv/lib/python3.14/site-packages" };
+
+/// conda writes no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one.
+#[test]
+fn an_environment_of_conda_is_as_good_as_any() {
+    let mut editor = Editor::trusted("conda", &["ty"]);
+    editor.write(".venv/conda-meta/history", "");
+    let python = if cfg!(windows) { ".venv/python.exe" } else { ".venv/bin/python" };
+    editor.write(python, "");
+    editor.sync("a.py", 1, "text");
+    let ty = editor.server("ty");
+    let [virtual_env, path, prefix] = &ty.variables;
+    assert_eq!((virtual_env, prefix), (&None, &Some(editor.path(".venv"))));
+    let first = env::split_paths(path.as_ref().unwrap()).next().unwrap();
+    assert_eq!(text_of(&first), text_of(Path::new(&editor.path(python)).parent().unwrap()));
+}
+
+/// Both environments say the same about themselves. ty gets the link each time, because a Python started elsewhere loses its libraries.
+#[cfg(unix)]
+#[test]
+fn ty_is_started_again_when_a_link_leads_to_another_environment() {
+    let mut editor = Editor::trusted("links", &["ty"]);
+    let link = editor.folder.join(".venv");
+    let [first, second] = ["first", "second"].map(|name| {
+        editor.make_environment("3.14");
+        fs::create_dir_all(editor.folder.join(LIBRARIES)).unwrap();
+        let place = editor.place.join(name);
+        fs::rename(&link, &place).unwrap();
+        place
+    });
+    std::os::unix::fs::symlink(first, &link).unwrap();
+    editor.sync("a.py", 1, "text");
+    let mut ty = editor.server("ty");
+    check_start(&editor, &mut ty, true, "text");
+    // In one step, so that there is always one.
+    std::os::unix::fs::symlink(second, editor.place.join("new")).unwrap();
+    fs::rename(editor.place.join("new"), &link).unwrap();
+    ty.expect_stop();
+    ty = editor.server("ty");
+    check_start(&editor, &mut ty, true, "text");
+}
+
+/// The user takes the trust away while the old ty needs a moment to stop.
+#[test]
+fn no_ty_is_started_for_another_environment_once_the_trust_is_gone() {
+    let mut editor = Editor::trusted("trust gone", &["ty"]);
+    editor.sync("a.py", 1, "text");
+    let mut ty = editor.server("ty");
+    ty.expect("textDocument/didOpen");
+    editor.make_environment("3.14");
+    ty.expect("shutdown");
+    editor.interface.open(&editor.folder.clone(), false);
+    drop(ty);
+    editor.interface.open(&editor.folder.clone(), true);
+    drop(editor.server("ty"));
+    assert_eq!(editor.end().len(), 2);
 }
 
 /// The text was there before, so nothing else happens that would need the server.

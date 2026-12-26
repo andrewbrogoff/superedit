@@ -21,6 +21,7 @@ mod save;
 mod tools;
 mod watch;
 
+pub use environment::home_of;
 pub use tools::find_tool;
 
 use language::Language;

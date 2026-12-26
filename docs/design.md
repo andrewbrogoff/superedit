@@ -434,7 +434,9 @@ macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
 The debugged program runs in that Python, and it and ty get `VIRTUAL_ENV` and a `PATH` that begins with the environment's programs. debugpy itself stays in its own Python.
 Ruff gets nothing, because it neither runs Python nor looks for libraries. If the environment is broken, the user is told, and ty and the program do not start:
 another Python would only fail later, for a reason that is hard to see. Only files are looked at. No program is started to find out.
-If `.venv` comes, goes or is made again, ty is started again. A program that runs keeps what it has.
+An environment that conda made has no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one, so for that one the variable is `CONDA_PREFIX`.
+ty is started again if `.venv` comes or goes, or if its `pyvenv.cfg` or the real folder of its libraries is another one, also behind a link. ty looks for that folder only when it starts.
+If the same environment is made again so fast that nobody saw it gone, ty hears of the new files, and that is enough. A program that runs keeps what it has.
 
 ### ui (3,000) and app (300)
 

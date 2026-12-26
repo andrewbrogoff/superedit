@@ -107,8 +107,8 @@ impl Server {
         }
         // A server keeps the environment that it was started with. For another one it takes another server.
         if !news.changed.is_empty()
-            && let (Some(folder), Some(running)) = (&self.folder, &self.running)
-            && environment::for_server(self.tool.name, folder).as_ref() != Ok(&running.environment)
+            && let Some(running) = &self.running
+            && self.environment().is_some_and(|now| now.as_ref() != Ok(&running.environment))
         {
             self.stop();
         }
@@ -132,7 +132,7 @@ impl Server {
         // A server that was stopped above is started again. One that ended by itself waits until it is needed.
         // While somebody makes or deletes an environment, it is broken for a moment, and each step is news from the disk.
         // Whether it stays broken shows, and is told, once a text or a question needs it.
-        let may_start = || was_opened || self.running.is_none() && !self.has_broken_environment();
+        let may_start = || was_opened || self.running.is_none() && matches!(self.environment(), Some(Ok(_)));
         if news.questions.is_empty() && (has_new_text || may_start()) {
             self.start_if_needed();
         }
@@ -146,8 +146,11 @@ impl Server {
         }
     }
 
-    fn has_broken_environment(&self) -> bool {
-        self.folder.as_ref().is_some_and(|folder| environment::for_server(self.tool.name, folder).is_err())
+    /// The environment that a server would get now. There is none if no folder is trusted. That can have changed since the last
+    /// news, because stopping a server and listing a folder take a while.
+    fn environment(&self) -> Option<Result<Environment, Failure>> {
+        let folder = self.folder.as_ref().filter(|_| !self.inbox.has_new_folder_or_end())?;
+        Some(environment::for_server(self.tool.name, folder))
     }
 
     /// Makes sure that the server knows every file as it is on disk now. The watcher tells of a change only after a moment, and until
@@ -211,7 +214,7 @@ impl Server {
             Err(Failure::Failed(reason)) => {
                 (Failure::Failed(reason.clone()), ToolState::Stopped { last_error: reason })
             }
-            // The backend is about to end.
+            // There is news about that, or the backend is about to end.
             Err(_) => return,
         };
         // This happens again with each new text, and works as soon as the user has done something about it.
@@ -221,14 +224,14 @@ impl Server {
         }
     }
 
-    /// The failure is `Unsupported` if installing the server would help, and `Stale` if the backend is about to end.
+    /// The failure is `Unsupported` if installing the server would help, and `Stale` if the folder may no longer be the open one.
     fn start(&mut self, folder: &Path) -> Result<Running, Failure> {
         let command = find_tool(self.tool.name, self.tool.args)?;
-        let environment = environment::for_server(self.tool.name, folder)?;
+        let environment = self.environment().ok_or(Failure::Stale)??;
         // Before the server reads them, or a file that goes away in between would never be missed.
         self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
         // Only now, because a large folder takes a while.
-        if self.inbox.is_over() {
+        if self.inbox.has_new_folder_or_end() {
             return Err(Failure::Stale);
         }
         let (send, messages) = sync_channel(WAITING_MESSAGES);
