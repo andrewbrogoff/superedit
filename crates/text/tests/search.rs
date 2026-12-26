@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use text::{Buffer, Edit, Group, MAX_BYTES, Pattern, Point, Query, Selection};
+use text::{Buffer, Edit, Group, MAX_BYTES, Match, Pattern, Point, Query, Selection};
 
 fn plain(text: &str) -> Query {
     Query { text: text.into(), case: true, ..Query::default() }
@@ -76,11 +76,15 @@ proptest! {
         prop_assume!(!with.contains("$1") || groups == 3);
         let buffer = Buffer::new(&text).unwrap();
         let alone = RegexBuilder::new(wanted).build().unwrap();
-        let (mut expected, mut after, mut end) = (Vec::new(), String::new(), 0);
+        let (mut expected, mut after, mut end, mut in_lines) = (Vec::new(), String::new(), 0, Vec::new());
         for line in 0..buffer.line_count() {
             let start = buffer.offset(Point { line: line as u32, utf16: 0 }).unwrap();
             let words = buffer.line(line).unwrap();
             expected.extend(alone.find_iter(&words).map(|found| start + found.start()..start + found.end()));
+            if let Some(first) = alone.find_iter(&words).find(|found| !found.is_empty()) {
+                let point = |place| buffer.point(start + place).unwrap();
+                in_lines.push(Match { start: point(first.start()), end: point(first.end()), text: words.clone(), cut: 0 });
+            }
             after += &text[end..start];
             after += &alone.replace_all(&words, with);
             end = start + words.len();
@@ -88,6 +92,7 @@ proptest! {
         after += &text[end..];
         let pattern = Pattern::new(&query).unwrap();
         prop_assert_eq!(pattern.find(&text, &|| true).collect::<Vec<_>>(), expected.clone());
+        prop_assert_eq!(pattern.lines(&text, &|| true).collect::<Vec<_>>(), in_lines);
         prop_assert_eq!(replaced(&query, &text, with), (after, expected.len()));
 
         // Each match alone, in the text as it was.
@@ -157,9 +162,37 @@ fn a_search_ends_as_soon_as_nobody_wants_it() {
     {
         let asked = Cell::new(0);
         let is_wanted = || asked.replace(asked.get() + 1) < 10;
-        let count = Pattern::new(&regex(wanted)).unwrap().find(&text, &is_wanted).count();
+        let pattern = Pattern::new(&regex(wanted)).unwrap();
+        let count = pattern.find(&text, &is_wanted).count();
         assert!(count < 10 && asked.get() <= 12, "{wanted}: {count} found, asked {} times", asked.get());
+        asked.set(0);
+        let count = pattern.lines(&text, &is_wanted).count();
+        assert!(count < 10 && asked.get() <= 12, "{wanted}: {count} lines, asked {} times", asked.get());
     }
+}
+
+/// A list has no room for more, and a file can be a single line of megabytes.
+#[test]
+fn of_a_long_line_only_the_part_around_the_match_is_given() {
+    let pattern = Pattern::new(&plain("xy")).unwrap();
+    let line = |text: &str| pattern.lines(text, &|| true).next().unwrap();
+    let whole = format!("{}xy", "é".repeat(248));
+    assert_eq!(line(&whole), Match { start: point(248), end: point(250), text: whole.clone(), cut: 0 });
+    // One character more makes it long. The 50 before the match stay, and each of these faces is two units of UTF-16.
+    let long = format!("{}xy{}", "😀".repeat(60), "é".repeat(189));
+    let shown = format!("{}xy{}", "😀".repeat(50), "é".repeat(189));
+    assert_eq!(line(&long), Match { start: point(120), end: point(122), text: shown, cut: 20 });
+    let long = format!("{}xy{}", "é".repeat(50), "é".repeat(300));
+    assert_eq!(line(&long), Match { start: point(50), end: point(52), text: long.chars().take(250).collect(), cut: 0 });
+    let long = format!("{}xy{}", "é".repeat(51), "é".repeat(300));
+    assert_eq!(
+        line(&long),
+        Match { start: point(51), end: point(53), text: long.chars().skip(1).take(250).collect(), cut: 1 }
+    );
+}
+
+fn point(utf16: u32) -> Point {
+    Point { line: 0, utf16 }
 }
 
 #[test]

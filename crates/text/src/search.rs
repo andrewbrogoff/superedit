@@ -5,15 +5,20 @@
 //!
 //! None of this is quick enough for the interface to wait for: a large text can hold millions of matches.
 
-use crate::Edit;
+use crate::{Edit, Point};
 use regex::{Captures, Error, Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
 /// More matches than this are replaced several at a time, or so many edits would take gigabytes and many seconds.
 const MOST_EDITS: usize = 10_000;
 
+/// A list shows at most this many characters of a line, and this many of them before the match.
+const MOST_SHOWN: usize = 250;
+const SHOWN_BEFORE: usize = 50;
+
 /// What the user looks for.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Query {
     /// The words, or the regular expression.
     pub text: String,
@@ -30,6 +35,19 @@ impl Query {
     pub fn look_for(&mut self, text: &str) {
         self.text = if self.regex { regex::escape(text) } else { text.into() };
     }
+}
+
+/// A line in which something was found, for a list of such lines.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Match {
+    /// Where the first match in the line starts.
+    pub start: Point,
+    /// Where it ends.
+    pub end: Point,
+    /// The line without its ending. Of a long one, it is the part around the start of the match.
+    pub text: String,
+    /// How many UTF-16 units of the line are left out before `text`.
+    pub cut: u32,
 }
 
 /// A [`Query`] that is ready to be used.
@@ -66,6 +84,30 @@ impl Pattern {
         let in_line = |(start, line)| self.regex.find_iter(line).map(move |found| moved(found.range(), start));
         let lines = lines(text).take_while(|_| is_wanted());
         lines.flat_map(in_line).take_while(|_| is_wanted()).filter(|found| !found.is_empty())
+    }
+
+    /// The lines with a match, from top to bottom, each with its first match. It ends early like [`Self::find`].
+    pub fn lines(&self, text: &str, is_wanted: &impl Fn() -> bool) -> impl Iterator<Item = Match> {
+        let mut number = 0;
+        lines(text).take_while(|_| is_wanted()).filter_map(move |(start, line)| {
+            let found = self.regex.find_iter(line).take_while(|_| is_wanted()).find(|found| !found.is_empty());
+            // The empty line between CR and LF is none.
+            let own = number;
+            number += u32::from(!(line.is_empty() && text[..start].ends_with('\r') && text[start..].starts_with('\n')));
+            let found = found?.range();
+            let units = |part: &str| part.encode_utf16().count() as u32;
+            let is_long = line.char_indices().nth(MOST_SHOWN).is_some();
+            let before = line[..found.start].char_indices().rev().nth(SHOWN_BEFORE - 1).filter(|_| is_long);
+            let from = before.map_or(0, |(place, _)| place);
+            let shown = line[from..].char_indices().nth(MOST_SHOWN).map_or(line.len(), |(length, _)| from + length);
+            let column = units(&line[..found.start]);
+            Some(Match {
+                start: Point { line: own, utf16: column },
+                end: Point { line: own, utf16: column + units(&line[found]) },
+                text: line[from..shown].into(),
+                cut: units(&line[..from]),
+            })
+        })
     }
 
     /// The edits that replace all matches, or `only` the one at this place, and how many matches that are.

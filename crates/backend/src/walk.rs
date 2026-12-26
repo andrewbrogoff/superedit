@@ -1,4 +1,4 @@
-//! Finds all files of a folder for "go to file", and leaves out what Git would.
+//! Finds all files of a folder for "go to file" and for the search in all of them, and leaves out what Git would.
 //!
 //! The `ignore` crate reads the rules, not Git itself. So this also works without Git, and in a folder that the user does not trust. It
 //! can take seconds, so each walk has a thread of its own and never holds up a save.
@@ -96,9 +96,10 @@ impl Walk {
     }
 }
 
-/// Goes through everything that is not left out.
-fn walker(folder: PathBuf) -> ignore::Walk {
+/// Goes through everything that is not left out, each folder by its names. So whoever shows what is found need not sort it.
+pub fn walker(folder: PathBuf) -> ignore::Walk {
     let mut builder = WalkBuilder::new(&folder);
+    builder.sort_by_file_name(Ord::cmp);
     // Outside a repository, the `.gitignore` files in the folder still say what is not worth finding. But one above it, such as in the
     // home folder, was meant for something else.
     let is_in_repository = folder.ancestors().any(|above| above.join(".git").exists());
@@ -135,7 +136,7 @@ fn is_another_copy(folder: &Path) -> bool {
 }
 
 /// The path of a file from the open folder on, with `/` on every system. A link counts if it leads to a file.
-fn file_in(folder: &Path, entry: &DirEntry) -> Option<String> {
+pub fn file_in(folder: &Path, entry: &DirEntry) -> Option<String> {
     let kind = entry.file_type()?;
     let is_file = kind.is_file() || kind.is_symlink() && entry.path().is_file();
     let path = entry.path().strip_prefix(folder).ok()?.to_str()?;
