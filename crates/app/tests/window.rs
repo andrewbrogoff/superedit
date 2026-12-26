@@ -117,7 +117,8 @@ fn the_window_has_a_setting_for_its_memory_unless_the_user_limits_that() {
     for (limit, has_setting) in [("", true), ("ulimit -v 100000000;", false), ("export MALLOC_ARENA_MAX=2;", false)] {
         let mut command = Command::new("sh");
         command.args(["-c", &format!("{limit} exec \"$0\" \"$1\""), env!("CARGO_BIN_EXE_superedit")]).arg(&home);
-        command.env_remove("GLIBC_TUNABLES").env("HOME", &home).env("XDG_STATE_HOME", &home);
+        command.env_remove("GLIBC_TUNABLES").env_remove("MALLOC_ARENA_MAX");
+        command.env("HOME", &home).env("XDG_STATE_HOME", &home);
         let mut window = command.stdin(Stdio::null()).spawn().unwrap();
         let parent = window.id().to_string();
         let start = Instant::now();
