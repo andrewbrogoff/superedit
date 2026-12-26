@@ -70,6 +70,11 @@ impl Highlighter {
     }
 }
 
+fn attribute_path(node: Node<'_>, text: &Buffer) -> Option<String> {
+    let path = node.named_child(0)?.named_child(0)?;
+    Some(start_of(text, path.byte_range()))
+}
+
 fn attributes(mut node: Node<'_>, text: &Buffer) -> (usize, bool) {
     let mut test = false;
     let mut start = node.start_byte();
@@ -83,8 +88,7 @@ fn attributes(mut node: Node<'_>, text: &Buffer) -> (usize, bool) {
             }
             "attribute_item" => {
                 start = node.start_byte();
-                if let Some(path) = node.named_child(0).and_then(|a| a.named_child(0)) {
-                    let path = start_of(text, path.byte_range());
+                if let Some(path) = attribute_path(node, text) {
                     test |= matches!(path.rsplit("::").next(), Some("test" | "rstest"));
                 }
             }
@@ -94,41 +98,28 @@ fn attributes(mut node: Node<'_>, text: &Buffer) -> (usize, bool) {
     (start, test)
 }
 
-fn has_example(docs: &str, block: bool) -> bool {
-    docs.lines().any(|line| {
-        let body = if block {
-            line.trim_start().strip_prefix('*').unwrap_or(line)
-        } else {
-            line.trim_start().strip_prefix("///").unwrap_or_default()
-        };
-        body.contains("```")
-            || body.contains("~~~")
-            || body.starts_with("    ")
-            || body.trim_start_matches(' ').starts_with('\t')
-    })
-}
-
 impl Editor {
-    pub(super) fn in_rust_docs(&self, line: u32, item: Option<&LikelyTest>) -> bool {
-        let Some(tree) = self.highlighter.as_ref().and_then(|h| h.tree.as_ref()) else { return false };
+    pub(super) fn rust_doc_at(&self, line: u32) -> Option<usize> {
+        let tree = self.highlighter.as_ref()?.tree.as_ref()?;
         let start = self.whole_line(line).start;
         let indent: usize =
             self.document.characters_after(start).take_while(|c| matches!(c, ' ' | '\t')).map(char::len_utf8).sum();
-        let at = self.lead().head.max(start + indent);
+        let mut at = self.lead().head.max(start + indent);
+        // At the end of a line the caret is just past the closing ] or */.
+        if at > start + indent && self.document.characters_after(at).next().is_none_or(|c| matches!(c, '\n' | '\r')) {
+            at -= 1;
+        }
         let mut node = tree.root_node().descendant_for_byte_range(at, at);
         while let Some(n) = node {
-            if n.child_by_field_name("doc").is_some() {
-                // An example can span several separate /// comments.
-                if let Some(item) = item.filter(|item| at < item.sign_at) {
-                    let block = n.kind() == "block_comment";
-                    let range = if block { n.byte_range() } else { item.place.start..item.sign_at };
-                    return self.document.slice(range).is_some_and(|docs| has_example(&docs, block));
-                }
-                return true;
+            if n.child_by_field_name("doc").is_some()
+                || matches!(n.kind(), "attribute_item" | "inner_attribute_item")
+                    && attribute_path(n, &self.document).as_deref() == Some("doc")
+            {
+                return Some(n.start_byte());
             }
             node = n.parent();
         }
-        false
+        None
     }
 
     /// Match the whole local function path first. `tax::tests::cased::case_1` belongs to `tests::cased`.

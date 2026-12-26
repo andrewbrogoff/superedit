@@ -991,84 +991,54 @@ fn a_function_counts_only_the_exact_cases_found_at_its_declaration() {
     }
 }
 
-fn expect_doc_test(source: &str, keys: &str) {
-    let (fake, mut screen) = open("lib.rs", source);
-    screen.press(keys).press(HERE);
-    fake.work(&mut screen);
-    assert!(fake.questions().is_empty() && fake.debugging().is_empty());
-    assert!(screen.sees("notice:Run all tests to include Rust documentation tests."));
-}
-
 #[test]
-fn a_tilde_fence_above_a_module_is_a_doc_test() {
-    expect_doc_test("/// ~~~rust\n/// assert!(false);\n/// ~~~\npub mod tests {\n#[test] fn green() {}\n}", "down");
-}
-
-#[test]
-fn indented_code_above_a_module_is_a_doc_test() {
-    for docs in [
-        "/// Example\n///\n///     assert!(false);",
-        "/// Example\n///\n/// \tassert!(false);",
-        "/** Example\n *\n *     assert!(false);\n */",
-    ] {
-        expect_doc_test(&format!("{docs}\npub mod tests {{\n#[test] fn green() {{}}\n}}"), "down down");
+fn documentation_on_a_test_runs_just_that_test() {
+    for docs in ["/// About this test.", "/// ```\n/// assert!(false);\n/// ```", "#[doc = \"Test.\"]"] {
+        let source = format!("{docs}\n#[test] fn one() {{}}\n#[test] fn other() {{}}");
+        let (fake, mut screen) = open("lib.rs", &source);
+        if docs.contains('\n') {
+            screen.press("down");
+        }
+        screen.press(HERE);
+        fake.work(&mut screen);
+        let line = docs.lines().count() as u32;
+        fake.answer(Ok(rust_answer(&[("one".into(), line), ("other".into(), line + 1)])), &mut screen);
+        assert!(
+            matches!(&fake.debugging()[..], [DebugRequest::RunTests(_, TestScope::Cargo { names, .. })] if names == &["root::one"]),
+            "{docs}"
+        );
     }
 }
 
 #[test]
-fn a_fenced_example_above_a_module_or_function_does_not_run_its_unit_tests() {
-    for source in [
-        "/// ```rust\n/// assert!(false);\n/// ```\npub mod tests {\n#[test] fn green() {}\n}",
-        "/** ```\n assert!(false);\n``` */\npub mod tests {\n#[test] fn green() {}\n}",
-        "/// ```\n/// assert!(false);\n/// ```\n#[test] fn green() {}",
+fn documentation_on_anything_else_never_starts_a_test() {
+    for (source, keys) in [
+        ("/// Module\nmod tests {\n#[test] fn one() {}\n}", "ctrl-home"),
+        ("#[doc = \"Module.\"]\nmod tests {\n#[test] fn one() {}\n}", "ctrl-home"),
+        ("#[doc = \"Module.\"]\nmod tests {\n#[test] fn one() {}\n}", "end"),
+        ("//! Crate\n#[test] fn one() {}", "ctrl-home"),
+        ("/** Helper */\nfn helper() {}\n#[test] fn one() {}", "ctrl-home"),
+        ("/** Module */\nmod inner;\n#[test] fn one() {}", "ctrl-home"),
+        ("#[test] fn one() {\n/// Constant\nconst I: u8 = 1;\n}", "down"),
     ] {
-        expect_doc_test(source, "down");
+        let (fake, mut screen) = open("lib.rs", source);
+        screen.press(keys).press(HERE);
+        fake.work(&mut screen);
+        assert!(fake.questions().is_empty() && fake.debugging().is_empty(), "{source}");
+        assert!(screen.sees("notice:Run all tests to include Rust documentation tests."), "{source}");
     }
 }
 
 #[test]
-fn a_doc_comment_on_a_module_runs_the_module_but_one_on_a_helper_does_not() {
-    let source = "/// Examples\nmod tests {\n/// Helper\nfn helper() {}\n#[test] fn one() {}\n}";
-    let (fake, mut screen) = open("tax.rs", source);
-    screen.press("down down").press(HERE);
-    assert!(screen.sees("notice:Run all tests to include Rust documentation tests."));
-    screen.press("ctrl-home").press(HERE);
-    fake.work(&mut screen);
-    assert!(screen.sees("why:Waiting for rust-analyzer… · tests"));
-}
-
-#[test]
-fn a_module_declaration_its_attributes_and_its_docs_never_run_another_test() {
-    for decl in [
-        "pub mod inner;",
-        "mod inner; // comment",
-        "#[path=\"test.rs\"]\nmod inner;",
-        "#[cfg(test)]\nmod inner;",
-        "/** module */\nmod inner;",
-    ] {
+fn a_module_declaration_and_its_attributes_never_run_another_test() {
+    for decl in
+        ["pub mod inner;", "mod inner; // comment", "#[path=\"test.rs\"]\nmod inner;", "#[cfg(test)]\nmod inner;"]
+    {
         let (fake, mut screen) = open("tax.rs", &format!("{decl}\n#[test] fn other() {{}}"));
         screen.press(HERE);
         fake.work(&mut screen);
         assert!(fake.questions().is_empty() && fake.debugging().is_empty(), "{decl}");
         assert!(screen.sees("notice:Open the file of module inner to run its tests."), "{decl}");
-    }
-}
-
-#[test]
-fn rust_comments_belong_to_the_test_and_doc_tests_need_all() {
-    for keys in ["ctrl-home", "ctrl-home down down down"] {
-        let (fake, mut screen) =
-            open("tax.rs", "/// About this test.\n#[test]\nfn one(){\n/// About the constant.\nconst I:u8=1;\n}");
-        screen.press(keys).press(HERE);
-        fake.work(&mut screen);
-        assert!(screen.sees("why:Waiting for rust-analyzer… · one"), "{keys}");
-    }
-    for docs in ["/// ```\n/// assert!(true);\n/// ```", "/** ```\n assert!(true);\n``` */"] {
-        let (fake, mut screen) = open("tax.rs", &format!("{docs}\nfn sum() {{}}\n#[test] fn other(){{}}"));
-        screen.press("down").press(HERE);
-        assert!(
-            fake.questions().is_empty() && screen.sees("notice:Run all tests to include Rust documentation tests.")
-        );
     }
 }
 

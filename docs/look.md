@@ -206,7 +206,8 @@ Rules for all of it:
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
   With pytest and Cargo the key takes the smallest test around the caret, or else the class or module, or else the file. A right click in Files offers "Run its tests".
   For Rust, the file itself must be saved. The signs use test attributes such as `#[test]` and `#[tokio::test]`. rust-analyzer supplies the exact names in that file.
-  For a module with a child in another file, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign. Run all tests to include documentation tests.
+  For a module with a child in another file, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign.
+  In a doc comment or `#[doc]` above a test, the key runs that test. In other Rust documentation it starts nothing. Run all tests to include documentation tests.
   The command keeps `--workspace` so the same features are built. Tests with the same names in other packages can run too. Only the chosen target counts,
   but failures elsewhere still affect the exit code. A missing test never makes a run pass.
   Until pytest has run, names decide what a test is, as in pytest without settings: files such as `test_prices.py`, `prices_test.py` and `tests.py`, functions that begin with `test`,

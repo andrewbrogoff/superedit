@@ -193,6 +193,13 @@ impl Editor {
         };
         let mut around = self.likely_tests(self.whole_line(line));
         if path.ends_with(".rs") {
+            if let Some(doc) = self.rust_doc_at(line) {
+                // Only a test's own documentation may start it, never the surrounding module or file.
+                around.retain(|item| item.kind == Kind::Function && (item.place.start..item.sign_at).contains(&doc));
+                if around.is_empty() {
+                    return Err("Run all tests to include Rust documentation tests.".into());
+                }
+            }
             if around.len() > 1
                 && let Some(index) = around.iter().rposition(|test| test.place.contains(&self.lead().head))
             {
@@ -210,10 +217,6 @@ impl Editor {
                         "This module spans several files. In Files, right-click each file and choose “Run its tests”."
                             .into(),
                     );
-                }
-                Some(item) if item.kind == Kind::Function && self.lead().head >= item.sign_at => {}
-                item if self.in_rust_docs(line, item) => {
-                    return Err("Run all tests to include Rust documentation tests.".into());
                 }
                 _ => {}
             }
