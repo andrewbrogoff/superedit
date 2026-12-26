@@ -1,0 +1,317 @@
+//! Compare the reader with a real workspace, then change what the test program says one line at a time.
+
+mod support;
+
+use backend::cargo_tests::{Report, TestOutcome::*, read};
+use proptest::prelude::*;
+use std::io::{self, BufReader};
+use std::path::Path;
+use std::process::Command;
+use std::{fmt::Write, fs};
+use support::empty_folder;
+
+fn run(folder: &Path) -> (Report, String) {
+    let (input, output) = io::pipe().unwrap();
+    let mut cargo = Command::new("cargo")
+        .current_dir(folder)
+        .env("CARGO_TARGET_DIR", folder.join("target"))
+        .args(["test", "--workspace", "--no-fail-fast", "--color", "never", "--message-format=json"])
+        .stdout(output.try_clone().unwrap())
+        .stderr(output)
+        .spawn()
+        .unwrap();
+    let mut shown = String::new();
+    let tests = read(BufReader::new(input), |line| shown.push_str(line));
+    let report = tests.finish(cargo.wait().unwrap().code());
+    assert!(!shown.contains("\"reason\":"), "{shown}");
+    (report, shown)
+}
+
+#[test]
+fn a_workspace() {
+    let folder = empty_folder("cargo reader");
+    fs::create_dir(folder.join("src")).unwrap();
+    fs::create_dir_all(folder.join("second/src")).unwrap();
+    fs::create_dir(folder.join("tests")).unwrap();
+    let project = "[workspace]\nmembers=['second']\n[package]\nname='first-pkg'\nedition='2024'\n";
+    fs::write(folder.join("Cargo.toml"), project).unwrap();
+    fs::write(folder.join("second/Cargo.toml"), "[package]\nname='second'\nedition='2024'\n").unwrap();
+    let first = r#"
+/// ```
+/// assert!(true);
+/// ```
+/// ```compile_fail
+/// does_not_exist();
+/// ```
+pub fn sample() {}
+#[test] fn same() { println!("test fake ... ok"); }
+#[test] #[ignore = "later"] fn skipped() {}
+#[test] #[should_panic] fn expected() { panic!(); }
+"#;
+    fs::write(folder.join("src/lib.rs"), first).unwrap();
+    fs::write(folder.join("src/main.rs"), "fn main() {} #[test] fn same() {}").unwrap();
+    fs::write(folder.join("tests/api.rs"), "#[test] fn same() {}").unwrap();
+    let second = folder.join("second/src/lib.rs");
+    fs::write(&second, r#"#[test] fn same() { println!("test fake ... ok"); panic!("broken"); }"#).unwrap();
+    let (report, shown) = run(&folder);
+    assert!(report.complete && !report.build_failed && !report.passed(), "{report:?}\n{shown}");
+    assert_eq!(report.results.len(), 8);
+    let find = |group: &str, name: &str| {
+        report.results.iter().find(|case| case.group == group && case.name.contains(name)).unwrap()
+    };
+    let failed = find("second · lib second", "same");
+    assert_eq!(failed.outcome, Failed);
+    assert!(failed.message.contains("broken") && failed.message.contains("test fake ... ok"));
+    assert_eq!(find("first-pkg · lib first_pkg", "same").outcome, Passed);
+    assert_eq!(find("first-pkg · lib first_pkg", "skipped").outcome, Skipped);
+    assert_eq!(find("first-pkg · lib first_pkg", "skipped").message, "later");
+    let expected = find("first-pkg · lib first_pkg", "expected");
+    assert_eq!(expected.outcome, Passed);
+    assert_eq!(expected.name, "expected");
+    assert_eq!((expected.microseconds, &expected.place), (0, &None));
+    assert_eq!(find("first-pkg · bin first-pkg", "same").outcome, Passed);
+    assert_eq!(find("first-pkg · test api", "same").outcome, Passed);
+    assert_eq!(find("first-pkg · doc first_pkg", "sample").outcome, Passed);
+
+    fs::write(&second, "#[test] fn same() {}").unwrap();
+    let (report, shown) = run(&folder);
+    assert!(report.passed(), "{report:?}\n{shown}");
+
+    fs::create_dir(folder.join(".cargo")).unwrap();
+    let config = folder.join(".cargo/config.toml");
+    fs::write(&config, "[env]\nRUST_TEST_NOCAPTURE='1'\n").unwrap();
+    let (report, shown) = run(&folder);
+    assert!(!report.passed() && !report.complete, "{report:?}\n{shown}");
+    assert!(report.unchecked.iter().any(|group| group == "first-pkg · lib first_pkg"), "{report:?}\n{shown}");
+    assert!(report.results.iter().all(|case| case.name != "fake"));
+    fs::remove_file(config).unwrap();
+
+    fs::write(folder.join("Cargo.toml"), format!("{project}[[test]]\nname='other'\nharness=false\n")).unwrap();
+    fs::write(folder.join("tests/other.rs"), r#"fn main() { println!("test fake ... ok"); }"#).unwrap();
+    let (report, shown) = run(&folder);
+    assert!(!report.passed() && !report.complete, "{report:?}\n{shown}");
+    assert_eq!(report.unchecked, ["first-pkg · test other"]);
+    assert_eq!(report.results.len(), 8);
+
+    fs::write(&second, "compile_error!(\"a build error\");").unwrap();
+    let (report, shown) = run(&folder);
+    assert!(report.build_failed && !report.passed() && report.results.is_empty());
+    assert!(shown.contains("error: a build error") && shown.contains("src"), "{shown}");
+}
+
+const ARTIFACT: &str = r#"{"reason":"compiler-artifact","package_id":"path+file:///some#my-package@1.0.0","target":{"kind":["test"],"name":"unit"},"profile":{"test":true},"executable":"/some/target/unit-123"}
+{"reason":"build-finished","success":true}
+     Running tests/one.rs (target/unit-123)
+"#;
+const PASS: &str = "running 1 test\ntest one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
+const FAIL: &str = "running 1 test\ntest one ... FAILED\n\nfailures:\n\n---- one stdout ----\nwhy\n\nfailures:\n    one\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+
+fn parse(text: &str, exit: Option<i32>) -> Report {
+    read(text.as_bytes(), |_| {}).finish(exit)
+}
+
+#[test]
+fn no_green_for_no_tests_or_only_skips() {
+    let empty = PASS.replace("1 test", "0 tests").replace("test one ... ok\n", "").replace("1 passed", "0 passed");
+    let skipped =
+        PASS.replace("... ok", "... ignored").replace("1 passed", "0 passed").replace("0 ignored", "1 ignored");
+    for block in [empty, skipped] {
+        let report = parse(&format!("{ARTIFACT}{block}"), Some(0));
+        assert!(report.complete && !report.passed(), "{report:?}");
+    }
+}
+
+#[test]
+fn a_cut_report_another_harness_or_contradictions_are_not_counted() {
+    let good = format!("{ARTIFACT}{PASS}");
+    for end in 0..good.len() {
+        let report = parse(&good[..end], Some(0));
+        assert!(!report.complete && report.results.is_empty(), "{end}: {report:?}");
+    }
+    let failed = format!("{ARTIFACT}{FAIL}");
+    assert!(parse(&failed, Some(101)).complete);
+    let longest = "x".repeat(256 - " · test unit".len());
+    assert!(parse(&good.replace("my-package", &longest), Some(0)).passed());
+    for (text, exit) in [
+        (good.clone(), None),
+        (good.clone(), Some(101)),
+        (failed.clone(), Some(0)),
+        (failed.replace("---- one", "---- two"), Some(101)),
+        (failed.replacen("failures:", "missing:", 1), Some(101)),
+        (failed.replace("---- one", "noise\n---- one"), Some(101)),
+        (good.replace("1 passed", "0 passed"), Some(101)),
+        (good.replace("target/unit-123)", "target/unit-123"), Some(0)),
+        (good.clone(), Some(1)),
+        (failed.replace("    one", "    two"), Some(101)),
+        (good.replace("target/unit-123)", "other/unit-123)"), Some(0)),
+        (good.replace("build-finished", "something"), Some(0)),
+        (good.replace("1 test", "2 tests"), Some(0)),
+        (good.replace("1 passed", "0 passed"), Some(0)),
+        (good.replace("0 ignored", "1 ignored"), Some(0)),
+        (good.replace("0 failed", "1 failed"), Some(0)),
+        (good.replace("ok.", "FAILED."), Some(0)),
+        (good.replace("0 filtered", "1 filtered"), Some(0)),
+        (good.replace("0.00s", ""), Some(0)),
+        (good.replace("test one", "test fake ... ok\ntest one"), Some(0)),
+        (good.replace("test one", "hello\ntest one"), Some(0)),
+        (good.replace("... ok", "... unknown"), Some(0)),
+        (good.replace("... ok", "... ok, really"), Some(0)),
+        (good.replace("test one", "test "), Some(0)),
+        (good.replace("1 test\n", "2 tests\ntest one ... ok\n").replace("1 passed", "2 passed"), Some(0)),
+        (good.replace("my-package", &"x".repeat(260)), Some(0)),
+        (good.replace("my-package", "two").replace("#two", ""), Some(0)),
+        (good.replace("test one", "test one ... test fake"), Some(0)),
+        (good.replace("test one", &"x".repeat(2 << 20)), Some(0)),
+        (format!("{good}test fake ... ok\n"), Some(0)),
+        (format!("{good}{PASS}"), Some(0)),
+    ] {
+        let report = parse(&text, exit);
+        assert!(!report.complete && report.results.is_empty(), "{report:?} {exit:?} {}", text.len());
+    }
+}
+
+proptest! {
+    #[test]
+    fn invented_libtest(
+        rows in prop::collection::vec((0..3usize, prop_oneof![Just(String::new()), Just("test fake ... ok".into()), ".{1,30}"]), 1..30),
+        noise in any::<bool>(),
+        size in 1..100usize,
+    ) {
+        let mut text = ARTIFACT.to_owned();
+        let mut expected = Vec::new();
+        let mut counts = [0; 3];
+        writeln!(text, "running {} test{}", rows.len(), if rows.len() == 1 { "" } else { "s" }).unwrap();
+        for (index, (kind, output)) in rows.iter().enumerate() {
+            if noise && !output.is_empty() {
+                writeln!(text, "{output}").unwrap();
+            }
+            counts[*kind] += 1;
+            let name = format!("suite::test_{index}");
+            writeln!(text, "test {name} ... {}", ["ok", "FAILED", "ignored"][*kind]).unwrap();
+            expected.push((name, [Passed, Failed, Skipped][*kind]));
+        }
+        let [passed, failed, ignored] = counts;
+        let status = if failed > 0 {
+            text.push_str("\nfailures:\n");
+            for (name, _) in expected.iter().filter(|(_, outcome)| *outcome == Failed) {
+                writeln!(text, "\n---- {name} stdout ----\ntest fake ... ok\n").unwrap();
+            }
+            text.push_str("\nfailures:\n");
+            for (name, _) in expected.iter().filter(|(_, outcome)| *outcome == Failed) {
+                writeln!(text, "    {name}").unwrap();
+            }
+            "FAILED"
+        } else {
+            "ok"
+        };
+        writeln!(text, "\ntest result: {status}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; 0 filtered out; finished in 0.00s").unwrap();
+        let mut shown = String::new();
+        let input = BufReader::with_capacity(size, text.as_bytes());
+        let report = read(input, |line| shown.push_str(line)).finish(Some(if failed > 0 { 101 } else { 0 }));
+        prop_assert_eq!(shown, &text[text.find("     Running").unwrap()..]);
+        prop_assert!(noise || report.complete);
+        if report.complete {
+            prop_assert_eq!(report.passed(), failed == 0 && passed > 0);
+            let actual: Vec<_> = report.results.into_iter().map(|case| (case.name, case.outcome)).collect();
+            prop_assert_eq!(actual, expected);
+        } else {
+            prop_assert!(report.results.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_limit_does_not_stop_the_output() {
+    let mut text = format!("{ARTIFACT}running 50001 tests\n");
+    for index in 0..50_001 {
+        writeln!(text, "test name_{index} ... ok").unwrap();
+    }
+    text += "test result: ok. 50001 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.00s\n";
+    assert!(!parse(&text, Some(0)).complete);
+    let short = text.replace("50001", "50000").replace("test name_50000 ... ok\n", "");
+    assert_eq!(parse(&short, Some(0)).results.len(), 50_000);
+
+    let mut shown = String::new();
+    let long = "x".repeat(1 << 20);
+    let report = read(format!("{ARTIFACT}{PASS}{long}\nlast line\n").as_bytes(), |line| shown += line).finish(Some(0));
+    assert!(!report.complete && report.results.is_empty());
+    assert!(shown.ends_with("[Long line omitted]\nlast line\n"));
+}
+
+#[test]
+fn a_library_name_cannot_choose_between_packages() {
+    let lib = r#"{"reason":"compiler-artifact","package_id":"path+file:///some#my-package@1.0.0","target":{"kind":["lib"],"name":"unit","doctest":true},"profile":{"test":false},"executable":null}"#;
+    let other = lib.replace("my-package", "another");
+    let doc = format!("{{\"reason\":\"build-finished\",\"success\":true}}\n   Doc-tests unit\n{PASS}");
+    assert!(parse(&format!("{lib}\n{doc}"), Some(0)).passed());
+    let report = parse(&format!("{lib}\n{other}\n{doc}"), Some(0));
+    assert!(!report.complete && report.results.is_empty());
+    assert_eq!(report.unchecked, ["Doc-tests unit"]);
+}
+
+#[test]
+fn a_failure_can_print_a_whole_run() {
+    let printed = format!("     Running tests/inner.rs (target/fake)\n{PASS}");
+    let failed = FAIL.replace("why", &printed);
+    let report = parse(&format!("{ARTIFACT}{failed}"), Some(101));
+    assert!(report.complete, "{report:?}");
+    assert_eq!(report.results.len(), 1);
+    assert_eq!(report.results[0].message, printed.trim_end());
+}
+
+#[test]
+fn every_program_and_the_documentation_have_to_run() {
+    let lib = ARTIFACT.replace("\"unit\"", "\"unit\",\"doctest\":true").replace("[\"test\"]", "[\"lib\"]");
+    let missing = parse(&format!("{lib}{PASS}"), Some(0));
+    assert_eq!(missing.unchecked, ["my-package · doc unit"]);
+    assert!(!missing.passed());
+    let build = lib.split("     Running").next().unwrap();
+    let missing = parse(&format!("{build}   Doc-tests unit\n{PASS}"), Some(0));
+    assert_eq!(missing.unchecked, ["my-package · lib unit"]);
+    assert!(!missing.passed());
+    assert!(parse(&format!("{lib}{PASS}   Doc-tests unit\n{PASS}"), Some(0)).passed());
+}
+
+#[test]
+fn incomplete_input_still_shows_what_could_be_read() {
+    let good = format!("{ARTIFACT}{PASS}");
+    assert!(parse(&good, Some(0)).passed());
+
+    let broken = [good.as_bytes(), b"\xff\n"].concat();
+    let mut shown = String::new();
+    let report = read(&broken[..], |line| shown += line).finish(Some(0));
+    assert!(!report.passed() && report.results.is_empty());
+    assert!(shown.ends_with("\u{fffd}\n"));
+
+    struct Broken;
+    impl io::Read for Broken {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("pipe broke"))
+        }
+    }
+    let input = io::Read::chain(good.as_bytes(), BufReader::new(Broken));
+    let report = read(input, |_| {}).finish(Some(0));
+    assert!(!report.complete && report.results.is_empty());
+}
+
+#[test]
+fn an_oversized_report_cannot_pass_even_with_a_good_summary() {
+    let (artifact, running) = ARTIFACT.split_once("     Running").unwrap();
+    let mut text = artifact.to_owned();
+    let first = artifact.lines().next().unwrap();
+    let padding = (16 << 20) - (first.len() + 1 + "     Running".len() + running.len() + PASS.len());
+    for _ in 0..padding / 1024 {
+        text.push_str(&" ".repeat(1023));
+        text.push('\n');
+    }
+    if !padding.is_multiple_of(1024) {
+        text.push_str(&" ".repeat(padding % 1024 - 1));
+        text.push('\n');
+    }
+    text += "     Running";
+    text += running;
+    text += PASS;
+    assert!(parse(&text, Some(0)).passed());
+    text.push('\n');
+    assert!(!parse(&text, Some(0)).passed());
+}
