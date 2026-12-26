@@ -1,6 +1,7 @@
 //! Terminals of a real backend in a process of its own, seen from the other end of the pipe.
 
 use crate::support::{Interface, PATIENCE, empty_folder, saved, text_of};
+use crate::unix::is_gone;
 use backend::terminal::{self, Flow, Launch, MOST_IN_PIECE, Terminals, WindowSize};
 use proptest::prelude::*;
 use protocol::{
@@ -212,12 +213,6 @@ impl Window {
     }
 }
 
-fn is_gone(process: u32) -> bool {
-    let status = Command::new("/bin/ps").args(["-p", &process.to_string(), "-o", "state="]).output().unwrap();
-    let state = String::from_utf8(status.stdout).unwrap();
-    state.is_empty() || state.trim().starts_with('Z')
-}
-
 fn ended(code: impl Into<Option<i32>>) -> (Option<i32>, String) {
     (code.into(), String::new())
 }
@@ -333,7 +328,7 @@ fn late_window() {
     }
     window.tell(id, TerminalAction::Input(b"\n".to_vec()));
     // macOS keeps a program until its last output is read.
-    while cfg!(target_os = "linux") && !is_gone(leader) {
+    while cfg!(target_os = "linux") && !is_gone(&leader.to_string()) {
         thread::yield_now();
     }
     // If the backend is right, it waits however long this is.
@@ -612,7 +607,7 @@ fn the_end_of_the_backend() {
     window.tell(id, TerminalAction::Input(b"trap '' HUP; while :; do echo flood; done\n".to_vec()));
     window.fill(id);
     window.close();
-    assert!(is_gone(leader));
+    assert!(is_gone(&leader.to_string()));
 }
 
 /// A program in a session of its own is not ours to end. It keeps the terminal open, silently or not.

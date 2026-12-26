@@ -25,6 +25,8 @@ pub fn run() {
         let root = empty_folder("terminal").canonicalize().unwrap();
         let before = open_files();
         wrong_identity(&root);
+        only_our_leaders(&root);
+        job_without_a_leader(&root);
         replaced_shell(&root);
         startup_exec(&root);
         #[cfg(target_os = "linux")]
@@ -426,9 +428,7 @@ fn suspended_job(root: &Path) {
     assert!(session.terminal.stop(sleep).unwrap().is_empty());
     // The HUP handler must have run and its new child must have gone too.
     let late = fs::read_to_string(root.join("saved")).unwrap();
-    let status = Command::new("/bin/ps").args(["-p", late.trim(), "-o", "state="]).output().unwrap();
-    let state = String::from_utf8(status.stdout).unwrap();
-    assert!(state.is_empty() || state.trim().starts_with('Z'), "{state}");
+    assert!(is_gone(late.trim()));
 }
 
 fn replaced_shell(root: &Path) {
@@ -567,4 +567,44 @@ fn wrong_identity(root: &Path) {
     assert!(backend::terminal::end_sessions(&[old], thread::sleep).unwrap().is_empty());
     session.finish(b"\n", 0);
     assert!(session.output.ends_with(b"saved"));
+}
+
+/// A session that we did not start must never be ended, so none is recorded.
+fn only_our_leaders(root: &Path) {
+    use backend::terminal::Session as Record;
+    let us = std::process::id();
+    let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    assert!(Record::record(child.id(), us).is_err(), "it leads no session");
+    child.kill().unwrap();
+    child.wait().unwrap();
+
+    let mut session = Session::open(root, "read line");
+    let leader = session.terminal.leader();
+    assert!(Record::record(leader, us).is_ok());
+    assert!(Record::record(leader, us + 1).is_err(), "it is the child of another process");
+    session.finish(b"\n", 0);
+}
+
+/// The shell can be gone completely while its session goes on. The number stays taken, so what is there is still ours.
+fn job_without_a_leader(root: &Path) {
+    let mut session = Session::open(root, "stty -echo; trap '' HUP; /bin/sleep 30 & printf \"$!.\"; read line");
+    while !session.output.ends_with(b".") {
+        session.advance(8192, &mut &[][..]);
+    }
+    let job = String::from_utf8(session.output.clone()).unwrap().replace('.', "");
+    let leader = session.terminal.leader();
+    let record = backend::terminal::Session::record(leader, std::process::id()).unwrap();
+    session.advance(0, &mut &b"\n"[..]);
+    let leader = Pid::from_raw(leader as i32);
+    rustix::process::waitpid(leader, rustix::process::WaitOptions::empty()).unwrap();
+    assert!(!is_gone(&job));
+    assert!(backend::terminal::end_sessions(&[record], thread::sleep).unwrap().is_empty());
+    assert!(is_gone(&job));
+}
+
+/// Also true for one that has ended but was not collected yet.
+pub fn is_gone(process: &str) -> bool {
+    let status = Command::new("/bin/ps").args(["-p", process, "-o", "state="]).output().unwrap();
+    let state = String::from_utf8(status.stdout).unwrap();
+    state.is_empty() || state.trim().starts_with('Z')
 }
