@@ -372,7 +372,6 @@ fn nothing_is_recorded_while_a_link_to_an_ignore_file_goes_in_circles() {
             std::os::unix::fs::symlink(place.file_name().unwrap(), &place).unwrap();
             assert!(matches!(history.record(), Err(Failure::Failed(_))), "{setting}");
             fs::remove_file(&place).unwrap();
-            sandbox.write(name, "local.txt\n");
             assert_eq!(history.versions(&sandbox.path("local.txt")), Ok(vec![]), "{setting}");
         }
     });
