@@ -14,10 +14,11 @@ use crate::keys::{Copy, ShowDocumentation};
 use crate::line::{TAB_COLUMNS, column_width};
 use crate::popup::{Content, Popup, Spot};
 use crate::problems::messages;
+use crate::theme::theme;
 use crate::workspace::Workspace;
 use crate::wrap::Wrap;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Size, Window, div, prelude::*, px, size,
+    AnyElement, App, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Size, Window, div, prelude::*, px, rgb, size,
 };
 use protocol::{Diagnostic, LanguageAsk, Response};
 use std::{ops::Range, rc::Rc, time::Duration};
@@ -179,8 +180,9 @@ impl Workspace {
     /// Must be called when anything is scrolled but the small window itself.
     pub(crate) fn scrolled(&mut self, cx: &mut Context<Self>) {
         self.mouse_rest = None;
-        self.popup.take_if(|popup| matches!(popup.content, Content::Known(_)));
-        cx.notify();
+        if self.popup.take_if(|popup| matches!(popup.content, Content::Known(_))).is_some() {
+            cx.notify();
+        }
     }
 
     /// Copies what is selected in the documentation. If nothing is, the key does what it does without the window.
@@ -257,8 +259,11 @@ impl Known {
         });
         let problems = (!self.problems.is_empty()).then(|| {
             let problems = div().id("messages").flex_none().max_h(inside - height).overflow_y_scroll();
-            problems.child(messages(&self.problems, cx))
+            problems.child(messages(&self.problems, cx).when(documentation.is_some(), |messages| messages.pb_2()))
         });
-        frame.max_w(width).max_h(room).flex().flex_col().children(problems).children(documentation).into_any_element()
+        let frame = frame.max_w(width).max_h(room).flex().flex_col();
+        // That is what an editor has behind its text.
+        let frame = frame.bg(rgb(theme(cx).background));
+        frame.children(problems).children(documentation).into_any_element()
     }
 }

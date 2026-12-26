@@ -82,7 +82,7 @@ impl Page {
 fn a_key_shows_what_is_wrong_and_then_the_documentation() {
     let mut page = Page::open(TEXT);
     page.report(0, (4, 7), "first");
-    page.screen.press(&"right ".repeat(6).trim_end().to_owned()).press("ctrl-q");
+    page.screen.press("right right right right right right").press("ctrl-q");
     assert_eq!(page.questions(), [(0, 4)], "the start of the name");
     assert!(
         page.screen.sees(FIRST) && page.documentation().is_none(),
@@ -196,8 +196,8 @@ fn the_mouse_asks_only_when_it_rests_on_a_name() {
         page.screen.wait(400);
     }
     assert!(page.questions().is_empty(), "it only passed by");
-    // The space, the bracket, behind the end, an empty line and below the text. Then the line numbers.
-    for (line, column) in [(0, 3), (0, 7), (0, 14), (1, 0), (3, 1)] {
+    // The space, the bracket, behind a name at the end, an empty line and below the text. Then the line numbers.
+    for (line, column) in [(0, 3), (0, 7), (2, 5), (1, 0), (3, 1)] {
         page.rest_on(line, column);
         assert!(page.questions().is_empty(), "{line}:{column}");
     }
@@ -282,6 +282,18 @@ fn the_mouse_can_go_into_the_window() {
     assert!(page.documentation().is_some() && page.questions().is_empty());
 }
 
+/// The mouse moves a little while the answer is on its way, and the user has begun to read when the second one comes.
+#[test]
+fn the_same_documentation_does_not_open_twice() {
+    let mut page = Page::open(TEXT);
+    page.rest_on(0, 1);
+    page.rest_on(0, 2);
+    assert_eq!(page.questions(), [(0, 0), (0, 0)]);
+    page.answer("one");
+    page.answer("another");
+    assert_eq!(page.documentation().as_deref(), Some("one"));
+}
+
 /// Whoever asked with a key does not lose the answer because the mouse lies somewhere.
 #[test]
 fn the_mouse_leaves_the_window_of_a_key_alone() {
@@ -295,7 +307,8 @@ fn the_mouse_leaves_the_window_of_a_key_alone() {
 
 #[test]
 fn a_late_answer_is_dropped() {
-    let after: [(&str, fn(&mut Page)); 5] = [
+    type GoOn = fn(&mut Page);
+    let after: [(&str, GoOn); 5] = [
         ("a step", |page| _ = page.screen.press("right")),
         ("a step and back", |page| _ = page.screen.press("right left")),
         ("escape", |page| _ = page.screen.press("escape")),
@@ -409,6 +422,9 @@ fn a_long_text_leaves_half_of_the_window_free() {
     page.screen.press("ctrl-q");
     page.answer(&"word ".repeat(150));
     let wrapped = page.bounds("documentation").size;
+    page.screen.press("ctrl-q");
+    page.answer("\t\t\t\tword");
+    assert_eq!(page.bounds("documentation").size.height, px(22.0), "a tab is wider than a letter");
     assert!(wrapped.height == px(22.0 * 12.0) && wrapped.width == px(542.0), "{wrapped:?}");
     page.report(0, (0, 3), &"line\n".repeat(200));
     page.screen.press("ctrl-q");
