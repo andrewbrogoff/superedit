@@ -252,7 +252,7 @@ fn typing_goes_on_while_the_disk_is_stuck_and_everything_is_written_later() {
     assert_eq!(texts, ["123a", "123b"]);
 }
 
-/// It waits for a while, and then it must end all the same.
+/// It waits for a while, and then it must end all the same. The time is for all documents together.
 #[cfg(unix)]
 #[test]
 fn a_window_closes_even_if_the_disk_is_stuck() {
@@ -260,7 +260,7 @@ fn a_window_closes_even_if_the_disk_is_stuck() {
     let start = std::time::Instant::now();
     screen.kill();
     let time = start.elapsed().as_secs();
-    assert!((5..60).contains(&time), "it took {time} seconds");
+    assert!((5..12).contains(&time), "it took {time} seconds");
 }
 
 /// The length of a text. Of the changes that each hold all of it, five find room in what may wait for the disk.
