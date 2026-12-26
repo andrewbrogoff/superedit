@@ -148,13 +148,14 @@ impl Place {
     // Some network disks have no exclusive rename. Reserve the name first, then move the source in one operation.
     fn rename_without_exclusive(&self, new: &Self) -> io::Result<()> {
         let folder = fs::FileType::from_raw_mode(self.stat()?.st_mode).is_dir();
-        // Close it before the rename. SSHFS may rename an open file even to remove it.
         // A writer that could open the reservation would silently lose later appends.
-        let reserved = match new.create_with_mode(folder, Mode::empty()) {
-            Ok(Some(file)) => fs::fstat(file)?,
-            Ok(None) => new.stat()?,
+        let file = match new.create_with_mode(folder, Mode::empty()) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return self.change_case(new),
-            Err(error) => return Err(error),
+            result => result?,
+        };
+        let reserved = match &file {
+            Some(file) => fs::fstat(file)?,
+            None => new.stat()?,
         };
         let untouched = || {
             new.stat().is_ok_and(|now| {
@@ -164,6 +165,8 @@ impl Place {
         if !untouched() {
             return Err(rustix::io::Errno::EXIST.into());
         }
+        // SSHFS can forget the file number on close, but may need a rename even to remove an open file.
+        drop(file);
         if let Err(error) = fs::renameat(&self.parent, &self.name, &new.parent, &new.name) {
             use rustix::io::Errno;
             if untouched() {
