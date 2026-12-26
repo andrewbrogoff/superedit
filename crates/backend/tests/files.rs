@@ -610,6 +610,7 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
         assert!(backend.ask(create(name, false)).is_err(), "{name:?}");
         assert!(backend.ask(rename("src/A", name)).is_err(), "{name:?}");
     }
+    assert!(is_failure_about(&backend.ask(rename("src/A", "src/missing/A")), "there is no folder missing"));
     assert_eq!(fs::read(path("src/A")).unwrap(), b"mine");
 }
 

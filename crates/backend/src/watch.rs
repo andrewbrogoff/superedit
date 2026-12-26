@@ -334,7 +334,8 @@ pub fn is_ignored(open_folder: &Path, path: &Path) -> bool {
         match part.file_name().and_then(|name| name.to_str()) {
             Some(".git" | ".cache" | ".zig-cache") => true,
             // Other projects may keep their own files in a folder with this name. Cargo marks the ones it makes.
-            Some("target") => part.join("CACHEDIR.TAG").exists(),
+            // One that was already there, such as an emptied one, gets only the other file.
+            Some("target") => ["CACHEDIR.TAG", ".rustc_info.json"].iter().any(|name| part.join(name).exists()),
             _ => false,
         }
     })

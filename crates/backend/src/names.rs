@@ -2,6 +2,7 @@
 
 use crate::files::failed;
 use protocol::{Failure, Request, Response};
+use std::ffi::OsStr;
 use std::io;
 use std::path::Path;
 
@@ -51,6 +52,11 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
     Ok(Response::Done)
 }
 
+/// The system would only say that something was not found.
+fn no_folder(name: &OsStr) -> io::Error {
+    io::Error::other(format!("there is no folder {}", name.to_string_lossy()))
+}
+
 #[cfg(unix)]
 use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 
@@ -80,6 +86,7 @@ impl Place {
                 {
                     return Err(io::Error::other(format!("the folder {} is a link", part.to_string_lossy())));
                 }
+                Err(rustix::io::Errno::NOENT) => return Err(no_folder(part)),
                 result => result?,
             };
         }
@@ -234,7 +241,10 @@ impl Place {
         let mut parents = vec![open_folder(&folder)?];
         for part in relative.parent().unwrap() {
             folder.push(part);
-            if create && !folder.try_exists()? {
+            if !folder.try_exists()? {
+                if !create {
+                    return Err(no_folder(part));
+                }
                 std::fs::create_dir(&folder)?;
             }
             parents.push(open_folder(&folder)?);

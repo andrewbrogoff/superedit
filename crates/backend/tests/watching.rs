@@ -256,7 +256,9 @@ fn what_tools_write_for_themselves_is_not_reported() {
     for name in &ignored[..4] {
         fs::create_dir_all(name).unwrap();
     }
-    make_cargo_target(&ignored[4]);
+    // Cargo does not mark a folder that somebody else made for it.
+    fs::create_dir(&ignored[4]).unwrap();
+    fs::write(ignored[4].join(".rustc_info.json"), "").unwrap();
     let (mut interface, _end) = Interface::with_backend();
     interface.open(&folder, false);
 
