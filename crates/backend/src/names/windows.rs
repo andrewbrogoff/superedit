@@ -6,7 +6,7 @@ use std::path::Path;
 use winsafe::{HFILE, co, guard::CloseHandleGuard};
 
 pub(super) struct Place {
-    path: String,
+    pub(super) path: String,
     // Without sharing deletion, another program cannot swap in a junction after the check.
     _parents: Vec<CloseHandleGuard<HFILE>>,
 }
