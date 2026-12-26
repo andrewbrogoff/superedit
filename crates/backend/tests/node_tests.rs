@@ -552,7 +552,8 @@ proptest! {
     #[test]
     fn a_name_is_never_taken_for_a_pattern(
         names in prop::collection::vec("[a-c .*+?()\\[\\]{}|^$/\\\\\"'`<>=&%!~,;:#@0-9\n\r\t\u{0}äß日🎉-]{1,8}", 1..6),
-        suite in "[ab.(\\\\]{1,3}",
+        // With the name of a test, all that is in it would run too.
+        suite in "S[ab.(\\\\]{0,2}",
     ) {
         prop_assume!(names.iter().all(|name| !name.trim().is_empty()));
         if !supported() {
