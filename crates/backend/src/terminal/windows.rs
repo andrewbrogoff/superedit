@@ -454,8 +454,10 @@ impl Terminal {
             };
             // A program may have opened a console of its own since the prompt.
             let (folder, name) = path.rsplit_once('\\').unwrap_or(("", &path));
-            if (name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("OpenConsole.exe"))
-                && folder.eq_ignore_ascii_case(&GetSystemDirectory().map_err(Error::other)?)
+            // Alacritty takes the newer one, `OpenConsole.exe`, from wherever PATH has it.
+            if name.eq_ignore_ascii_case("OpenConsole.exe")
+                || name.eq_ignore_ascii_case("conhost.exe")
+                    && folder.eq_ignore_ascii_case(&GetSystemDirectory().map_err(Error::other)?)
             {
                 continue;
             }
