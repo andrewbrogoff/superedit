@@ -1,4 +1,5 @@
-//! How long typing takes in a document that is also written to a journal, sent to the backend and saved.
+//! How long typing takes in a document that is also written to a journal, sent to the backend and saved. And how long a save takes while
+//! another program keeps the real backend busy.
 //!
 //! These need a quiet computer and a release build, so they only run when asked for:
 //!
@@ -10,12 +11,14 @@
 //! interface and not in its way.
 
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
+use crate::real::{PATIENCE, Story};
 use crate::screen::{Screen, empty_folder, on_this_system};
 use gpui::{AnyWindowHandle, HeadlessAppContext, Keystroke, px, size};
 use protocol::{ChangeKind, Event, FileStatus, GitRequest, MOST_SHOWN_LINES, Request, Response, Side, ToBackend};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use std::{fs, thread};
 use ui::Workspace;
 
 /// Most screens show 60 pictures in a second, which leaves this long for each.
@@ -254,4 +257,56 @@ fn tens_of_thousands_of_changes_are_scrolled_in_time() {
     };
     assert!(fake.state().received.iter().any(is_staging));
     assert!(slowest < FRAME, "{slowest:?}");
+}
+
+/// Saves again and again while another program makes 12,000 files in the open folder. Returns the time that 95% of the saves did not
+/// exceed, from the key until the window knows that the text is on the disk.
+fn time_of_saves_beside_a_busy_program() -> Duration {
+    let folder = empty_folder("project");
+    fs::write(folder.join("a.txt"), "").unwrap();
+    let mut story = Story::open(folder.clone(), empty_folder("state"), "Trust");
+    story.screen.press("tab").press_button(); // A release build has no names to click on.
+    story.until("the file is open", |screen| {
+        screen.press("down enter").wait(100);
+        !screen.texts().is_empty()
+    });
+    let maker = thread::spawn(move || {
+        for number in 0..12_000 {
+            fs::write(folder.join(format!("made-{number}")), "made").unwrap();
+            if number % 100 == 0 {
+                thread::sleep(Duration::from_millis(20)); // So that it takes a few seconds, as when packages are installed.
+            }
+        }
+    });
+    let mut times = Vec::new();
+    while !maker.is_finished() {
+        story.screen.type_text("x");
+        let start = Instant::now();
+        story.screen.press("ctrl-s");
+        while story.screen.has_unsaved_text() {
+            assert!(start.elapsed() < PATIENCE, "the text was not saved");
+            story.screen.wait(1);
+        }
+        times.push(start.elapsed());
+    }
+    maker.join().unwrap();
+    // The last Enter may have come when the file was open already.
+    assert_eq!(story.read("a.txt").trim_start(), "x".repeat(times.len()));
+    story.end();
+    times.sort();
+    println!(
+        "{} saves beside a busy program: middle {:?}, slowest {:?}",
+        times.len(),
+        times[times.len() / 2],
+        times[times.len() - 1]
+    );
+    times[times.len() * 95 / 100]
+}
+
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn saving_beside_a_program_that_makes_many_files_is_in_time() {
+    let times: Vec<_> = (0..3).map(|_| time_of_saves_beside_a_busy_program()).collect();
+    println!("saves beside a busy program: 95% within {times:?}");
+    assert!(times.iter().any(|time| *time < Duration::from_millis(150)));
 }

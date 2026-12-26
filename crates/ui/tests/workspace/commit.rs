@@ -3,6 +3,7 @@
 use crate::buttons::hears;
 use crate::fake::{Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
+use crate::state_files::wait_for_file;
 use gpui::{px, size};
 use protocol::ChangeKind::{Added, Modified};
 use protocol::{Event, Failure, FileStatus, Side};
@@ -465,14 +466,12 @@ fn a_message_that_could_not_be_kept_does_not_leave_an_old_one_behind() {
     fake.state().repo = Some(repo());
     let mut screen = fake.open(&state_dir);
     screen.press("ctrl-k").type_text("old");
-    let file = state_dir.join("commit-messages.json");
-    let writable = fs::metadata(&file).unwrap().permissions();
-    let mut locked = writable.clone();
-    locked.set_readonly(true);
-    fs::set_permissions(&file, locked).unwrap();
+    wait_for_file(&state_dir.join("commit-messages.json"), "old");
+    let in_the_way = state_dir.join("commit-messages.json.new");
+    fs::create_dir(&in_the_way).unwrap();
     screen.type_text("er");
-    assert!(screen.sees("button:Dismiss"));
-    fs::set_permissions(&file, writable).unwrap();
+    screen.wait_until_sees("button:Dismiss", true);
+    fs::remove_dir(&in_the_way).unwrap();
     screen.press("ctrl-a backspace");
     screen.kill();
     message(fake.open(&state_dir).press("alt-0"), "");
@@ -689,7 +688,7 @@ fn it_is_said_if_a_message_cannot_be_kept() {
     let mut screen = fake.open(&state_dir);
     fs::create_dir(state_dir.join("commit-messages.json")).unwrap();
     screen.press("ctrl-k").type_text("a");
-    assert!(screen.sees("button:Dismiss"));
+    screen.wait_until_sees("button:Dismiss", true);
     message(&mut screen, "a");
 }
 

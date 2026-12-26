@@ -62,6 +62,13 @@ One binary. `superedit` runs the interface and starts `superedit --backend`, tal
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
 after a restart sends the same thing. A second Ctrl+S keeps its own snapshot, which is sent once the first save has worked.
 Saving is idempotent. File-change events for that document wait for the answer, so our own save is never mistaken for an outside change.
+The backend saves on a thread of its own, one file after the other, so a save never waits for reading, watching or Git.
+If a save was sent while the file was being read, what was read counts for nothing, and the file is read again.
+After a second without an answer, a line says that saving takes long. A save that failed gives the reason and offers "Retry" and "Save as".
+
+**State folder.** The answers about trust, the theme and the commit messages are small files that all windows share. A thread of its own writes
+them, each as a new file that then takes the old one's name. Windows take turns with a lock on a separate file, because the lock on a file that
+is replaced would go away with it. If a disk is slow, only the newest of the commit messages that wait is written.
 
 **Journal.** One file per dirty document: a header (open folder, path, base stamp, base text), then one JSON line per `Change`, holding all its edits.
 It is a small crate of its own, so that its tests and its fuzz target need not build the interface.

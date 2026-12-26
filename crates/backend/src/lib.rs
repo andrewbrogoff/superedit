@@ -6,7 +6,8 @@
 //! The thread that calls [`run`] only passes requests on, so it always notices when the interface goes away. The work happens on
 //! other threads, and each is free to be slow:
 //!
-//! - one reads and saves files, in the order asked (`files.rs` and `save.rs`);
+//! - one reads files and folders (`files.rs`);
+//! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
 //! - one watches the open folder (`watch.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger (`debug.rs`);
 //! - one writes all answers and news to the interface.
@@ -85,6 +86,7 @@ fn write_messages(mut output: impl FnMut(&ToUi) -> io::Result<()>, messages: Rec
 /// Gives each message to the thread that does the work. It never waits for one of them.
 struct Dispatcher {
     files: Worker,
+    saves: Worker,
     git: Worker,
     /// `None` tells the debugger that another folder is opened.
     debug: Sender<Option<(u64, PathBuf, DebugRequest)>>,
@@ -103,6 +105,7 @@ impl Dispatcher {
         thread::spawn(move || debug::run(debug_requests, debug_send));
         Self {
             files: Worker::start(send.clone()),
+            saves: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
             debug,
             language: Arc::new(Language::start(&send)),
@@ -128,7 +131,7 @@ impl Dispatcher {
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
             Request::Save { snapshot, expected } => {
                 let language = Arc::clone(&self.language);
-                self.files.run(id, move || {
+                self.saves.run(id, move || {
                     let saved = save::save(&snapshot, expected)?;
                     language.saved(&snapshot.path);
                     Ok(saved)

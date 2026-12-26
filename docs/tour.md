@@ -30,8 +30,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
    except in full screen.
 5. Closing the window ends the program, but first the user is asked about unsaved text. Then `Workspace::finish` closes the outbox of
-   the backend, which asks it to end, and waits up to five seconds until the journals are written. Last, `finish_cleanup` waits until
-   each backend has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
+   the backend, which asks it to end, and waits up to five seconds until the journals and what the state folder should keep are written.
+   Last, `finish_cleanup` waits until each backend has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
 ## Opening a file
 
@@ -210,7 +210,8 @@ small window lists them. Each edit moves the places on the way back along with t
 3. `theme` in the same file picks one of six sets of colours: three themes, each dark and light. If the user chose `Dark` or `Light`, it does not
    matter what the system wants. Whatever is drawn calls `theme` each time and keeps no colour, so no old colour can stay on the screen.
 4. A click on one of the two buttons in the [`status`](../crates/ui/src/status.rs) bar calls `choose` in `theme` with the next choice.
-   [`state_file`](../crates/ui/src/state_file.rs) then keeps it in a small file, which `Workspace::new` reads at the next start.
+   [`state_file`](../crates/ui/src/state_file.rs) then keeps it in a small file, which `Workspace::new` reads at the next start. A thread
+   of its own writes it, so the click waits for nothing. `Workspace::keep` gives it the work, and says so if it fails.
 
 ## Getting unsaved text back after a crash
 
@@ -302,7 +303,7 @@ and the interface hears `GitChanged` and asks again.
 
 ## Making a commit
 
-1. The message is a text field at the bottom of the panel, in [`commit`](../crates/ui/src/commit.rs). `keep_message` writes it to a file in the state folder with every edit.
+1. The message is a text field at the bottom of the panel, in [`commit`](../crates/ui/src/commit.rs). `keep_message` has it written to a file in the state folder with every edit.
    Its long lines are wrapped, and `message_height` makes the field higher with each row, up to two fifths of the window.
 2. Ctrl+Enter or the button calls `commit`. If there is no message, or nothing is staged, it does not ask Git, and the panel says what is missing.
    Nor does it while files are being staged. If `shows_older_than` says that the view in front is older than the list, everything is asked again instead. The request has the stamp of the status on the screen.
@@ -382,8 +383,9 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 1. `Workspace::save` sends `Save` with the whole text and the stamp of the file as it last saw it. If a save of this document is under way,
    `Document::start_save` keeps the text as it is now, to be sent after that one's answer. A new document first gets a place, which the user
    chooses in the dialog that `ask_for_path` in [`workspace`](../crates/ui/src/workspace.rs) opens. While that is open, no second one opens for the
-   same document. If the text does not get there, `forget_place` in the same file takes the place back, and the next save asks again.
-2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
+   same document, and it is not saved. If the backend has not answered after a second, a line in the window says that saving takes long.
+2. The backend saves on a thread of its own, so a save waits only for other saves, and not until a large folder was read.
+   [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
    when the interface repeats a save because the backend died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
    A file that has grown too large to open is an error, because its stamp covers only the start.
@@ -396,8 +398,11 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
    from the new file. Otherwise the journal is deleted. If another text was to be saved meanwhile, that is sent now, and there is a journal until
    it is answered too. If the first save did not work, the other text is not sent.
    From the moment a save is sent until the file is saved or read, no version counts as saved, because nobody knows what the file holds.
+   If it did not work, `save_error` in the `Document` keeps the reason, and a line in the window shows it with two buttons. "Retry" saves the text as it is now.
+   "Save as" opens the dialog of step 1, also for a document that has a file. Once the user has chosen, `forget_place` makes it a new document,
+   so what is known about the old file stays there, and then it is saved like any other new one. The text stays unsaved, with its journal, until a save works.
 8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts. "Save mine" is a new save that expects
-   what the file holds now, so a third version is not overwritten either.
+   what the file holds now, so a third version is not overwritten either. If the user cancels, a new document loses its place, and the next save asks for another one.
 9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure, any other answer
    of the user and a new question about closing end that in `stop_closing`.
 
@@ -412,7 +417,8 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 4. If changes were missed, or cannot be seen, a `Tool` event for the "file watcher" says so. The same happens when the open folder is gone.
    If it comes back, it is watched only after the interface opens it again.
 5. The interface does not believe the news. `file_changed` in [`workspace`](../crates/ui/src/workspace.rs) only has the file read again, after the answer to
-   a save if there is one under way. So it does not matter if news is late or repeated, or says for a moment that a file is gone.
+   a save if there is one under way. If a save was sent while the file was being read, it is read once more, because the answer may be the text from
+   before the save. So it does not matter if news is late or repeated, or says for a moment that a file is gone.
 6. `Document::file_was_read` compares. A text without unsaved edits follows the file as a single edit, which Undo takes back. Otherwise there is a
    conflict, and the user chooses.
 

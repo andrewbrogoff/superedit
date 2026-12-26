@@ -37,6 +37,7 @@ mod saving;
 mod screen;
 mod speed;
 mod starting;
+mod state_files;
 mod status;
 mod themes;
 mod title_bar;

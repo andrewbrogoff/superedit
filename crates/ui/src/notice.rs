@@ -6,14 +6,15 @@
 
 use crate::button::button;
 use crate::document::{Conflict, name_of};
+use crate::editor::Editor;
 use crate::font::window_font;
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::rename::files;
 use crate::theme::theme;
 use crate::title_bar;
-use crate::workspace::Workspace;
+use crate::workspace::{LONG_SAVE, Workspace};
 use gpui::{
-    App, Context, ElementId, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role,
+    App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role,
     Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
 };
 use std::cell::RefCell;
@@ -36,8 +37,30 @@ impl Workspace {
             }));
             add(format!("Files cannot be opened or saved, because the backend keeps ending{reason}"), vec![restart]);
         }
+        let now = cx.background_executor().now();
+        let is_slow = |editor: &&Entity<Editor>| {
+            let saving = editor.read(cx).document.saving.as_ref();
+            saving.is_some_and(|saving| now.duration_since(saving.since) >= LONG_SAVE)
+        };
+        let slow = self.editors.iter().filter(|_| self.backend.outbox.is_some()).filter(is_slow).collect::<Vec<_>>();
+        match slow[..] {
+            [] => {}
+            [editor] => add(format!("Saving {} takes long", name_of(editor.read(cx).document.path())), vec![]),
+            _ => add(format!("Saving {} takes long", files(slow.len())), vec![]),
+        }
         for editor in &self.editors {
             let document = &editor.read(cx).document;
+            if let Some(error) = &document.save_error {
+                let text = format!("{} was not saved: {error}", name_of(document.path()));
+                let (id, retried, moved) = (editor.entity_id(), editor.clone(), editor.clone());
+                let retry =
+                    button(("retry", id), "Retry", cx).on_click(cx.listener(move |workspace, _, window, cx| {
+                        workspace.save(&retried, window, cx);
+                    }));
+                let save_as = button(("save as", id), "Save as", cx)
+                    .on_click(cx.listener(move |workspace, _, window, cx| workspace.ask_for_path(&moved, window, cx)));
+                add(text, vec![retry, save_as]);
+            }
             if let Some(error) = document.journal_error() {
                 let name = name_of(document.path());
                 add(format!("A crash would lose the unsaved text of {name}: {error}"), vec![]);

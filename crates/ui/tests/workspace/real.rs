@@ -219,6 +219,26 @@ fn a_change_by_another_program_is_not_overwritten() {
     story.end();
 }
 
+/// The text is safe all the while, and in the end it has a file again.
+#[test]
+fn a_text_whose_folder_is_gone_finds_another_place() {
+    let mut story = Story::begin();
+    let folder = story.folder.join("sub");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("inner.txt"), "text").unwrap();
+    story.sees("tree:sub").screen.double_click("tree:sub");
+    story.sees("tree:inner.txt").screen.double_click("tree:inner.txt");
+    story.shows("text").screen.type_text("my ");
+    fs::remove_dir_all(&folder).unwrap();
+    story.sees("not on disk:inner.txt").screen.press("ctrl-s").click("button:Save mine");
+    story.sees("notice:inner.txt was not saved: its folder is gone").screen.click("button:Save as");
+    let new = story.folder.join("saved.txt");
+    story.screen.cx.simulate_new_path_selection(|_| Some(new));
+    story.until("saved", |screen| screen.sees("tab:saved.txt") && !screen.sees("●:saved.txt"));
+    assert_eq!(story.read("saved.txt"), "my text");
+    story.end();
+}
+
 #[test]
 fn a_swapped_folder_leaves_an_equal_file_alone() {
     let mut story = Story::begin();

@@ -72,7 +72,7 @@ fn choice_button(
             let next = next(before);
             choose(next, cx);
             // Another window may have changed the other one.
-            let keep = |kept: &mut Choice| {
+            let keep = move |kept: &mut Choice| {
                 if next.theme != before.theme {
                     kept.theme = next.theme;
                 }
@@ -80,12 +80,8 @@ fn choice_button(
                     kept.mode = next.mode;
                 }
             };
-            if let Err(error) = state_file::change(&workspace.state_dir, FILE, keep) {
-                workspace.tell(
-                    format!("The next start will not know your choice, because it could not be kept: {error}"),
-                    cx,
-                );
-            }
+            let lost = "The next start will not know your choice, because it could not be kept";
+            workspace.keep(lost, move |state_dir| state_file::change(state_dir, FILE, keep), cx);
         }))
 }
 

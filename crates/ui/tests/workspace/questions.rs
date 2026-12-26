@@ -61,7 +61,8 @@ fn an_answer_that_cannot_be_kept_still_counts_for_now() {
     let fake = Fake::default();
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
     screen.click("button:Trust");
-    assert!(is_trusted(&fake) && screen.sees("button:Dismiss"));
+    assert!(is_trusted(&fake));
+    screen.wait_until_sees("button:Dismiss", true);
 }
 
 #[test]
@@ -77,6 +78,7 @@ fn windows_that_answer_at_the_same_moment_keep_all_answers() {
                     screen.open_folder(&folder);
                     screen.click("button:Trust");
                 }
+                screen.kill();
             });
         }
     });

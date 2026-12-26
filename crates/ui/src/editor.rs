@@ -225,7 +225,7 @@ impl Editor {
         cx.notify();
     }
 
-    /// Gives a new document its place on disk, and its colours.
+    /// Gives a document without a place its place on disk, and its colours.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
         self.highlighter = Language::of(&path).map(|language| Highlighter { language, tree: None });
         self.parse(cx);

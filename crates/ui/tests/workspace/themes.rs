@@ -507,6 +507,8 @@ fn a_click_keeps_what_was_chosen_in_another_window() {
     first.click("button:Theme: Slate");
     second.click("button:Mode: System");
     first.click("button:Theme: Paper");
+    first.kill();
+    second.kill();
     let mut next = open();
     assert!(next.sees("button:Theme: Dusk") && next.sees("button:Mode: Light"));
 }
@@ -516,10 +518,11 @@ fn a_choice_that_cannot_be_kept_still_counts_for_now() {
     let state_dir = empty_folder("themes").join("file");
     fs::write(&state_dir, "").unwrap();
     let mut screen = Screen::empty(Fake::default().connect(), &state_dir);
-    screen.click("button:Theme: Slate").click("button:Mode: System");
-    assert!(screen.sees("button:Theme: Paper") && screen.sees("button:Mode: Light"));
+    screen.click("button:Theme: Slate").wait_until_sees("button:Dismiss", true);
     screen.click("button:Dismiss");
     assert!(!screen.sees("button:Dismiss"), "it is said once");
+    screen.click("button:Mode: System");
+    assert!(screen.sees("button:Theme: Paper") && screen.sees("button:Mode: Light"));
 }
 
 #[test]

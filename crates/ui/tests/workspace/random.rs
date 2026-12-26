@@ -40,8 +40,9 @@ enum Step {
     WindowDies,
 }
 
-const PARTS: [fn(&Fake) -> bool; 6] = [
+const PARTS: [fn(&Fake) -> bool; 7] = [
     Fake::take_messages,
+    Fake::let_save_overtake,
     Fake::do_file_work,
     Fake::do_git_work,
     Fake::look_for_changes,
@@ -52,7 +53,8 @@ const PARTS: [fn(&Fake) -> bool; 6] = [
 fn step() -> impl Strategy<Value = Step> {
     let file = || prop::sample::select(&FILES[..]);
     let keys = vec!["ctrl-shift-z", "backspace", "ctrl-a ctrl-x", "ctrl-v", "alt-insert", "ctrl-f4"];
-    let answers = [&["Save", "Save mine"][..], &["Discard", "Use theirs", "Close the tab"], &["Cancel"]];
+    let answers =
+        [&["Save", "Save mine", "Retry"][..], &["Discard", "Use theirs", "Close the tab", "Save as"], &["Cancel"]];
     prop_oneof![
         6 => Just(Step::Type),
         6 => Just(Step::Press("ctrl-s")),
@@ -199,6 +201,7 @@ impl World {
         match *answer {
             "Use theirs" => self.given_up.extend(texts),
             "Save" | "Save mine" => self.to_save.extend(texts),
+            "Retry" | "Save as" => self.to_save.extend(self.screen.texts()),
             _ => {}
         }
         if *answer == "Save mine" {

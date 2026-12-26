@@ -1,6 +1,6 @@
 //! Making a commit: the message at the bottom of the panel "Changes", and what happens while Git makes it and after that.
 //!
-//! The message is the user's text, so it must not get lost. Each edit is written at once to a file in the state folder, with one
+//! The message is the user's text, so it must not get lost. Each edit is written to a file in the state folder, with one
 //! message for each folder. The field is only emptied after a commit with exactly this message was made.
 //!
 //! Agents stage files and switch branches meanwhile. So a commit takes along the stamp of what the panel shows, and Git makes it only
@@ -24,6 +24,10 @@ use protocol::{Failure, GitRequest, Request, Response, Side};
 use std::{
     collections::BTreeMap,
     path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use text::{Edit, Group};
@@ -46,7 +50,10 @@ const ROW: Pixels = px(22.0);
 pub(crate) struct Commit {
     pub message: Entity<Editor>,
     /// The message as this window has left it in the state folder. Another window may have put its own there since.
-    kept: String,
+    /// The thread that writes it notes this.
+    kept: Arc<Mutex<String>>,
+    /// How often the message changed. While the disk is slow, only the newest one of those that wait is written.
+    changes: Arc<AtomicU64>,
     /// When the commit that is under way was started.
     pub started: Option<Instant>,
     /// What the status bar says about the last commit, for a moment.
@@ -57,7 +64,7 @@ pub(crate) struct Commit {
 
 impl Commit {
     pub fn new(message: &str, cx: &mut Context<Workspace>) -> Self {
-        let kept = message.into();
+        let kept = Arc::new(Mutex::new(message.into()));
         let message = cx.new(|cx| {
             let mut editor = Editor::new(Document::field(message), None, cx);
             editor.focus = editor.focus.tab_stop(true);
@@ -72,7 +79,7 @@ impl Commit {
             workspace.keep_message(cx);
         })
         .detach();
-        Self { message, kept, started: None, made: None, clock: Task::ready(()) }
+        Self { message, kept, changes: Arc::default(), started: None, made: None, clock: Task::ready(()) }
     }
 
     /// What the status bar says.
@@ -120,18 +127,24 @@ impl Workspace {
 
     fn keep_message(&mut self, cx: &mut Context<Self>) {
         let (folder, message) = (self.tree.root.clone(), self.commit.message.read(cx).document.text());
-        let (before, after) = (self.commit.kept.clone(), message.clone());
-        let kept = state_file::change(&self.state_dir, FILE, |messages: &mut BTreeMap<String, String>| {
-            if !message.is_empty() {
-                messages.insert(folder, message);
-            } else if messages.get(&folder) == Some(&before) {
-                messages.remove(&folder);
+        let (kept, changes) = (self.commit.kept.clone(), self.commit.changes.clone());
+        let change = changes.fetch_add(1, Ordering::Relaxed) + 1;
+        let write = move |state_dir: &Path| {
+            if changes.load(Ordering::Relaxed) != change {
+                return Ok(());
             }
-        });
-        match kept {
-            Ok(_) => self.commit.kept = after,
-            Err(error) => self.tell(format!("The commit message will be lost with this window: {error}"), cx),
-        }
+            let mut kept = kept.lock().unwrap();
+            state_file::change(state_dir, FILE, |messages: &mut BTreeMap<String, String>| {
+                if !message.is_empty() {
+                    messages.insert(folder, message.clone());
+                } else if messages.get(&folder) == Some(&*kept) {
+                    messages.remove(&folder);
+                }
+            })?;
+            *kept = message;
+            Ok(())
+        };
+        self.keep("The commit message will be lost with this window", write, cx);
         cx.notify();
     }
 }

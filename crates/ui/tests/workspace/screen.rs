@@ -208,6 +208,12 @@ impl Screen {
         self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().text())
     }
 
+    /// Whether the document in front has text that is not in its file, as far as the window knows.
+    #[track_caller]
+    pub fn has_unsaved_text(&self) -> bool {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().is_dirty())
+    }
+
     /// The lines with a breakpoint in the document in front.
     #[track_caller]
     pub fn breakpoints(&self) -> Vec<u32> {

@@ -199,7 +199,7 @@ fn a_read_only_file_is_not_overwritten() {
     // Before any check can fail, so that the folder can be deleted on Windows.
     fs::set_permissions(&file, writable).unwrap();
 
-    assert!(is_failure_about(&answer, "file.txt"), "{answer:?}");
+    assert!(is_failure_about(&answer, "you may not change it"), "{answer:?}");
     assert_eq!((fs::read_to_string(&file).unwrap(), names_in(&folder)), ("old".into(), vec!["file.txt".into()]));
     assert_eq!(same_text, saved("old"), "there was nothing to write");
 }
@@ -209,7 +209,7 @@ fn a_save_into_a_missing_folder_fails_and_creates_nothing() {
     let folder = empty_folder("missing-folder");
     let (mut interface, _end) = Interface::with_backend();
     let answer = interface.save(&folder.join("missing/file.txt"), "text", None);
-    assert!(is_failure_about(&answer, "file.txt"), "{answer:?}");
+    assert!(is_failure_about(&answer, "its folder is gone"), "{answer:?}");
     assert!(names_in(&folder).is_empty());
 }
 
@@ -278,7 +278,7 @@ mod unix {
         symlink("missing", folder.join("link")).unwrap();
         let (mut interface, _end) = Interface::with_backend();
         let answer = interface.save(&folder.join("link"), "text", None);
-        assert!(is_failure_about(&answer, "link"), "{answer:?}");
+        assert!(is_failure_about(&answer, "it is a link to a file that is gone"), "{answer:?}");
         assert!(folder.join("link").is_symlink());
     }
 
@@ -465,6 +465,25 @@ mod unix {
             assert!(is_failure_about(&answer, "not a normal file"), "{answer:?}");
         }
     }
+}
+
+/// Listing a folder of this size many times takes longer than one save. If the disk is slow, it is listed even more often.
+#[test]
+fn a_save_does_not_wait_until_large_folders_were_read() {
+    let folder = empty_folder("large");
+    for number in 0..500 {
+        fs::write(folder.join(number.to_string()), "").unwrap();
+    }
+    let file = empty_folder("beside-large").join("file.txt");
+    let (mut interface, _end) = Interface::with_backend();
+    let is_first = ["30", "300"].into_iter().any(|count| {
+        let lists = (0..count.parse().unwrap()).map(|_| interface.request(Request::ReadDir { path: text_of(&folder) }));
+        let last = lists.last().unwrap();
+        let _ = fs::remove_file(&file);
+        assert_eq!(interface.save(&file, count, None), saved(count));
+        !interface.is_answered(last)
+    });
+    assert!(is_first, "the save came last");
 }
 
 /// Other systems do not allow such a name in the first place.
