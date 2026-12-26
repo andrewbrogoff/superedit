@@ -17,7 +17,7 @@ use text::Selection;
 
 pub(crate) struct Input {
     pub field: Entity<Editor>,
-    from: Option<String>,
+    pub from: Option<String>,
     parent: String,
     folder: bool,
 }
@@ -25,13 +25,15 @@ pub(crate) struct Input {
 pub(crate) struct Moving {
     from: String,
     to: String,
+    input: Input,
+    acts: u64,
     request: Option<u64>,
     identity: Option<String>,
 }
 
 impl Workspace {
     pub(crate) fn file_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let position = self.tree.menu?;
+        let (position, target) = self.tree.menu.clone()?;
         let choices = [
             ("New file", shortcut(&keys::NewFile, cx)),
             ("New folder", "End with /".into()),
@@ -40,16 +42,20 @@ impl Workspace {
             ("Copy relative path", shortcut(&keys::CopyRelativePath, cx)),
         ];
         let rows = choices.map(|(label, key)| {
+            let target = target.clone();
             list_row(label.into(), label, &key, false, cx).debug_selector(|| format!("command:{label}")).on_click(
                 cx.listener(move |workspace, _, window, cx| {
                     workspace.tree.menu = None;
+                    cx.notify();
+                    if workspace.tree.chosen.as_ref() != Some(&target) {
+                        return;
+                    }
                     match label {
                         "New file" => workspace.new_entry(window, cx),
                         "New folder" => workspace.ask_name(None, true, window, cx),
                         "Rename" => workspace.rename_entry(window, cx),
                         _ => workspace.copy_path(label == "Copy relative path", window, cx),
                     }
-                    cx.notify();
                 }),
             )
         });
@@ -95,7 +101,11 @@ impl Workspace {
     }
 
     fn ask_name(&mut self, from: Option<String>, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (path, directory) = self.tree.selected().unwrap_or((&self.tree.root, true));
+        let (path, directory) = match self.tree.selected() {
+            Some(row) => row,
+            None if self.tree.chosen.is_none() => (self.tree.root.as_str(), true),
+            None => return self.tell("Choose a folder or file that is still in the list.".into(), cx),
+        };
         let parent =
             if directory && from.is_none() { path } else { Path::new(path).parent().unwrap().to_str().unwrap() };
         let name = from.as_deref().map_or("", |path| name_of(Some(path)));
@@ -114,10 +124,16 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(crate) fn name_field(&self, row: Option<&str>, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let input = self.tree.input.as_ref().filter(|input| input.from.as_deref() == row)?;
+    pub(crate) fn name_field(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let input = self.tree.input.as_ref()?;
         let hint = if input.folder { "New folder" } else { "File or folder/" };
-        let empty = input.field.read(cx).document.len() == 0 && row.is_none();
+        let label = if let Some(path) = &input.from {
+            format!("Rename {}", name_of(Some(path)))
+        } else {
+            let what = if input.folder { "folder" } else { "file" };
+            format!("New {what} in {}", name_of(Some(&input.parent)))
+        };
+        let empty = input.field.read(cx).document.len() == 0;
         Some(
             div()
                 .id("name field")
@@ -127,18 +143,44 @@ impl Workspace {
                     workspace.tree.input = None;
                     workspace.show_tree(window, cx);
                 }))
-                .relative()
-                .h(px(26.))
-                .w_full()
                 .flex_none()
-                .border_1()
-                .rounded_md()
-                .border_color(rgb(theme(cx).accent))
-                .child(input.field.clone())
-                .when(empty, |field| {
-                    field.child(div().absolute().top_0().left_1().text_color(rgb(theme(cx).faint_text)).child(hint))
-                }),
+                .child(div().debug_selector(|| format!("naming:{label}")).truncate().child(label))
+                .child(
+                    div()
+                        .relative()
+                        .h(px(26.))
+                        .w_full()
+                        .flex_none()
+                        .border_1()
+                        .rounded_md()
+                        .border_color(rgb(theme(cx).accent))
+                        .child(input.field.clone())
+                        .when(empty, |field| {
+                            field.child(
+                                div().absolute().top_0().left_1().text_color(rgb(theme(cx).faint_text)).child(hint),
+                            )
+                        }),
+                ),
         )
+    }
+
+    pub(crate) fn retry_name(
+        &mut self,
+        input: Input,
+        acts: u64,
+        error: Failure,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tell(explain(error), cx);
+        if self.acts == acts
+            && self.tree.focus.is_focused(window)
+            && (input.from.is_none() || self.tree.selected().is_some())
+        {
+            window.focus(&input.field.focus_handle(cx), cx);
+            self.tree.input = Some(input);
+            cx.notify();
+        }
     }
 
     fn take_name(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
@@ -176,15 +218,20 @@ impl Workspace {
             }
             for editor in &self.editors {
                 if let Some(open) = editor.read(cx).document.path().filter(|open| Path::new(open).starts_with(&path)) {
-                    return self.tell(format!("{open} is already open in another tab"), cx);
+                    if open == path {
+                        return self.tell(format!("{open} is already open in another tab"), cx);
+                    }
+                    return self.tell(format!("{path} already exists"), cx);
                 }
             }
+            let input = self.tree.input.take().unwrap();
             if let Some(from) = input.from.clone() {
-                self.tree.moving = Some(Moving { from, to: path, request: None, identity: None });
+                self.tree.moving =
+                    Some(Moving { from, to: path, input, acts: self.acts, request: None, identity: None });
                 self.try_move(cx);
             } else {
                 let folder = input.folder || text.ends_with(std::path::is_separator);
-                let asked = Asked::Create { path: path.clone(), folder, acts: self.acts };
+                let asked = Asked::Create { path: path.clone(), folder, acts: self.acts, input };
                 self.ask(Request::Create { path, folder }, asked, cx);
             }
         }
@@ -218,10 +265,7 @@ impl Workspace {
     /// A save already sent has to finish at its old place. Saves from then on wait for the answer.
     pub(crate) fn try_move(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = self.tree.moving.as_ref().filter(|pending| pending.request.is_none()) else { return };
-        if self.editors.iter().any(|editor| {
-            let document = &editor.read(cx).document;
-            document.saving.is_some() && document.path().is_some_and(|path| Path::new(path).starts_with(&pending.from))
-        }) {
+        if self.backend.is_saving_inside(&pending.from) {
             return;
         }
         let request = Request::Move { from: pending.from.clone(), to: pending.to.clone() };
@@ -237,7 +281,10 @@ impl Workspace {
 
     /// The backend ended. Repeating the rename could move someone else's file.
     pub(crate) fn check_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(pending) = self.tree.moving.as_ref().filter(|pending| pending.request.is_some()) else { return };
+        let Some(pending) = self.tree.moving.as_ref() else { return };
+        if pending.request.is_none() {
+            return self.try_move(cx);
+        }
         if pending.identity.is_some() {
             self.ask(Request::Identity { path: pending.to.clone() }, Asked::CheckMove, cx);
         } else {
@@ -245,6 +292,7 @@ impl Workspace {
         }
     }
 
+    /// A move succeeded, was refused, or lost its answer and has to be judged by the file identity.
     pub(crate) fn moved(
         &mut self,
         result: Result<Response, Failure>,
@@ -259,11 +307,13 @@ impl Workspace {
             result == Ok(Response::Done)
         };
         if worked {
+            self.files.recent.retain(|path| !Path::new(path).starts_with(&pending.to));
             for path in self.files.recent.iter_mut().chain(self.way_back.iter_mut().map(|(path, _)| path)) {
                 if let Some(new) = pending.destination(path) {
                     *path = new;
                 }
             }
+            self.closed_breakpoints.retain(|path, _| !Path::new(path).starts_with(&pending.to));
             for (path, points) in std::mem::take(&mut self.closed_breakpoints) {
                 self.closed_breakpoints.insert(pending.destination(&path).unwrap_or(path), points);
             }
@@ -273,11 +323,17 @@ impl Workspace {
                     self.tree.open.insert(new, None);
                 }
             }
-            self.show_entry(&pending.to, cx);
+            if self.tree.chosen.as_ref() == Some(&pending.from) {
+                self.show_entry(&pending.to, cx);
+            } else {
+                self.list_folders(cx);
+                self.git_changed(cx);
+            }
+            if self.picking.is_some() {
+                self.list_files(cx);
+            }
         } else if checking {
             self.tell(format!("The rename of {} did not finish. Look at {}.", pending.from, pending.to), cx);
-        } else if let Err(error) = result {
-            self.tell(explain(error), cx);
         }
         for editor in self.editors.clone() {
             let Some(path) = editor.read(cx).document.path().and_then(|path| pending.destination(path)) else {
@@ -298,6 +354,9 @@ impl Workspace {
                 }
             }
             self.look(&editor, cx);
+        }
+        if !checking && let Err(error) = result {
+            self.retry_name(pending.input, pending.acts, error, window, cx);
         }
         self.sync_now(cx);
         cx.notify();

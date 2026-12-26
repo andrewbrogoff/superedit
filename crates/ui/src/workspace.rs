@@ -635,10 +635,11 @@ impl Workspace {
     }
 
     pub(crate) fn send_save(&mut self, editor: &Entity<Editor>, request: Request, cx: &mut Context<Self>) {
-        if editor.read(cx).document.path().is_some_and(|path| self.is_moving(path)) {
+        let path = editor.read(cx).document.path().expect("only documents with a path are saved");
+        if self.is_moving(path) {
             return;
         }
-        self.ask(request, Asked::Save(editor.entity_id()), cx);
+        self.ask(request, Asked::Save { id: editor.entity_id(), path: path.into() }, cx);
         cx.notify(); // What was said about the last save is over.
         cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(LONG_SAVE).await;

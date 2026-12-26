@@ -38,7 +38,7 @@ pub(crate) struct Tree {
     rows: Vec<Row>,
     /// The path of the line that the keyboard works on.
     pub chosen: Option<String>,
-    pub menu: Option<gpui::Point<Pixels>>,
+    pub menu: Option<(gpui::Point<Pixels>, String)>,
     pub input: Option<Input>,
     pub moving: Option<Moving>,
     double_click: DoubleClick,
@@ -134,6 +134,7 @@ impl Workspace {
         &mut self,
         path: String,
         result: Result<Response, Failure>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // The user may have closed it in the meantime.
@@ -158,6 +159,14 @@ impl Workspace {
         }
         let was_missing = self.tree.chosen_index().is_none();
         self.tree.arrange();
+        if let Some(input) = &self.tree.input
+            && input.from.as_ref().is_some_and(|path| self.tree.index_of(path).is_none())
+        {
+            if input.field.read(cx).focus.is_focused(window) {
+                window.focus(&self.tree.focus, cx);
+            }
+            self.tree.input = None;
+        }
         if was_missing && let Some(index) = self.tree.chosen_index() {
             self.tree.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         }
@@ -287,11 +296,15 @@ impl Workspace {
             .py_1()
             .flex()
             .flex_col()
-            .children(self.name_field(None, cx))
+            .children(self.name_field(cx))
             .when(self.tree.rows.is_empty() && self.tree.is_listed() && self.tree.input.is_none(), |tree| {
                 tree.child(div().debug_selector(|| "empty folder".into()).child("This folder is empty.")).child(
-                    crate::button::button("first file", "New file", cx)
-                        .on_click(cx.listener(|workspace, _, window, cx| workspace.new_entry(window, cx))),
+                    crate::button::button("first file", "New file", cx).on_click(cx.listener(
+                        |workspace, _, window, cx| {
+                            workspace.tree.chosen = None;
+                            workspace.new_entry(window, cx)
+                        },
+                    )),
                 )
             })
             .child(uniform_list("rows", self.tree.rows.len(), rows).flex_1().min_h_0().track_scroll(&self.tree.scroll))
@@ -300,9 +313,6 @@ impl Workspace {
     fn render_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let theme = theme(cx);
         let Row { path, is_dir, depth } = &self.tree.rows[index];
-        if let Some(field) = self.name_field(Some(path), cx) {
-            return field;
-        }
         let menu = path.clone();
         let name = name_of(Some(path)).to_owned();
         let is_open = self.tree.open.contains_key(path);
@@ -352,7 +362,7 @@ impl Workspace {
                     if let Some(index) = workspace.tree.index_of(&menu) {
                         window.focus(&workspace.tree.focus, cx);
                         workspace.tree.choose(index);
-                        workspace.tree.menu = Some(event.position);
+                        workspace.tree.menu = Some((event.position, menu.clone()));
                         cx.notify();
                     }
                 }),

@@ -13,7 +13,8 @@ From top to bottom:
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
   Right-click a row for its commands. New files go in the selected folder or beside the selected file. Enter a path like `src/main.rs`
   to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
-  the entry into another existing folder. Enter confirms the name and Escape cancels.
+  the entry into another existing folder. The field above the list says which name or folder is meant. Enter confirms and Escape cancels.
+  If the system refuses a name, it stays in the field for correction unless the user has gone on.
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.

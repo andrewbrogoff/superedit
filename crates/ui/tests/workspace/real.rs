@@ -352,7 +352,7 @@ fn names_in_an_untrusted_empty_folder_and_a_crash_after_a_move() {
     story.sees("tree:lib").screen.press("alt-insert").type_text("one.py").press("enter");
     story.sees("front:one.py").screen.type_text("mine").press("ctrl-f8 alt-1 shift-f6").type_text("two").press("enter");
     story.sees("front:two.py").screen.click("tree:src").press("shift-f6").type_text("code").press("enter");
-    story.sees("tree:code").screen.click("tab:two.py").press("ctrl-z").shows("").press("ctrl-shift-z").shows("mine");
+    story.sees("tree:code");
     assert_eq!(story.screen.breakpoints(), [0]);
     assert_eq!(story.read("code/lib/two.py"), "");
     assert!(!folder.join("src").exists());
@@ -361,5 +361,34 @@ fn names_in_an_untrusted_empty_folder_and_a_crash_after_a_move() {
     story.sees("front:two.py").screen.shows("mine").press("ctrl-s");
     story.until("saved", |screen| !screen.has_unsaved_text());
     assert_eq!(story.read("code/lib/two.py"), "mine");
+    story.end();
+}
+
+#[test]
+fn naming_a_folder_moves_open_folders_recent_files_the_way_back_and_closed_breakpoints() {
+    let folder = empty_folder("move folder");
+    for name in ["src", "z"] {
+        fs::create_dir_all(folder.join(name).join("lib")).unwrap();
+        fs::write(folder.join(name).join("lib/one"), "one\ntwo").unwrap();
+    }
+    fs::write(folder.join("other"), "other").unwrap();
+    let mut story = Story::open(folder.clone(), empty_folder("move state"), "Do not trust");
+    story.sees("tree:z").screen.double_click("tree:z");
+    story.sees("tree:lib").screen.double_click("tree:lib");
+    story.sees("tree:one").screen.double_click("tree:one");
+    story.shows("one\ntwo").screen.press("ctrl-f8 ctrl-f4").click("arrow:z");
+    fs::remove_dir_all(folder.join("z")).unwrap();
+    story.until("z went away", |screen| !screen.sees("tree:z")).screen.double_click("tree:src");
+    story.sees("tree:lib").screen.double_click("tree:lib");
+    story.sees("tree:one").screen.double_click("tree:one");
+    story.shows("one\ntwo").screen.press("down ctrl-f8 ctrl-e").type_text("other").press("enter");
+    story.shows("other").screen.click("close:one").click("tree:src").press("shift-f6 z enter");
+    story.sees("tree:z").sees("tree:one").screen.press("ctrl-e");
+    story.sees("chosen:one:z/lib");
+    assert!(!story.screen.sees("choice:one:z/lib"), "the old name of the deleted file is gone");
+    story.screen.press("escape ctrl-alt-left");
+    story.shows("one\ntwo");
+    assert_eq!(story.screen.breakpoints(), [1]);
+    assert_eq!(story.screen.caret(), 4);
     story.end();
 }

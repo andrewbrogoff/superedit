@@ -65,6 +65,13 @@ impl Backend {
             .any(|asked| matches!(asked, Asked::Open { path } if std::path::Path::new(path).starts_with(folder)))
     }
 
+    /// A tab can be discarded before its last save finishes.
+    pub fn is_saving_inside(&self, folder: &str) -> bool {
+        self.asked
+            .values()
+            .any(|asked| matches!(asked, Asked::Save { path, .. } if std::path::Path::new(path).starts_with(folder)))
+    }
+
     /// Whether a file is still being read that has breakpoints and no tab.
     pub fn is_reading_closed(&self) -> bool {
         self.asked.values().any(|asked| matches!(asked, Asked::Closed { .. }))
@@ -91,11 +98,15 @@ pub(crate) enum Asked {
     },
     /// All files of the open folder.
     Files,
-    Save(EntityId),
+    Save {
+        id: EntityId,
+        path: String,
+    },
     Create {
         path: String,
         folder: bool,
         acts: u64,
+        input: crate::file_commands::Input,
     },
     Move,
     CheckMove,
@@ -169,19 +180,16 @@ impl Workspace {
         self.tell_folder(cx);
         let mut saves = Vec::new();
         for editor in &self.editors {
-            let id = editor.entity_id();
-            editor.update(cx, |editor, _| {
-                editor.document.synced = None;
-                if !editor.document.path().is_some_and(|path| self.is_moving(path)) {
-                    saves.extend(editor.document.saving.as_ref().map(|saving| (saving.request(), Asked::Save(id))));
-                }
-            });
+            editor.update(cx, |editor, _| editor.document.synced = None);
+            if let Some(save) = &editor.read(cx).document.saving {
+                saves.push((editor.clone(), save.request()));
+            }
+        }
+        self.sync_now(cx);
+        for (editor, request) in saves {
+            self.send_save(&editor, request, cx);
         }
         self.check_move(window, cx);
-        self.sync_now(cx);
-        for (request, asked) in saves {
-            self.ask(request, asked, cx);
-        }
         // Before it answers `OpenFolder`, it goes through the whole project. That can take seconds, and the tree must not wait.
         self.list_folders(cx);
         self.list_files(cx);
@@ -243,7 +251,7 @@ impl Workspace {
             Asked::Debug(_)
             | Asked::OpenFolder
             | Asked::List { .. }
-            | Asked::Save(_)
+            | Asked::Save { .. }
             | Asked::Closed { .. }
             | Asked::Once(_) => {}
         }
@@ -288,7 +296,7 @@ impl Workspace {
             }
             Asked::Move => self.moved(result, false, window, cx),
             Asked::CheckMove => self.moved(result, true, window, cx),
-            Asked::Create { path, folder, acts } => match result {
+            Asked::Create { path, folder, acts, input } => match result {
                 Ok(_) => {
                     if self.acts == acts {
                         self.show_entry(&path, cx);
@@ -299,9 +307,9 @@ impl Workspace {
                         self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
                     }
                 }
-                Err(error) => self.tell(explain(error), cx),
+                Err(error) => self.retry_name(input, acts, error, window, cx),
             },
-            Asked::List { path } => self.folder_was_listed(path, result, cx),
+            Asked::List { path } => self.folder_was_listed(path, result, window, cx),
             Asked::Open { path } => match result {
                 Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, true, window, cx),
                 Ok(Response::Start { text, stamp }) => self.show_file(path, &text, stamp, false, window, cx),
@@ -345,7 +353,7 @@ impl Workspace {
                 self.go_on_starting(window, cx);
             }
             Asked::Files => self.files_are_complete(id, result, window, cx),
-            Asked::Save(id) => {
+            Asked::Save { id, .. } => {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);
                 }

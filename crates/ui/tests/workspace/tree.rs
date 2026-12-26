@@ -446,6 +446,7 @@ fn names_wait_for_saves_and_later_saves_wait_for_the_new_name() {
     assert!(screen.shows("12345a").sees("front:b"));
     assert_eq!(fake.read("a"), None);
     assert_eq!(fake.read("b").unwrap(), "1234a");
+    screen.press("ctrl-z").shows("1234a").press("ctrl-shift-z").shows("12345a");
     let messages = &fake.state().received;
     assert!(messages.contains(&ToBackend::Close { path: path("a") }));
     assert!(messages.iter().any(|message| matches!(message, ToBackend::Sync(snapshot) if snapshot.path == path("b") && snapshot.text == "12345a")));
@@ -492,4 +493,125 @@ fn names_are_checked_before_the_move_even_when_the_other_tab_has_lost_its_file()
     assert!(screen.sees(&format!("notice:{} is already open in another tab", path("b"))));
     screen.press("escape");
     assert!(moves(&fake).is_empty() && screen.sees("keyboard:a"));
+}
+
+#[test]
+fn naming_a_row_keeps_typing_out_of_the_document_even_when_the_row_goes_away() {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let fake = Fake::with_files(&[("a", "a"), ("b", "b")]);
+    for number in 0..100 {
+        fake.write(&format!("file{number}"), Some(""));
+    }
+    let mut screen = fake.open(&empty_folder("naming"));
+    screen.double_click("tree:b");
+    fake.work(&mut screen);
+    screen.click("tree:a").press("shift-f6");
+    let position = screen.place("tree:file2").unwrap();
+    screen.cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-2000.))),
+        ..Default::default()
+    });
+    assert!(screen.sees("naming:Rename a") && !screen.sees("tree:a"));
+    screen.type_text("first").press("enter");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("first").as_deref(), Some("a"));
+    screen.press("shift-f6").type_text("second");
+    fake.write("first", None);
+    fake.work(&mut screen);
+    screen.type_text("oops").shows("b").press("down");
+    assert!(screen.sees("keyboard:b"));
+}
+
+#[test]
+fn naming_from_a_menu_still_means_its_own_row_after_a_late_answer() {
+    for menu in [true, false] {
+        let fake = Fake::with_files(&[("a", "first"), ("b", "second")]);
+        let mut screen = fake.open(&empty_folder("menu"));
+        screen.click("tree:a").press("shift-f6 c enter");
+        if menu {
+            let place = screen.place("tree:b").unwrap();
+            screen.cx.simulate_mouse_down(place, MouseButton::Right, Modifiers::none());
+            screen.cx.simulate_mouse_up(place, MouseButton::Right, Modifiers::none());
+        } else {
+            screen.click("tree:b");
+        }
+        fake.work(&mut screen);
+        if menu {
+            screen.click("command:Rename");
+        } else {
+            screen.press("shift-f6");
+        }
+        screen.press("d enter");
+        fake.work(&mut screen);
+        assert_eq!(fake.read("d").as_deref(), Some("second"));
+    }
+}
+
+#[test]
+fn naming_a_new_file_never_falls_back_to_the_project_when_a_folder_vanishes() {
+    let fake = Fake::with_files(&[("src/a", "")]);
+    let mut screen = fake.open(&empty_folder("missing"));
+    screen.click("tree:src").press("alt-insert");
+    assert!(screen.sees("naming:New file in src"));
+    screen.press("escape");
+    fake.write("src/a", None);
+    fake.say(protocol::Event::DirChanged { path: FOLDER.into() }, &mut screen);
+    fake.work(&mut screen);
+    screen.press("alt-insert x enter");
+    fake.work(&mut screen);
+    assert!(fake.read("x").is_none());
+    assert!(screen.sees("notice:Choose a folder or file that is still in the list."));
+    screen.click("button:New file").press("x enter");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:x"));
+}
+
+#[test]
+fn naming_a_file_waits_even_for_a_save_of_a_discarded_tab() {
+    let fake = Fake::with_files(&[("a", "a")]);
+    let mut screen = fake.open(&empty_folder("discard"));
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    screen.press("1 ctrl-s 2 ctrl-f4").click("button:Discard").press("shift-f6 b enter");
+    assert!(screen.texts().is_empty() && moves(&fake).is_empty());
+    fake.work(&mut screen);
+    assert_eq!(fake.read("b").as_deref(), Some("1a"));
+}
+
+#[test]
+fn naming_again_after_a_refusal_keeps_the_typed_path() {
+    for key in ["shift-f6", "alt-insert"] {
+        let fake = Fake::with_files(&[("a", "mine"), ("src/taken", "theirs")]);
+        let mut screen = fake.open(&empty_folder("retry"));
+        screen.click("tree:a").press(key).type_text("src/taken").press("enter");
+        fake.work(&mut screen);
+        screen.type_text("2").press("enter");
+        fake.work(&mut screen);
+        assert_eq!(fake.read("src/taken2").unwrap(), if key == "shift-f6" { "mine" } else { "" });
+        assert_eq!(fake.read("src/taken").unwrap(), "theirs");
+    }
+}
+
+#[test]
+fn naming_a_file_updates_a_search_that_started_while_waiting() {
+    let fake = Fake::with_files(&[("one.py", "1")]);
+    let mut screen = fake.open(&empty_folder("search"));
+    screen.click("tree:one.py").press("shift-f6").type_text("two").press("enter ctrl-e").type_text("py");
+    fake.work(&mut screen);
+    assert!(!screen.sees("chosen:one.py:"));
+    assert!(screen.sees("choice:two.py:") || screen.sees("chosen:two.py:"));
+}
+
+#[test]
+fn naming_a_file_after_an_existing_folder_names_the_folder_in_the_error() {
+    let fake = Fake::with_files(&[("src/a", "inside"), ("file", "")]);
+    let mut screen = fake.open(&empty_folder("collision"));
+    screen.double_click("tree:src");
+    fake.work(&mut screen);
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    screen.click("tree:file").press("shift-f6").type_text("src").press("enter");
+    assert!(screen.sees(&format!("notice:{} already exists", path("src"))));
+    assert!(moves(&fake).is_empty());
 }
