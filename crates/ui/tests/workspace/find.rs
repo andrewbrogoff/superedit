@@ -119,25 +119,40 @@ fn quick_keys_do_what_slow_ones_do() {
     assert_eq!(selected(&screen), 24..27);
 }
 
+/// Presses F3 while the text that another program has written is on its way. It may be taken in before the search has ended.
+fn step_while_it_changes(fake: &Fake, screen: &mut Screen, text: &str) {
+    fake.write("a.py", Some(text));
+    fake.look_for_changes();
+    while fake.tell(false) {}
+    screen.cx.run_until_parked();
+    fake.take_messages();
+    while fake.do_file_work() {}
+    while fake.tell(true) {}
+    let key = Keystroke::parse(on_this_system("f3").leak()).unwrap();
+    screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+    screen.cx.run_until_parked();
+}
+
 /// The step was on its way to a match that is none any more.
 #[test]
 fn a_step_never_ends_at_something_else_than_a_match() {
     for _ in 0..10 {
         let (fake, mut screen) = open("one one one\n");
         screen.press("ctrl-f").type_text("one");
-        fake.write("a.py", Some("one oXe one\n"));
-        fake.look_for_changes();
-        while fake.tell(false) {}
-        screen.cx.run_until_parked();
-        fake.take_messages();
-        while fake.do_file_work() {}
-        while fake.tell(true) {}
-        // The new text is on its way now.
-        let key = Keystroke::parse(on_this_system("f3").leak()).unwrap();
-        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
-        screen.cx.run_until_parked();
+        step_while_it_changes(&fake, &mut screen, "one oXe one\n");
         assert_eq!((screen.text().as_str(), selected(&screen)), ("one oXe one\n", 8..11));
         says(&mut screen, "2 of 2");
+    }
+}
+
+/// The first `cat` is still there, but it is no whole word any more.
+#[test]
+fn a_step_does_not_end_in_a_line_that_has_changed_behind_the_match() {
+    for _ in 0..10 {
+        let (fake, mut screen) = open("a cat\ncat\n");
+        screen.press("ctrl-f alt-w").type_text("cat").press("escape ctrl-home");
+        step_while_it_changes(&fake, &mut screen, "a cats\ncat\n");
+        assert_eq!((screen.text().as_str(), selected(&screen)), ("a cats\ncat\n", 7..10));
     }
 }
 
@@ -178,17 +193,7 @@ fn a_step_is_made_although_another_program_changes_the_text_meanwhile() {
     let mut text = WORDS.to_owned();
     for place in [2, 3, 4, 1].into_iter().cycle().take(20) {
         text.insert_str(0, "x\n");
-        fake.write("a.py", Some(&text));
-        fake.look_for_changes();
-        while fake.tell(false) {}
-        screen.cx.run_until_parked();
-        fake.take_messages();
-        while fake.do_file_work() {}
-        while fake.tell(true) {}
-        // The new text is on its way now, and may be taken in before the search has ended.
-        let key = Keystroke::parse(on_this_system("f3").leak()).unwrap();
-        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
-        screen.cx.run_until_parked();
+        step_while_it_changes(&fake, &mut screen, &text);
         says(&mut screen, &format!("{place} of 4{}", if place == 1 { ". Went on from the start" } else { "" }));
         assert_eq!(screen.text(), text);
     }
@@ -290,6 +295,13 @@ fn a_match_is_replaced_and_the_next_one_selected() {
 }
 
 #[test]
+fn up_to_ten_thousand_matches_are_counted() {
+    let (_fake, mut screen) = open(&"a\n".repeat(10_000));
+    screen.press("ctrl-f").type_text("a");
+    says(&mut screen, "1 of 10,000");
+}
+
+#[test]
 fn everything_is_replaced_in_one_step() {
     let text = "ab\r\n".repeat(12_345);
     let (_fake, mut screen) = open(&text);
@@ -354,8 +366,11 @@ fn undo_after_replacing_everything_takes_that_back() {
     screen.press("ctrl-home ctrl-r").type_text("one").click("button:Replace all").type_text("x");
     screen.shows("1x two\n1 three\n1\nst1\n").press("ctrl-z ctrl-z").shows(WORDS);
     screen.press("ctrl-shift-z").type_text("x").shows("1x two\n1 three\n1\nst1\n").press("ctrl-z ctrl-z").shows(WORDS);
-    // Nothing was replaced, so the user goes on in the bar.
-    screen.press("ctrl-f").type_text("no").press("ctrl-r").click("button:Replace all").type_text("t");
+    // Nothing was replaced, so the selection stays, and the user goes on in the bar.
+    screen.press("ctrl-home shift-end ctrl-f").type_text("no").press("ctrl-r").click("button:Replace all");
+    assert_eq!(selected(&screen), 0..7);
+    says(&mut screen, "No matches");
+    screen.type_text("t");
     assert!(screen.sees("Find:t"));
 }
 

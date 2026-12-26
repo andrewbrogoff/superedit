@@ -195,6 +195,9 @@ fn very_many_matches_are_replaced_in_few_edits() {
         assert_eq!(edits[0].insert.starts_with("xyz b"), count > 10_001);
         assert_eq!(replaced(&plain("a"), &text, "xyz").0, "xyz b\r\n".repeat(count));
     }
+    // A long text alone is no reason to join two of them.
+    let text = format!("a a{}", " ".repeat(100_000));
+    assert_eq!(pattern.replacements(&text, None, "xyz", MAX_BYTES, &[]).unwrap().0.len(), 2);
 }
 
 proptest! {
