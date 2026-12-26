@@ -12,7 +12,7 @@ use crate::{files, names, save};
 use ::git::History;
 use protocol::{Event, Failure, HistoryRequest, Response, Stamp, ToUi, ToolState};
 use std::io::{self, ErrorKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -147,7 +147,8 @@ impl Recorder {
             HistoryRequest::Read { at, path } => {
                 // A window may still show the list from before the link. What it put back from there, a save would write into
                 // the file behind the link. This is the one way to a version, so nothing of the old list can be compared.
-                if history.is_behind_a_link(&path) {
+                // With no file behind the link there is nothing to save into: the file is gone, and its last text may be seen.
+                if history.is_behind_a_link(&path) && Path::new(&path).exists() {
                     let reason = "a link leads to its file by now, and the file behind a link has other versions";
                     return Err(Failure::Unsupported(reason.into()));
                 }

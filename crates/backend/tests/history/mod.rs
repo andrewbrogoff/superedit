@@ -422,6 +422,9 @@ fn put_back() {
         std::os::unix::fs::symlink(&home.0, &folder).unwrap();
         let answer = put_back();
         assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("the folder in is a link")), "{answer:?}");
+        // Its last text can still be seen: there is no file behind the link that a save could write into.
+        let answer = interface.ask(Request::History(HistoryRequest::Read { at: at.clone(), path: path.clone() }));
+        assert!(matches!(&answer, Ok(Response::File { text, .. }) if text == "#!/bin/sh\n"), "{answer:?}");
         assert_eq!(crate::support::names_in(&home.0).iter().filter(|name| name.contains("script")).count(), 0);
     }
     end(child, interface);
