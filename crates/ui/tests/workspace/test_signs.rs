@@ -737,6 +737,9 @@ fn rust_does_not_use_unsaved_or_stale_locations() {
         screen.type_text(" ").press(HERE);
         screen.click(if save { "button:Save all and run" } else { "button:Run saved files" });
         fake.work(&mut screen);
+        if !save {
+            assert!(fake.questions().is_empty());
+        }
         if save {
             screen.type_text(" ");
             fake.answer(Ok(rust_cases()), &mut screen);
@@ -773,4 +776,123 @@ fn a_rust_test_does_not_take_the_result_of_another_package() {
     cases[0].group = "other · lib".into();
     fake.answer(Ok(Response::RustTests(cases)), &mut screen);
     assert!(screen.sees("tick before tests::one"));
+    screen.press("ctrl-end").type_text(" ").wait(100);
+    assert!(screen.sees("button:Run tests::one"));
+    assert!(!screen.sees("tick before tests::one"));
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    screen.click("test:other · lib other: 1 passed").press(HERE);
+    fake.work(&mut screen);
+    assert_eq!(
+        fake.debugging(),
+        [DebugRequest::RunTests(TestRunner::Cargo, TestScope::CargoTarget("other · lib".into()))]
+    );
+}
+
+fn rust_answer(names: &[(String, u32)]) -> Response {
+    Response::RustTests(
+        names
+            .iter()
+            .map(|(name, line)| protocol::RustTest {
+                group: "shop · lib".into(),
+                name: format!("root::{name}"),
+                at: text::Point { line: *line, utf16: 11 },
+            })
+            .collect(),
+    )
+}
+
+fn rust_passed(name: &str) -> TestNews {
+    TestNews::Result(TestResult {
+        group: "shop · lib shop".into(),
+        name: format!("root::{name}"),
+        outcome: TestOutcome::Passed,
+        place: None,
+        microseconds: 0,
+        message: String::new(),
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 18, failure_persistence:None, ..ProptestConfig::default() })]
+    #[test]
+    fn a_module_never_takes_the_tick_of_its_namesake(parts in prop::collection::vec(prop_oneof![Just("parse"),Just("read")],1..5), pick in 0..6usize) {
+        let mut source=String::new();
+        let mut signs=vec![];
+        for (depth, name) in parts.iter().enumerate() {
+            source+=&format!("mod {name} {{\n");
+            signs.push(parts[..=depth].join("::"));
+        }
+        let leaf=format!("{}::{}",parts.join("::"),parts.last().unwrap());
+        signs.push(leaf.clone());
+        source+=&format!("#[test] fn {}() {{}}\n",parts.last().unwrap());
+        let mut cases=vec![(leaf,parts.len() as u32)];
+        for depth in (1..=parts.len()).rev() {
+            cases.push((format!("{}::other",parts[..depth].join("::")),source.lines().count() as u32));
+            source+="#[test] fn other() {}\n}\n";
+        }
+        let (fake,mut screen)=open("tax.rs",&source);
+        let selected=&signs[pick%signs.len()];
+        screen.click(&format!("button:Run {selected}"));
+        fake.work(&mut screen);
+        fake.answer(Ok(rust_answer(&cases)),&mut screen);
+        let below=|name:&str| name==selected || name.starts_with(&format!("{selected}::"));
+        let results=cases.iter().filter(|(name,_)| below(name)).map(|(name,_)|rust_passed(name)).collect();
+        fake.say(Event::DebugStarted{pid:Some(1)},&mut screen);
+        fake.answer_debugging(Ok(Response::TestsStarted{command:"cargo test".into()}),&mut screen);
+        ends(&fake,&mut screen,results);
+        for name in &signs {
+            prop_assert_eq!(screen.sees(&format!("tick before {name}")),below(name),"selected {}, sign {}",selected,name);
+        }
+    }
+}
+
+#[test]
+fn a_module_split_over_two_files_cannot_pass_without_its_child() {
+    let (fake, mut screen) = open("tax.rs", "mod tests {\n#[test] fn ok() {}\nmod inner;\n}");
+    screen.press(HERE);
+    fake.work(&mut screen);
+    assert!(fake.questions().is_empty() && fake.debugging().is_empty());
+    assert!(screen.sees("notice:Open the file of module inner to run its tests."));
+    screen.press("ctrl-home down").press(HERE);
+    fake.work(&mut screen);
+    fake.answer(Ok(rust_answer(&[("tests::ok".into(), 1)])), &mut screen);
+    assert!(
+        matches!(&fake.debugging()[..],[DebugRequest::RunTests(_,TestScope::Cargo{names,..})] if names == &["root::tests::ok"])
+    );
+}
+
+#[test]
+fn a_module_declaration_its_attributes_and_its_docs_never_run_another_test() {
+    for decl in [
+        "pub mod inner;",
+        "mod inner; // comment",
+        "#[path=\"test.rs\"]\nmod inner;",
+        "#[cfg(test)]\nmod inner;",
+        "/** module */\nmod inner;",
+    ] {
+        let (fake, mut screen) = open("tax.rs", &format!("{decl}\n#[test] fn other() {{}}"));
+        screen.press(HERE);
+        fake.work(&mut screen);
+        assert!(fake.questions().is_empty() && fake.debugging().is_empty(), "{decl}");
+        assert!(screen.sees("notice:Open the file of module inner to run its tests."), "{decl}");
+    }
+}
+
+#[test]
+fn rust_comments_belong_to_the_test_and_doc_tests_need_all() {
+    for keys in ["ctrl-home", "ctrl-home down down down"] {
+        let (fake, mut screen) =
+            open("tax.rs", "/// About this test.\n#[test]\nfn one(){\n/// About the constant.\nconst I:u8=1;\n}");
+        screen.press(keys).press(HERE);
+        fake.work(&mut screen);
+        assert!(screen.sees("why:Waiting for rust-analyzer… · one"), "{keys}");
+    }
+    for docs in ["/// ```\n/// assert!(true);\n/// ```", "/** ```\n assert!(true);\n``` */"] {
+        let (fake, mut screen) = open("tax.rs", &format!("{docs}\nfn sum() {{}}\n#[test] fn other(){{}}"));
+        screen.press("down").press(HERE);
+        assert!(
+            fake.questions().is_empty() && screen.sees("notice:Run all tests to include Rust documentation tests.")
+        );
+    }
 }

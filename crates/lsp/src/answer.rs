@@ -156,7 +156,9 @@ fn rust_tests(answer: Value, source: &Source) -> Result<Response, Refusal> {
         let string = |value: &Value| {
             value.as_str().map(str::to_owned).ok_or_else(|| failed("rust-analyzer gave no test name.".into()))
         };
+        // A dependency with the same name makes rust-analyzer give the package ID.
         let package = string(&cargo[2])?;
+        let package = protocol::cargo_package(&package).unwrap_or(&package);
         let target = match cargo[3].as_str() {
             Some("--lib") => "lib".into(),
             Some(kind @ ("--bin" | "--test" | "--example")) => format!("{} {}", &kind[2..], string(&cargo[4])?),

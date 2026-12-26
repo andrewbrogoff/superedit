@@ -35,8 +35,16 @@ pub(crate) struct LikelyTest {
     place: Range<usize>,
     /// Where its own name is.
     sign_at: usize,
-    /// The number of the node in which it stands, such as the text of a class or one branch of an `if`.
-    parent: Option<usize>,
+    kind: Kind,
+}
+
+#[derive(Clone, PartialEq)]
+enum Kind {
+    /// Python can replace a name in the same class or branch.
+    Python(Option<usize>),
+    Function,
+    Module,
+    Elsewhere(String),
 }
 
 /// Rust tests can be in any source file. Python goes by name. `tests.py` and names that end in `_tests` are for Django, whose projects have
@@ -102,7 +110,7 @@ impl Highlighter {
                         }
                         let whole = decorated.unwrap_or(node);
                         let parent = whole.parent().map(|parent| parent.id());
-                        found.push(LikelyTest { name, place: whole.byte_range(), sign_at, parent });
+                        found.push(LikelyTest { name, place: whole.byte_range(), sign_at, kind: Kind::Python(parent) });
                     }
                     is_test_class
                 }
@@ -154,6 +162,9 @@ impl Editor {
         };
         let tests = self.likely_tests(self.whole_line(first.number).start..self.whole_line(last.number).end);
         let in_view = tests.into_iter().filter_map(|test| {
+            if matches!(test.kind, Kind::Elsewhere(_)) {
+                return None;
+            }
             let line = self.document.point(test.sign_at)?.line;
             let row = rows.iter().find(|row| row.is_first && row.number == line)?;
             let end = point(test_signs.end, row.top + *line_height);
@@ -169,19 +180,18 @@ impl Editor {
     }
 
     /// The smallest test around a line, or else the class, or else the whole file. If nothing can be run, this says why.
-    fn tests_around(&self, line: u32) -> Result<TestScope, &'static str> {
+    fn tests_around(&self, line: u32) -> Result<TestScope, String> {
         let path = self.document.path().filter(|path| may_have_tests(path)).ok_or(NO_TEST)?.to_owned();
         if !self.highlighter.as_ref().is_some_and(Highlighter::is_read) {
-            return Err(NOT_READ);
+            return Err(NOT_READ.into());
         }
         // pytest would run the later one. This looks through the rest of the file, so it is not done for each sign that is drawn.
         let is_replaced = |test: &LikelyTest| {
             let later = self.likely_tests(test.place.end..self.document.len());
-            later.iter().any(|other| other.parent == test.parent && other.name == test.name)
+            later.iter().any(|other| other.kind == test.kind && other.name == test.name)
         };
         let mut around = self.likely_tests(self.whole_line(line));
         if path.ends_with(".rs") {
-            let text = start_of(&self.document, self.whole_line(line));
             if around.len() > 1
                 && let Some(index) = around.iter().rposition(|test| test.place.contains(&self.lead().head))
             {
@@ -190,14 +200,14 @@ impl Editor {
                     around.truncate(index + 1);
                 }
             }
-            if text.trim().starts_with("mod ") && text.trim().ends_with(';') {
-                return Err("Open the Rust module’s file to run its tests.");
-            }
-            if text.trim_start().starts_with("///") || text.trim_start().starts_with("//!") {
-                return Err("Run all tests to include Rust documentation tests.");
+            match around.last().map(|item| &item.kind) {
+                Some(Kind::Elsewhere(name)) => return Err(format!("Open the file of module {name} to run its tests.")),
+                Some(Kind::Function) => {}
+                _ if self.in_rust_docs(line) => return Err("Run all tests to include Rust documentation tests.".into()),
+                _ => {}
             }
         } else if around.iter().any(is_replaced) {
-            return Err(REPLACED);
+            return Err(REPLACED.into());
         }
         Ok(match around.pop() {
             Some(LikelyTest { name, .. }) => TestScope::Named { path, name },
@@ -236,12 +246,12 @@ impl Workspace {
     }
 
     fn run_tests_around(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
-        match self.editor().map_or(Err(NO_TEST), |editor| editor.read(cx).tests_around(line)) {
+        match self.editor().map_or(Err(NO_TEST.into()), |editor| editor.read(cx).tests_around(line)) {
             Ok(scope) => {
                 let rust = self.front_path(cx).is_some_and(|path| path.ends_with(".rs"));
                 self.run_tests(if rust { TestRunner::Cargo } else { TestRunner::Pytest }, scope, window, cx);
             }
-            Err(why) => self.tell(why.into(), cx),
+            Err(why) => self.tell(why, cx),
         }
     }
 
@@ -269,7 +279,11 @@ impl Workspace {
             .rounded_sm()
             .when(is_faded, |sign| sign.opacity(FADED))
             .on_click(cx.listener(move |workspace, _, window, cx| {
-                if matches!(&test, TestScope::Named{path,..} if path.ends_with(".rs")) {
+                if matches!(&test, TestScope::Named{path,..} if path.ends_with(".rs"))
+                    && workspace
+                        .editor()
+                        .is_some_and(|e| e.read(cx).highlighter.as_ref().is_some_and(Highlighter::is_read))
+                {
                     workspace.run_tests(TestRunner::Cargo, test.clone(), window, cx);
                 } else {
                     workspace.run_tests_around(line, window, cx);

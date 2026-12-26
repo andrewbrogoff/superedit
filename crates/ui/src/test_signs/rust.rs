@@ -1,7 +1,7 @@
 //! Rust's syntax gives the signs and the part around the caret. Only rust-analyzer knows which
 //! package a file belongs to and what a test is called there, especially with #[path].
 
-use super::{Highlighter, Language, LikelyTest, start_of};
+use super::{Highlighter, Kind, Language, LikelyTest, start_of};
 use crate::debugger::State;
 use crate::document::explain;
 use crate::editor::Editor;
@@ -16,34 +16,42 @@ const NONE: &str = ": no tests ran. rust-analyzer found no exact test here. Chec
 impl Highlighter {
     /// Visit declarations only. Even in a long function its expressions need never be read.
     pub(super) fn rust_tests(&self, text: &Buffer) -> &[LikelyTest] {
-        let Some(tree) = self.tree.as_ref().filter(|_| self.is_read() && self.language == Language::Rust) else {
+        let Some(tree) = self.tree.as_ref().filter(|_| self.language == Language::Rust) else {
             return &[];
         };
         self.rust_tests.get_or_init(|| {
-            let mut found = Vec::new();
-            let mut modules: Vec<LikelyTest> = Vec::new();
-            let mut listed = 0;
+            let mut found: Vec<LikelyTest> = Vec::new();
+            let mut modules: Vec<usize> = Vec::new();
             let mut cursor = tree.walk();
             loop {
                 let node = cursor.node();
-                while modules.last().is_some_and(|m| m.place.end <= node.start_byte()) {
-                    modules.pop();
-                    listed = listed.min(modules.len());
+                while modules.last().is_some_and(|&index| found[index].place.end <= node.start_byte()) {
+                    if modules.pop() == Some(found.len() - 1) {
+                        found.pop();
+                    }
                 }
                 if matches!(node.kind(), "mod_item" | "function_item")
                     && let Some(id) = node.child_by_field_name("name")
                 {
                     let name = start_of(text, id.byte_range());
-                    let name = modules.last().map_or(name.clone(), |m| format!("{}::{name}", m.name));
                     let (start, is_test) = attributes(node, text);
-                    let item =
-                        LikelyTest { name, place: start..node.end_byte(), sign_at: id.start_byte(), parent: None };
-                    if node.kind() == "mod_item" {
-                        modules.push(item);
-                    } else if is_test {
-                        found.extend_from_slice(&modules[listed..]);
-                        listed = modules.len();
-                        found.push(item);
+                    let kind = if node.kind() == "function_item" {
+                        is_test.then_some(Kind::Function)
+                    } else if node.child_by_field_name("body").is_some() {
+                        Some(Kind::Module)
+                    } else {
+                        // A file query cannot tell us what ran in a module declared outside this file.
+                        for &index in &modules {
+                            found[index].kind = Kind::Elsewhere(name.clone());
+                        }
+                        Some(Kind::Elsewhere(name.clone()))
+                    };
+                    if let Some(kind) = kind {
+                        let name = modules.last().map_or(name.clone(), |&i| format!("{}::{name}", found[i].name));
+                        if kind == Kind::Module {
+                            modules.push(found.len());
+                        }
+                        found.push(LikelyTest { name, place: start..node.end_byte(), sign_at: id.start_byte(), kind });
                     }
                 }
                 if matches!(node.kind(), "source_file" | "mod_item" | "declaration_list") && cursor.goto_first_child() {
@@ -51,6 +59,9 @@ impl Highlighter {
                 }
                 while !cursor.goto_next_sibling() {
                     if !cursor.goto_parent() {
+                        while modules.pop().is_some_and(|index| index + 1 == found.len()) {
+                            found.pop();
+                        }
                         return found;
                     }
                 }
@@ -65,12 +76,17 @@ fn attributes(mut node: Node<'_>, text: &Buffer) -> (usize, bool) {
     while let Some(previous) = node.prev_named_sibling() {
         node = previous;
         match node.kind() {
-            "line_comment" | "block_comment" => continue,
+            "line_comment" | "block_comment" => {
+                if node.child_by_field_name("outer").is_some() {
+                    start = node.start_byte();
+                }
+            }
             "attribute_item" => {
                 start = node.start_byte();
-                let attribute = start_of(text, node.byte_range());
-                let path = attribute.trim_start_matches("#[").split(['(', ']']).next().unwrap_or_default().trim();
-                test |= matches!(path.rsplit("::").next(), Some("test" | "rstest"));
+                if let Some(path) = node.named_child(0).and_then(|a| a.named_child(0)) {
+                    let path = start_of(text, path.byte_range());
+                    test |= matches!(path.rsplit("::").next(), Some("test" | "rstest"));
+                }
             }
             _ => break,
         }
@@ -79,21 +95,48 @@ fn attributes(mut node: Node<'_>, text: &Buffer) -> (usize, bool) {
 }
 
 impl Editor {
-    /// A name in the tree starts at the file's root, a libtest name starts at the crate's root.
+    pub(super) fn in_rust_docs(&self, line: u32) -> bool {
+        let Some(tree) = self.highlighter.as_ref().and_then(|h| h.tree.as_ref()) else { return false };
+        let start = self.whole_line(line).start;
+        let indent: usize =
+            self.document.characters_after(start).take_while(|c| matches!(c, ' ' | '\t')).map(char::len_utf8).sum();
+        let at = self.lead().head.max(start + indent);
+        let mut node = tree.root_node().descendant_for_byte_range(at, at);
+        while let Some(n) = node {
+            if n.child_by_field_name("doc").is_some() {
+                return true;
+            }
+            node = n.parent();
+        }
+        false
+    }
+
+    /// Match the whole local function path first. `tax::tests::cased::case_1` belongs to `tests::cased`.
     fn in_item(&self, item: &LikelyTest, case: &RustTest) -> Option<String> {
         let at = self.document.offset(case.at)?;
         if !item.place.contains(&at) {
             return None;
         }
+        let tests = self.highlighter.as_ref()?.rust_tests(&self.document);
+        let index = tests.partition_point(|test| test.sign_at < at);
+        let function = tests.get(index)?;
+        if function.kind != Kind::Function || function.sign_at != at {
+            return None;
+        }
         let mut path = case.name.as_str();
-        let local = item.name.replace("r#", "");
+        let local = function.name.replace("r#", "");
         loop {
             let full = path.replace("r#", "");
             if full == local || full.strip_suffix(&local).is_some_and(|prefix| prefix.ends_with("::")) {
-                return Some(path.into());
+                break;
             }
             path = path.rsplit_once("::")?.0;
         }
+        // The function can have the same name as any of its enclosing modules.
+        for _ in function.name.strip_prefix(&item.name)?.matches("::") {
+            path = path.rsplit_once("::")?.0;
+        }
+        Some(path.into())
     }
 
     fn selection(&self, scope: &TestScope, cases: &[RustTest]) -> Result<TestScope, &'static str> {
@@ -105,7 +148,13 @@ impl Editor {
             if items.next().is_some() {
                 return Err(": two tests have this name. Run the file instead.");
             }
-            chosen.retain(|case| self.in_item(item, case).is_some());
+            if matches!(item.kind, Kind::Elsewhere(_)) {
+                return Err(": this module has tests in another file. Open that file.");
+            }
+            chosen.retain(|case| match item.kind {
+                Kind::Module => self.document.offset(case.at).is_some_and(|at| item.place.contains(&at)),
+                _ => self.in_item(item, case).is_some(),
+            });
         }
         let group = chosen.first().ok_or(NONE)?.group.clone();
         if chosen.iter().any(|case| case.group != group) {
@@ -129,7 +178,7 @@ impl Editor {
         let case = tests.get(first)?;
         let name = self.in_item(item, case)?;
         let all = match &run.scope {
-            TestScope::All | TestScope::File(_) => true,
+            TestScope::All | TestScope::File(_) | TestScope::CargoTarget(_) => true,
             TestScope::Named { name, .. } => item.name == *name || item.name.starts_with(&format!("{name}::")),
             TestScope::Cargo { .. } => false,
         };

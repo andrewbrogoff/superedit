@@ -69,7 +69,7 @@ From top to bottom:
   A list shows each test with its state, and with pytest and Node its time from 1 ms. Files with a failure come first, and in each
   file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   "Run again" beside "Run all tests" runs what is chosen in the list: a test, a file, or on the first line the same as last time. A test that has got cases since then runs with all of them. After a run of only a part, the first line has the name of that part,
-  which also stands behind the result, here and in the bar. The list then holds only what this run told. For Node, only the first line can be run again so far. A Cargo target runs the exact names listed under it.
+  which also stands behind the result, here and in the bar. The list then holds only what this run told. For Node, only the first line can be run again so far. A Cargo target chosen after a full run runs the whole target again. After a selection, it repeats the listed names.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
@@ -206,7 +206,7 @@ Rules for all of it:
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
   With pytest and Cargo the key takes the smallest test around the caret, or else the class or module, or else the file. A right click in Files offers "Run its tests".
   For Rust, the file itself must be saved. The signs use test attributes such as `#[test]` and `#[tokio::test]`. rust-analyzer supplies the exact names in that file.
-  For a module in another file, open that file. Tests made by a macro can have no sign. Run all tests to include documentation tests.
+  For a module with a child in another file, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign. Run all tests to include documentation tests.
   The command keeps `--workspace` so the same features are built. Tests with the same names in other packages can run too. Only the chosen target counts,
   but failures elsewhere still affect the exit code. A missing test never makes a run pass.
   Until pytest has run, names decide what a test is, as in pytest without settings: files such as `test_prices.py`, `prices_test.py` and `tests.py`, functions that begin with `test`,

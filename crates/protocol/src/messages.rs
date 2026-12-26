@@ -850,6 +850,15 @@ pub struct RustTest {
     pub at: Point,
 }
 
+/// Cargo package IDs end in `#name@version`, or just `#version` if the folder gives the name.
+pub fn cargo_package(id: &str) -> Option<&str> {
+    let (path, version) = id.rsplit_once('#')?;
+    match version.split_once('@') {
+        Some((name, _)) => Some(name),
+        None => path.rsplit('/').next(),
+    }
+}
+
 /// Cargo prints the library name too. rust-analyzer knows only the package, which has at most one library.
 pub fn cargo_group(group: &str) -> &str {
     group.split_once(" · lib ").map_or(group, |(package, _)| &group[..package.len() + " · lib".len()])
@@ -862,6 +871,8 @@ pub enum TestScope {
     All,
     /// Those of a file, which is its path.
     File(String),
+    /// A whole target chosen from a complete run. No list of test names has to fit on the command line.
+    CargoTarget(String),
     /// A selection from one Cargo target.
     Cargo {
         /// The package and target as in [`RustTest::group`].

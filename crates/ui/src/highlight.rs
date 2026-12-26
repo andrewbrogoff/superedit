@@ -323,6 +323,7 @@ impl Highlighter {
 
     /// Moves the tree along with a change. It is only roughly right until the document has been read again.
     pub fn follow(&mut self, change: &Change) {
+        self.rust_tests.take();
         self.read_until = self.read_until.min(change.edits.first().map_or(usize::MAX, |edit| edit.range.start));
         self.near.clear();
         self.newer.push(change.clone());

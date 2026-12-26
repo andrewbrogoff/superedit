@@ -22,13 +22,15 @@ fn discover(interface: &mut Interface, path: &Path) -> Vec<RustTest> {
 }
 
 fn run(interface: &mut Interface, group: &str, names: &[&str], exit: i32) -> Vec<TestNews> {
-    let scope = TestScope::Cargo { group: group.into(), names: names.iter().map(|s| s.to_string()).collect() };
+    let scope = if names.is_empty() {
+        TestScope::CargoTarget(group.into())
+    } else {
+        TestScope::Cargo { group: group.into(), names: names.iter().map(|s| s.to_string()).collect() }
+    };
     let response = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, scope))).unwrap();
     let Response::TestsStarted { command } = response else { panic!() };
-    assert!(
-        command.contains("--workspace") && command.ends_with(&format!("-- --exact {}", names.join(" "))),
-        "{command}"
-    );
+    let suffix = if names.is_empty() { " --lib".into() } else { format!("-- --exact {}", names.join(" ")) };
+    assert!(command.contains("--workspace") && command.ends_with(&suffix), "{command}");
     let mut news = vec![];
     let mut output = String::new();
     loop {
@@ -60,6 +62,7 @@ fn only_the_chosen_target_counts() {
         ("shop/src/lib.rs", "#[test] fn same() {}\n#[path=\"tax.rs\"] mod rate;\n#[test] fn wrong(){ panic!() }"),
         ("shop/src/tax.rs", "#[test] fn r#try() {}\n#[test] fn été() {}"),
         ("shop/tests/cart/main.rs", "mod orders;"),
+        ("shop/tests/v1.2.rs", "#[test] fn decimal() {}"),
         ("shop/tests/cart/orders.rs", "#[test] fn one() {}"),
         ("shop/src/bin/sell.rs", "fn main() {}\n#[test] fn run() {}"),
         ("shop/examples/demo.rs", "fn main() {}\n#[test] fn run() {}"),
@@ -98,16 +101,93 @@ fn only_the_chosen_target_counts() {
             "{news:?}"
         );
     }
+    let whole = run(&mut interface, "shop · lib", &[], 101);
+    let targets: Vec<_> =
+        whole.iter().filter_map(|n| if let TestNews::Result(t) = n { Some(&*t.group) } else { None }).collect();
+    assert_eq!(targets, ["shop · lib prices"; 4]);
     assert_eq!(run(&mut interface, "shop · lib", &["absent"], 0), [TestNews::End]);
     let missing = run(&mut interface, "shop · lib", &["same", "absent"], 101);
     assert!(missing.ends_with(&[TestNews::Found(1), TestNews::End]), "{missing:?}");
     let custom = run(&mut interface, "shop · test own", &["one"], 0);
     assert!(matches!(&custom[..],[TestNews::Found(1),TestNews::Result(test)] if test.outcome==TestOutcome::NotCounted));
-    for (group, name) in
-        [("shop · test *", "one"), ("shop · lib", "--list"), ("shop · doc shop", "doc"), ("shop · lib", "")]
-    {
+    for (group, name) in [
+        ("shop · test *", "one"),
+        ("shop · bin ..", "one"),
+        ("shop · test a/b", "one"),
+        ("shop · lib", "--list"),
+        ("shop · doc shop", "doc"),
+        ("shop · lib", ""),
+    ] {
         let scope = TestScope::Cargo { group: group.into(), names: vec![name.into()] };
         assert!(interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, scope))).is_err());
+    }
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        let long = TestScope::Cargo { group: "shop · lib".into(), names: vec!["a".repeat(1 << 20)] };
+        let reason = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, long))).unwrap_err();
+        assert!(
+            matches!(reason, protocol::Failure::Failed(ref why) if why.contains("too long for one command")),
+            "{reason:?}"
+        );
+    }
+    // Cargo accepts this literal selector even on toolchains that reject the resulting crate name.
+    let dotted = TestScope::CargoTarget("shop · test v1.2".into());
+    let response = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, dotted))).unwrap();
+    assert!(matches!(response, Response::TestsStarted{command} if command.ends_with(" --test v1.2")));
+    interface.wait_for(|e| matches!(e, Event::DebugEnded { .. }));
+    interface.end(end);
+}
+
+#[test]
+fn a_proc_macro_is_a_library_target() {
+    let folder = empty_folder("rust derive");
+    fs::create_dir(folder.join("src")).unwrap();
+    fs::write(
+        folder.join("Cargo.toml"),
+        "[workspace]\n[package]\nname='derive'\nedition='2024'\n[lib]\nproc-macro=true",
+    )
+    .unwrap();
+    let file = folder.join("src/lib.rs");
+    fs::write(&file, "#[test] fn one() {}").unwrap();
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    let cases = discover(&mut interface, &file);
+    assert_eq!(cases[0].group, "derive · lib");
+    let news = run(&mut interface, &cases[0].group, &["one"], 0);
+    assert!(
+        matches!(&news[..],[TestNews::Found(1),TestNews::Result(test),TestNews::End] if test.outcome==TestOutcome::Passed),
+        "{news:?}"
+    );
+    interface.end(end);
+}
+
+#[test]
+fn package_ids_with_and_without_the_name_after_the_hash() {
+    let folder = empty_folder("rust package ids");
+    fs::write(folder.join("Cargo.toml"), "[workspace]\nmembers=['twin','renamed']\nexclude=['deps']\nresolver='3'")
+        .unwrap();
+    for (dir, name) in [("twin", "twin"), ("renamed", "another")] {
+        for (path, version) in [(dir.to_owned(), "1.0.0"), (format!("deps/{dir}"), "2.0.0")] {
+            let root = folder.join(path);
+            fs::create_dir_all(root.join("src")).unwrap();
+            let mut manifest = format!("[package]\nname='{name}'\nversion='{version}'\nedition='2024'\n");
+            if version == "1.0.0" {
+                manifest += &format!("[dependencies]\nother={{package='{name}', path='../deps/{dir}'}}");
+            }
+            fs::write(root.join("Cargo.toml"), manifest).unwrap();
+            fs::write(root.join("src/lib.rs"), "#[test] fn one() {}").unwrap();
+        }
+    }
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    for (dir, name) in [("twin", "twin"), ("renamed", "another")] {
+        let cases = discover(&mut interface, &folder.join(dir).join("src/lib.rs"));
+        assert_eq!(cases[0].group, format!("{name} · lib"));
+        let news = run(&mut interface, &cases[0].group, &["one"], 0);
+        assert!(
+            matches!(&news[..],[TestNews::Found(1),TestNews::Result(test),TestNews::End] if test.outcome==TestOutcome::Passed),
+            "{news:?}"
+        );
     }
     interface.end(end);
 }

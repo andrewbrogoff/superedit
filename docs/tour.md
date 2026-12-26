@@ -542,7 +542,7 @@ The tests take the place of a debugged program, in the window and in the backend
    A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
    For Rust, [`check_rust_tests`](../crates/ui/src/test_signs/rust.rs) asks rust-analyzer for `experimental/runnables` after the save.
    The language server's [`answer`](../crates/lsp/src/answer.rs) keeps only exact tests in this file. The window selects the ones inside the syntax
-   node and sends their names and target. Stop drops the waiting task. For a whole workspace rust-analyzer is needed only to match signs to results.
+   node and sends their names and target. When a module and function have the same name, the full local function path fixes the module’s place in the crate. Stop drops the waiting task. For a whole workspace rust-analyzer is needed only to match signs to results.
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
    `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`, and refuses a path outside the open folder or one that pytest would misread.

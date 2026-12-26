@@ -197,12 +197,8 @@ impl CargoTests {
         let target = &value["target"];
         let name = target["name"].as_str()?;
         let kind = target["kind"][0].as_str()?;
-        let kind = if kind.ends_with("lib") { "lib" } else { kind };
-        let (path, version) = value["package_id"].as_str()?.rsplit_once('#')?;
-        let package = match version.split_once('@') {
-            Some((name, _)) => name,
-            None => path.rsplit('/').next()?,
-        };
+        let kind = if kind.ends_with("lib") || kind == "proc-macro" { "lib" } else { kind };
+        let package = protocol::cargo_package(value["package_id"].as_str()?)?;
         if target["doctest"] == true {
             if value["profile"]["test"] == true {
                 self.expected_docs.insert(name.into());
@@ -310,15 +306,15 @@ impl CargoTests {
     }
 
     /// A target filter excludes doc tests. Check the exit against the whole workspace before counting the selection.
-    pub(super) fn selected(mut self, exit: Option<i32>, group: &str, names: &[String]) -> Report {
+    pub(super) fn selected(mut self, exit: Option<i32>, group: &str, names: Option<&[String]>) -> Report {
         self.expected_docs.clear();
         let mut report = self.finish(exit);
-        let mut wanted: HashSet<_> = names.iter().map(String::as_str).collect();
+        let mut wanted: HashSet<_> = names.unwrap_or_default().iter().map(String::as_str).collect();
         report.results.retain(|result| {
             if protocol::cargo_group(&result.group) != group {
                 return false;
             }
-            let requested = wanted.remove(result.name.as_str());
+            let requested = names.is_none() || wanted.remove(result.name.as_str());
             report.complete &= requested;
             requested
         });

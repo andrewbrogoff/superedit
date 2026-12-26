@@ -237,6 +237,11 @@ impl Workspace {
                 return None;
             }
             let names = match self.test_panel.chosen {
+                Row::Group(_)
+                    if results.is_whole() && matches!(tests.scope, TestScope::All | TestScope::CargoTarget(_)) =>
+                {
+                    return Some(TestScope::CargoTarget(group));
+                }
                 Row::Group(index) => {
                     let target = results.group(index);
                     target.failed.iter().chain(&target.others).map(|test| test.name.clone()).collect()

@@ -28,6 +28,8 @@ const PAUSE: Duration = Duration::from_millis(60);
 /// Our plugin for pytest takes the middle out of longer names. All others fit into a command on every system.
 const LONGEST_NAME: usize = 1000;
 
+const TOO_LONG: &str = "The names are too long for one command. Run a smaller selection or all tests.";
+
 /// The tests and all that they have started. Dropping it ends that, and waits until it is told.
 pub struct TestRun {
     stop: Arc<AtomicBool>,
@@ -77,27 +79,36 @@ impl TestRun {
                 .env("CARGO_TERM_VERBOSE", "false")
                 .env("CARGO_TERM_QUIET", "false");
         }
-        if let TestScope::Cargo { group, names } = scope {
-            let selection = cargo_selection(group, names)?;
+        let cargo = match scope {
+            TestScope::CargoTarget(group) => Some((group.clone(), None)),
+            TestScope::Cargo { group, names } => Some((group.clone(), Some(names.clone()))),
+            _ => None,
+        };
+        if let Some((group, names)) = &cargo {
+            let selection = cargo_selection(group, names.as_deref())?;
             shown += &format!(" {}", selection.join(" "));
             command.args(selection);
         }
         if cancelled() {
             return Err(Failure::Stale);
         }
-        let (group, output) = Group::start(command)
-            .map_err(|error| Failure::Failed(format!("{program} could not be started: {error}")))?;
+        let (group, output) = Group::start(command).map_err(|error| {
+            if cargo.is_some() && error.kind() == std::io::ErrorKind::ArgumentListTooLong {
+                Failure::Failed(TOO_LONG.into())
+            } else {
+                Failure::Failed(format!("{program} could not be started: {error}"))
+            }
+        })?;
         tell(send, Event::DebugStarted { pid: Some(group.id()) });
 
         let stop = Arc::<AtomicBool>::default();
         let has_ended = Arc::<AtomicBool>::default();
         let folder = folder.to_owned();
-        let scope = scope.clone();
         let python = (runner == TestRunner::Pytest).then_some(program);
         let (is_stopped, is_over, send) = (Arc::clone(&stop), Arc::clone(&has_ended), send.clone());
         let thread = thread::spawn(move || {
             let (output_send, output_is_over) = (send.clone(), Arc::clone(&is_over));
-            let all = scope == TestScope::All;
+            let all = cargo.is_none();
             let reader = thread::spawn(move || {
                 if runner == TestRunner::Cargo {
                     let tests = read_cargo(&folder, output, &output_send, &output_is_over, all);
@@ -120,10 +131,14 @@ impl TestRun {
                 .unwrap_or_default();
             // The window also ignores late news, but Stop must not report unfinished targets as uncounted.
             if let Some(tests) = tests.filter(|_| exit.is_some()) {
-                if let TestScope::Cargo { group, names } = scope {
-                    let report = tests.selected(exit, &group, &names);
+                if let Some((group, names)) = cargo {
+                    let report = tests.selected(exit, &group, names.as_deref());
                     send_results(&report.results, |event| tell(&send, event));
-                    if report.complete && !report.results.is_empty() && names.len() > report.results.len() {
+                    if let Some(names) = names
+                        && report.complete
+                        && !report.results.is_empty()
+                        && names.len() > report.results.len()
+                    {
                         tell(&send, Event::Tests(vec![TestNews::Found((names.len() - report.results.len()) as u32)]));
                     }
                     tell_the_end(report, &send);
@@ -172,7 +187,7 @@ fn find_runner(
         (runner, scope),
         (_, TestScope::All)
             | (TestRunner::Pytest, TestScope::Named { .. } | TestScope::File(_))
-            | (TestRunner::Cargo, TestScope::Cargo { .. })
+            | (TestRunner::Cargo, TestScope::Cargo { .. } | TestScope::CargoTarget(_))
     ) {
         return Err(Failure::Failed("the selection does not belong to this test runner".into()));
     }
@@ -204,20 +219,24 @@ fn find_runner(
 }
 
 /// Cargo accepts globs for targets, and libtest reads options even after a name. Accept only literal names.
-fn cargo_selection(group: &str, names: &[String]) -> Result<Vec<String>, Failure> {
+fn cargo_selection(group: &str, names: Option<&[String]>) -> Result<Vec<String>, Failure> {
     let invalid = || Failure::Failed("Cargo needs a target and exact test names. Run all tests instead.".into());
     let (_, target) = group.split_once(" · ").ok_or_else(invalid)?;
     let mut args = match target.split_once(' ') {
         None if target == "lib" => vec!["--lib".into()],
         Some((kind @ ("test" | "bin" | "example"), name))
-            if !name.is_empty()
+            if !matches!(name, "" | "." | "..")
                 && !name.starts_with('-')
-                && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-')) =>
+                && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) =>
         {
             vec![format!("--{kind}"), name.into()]
         }
         _ => return Err(invalid()),
     };
+    let Some(names) = names else { return Ok(args) };
+    if cfg!(windows) && names.iter().map(|name| name.encode_utf16().count() + 1).sum::<usize>() > 32_000 {
+        return Err(Failure::Failed(TOO_LONG.into()));
+    }
     if names.is_empty()
         || names
             .iter()
@@ -235,7 +254,7 @@ fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure
     let (path, name) = match scope {
         TestScope::All => return is_read_well(folder).map(|()| None),
         TestScope::File(path) => (path, None),
-        TestScope::Cargo { .. } => unreachable!("checked by find_runner"),
+        TestScope::Cargo { .. } | TestScope::CargoTarget(_) => unreachable!("checked by find_runner"),
         TestScope::Named { path, name } => (path, Some(name)),
     };
     let is_below = |inside: &&Path| inside.components().all(|part| matches!(part, Component::Normal(_)));

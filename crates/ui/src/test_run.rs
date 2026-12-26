@@ -122,7 +122,7 @@ impl TestRun {
         let TestScope::Named { path, name } = test else { return None };
         let had_all_to_run = match &self.scope {
             TestScope::All | TestScope::File(_) => true,
-            TestScope::Cargo { .. } => false,
+            TestScope::Cargo { .. } | TestScope::CargoTarget(_) => false,
             TestScope::Named { name: asked, .. } => {
                 name.strip_prefix(asked.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
             }
@@ -154,6 +154,8 @@ impl TestRun {
         let cargo = (self.runner == TestRunner::Cargo && self.scope != TestScope::All).then(|| {
             if self.exit == Some(101) && self.results.is_whole() && !self.results.has_failures() {
                 "A test in another package failed. See the output of all the tests.".into()
+            } else if matches!(self.scope, TestScope::CargoTarget(_)) {
+                "Matching targets in other packages run too. Only the chosen target counts.".into()
             } else {
                 "Tests with the same names in other packages run too. Only the chosen target counts.".into()
             }
@@ -334,6 +336,7 @@ impl Workspace {
             TestScope::All => "All tests".into(),
             TestScope::File(path) => self.path_inside(path),
             TestScope::Named { name, .. } => name.clone(),
+            TestScope::CargoTarget(group) => group.clone(),
             TestScope::Cargo { group, names } => {
                 if names.len() == 1 {
                     names[0].clone()
