@@ -32,6 +32,8 @@ pub(crate) const PRINTOUT: &str = "Printout";
 // The whole window has this name too while a program is paused.
 pub(crate) const PAUSED: &str = "Paused";
 pub(crate) const WORKSPACE: &str = "Workspace";
+// The whole window has this name instead while the keys go to a program in a terminal. The panel around it always has it.
+pub(crate) const TERMINAL: &str = "Terminal";
 pub(crate) const QUESTION: &str = "Question";
 
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
@@ -48,6 +50,7 @@ actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBe
 actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
+actions!(terminal, [TerminalPanel, NewTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
@@ -295,10 +298,6 @@ fn bind_workspace_keys(cx: &mut App) {
         // A Mac sends the sign that Shift makes of a key, so these are Cmd+Shift+] and Cmd+Shift+[.
         bind_in(WORKSPACE, "cmd-}", NextTab, cx);
         bind_in(WORKSPACE, "cmd-{", PreviousTab, cx);
-        bind_in(WORKSPACE, "cmd-1", FilesPanel, cx);
-        bind_in(WORKSPACE, "cmd-0", ChangesPanel, cx);
-        bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
-        bind_in(WORKSPACE, "cmd-5", DebugPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
         bind_in(WORKSPACE, "cmd-[", GoBack, cx);
         bind_in(WORKSPACE, "cmd-shift-o", GoToFile, cx);
@@ -313,10 +312,6 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-4", CloseTab, cx);
         bind_in(WORKSPACE, "alt-right", NextTab, cx);
         bind_in(WORKSPACE, "alt-left", PreviousTab, cx);
-        bind_in(WORKSPACE, "alt-1", FilesPanel, cx);
-        bind_in(WORKSPACE, "alt-0", ChangesPanel, cx);
-        bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
-        bind_in(WORKSPACE, "alt-5", DebugPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
         bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);
         bind_in(WORKSPACE, "ctrl-shift-n", GoToFile, cx);
@@ -326,6 +321,19 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "f3", NextMatch, cx);
         bind_in(WORKSPACE, "shift-f3", PreviousMatch, cx);
     }
+    // Everything else that is pressed in a terminal goes to its program.
+    let held = if cx.platform_info().is_mac() { "cmd" } else { "alt" };
+    for context in [WORKSPACE, TERMINAL] {
+        bind_in(context, &format!("{held}-1"), FilesPanel, cx);
+        bind_in(context, &format!("{held}-0"), ChangesPanel, cx);
+        bind_in(context, &format!("{held}-5"), DebugPanel, cx);
+        bind_in(context, &format!("{held}-6"), ProblemsPanel, cx);
+        bind_in(context, &format!("{held}-7"), TerminalPanel, cx);
+        bind_in(context, "ctrl-tab", NextTab, cx);
+        bind_in(context, "ctrl-shift-tab", PreviousTab, cx);
+    }
+    bind_in(TERMINAL, "ctrl-shift-t", NewTerminal, cx);
+    bind_in(TERMINAL, "shift-escape", HidePanel, cx);
     bind_in(WORKSPACE, "shift-f10", RunAllTests, cx);
     bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);
     if !cx.platform_info().is_mac() {
@@ -340,8 +348,6 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(WORKSPACE, "f2", NextProblem, cx);
     bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
     bind_in(WORKSPACE, "shift-f2", PreviousProblem, cx);
-    bind_in(WORKSPACE, "ctrl-tab", NextTab, cx);
-    bind_in(WORKSPACE, "ctrl-shift-tab", PreviousTab, cx);
     bind_in(WORKSPACE, "tab", NextButton, cx);
     bind_in(WORKSPACE, "shift-tab", PreviousButton, cx);
 }

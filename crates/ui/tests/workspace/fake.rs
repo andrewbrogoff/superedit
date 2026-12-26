@@ -10,7 +10,7 @@ use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
     ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LanguageAsk, LineChange,
-    LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, ToBackend, ToUi,
+    LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, TerminalAction, ToBackend, ToUi,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -210,6 +210,8 @@ impl Fake {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
                     running.git_work.push_back((*id, request.clone()));
+                } else if matches!(body, Request::StartTerminal { .. }) {
+                    // The test answers, see `respond`.
                 } else if *body == Request::StopCommit {
                     let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
@@ -439,6 +441,33 @@ impl Fake {
     pub fn send_from_debugger(&self, result: Result<Response, Failure>) {
         self.take_messages();
         let id = self.state().running.as_mut().unwrap().debugging.pop_front().expect("nothing was asked").0;
+        self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
+    }
+
+    /// The numbers of all terminals that were asked for, in order.
+    pub fn terminals(&self) -> Vec<u64> {
+        self.take_messages();
+        let start = |message: &ToBackend| match message {
+            ToBackend::Request { id, body: Request::StartTerminal { .. } } => Some(*id),
+            _ => None,
+        };
+        self.state().received.iter().filter_map(start).collect()
+    }
+
+    /// What a terminal was told, except how much of its output has been read.
+    pub fn told(&self, terminal: u64) -> Vec<TerminalAction> {
+        self.take_messages();
+        let told = |message: &ToBackend| match message {
+            ToBackend::Terminal { action: TerminalAction::Parsed { .. }, .. } => None,
+            ToBackend::Terminal { id, action } if *id == terminal => Some(action.clone()),
+            _ => None,
+        };
+        self.state().received.iter().filter_map(told).collect()
+    }
+
+    /// Answers a request by its number.
+    #[track_caller]
+    pub fn respond(&self, id: u64, result: Result<Response, Failure>) {
         self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
     }
 

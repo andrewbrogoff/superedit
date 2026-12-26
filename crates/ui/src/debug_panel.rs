@@ -95,6 +95,7 @@ impl Workspace {
     pub(crate) fn show_debug_panel(&mut self, cx: &mut Context<Self>) {
         self.debug_panel.is_shown = true;
         self.problems.is_shown = false;
+        self.terminals.is_shown = false;
         self.output = None;
         cx.notify();
     }

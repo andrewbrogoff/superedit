@@ -333,6 +333,7 @@ impl Workspace {
         } else if self.store.is_some() {
             self.problems.is_shown = true;
             self.debug_panel.is_shown = false;
+            self.terminals.is_shown = false;
             self.output = None; // It would hide the panel.
             window.focus(&self.problems.focus, cx);
             cx.notify();

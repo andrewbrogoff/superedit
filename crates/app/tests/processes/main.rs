@@ -8,6 +8,8 @@
 //! ends, however it ends. This works the same on every system, and never mixes up processes. It also ends them all if a test fails.
 
 mod roles;
+#[cfg(unix)]
+mod shell;
 mod superedit;
 #[cfg(unix)]
 mod terminals;
@@ -42,6 +44,8 @@ fn main() {
         ["hasty interface"] => roles::hasty_interface(),
         ["interface in terminal"] => roles::interface_in_terminal(),
         ["typist"] => typist::typist(),
+        #[cfg(unix)]
+        ["user of a shell"] => shell::user(),
         ["tool", name] => roles::tool(name),
         _ => run_tests(),
     }
@@ -84,6 +88,8 @@ fn run_tests() {
     tests.push(("nothing_is_left_of_a_recording_of_the_local_history", stuck_recording));
     #[cfg(unix)]
     tests.push(("terminal_sessions_are_guarded", terminals::test));
+    #[cfg(unix)]
+    tests.push(("a_real_shell_runs_a_command_in_the_window", shell::test));
     #[cfg(unix)]
     tests.push(("a_hook_can_tidy_up_when_the_interface_leaves", hook_that_tidies_up_at_the_end));
     #[cfg(unix)]

@@ -169,17 +169,23 @@ impl Screen {
         self.cx.run_until_parked();
     }
 
-    /// What a screen reader is told about each field: its role, its name and its text.
+    /// What a screen reader is told about each field and the terminal: its role, its name and its text.
     pub fn fields(&mut self) -> Vec<[String; 3]> {
+        self.fields_after(|_, _| {})
+    }
+
+    /// The same, as it is in the first drawing after a change.
+    pub fn fields_after(&mut self, change: impl FnOnce(&mut Window, &mut App)) -> Vec<[String; 3]> {
         self.cx.simulate_accessibility_activation();
         let tree = self.cx.update(|window, cx| {
+            change(window, cx);
             window.draw(cx).clear(cx);
             window.debug_a11y_tree_json().expect("a screen reader is there")
         });
         let tree: Value = serde_json::from_str(&tree).unwrap();
         let nodes = tree["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
         let nodes = nodes.map(|node| ["role", "label", "value"].map(|key| node[key].as_str().unwrap_or("").to_owned()));
-        nodes.filter(|[role, ..]| role.contains("TextInput")).collect()
+        nodes.filter(|[role, ..]| role.contains("TextInput") || role == "Terminal").collect()
     }
 
     /// Clicks a second time before the window is drawn again.
@@ -318,6 +324,7 @@ fn on_mac(key: &str) -> String {
         "alt-1" => "cmd-1".into(),
         "alt-5" => "cmd-5".into(),
         "alt-6" => "cmd-6".into(),
+        "alt-7" => "cmd-7".into(),
         "alt-0" => "cmd-0".into(),
         "shift-f9" => "ctrl-d".into(),
         "ctrl-space" => key.into(),

@@ -1,0 +1,787 @@
+//! The panel with the terminals. The backend is not real, but the thread that works out what a terminal shows is, so some tests wait for it.
+
+use crate::fake::{FOLDER, Fake, Repo, path};
+use crate::picture::{Glyph, ICON, Picture};
+use crate::screen::{Screen, empty_folder, on_this_system};
+use crate::themes::Window;
+use gpui::{Bounds, EntityInputHandler, Keystroke, Pixels, Point, Rgba, point, px, size};
+use protocol::{ChangeKind, Event, Failure, FileStatus, Response, TerminalAction, TerminalSize, ToBackend};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+use ui::CellColour::{self, Default, Numbered};
+use ui::{Choice, Mode, ThemeName, cell_colours, terminal_colours};
+
+const TEXT: &str = "text";
+/// Longer than this only takes something that hangs.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn started() -> Result<Response, Failure> {
+    Ok(Response::TerminalStarted { shell: "/usr/bin/bash".into() })
+}
+
+/// A window in a trusted folder with an open document.
+struct Story {
+    fake: Fake,
+    screen: Screen,
+    /// How many bytes each terminal has printed.
+    printed: HashMap<u64, u64>,
+}
+
+impl Story {
+    fn new() -> Self {
+        let fake = Fake::with_files(&[("a", TEXT)]);
+        let mut screen = fake.open(&empty_folder("terminals"));
+        screen.double_click("tree:a");
+        fake.work(&mut screen);
+        Self { fake, screen, printed: HashMap::new() }
+    }
+
+    /// Opens the panel, and the first shell in it runs. Returns the number of the terminal.
+    fn with_shell() -> (Self, u64) {
+        let mut story = Self::new();
+        story.screen.press("alt-7");
+        let id = story.answer(started());
+        (story, id)
+    }
+
+    /// Answers the start that was asked for last.
+    fn answer(&mut self, result: Result<Response, Failure>) -> u64 {
+        let id = *self.fake.terminals().last().expect("no terminal was asked for");
+        self.fake.respond(id, result);
+        self.screen.cx.run_until_parked();
+        id
+    }
+
+    fn say(&mut self, event: Event) {
+        self.fake.say(event, &mut self.screen);
+    }
+
+    /// Prints something, and waits until the terminal has read it.
+    #[track_caller]
+    fn print(&mut self, id: u64, text: &str) {
+        let printed = self.printed.entry(id).or_default();
+        *printed += text.len() as u64;
+        let read = ToBackend::Terminal { id, action: TerminalAction::Parsed { through: *printed } };
+        self.say(Event::TerminalOutput { id, bytes: text.into() });
+        self.until("the output is read", |story| {
+            story.fake.take_messages();
+            story.fake.state().received.contains(&read)
+        });
+    }
+
+    /// Presses a key, and returns the text of the terminal in the very next drawing.
+    fn first_look(&mut self, key: &str) -> String {
+        let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
+        let fields = self.screen.fields_after(|window, cx| assert!(window.dispatch_keystroke(key, cx)));
+        fields.into_iter().find(|[role, ..]| role == "Terminal").expect("the terminal is shown")[2].clone()
+    }
+
+    fn sees(&mut self, name: &str) -> bool {
+        self.screen.sees(name)
+    }
+
+    /// What the program in a terminal has got from the keyboard.
+    fn typed(&self, terminal: u64) -> String {
+        let input = |action| if let TerminalAction::Input(bytes) = action { bytes } else { Vec::new() };
+        String::from_utf8(self.fake.told(terminal).into_iter().flat_map(input).collect()).unwrap()
+    }
+
+    fn sizes(&self, terminal: u64) -> Vec<(u16, u16)> {
+        let size = |action| match action {
+            TerminalAction::Resize(TerminalSize { columns, rows, .. }) => Some((columns, rows)),
+            _ => None,
+        };
+        self.fake.told(terminal).into_iter().filter_map(size).collect()
+    }
+
+    #[track_caller]
+    fn until(&mut self, what: &str, is_so: impl Fn(&mut Self) -> bool) {
+        let start = Instant::now();
+        while !is_so(self) {
+            assert!(start.elapsed() < PATIENCE, "this did not happen: {what}");
+            thread::sleep(Duration::from_millis(5));
+            self.screen.cx.run_until_parked();
+        }
+    }
+}
+
+#[test]
+fn the_first_opening_starts_a_shell_and_the_keyboard_goes_to_it() {
+    let mut story = Story::new();
+    assert_eq!(story.fake.terminals(), [0; 0], "nothing starts before the user wants it");
+    story.screen.press("alt-7");
+    assert!(story.sees("terminal says:The shell is starting…") && story.sees(&format!("terminal folder:{FOLDER}")));
+    story.screen.type_text("lost");
+    let id = story.answer(started());
+    assert!(!story.sees("terminal says:The shell is starting…") && story.sees("terminal front:bash"));
+    story.screen.type_text("ls é");
+    assert_eq!(story.typed(id), "ls é");
+
+    story.screen.press("alt-7");
+    assert!(!story.sees("lower panel"));
+    story.screen.type_text("1").shows("1text").click("button:Terminal").type_text("x");
+    assert_eq!(story.typed(id), "ls éx", "it is still the same shell");
+    story.screen.press("shift-escape");
+    assert!(!story.sees("lower panel"));
+    story.screen.type_text("2").shows("12text");
+    assert_eq!(story.fake.terminals(), [id]);
+}
+
+#[test]
+fn a_shell_needs_a_folder_that_the_user_trusts() {
+    let fake = Fake::default();
+    let mut screen = Screen::empty(fake.connect(), &empty_folder("terminals"));
+    screen.press("alt-7");
+    assert!(screen.sees("notice:Open a folder first. A terminal starts in it."));
+
+    screen.open_folder(FOLDER);
+    screen.click("button:Do not trust").press("alt-7").click("button:Do not trust");
+    fake.work(&mut screen);
+    assert!(!screen.sees("lower panel"));
+    screen.press("alt-7").click("button:Trust");
+    fake.work(&mut screen);
+    assert!(screen.sees("lower panel"));
+    assert_eq!(fake.terminals().len(), 1);
+
+    // Someone who said no before must not get a shell for another yes.
+    let mut screen = Screen::open(fake.connect(), &empty_folder("terminals"), FOLDER);
+    screen.click("button:Do not trust").press("alt-7").click("button:Do not trust");
+    screen.click("button:Trust…").click("button:Trust");
+    assert!(!screen.sees("lower panel"));
+}
+
+#[test]
+fn each_tab_has_its_own_shell_and_name() {
+    let (mut story, first) = Story::with_shell();
+    story.screen.press_exactly("ctrl-shift-t");
+    let second = story.answer(started());
+    story.screen.click("button:New terminal");
+    let third = story.answer(started());
+    assert!(story.sees("terminal behind:bash") && story.sees("terminal behind:bash 2"));
+    assert!(story.sees("terminal front:bash 3"));
+
+    story.screen.type_text("3").press("ctrl-tab").type_text("1").press("ctrl-tab").type_text("2");
+    story.screen.press("ctrl-shift-tab ctrl-shift-tab").type_text("3").click("terminal behind:bash 2").type_text("2");
+    assert_eq!([first, second, third].map(|id| story.typed(id)), ["1", "22", "33"]);
+
+    story.screen.click("button:Close bash 2");
+    assert!(!story.sees("terminal behind:bash 2") && story.sees("terminal front:bash 3"));
+    assert!(story.fake.told(second).contains(&TerminalAction::Stop));
+    story.screen.click("button:Close bash").type_text("3");
+    assert_eq!(story.typed(third), "333", "the tab in front stays there");
+    story.screen.click("button:New terminal");
+    story.answer(started());
+    assert!(story.sees("terminal front:bash"), "the name is free again");
+    story.screen.click("button:Close bash 3").click("button:Close bash");
+    assert!(!story.sees("lower panel"));
+    story.screen.type_text("1").shows("1text");
+}
+
+#[test]
+fn there_are_at_most_eight() {
+    let mut story = Story::new();
+    story.screen.press("alt-7");
+    for _ in 0..8 {
+        story.screen.click("button:New terminal");
+    }
+    assert_eq!(story.fake.terminals().len(), 8);
+    assert!(story.sees("notice:There are 8 terminals already. Close one first."));
+}
+
+#[test]
+fn a_shell_that_cannot_start_says_why_and_can_be_tried_again() {
+    let mut story = Story::new();
+    story.screen.press("alt-7");
+    let failed = story.answer(Err(Failure::Failed("SHELL must give the full path to a shell".into())));
+    let why = format!("terminal says:No shell could start in {FOLDER}: SHELL must give the full path to a shell");
+    // As the real backend does after each start.
+    story.say(Event::TerminalEnded { id: failed, code: None, reason: "something else".into() });
+    assert!(story.sees(&why));
+    story.screen.type_text("lost").click("button:Retry");
+    assert!(!story.sees(&why));
+    let id = story.answer(started());
+    story.screen.type_text("x");
+    assert_eq!((story.typed(failed), story.typed(id)), (String::new(), "x".into()));
+    assert!(story.sees("terminal front:bash"));
+}
+
+#[test]
+fn a_start_can_be_stopped() {
+    let mut story = Story::new();
+    story.screen.press("alt-7").click("button:Stop");
+    let id = story.fake.terminals()[0];
+    assert!(story.fake.told(id).contains(&TerminalAction::Stop));
+    assert!(!story.sees("lower panel"));
+    story.answer(Err(Failure::Failed("the terminal start was cancelled".into())));
+    story.say(Event::TerminalOutput { id, bytes: b"late".into() });
+    story.say(Event::TerminalEnded { id, code: None, reason: String::new() });
+    assert!(!story.sees("lower panel"));
+}
+
+#[test]
+fn the_end_of_a_shell_is_told_and_another_one_can_start_there() {
+    for (code, reason, said) in [
+        (Some(3), "", "Ended with exit code 3"),
+        (Some(0), "sleep is still running", "Ended with exit code 0. sleep is still running"),
+        (None, "Ended by signal 9", "Ended by signal 9"),
+    ] {
+        let (mut story, old) = Story::with_shell();
+        story.say(Event::TerminalEnded { id: old, code, reason: reason.into() });
+        assert!(story.sees(&format!("terminal says:{said}")), "{said}");
+        story.screen.type_text("lost").press("enter");
+        assert_eq!(story.typed(old), "");
+        // The keys of the window work again.
+        story.screen.press("alt-insert");
+        assert!(story.sees("front:Untitled"));
+        story.screen.click("button:Start again");
+        let new = story.answer(started());
+        assert!(story.sees("terminal front:bash") && !story.sees(&format!("terminal says:{said}")));
+        story.screen.type_text("x");
+        assert_eq!(story.typed(new), "x");
+    }
+}
+
+#[test]
+fn after_the_end_of_the_backend_nothing_starts_by_itself() {
+    let (mut story, running) = Story::with_shell();
+    story.screen.click("button:New terminal");
+    let fake = story.fake.clone();
+    assert_eq!(fake.terminals().len(), 2);
+    fake.end(&mut story.screen);
+    fake.work(&mut story.screen);
+    let lost = "terminal says:Connection lost. Output may be incomplete.";
+    assert!(story.sees(lost), "the one that was starting");
+    story.screen.press("ctrl-tab");
+    assert!(story.sees(lost), "the one that ran");
+    assert_eq!(fake.terminals().len(), 2);
+    story.screen.click("button:Start again");
+    let id = story.answer(started());
+    assert!(id > running && !story.sees(lost));
+
+    fake.state().cannot_start = true;
+    fake.end(&mut story.screen);
+    story.screen.click("button:Start again");
+    assert!(story.sees(lost), "without a backend, the tab stays as it is");
+    assert_eq!(fake.terminals().len(), 3);
+}
+
+/// What each key sends, as `infocmp -x xterm-256color` lists it.
+const KEYS: [(&str, &str); 45] = [
+    ("enter", "\r"),
+    ("tab", "\t"),
+    ("shift-tab", "\x1b[Z"),
+    ("backspace", "\x7f"),
+    ("escape", "\x1b"),
+    ("up", "\x1b[A"),
+    ("down", "\x1b[B"),
+    ("right", "\x1b[C"),
+    ("left", "\x1b[D"),
+    ("home", "\x1b[H"),
+    ("end", "\x1b[F"),
+    ("insert", "\x1b[2~"),
+    ("delete", "\x1b[3~"),
+    ("pageup", "\x1b[5~"),
+    ("pagedown", "\x1b[6~"),
+    ("f1", "\x1bOP"),
+    ("f2", "\x1bOQ"),
+    ("f3", "\x1bOR"),
+    ("f4", "\x1bOS"),
+    ("f5", "\x1b[15~"),
+    ("f6", "\x1b[17~"),
+    ("f7", "\x1b[18~"),
+    ("f8", "\x1b[19~"),
+    ("f9", "\x1b[20~"),
+    ("f10", "\x1b[21~"),
+    ("f11", "\x1b[23~"),
+    ("f12", "\x1b[24~"),
+    ("shift-up", "\x1b[1;2A"),
+    ("ctrl-right", "\x1b[1;5C"),
+    ("ctrl-shift-left", "\x1b[1;6D"),
+    ("ctrl-f4", "\x1b[1;5S"),
+    ("shift-f10", "\x1b[21;2~"),
+    ("ctrl-delete", "\x1b[3;5~"),
+    ("ctrl-a", "\x01"),
+    ("ctrl-c", "\x03"),
+    ("ctrl-s", "\x13"),
+    ("ctrl-z", "\x1a"),
+    ("ctrl-1", ""),
+    ("ctrl-shift-c", ""),
+    ("alt-right", ""),
+    ("cmd-c", ""),
+    ("cmd-up", ""),
+    ("space", " "),
+    ("shift-a", "A"),
+    ("ß", "ß"),
+];
+
+#[test]
+fn every_key_goes_to_the_program_and_none_to_the_window() {
+    let (mut story, id) = Story::with_shell();
+    let mut before = String::new();
+    for (key, sent) in KEYS {
+        story.screen.press_exactly(key);
+        before += sent;
+        assert_eq!(story.typed(id), before, "{key}");
+    }
+    assert!(story.sees("lower panel") && story.sees("front:a") && !story.sees("picker"));
+    assert_eq!((story.screen.text(), story.fake.saves().len()), (TEXT.into(), 0));
+}
+
+#[test]
+fn the_keys_of_the_panels_work_in_a_terminal_and_the_panels_share_a_place() {
+    let (mut story, id) = Story::with_shell();
+    story.screen.press("alt-6");
+    assert!(!story.sees("terminal") && story.sees("problems:0"));
+    story.screen.press("alt-7");
+    assert!(story.sees("terminal") && !story.sees("problems:0"));
+    story.screen.press("alt-5");
+    assert!(!story.sees("terminal") && story.sees("printout"));
+    story.screen.press("alt-7");
+    assert!(story.sees("terminal") && !story.sees("printout"));
+    story.screen.press("alt-1");
+    assert!(story.sees("terminal") && story.sees("keyboard:a"));
+    story.screen.press("alt-7 alt-0").press("alt-7").type_text("x");
+    assert_eq!(story.typed(id), "x");
+}
+
+/// Keys that are meant for a shell must not end up in the document.
+#[test]
+fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types() {
+    let staged = FileStatus { path: path("a"), staged: Some(ChangeKind::Modified), unstaged: None };
+    let fake = Fake::with_files(&[("a", TEXT)]);
+    fake.state().repo = Some(Repo { files: vec![staged], ..Repo::default() });
+    let mut screen = fake.open(&empty_folder("terminals"));
+    screen.press("alt-7");
+    let mut story = Story { fake, screen, printed: HashMap::new() };
+    let id = story.answer(started());
+    story.fake.settle(&mut story.screen);
+    story.screen.press("alt-1 ctrl-k").type_text("message");
+    story.fake.state().repo.as_mut().unwrap().failure = Some(Failure::Failed("a hook says no".into()));
+    story.fake.state().git_waits = true;
+    story.screen.press("ctrl-enter alt-7").type_text("l");
+    story.fake.state().git_waits = false;
+    story.fake.settle(&mut story.screen);
+    story.screen.type_text("s");
+    assert_eq!(story.typed(id), "ls");
+    assert!(!story.sees("output"));
+    story.screen.press("alt-1");
+    assert!(story.sees("output says:a hook says no") && !story.sees("terminal"));
+}
+
+/// The text of a composition is not for the program until the user has chosen.
+#[test]
+fn an_input_method_sends_what_is_chosen() {
+    let (mut story, id) = Story::with_shell();
+    let workspace = story.screen.workspace.clone();
+    story.screen.cx.update(|window, cx| {
+        workspace.update(cx, |system, cx| {
+            assert_eq!(system.marked_text_range(window, cx), None);
+            system.replace_and_mark_text_in_range(None, "nǐ𝄞", None, window, cx);
+            assert_eq!(system.marked_text_range(window, cx), Some(0..4));
+            assert_eq!(system.selected_text_range(false, window, cx).unwrap().range, 4..4);
+            system.replace_text_in_range(Some(0..4), "你", window, cx);
+            assert_eq!(system.marked_text_range(window, cx), None);
+            system.replace_and_mark_text_in_range(None, "x", None, window, cx);
+            system.replace_text_in_range(Some(0..1), "", window, cx);
+            assert_eq!(system.marked_text_range(window, cx), None);
+            system.replace_and_mark_text_in_range(None, "x", None, window, cx);
+            system.unmark_text(window, cx);
+            assert_eq!(system.marked_text_range(window, cx), None);
+        });
+    });
+    assert_eq!(story.typed(id), "你");
+}
+
+#[test]
+fn input_that_nobody_reads_is_told() {
+    let (mut story, id) = Story::with_shell();
+    story.say(Event::InputRefused { id });
+    let message = "notice:bash did not get what you typed last. Its program has not read what came before.";
+    assert!(story.sees(message));
+}
+
+#[test]
+fn a_terminal_has_as_many_whole_cells_as_there_is_room_for() {
+    let (mut story, first) = Story::with_shell();
+    story.until("the first size", |story| !story.sizes(first).is_empty());
+    let place = story.screen.cx.debug_bounds("terminal").unwrap().size;
+    let fits =
+        |width: Pixels, height: Pixels| (((width - px(36.0)) / px(7.8)) as u16, ((height - px(4.0)) / px(22.0)) as u16);
+    assert_eq!(story.sizes(first), [fits(place.width, place.height)]);
+
+    story.screen.click("button:New terminal");
+    let second = story.answer(started());
+    story.screen.cx.simulate_resize(size(px(1000.0), px(600.0)));
+    story.until("another size", |story| !story.sizes(second).is_empty());
+    let narrow = story.screen.cx.debug_bounds("terminal").unwrap().size;
+    assert!(narrow.width < place.width);
+    assert_eq!(story.sizes(second), [fits(narrow.width, narrow.height)]);
+    assert_eq!(story.sizes(first).len(), 1, "a hidden one keeps its size");
+    story.screen.press("ctrl-tab");
+    story.until("the size of the one in front", |story| story.sizes(first).len() == 2);
+    assert_eq!(story.sizes(first)[1], story.sizes(second)[0]);
+}
+
+#[test]
+fn a_screen_reader_hears_the_name_and_the_text() {
+    let (mut story, _) = Story::with_shell();
+    story.screen.click("button:New terminal");
+    let id = story.answer(started());
+    story.say(Event::TerminalOutput { id, bytes: "$ ls\r\n名前  \x1b[31mred\x1b[0m".into() });
+    let expected = ["Terminal", "Terminal, bash 2", "$ ls\n名前  red"].map(String::from);
+    story.until("the text", |story| story.screen.fields().contains(&expected));
+}
+
+/// While it is hidden, one picture waits that soon is old. Nobody may see that one, neither in a panel that opens nor in a tab.
+#[test]
+fn what_was_hidden_is_shown_as_it_is_now() {
+    let (mut story, _) = Story::with_shell();
+    story.screen.click("button:New terminal");
+    let id = story.answer(started());
+    story.screen.fields(); // From now on, a screen reader is there.
+    for hides_and_shows in ["alt-7", "ctrl-tab"] {
+        // The new one comes from another thread and takes less than drawing the window does. If the machine is very busy, it may need
+        // another try. An old one would be there each time.
+        let is_new = (0..20).any(|_| {
+            story.screen.press(hides_and_shows);
+            story.print(id, "\x1b[2J\x1b[Hold");
+            story.print(id, "\x1b[2J\x1b[Hnew");
+            story.first_look(hides_and_shows) == "new"
+        });
+        assert!(is_new, "{hides_and_shows}");
+    }
+}
+
+/// The size of a cell. The font of these tests is as wide as the real one.
+const CELL: gpui::Size<Pixels> = size(px(7.8), px(22.0));
+
+/// A window whose painting can be read, with a shell in it.
+struct Drawn {
+    window: Window,
+    id: u64,
+}
+
+/// What is painted in the terminal. Places are counted from the first cell.
+struct Cells {
+    glyphs: Vec<Glyph>,
+    /// With their colours and how strong those are, from 0 to 1.
+    boxes: Vec<(Bounds<Pixels>, u32, f32)>,
+    corners: Vec<Point<Pixels>>,
+}
+
+/// A colour as `0xRRGGBB`. GPUI keeps them in another form, which is not exact.
+fn number(colour: impl Into<Rgba>) -> u32 {
+    let Rgba { r, g, b, .. } = colour.into();
+    [r, g, b].into_iter().fold(0, |number, part| number << 8 | (part * 255.0).round() as u32)
+}
+
+impl Drawn {
+    fn new() -> Self {
+        let mut window = Window::open(Choice { theme: ThemeName::Slate, mode: Mode::Dark });
+        window.trust();
+        window.press("alt-7");
+        let id = window.fake.terminals()[0];
+        window.fake.respond(id, started());
+        window.settle();
+        Self { window, id }
+    }
+
+    /// Prints something in an empty terminal, and returns how it is painted.
+    fn print(&mut self, output: &str) -> Cells {
+        // The colour of the last sign tells that all of it is there, and where the terminal begins: four rows above it.
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let last = 0x010000 + COUNT.fetch_add(1, Ordering::Relaxed);
+        let (green, blue) = (last >> 8 & 0xff, last & 0xff);
+        let output = format!("\x1b[0m\x1b[2J\x1b[5;1H\x1b[48;2;1;{green};{blue}m \x1b[0m\x1b[H{output}");
+        self.window.fake.send(Event::TerminalOutput { id: self.id, bytes: output.into() });
+        let start = Instant::now();
+        loop {
+            self.window.settle();
+            let picture = self.window.picture();
+            if let Some((sign, _)) = picture.places.iter().find(|(_, colour)| number(*colour) == last) {
+                return Cells::new(&picture, sign.origin - point(px(0.0), CELL.height * 4.0));
+            }
+            assert!(start.elapsed() < PATIENCE, "it was never painted");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The colours of the letters and of what is behind them.
+    fn colours(&mut self, letters: CellColour, behind: CellColour) -> (u32, u32) {
+        self.window.with_app(|cx| cell_colours(letters, behind, false, false, false, cx))
+    }
+
+    fn caret(&mut self) -> u32 {
+        self.window.with_app(|cx| terminal_colours(cx)[258])
+    }
+}
+
+impl Cells {
+    fn new(picture: &Picture, start: Point<Pixels>) -> Self {
+        let room = Bounds::new(point(px(0.0), px(0.0)), size(px(2000.0), CELL.height * 4.0));
+        let is_inside = |place: Point<Pixels>| room.contains(&(place + point(px(0.1), px(0.1))));
+        let glyphs = picture.glyphs.iter().cloned().map(|glyph| Glyph { place: glyph.place - start, ..glyph });
+        let boxes = picture.places.iter().map(|(place, colour)| (*place - start, number(*colour), colour.a));
+        let corners = picture.corners.iter().map(|corner| *corner - start);
+        Self {
+            glyphs: glyphs.filter(|glyph| is_inside(glyph.place)).collect(),
+            boxes: boxes.filter(|(place, ..)| is_inside(place.origin)).collect(),
+            corners: corners.filter(|corner| is_inside(*corner)).collect(),
+        }
+    }
+
+    /// The row, the column and the character of everything that a font has drawn.
+    fn letters(&self) -> Vec<(usize, usize, char)> {
+        let cell = |glyph: &Glyph| {
+            let column = (glyph.place.x / CELL.width).round();
+            let off = glyph.place.x - CELL.width * column;
+            assert!(off.abs() <= px(0.5), "{glyph:?} is {off} beside its cell");
+            ((glyph.place.y / CELL.height) as usize, column as usize, glyph.character)
+        };
+        self.glyphs.iter().filter(|glyph| glyph.character != ICON).map(cell).collect()
+    }
+
+    fn letter(&self, character: char) -> &Glyph {
+        self.glyphs.iter().find(|glyph| glyph.character == character).unwrap()
+    }
+
+    /// Where boxes of this colour are.
+    fn boxes_in(&self, colour: u32) -> Vec<Bounds<Pixels>> {
+        self.boxes.iter().filter(|(_, other, _)| *other == colour).map(|(place, ..)| *place).collect()
+    }
+}
+
+/// Some cells beside each other, as the screen shows them: its pixels are half as large as ours here.
+fn cells(row: usize, column: usize, count: usize) -> Bounds<Pixels> {
+    part_of(row, column, [0, 0, 8 * count, 8])
+}
+
+/// A part of a cell, in eighths from its upper left corner.
+fn part_of(row: usize, column: usize, [left, top, right, bottom]: [usize; 4]) -> Bounds<Pixels> {
+    let x = |eighths| CELL.width * (column as f32 + eighths as f32 / 8.0);
+    let y = |eighths| CELL.height * (row as f32 + eighths as f32 / 8.0);
+    Bounds::from_corners(point(x(left), y(top)), point(x(right), y(bottom)))
+}
+
+/// Whether two places are the same but for the pixels that the screen has.
+fn is_near(one: Bounds<Pixels>, other: Bounds<Pixels>) -> bool {
+    let near = |one: Point<Pixels>, other: Point<Pixels>| {
+        (one.x - other.x).abs() <= px(0.5) && (one.y - other.y).abs() <= px(0.5)
+    };
+    near(one.origin, other.origin) && near(one.bottom_right(), other.bottom_right())
+}
+
+#[track_caller]
+fn assert_near(places: &[Bounds<Pixels>], expected: &[Bounds<Pixels>], what: &str) {
+    let are_near =
+        places.len() == expected.len() && places.iter().zip(expected).all(|(one, other)| is_near(*one, *other));
+    assert!(are_near, "{what}: {places:?} instead of {expected:?}");
+}
+
+#[test]
+fn each_character_is_in_its_own_cell() {
+    let mut drawn = Drawn::new();
+    let cells = drawn.print("ab  名x\r\né🎉z e\u{301}! 🇩🇪x\r\n");
+    let expected = [
+        (0, 0, 'a'),
+        (0, 1, 'b'),
+        (0, 4, '名'),
+        (0, 6, 'x'),
+        (1, 0, 'é'),
+        (1, 3, 'z'),
+        (1, 5, 'e'),
+        (1, 6, '!'),
+        (1, 10, 'x'),
+    ];
+    let letters = cells.letters();
+    for letter in expected {
+        assert!(letters.contains(&letter), "{letter:?} is not among {letters:?}");
+    }
+    // Far to the right, a rounded width would be several cells off.
+    let row = format!("{}é{}", "x".repeat(70), "y".repeat(9));
+    let expected: Vec<_> = row.chars().enumerate().map(|(column, character)| (0, column, character)).collect();
+    assert_eq!(drawn.print(&row).letters(), expected);
+}
+
+#[test]
+fn a_program_chooses_how_its_text_looks() {
+    let mut drawn = Drawn::new();
+    let (plain, background) = drawn.colours(Default, Default);
+    let (red, _) = drawn.colours(Numbered(1), Default);
+    let (on_blue, blue) = drawn.colours(Default, Numbered(4));
+    let shown =
+        drawn.print("a\x1b[1mb\x1b[0;31mc\x1b[0;44mde\x1b[0;7mf\x1b[0;2mg\x1b[0;31;4mh i\x1b[0m名\x1b[44m界\x1b[0m");
+    let look = |character| {
+        let Glyph { colour, behind, is_bold, .. } = shown.letter(character);
+        (number(colour.unwrap()), number(*behind), *is_bold)
+    };
+    assert_eq!(look('a'), (plain, background, false));
+    assert_eq!(look('b'), (plain, background, true));
+    assert_eq!(look('c'), (red, background, false));
+    assert_eq!(look('d'), (on_blue, blue, false));
+    assert_eq!(look('f'), (background, plain, false));
+    assert!(look('g').0 != plain && look('g').1 == background);
+    assert_near(&shown.boxes_in(blue), &[cells(0, 3, 2), cells(0, 12, 2)], "the backgrounds");
+    let [line] = shown.boxes_in(red)[..] else { panic!("one line under all of it") };
+    assert!(line.size.height == px(1.0) && line.top() > px(16.0) && line.bottom() < CELL.height, "{line:?}");
+    assert!(is_near(
+        Bounds { size: size(line.size.width, CELL.height), origin: point(line.left(), px(0.0)) },
+        cells(0, 7, 3)
+    ));
+}
+
+#[test]
+fn the_cursor_is_where_the_program_wants_it() {
+    let mut drawn = Drawn::new();
+    let (caret, (letters, background)) = (drawn.caret(), drawn.colours(Default, Default));
+    let shown = drawn.print("abc\x1b[1;2H");
+    assert_near(&shown.boxes_in(caret), &[cells(0, 1, 1)], "a block");
+    let colours: Vec<_> = shown.glyphs.iter().map(|glyph| (glyph.character, number(glyph.colour.unwrap()))).collect();
+    assert!(colours.contains(&('b', background)), "what is below can be read");
+    assert!(colours.contains(&('a', letters)) && !colours.contains(&('a', background)));
+    assert_near(&drawn.print("a名\x1b[1;2H").boxes_in(caret), &[cells(0, 1, 2)], "on a wide character");
+    assert_near(&drawn.print("a\x1b[3;9H").boxes_in(caret), &[cells(2, 8, 1)], "on nothing");
+    let [line] = drawn.print("\x1b[6 q\x1b[2;3H").boxes_in(caret)[..] else { panic!("one line") };
+    assert!(is_near(line, Bounds::new(cells(1, 2, 1).origin, size(px(2.0), CELL.height))), "{line:?}");
+    let [line] = drawn.print("\x1b[4 q\x1b[2;3H").boxes_in(caret)[..] else { panic!("one line") };
+    let below = point(cells(1, 2, 1).left(), cells(1, 2, 1).bottom() - px(2.0));
+    assert!(is_near(line, Bounds::new(below, size(CELL.width, px(2.0)))), "{line:?}");
+    assert_near(&drawn.print("\x1b[?25l").boxes_in(caret), &[], "hidden");
+
+    drawn.window.press("alt-1");
+    let frame = drawn.print("\x1b[?25h\x1b[2 qa").boxes_in(caret);
+    let whole = frame.iter().copied().reduce(|one, other| one.union(&other)).unwrap();
+    assert_near(&[whole], &[cells(0, 1, 1)], "the keyboard is elsewhere");
+    assert!(!frame.iter().any(|line| line.contains(&whole.center())), "only a frame: {frame:?}");
+    drawn.window.fake.send(Event::TerminalEnded { id: drawn.id, code: Some(0), reason: String::new() });
+    drawn.window.settle();
+    let left = drawn.window.picture().places;
+    assert!(!left.iter().any(|(place, colour)| number(*colour) == caret && place.size.height == CELL.height));
+}
+
+/// Lines and corners reach the edges of their cells, and go only to the sides where a neighbour goes on.
+#[test]
+fn lines_meet_those_in_the_next_cell() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    let figures = [["┌┬┐", "├┼┤", "└┴┘"], ["╷ ╷", "│ │", "╵ ╵"], ["╶─╴", "   ", "╶─╴"]];
+    for figure in figures {
+        let shown = drawn.print(&format!("\x1b[?25l{}", figure.join("\r\n")));
+        assert_eq!(shown.letters(), [], "no font draws them");
+        let lines = shown.boxes_in(colour);
+        let reaches = |x: f32, y: f32| {
+            let place = point(CELL.width * x, CELL.height * y);
+            lines.iter().any(|line| line.dilate(px(0.3)).contains(&place))
+        };
+        let is_there = |row: usize, column: usize| figure[row].chars().nth(column) != Some(' ');
+        for (row, column) in (0..3).flat_map(|row| (0..3).map(move |column| (row, column))) {
+            let (x, y) = (column as f32 + 0.5, row as f32 + 0.5);
+            let goes_down = row < 2 && is_there(row, column) && is_there(row + 1, column) && figure[1] != "   ";
+            let goes_right = column < 2 && is_there(row, column) && is_there(row, column + 1);
+            for near in [0.45, 0.49, 0.51, 0.55] {
+                assert_eq!(reaches(x, y + near), goes_down, "{figure:?} below {row} {column}");
+                assert_eq!(reaches(x + near, y), goes_right, "{figure:?} beside {row} {column}");
+            }
+            assert_eq!(reaches(x, y), is_there(row, column), "{figure:?} at {row} {column}");
+        }
+        assert!(!reaches(0.5, 0.05) && !reaches(0.05, 0.5), "{figure:?} has nothing outside");
+    }
+}
+
+#[test]
+fn round_corners_go_to_two_sides() {
+    let mut drawn = Drawn::new();
+    for (corner, x, y) in [('╭', 1.0, 1.0), ('╮', 0.0, 1.0), ('╯', 0.0, 0.0), ('╰', 1.0, 0.0)] {
+        let shown = drawn.print(&format!("\x1b[?25l\r\n {corner}"));
+        let place = cells(1, 1, 1);
+        let has = |x: f32, y: f32| {
+            let end = place.origin + point(CELL.width * x, CELL.height * y);
+            shown.corners.iter().any(|corner| (corner.x - end.x).abs() < px(1.1) && (corner.y - end.y).abs() < px(1.1))
+        };
+        assert!(has(x, 0.5) && has(0.5, y), "{corner} {:?}", shown.corners);
+        assert!(!has(1.0 - x, 0.5) && !has(0.5, 1.0 - y), "{corner} {:?}", shown.corners);
+        assert_eq!(shown.letters(), []);
+    }
+}
+
+#[test]
+fn blocks_fill_their_part_of_the_cell() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    let (left, right, upper, lower) = ([0, 4], [4, 8], [0, 4], [4, 8]);
+    let quarter = |[left, right]: [usize; 2], [top, bottom]: [usize; 2]| [left, top, right, bottom];
+    let [one, two, three, four] =
+        [quarter(left, upper), quarter(right, upper), quarter(left, lower), quarter(right, lower)];
+    let mut blocks: Vec<(char, Vec<[usize; 4]>)> = vec![
+        ('▀', vec![[0, 0, 8, 4]]),
+        ('▐', vec![[4, 0, 8, 8]]),
+        ('▔', vec![[0, 0, 8, 1]]),
+        ('▕', vec![[7, 0, 8, 8]]),
+        ('▖', vec![three]),
+        ('▗', vec![four]),
+        ('▘', vec![one]),
+        ('▙', vec![one, three, four]),
+        ('▚', vec![one, four]),
+        ('▛', vec![one, two, three]),
+        ('▜', vec![one, two, four]),
+        ('▝', vec![two]),
+        ('▞', vec![two, three]),
+        ('▟', vec![two, three, four]),
+    ];
+    blocks.extend("▁▂▃▄▅▆▇█".chars().zip(1..).map(|(block, eighths)| (block, vec![[0, 8 - eighths, 8, 8]])));
+    blocks.extend("▏▎▍▌▋▊▉".chars().zip(1..).map(|(block, eighths)| (block, vec![[0, 0, eighths, 8]])));
+    for (block, parts) in blocks {
+        let shown = drawn.print(&format!("\x1b[?25l\r\n  {block}"));
+        let parts: Vec<_> = parts.into_iter().map(|part| part_of(1, 2, part)).collect();
+        assert_near(&shown.boxes_in(colour), &parts, &block.to_string());
+        assert_eq!(shown.letters(), [], "{block}");
+    }
+    let shades = drawn.print("\x1b[?25l░▒▓").boxes;
+    let strengths: Vec<_> =
+        shades.iter().map(|(.., strength)| (strength * 100.0).round()).filter(|a| *a < 100.0).collect();
+    assert_eq!(strengths, [25.0, 50.0, 75.0]);
+}
+
+/// Without this, a font without these signs would show a box. Each arrow has its point at one side and two corners at the other.
+#[test]
+fn a_prompt_can_have_arrows() {
+    let mut drawn = Drawn::new();
+    let (_, panel) = drawn.colours(Default, Numbered(0));
+    for (arrow, tip, base) in
+        [('\u{e0b0}', 1.0, 0.0), ('\u{e0b1}', 1.0, 0.0), ('\u{e0b2}', 0.0, 1.0), ('\u{e0b3}', 0.0, 1.0)]
+    {
+        let shown = drawn.print(&format!("\x1b[?25l\r\n\x1b[30;44m {arrow}"));
+        let is_at = |x: f32, y: f32| {
+            let place = cells(1, 1, 1).origin + point(CELL.width * x, CELL.height * y);
+            shown
+                .corners
+                .iter()
+                .any(|corner| (corner.x - place.x).abs() < px(1.5) && (corner.y - place.y).abs() < px(1.5))
+        };
+        assert!(is_at(tip, 0.5) && is_at(base, 0.0) && is_at(base, 1.0), "{arrow:?} {:?}", shown.corners);
+        assert!(!is_at(base, 0.5), "{arrow:?} {:?}", shown.corners);
+        assert_eq!(number(shown.letter(ICON).colour.unwrap()), panel, "as a black background would be");
+    }
+}
+
+#[test]
+fn another_theme_colours_what_is_there_and_what_programs_ask_for() {
+    let mut drawn = Drawn::new();
+    let before = drawn.print("\x1b[31ma").letter('a').colour;
+    drawn.window.with_app(|cx| ui::choose(Choice { theme: ThemeName::Paper, mode: Mode::Light }, cx));
+    drawn.window.settle();
+    let (red, white) = drawn.colours(Numbered(1), Default);
+    let glyphs =
+        drawn.window.picture().glyphs.into_iter().filter(|glyph| glyph.character == 'a' && glyph.colour != before);
+    let colours: Vec<_> = glyphs.map(|glyph| (number(glyph.colour.unwrap()), number(glyph.behind))).collect();
+    assert!(colours.contains(&(red, white)), "{colours:x?}");
+
+    drawn.print("\x1b]11;?\x07");
+    let [red, green, blue] = [white >> 16, white >> 8, white].map(|part| format!("{0:02x}{0:02x}", part as u8));
+    let expected = format!("\x1b]11;rgb:{red}/{green}/{blue}\x07");
+    let is_answer = |action: &TerminalAction| *action == TerminalAction::Answer(expected.clone().into());
+    let told = drawn.window.fake.told(drawn.id);
+    assert!(told.iter().any(is_answer), "{told:?}");
+}

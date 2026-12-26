@@ -6,7 +6,7 @@ use crate::starting::REFUSED;
 use gpui::{EntityInputHandler, Modifiers, px, size};
 use protocol::{
     ChangeKind, DebugRequest, Diagnostic, Event, Failure, FileStatus, Frame, LanguageAsk, Response, Severity, Side,
-    Step, ToBackend, Variable,
+    Step, TerminalAction, ToBackend, Variable,
 };
 use std::path::Path;
 
@@ -904,6 +904,20 @@ fn the_panel_has_an_icon_and_a_shortcut_and_shares_its_place() {
     let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("paused"));
     screen.press(PANEL);
     assert!(!screen.sees("lower panel"));
+}
+
+/// Everything else that is pressed there goes to the shell.
+#[test]
+fn the_keys_that_step_work_in_a_terminal_too() {
+    let mut story = Story::stopped();
+    story.screen.press("alt-7");
+    story.fake.respond(story.fake.terminals()[0], Ok(Response::TerminalStarted { shell: "/bin/bash".into() }));
+    story.screen.cx.run_until_parked();
+    story.screen.press("f3 f8");
+    assert_eq!(story.asked(), [step(Step::Over)]);
+    let told = story.fake.told(story.fake.terminals()[0]);
+    let input: Vec<_> = told.into_iter().filter(|action| matches!(action, TerminalAction::Input(_))).collect();
+    assert_eq!(input, [TerminalAction::Input(b"\x1bOR".to_vec())]);
 }
 
 #[test]

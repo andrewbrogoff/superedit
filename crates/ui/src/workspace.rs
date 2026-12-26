@@ -32,6 +32,7 @@ use crate::rename::LastRename;
 use crate::staging::Difference;
 use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
+use crate::terminal_panel::TerminalPanel;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
@@ -81,6 +82,7 @@ pub struct Workspace {
     pub(crate) debugger: Debugger,
     pub(crate) paused: Paused,
     pub(crate) debug_panel: DebugPanel,
+    pub(crate) terminals: TerminalPanel,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -200,6 +202,7 @@ impl Workspace {
             debugger: Debugger::new(),
             paused: Paused::new(),
             debug_panel: DebugPanel::new(cx),
+            terminals: TerminalPanel::new(cx),
             lower_height: FIRST_HEIGHT,
             editors: Vec::new(),
             active: 0,
@@ -305,12 +308,12 @@ impl Workspace {
     pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = "Do you trust this folder?";
         let detail = format!(
-            "If you do, language servers, Git, debuggers and tests can run code from it. \
+            "If you do, terminals, language servers, Git, debuggers and tests can run code from it. \
             superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
             Otherwise all this is off, and you can still read, edit and save files.\n\n{}",
             self.tree.root
         );
-        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
+        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, window, cx| {
             let trusted = match answer {
                 0 => false,
                 1 => true,
@@ -321,6 +324,7 @@ impl Workspace {
             workspace.keep(lost, move |state_dir| trust::remember(state_dir, &folder, trusted), cx);
             workspace.trusted = Some(trusted);
             workspace.tell_folder(cx);
+            workspace.trust_was_answered(trusted, window, cx);
         });
     }
 

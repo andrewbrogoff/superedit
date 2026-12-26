@@ -98,7 +98,10 @@ impl Render for Workspace {
         let has_content = self.editor().is_some() || self.difference_in_front().is_some();
         let theme = theme(cx);
         let mut context = KeyContext::default();
-        context.add(keys::WORKSPACE);
+        let takes_keys = self.terminals.takes_keys(window);
+        // What another program has to say must not take the place of a terminal while the user types there.
+        let is_output_shown = self.output.is_some() && !takes_keys;
+        context.add(if takes_keys { keys::TERMINAL } else { keys::WORKSPACE });
         if self.looks_paused() {
             context.add(keys::PAUSED);
         }
@@ -146,6 +149,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::files_panel))
             .on_action(cx.listener(Self::changes_panel))
             .on_action(cx.listener(Self::problems_panel))
+            .on_action(cx.listener(Self::terminal_panel))
+            .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::write_message))
             .on_action(cx.listener(Self::next_problem))
             .on_action(cx.listener(Self::previous_problem))
@@ -197,7 +202,15 @@ impl Render for Workspace {
                                     .children(self.render_panel(window, cx))
                                     .child(self.render_documents(window, cx)),
                             )
-                            .children(self.output.as_ref().map(|output| self.render_output(output, window, cx)))
+                            .children(
+                                self.output
+                                    .as_ref()
+                                    .filter(|_| is_output_shown)
+                                    .map(|output| self.render_output(output, window, cx)),
+                            )
+                            .when(self.terminals.is_shown && !is_output_shown, |column| {
+                                column.child(self.render_terminals(window, cx))
+                            })
                             .when(self.problems.is_shown && self.output.is_none(), |column| {
                                 column.child(self.render_problems(window, cx))
                             })

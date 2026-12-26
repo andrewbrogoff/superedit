@@ -5,9 +5,9 @@ use crate::picture::{Glyph, ICON, Picture, Studio, all_themes, contrast};
 use crate::screen::{BAR, Screen, empty_folder, on_this_system};
 use crate::state_files::wait_for_file;
 use gpui::{
-    AnyWindowHandle, Corners, Decorations, InputEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
-    point, px, rgb, size,
+    AnyWindowHandle, App, Corners, Decorations, InputEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext,
+    WindowAppearance, point, px, rgb, size,
 };
 use protocol::{
     ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Frame, Response, Severity, Side, TextEdit, Variable,
@@ -221,6 +221,11 @@ impl Window {
         self.press("ctrl-c");
         let copied = self.studio.cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text());
         copied.filter(|text| !text.is_empty())
+    }
+
+    /// Asks or changes something of the whole program.
+    pub fn with_app<R>(&mut self, change: impl FnOnce(&mut App) -> R) -> R {
+        self.studio.cx.update(change)
     }
 
     /// Draws the window as it is now.

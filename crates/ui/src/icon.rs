@@ -59,6 +59,8 @@ pub(crate) const DEBUG: Icon = &[
     &[(7.0, 12.5), (13.5, 12.5)],
     &[(4.0, 6.0), (6.0, 8.0), (4.0, 10.0), (2.0, 8.0), (4.0, 6.0), (6.0, 8.0)],
 ];
+/// What a shell shows when it waits: a sign and the line where the user types.
+pub(crate) const TERMINAL: Icon = &[&[(3.0, 4.0), (7.0, 8.0), (3.0, 12.0)], &[(8.5, 12.0), (13.5, 12.0)]];
 pub(crate) const ARROW_DOWN: Icon = &[&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]];
 pub(crate) const ARROW_UP: Icon = &[&[(4.0, 10.0), (8.0, 6.0), (12.0, 10.0)]];
 pub(crate) const ARROW_RIGHT: Icon = &[&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)]];

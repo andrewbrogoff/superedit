@@ -51,6 +51,7 @@ mod state_file;
 mod status;
 mod tabs;
 pub mod terminal;
+mod terminal_panel;
 mod test_run;
 mod theme;
 mod title_bar;

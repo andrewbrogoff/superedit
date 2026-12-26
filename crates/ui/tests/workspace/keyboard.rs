@@ -11,7 +11,7 @@ use protocol::{
 };
 use text::Point;
 
-const KEYS: [&str; 35] = [
+const KEYS: [&str; 37] = [
     "ctrl-f",
     "ctrl-r",
     "f3",
@@ -35,6 +35,8 @@ const KEYS: [&str; 35] = [
     "alt-1",
     "alt-6",
     "alt-5",
+    "alt-7",
+    "alt-7",
     "f8",
     "ctrl-f2",
     "shift-escape",
@@ -49,7 +51,7 @@ const KEYS: [&str; 35] = [
     "escape",
 ];
 
-const PLACES: [&str; 31] = [
+const PLACES: [&str; 35] = [
     "button:Close search",
     "button:Replace",
     "button:Replace all",
@@ -70,6 +72,10 @@ const PLACES: [&str; 31] = [
     "button:Files",
     "button:Problems",
     "button:Debug panel",
+    "button:New terminal",
+    "button:Close bash",
+    "button:Start again",
+    "terminal behind:bash",
     "button:Step into",
     "button:Resume",
     "stack",
@@ -98,6 +104,10 @@ enum Step {
     Tell,
     /// A tool finds a problem in this file, or takes it back.
     Report(&'static str, bool),
+    /// All shells that were asked for start, or cannot.
+    Shells(bool),
+    /// The first shell ends.
+    ShellEnds,
     /// The backend does its work with files.
     Work,
     /// Another program writes the file. A text without unsaved changes follows it.
@@ -140,6 +150,8 @@ fn step() -> impl Strategy<Value = Step> {
         8 => (0..4usize).prop_map(Step::Answer),
         2 => (file(), any::<bool>()).prop_map(|(file, is_there)| Step::Report(file, is_there)),
         6 => Just(Step::Work),
+        4 => prop::sample::select(&[true, true, false][..]).prop_map(Step::Shells),
+        2 => Just(Step::ShellEnds),
         4 => prop::sample::select(debug_events()).prop_map(Step::Debug),
         10 => Just(Step::Tell),
         1 => file().prop_map(Step::Write),
@@ -222,6 +234,19 @@ proptest! {
                     let found = Diagnostic { start: place, end: place, severity: Severity::Error, message, source, code };
                     let items = is_there.then_some(found).into_iter().collect();
                     fake.say(Event::Diagnostics { tool: "ty".into(), path: path(file), version: Some(1), items }, &mut screen);
+                }
+                Step::Shells(can_start) => {
+                    for id in fake.terminals() {
+                        // An answer that was given already is not heard.
+                        let failure = Err(Failure::Failed("no shell".into()));
+                        fake.respond(id, if can_start { Ok(Response::TerminalStarted { shell: "bash".into() }) } else { failure });
+                    }
+                    screen.cx.run_until_parked();
+                }
+                Step::ShellEnds => {
+                    if let Some(id) = fake.terminals().first() {
+                        fake.say(Event::TerminalEnded { id: *id, code: Some(1), reason: String::new() }, &mut screen);
+                    }
                 }
                 Step::Work => fake.work(&mut screen),
                 Step::Write(file) => fake.write(file, Some(&format!("{count}\n{text}"))),
