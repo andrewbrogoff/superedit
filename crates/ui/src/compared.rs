@@ -43,8 +43,8 @@ pub(crate) fn too_much() -> String {
     format!("This is more than {MOST_SHOWN_LINES} lines, too much to show. The buttons above still work.")
 }
 
-/// Makes the rows for all hunks, or none if they have more than [`MOST_SHOWN_LINES`] lines. If `file` is the whole new version, the colours are those of the editor. Otherwise they are only as
-/// good as can be told from the hunks.
+/// Makes the rows for all hunks, or none if they have more than [`MOST_SHOWN_LINES`] lines. If `file` is the whole new version, the
+/// colours are those of the editor. Otherwise they are only as good as can be told from the hunks.
 pub(crate) fn rows(hunks: &[Hunk], path: &str, file: Option<&str>) -> Vec<Row> {
     let mut rows = Vec::new();
     if hunks.iter().map(|hunk| hunk.lines.len()).sum::<usize>() > MOST_SHOWN_LINES {
