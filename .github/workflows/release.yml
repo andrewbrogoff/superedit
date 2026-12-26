@@ -1,0 +1,155 @@
+# Builds the packages for Linux, macOS and Windows. They are kept for download with the run and published nowhere.
+# Start it by hand under "Actions", for any branch. Pull requests that change how packages are made run it too.
+name: Release build
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/release.yml, "packaging/**", "crates/app/windows/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # The same list for every package. It names a few libraries that only another system uses.
+  licences:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-about@0.9.3
+      - run: cargo about generate --locked --fail -c packaging/licences.toml -m crates/app/Cargo.toml -o LICENCES.txt packaging/licences.hbs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licences
+          path: LICENCES.txt
+
+  linux:
+    needs: licences
+    strategy:
+      fail-fast: false
+      matrix:
+        # A program runs on systems as old as the one that built it, and on newer ones.
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
+          libvulkan1 mesa-vulkan-drivers xvfb fonts-dejavu-core imagemagick flatpak desktop-file-utils
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked --package superedit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+      - run: packaging/linux.sh target/release/superedit LICENCES.txt packages
+      # Each package has to start and show code in colour.
+      - name: Try the AppImage
+        timeout-minutes: 5
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: xvfb-run -a -s "-screen 0 1280x800x24" python3 ci/picture.py packages/*.AppImage appimage.png
+      - name: Try the Flatpak
+        timeout-minutes: 15
+        run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive packages/*.flatpak
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
+            python3 ci/picture.py ~/.local/share/flatpak/exports/bin/io.github.andrewbrogoff.superedit flatpak.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: superedit-${{ matrix.os == 'ubuntu-22.04' && 'linux-x86_64' || 'linux-aarch64' }}
+          path: packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-${{ matrix.os }}
+          path: "*.png"
+
+  macos:
+    needs: licences
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      # The oldest version that Info.plist allows.
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build one program for ARM and Intel
+        run: |
+          cargo build --release --locked --package superedit --target aarch64-apple-darwin --target x86_64-apple-darwin
+          lipo -create -output superedit target/{aarch64,x86_64}-apple-darwin/release/superedit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+      - run: packaging/macos.sh superedit LICENCES.txt packages
+      - name: Try the app
+        timeout-minutes: 5
+        run: |
+          hdiutil attach packages/superedit-macos.dmg
+          python3 ci/picture.py /Volumes/superedit/superedit.app/Contents/MacOS/superedit macos.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: superedit-macos
+          path: packages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-macos
+          path: "*.png"
+
+  windows:
+    needs: licences
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      # Without this, the program needs a library from Microsoft that not every computer has.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked --package superedit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+      - run: |
+          mkdir superedit
+          cp target/release/superedit.exe LICENSE crates/ui/fonts/OFL.txt crates/ui/LICENSE-APACHE LICENCES.txt superedit
+      - name: Try the program
+        timeout-minutes: 5
+        run: python3 ci/picture.py superedit/superedit.exe windows.png
+      # GitHub packs what it keeps into a zip, which is the package here.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: superedit-windows-x86_64
+          path: superedit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures-windows
+          path: "*.png"

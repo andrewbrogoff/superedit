@@ -80,6 +80,14 @@ fn the_window_starts_inside_the_part_of_the_screen_that_no_taskbar_covers() {
     }
 }
 
+/// Without this file, the window has no icon among the open programs on Linux, and its own name is not shown there.
+#[test]
+fn linux_finds_the_file_that_describes_the_window() {
+    let id = ui::window_options(None).app_id.unwrap();
+    let file = format!("{}/../../packaging/{id}.desktop", env!("CARGO_MANIFEST_DIR"));
+    assert!(std::fs::read_to_string(file).unwrap().lines().any(|line| line == format!("Icon={id}")));
+}
+
 #[test]
 fn text_is_still_in_view_in_the_smallest_window() {
     let (_, mut screen) = edit_one();

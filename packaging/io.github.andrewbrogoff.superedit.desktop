@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=superedit
+GenericName=Code Editor
+Comment=Edit, run and debug code
+Exec=superedit %f
+Icon=io.github.andrewbrogoff.superedit
+StartupWMClass=io.github.andrewbrogoff.superedit
+Categories=Development;IDE;
+MimeType=inode/directory;
+Terminal=false
