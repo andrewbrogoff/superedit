@@ -601,7 +601,7 @@ fn json_from_a_macro_stays_visible_among_cargo_records() {
     let records = "{\"reason\":\"compiler-message\"}\n{\"reason\":\"build-script-executed\"}\n";
     let text = format!("{records}{printed}{ARTIFACT}{PASS}");
     let mut shown = String::new();
-    let report = read(text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    let report = read(None, text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert_eq!(shown, format!("{printed}     Running tests/one.rs (target/unit-123)\n{PASS}"));
     assert!(report.passed());
 }
