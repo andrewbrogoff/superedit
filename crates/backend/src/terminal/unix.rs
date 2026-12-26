@@ -261,7 +261,10 @@ fn watch(leader: Pid) -> io::Result<OwnedFd> {
     // macOS has no pidfd. Closing the other end wakes poll even if the shell has left jobs on the terminal.
     let (reader, writer) = UnixStream::pair()?;
     thread::spawn(move || {
-        let _ = status(leader);
+        // macOS also reports a program that was only stopped, again and again, though we ask for its end.
+        while status(leader).is_ok_and(|status| status.is_some_and(|status| status.stopped())) {
+            thread::sleep(Duration::from_millis(100));
+        }
         drop(writer);
     });
     Ok(reader.into())
