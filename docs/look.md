@@ -84,6 +84,7 @@ Rules for all of it:
 | Start a line below | Shift+Enter | Shift+Enter | commands |
 | Find, replace | Ctrl+F, Ctrl+R | Cmd+F, Cmd+R | find |
 | Next, previous match | F3, Shift+F3 | Cmd+G, Cmd+Shift+G | find |
+| In the bar that finds: match case, whole words, regular expression | Alt+C, Alt+W, Alt+X | Cmd+Option+C, W, X | find |
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
 
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
@@ -144,6 +145,16 @@ Rules for all of it:
   and `.gitignore`. In all other files, Ctrl+/ does nothing.
 - Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
+- Ctrl+F opens a bar above the text, and Ctrl+R the same with a second field for what takes the place of a match. If a part of one line is selected, it is what the
+  user looks for. Otherwise the bar still has the last text. Matches are marked while the user types, and the nearest one behind the caret is selected.
+- Enter and F3 go on to the next match, Shift+Enter and Shift+F3 back, and around the end with a note. Tab goes from the first field to the second and then to the buttons.
+  Escape closes the bar, in the text too if there is only one caret. After that F3 still goes on, and says at the caret if there is nothing more to find.
+- Enter in the second field replaces the selected match and goes to the next one. If no match is selected, it only goes there. "Replace all" is one step to undo.
+  If the text would get larger than 8 MiB, nothing is changed.
+- Each line is searched by itself, so a match never goes over the end of a line, and a field has only one line. With a regular expression, `$1` in the second field
+  stands for what the first group has matched, and `$0` for the whole match. Any other `$` is just that sign.
+- Only the first 10,000 matches are marked and counted. Going from match to match and "Replace all" have no limit.
+- What a program has printed is searched in the same way, if the keyboard is there. It cannot be changed, so it has no second field. The view of changes cannot be searched.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.
 - Ctrl twice: the second press is held, and then each Up or Down adds a caret. It ends when Ctrl is let go or the editor loses the focus.
@@ -192,7 +203,7 @@ A keycap such as `1️⃣` can overlap what follows it in notices, questions, to
 | themes: Paper and Dusk, the two buttons, remembering the choice | look | Each click changes the whole window. Dark stays dark when the desktop changes, and going back to System follows it at once. The choice is there after a restart, and a damaged file does no harm |
 | the three panels | look | As in [design.md](design.md). Language comes first and brings the place for panels at the bottom. Git also brings the name of the branch, and marks the lines that changed since the last commit. It compares the file with that commit directly, and hides the marks while the text differs from the file |
 | commands: those above, Tab and Shift+Tab indent the chosen lines | keys | Each command is one step to undo, with several carets and in every line ending |
-| find: in the open file, plain text | look | Replacing everything is one step to undo |
+| find: in the open file and in what a program has printed | look | It finds what `git grep` finds. Replacing everything is one step to undo. No key waits for a search, also in the largest file |
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
 
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file

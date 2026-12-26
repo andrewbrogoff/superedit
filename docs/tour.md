@@ -169,10 +169,21 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
    `Line::paint` draws a box for those.
    If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
    its part of the line, and everything after this step looks at rows only.
-3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text,
+3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, marked matches, selections, text,
    boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
+
+## Finding and replacing
+
+1. Ctrl+F calls `open_find` in [`find`](../crates/ui/src/find.rs), which shows the bar. `searched_editor` says what is searched: the document in front, or what a program has printed.
+2. Each edit of the field changes the `Query`, and `search` starts a thread that copies the text and searches it. A newer search takes the place of the last one.
+   In [`search`](../crates/text/src/search.rs), `Pattern` looks at each line by itself.
+3. `search_has_ended` takes the result only if the text is still the same. The first matches become `found` in the `Editor`, and `drawing` gives them a background.
+   If the user has done nothing since, the match that they wanted to go to is selected.
+4. If the text changes, the marks move along at first. The next drawing calls `keep_searching`, which sees that the text is another one and searches again.
+5. For "Replace all", `Pattern::replacements` makes the edits on the other thread, or says that the text would get too large. They are one step for `Buffer::edit`.
+   With very many matches, those near each other are in one edit.
 
 ## Showing the problems in the code
 

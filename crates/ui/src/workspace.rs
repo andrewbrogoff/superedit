@@ -17,6 +17,7 @@ use crate::debug_panel::DebugPanel;
 use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Typed};
+use crate::find::Find;
 use crate::git::Git;
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
@@ -90,6 +91,7 @@ pub struct Workspace {
     pub(crate) tabs_in_view: TabsInView,
     /// The small window at the caret.
     pub(crate) popup: Option<Popup>,
+    pub(crate) find: Find,
     pub(crate) wishes: Wishes,
     /// The files and places from which the user went to a definition. The last one is the newest.
     pub(crate) way_back: Vec<(String, usize)>,
@@ -190,6 +192,7 @@ impl Workspace {
             tabs_scroll: ScrollHandle::new(),
             tabs_in_view: TabsInView::default(),
             popup: None,
+            find: Find::new(cx),
             wishes: Wishes::default(),
             way_back: Vec::new(),
             renaming: None,
