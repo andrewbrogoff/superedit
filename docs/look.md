@@ -11,6 +11,9 @@ From top to bottom:
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
 - **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
+  Right-click a row for its commands. New files go in the selected folder or beside the selected file. Enter a path like `src/main.rs`
+  to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
+  the entry into another existing folder. Enter confirms the name and Escape cancels.
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
@@ -68,7 +71,10 @@ Rules for all of it:
 | Files | Alt+1 | Cmd+1 | keys |
 | Hide the panel that has the focus | Shift+Escape | Shift+Escape | keys |
 | Redo | Ctrl+Shift+Z | Cmd+Shift+Z | keys |
-| New file | Alt+Insert | Cmd+N | keys |
+| New file or folder in Files, untitled tab elsewhere | Alt+Insert | Cmd+N | names |
+| Rename or move in Files | Shift+F6 | Shift+F6 | names |
+| Copy the full path | Ctrl+Shift+C | Cmd+Shift+C | names |
+| Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
 | Changes, Debug, Problems | Alt+0, Alt+5, Alt+6 | Cmd+0, Cmd+5, Cmd+6 | panels |

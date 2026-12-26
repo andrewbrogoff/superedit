@@ -339,6 +339,9 @@ impl Workspace {
     /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits, see
     /// [`Self::is_waiting`].
     pub(crate) fn open_file(&mut self, path: String, place: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reserved(&path) || self.is_moving(&path) && self.position(&path, cx).is_none() {
+            return self.tell("Wait for the rename to finish.".into(), cx);
+        }
         self.wanted = Some((path.clone(), place));
         let Some(index) = self.position(&path, cx) else {
             // A second answer could come after the user has closed the tab again, and bring it back.
@@ -631,7 +634,10 @@ impl Workspace {
         }
     }
 
-    fn send_save(&mut self, editor: &Entity<Editor>, request: Request, cx: &mut Context<Self>) {
+    pub(crate) fn send_save(&mut self, editor: &Entity<Editor>, request: Request, cx: &mut Context<Self>) {
+        if editor.read(cx).document.path().is_some_and(|path| self.is_moving(path)) {
+            return;
+        }
         self.ask(request, Asked::Save(editor.entity_id()), cx);
         cx.notify(); // What was said about the last save is over.
         cx.spawn(async move |workspace, cx| {
@@ -741,6 +747,10 @@ impl Workspace {
                 }
                 match path {
                     Some(path) if editor.read(cx).document.path() == Some(&path) => workspace.save(&editor, window, cx),
+                    Some(path) if workspace.reserved(&path) || workspace.is_moving(&path) => {
+                        workspace.stop_closing();
+                        workspace.tell("Wait for the rename to finish.".into(), cx);
+                    }
                     Some(path) if workspace.position(&path, cx).is_some() => {
                         workspace.stop_closing();
                         workspace.tell(format!("{path} is already open in another tab"), cx);
@@ -848,7 +858,9 @@ impl Workspace {
     pub(crate) fn look(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let must_wait = editor.update(cx, |editor, _| {
             let document = &mut editor.document;
-            document.outdated = document.saving.is_some() || document.reading;
+            document.outdated = document.saving.is_some()
+                || document.reading
+                || document.path().is_some_and(|path| self.is_moving(path));
             document.outdated
         });
         let path = editor.read(cx).document.path().map(String::from);
@@ -942,7 +954,7 @@ impl Workspace {
     }
 
     /// Must be called before a document closes or loses its place. The backend forgets the file, and nothing is left to compare it with.
-    fn leave_file(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn leave_file(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let path = editor.read(cx).document.path().map(String::from);
         if path.as_ref().is_some_and(|path| self.is_compared(path)) {
             self.close_difference(window, cx);

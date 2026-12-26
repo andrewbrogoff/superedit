@@ -575,7 +575,7 @@ fn the_tab_in_front_has_the_shape_of_its_theme() {
         let mut window = Window::open(choice);
         window.press("escape");
         window.fill();
-        window.press("alt-insert enter"); // Its title is `Untitled`, and `a.rs` is behind it.
+        window.press("escape alt-insert enter"); // Its title is `Untitled`, and `a.rs` is behind it.
         let glyphs = window.picture().glyphs;
         let first = |character| {
             let is_there = |place: Point<Pixels>| place.x > px(220.0) && place.y > px(BAR);

@@ -174,7 +174,7 @@ fn a_folder_has_its_real_path_however_it_was_opened() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let state_dir = empty_folder("state");
     let mut story = Story::open(link.join("sub/.."), state_dir.clone(), "Do not trust");
-    story.screen.press("alt-insert").type_text("unsaved");
+    story.screen.press("shift-escape alt-insert").type_text("unsaved");
     crate::state_files::wait_for_file(&state_dir.join("trusted-folders.json"), "false");
     story.end();
     // It is the same folder, so its text comes back, and nobody is asked again whether they trust it.
@@ -190,7 +190,7 @@ fn a_file_saved_through_a_link_is_the_one_in_the_tree() {
     let mut story = Story::begin();
     let link = empty_folder("links").join("link");
     std::os::unix::fs::symlink(&story.folder, &link).unwrap();
-    story.screen.press("alt-insert").type_text("new").press("ctrl-s");
+    story.screen.press("shift-escape alt-insert alt-1 escape").type_text("new").press("ctrl-s");
     story.screen.cx.simulate_new_path_selection(|_| Some(link.join("new.txt")));
     story.sees("tree:new.txt").until("saved", |screen| !screen.sees("●:new.txt"));
     fs::write(story.folder.join("new.txt"), "theirs").unwrap();
@@ -339,5 +339,27 @@ fn text_survives_the_end_of_the_backend_and_of_the_window() {
         !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs")
     });
     assert_eq!(story.read("main.rs"), format!("123{CODE}"));
+    story.end();
+}
+
+#[test]
+fn names_in_an_untrusted_empty_folder_and_a_crash_after_a_move() {
+    let folder = empty_folder("names").canonicalize().unwrap();
+    let state = empty_folder("names state");
+    let mut story = Story::open(folder.clone(), state.clone(), "Do not trust");
+    story.sees("empty folder");
+    story.screen.press("alt-insert").type_text("src/lib/").press("enter");
+    story.sees("tree:lib").screen.press("alt-insert").type_text("one.py").press("enter");
+    story.sees("front:one.py").screen.type_text("mine").press("ctrl-f8 alt-1 shift-f6").type_text("two").press("enter");
+    story.sees("front:two.py").screen.click("tree:src").press("shift-f6").type_text("code").press("enter");
+    story.sees("tree:code").screen.click("tab:two.py").press("ctrl-z").shows("").press("ctrl-shift-z").shows("mine");
+    assert_eq!(story.screen.breakpoints(), [0]);
+    assert_eq!(story.read("code/lib/two.py"), "");
+    assert!(!folder.join("src").exists());
+    story.end();
+    let mut story = Story::open(folder, state, "Do not trust");
+    story.sees("front:two.py").screen.shows("mine").press("ctrl-s");
+    story.until("saved", |screen| !screen.has_unsaved_text());
+    assert_eq!(story.read("code/lib/two.py"), "mine");
     story.end();
 }

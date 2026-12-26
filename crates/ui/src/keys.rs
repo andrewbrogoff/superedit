@@ -42,7 +42,7 @@ actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(moving, [GoToFile, GoToLine, ShiftTwice]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
-actions!(tree, [OpenFolder, CloseFolder]);
+actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
@@ -115,7 +115,7 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(panel, "shift-escape", HidePanel, cx);
     }
     // These come after the keys of the editor, so they win. The small window lets those through that it does not need.
-    for list in [POPUP, PICKER].map(|list| format!("{list} > {EDITOR}")) {
+    for list in [POPUP, PICKER, NEW_NAME].map(|list| format!("{list} > {EDITOR}")) {
         bind_in(&list, "up", SelectAbove, cx);
         bind_in(&list, "down", SelectBelow, cx);
         bind_in(&list, "enter", OpenSelected, cx);
@@ -144,6 +144,9 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(tree, "right", OpenFolder, cx);
         bind_in(tree, "left", CloseFolder, cx);
     }
+    bind_in(TREE, "shift-f6", Rename, cx);
+    bind_in(WORKSPACE, "secondary-shift-c", CopyPath, cx);
+    bind_in(WORKSPACE, "secondary-alt-shift-c", CopyRelativePath, cx);
     bind_in(DEBUG, "secondary-c", Copy, cx);
     bind_in(CHANGES, "space", StageSelected, cx);
     bind_in(CHANGES, "secondary-enter", MakeCommit, cx);

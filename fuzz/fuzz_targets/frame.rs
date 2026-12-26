@@ -8,6 +8,15 @@ use protocol::{ToUi, frame};
 
 fuzz_target!(|bytes: &[u8]| {
     let mut input = bytes;
+    if let Ok(name) = str::from_utf8(bytes) {
+        let root = std::path::Path::new("/project");
+        let path = root.join(name);
+        if let Ok(relative) = protocol::tree_path(root, &path) {
+            assert_ne!(path, root);
+            assert_eq!(root.join(relative), path);
+            assert!(relative.components().all(|part| matches!(part, std::path::Component::Normal(_))));
+        }
+    }
     check(&mut input);
     // Random bytes rarely start with a correct length, so give them one to reach the message itself.
     let length = (bytes.len() as u32).to_le_bytes();

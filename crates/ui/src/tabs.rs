@@ -85,6 +85,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.close_old_popup(window, cx);
+        self.tree.input.take_if(|input| !input.field.read(cx).focus.is_focused(window));
         self.close_old_picker(window, cx);
         self.note_front(cx);
         self.keep_searching(window, cx);
@@ -108,7 +109,12 @@ impl Render for Workspace {
             .text_size(px(13.0))
             .key_context(context)
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
-            .capture_key_down(|_, _, cx| cx.propagate())
+            .capture_key_down(cx.listener(|workspace, _, _, cx| {
+                if workspace.tree.menu.take().is_some() {
+                    cx.notify();
+                }
+                cx.propagate();
+            }))
             .on_modifiers_changed(keys::end_alt_code)
             .on_modifiers_changed(cx.listener(|workspace, event: &ModifiersChangedEvent, _, _| {
                 if event.modifiers.modified() {
@@ -127,6 +133,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
+            .on_action(cx.listener(|workspace, _: &keys::CopyPath, window, cx| workspace.copy_path(false, window, cx)))
+            .on_action(
+                cx.listener(|workspace, _: &keys::CopyRelativePath, window, cx| workspace.copy_path(true, window, cx)),
+            )
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
@@ -195,6 +205,7 @@ impl Render for Workspace {
             .child(self.render_notices(cx))
             .child(self.render_status(cx))
             .children(self.picking.as_ref().map(|open| open.view.clone()))
+            .children(self.file_menu(cx))
             .children(resize_edges(window))
     }
 }

@@ -59,6 +59,12 @@ impl Backend {
         self.asked.values().any(|asked| matches!(asked, Asked::Open { path } if path == file))
     }
 
+    pub fn is_opening_inside(&self, folder: &str) -> bool {
+        self.asked
+            .values()
+            .any(|asked| matches!(asked, Asked::Open { path } if std::path::Path::new(path).starts_with(folder)))
+    }
+
     /// Whether a file is still being read that has breakpoints and no tab.
     pub fn is_reading_closed(&self) -> bool {
         self.asked.values().any(|asked| matches!(asked, Asked::Closed { .. }))
@@ -86,6 +92,13 @@ pub(crate) enum Asked {
     /// All files of the open folder.
     Files,
     Save(EntityId),
+    Create {
+        path: String,
+        folder: bool,
+        acts: u64,
+    },
+    Move,
+    CheckMove,
     /// A file without a tab that has breakpoints, because it may have changed.
     Closed {
         path: String,
@@ -159,9 +172,12 @@ impl Workspace {
             let id = editor.entity_id();
             editor.update(cx, |editor, _| {
                 editor.document.synced = None;
-                saves.extend(editor.document.saving.as_ref().map(|saving| (saving.request(), Asked::Save(id))));
+                if !editor.document.path().is_some_and(|path| self.is_moving(path)) {
+                    saves.extend(editor.document.saving.as_ref().map(|saving| (saving.request(), Asked::Save(id))));
+                }
             });
         }
+        self.check_move(window, cx);
         self.sync_now(cx);
         for (request, asked) in saves {
             self.ask(request, asked, cx);
@@ -216,6 +232,10 @@ impl Workspace {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
+            Asked::Create { path, .. } => {
+                self.tell(format!("The backend ended. Check whether {path} was created."), cx)
+            }
+            Asked::Move | Asked::CheckMove => (), // Checked when the next backend starts.
             Asked::Files => self.no_files_come(),
             Asked::Debug(DebugAsk::Launch { run }) => {
                 self.launch_was_answered(run, Err(Failure::Failed("the backend ended".into())), cx);
@@ -244,6 +264,7 @@ impl Workspace {
                 self.problems_were_found(tool, path, version, items, cx);
             }
             ToUi::Event(Event::Paths { id, paths }) => self.files_came(id, paths),
+            ToUi::Event(Event::Moving { id, identity }) => self.moving(id, identity),
             ToUi::Event(Event::GitChanged) => self.git_changed(cx),
             ToUi::Event(event) => self.debugger_said(event, cx),
         }
@@ -265,6 +286,21 @@ impl Workspace {
                 // Changes are reported from now on. What happened before may have been missed.
                 self.look_at_everything(cx);
             }
+            Asked::Move => self.moved(result, false, window, cx),
+            Asked::CheckMove => self.moved(result, true, window, cx),
+            Asked::Create { path, folder, acts } => match result {
+                Ok(_) => {
+                    if self.acts == acts {
+                        self.show_entry(&path, cx);
+                        if !folder {
+                            self.open_file(path, None, window, cx);
+                        }
+                    } else if !folder && self.position(&path, cx).is_none() && !self.backend.is_opening(&path) {
+                        self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
+                    }
+                }
+                Err(error) => self.tell(explain(error), cx),
+            },
             Asked::List { path } => self.folder_was_listed(path, result, cx),
             Asked::Open { path } => match result {
                 Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, true, window, cx),
@@ -313,6 +349,7 @@ impl Workspace {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);
                 }
+                self.try_move(cx);
             }
             Asked::Closed { path } => {
                 self.closed_file_was_read(&path, result, cx);

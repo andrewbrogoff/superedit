@@ -546,3 +546,63 @@ fn a_save_waits_for_a_program_that_has_the_file_open_for_a_moment() {
     let block = || fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&file).unwrap();
     assert_eq!(save_while_blocked(&file, block, drop), saved("b"));
 }
+
+#[test]
+fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
+    let root = empty_folder("names");
+    let (mut backend, _end) = Interface::with_backend();
+    let path = |name: &str| text_of(&root.join(name));
+    let create = |name: &str, folder| Request::Create { path: path(name), folder };
+    let rename = |from: &str, to: &str| Request::Move { from: path(from), to: path(to) };
+    assert!(backend.ask(create("a", false)).is_err());
+    backend.open(&root, false);
+    for (name, folder) in [("src/a", false), ("b", false), ("empty", true)] {
+        assert_eq!(backend.ask(create(name, folder)), Ok(Response::Done));
+        assert!(is_failure_about(&backend.ask(create(name, folder)), name.split('/').next_back().unwrap()));
+    }
+    fs::write(path("src/a"), "mine").unwrap();
+    fs::hard_link(path("src/a"), path("link")).unwrap();
+    for (from, to) in [("src/a", "link"), ("src/a", "b"), ("src", "empty")] {
+        assert!(backend.ask(rename(from, to)).is_err());
+    }
+    assert_eq!(fs::read(path("b")).unwrap(), b"");
+    assert_eq!(fs::read(path("link")).unwrap(), b"mine");
+    if !root.join("src/A").exists() {
+        fs::hard_link(path("src/a"), path("src/A")).unwrap();
+        assert!(backend.ask(rename("src/a", "src/A")).is_err());
+        fs::remove_file(path("src/A")).unwrap();
+    }
+    backend.news.clear();
+    let id = backend.request(rename("src/a", "src/A"));
+    assert_eq!(backend.answer(id), Ok(Response::Done));
+    assert_eq!(names_in(&root.join("src")), ["A"]);
+    let identity = backend.ask(Request::Identity { path: path("src/A") }).unwrap();
+    assert!(backend.news.iter().any(|event| matches!(event, protocol::Event::Moving { id: of, identity: old }
+        if *of == id && identity == Response::Identity(old.clone()))));
+    assert_ne!(backend.ask(Request::Identity { path: path("b") }).unwrap(), identity);
+    for name in ["", "../outside", "a/../../outside", "con", "LPT1.txt", "b.", "b ", "a:stream", "foo/bar?/f", "a\0b"] {
+        assert!(backend.ask(create(name, false)).is_err(), "{name:?}");
+        assert!(backend.ask(rename("src/A", name)).is_err(), "{name:?}");
+    }
+    assert_eq!(fs::read(path("src/A")).unwrap(), b"mine");
+}
+
+#[cfg(unix)]
+#[test]
+fn names_cannot_escape_through_links() {
+    let root = empty_folder("links");
+    let outside = empty_folder("outside");
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    assert_eq!(backend.ask(Request::Create { path: text_of(&root.join("here")), folder: false }), Ok(Response::Done));
+    for folder in [true, false] {
+        assert!(backend.ask(Request::Create { path: text_of(&root.join("link/a/b")), folder }).is_err());
+    }
+    fs::write(outside.join("file"), "outside").unwrap();
+    fs::write(root.join("file"), "inside").unwrap();
+    for (from, to) in [("link/file", "moved"), ("file", "link/moved"), ("link", "moved")] {
+        assert!(backend.ask(Request::Move { from: text_of(&root.join(from)), to: text_of(&root.join(to)) }).is_err());
+    }
+    assert_eq!(names_in(&outside), ["file"]);
+}

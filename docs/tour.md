@@ -49,6 +49,18 @@ They talk through two pipes, one for each direction. The interface does everythi
    this text. If an open file grows that large, its tab becomes such a one, unless it has unsaved text. That is a conflict, and both texts stay as they are.
    When the file is small enough again, its text can be changed again. Undo does not go back past that, see `Buffer::forget_history`.
 
+## Creating and renaming files
+
+1. In Files, [`file_commands`](../crates/ui/src/file_commands.rs) opens a second editor for the name. Both processes check that
+   the path stays in the project and the name works on Windows. The file worker in [`names`](../crates/backend/src/names.rs)
+   refuses links and asks the system to create or move without replacing anything. Neither command needs trust.
+2. `try_move` waits for earlier saves under the old name. Further saves and reads wait for the answer. On success `moved` gives
+   every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
+3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
+   backend for that pair at the new path. Only a match moves the tabs. The rename itself is never repeated.
+   On a disk that refuses even a change of case, two exclusive renames use `.superedit-change-case` in between.
+   If the backend dies between them, look for the entry under that name in the original folder.
+
 ## Starting the backend
 
 `start_backend` in [`backend`](../crates/ui/src/backend.rs) calls `connect` when a folder is opened, and again when a backend has ended, up to a limit.

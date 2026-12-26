@@ -25,6 +25,9 @@ text.workspace = true
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 rustix = { workspace = true, features = ["event", "fs", "termios"] }
 
+[target.'cfg(windows)'.dependencies]
+winsafe = { version = "0.0.29", features = ["kernel"] }
+
 [dev-dependencies]
 proptest = "1"
 

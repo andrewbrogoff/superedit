@@ -6,6 +6,7 @@
 use crate::backend::Asked;
 use crate::button::{DoubleClick, choosable, line_id};
 use crate::document::{explain, name_of};
+use crate::file_commands::{Input, Moving};
 use crate::font::with_keycaps;
 use crate::icon::{ARROW_DOWN, ARROW_RIGHT, icon};
 use crate::keys::{
@@ -32,11 +33,14 @@ pub(crate) struct Tree {
     /// How wide the user wants it. In a small window it is narrower.
     pub width: Pixels,
     /// The entries of each folder that is opened in the tree, or `None` until they have arrived.
-    open: BTreeMap<String, Option<Vec<Entry>>>,
+    pub open: BTreeMap<String, Option<Vec<Entry>>>,
     /// The visible lines, from top to bottom. They follow from `open`.
     rows: Vec<Row>,
     /// The path of the line that the keyboard works on.
-    chosen: Option<String>,
+    pub chosen: Option<String>,
+    pub menu: Option<gpui::Point<Pixels>>,
+    pub input: Option<Input>,
+    pub moving: Option<Moving>,
     double_click: DoubleClick,
     pub focus: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -58,6 +62,9 @@ impl Tree {
             open: BTreeMap::new(),
             rows: Vec::new(),
             chosen: None,
+            menu: None,
+            input: None,
+            moving: None,
             double_click: DoubleClick::default(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -91,6 +98,11 @@ impl Tree {
 
     fn chosen_index(&self) -> Option<usize> {
         self.index_of(self.chosen.as_ref()?)
+    }
+
+    pub fn selected(&self) -> Option<(&str, bool)> {
+        let row = &self.rows[self.chosen_index()?];
+        Some((&row.path, row.is_dir))
     }
 
     fn choose(&mut self, index: usize) {
@@ -144,7 +156,11 @@ impl Workspace {
             }
             Ok(_) => {}
         }
+        let was_missing = self.tree.chosen_index().is_none();
         self.tree.arrange();
+        if was_missing && let Some(index) = self.tree.chosen_index() {
+            self.tree.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        }
         cx.notify();
     }
 }
@@ -256,6 +272,8 @@ impl Workspace {
             .aria_label("Files")
             .key_context(keys::TREE)
             .track_focus(&self.tree.focus)
+            .on_action(cx.listener(|workspace, _: &keys::NewFile, window, cx| workspace.new_entry(window, cx)))
+            .on_action(cx.listener(|workspace, _: &keys::Rename, window, cx| workspace.rename_entry(window, cx)))
             .on_action(cx.listener(Self::hide_tree))
             .on_action(cx.listener(Self::leave_tree))
             .on_action(cx.listener(Self::select_above))
@@ -267,12 +285,25 @@ impl Workspace {
             .min_h_0()
             .px_2()
             .py_1()
-            .child(uniform_list("rows", self.tree.rows.len(), rows).size_full().track_scroll(&self.tree.scroll))
+            .flex()
+            .flex_col()
+            .children(self.name_field(None, cx))
+            .when(self.tree.rows.is_empty() && self.tree.is_listed() && self.tree.input.is_none(), |tree| {
+                tree.child(div().debug_selector(|| "empty folder".into()).child("This folder is empty.")).child(
+                    crate::button::button("first file", "New file", cx)
+                        .on_click(cx.listener(|workspace, _, window, cx| workspace.new_entry(window, cx))),
+                )
+            })
+            .child(uniform_list("rows", self.tree.rows.len(), rows).flex_1().min_h_0().track_scroll(&self.tree.scroll))
     }
 
     fn render_row(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let theme = theme(cx);
         let Row { path, is_dir, depth } = &self.tree.rows[index];
+        if let Some(field) = self.name_field(Some(path), cx) {
+            return field;
+        }
+        let menu = path.clone();
         let name = name_of(Some(path)).to_owned();
         let is_open = self.tree.open.contains_key(path);
         let is_chosen = self.tree.chosen.as_ref() == Some(path);
@@ -314,6 +345,17 @@ impl Workspace {
                     .debug_selector(|| format!("{}:{name}", if has_keyboard { "keyboard" } else { "name" }))
                     .truncate()
                     .child(with_keycaps(name.clone())),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |workspace, event: &gpui::MouseDownEvent, window, cx| {
+                    if let Some(index) = workspace.tree.index_of(&menu) {
+                        window.focus(&workspace.tree.focus, cx);
+                        workspace.tree.choose(index);
+                        workspace.tree.menu = Some(event.position);
+                        cx.notify();
+                    }
+                }),
             )
             .on_mouse_down(
                 MouseButton::Left,

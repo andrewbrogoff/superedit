@@ -17,6 +17,7 @@ mod environment;
 mod files;
 mod git;
 mod language;
+mod names;
 mod save;
 #[cfg(unix)]
 pub mod terminal;
@@ -105,6 +106,7 @@ struct Dispatcher {
     walk: Option<walk::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
+    folder: Option<PathBuf>,
     send: SyncSender<ToUi>,
 }
 
@@ -123,6 +125,7 @@ impl Dispatcher {
             watch: None,
             walk: None,
             trusted_folder: None,
+            folder: None,
             send,
         }
     }
@@ -139,6 +142,15 @@ impl Dispatcher {
     fn request(&mut self, id: u64, body: Request) {
         match body {
             Request::OpenFolder { path, trusted } => self.open_folder(id, path, trusted),
+            Request::Create { .. } | Request::Move { .. } | Request::Identity { .. } => {
+                let folder = self.folder.clone();
+                let send = self.send.clone();
+                self.files.run(id, move || {
+                    names::change(folder.as_deref(), body, |identity| {
+                        let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));
+                    })
+                });
+            }
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
             Request::ListFiles { path } => self.walk = Some(walk::start(id, path, self.send.clone())),
@@ -161,6 +173,7 @@ impl Dispatcher {
 
     fn open_folder(&mut self, id: u64, path: String, trusted: bool) {
         let folder = PathBuf::from(path);
+        self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
         self.debug.send(None).expect(WORKER_CRASHED);
         self.language.open_folder(&folder, trusted);

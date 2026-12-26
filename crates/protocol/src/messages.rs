@@ -62,6 +62,25 @@ pub enum Request {
         /// Whether the user trusts it. Until they do, no tool that could run the folder's code is started.
         trusted: bool,
     },
+    /// Create a file or folder and missing folders above it. Never replace anything.
+    Create {
+        /// The new path.
+        path: String,
+        /// Make a folder instead of an empty file.
+        folder: bool,
+    },
+    /// Rename a file or folder. Never replace anything or repeat after a disconnect.
+    Move {
+        /// The old path.
+        from: String,
+        /// The new path.
+        to: String,
+    },
+    /// Identify a file or folder after an interrupted rename.
+    Identity {
+        /// The proposed new path.
+        path: String,
+    },
     /// List one folder. Answered with `Entries`.
     ReadDir {
         /// The folder's path.
@@ -107,6 +126,8 @@ pub enum Request {
 pub enum Response {
     /// It worked, and there is nothing to report.
     Done,
+    /// The volume and file number, independent of the name and contents.
+    Identity(String),
     /// What a folder contains.
     Entries(Vec<Entry>),
     /// All paths were sent.
@@ -192,6 +213,13 @@ pub enum Response {
 /// Something that happened in the backend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
+    /// The backend is about to rename this file or folder.
+    Moving {
+        /// The number of the move request.
+        id: u64,
+        /// What an identity request should find afterwards.
+        identity: String,
+    },
     /// A file inside the folder changed on disk.
     FileChanged {
         /// The file's path.
