@@ -559,6 +559,7 @@ The tests take the place of a debugged program, in the window and in the backend
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
    `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`, and refuses a path outside the open folder or one that pytest would misread.
+   `node_selection` does the same for Node, with a pattern for the whole name and the path. Node takes the path for a pattern too, so its signs are escaped.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
    It tells `DebugEnded` only after everything else, so nothing about these tests comes later.
    News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
@@ -576,7 +577,7 @@ The tests take the place of a debugged program, in the window and in the backend
 6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
    checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
    [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
-   the parents' names before each test. The final summary also counts files passed without tests. These get their own rows.
+   the parents' names before each test. A test from a helper is listed under the file whose suite it is in. The final summary also counts files passed without tests. These get their own rows.
    A file pass cannot confirm a case that started but never finished. The results must agree with the final summary and, when Node
    uses workers, the file summaries too, before the reporter writes `End`.
 7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
@@ -588,7 +589,9 @@ The tests take the place of a debugged program, in the window and in the backend
    puts what the user has to know in order, with that reason first.
 8. [`test_signs`](../crates/ui/src/test_signs.rs) draws the signs beside the text. In each frame, `likely_tests` finds the tests in view in the tree that colours the text, and
    `TestRun::became` looks each up by its file and name. So no place is stored that an edit could make wrong. `became` knows nothing about a file in `changed`. It calls
-   a single test good at once, and a class or a test with several cases only if all of it was asked for and pytest came to its end. `can_be` compares the line that pytest tells, because a file can have several tests of one name.
+   a single test good at once, and a class, a suite or a test with several cases only if all of it was asked for and the tool came to its end. `can_be` compares the lines that the tool tells, because a file can have several tests of one name.
+   `test_tool` decides by the name of a file for Python, and by `node:test` in its text for JavaScript. A name of Node that only a run can tell is empty here, and `offer_file` asks about the whole file.
+   `TestRun::others` compares what ran with what was asked for, because Node chooses by names.
 
 ## Inside the backend
 

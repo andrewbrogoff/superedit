@@ -13,7 +13,7 @@ use crate::keys::{
 };
 use crate::printout::Printout;
 use crate::test_results::{Row, TestResults, in_words, is_failure};
-use crate::test_run::{NO_TEST, NOT_READ, REPLACED, TestRun, time_in_words};
+use crate::test_run::{NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, TestRun, time_in_words};
 use crate::theme::{Theme, theme};
 use crate::workspace::{Goal, Workspace};
 use gpui::{
@@ -38,7 +38,7 @@ pub(crate) const FADED: f32 = 0.7;
 
 const NO_PLACE: &str = "It is not known where this is in the code.";
 
-const ONLY_ALL: &str = "For Cargo and Node, superedit can only run all tests so far.";
+const ONLY_ALL: &str = "For Cargo, superedit can only run all tests so far.";
 
 const NO_MESSAGE: &str = "There is no message here.\nThe first line shows the whole output.";
 
@@ -147,7 +147,9 @@ impl Workspace {
     /// Must be called when other tests take the place of the last ones.
     pub(crate) fn forget_chosen_test(&mut self) {
         self.test_panel.chosen = Row::All;
-        self.messages.retain(|message| ![NO_PLACE, NO_TEST, NOT_READ, REPLACED, ONLY_ALL].contains(&message.as_str()));
+        self.messages.retain(|message| {
+            ![NO_PLACE, NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, ONLY_ALL].contains(&message.as_str())
+        });
     }
 
     /// The chosen test keeps its place on the screen, even if others come above it. If the user has scrolled away from it, it stays away.
@@ -228,9 +230,13 @@ impl Workspace {
         let Some(results) = results else { return Some(tests.scope.clone()) };
         let (path, name) = match self.test_panel.chosen {
             Row::Group(group) => (&results.group(group).name, ""),
+            Row::Failed(group, _) | Row::Other(group, _) if tests.runner == TestRunner::Node => (
+                &results.group(group).name,
+                results.group(group).outermost(&results.test(self.test_panel.chosen)?.name),
+            ),
             row => results.test(row).map(|test| (&test.group, test.name.as_str()))?,
         };
-        let path = (tests.runner == TestRunner::Pytest).then(|| path.clone())?;
+        let path = (tests.runner != TestRunner::Cargo).then(|| path.clone())?;
         Some(if name.is_empty() { TestScope::File(path) } else { TestScope::Named { path, name: name.into() } })
     }
 

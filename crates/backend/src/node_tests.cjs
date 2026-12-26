@@ -39,6 +39,8 @@ module.exports = async function* report(source) {
     const flags = [process.env.NODE_OPTIONS, ...process.execArgv].join(' ').replaceAll('_', '-');
     const shared = /(?:^|\s)--(?:experimental-)?test-isolation[= ]none(?:\s|$)/.test(flags);
     const names = [];
+    // The file of the outermost suite or test around the current one.
+    let outermost;
     const unfinished = new Map();
     const messages = new Map();
     let room = 1 << 20;
@@ -68,6 +70,7 @@ module.exports = async function* report(source) {
         const file = data.nesting === 0 && resolve(data.name) === group &&
             (!data.file || data.line === 1 && data.column === 1 || data.details?.error?.failureType === 'hookFailed');
         if (type === 'test:start') {
+            if (!data.nesting) outermost = group;
             names.length = data.nesting;
             names.push(shorten(data.name, 1000));
             return;
@@ -116,7 +119,8 @@ module.exports = async function* report(source) {
             outcome = 'Passed';
         }
         return {
-            group,
+            // A suite can take tests from a helper. Whoever asks for the suite must hear of them too.
+            group: data.nesting && outermost || group,
             name: file ? '' : shorten([...names.slice(0, data.nesting), data.name].join(' > '), 1000),
             outcome,
             message: shorten(message, 20000),

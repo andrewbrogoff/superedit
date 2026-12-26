@@ -6,13 +6,13 @@ use crate::document::{explain, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, LeavePanel, OpenSelected, shortcut};
 use crate::popup::list_row;
-use crate::test_signs::may_have_tests;
+use crate::test_signs::tool_for;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
     ClipboardItem, Context, Div, Entity, Focusable, MouseButton, Stateful, Window, anchored, div, prelude::*, px, rgb,
 };
-use protocol::{Failure, Request, Response, TestRunner, TestScope};
+use protocol::{Failure, Request, Response, TestScope};
 use std::path::{Component, Path};
 use text::Selection;
 
@@ -42,7 +42,8 @@ impl Workspace {
             ("Copy path", shortcut(&keys::CopyPath, cx)),
             ("Copy relative path", shortcut(&keys::CopyRelativePath, cx)),
         ];
-        if may_have_tests(&target) {
+        let tool = tool_for(&self.path_inside(&target));
+        if tool.is_some() {
             choices.push(("Run its tests", String::new()));
         }
         let rows = choices.into_iter().map(|(label, key)| {
@@ -59,7 +60,8 @@ impl Workspace {
                         "New folder" => workspace.ask_name(None, true, window, cx),
                         "Rename" => workspace.rename_entry(window, cx),
                         "Run its tests" => {
-                            workspace.run_tests(TestRunner::Pytest, TestScope::File(target.clone()), window, cx);
+                            let runner = tool.expect("only then this is offered");
+                            workspace.run_tests(runner, TestScope::File(target.clone()), window, cx);
                         }
                         _ => workspace.copy_path(label == "Copy relative path", window, cx),
                     }

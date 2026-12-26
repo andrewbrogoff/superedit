@@ -858,14 +858,14 @@ pub enum TestRunner {
     Node,
 }
 
-/// Which tests are to run. A part of them can only be run with pytest so far.
+/// Which tests are to run. A part of them can only be run with pytest and Node so far.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestScope {
     /// Those that the tool finds in the open folder by itself.
     All,
     /// Those of a file, which is its path.
     File(String),
-    /// What has a name in a file: a class, a test with all its cases, or one of the cases.
+    /// What has a name in a file: a class or suite, a test with all its cases, or one of the cases.
     Named {
         /// The path of the file.
         path: String,

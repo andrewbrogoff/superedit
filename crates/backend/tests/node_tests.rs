@@ -2,13 +2,21 @@
 
 mod support;
 
-use protocol::{DebugRequest, Event, Request, Response, TestNews, TestOutcome::*, TestResult, TestRunner, TestScope};
+use proptest::prelude::*;
+use protocol::{
+    DebugRequest, Event, Failure, Request, Response, TestNews, TestOutcome::*, TestResult, TestRunner, TestScope,
+};
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 use support::{Interface, empty_folder, text_of};
 
+fn ask(interface: &mut Interface, scope: TestScope) -> Result<Response, Failure> {
+    interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, scope)))
+}
+
 fn start(interface: &mut Interface) {
-    let answer = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, TestScope::All))).unwrap();
+    let answer = ask(interface, TestScope::All).unwrap();
     assert!(
         matches!(answer, Response::TestsStarted { command } if command.ends_with("node --test") || command.ends_with("node.exe --test"))
     );
@@ -20,8 +28,25 @@ fn run(interface: &mut Interface, exit: i32) -> (Vec<TestResult>, String) {
     (results, output)
 }
 
+/// Runs a part of the tests, and returns the names and the state of what ran.
+fn run_part(interface: &mut Interface, scope: TestScope, exit: i32) -> Vec<(String, protocol::TestOutcome)> {
+    let answer = ask(interface, scope);
+    assert!(matches!(answer, Ok(Response::TestsStarted { .. })), "{answer:?}");
+    let (results, output, complete) = follow(interface, exit);
+    assert!(complete, "{results:?}\n{output}");
+    results.into_iter().map(|result| (result.name, result.outcome)).collect()
+}
+
+fn named(file: &Path, name: &str) -> TestScope {
+    TestScope::Named { path: text_of(file), name: name.into() }
+}
+
 fn collect(interface: &mut Interface, exit: i32) -> (Vec<TestResult>, String, bool) {
     start(interface);
+    follow(interface, exit)
+}
+
+fn follow(interface: &mut Interface, exit: i32) -> (Vec<TestResult>, String, bool) {
     let mut results = Vec::new();
     let mut output = String::new();
     let mut found = 0;
@@ -420,4 +445,144 @@ async function check(cases, changes, complete, {success = true, blocked = false,
 "#;
     let output = Command::new("node").current_dir(&folder).args(["-e", script]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// Node takes a pattern, and tests it against the name alone and with the names around it.
+#[test]
+fn one_test_a_suite_or_a_file() {
+    let folder = empty_folder("node-one");
+    let file = folder.join("a.test.cjs");
+    let code = r#"const {describe, it, test} = require('node:test');
+test('a', () => {});
+test('a b', () => { throw Error(); });
+test('a > b', () => {});
+test('ab', () => {});
+describe('one', () => { it('same', () => {}); it('same too', () => {}); });
+describe('two', () => {
+    it('same', () => { throw Error(); });
+    describe('three', () => { it.skip('same', () => {}); require('./helper.cjs')(); });
+});
+test('parent', async t => { await t.test('child', () => {}); });
+describe.skip('off', () => { it('never', () => {}); });
+"#;
+    fs::write(&file, code).unwrap();
+    fs::write(
+        folder.join("helper.cjs"),
+        "module.exports = () => require('node:test')('helped', () => { throw Error(); });",
+    )
+    .unwrap();
+    fs::write(folder.join("b.test.cjs"), "require('node:test')('a', () => { throw Error(); });").unwrap();
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    if !supported() {
+        let answer = ask(&mut interface, named(&file, "a"));
+        assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("Node 22.15")), "{answer:?}");
+        return interface.end(end);
+    }
+    for (name, expected) in [
+        ("a", vec![("a", Passed)]),
+        ("ab", vec![("ab", Passed)]),
+        // Node calls these two the same.
+        ("one > same", vec![("one > same", Passed)]),
+        ("one", vec![("one > same", Passed), ("one > same too", Passed)]),
+        ("two > same", vec![("two > same", Failed)]),
+        ("two > three", vec![("two > three > same", Skipped), ("two > three > helped", Failed)]),
+        // It cannot tell a test further in from one at the top.
+        ("three", vec![("two > three > same", Skipped), ("two > three > helped", Failed)]),
+        ("parent", vec![("parent > child", Passed), ("parent", Passed)]),
+        // It finds these only together with what is around them, or not at all.
+        ("parent > child", vec![("", NoTests)]),
+        ("gone", vec![("", NoTests)]),
+        ("off", vec![]),
+    ] {
+        let exit = expected.iter().any(|(_, outcome)| *outcome == Failed).into();
+        let expected: Vec<_> = expected.into_iter().map(|(name, outcome)| (name.to_owned(), outcome)).collect();
+        assert_eq!(run_part(&mut interface, named(&file, name), exit), expected, "{name}");
+    }
+    let whole = run_part(&mut interface, TestScope::File(text_of(&file)), 1);
+    assert_eq!((whole.len(), &whole[4].0[..]), (11, "one > same"));
+
+    // What a helper adds belongs to the suite in this file.
+    ask(&mut interface, named(&file, "two > three > helped")).unwrap();
+    let helped = follow(&mut interface, 1).0.remove(0);
+    assert_eq!((helped.group, helped.place), (text_of(&file), Some((text_of(&folder.join("helper.cjs")), 0))));
+
+    // The file fails as a whole, whatever was asked for.
+    fs::write(&file, "require('node:test')('a', () => {});\nthrow Error();").unwrap();
+    assert!(run_part(&mut interface, named(&file, "a"), 1).contains(&(String::new(), Unreadable)));
+    interface.end(end);
+}
+
+/// Node takes a path for a pattern too.
+#[test]
+fn a_path_with_signs_of_a_pattern_is_that_file_or_refused() {
+    let folder = empty_folder("node-paths");
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    let paths = ["[id].test.cjs", "i.test.cjs", "(app)/[a-z]/+(x).test.cjs", "(app)/x/x.test.cjs", "a b.cjs"];
+    for path in paths {
+        let file = folder.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, format!("require('node:test')('{path}', () => {{}});")).unwrap();
+    }
+    for path in paths {
+        let file = folder.join(path);
+        if supported() {
+            let expected = vec![(path.to_owned(), Passed)];
+            assert_eq!(run_part(&mut interface, TestScope::File(text_of(&file)), 0), expected);
+            assert_eq!(run_part(&mut interface, named(&file, path), 0), expected);
+        }
+    }
+    let long = "🎉".repeat(501);
+    for (scope, reason) in [
+        (TestScope::File(text_of(&folder.join("{a,b}.test.cjs"))), "cannot read the {"),
+        (TestScope::File(text_of(&folder.with_file_name("b.test.cjs"))), "is not in the open folder"),
+        (named(&folder.join("i.test.cjs"), &long), "too long to run it alone"),
+    ] {
+        let answer = ask(&mut interface, scope);
+        assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains(reason)), "{answer:?}");
+    }
+    interface.end(end);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 12, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Whatever its name is, the test runs, and no other one that is called differently.
+    #[test]
+    fn a_name_is_never_taken_for_a_pattern(
+        names in prop::collection::vec("[a-c .*+?()\\[\\]{}|^$/\\\\\"'`<>=&%!~,;:#@0-9\n\r\t\u{0}äß日🎉-]{1,8}", 1..6),
+        suite in "[ab.(\\\\]{1,3}",
+    ) {
+        prop_assume!(names.iter().all(|name| !name.trim().is_empty()));
+        if !supported() {
+            return Ok(());
+        }
+        let folder = empty_folder("node-names");
+        let file = folder.join("a.test.cjs");
+        let tests = |names: &[String]| {
+            names.iter().map(|name| format!("test({}, () => {{}});\n", serde_json::json!(name))).collect::<String>()
+        };
+        let (outer, inner) = names.split_at(names.len() / 2);
+        let suite_name = serde_json::json!(suite);
+        let code = format!(
+            "const {{test, describe}} = require('node:test');\n{}describe({suite_name}, () => {{\n{}}});",
+            tests(outer),
+            tests(inner),
+        );
+        fs::write(&file, code).unwrap();
+        let (mut interface, end) = Interface::with_backend();
+        interface.open(&folder, true);
+        // Node has a space where we have ` > `, and a test in the suite can also be called like one outside.
+        let plain = |name: &str| name.replace(" > ", " ").trim().to_owned();
+        for name in outer.iter().cloned().chain(inner.iter().map(|name| format!("{suite} > {name}"))) {
+            let ran = run_part(&mut interface, named(&file, &name), 0);
+            prop_assert!(ran.iter().any(|(other, _)| *other == name), "{name:?}: {ran:?}");
+            for (other, _) in ran {
+                let own = other.strip_prefix(&format!("{suite} > ")).unwrap_or(&other);
+                prop_assert!([plain(&other), plain(own)].contains(&plain(&name)), "{name:?}: {other:?}");
+            }
+        }
+        interface.end(end);
+    }
 }

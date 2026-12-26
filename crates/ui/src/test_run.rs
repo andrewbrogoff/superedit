@@ -24,10 +24,15 @@ const RUNNERS: [(TestRunner, &str); 3] = [
     (TestRunner::Node, "JavaScript: node --test"),
 ];
 
-pub(crate) const NO_TEST: &str =
-    "There is no test of Python here. The names of files with tests are like test_prices.py. Shift+F10 runs all tests.";
+pub(crate) const NO_TEST: &str = "There is no test of Python or JavaScript here. The names of Python’s files with tests are like test_prices.py. \
+     Shift+F10 runs all tests.";
+
+pub(crate) const NOT_OF_NODE: &str = "This file does not import node:test. superedit runs only Node’s own test runner.";
 
 pub(crate) const NOT_READ: &str = "This file is still being read. Try again.";
+
+/// The user is asked whether to run the file instead.
+pub(crate) const NAMELESS: &str = "This test cannot run alone.";
 
 pub(crate) const REPLACED: &str = "A later one with the same name replaces this test, so Python never runs it.";
 
@@ -44,6 +49,8 @@ const NOT_OURS: [&str; 10] = [
     "coverage.json",
     "coverage.lcov",
 ];
+
+const ONLY_OTHERS: &str = "This test did not run, only others in this file with the same name.";
 
 /// The tests that were started last, while they run and after that.
 pub(crate) struct TestRun {
@@ -84,6 +91,12 @@ impl TestRun {
         } else if results.is_whole() {
             parts.push("no tests found".into());
         }
+        if matches!(self.scope, TestScope::Named { .. })
+            && results.is_whole()
+            && results.count() == results.count_with(TestOutcome::NoTests)
+        {
+            parts = vec!["no tests ran".into()];
+        }
         if results.missing() > 0 {
             parts.push(format!("{} without a result", results.missing()));
         }
@@ -100,7 +113,18 @@ impl TestRun {
     /// Whether all is well: the tool has told everything and says so too, and at least one test has passed.
     pub fn has_passed(&self) -> bool {
         let results = &self.results;
-        self.exit == Some(0) && results.is_whole() && !results.has_failures() && results.has_passed_one()
+        let is_good = self.exit == Some(0) && results.is_whole() && !results.has_failures();
+        is_good && results.has_passed_one() && self.others() != Some(ONLY_OTHERS)
+    }
+
+    /// What to say if tests ran that were not asked for. Node takes all that have the name, also in a suite with another one around it.
+    fn others(&self) -> Option<&'static str> {
+        let TestScope::Named { path, name } = &self.scope else { return None };
+        let (results, asked) = (&self.results, self.results.count_of(path, name));
+        // These two are about whole files.
+        let files = results.count_with(TestOutcome::NoTests) + results.count_with(TestOutcome::Unreadable);
+        let has_others = self.runner == TestRunner::Node && results.count() > asked + files;
+        has_others.then_some(if asked == 0 { ONLY_OTHERS } else { "Others in this file with the same name ran too." })
     }
 
     /// What was asked for, to stand behind the result, so that nobody takes a part of the tests for all.
@@ -115,7 +139,8 @@ impl TestRun {
         let had_all_to_run = match &self.scope {
             TestScope::All | TestScope::File(_) => true,
             TestScope::Named { name: asked, .. } => {
-                name.strip_prefix(asked.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+                let rest = name.strip_prefix(asked.as_str());
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(self.results.separator))
             }
         };
         self.results.became(path, name, is_here, had_all_to_run).filter(|_| !self.changed.contains(path))
@@ -159,7 +184,8 @@ impl TestRun {
             "These are not all results. The output may say why."
         };
         let cut_off = self.is_cut_off.then(|| cut_off.into());
-        [outdated, cut_off, left_out, uncounted].into_iter().flatten().collect()
+        let others = self.others().filter(|_| !self.how.is_empty()).map(String::from);
+        [outdated, cut_off, others, left_out, uncounted].into_iter().flatten().collect()
     }
 
     /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended. It remembers that Cargo has made
@@ -299,7 +325,7 @@ impl Workspace {
                 left_out,
                 command: None,
                 exit: None,
-                results: TestResults::default(),
+                results: TestResults::new(runner),
                 how: String::new(),
                 is_cut_off: false,
                 files: Started::nothing(),

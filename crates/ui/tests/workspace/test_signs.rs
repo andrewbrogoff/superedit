@@ -8,8 +8,8 @@ use gpui::{ClipboardItem, Keystroke, Modifiers, MouseButton, point, px, size};
 use proptest::prelude::*;
 use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
-const HERE: &str = "ctrl-shift-f10";
-const NO_TEST: &str = "notice:There is no test of Python here. The names of files with tests are like test_prices.py. Shift+F10 runs all tests.";
+pub const HERE: &str = "ctrl-shift-f10";
+const NO_TEST: &str = "notice:There is no test of Python or JavaScript here. The names of Python’s files with tests are like test_prices.py. Shift+F10 runs all tests.";
 
 const TESTS: &str = "\
 import pytest
@@ -54,7 +54,7 @@ const SIGNS: [&str; 8] = [
     "test_last",
 ];
 
-fn open(name: &str, text: &str) -> (Fake, Screen) {
+pub fn open(name: &str, text: &str) -> (Fake, Screen) {
     let fake = Fake::with_files(&[(name, text), ("other.py", "one\n")]);
     let mut screen = fake.open(&empty_folder("test-signs"));
     screen.cx.simulate_resize(size(px(1200.0), px(1200.0))); // All signs are in view, also above the panel.
@@ -86,17 +86,21 @@ fn named(name: &str) -> TestScope {
 /// The part of the tests that was asked for last. The request is answered, so they run.
 #[track_caller]
 fn asked(fake: &Fake, screen: &mut Screen) -> TestScope {
+    asked_of(TestRunner::Pytest, fake, screen)
+}
+
+#[track_caller]
+pub fn asked_of(runner: TestRunner, fake: &Fake, screen: &mut Screen) -> TestScope {
     fake.work(screen);
-    let [DebugRequest::RunTests(TestRunner::Pytest, scope)] = &fake.debugging()[..] else {
-        panic!("{:?}", fake.debugging())
-    };
+    let [DebugRequest::RunTests(asked, scope)] = &fake.debugging()[..] else { panic!("{:?}", fake.debugging()) };
+    assert_eq!(*asked, runner);
     fake.say(Event::DebugStarted { pid: Some(7) }, screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), screen);
     scope.clone()
 }
 
 /// Tells how the tests ended that run now.
-fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
+pub fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
     let mut news = vec![TestNews::Found(results.len() as u32)];
     news.extend(results);
     news.push(TestNews::End);
@@ -105,7 +109,7 @@ fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
 }
 
 /// The names of the signs, as screen readers say them, from top to bottom.
-fn signs(screen: &mut Screen) -> Vec<String> {
+pub fn signs(screen: &mut Screen) -> Vec<String> {
     let names = hears(screen, "Button").into_iter().map(|aria| aria["label"].as_str().unwrap().to_owned());
     let mut signs: Vec<_> = names
         .filter(|name| name.strip_prefix("Run ").is_some_and(|name| name.to_lowercase().starts_with(['t', 'p'])))
@@ -494,10 +498,7 @@ fn the_panel_runs_again_what_is_chosen() {
     screen.click("button:Run again: All tests");
     start(&mut screen);
     screen.click("test:right: passed, 12 ms").press(HERE);
-    assert!(
-        fake.debugging().is_empty()
-            && screen.sees("notice:For Cargo and Node, superedit can only run all tests so far.")
-    );
+    assert!(fake.debugging().is_empty() && screen.sees("notice:For Cargo, superedit can only run all tests so far."));
 }
 
 #[test]

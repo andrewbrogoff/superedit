@@ -462,6 +462,34 @@ fn a_part_of_the_tests_runs_with_pytest() {
     story.end();
 }
 
+/// A suite of Node from its sign, a test in it with the key, and one whose name only a run can tell.
+#[test]
+fn a_part_of_the_tests_runs_with_node() {
+    let version = Command::new("node").arg("--version").output().map(|output| output.stdout).unwrap_or_default();
+    let version = String::from_utf8(version).unwrap();
+    let major = version.trim_start_matches('v').split('.').next().and_then(|major| major.parse::<u32>().ok());
+    if major.is_none_or(|major| major < 24) {
+        return; // Not everybody has it, and an older one may not tell its results.
+    }
+    let folder = empty_folder("javascript");
+    let code = "const { describe, it, test } = require('node:test');\ntest('total', () => {});\n\
+        describe('prices (in $)', () => {\n    it('total', () => {});\n    it('of [1]', () => { throw Error('no'); });\n});\n\
+        test('to ' + 1, () => {});\n";
+    fs::write(folder.join("[shop].test.js"), code).unwrap();
+    let mut story = Story::open(folder, empty_folder("state"), "Trust");
+    story.sees("tree:[shop].test.js").screen.double_click("tree:[shop].test.js");
+    story.sees("button:Run prices (in $)").screen.click("button:Run prices (in $)");
+    story.sees("button:prices (in $): 1 failed, 1 passed. Run again").sees("cross before all");
+    assert!(story.screen.sees("button:Run total"), "only what ran has a result");
+
+    story.screen.press("down down down ctrl-shift-f10");
+    story.sees("tick before all").sees("button:prices (in $) > total: passed. Run again");
+    assert!(story.screen.sees("button:Run prices (in $) > of [1]") && story.screen.sees("button:Run total"));
+    story.screen.press("down down down ctrl-shift-f10").click("button:Run the whole file");
+    story.sees("button:total: passed. Run again").sees("test:[shop].test.js: 1 failed, 3 passed");
+    story.end();
+}
+
 /// Two packages of Rust, and what Cargo itself says about them.
 #[test]
 fn the_tests_of_cargo_are_listed() {
