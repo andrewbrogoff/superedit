@@ -12,8 +12,8 @@ exclude_re = [
     'crates/ui/src/lib\.rs.*(replace run with|in run$|show_code)',
     # Only `run` asks for the real screens. What is done with them is tested with screens that are made up.
     'replace Monitor::all',
-    # Two of these are only for Windows, and the breaks are tried on Linux. The third prints, which `app` tests.
-    'show_first_panic|show_if_there_is_no_terminal|tell_without_window',
+    # Three of these are only for Windows, and the breaks are tried on Linux. The last one prints, which `app` tests.
+    'run_terminal|show_first_panic|show_if_there_is_no_terminal|tell_without_window',
     'Editor::is_coloured',
     'Tree::is_listed',
     # The window of the tests is drawn after each change, so no click can meet a list that is not drawn yet.
