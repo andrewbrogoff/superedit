@@ -427,7 +427,8 @@ impl Highlighter {
     }
 }
 
-/// So many of the nodes around a word are searched. One of them can give the word its colour, such as a long comment.
+/// How many of the nodes around one in view are searched too. A rule can begin a few nodes further out than what it colours. And one far
+/// around can give everything inside of it a colour, such as an attribute of Rust with many brackets. So this is more than anybody nests.
 const AROUND: usize = 100;
 
 /// Finds the nodes in which a part of the document must be searched for colours, and how far down in each a rule may begin to match.
@@ -438,32 +439,36 @@ const AROUND: usize = 100;
 fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, Option<u32>)> {
     let has_all = |node: Node| node.start_byte() <= part.start && part.end <= node.end_byte();
     let mut found = Vec::new();
+    // The larger nodes around the cursor, and whether they are near something in view.
+    let mut around: Vec<(Node, bool)> = Vec::new();
+    let mark =
+        |around: &mut Vec<(Node, bool)>| around.iter_mut().rev().take(AROUND).for_each(|(_, is_near)| *is_near = true);
     let mut cursor = tree.walk();
-    let mut depth = 0;
     'nodes: loop {
         let node = cursor.node();
         if part.start <= node.end_byte() && node.start_byte() <= part.end {
             // The quick way to the first child can fail. Then there is a plain search.
-            let is_opened =
-                node.byte_range().len() > part.len() && cursor.goto_first_child_for_byte(part.start).is_some();
-            found.push((depth, node, is_opened.then_some(0)));
-            if is_opened {
-                depth += 1;
+            if node.byte_range().len() > part.len() && cursor.goto_first_child_for_byte(part.start).is_some() {
+                around.push((node, false));
                 continue;
             }
+            found.push((node, None));
+            mark(&mut around);
         }
         while !cursor.goto_next_sibling() || part.end <= cursor.node().start_byte() {
-            // Behind a node with all of the part in it, there is nothing more of it. The way up can be long.
-            if !cursor.goto_parent() || has_all(cursor.node()) {
+            if !cursor.goto_parent() {
                 break 'nodes;
             }
-            depth -= 1;
+            // Behind a node with all of the part in it, there is nothing more of it. The way up can be long.
+            if has_all(cursor.node()) {
+                mark(&mut around);
+                break 'nodes;
+            }
+            found.extend(around.pop().filter(|(_, is_near)| *is_near).map(|(node, _)| (node, Some(0))));
         }
     }
-    // Leaves out a node if each of the next ones is inside of the one before.
-    let is_far = |index: usize| found.get(index + AROUND).is_some_and(|(depth, ..)| *depth == found[index].0 + AROUND);
-    let near = found.iter().enumerate().filter(|(index, _)| !is_far(*index));
-    near.map(|(_, (_, node, start))| (*node, *start)).collect()
+    found.extend(around.into_iter().filter(|(_, is_near)| *is_near).map(|(node, _)| (node, Some(0))));
+    found
 }
 
 /// Finds the nodes of a kind that reach into a part of the document or up to it, without those inside of others, from top to bottom.
