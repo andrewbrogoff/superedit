@@ -230,6 +230,17 @@ impl Window {
         assert!(pieces <= 16 && bytes <= 256 << 10, "{pieces} pieces with {bytes} bytes");
     }
 
+    /// Whatever the threads of the backend wait for is interrupted, as by the news that some program has ended. That is no reason to give up.
+    /// Only Linux lets us choose the thread.
+    #[cfg(unix)]
+    fn interrupt(&self) {
+        #[cfg(target_os = "linux")]
+        for thread in fs::read_dir(format!("/proc/{}/task", self.backend.id())).unwrap() {
+            // It can be gone by now.
+            let _ = Command::new("kill").args(["-s", "CHLD"]).arg(thread.unwrap().file_name()).status();
+        }
+    }
+
     /// Whether the shell of the last start got to its first line.
     #[cfg(unix)]
     fn has_run(&self) -> bool {
@@ -454,18 +465,18 @@ fn job_after_the_shell() {
 #[cfg(unix)]
 fn never_registered() {
     let mut window = Window::open("never-registered");
-    let mut wait = || {
-        let (id, _) = window.begin();
-        let start = Instant::now();
-        let reason = "the window did not register the terminal in ten seconds".to_string();
-        assert_eq!(window.interface.answer(id), Err(Failure::Failed(reason.clone())));
-        let time = start.elapsed();
-        assert_eq!(window.finish(id), (None, reason));
-        assert!(!window.has_run());
-        time
-    };
-    // The starter ends first. If the ten seconds began again then, this would take twenty every time. A busy computer is not always so slow.
-    assert!((0..3).any(|_| wait() < Duration::from_secs(19)));
+    let (id, _) = window.begin();
+    let start = Instant::now();
+    // The ten seconds must not begin again each time, or they would never end.
+    while !window.interface.is_answered(id) {
+        assert!(start.elapsed() < PATIENCE);
+        window.interrupt();
+        thread::sleep(Duration::from_millis(100));
+    }
+    let reason = "the window did not register the terminal in ten seconds".to_string();
+    assert_eq!(window.interface.answer(id), Err(Failure::Failed(reason.clone())));
+    assert_eq!(window.finish(id), (None, reason));
+    assert!(!window.has_run());
     window.close();
 }
 
@@ -573,16 +584,13 @@ fn link_in_place_of_the_folder() {
 }
 
 /// Input that comes before the shell takes any is left out, or it would pile up while a start is slow.
+/// macOS also takes a stopped program for one that has ended, unless it is asked again.
 #[cfg(unix)]
 fn too_early() {
     let mut window = Window::open("too-early");
     let (id, leader) = window.begin();
     let signal = |name, to: &str| assert!(Command::new("kill").args(["-s", name, to]).status().unwrap().success());
-    // The news that some program has ended can reach the thread that waits for the window. That is no reason to give up.
-    #[cfg(target_os = "linux")]
-    for thread in fs::read_dir(format!("/proc/{}/task", window.backend.id())).unwrap() {
-        signal("CHLD", thread.unwrap().file_name().to_str().unwrap());
-    }
+    window.interrupt();
     signal("STOP", &leader.to_string());
     window.tell(id, TerminalAction::Registered);
     window.tell(id, TerminalAction::Input(b"exit 9\n".to_vec()));
