@@ -173,7 +173,8 @@ Paths are absolute UTF-8 strings. A frame is a little-endian `u32` length then J
 ```rust
 pub struct Stamp(u64);                               // FNV-1a of the content; detects change, not attackers
 impl Stamp { pub fn of(bytes: &[u8]) -> Self; }
-impl Stamp { pub fn of_file(path: &Path, bytes: &[u8]) -> Self; } // behind a link: also of the real place, so a save cannot go elsewhere
+pub struct RealPlace { pub path: PathBuf, .. }       // where a file is without links, found once: read and write there
+impl Stamp { pub fn of_file(place: &RealPlace, bytes: &[u8]) -> Self; } // behind a link: also of the real place, so a save cannot go elsewhere
 pub struct Snapshot { pub path: String, pub version: u64, pub text: String }
 pub enum ToBackend {
     Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request },

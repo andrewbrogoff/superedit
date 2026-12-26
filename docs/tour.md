@@ -751,13 +751,17 @@ This part is in the window's process.
    chooses in the dialog that `ask_for_path` in [`workspace`](../crates/ui/src/workspace.rs) opens. While that is open, no second one opens for the
    same document, and it is not saved. If the backend has not answered after a second, a line in the window says that saving takes long.
 2. The backend saves on a thread of its own, so a save waits only for other saves, and not until a large folder was read.
-   [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
-   when the interface repeats a save because the backend died before it answered.
+   [`save`](../crates/backend/src/save.rs) follows links to the real file, once: `RealPlace::of` finds it, and all that follows works there.
+   If that file already holds the text, there is nothing to do. This happens when the interface repeats a save because the backend
+   died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
    A file that has grown too large is an error, because its stamp covers only the start. `Stamp::of_file` in
    [`stamp`](../crates/protocol/src/stamp.rs) makes the stamp, here and wherever else a file is read: from its content, and from its real
    place too if the file is a link or a folder on the way to it is one. So a file that became a link to another file with the same
    text has changed. The window hears of it, and a save that did not know it is a conflict and not a change to that other file.
+   Every reader finds the real place first, reads there and makes the stamp of that place, and the save does the same with what it
+   writes. Nobody looks up the path a second time, so a link that turns in that moment cannot give a file the stamp of another one:
+   the next save finds another place than its stamp names, and is a conflict.
 4. Otherwise it writes the text to a temporary file beside the real one, with the same group and permissions.
 5. It looks at the file once more, as in steps 2 and 3. Then the temporary file takes the real one's name in one step. Whoever looks sees the old file or the
    new one, never a mix.

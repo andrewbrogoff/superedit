@@ -7,7 +7,7 @@ use protocol::{Entry, Failure, Request, Response, Stamp};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
-use support::{Interface, empty_folder, names_in, save_request, saved, stamp, text_of};
+use support::{Interface, empty_folder, names_in, save_request, saved, stamp, stamp_at, text_of};
 
 fn read(interface: &mut Interface, path: &Path) -> Result<Response, Failure> {
     interface.ask(Request::ReadFile { path: text_of(path) })
@@ -25,7 +25,7 @@ fn save_while_blocked<B>(file: &Path, block: impl Fn() -> B, end_block: impl Fn(
     // A save may give up after a second. If this machine is so slow that it did, the test starts again.
     for _ in 0..10 {
         fs::write(file, "a").unwrap();
-        let expected = Stamp::of_file(file, b"a");
+        let expected = stamp_at(file, "a");
         let blocker = block();
         let start = Instant::now();
         let id = interface.request(save_request(file, "b", Some(expected)));
@@ -329,7 +329,7 @@ mod unix {
         };
 
         // The stamp that a save gives back is the one for the next save, as the stamp is that reading the file gives.
-        let after = save("link", "new", Some(Stamp::of_file(&folder.join("link"), b"old")));
+        let after = save("link", "new", Some(stamp_at(&folder.join("link"), "old")));
         save("link", "newer", after);
         assert_eq!(fs::read_to_string(folder.join("real/file.txt")).unwrap(), "newer");
         assert!(folder.join("link").is_symlink() && folder.join("linked-folder").is_symlink());
@@ -456,6 +456,41 @@ mod unix {
         fs::write(&file, "").unwrap();
         assert_eq!(save_while_closed(&file, || set_mode(&file, 0o600)), saved("b"));
         assert_eq!(fs::metadata(&file).unwrap().mode() & 0o777, 0o600);
+    }
+
+    /// The stamp of a save names the file that was written. Here another program turns the link as soon as the text is there,
+    /// to a file that holds the same. A stamp for which the save looks at the path again would name that one, and the next
+    /// save would change it without a question.
+    #[test]
+    fn a_link_that_turns_right_after_a_save_makes_the_next_save_a_conflict() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let folder = empty_folder("turning-link");
+        let (mut interface, _end) = Interface::with_backend();
+        for round in 0..20 {
+            let name = |part: &str| folder.join(format!("{part}-{round}"));
+            let (seen, other, link) = (name("seen"), name("other"), name("link"));
+            fs::write(&seen, "old").unwrap();
+            fs::write(&other, "new").unwrap();
+            symlink(&seen, &link).unwrap();
+            let (read, written) = (stamp_at(&link, "old"), stamp_at(&link, "new"));
+            let is_over = AtomicBool::new(false);
+            let answer = thread::scope(|scope| {
+                scope.spawn(|| {
+                    // Not for ever, so that a save that fails ends the test.
+                    while fs::read(&seen).unwrap_or_default() != b"new" && !is_over.load(Ordering::Relaxed) {
+                        std::hint::spin_loop();
+                    }
+                    symlink(&other, name("turned")).unwrap();
+                    fs::rename(name("turned"), &link).unwrap();
+                });
+                let answer = interface.save(&link, "new", Some(read));
+                is_over.store(true, Ordering::Relaxed);
+                answer
+            });
+            assert_eq!(answer, Ok(Response::Saved { version: 7, stamp: written }), "round {round}");
+            assert_eq!(interface.save(&link, "newest", Some(written)), Err(Failure::Conflict), "round {round}");
+            assert_eq!(fs::read_to_string(&other).unwrap(), "new");
+        }
     }
 
     /// Each try looks at the link again. The file it leads to by now is not the one that the user has seen, even with the same text.

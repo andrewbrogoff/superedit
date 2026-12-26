@@ -18,6 +18,7 @@ fn matches_the_published_fnv_1a_values() {
 #[cfg(unix)]
 #[test]
 fn the_stamp_of_a_file_behind_a_link_says_where_the_file_really_is() {
+    use protocol::RealPlace;
     use std::os::unix::fs::symlink;
     use std::{fs, path::Path};
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stamp");
@@ -28,7 +29,8 @@ fn the_stamp_of_a_file_behind_a_link_says_where_the_file_really_is() {
         fs::write(folder.join(name), "same").unwrap();
     }
     symlink("real", folder.join("linked")).unwrap();
-    let of = |name: &str| Stamp::of_file(&folder.join(name), b"same");
+    let place = |name: &str| RealPlace::of(&folder.join(name));
+    let of = |name: &str| Stamp::of_file(&place(name).unwrap(), b"same");
     let link_to = |target: &str| {
         let _ = fs::remove_file(folder.join("link"));
         symlink(target, folder.join("link")).unwrap();
@@ -36,9 +38,15 @@ fn the_stamp_of_a_file_behind_a_link_says_where_the_file_really_is() {
     };
     // Without a link, also for a file that is not there yet, it is the stamp of the content, as it always was.
     assert_eq!([of("one"), of("two"), of("real/one"), of("new")], [Stamp::of(b"same"); 4]);
-    let places = [link_to("one"), link_to("two"), link_to("gone"), of("linked/one"), of("one")];
+    let places = [link_to("one"), link_to("two"), of("linked/one"), of("linked/new"), of("one")];
     for (index, place) in places.iter().enumerate() {
         assert!(!places[..index].contains(place), "the place {index} has the stamp of another one");
     }
     assert_eq!(link_to("one"), places[0], "the same place is the same stamp");
+    // The place is where to read and write, and a link that leads nowhere has none.
+    assert_eq!(place("link").unwrap().path, folder.join("one"));
+    assert_eq!(place("linked/new").unwrap().path, folder.join("real/new"));
+    let _ = fs::remove_file(folder.join("link"));
+    symlink("gone", folder.join("link")).unwrap();
+    assert_eq!(place("link").unwrap_err().kind(), std::io::ErrorKind::NotFound);
 }

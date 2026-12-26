@@ -5,7 +5,7 @@
 //!
 //! Before a rename, [`KnownFiles::look`] finds what the watcher has not reported yet.
 
-use crate::files::read_start;
+use crate::files::read_with_stamp;
 use crate::watch::is_ignored;
 use protocol::Stamp;
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,8 +44,8 @@ impl Known {
     /// look finds a difference.
     fn read(path: &Path) -> Option<Self> {
         let state = state_of(path)?;
-        let whole = read_start(path).ok().filter(|bytes| bytes.len() <= MAX_BYTES);
-        Some(Self { state, stamp: whole.map(|bytes| Stamp::of_file(path, &bytes)) })
+        let whole = read_with_stamp(path).ok().filter(|(bytes, _)| bytes.len() <= MAX_BYTES);
+        Some(Self { state, stamp: whole.map(|(_, stamp)| stamp) })
     }
 }
 
