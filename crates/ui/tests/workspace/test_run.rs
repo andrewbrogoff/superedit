@@ -231,6 +231,12 @@ fn a_change_during_the_run_makes_the_result_out_of_date() {
         ("Cargo.toml", Some("two"), true),
         // Cargo makes its folder under another name first.
         ("targetAbC123", None, false),
+        // pytest does the same. Windows and macOS tell of the files in such a folder too, and they can still be there then.
+        ("targetAbC123/CACHEDIR.TAG", None, false),
+        ("targetAbC123/CACHEDIR.TAG", Some(""), false),
+        ("pytest-cache-files-abc/README.md", None, false),
+        ("pytest-cache-files-abc/README.md", Some(""), false),
+        ("src/gone/a.rs", None, true),
         ("Cargo.lock", Some(""), false),
         ("src/.lib.rs.superedit-0", None, false),
         ("src/__pycache__/a.pyc", Some(""), false),
