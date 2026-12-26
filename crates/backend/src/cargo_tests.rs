@@ -11,6 +11,12 @@ use std::path::{Path, PathBuf};
 use std::str::Lines;
 
 const MAX_LINE: usize = 1 << 20;
+const MAX_NAME: usize = 4 << 10;
+const MAX_MESSAGE: usize = 16 << 10;
+const MAX_GROUP: usize = 256;
+pub(super) const BATCH: usize = 500;
+// JSON can escape each byte as six. Leave room for the ellipsis, field names and envelope too.
+const _: () = assert!(BATCH * (6 * (MAX_GROUP + MAX_NAME + MAX_MESSAGE + 3) + 256) <= protocol::MAX_MESSAGE_BYTES);
 
 /// The part that could be checked, even if another target used a different harness.
 #[derive(Debug, Default)]
@@ -48,6 +54,7 @@ pub struct CargoTests {
 struct Target {
     group: String,
     documentation: bool,
+    failed: bool,
     in_failure: bool,
     text: String,
 }
@@ -167,11 +174,15 @@ impl CargoTests {
         let line = text.trim_end();
         // A test can itself have run Cargo. Ignore its headings until the FAILED summary.
         if let Some(target) = &mut self.current {
-            if line == "failures:" {
+            if line.starts_with("test ") && line.ends_with(" ... FAILED") {
+                target.failed = true;
+            }
+            if target.failed && line == "failures:" {
                 target.in_failure = true;
             }
             if target.in_failure {
                 target.in_failure = !line.starts_with("test result: FAILED.");
+                target.failed = target.in_failure;
                 target.text.push_str(text);
                 return;
             }
@@ -196,7 +207,13 @@ impl CargoTests {
         };
         self.end_target(completed);
         if let Some(group) = group {
-            self.current = Some(Target { group, documentation: doc.is_some(), in_failure: false, text: String::new() });
+            self.current = Some(Target {
+                group,
+                documentation: doc.is_some(),
+                failed: false,
+                in_failure: false,
+                text: String::new(),
+            });
         } else {
             self.report.unchecked.push(line.trim_start().into());
         }
@@ -206,7 +223,14 @@ impl CargoTests {
         let Some(target) = self.current.take() else { return };
         let start = self.report.results.len();
         if target.parse(&mut self.report.results).is_some() {
-            completed(&self.report.results[start..]);
+            let results = &mut self.report.results[start..];
+            for result in results.iter_mut() {
+                let message = &mut result.message;
+                if message.len() > MAX_MESSAGE {
+                    *message = format!("{}…", &message[..message.floor_char_boundary(MAX_MESSAGE)]);
+                }
+            }
+            completed(results);
             self.report.complete = true;
         } else {
             self.report.results.truncate(start);
@@ -270,16 +294,23 @@ impl Target {
         let mut failures = HashMap::new();
         for _ in 0..count {
             // Slow-test warnings and output from child processes can fall between the rows.
-            let (name, state) = lines
+            let row = lines
                 .by_ref()
-                .take_while(|line| *line != "failures:")
-                .find_map(|line| line.strip_prefix("test ")?.split_once(" ... "))?;
+                .take_while(|line| failures.is_empty() || *line != "failures:")
+                .find(|line| line.contains("test ") && line.contains(" ... "))?;
+            // Output without a newline can hide the real row behind a fake one.
+            let (name, state) = row.strip_prefix("test ")?.split_once(" ... ")?;
             // Warnings and failure headings omit the mode printed on the result line.
             let name = match name.rsplit_once(" - ") {
                 Some((name, "should panic" | "compile" | "compile fail")) => name,
                 _ => name,
             };
-            if name.is_empty() || !names.insert(name) || results.len() == 50_000 || self.group.len() > 256 {
+            if name.is_empty()
+                || name.len() > MAX_NAME
+                || !names.insert(name)
+                || results.len() == 50_000
+                || self.group.len() > MAX_GROUP
+            {
                 return None;
             }
             let outcome = match state {

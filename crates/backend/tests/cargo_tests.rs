@@ -16,6 +16,7 @@ fn run(folder: &Path) -> (Report, String) {
     let mut cargo = Command::new("cargo")
         .current_dir(folder)
         .env("CARGO_TARGET_DIR", folder.join("target"))
+        .env_remove("RUST_TEST_NOCAPTURE")
         .args(["test", "--workspace", "--no-fail-fast", "--color", "never", "--message-format=json-render-diagnostics"])
         .stdout(output.try_clone().unwrap())
         .stderr(output)
@@ -244,8 +245,9 @@ fn a_limit_does_not_stop_the_output() {
     let input = io::Read::chain(start.as_bytes(), end.as_bytes());
     assert!(read(input, |_| {}, |_| {}).finish(Some(0)).passed());
     for (length, counted) in [(long.len() - 1, true), (long.len(), false)] {
-        let row = format!("test {} ... ok", &long["test  ... ok".len()..length]);
-        let block = PASS.replace("test one ... ok", &row);
+        let row = format!("test one ... ignored, {}", &long["test one ... ignored, ".len()..length]);
+        let block =
+            PASS.replace("test one ... ok", &row).replace("1 passed", "0 passed").replace("0 ignored", "1 ignored");
         assert_eq!(parse(&format!("{ARTIFACT}{block}"), Some(0)).complete, counted);
     }
 }
@@ -587,4 +589,65 @@ fn a_successful_custom_harness_did_not_fail() {
         matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(row)] if row.outcome == NotCounted && row.name.is_empty()),
         "{news:?}"
     );
+}
+
+#[test]
+fn a_result_joined_to_child_output_cannot_be_replaced_by_a_fake() {
+    let text = format!(
+        "{ARTIFACT}running 2 tests
+test fake ... ok
+progresstest actual ... ok
+test other ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+"
+    );
+    let report = parse(&text, Some(0));
+    assert!(!report.complete && report.results.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_test_printing_failures_does_not_hide_the_rest_of_the_run() {
+    let lib = ARTIFACT.replace("\"unit\"", "\"unit\",\"doctest\":true").replace("[\"test\"]", "[\"lib\"]");
+    let noisy = PASS
+        .replace("1 test", "2 tests")
+        .replace("1 passed", "2 passed")
+        .replace("test one", "test quick ... ok\nfailures:\ntest one");
+    let report = parse(&format!("{lib}{noisy}   Doc-tests unit\n{PASS}"), Some(0));
+    assert!(report.passed() && report.results.len() == 3, "{report:?}");
+}
+
+#[test]
+fn even_a_failure_full_of_nuls_fits_on_the_pipe() {
+    let output = format!("{}\n", "\0".repeat(1_000_000)).repeat(12);
+    let text = format!("{ARTIFACT}{}", FAIL.replace("why", &output));
+    let mut sent = Vec::new();
+    let report = read(
+        text.as_bytes(),
+        |_| {},
+        |results| {
+            let news = results.iter().cloned().map(TestNews::Result).collect();
+            protocol::frame::write_frame(&mut sent, &protocol::ToUi::Event(Event::Tests(news))).unwrap();
+        },
+    )
+    .finish(Some(101));
+    assert!(report.complete);
+    let case = &report.results[0];
+    assert_eq!(case.outcome, Failed);
+    assert_eq!(case.message, format!("{}…", "\0".repeat(16 << 10)));
+    let frame = protocol::frame::read_frame(&mut &sent[..]).unwrap();
+    assert_eq!(frame, Some(protocol::ToUi::Event(Event::Tests(vec![TestNews::Result(case.clone())]))));
+}
+
+#[test]
+fn names_stay_whole_and_long_messages_end_on_a_character_boundary() {
+    let name = "x".repeat(4 << 10);
+    let long = format!("{name}x");
+    assert!(!parse(&format!("{ARTIFACT}{}", PASS.replace("one", &long)), Some(0)).complete);
+    let message = "a".repeat(16 << 10);
+    let exact = FAIL.replace("why", &message).replace("one", &name);
+    assert_eq!(parse(&format!("{ARTIFACT}{exact}"), Some(101)).results[0].message, message);
+    let prefix = &message[1..];
+    let split = FAIL.replace("why", &format!("{prefix}é"));
+    assert_eq!(parse(&format!("{ARTIFACT}{split}"), Some(101)).results[0].message, format!("{prefix}…"));
 }

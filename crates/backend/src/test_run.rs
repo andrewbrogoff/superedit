@@ -169,7 +169,7 @@ fn read_cargo(output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) 
         BufReader::new(output),
         |line| forward(Event::Output { text: line.into() }),
         |results| {
-            for cases in results.chunks(500) {
+            for cases in results.chunks(cargo_tests::BATCH) {
                 let mut news = vec![TestNews::Found(cases.len() as u32)];
                 news.extend(cases.iter().cloned().map(TestNews::Result));
                 forward(Event::Tests(news));
