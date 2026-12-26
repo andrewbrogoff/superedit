@@ -7,6 +7,7 @@
 use crate::files::read_start;
 use protocol::{Failure, Variables};
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
@@ -78,7 +79,11 @@ pub fn python(folder: &Path) -> Result<Environment, Failure> {
     let path = env::join_paths(programs.into_iter().chain(inherited.iter().flat_map(env::split_paths))).ok();
     let interpreter = Some(python.to_string_lossy().into_owned());
     let libraries = libraries(&place);
-    let variables = [(variable, place.into())].into_iter().chain(path.map(|path| ("PATH", path))).collect();
+    let mut variables: Variables =
+        [(variable, place.into())].into_iter().chain(path.map(|path| ("PATH", path))).collect();
+    if is_from_conda && env::var_os("VIRTUAL_ENV").is_some() {
+        variables.push(("VIRTUAL_ENV", OsString::new())); // An empty one counts as none. ty would look only there otherwise.
+    }
     Ok(Environment { interpreter, variables, settings, libraries })
 }
 

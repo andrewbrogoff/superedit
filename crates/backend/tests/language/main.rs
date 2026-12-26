@@ -847,14 +847,14 @@ fn a_rename_that_comes_with_the_first_text_starts_one_server() {
     assert_eq!(editor.end().len(), 2);
 }
 
-/// Checks what a new server was started with: the `.venv` of the open folder, or no environment.
+/// Checks what a new server was started with: the `.venv` of the open folder, or nothing else than superedit itself.
 fn check_start(editor: &Editor, ty: &mut Fake, has_environment: bool, text: &str) {
     let programs = editor.program("ty").parent().unwrap().to_owned();
     let expected = if has_environment {
         let path = env::join_paths([editor.python().parent().unwrap(), &programs]).unwrap();
         [Some(editor.path(".venv")), Some(path.into_string().unwrap()), None]
     } else {
-        [None, Some(text_of(&programs)), None]
+        [Some("relative".into()), Some(text_of(&programs)), None]
     };
     assert_eq!(ty.variables, expected);
     assert_eq!(ty.expect_text("textDocument/didOpen").1, text);
@@ -917,7 +917,7 @@ fn ty_gets_the_environment_of_the_folder_and_is_started_again_for_another_one() 
 /// The folder of all libraries in an environment.
 const LIBRARIES: &str = if cfg!(windows) { ".venv/Lib/site-packages" } else { ".venv/lib/python3.14/site-packages" };
 
-/// conda writes no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one.
+/// conda writes no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one. It must not get the one of superedit either.
 #[test]
 fn an_environment_of_conda_is_as_good_as_any() {
     let mut editor = Editor::trusted("conda", &["ty"]);
@@ -927,7 +927,7 @@ fn an_environment_of_conda_is_as_good_as_any() {
     editor.sync("a.py", 1, "text");
     let ty = editor.server("ty");
     let [virtual_env, path, prefix] = &ty.variables;
-    assert_eq!((virtual_env, prefix), (&None, &Some(editor.path(".venv"))));
+    assert_eq!((virtual_env, prefix), (&Some(String::new()), &Some(editor.path(".venv"))));
     let first = env::split_paths(path.as_ref().unwrap()).next().unwrap();
     assert_eq!(text_of(&first), text_of(Path::new(&editor.path(python)).parent().unwrap()));
 }

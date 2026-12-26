@@ -73,7 +73,8 @@ impl Editor {
 
         let (address, connections) = fake_servers();
         let (backend, interface) = start_backend(Some(&programs), |command| {
-            command.env("FAKE_SERVER_PORT", address.port().to_string());
+            // A relative name does not say which environment is meant, so it counts as none.
+            command.env("FAKE_SERVER_PORT", address.port().to_string()).env("VIRTUAL_ENV", "relative");
         });
         let editor = Self { interface, backend, place, folder, programs, address, connections, started: Vec::new() };
         servers.iter().for_each(|name| editor.install(name));
