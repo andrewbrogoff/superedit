@@ -21,6 +21,10 @@ fn main() -> std::process::ExitCode {
             println!("{:?}", backend::terminal::shell());
             std::process::ExitCode::SUCCESS
         }
+        [role, program, folder] if role == "--login" => {
+            pipe::login(program.to_str().unwrap(), folder.as_ref());
+            std::process::ExitCode::SUCCESS
+        }
         [role, folder] if role == "--deleted" => {
             unix::deleted(folder.as_ref());
             std::process::ExitCode::SUCCESS

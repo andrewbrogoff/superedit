@@ -55,21 +55,29 @@ pub fn for_server(
     }
 }
 
-/// What the user's shell gets in this folder. Nothing here can refuse a terminal, because the user may need this very one to repair what
-/// is broken. The Rust of the project is left to rustup, which looks at its pin each time. A choice made here would count more, also after a
-/// change of the pin and in the next project the user goes to.
+/// What the user's shell gets in this folder: the variables, the folders that they put first on PATH, and why a broken Python environment
+/// is not among them. Nothing here can refuse a terminal, because the user may need this very one to repair what is broken. The Rust of
+/// the project is left to rustup, which looks at its pin each time. A choice made here would count more, also after a change of the pin
+/// and in the next project the user goes to.
 #[cfg_attr(windows, allow(dead_code, reason = "there is no terminal on Windows yet"))]
-pub fn for_terminal(folder: &Path) -> Variables {
-    let mut variables = python(folder).unwrap_or_default().variables;
-    if let Some(zig) = zig::for_terminal() {
-        // Behind the project's Python, which can be in the folder of this Zig too, and before the rest.
-        let inherited = env::var_os("PATH").unwrap_or_default();
-        let python = variables.iter().position(|(name, _)| *name == "PATH").map(|at| variables.remove(at).1);
-        let mut folders: Vec<_> = env::split_paths(python.as_ref().unwrap_or(&inherited)).collect();
-        folders.insert(folders.len() - env::split_paths(&inherited).count(), zig);
-        variables.extend(env::join_paths(folders).ok().or(python).map(|path| ("PATH", path)));
+pub fn for_terminal(folder: &Path) -> (Variables, Option<OsString>, Option<String>) {
+    let python = python(folder);
+    let left_out = if let Err(Failure::Failed(reason)) = &python { Some(reason.clone()) } else { None };
+    let mut variables = python.unwrap_or_default().variables;
+    let inherited = env::var_os("PATH");
+    let path = variables.iter().position(|(name, _)| *name == "PATH").map(|at| variables.remove(at).1);
+    let mut folders: Vec<_> = path.as_ref().or(inherited.as_ref()).into_iter().flat_map(env::split_paths).collect();
+    let mut chosen = folders.len() - inherited.iter().flat_map(env::split_paths).count();
+    // Behind the project's Python, which can be in the folder of this Zig too, and before the rest. One with a `:` cannot be on PATH.
+    if let Some(zig) = zig::for_terminal().filter(|zig| env::join_paths([zig]).is_ok()) {
+        folders.insert(chosen, zig);
+        chosen += 1;
     }
-    variables
+    let first = env::join_paths(&folders[..chosen]).ok().filter(|first| !first.is_empty());
+    if first.is_some() {
+        variables.extend(env::join_paths(folders).ok().map(|path| ("PATH", path)));
+    }
+    (variables, first, left_out)
 }
 
 impl Environment {

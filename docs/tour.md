@@ -488,8 +488,25 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
 
 `for_terminal` in [`environment`](../crates/backend/src/environment.rs) says what the shell gets: the folders of the project's Python and of the user's own Zig at
 the start of `PATH`. A broken Python environment is left out here, though a language server would refuse it,
-because the user may need this very shell to repair it. The user's own settings, such as `.bashrc`, are read after this and can put another Python first.
+because the user may need this very shell to repair it. `TerminalStarted` says why it was left out.
 The Rust of the project is left to rustup, which looks at its pin at each call. A choice in `RUSTUP_TOOLCHAIN` would also count after a change of the pin.
+
+The user's own settings, such as `.bashrc`, run when the shell starts and often put other folders in front: pyenv and conda do, and so does
+every login shell on a Mac. So [`keep_first`](../crates/backend/src/terminal/order.rs) has the shell put the project's folders first again
+after those settings, each of them once. It adds no prompt, hook, alias or history.
+
+- bash starts with `--rcfile` and a file of ours, which reads `~/.bashrc` and then orders the folders. On a Mac the shell of a terminal is a
+  login shell, and a login bash reads no file of ours. So it starts as a plain one, and our file reads `/etc/profile` and the first of
+  `~/.bash_profile`, `~/.bash_login` and `~/.profile`. Two things differ: `shopt login_shell` says `off`, and `~/.bash_logout` is not read at the end.
+- zsh finds our `.zshenv` through `ZDOTDIR`. That file gives `ZDOTDIR` back at once and reads the user's `.zshenv`. zsh reads all later files
+  itself, so its history and completion files stay where they were. `sched` orders the folders once, just before the first prompt.
+- fish gets the same as a command, with `-C`.
+
+Our files lie in the folder `superedit-` with the user's number, in `XDG_RUNTIME_DIR` or else where temporary files go. Nobody else may be
+able to change that folder, or another user could put commands for the shell there. If it is not so, or a file cannot be written, the shell
+starts without our part. Any other shell, such as nu or tcsh, starts as it always did, and then the user's settings decide the order.
+They also decide it in a shell that is started inside the first one or in its place, and when a tool sets `PATH` before each prompt, as direnv does.
+A project without tools of its own changes nothing in how the shell starts.
 
 1. `start` checks that the folder is inside the project and holds it open. The child enters it, checks its name and
    file number, turns off echo and says it is ready. The worker gives the session number to `register`.

@@ -2,7 +2,7 @@
 //! terminal, even when neither side of its pseudo terminal has any room left.
 
 use super::flow::{Flow, MOST_IN_PIECE};
-use super::{Activity, Launch, Terminal, WindowSize, can_read, shell, start};
+use super::{Activity, Launch, Terminal, WindowSize, can_read, keep_first, shell, start};
 use crate::environment;
 use protocol::{Event, Failure, MOST_TERMINAL_INPUT, Response, TerminalAction, TerminalSize, ToUi};
 use std::collections::{HashMap, VecDeque};
@@ -71,9 +71,9 @@ impl Terminals {
         thread::spawn(move || {
             let started = control.start_shell(&folder, size);
             let result = match &started {
-                Ok((shell, _)) => {
+                Ok((response, _)) => {
                     control.shared.takes_input.store(true, Relaxed);
-                    Ok(Response::TerminalStarted { shell: shell.clone() })
+                    Ok(response.clone())
                 }
                 Err(error) => Err(Failure::Failed(error.to_string())),
             };
@@ -184,17 +184,21 @@ impl Worker {
 }
 
 impl Control {
-    fn start_shell(&mut self, folder: &Path, size: TerminalSize) -> io::Result<(String, Terminal)> {
-        let shell = shell()?;
+    fn start_shell(&mut self, folder: &Path, size: TerminalSize) -> io::Result<(Response, Terminal)> {
+        let mut shell = shell()?;
         let program = shell.program.clone();
-        let changes = environment::for_terminal(folder)
-            .into_iter()
-            .filter_map(|(name, value)| Some((name.into(), Some(value.into_string().ok()?))));
+        let (variables, first, left_out) = environment::for_terminal(folder);
+        let changes =
+            variables.into_iter().filter_map(|(name, value)| Some((name.into(), Some(value.into_string().ok()?))));
+        let mut changes = changes.collect();
+        if let Some(first) = first.and_then(|first| first.into_string().ok()) {
+            // If no file of ours can be made, the shell starts all the same, and its settings decide the order as they always did.
+            let _ = keep_first(&mut shell, &mut changes, first);
+        }
         let cancelled = self.cancelled();
         let register = |leader| self.register(leader);
-        let terminal =
-            start(folder, folder, Launch::Shell(shell), changes.collect(), cells(size), register, &cancelled)?;
-        Ok((program, terminal))
+        let terminal = start(folder, folder, Launch::Shell(shell), changes, cells(size), register, &cancelled)?;
+        Ok((Response::TerminalStarted { shell: program, left_out }, terminal))
     }
 
     /// For the `cancelled` of `start`.

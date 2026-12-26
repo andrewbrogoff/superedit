@@ -3,6 +3,7 @@
 
 mod control;
 mod flow;
+mod order;
 mod process;
 mod session;
 mod unix;
@@ -10,6 +11,7 @@ mod unix;
 pub use alacritty_terminal::event::WindowSize;
 pub use control::{Control, Terminals};
 pub use flow::{Flow, MOST_IN_PIECE};
+pub use order::keep_first;
 pub use session::{SWEEP, Session, end_sessions};
 pub use unix::{Activity, Terminal};
 
