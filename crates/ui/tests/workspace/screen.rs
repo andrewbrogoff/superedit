@@ -148,8 +148,10 @@ impl Screen {
         let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
         self.cx.update(|window, cx| {
             window.dispatch_keystroke(key, cx);
-            // GPUI draws only after everything that waits is done, and this comes right after the key.
-            window.defer(cx, move |window, cx| click_at(position, window, cx));
+            // GPUI draws only after everything that waits is done, and this comes right after the key and what the key leads to.
+            window.defer(cx, move |window, cx| {
+                window.defer(cx, move |window, cx| click_at(position, window, cx));
+            });
         });
         self.cx.run_until_parked();
     }

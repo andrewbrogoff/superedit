@@ -17,6 +17,7 @@ use crate::keys::{self, Delete, Move};
 use crate::mouse::Drag;
 use crate::problems::{Mark, hints};
 use crate::theme::theme;
+use crate::workspace::Goal;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
     ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, WeakFocusHandle, Window, div,
@@ -316,6 +317,15 @@ impl Editor {
             self.top = f64::from(self.line_of(offset)) - LINES_ABOVE;
         }
         self.moved(cx);
+    }
+
+    pub(crate) fn go_to_place(&mut self, place: Goal, cx: &mut Context<Self>) {
+        let offset = match place {
+            Goal::Point(point) => self.document.offset(point),
+            Goal::Offset(offset) => self.document.point(offset).map(|_| offset),
+            Goal::Shown { line, column } => Some(self.shown_place(line, column)),
+        };
+        self.go_to(offset.unwrap_or(self.document.len()), cx);
     }
 
     fn move_carets(&mut self, action: &Move, _: &mut Window, cx: &mut Context<Self>) {

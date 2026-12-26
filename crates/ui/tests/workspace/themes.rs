@@ -266,6 +266,12 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     window.is_easy_to_read(&["measure", "scale", "fn(Shape)"]);
     window.press("escape end shift-f6");
     window.is_easy_to_read(&["New name"]);
+    window.press("ctrl-e");
+    window.is_easy_to_read(&["A part of the path"]);
+    window.press("l");
+    window.is_easy_to_read(&["lib.rs", "src"]);
+    window.press("x");
+    window.is_easy_to_read(&["No file fits"]);
 
     let mut window = Window::open(choice);
     window.trust();

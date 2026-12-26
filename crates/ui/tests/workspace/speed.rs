@@ -115,6 +115,31 @@ fn a_hundred_thousand_lines_are_typed_and_saved_in_time() {
     assert!(is_in_time("100,000 lines", false));
 }
 
+/// The time from a key in the box to the list that it leads to. All paths fit all these keys, and that is the most work.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn a_hundred_thousand_files_are_searched_in_time() {
+    let name =
+        |number| format!("packages/module-{}/source/components/é/IntersectionObserver{number}.test.tsx", number / 40);
+    let paths: Vec<_> = (0..100_000).map(name).collect();
+    let fake = Fake::with_files(&[("a", "")]);
+    fake.state().disk.extend(paths.iter().map(|name| (path(name), String::new())));
+    let mut opened = open(&fake, &empty_folder("speed"));
+    time_of(&["ctrl-e"], &fake, &mut opened);
+    let mut slowest = Duration::ZERO;
+    for key in ["s", "\\", "c", "o", "m", "p", "é", "o", "b", "s", "e", "r", "v", "e", "r"] {
+        let (cx, window) = &mut opened;
+        let start = Instant::now();
+        cx.update_window(*window, |_, window, cx| window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(*window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        println!("{key}: {:?}", start.elapsed());
+        slowest = slowest.max(start.elapsed());
+    }
+    assert!(slowest < LONGEST, "{slowest:?}");
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "needs a quiet computer and a release build"]

@@ -25,8 +25,8 @@ use text::Selection;
 
 /// The largest size of a list, if there is enough room for it.
 const WIDTH: Pixels = px(460.0);
-const ROW: Pixels = px(24.0);
-const MOST_ROWS: usize = 10;
+pub(crate) const ROW: Pixels = px(24.0);
+pub(crate) const MOST_ROWS: usize = 10;
 /// Between the text of a line and what else is known about it.
 const GAP: Pixels = px(16.0);
 
@@ -278,27 +278,10 @@ impl Workspace {
     }
 
     fn render_popup_row(&self, index: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let theme = theme(cx);
         let popup = self.popup.as_ref()?;
         let (label, detail) = popup.row(index)?;
-        let is_chosen = index == popup.chosen;
         let id = popup.id(index)?;
-        let row = choosable(div().id(id.clone()), is_chosen, cx)
-            .debug_selector(|| format!("{}:{label}:{detail}", if is_chosen { "chosen" } else { "choice" }))
-            .role(Role::ListBoxOption)
-            .aria_label(format!("{label} {detail}"))
-            .aria_selected(is_chosen)
-            .w_full()
-            .h(ROW)
-            .px_2()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(GAP)
-            .rounded_sm()
-            .cursor_pointer()
-            .child(div().flex_none().max_w_full().truncate().child(label.to_owned()))
-            .child(div().min_w_0().truncate().text_color(rgb(theme.faint_text)).child(detail.to_owned()));
+        let row = list_row(id.clone(), label, detail, index == popup.chosen, cx);
         Some(row.on_click(cx.listener(move |workspace, _, window, cx| {
             // Another list can have come since the last drawing.
             let is_there = |popup: &&mut Popup| popup.id(index).as_ref() == Some(&id);
@@ -308,6 +291,26 @@ impl Workspace {
             }
         })))
     }
+}
+
+/// A line of a list to choose from. If there is too little room, `detail` is cut first.
+pub(crate) fn list_row(id: ElementId, label: &str, detail: &str, is_chosen: bool, cx: &App) -> Stateful<Div> {
+    choosable(div().id(id), is_chosen, cx)
+        .debug_selector(|| format!("{}:{label}:{detail}", if is_chosen { "chosen" } else { "choice" }))
+        .role(Role::ListBoxOption)
+        .aria_label(format!("{label} {detail}"))
+        .aria_selected(is_chosen)
+        .w_full()
+        .h(ROW)
+        .px_2()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(GAP)
+        .rounded_sm()
+        .cursor_pointer()
+        .child(div().flex_none().max_w_full().truncate().child(label.to_owned()))
+        .child(div().min_w_0().truncate().text_color(rgb(theme(cx).faint_text)).child(detail.to_owned()))
 }
 
 /// Shows the small window at its place in the text. That is known only once the text was laid out, so this must come after the text.
