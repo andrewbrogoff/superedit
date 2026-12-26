@@ -4,7 +4,7 @@
 //! - one reads the backend's messages. If the interface is slow, it waits, and so does the backend: nothing piles up;
 //! - one guards the backend and cleans up after it. `cleanup.rs` explains what there is to clean up.
 
-use crate::cleanup::{Debugged, NEVER_POISONED};
+use crate::cleanup::{Groups, NEVER_POISONED};
 use futures::channel::mpsc::{Sender, channel};
 use futures::{SinkExt, executor::block_on};
 use process_wrap::std::{ChildWrapper, CommandWrap};
@@ -56,10 +56,10 @@ pub fn connect() -> io::Result<Link> {
     let output = backend.stdout().take().expect("the output is a pipe");
     let outbox = Arc::new(Outbox::new());
     let (send, receive) = channel(WAITING_MESSAGES);
-    let debugged = Debugged::default();
+    let groups = Groups::default();
     let (reader_is_alive, reader_ended) = mpsc::channel();
     let guard =
-        Guard { backend, reader_ended, outbox: Arc::clone(&outbox), send: send.clone(), debugged: debugged.clone() };
+        Guard { backend, reader_ended, outbox: Arc::clone(&outbox), send: send.clone(), groups: groups.clone() };
 
     // The system can refuse a thread. `thread::spawn` would end the interface then.
     // The guard is first, because it cleans up if one of the others is refused: it sees that `receive` is gone. If the guard itself
@@ -69,7 +69,7 @@ pub fn connect() -> io::Result<Link> {
     let messages = Arc::clone(&outbox);
     thread::Builder::new().spawn(move || write_messages(input, &messages))?;
     thread::Builder::new().spawn(move || {
-        read_messages(output, send, &debugged);
+        read_messages(output, send, &groups);
         drop(reader_is_alive);
     })?;
     Ok(Link { outbox, receive })
@@ -112,9 +112,9 @@ fn write_messages(mut input: impl Write, outbox: &Outbox) {
 }
 
 /// Passes on messages until the backend ends or says something that cannot be understood.
-fn read_messages(mut output: impl Read, mut send: Sender<ToUi>, debugged: &Debugged) {
+fn read_messages(mut output: impl Read, mut send: Sender<ToUi>, groups: &Groups) {
     while let Ok(Some(message)) = frame::read_frame(&mut output) {
-        debugged.note(&message);
+        groups.note(&message);
         // This fails once the link is dropped. Reading goes on, so that the backend can finish its work.
         let _ = block_on(send.send(message));
     }
@@ -128,7 +128,7 @@ struct Guard {
     outbox: Arc<Outbox>,
     /// Shows whether the interface has dropped its link.
     send: Sender<ToUi>,
-    debugged: Debugged,
+    groups: Groups,
 }
 
 impl Guard {
@@ -143,10 +143,10 @@ impl Guard {
             // The backend was asked to end, and ends everything else before itself. So there is nothing more to wait for then.
             let asked = Instant::now();
             while !self.ends_soon() && asked.elapsed() <= PATIENCE {}
-            self.debugged.kill(self.backend.id());
+            self.groups.kill(self.backend.id());
         } else {
-            // The debugged program must go in any case. Soon its number could belong to a stranger.
-            self.debugged.kill(self.backend.id());
+            // The debugged program and a commit must go in any case. Soon their numbers could belong to strangers.
+            self.groups.kill(self.backend.id());
             thread::sleep(GRACE);
         }
         // This ends the whole group or job. It fails if that is empty, which is what we want.

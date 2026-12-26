@@ -501,6 +501,88 @@ fn while_a_commit_is_under_way_the_window_works_on_and_says_how_long() {
     message(&mut screen, "first and next");
 }
 
+/// Starts a commit that waits for a hook, and presses "Stop" after a second.
+fn stop() -> (Fake, Screen) {
+    let (fake, mut screen) = open(repo());
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter");
+    screen.wait(990);
+    assert!(!screen.sees("button:Stop the commit"), "most commits are over before anybody can read it");
+    screen.wait(1010);
+    assert!(!fake.is_told_to_stop());
+    screen.click("button:Stop the commit");
+    // It takes a moment, and there is nothing more to press.
+    screen.wait(6000);
+    assert!(screen.sees("work:Stopping the commit…") && screen.sees("commit says:Stopping the commit…"));
+    assert!(!screen.sees("button:Stop the commit") && !screen.sees("button:Commit"));
+    (fake, screen)
+}
+
+#[test]
+fn a_commit_can_be_stopped_and_the_message_stays() {
+    let (fake, mut screen) = stop();
+    fake.stop_commit(Some(false), "linting…", &mut screen);
+    assert!(screen.sees("output:The commit was stopped and not made") && screen.sees("output says:linting…"));
+    assert!(commits(&fake).is_empty() && !screen.sees("button:Dismiss"));
+    message(&mut screen, "message");
+    // The next one is a new one.
+    fake.state().git_waits = true;
+    screen.press("ctrl-k ctrl-enter").wait(2000);
+    assert!(screen.sees("work:Committing… 2 s") && screen.sees("button:Stop the commit"));
+    fake.state().git_waits = false;
+    fake.settle(&mut screen);
+    assert_eq!(commits(&fake), ["message"]);
+}
+
+/// The hook after a commit can hang too.
+#[test]
+fn a_commit_that_was_made_before_it_was_stopped_is_shown_as_made() {
+    let (fake, mut screen) = stop();
+    fake.stop_commit(Some(true), "", &mut screen);
+    assert!(screen.sees("output:The commit was made, and what ran after it was stopped"));
+    assert!(screen.sees("output says:Nothing was printed.") && screen.sees("work:Committed: message"));
+    assert!(!screen.sees("button:Dismiss"));
+    message(&mut screen, "");
+}
+
+#[test]
+fn a_stopped_commit_of_which_nobody_knows_whether_it_was_made_says_so() {
+    let (fake, mut screen) = stop();
+    fake.stop_commit(None, "", &mut screen);
+    let text = "Nobody knows whether the commit was made, because the branch has changed in another way meanwhile. \
+        Look at the last commit before you try again.";
+    assert!(screen.sees(&format!("notice:{text}")) && screen.sees("output:The commit was stopped, but maybe too late"));
+    assert!(!screen.sees("work:Committed: message"));
+    message(&mut screen, "message");
+}
+
+/// People double-click, or click again if nothing seems to happen.
+#[test]
+fn a_second_click_on_commit_does_not_stop_it() {
+    let (fake, mut screen) = open(repo());
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("message");
+    let button = screen.cx.debug_bounds("button:Commit").unwrap();
+    let height = height_of_message(&mut screen, "message");
+    screen.click("button:Commit").wait(2000);
+    let stop = screen.cx.debug_bounds("button:Stop the commit").unwrap();
+    assert!(hears(&mut screen, "Button").iter().any(|button| button["label"] == "Stop the commit"));
+    assert!(!stop.intersects(&button), "{stop:?} {button:?}");
+    assert_eq!(height_of_message(&mut screen, "message"), height);
+}
+
+#[test]
+fn a_commit_is_stopped_with_the_keyboard_too() {
+    let (fake, mut screen) = open(repo());
+    fake.state().git_waits = true;
+    screen.press("ctrl-k").type_text("message").press("ctrl-enter").wait(1000);
+    screen.press("tab").press_button();
+    assert!(fake.is_told_to_stop());
+    screen.check_keyboard();
+    fake.stop_commit(Some(false), "", &mut screen);
+    screen.check_keyboard();
+}
+
 #[test]
 fn what_a_hook_says_is_shown_and_the_message_stays() {
     let (fake, mut screen) = open(repo());

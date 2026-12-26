@@ -64,12 +64,12 @@ If it is the backend:
 1. The system closes its pipes. Its tools see their input end, and most of them end too.
 2. `read_messages` in [`connection`](../crates/app/src/connection.rs) reaches the end, so the interface's messages end. The interface can start a new backend at once.
    If something keeps it from the end, `Guard` still notices, because it asks the system four times a second whether the backend is alive.
-3. `Guard` kills the group of the debugged program at once, if there is one. Both processes learn its number from the news that passes through them, in
-   `Debugged::note`. The other tools get two seconds. Then `Guard` kills what is left of the backend's own group.
+3. `Guard` kills the group of the debugged program at once, if there is one, and that of a commit. Both processes learn their numbers from the news that passes
+   through them, in `Groups::note`. The other tools get two seconds. Then `Guard` kills what is left of the backend's own group.
 4. If the user closes the window during that time, `main` waits for it in `finish_cleanup`.
 5. On Windows, `Guard` ends the whole job at once.
 
-If it is the interface, the backend's input ends. `backend::run` finishes its work and returns, and `run_backend` kills the same two groups, which
+If it is the interface, the backend's input ends. `backend::run` finishes its work and returns, and `run_backend` kills the same groups, which
 includes itself. On Windows the system does this when it closes the job of the dead interface.
 
 [`cleanup`](../crates/app/src/cleanup.rs) says what can still escape.
@@ -306,15 +306,19 @@ and the interface hears `GitChanged` and asks again.
    Its long lines are wrapped, and `message_height` makes the field higher with each row, up to two fifths of the window.
 2. Ctrl+Enter or the button calls `commit`. If there is no message, or nothing is staged, it does not ask Git, and the panel says what is missing.
    Nor does it while files are being staged. If `shows_older_than` says that the view in front is older than the list, everything is asked again instead. The request has the stamp of the status on the screen.
-3. `Repo::stamp` looks again at the branch, its commit and what is staged, but not at the files in the folder. If the stamp is another one, the answer is `Stale` and there is no commit. Otherwise it starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
+3. `Repo::stamp` looks again at the branch, its commit and what is staged, but not at the files in the folder. If the stamp is another one, the answer is `Stale` and there is no commit. Otherwise `run` in [`commit.rs`](../crates/git/src/commit.rs) starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
    for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
+5. A hook can hang. After a second there is a button "Stop", which sends `StopCommit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_commit`,
+   and `run` sees it. Git has a process group of its own, or on Windows a job, and its hooks belong to that. `end_group` asks all of them to end and kills what is
+   left after two seconds. On Windows it kills them at once. `was_made` then looks whether there is a new last commit with our message, and the window says what it found.
    If the user closes the window all the same after `may_close` has asked, Git and its hooks are killed about three seconds later, so a hook that is still
    running cannot tidy up, and there is no commit unless Git had already made it.
-5. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
+6. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
    line of the message for a moment.
-6. If it failed, [`show_output`](../crates/ui/src/output.rs) shows everything that Git and the hooks have said, and the message stays. If the backend ended meanwhile,
+7. If it failed, [`show_output`](../crates/ui/src/output.rs) shows the end of what Git and the hooks have said, and the message stays. A hook can print without end, so
+   `keep_end` reads all of it and keeps only the last MiB. If the backend ended meanwhile,
    nobody knows whether there is a new commit, and the window says that.
 
 ## Debugging a program

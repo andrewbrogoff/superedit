@@ -199,6 +199,8 @@ impl Fake {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
                     running.git_work.push_back((*id, request.clone()));
+                } else if *body == Request::StopCommit {
+                    let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
                     running.file_work.push_back((*id, body.clone()));
                 }
@@ -238,6 +240,31 @@ impl Fake {
         };
         let _ = running.send.try_send(ToUi::Response { id, result });
         true
+    }
+
+    /// Whether the interface has asked for the end of a commit.
+    pub fn is_told_to_stop(&self) -> bool {
+        self.take_messages();
+        let is_stop = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::StopCommit, .. });
+        self.state().received.iter().any(is_stop)
+    }
+
+    /// Ends the commit that Git is busy with, because the user has stopped it.
+    pub fn stop_commit(&self, made: Option<bool>, said: &str, screen: &mut Screen) {
+        assert!(self.is_told_to_stop());
+        {
+            let state = &mut *self.state();
+            let running = state.running.as_mut().unwrap();
+            let (id, commit) = running.git_work.pop_front().unwrap();
+            assert!(matches!(commit, GitRequest::Commit { .. }));
+            if made == Some(true) {
+                state.repo.as_mut().unwrap().answer(commit, &state.disk).unwrap();
+            }
+            let result = Ok(Response::CommitStopped { made, said: said.into() });
+            running.send.try_send(ToUi::Response { id, result }).unwrap();
+            state.git_waits = false;
+        }
+        self.settle(screen);
     }
 
     /// Changes what Git says, and lets the window know that something has changed.

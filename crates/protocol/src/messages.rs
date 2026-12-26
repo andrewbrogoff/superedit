@@ -88,6 +88,9 @@ pub enum Request {
     },
     /// Do something with Git.
     Git(GitRequest),
+    /// Stop the last [`GitRequest::Commit`], which can wait for a hook that hangs. Answered with `Done`, also if it is over already. The
+    /// commit gets its own answer after a few seconds at most.
+    StopCommit,
     /// Do something with the debugger.
     Debug(DebugRequest),
 }
@@ -133,6 +136,14 @@ pub enum Response {
         /// The stamp of all that a commit would depend on: the branch, its last commit and what is staged. To pass to
         /// [`GitRequest::Commit`].
         stamp: Stamp,
+    },
+    /// A commit was stopped by [`Request::StopCommit`].
+    CommitStopped {
+        /// Whether it was made all the same, because it can also be the hook after a commit that hangs. `None` if nobody can tell,
+        /// because the branch has changed in another way.
+        made: Option<bool>,
+        /// The end of what Git and the hooks have printed.
+        said: String,
     },
     /// The files that are still where they were, each with the reason.
     LeftOut(Vec<(String, String)>),
@@ -207,6 +218,17 @@ pub enum Event {
         /// The number of its process group, needed to end it if the backend dies. For JavaScript this is js-debug's. `None` when the
         /// debugger does not say.
         pid: Option<u32>,
+    },
+    /// Programs were started in a process group of their own, such as Git with the hooks of a commit. If the backend dies, that must be
+    /// ended too.
+    GroupStarted {
+        /// The number of the group.
+        group: u32,
+    },
+    /// The work of such a group is over.
+    GroupEnded {
+        /// The number of the group, which can soon belong to a stranger.
+        group: u32,
     },
     /// Where the debugger really put the breakpoints of one file.
     Breakpoints {
@@ -448,7 +470,7 @@ pub enum GitRequest {
         /// happens if there are.
         solved: bool,
     },
-    /// Commit what is staged. Answered with `Done`.
+    /// Commit what is staged. Answered with `Done`, or with `CommitStopped`.
     Commit {
         /// The commit message.
         message: String,

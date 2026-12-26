@@ -23,6 +23,8 @@ From top to bottom:
   being staged, the panel says "Changing what is staged…" and does not commit. "Stage all" is above its text, so that a second click never hits "Commit", which comes below it.
   A click counts only if the list, or the content of the tab, is still the one that was there when the button went down.
   A click on "Commit" counts as long as the branch and what is staged are the same. After a commit, the status bar shows the first line of its message.
+  While Git works, the panel says for how long. After a second it also has the button "Stop", because a hook can hang. The hook gets two seconds to end; on Windows it is ended
+  at once. Then the window says whether the commit was made, or that nobody knows, and shows what was printed.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.

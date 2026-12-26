@@ -152,6 +152,7 @@ pub enum Request {
     ReadDir { path: String }, ReadFile { path: String },
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest),
+    StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
 pub enum LanguageAsk { Complete, Definition, Rename { name: String } }
@@ -176,6 +177,7 @@ pub enum Response {
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
+    CommitStopped { made: Option<bool>, said: String },          // made: also true if the hook after the commit hung. None: nobody can tell
     LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
@@ -188,6 +190,7 @@ pub enum Event {
     Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },
     Tool { name: String, state: ToolState },
     DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
+    GroupStarted { group: u32 }, GroupEnded { group: u32 },      // a process group beside the backend's own, such as that of a commit
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
     Stopped { thread: i64, reason: String }, Output { text: String }, DebugEnded { exit: Option<i32> },
 }
@@ -358,6 +361,10 @@ impl Repo {
   failed, there is no commit, and everything is asked again.
 - **Between checking a stamp and Git's own lock, another program can still change what is staged.** The gap is one or two starts of Git: about 2 ms,
   and 3 to 4 ms with 20,000 files. A lock of our own would only stop our own program.
+- **A commit can be stopped.** Git and its hooks get a process group of their own, because ending only Git leaves the hook running. The group gets SIGTERM, and SIGKILL after
+  two seconds. Windows ends its job at once. The hook after a commit can hang too. So we look afterwards: the same branch and last commit mean that there is no new one. A last commit
+  that follows the old one and starts with our message is ours. For anything else nobody knows, because agents commit and switch branches meanwhile.
+  Git and the hooks write into one pipe, which is always read, and only the last MiB is kept.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that
@@ -425,7 +432,8 @@ would end the interface; the journal means that at most the last moment of typin
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
 The debugged program's group is killed at once, if it is still running (`DebugStarted` without `DebugEnded`) and its first program is not
-known to be in another session. After two seconds we kill whatever is left of the backend's own group, which holds the tools. If the
+known to be in another session. The same goes for the group of a commit (`GroupStarted` without `GroupEnded`).
+After two seconds we kill whatever is left of the backend's own group, which holds the tools. If the
 backend died, `app` does this, and a new one can start meanwhile. It collects the dead backend's exit status only afterwards, so the
 group's number cannot be reused by a stranger. If the interface died, the backend does it as its last act.
 A backend that was asked to end cleans up itself, so nobody waits after its end. If it is still there after four seconds, it is killed too.

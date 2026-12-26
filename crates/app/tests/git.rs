@@ -232,6 +232,25 @@ fn the_window_works_on_during_a_slow_hook_and_shows_what_a_hook_says() {
     window.0.kill();
 }
 
+#[test]
+fn a_hook_that_hangs_is_stopped() {
+    let project = Project::new("git-stop");
+    project.script(".git/hooks/pre-commit", "echo checking; echo started > started; sleep 60");
+    fs::write(project.folder.join("new"), "new\n").unwrap();
+    let mut window = project.open("button:Trust");
+    window.sees("tree:file").press("ctrl-k");
+    window.sees("button:Stage all").type_text("Stopped");
+    window.0.click("button:Stage all");
+    window.sees("button:Commit").press("ctrl-enter");
+    let started = project.folder.join("started");
+    window.until("the hook", |_| started.exists());
+    window.sees("button:Stop the commit").click("button:Stop the commit");
+    window.sees("output:The commit was stopped and not made");
+    assert!(window.0.sees("output says:checking") && window.0.sees("commit message:Stopped"));
+    assert_eq!(project.git(&["log", "--format=%s"]).trim(), "first");
+    window.0.kill();
+}
+
 /// The settings of a repository can name a program that Git starts whenever it looks for changes.
 #[test]
 fn nothing_of_a_folder_runs_until_the_user_trusts_it() {
