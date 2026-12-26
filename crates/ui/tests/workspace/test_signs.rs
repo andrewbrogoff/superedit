@@ -991,6 +991,30 @@ fn a_function_counts_only_the_exact_cases_found_at_its_declaration() {
     }
 }
 
+fn expect_doc_test(source: &str, keys: &str) {
+    let (fake, mut screen) = open("lib.rs", source);
+    screen.press(keys).press(HERE);
+    fake.work(&mut screen);
+    assert!(fake.questions().is_empty() && fake.debugging().is_empty());
+    assert!(screen.sees("notice:Run all tests to include Rust documentation tests."));
+}
+
+#[test]
+fn a_tilde_fence_above_a_module_is_a_doc_test() {
+    expect_doc_test("/// ~~~rust\n/// assert!(false);\n/// ~~~\npub mod tests {\n#[test] fn green() {}\n}", "down");
+}
+
+#[test]
+fn indented_code_above_a_module_is_a_doc_test() {
+    for docs in [
+        "/// Example\n///\n///     assert!(false);",
+        "/// Example\n///\n/// \tassert!(false);",
+        "/** Example\n *\n *     assert!(false);\n */",
+    ] {
+        expect_doc_test(&format!("{docs}\npub mod tests {{\n#[test] fn green() {{}}\n}}"), "down down");
+    }
+}
+
 #[test]
 fn a_fenced_example_above_a_module_or_function_does_not_run_its_unit_tests() {
     for source in [
@@ -998,11 +1022,7 @@ fn a_fenced_example_above_a_module_or_function_does_not_run_its_unit_tests() {
         "/** ```\n assert!(false);\n``` */\npub mod tests {\n#[test] fn green() {}\n}",
         "/// ```\n/// assert!(false);\n/// ```\n#[test] fn green() {}",
     ] {
-        let (fake, mut screen) = open("lib.rs", source);
-        screen.press("down").press(HERE);
-        fake.work(&mut screen);
-        assert!(fake.questions().is_empty() && fake.debugging().is_empty());
-        assert!(screen.sees("notice:Run all tests to include Rust documentation tests."));
+        expect_doc_test(source, "down");
     }
 }
 

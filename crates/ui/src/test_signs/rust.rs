@@ -94,6 +94,20 @@ fn attributes(mut node: Node<'_>, text: &Buffer) -> (usize, bool) {
     (start, test)
 }
 
+fn has_example(docs: &str, block: bool) -> bool {
+    docs.lines().any(|line| {
+        let body = if block {
+            line.trim_start().strip_prefix('*').unwrap_or(line)
+        } else {
+            line.trim_start().strip_prefix("///").unwrap_or_default()
+        };
+        body.contains("```")
+            || body.contains("~~~")
+            || body.starts_with("    ")
+            || body.trim_start_matches(' ').starts_with('\t')
+    })
+}
+
 impl Editor {
     pub(super) fn in_rust_docs(&self, line: u32, item: Option<&LikelyTest>) -> bool {
         let Some(tree) = self.highlighter.as_ref().and_then(|h| h.tree.as_ref()) else { return false };
@@ -104,12 +118,11 @@ impl Editor {
         let mut node = tree.root_node().descendant_for_byte_range(at, at);
         while let Some(n) = node {
             if n.child_by_field_name("doc").is_some() {
-                // A fenced example can span several separate /// comments.
+                // An example can span several separate /// comments.
                 if let Some(item) = item.filter(|item| at < item.sign_at) {
-                    return self
-                        .document
-                        .slice(item.place.start..item.sign_at)
-                        .is_some_and(|docs| docs.contains("```"));
+                    let block = n.kind() == "block_comment";
+                    let range = if block { n.byte_range() } else { item.place.start..item.sign_at };
+                    return self.document.slice(range).is_some_and(|docs| has_example(&docs, block));
                 }
                 return true;
             }
