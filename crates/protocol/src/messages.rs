@@ -346,7 +346,8 @@ pub enum Event {
         /// The start request number.
         id: u64,
     },
-    /// Cleanup of one terminal has finished. It comes once, after the last output. After a start that failed, it comes after the answer.
+    /// Cleanup of one terminal has finished. It comes once, after the last output, and always if there was a `TerminalSession`.
+    /// A start that fails is over with its answer: this comes after that, or not at all if the backend refused at once.
     TerminalEnded {
         /// The start request number.
         id: u64,

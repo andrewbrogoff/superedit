@@ -22,7 +22,7 @@ const SIZE: TerminalSize = TerminalSize { columns: 80, rows: 24, cell_width: 8, 
 const SHELL: &str = "#!/bin/sh\n: > ran\nstty -echo\nprintf R\nread -r line\neval \"$line\"\n";
 
 pub fn run() {
-    let tests: [(&str, fn()); 20] = [
+    let tests: [(&str, fn()); 22] = [
         ("flow", flow),
         ("cancelled_after_registration", cancelled_after_registration),
         ("numbers", numbers),
@@ -31,6 +31,8 @@ pub fn run() {
         ("late_window", late_window),
         ("full_in_both_directions", full_in_both_directions),
         ("stop_while_full", stop_while_full),
+        ("job_after_the_shell", job_after_the_shell),
+        ("never_registered", never_registered),
         ("one_floods", one_floods),
         ("cancelled_starts", cancelled_starts),
         ("lost_trust_and_another_folder", lost_trust_and_another_folder),
@@ -389,6 +391,28 @@ fn stop_while_full() {
     }
     assert_eq!(window.shells[&id].end, Some(ended(None)));
     assert!(window.folder.join("saved").exists());
+    window.close();
+}
+
+/// A job that the shell leaves behind gets the same time to save its work, and what it prints then still arrives.
+fn job_after_the_shell() {
+    let mut window = Window::open("job-after-shell");
+    let id = window.start(
+        "(trap 'trap \"\" HUP; dd if=/dev/zero bs=1024 count=128 2>/dev/null; : > saved; exit' HUP; : > ready; while :; do :; done) & while ! test -e ready; do :; done; exit 5",
+    );
+    assert_eq!(window.finish(id), ended(5));
+    assert!(window.folder.join("saved").exists());
+    assert_eq!(window.shells[&id].output.len(), 128 << 10);
+    window.close();
+}
+
+fn never_registered() {
+    let mut window = Window::open("never-registered");
+    let (id, _) = window.begin();
+    let reason = "the window did not register the terminal in ten seconds".to_string();
+    assert_eq!(window.interface.answer(id), Err(Failure::Failed(reason.clone())));
+    assert_eq!(window.finish(id), (None, reason));
+    assert!(!window.has_run());
     window.close();
 }
 

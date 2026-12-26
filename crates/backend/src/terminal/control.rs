@@ -215,7 +215,7 @@ impl Control {
         if let Err(error) = self.socket.read_exact(&mut [0])
             && error.kind() != ErrorKind::UnexpectedEof
         {
-            return Err(Error::other("the window took too long to register the terminal"));
+            return Err(Error::other("the window did not register the terminal in ten seconds"));
         }
         self.socket.set_nonblocking(true)
     }
@@ -247,9 +247,11 @@ impl Control {
         self.shared.takes_input.store(false, Relaxed);
         let left = terminal.stop(|terminal, time| {
             let end = Instant::now() + time;
-            while let rest = end.saturating_duration_since(Instant::now())
-                && !rest.is_zero()
-            {
+            loop {
+                let rest = end.saturating_duration_since(Instant::now());
+                if rest.is_zero() {
+                    break;
+                }
                 if result.is_ok() {
                     result = self.step(terminal, Some(rest)).map(drop);
                 } else if terminal.wait(None, &mut [0; MOST_IN_PIECE], &[], Some(rest)).is_err() {
@@ -260,6 +262,7 @@ impl Control {
         let mut bytes_left = MOST_AFTER_END;
         while result.is_ok() && !terminal.is_drained() && bytes_left > 0 {
             match self.step(&mut terminal, Some(QUIET)) {
+                // Nothing came although there was room for it, so the last output is through.
                 Ok(Activity { control: false, written: 0, read: None, .. }) if self.flow.room() > 0 => break,
                 Ok(activity) => bytes_left = bytes_left.saturating_sub(activity.read.unwrap_or(0)),
                 Err(error) => result = Err(error),
