@@ -9,7 +9,7 @@ use std::io::{self, BufReader};
 use std::path::Path;
 use std::process::Command;
 use std::{fmt::Write, fs};
-use support::empty_folder;
+use support::{PATIENCE, empty_folder};
 
 fn run(folder: &Path) -> (Report, String) {
     let (input, output) = io::pipe().unwrap();
@@ -35,11 +35,11 @@ fn a_workspace() {
     fs::create_dir(folder.join("src")).unwrap();
     fs::create_dir_all(folder.join("second/src")).unwrap();
     fs::create_dir(folder.join("tests")).unwrap();
-    let project = "[workspace]\nmembers=['second']\n[package]\nname='first-pkg'\nedition='2024'\n";
+    let project = "[workspace]\nmembers=['second']\n[package]\nname='first-pkg'\nedition='2024'\n[dependencies]\nsecond={path='second'}\n[lib]\ncrate-type=['cdylib','rlib']\n";
     fs::write(folder.join("Cargo.toml"), project).unwrap();
     fs::write(folder.join("second/Cargo.toml"), "[package]\nname='second'\nedition='2024'\n").unwrap();
     let first = r#"
-/// ```
+/// ```rust,no-run
 /// assert!(true);
 /// ```
 /// ```compile_fail
@@ -56,6 +56,7 @@ pub fn sample() {}
     let second = folder.join("second/src/lib.rs");
     fs::write(&second, r#"#[test] fn same() { println!("test fake ... ok"); panic!("broken"); }"#).unwrap();
     let (report, shown) = run(&folder);
+    assert!(shown.contains("warning: unknown attribute `no-run`") && !shown.contains("$message_type"), "{shown}");
     assert!(report.complete && !report.passed(), "{report:?}\n{shown}");
     assert_eq!(report.results.len(), 8);
     let find = |group: &str, name: &str| {
@@ -108,6 +109,10 @@ const ARTIFACT: &str = r#"{"reason":"compiler-artifact","package_id":"path+file:
 const PASS: &str = "running 1 test\ntest one ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n";
 const FAIL: &str = "running 1 test\ntest one ... FAILED\n\nfailures:\n\n---- one stdout ----\nwhy\n\nfailures:\n    one\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
 
+fn library() -> String {
+    ARTIFACT.replace("\"unit\"", "\"unit\",\"doctest\":true").replace("[\"test\"]", "[\"lib\"]")
+}
+
 fn parse(text: &str, exit: Option<i32>) -> Report {
     read(text.as_bytes(), |_| {}, |_| {}).finish(exit)
 }
@@ -132,7 +137,7 @@ fn a_cut_report_another_harness_or_contradictions_are_not_counted() {
     }
     let failed = format!("{ARTIFACT}{FAIL}");
     assert!(parse(&failed, Some(101)).complete);
-    for (text, exit) in [(&good, None), (&good, Some(1)), (&good, Some(101)), (&failed, Some(0))] {
+    for (text, exit) in [(&good, None), (&good, Some(1)), (&good, Some(101)), (&failed, Some(0)), (&failed, None)] {
         let report = parse(text, exit);
         assert!(!report.complete && report.results.len() == 1);
     }
@@ -257,7 +262,8 @@ fn a_library_name_cannot_choose_between_packages() {
     let lib = r#"{"reason":"compiler-artifact","package_id":"path+file:///some#my-package@1.0.0","target":{"kind":["lib"],"name":"unit","doctest":true},"profile":{"test":false},"executable":null}"#;
     let other = lib.replace("my-package", "another");
     let doc = format!("{{\"reason\":\"build-finished\",\"success\":true}}\n   Doc-tests unit\n{PASS}");
-    assert!(parse(&format!("{lib}\n{doc}"), Some(0)).passed());
+    let dependency = other.replace("unit", "dependency");
+    assert!(parse(&format!("{lib}\n{dependency}\n{doc}"), Some(0)).passed());
     let report = parse(&format!("{lib}\n{other}\n{doc}"), Some(0));
     assert!(!report.complete && report.results.is_empty());
     assert_eq!(report.unchecked, ["Doc-tests unit"]);
@@ -275,7 +281,7 @@ fn a_failure_can_print_a_whole_run() {
 
 #[test]
 fn every_program_and_the_documentation_have_to_run() {
-    let lib = ARTIFACT.replace("\"unit\"", "\"unit\",\"doctest\":true").replace("[\"test\"]", "[\"lib\"]");
+    let lib = library();
     let missing = parse(&format!("{lib}{PASS}"), Some(0));
     assert_eq!(missing.unchecked, ["my-package · doc unit"]);
     assert!(!missing.passed());
@@ -490,7 +496,7 @@ fn child_output_does_not_hide_a_test() {
 
 #[test]
 fn bad_bytes_or_an_unfinished_line_spoil_only_their_target() {
-    let lib = ARTIFACT.replace("\"unit\"", "\"unit\",\"doctest\":true").replace("[\"test\"]", "[\"lib\"]");
+    let lib = library();
     for broken in [&b"bad \xff\n"[..], b"cut"] {
         let text = [format!("{lib}{PASS}   Doc-tests unit\n{PASS}").as_bytes(), broken].concat();
         let report = read(&text[..], |_| {}, |_| {}).finish(Some(0));
@@ -512,7 +518,7 @@ fn a_test_name_is_shown_before_the_test_ends() {
     write!(output, "{ARTIFACT}running 1 test\ntest one ... ").unwrap();
     let mut shown = String::new();
     while !shown.ends_with("test one ... ") {
-        shown += &receive.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        shown += &receive.recv_timeout(PATIENCE).unwrap();
     }
     output.write_all(PASS.split_once(" ... ").unwrap().1.as_bytes()).unwrap();
     drop(output);
@@ -529,7 +535,7 @@ fn non_json_from_a_macro_stays_visible() {
 
 #[test]
 fn two_lines_in_latin_1_do_not_hide_results() {
-    let lib = ARTIFACT.replace("\"unit\"", "\"unit\",\"doctest\":true").replace("[\"test\"]", "[\"lib\"]");
+    let lib = library();
     let text = [
         lib.as_bytes(),
         b"running 1 test\nOl\xe1\nOl\xe1\n",
@@ -543,29 +549,30 @@ fn two_lines_in_latin_1_do_not_hide_results() {
 
 fn custom_harness(stop: bool) -> Vec<TestNews> {
     let folder = empty_folder(if stop { "cargo-stop" } else { "cargo-custom" });
-    fs::create_dir(folder.join("src")).unwrap();
+    fs::create_dir(folder.join("tests")).unwrap();
+    if stop {
+        fs::create_dir(folder.join("src")).unwrap();
+        fs::write(folder.join("src/lib.rs"), "#[test] fn first() { panic!(); }").unwrap();
+    }
     fs::write(
         folder.join("Cargo.toml"),
-        "[workspace]\n[package]\nname='custom'\nedition='2024'\n[lib]\nharness=false\n",
+        "[workspace]\n[package]\nname='custom'\nedition='2024'\n[[test]]\nname='other'\nharness=false\n",
     )
     .unwrap();
-    fs::write(folder.join("src/lib.rs"), if stop { "fn main() { std::thread::park(); }" } else { "fn main() {}" })
+    fs::write(folder.join("tests/other.rs"), if stop { "fn main() { std::thread::park(); }" } else { "fn main() {}" })
         .unwrap();
     let (mut interface, end) = support::Interface::with_backend();
     interface.open(&folder, true);
     interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo))).unwrap();
     let mut news = Vec::new();
-    let mut output = String::new();
     loop {
         match interface.next_news() {
-            Event::Output { text } if stop => {
-                output += &text;
-                if output.contains("Running unittests") {
+            Event::Tests(items) => {
+                news.extend(items);
+                if stop {
                     interface.ask(Request::Debug(DebugRequest::Stop)).unwrap();
-                    output.clear();
                 }
             }
-            Event::Tests(items) => news.extend(items),
             Event::DebugEnded { exit } => {
                 assert_eq!(exit, (!stop).then_some(0));
                 break;
@@ -578,8 +585,12 @@ fn custom_harness(stop: bool) -> Vec<TestNews> {
 }
 
 #[test]
-fn stop_does_not_report_unfinished_targets() {
-    assert!(custom_harness(true).is_empty());
+fn stop_keeps_a_failure_without_reporting_unfinished_targets_or_end() {
+    let news = custom_harness(true);
+    assert!(
+        matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(first)] if first.outcome == Failed),
+        "{news:?}"
+    );
 }
 
 #[test]
@@ -608,7 +619,7 @@ test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 #[test]
 fn a_test_printing_failures_does_not_hide_the_rest_of_the_run() {
-    let lib = ARTIFACT.replace("\"unit\"", "\"unit\",\"doctest\":true").replace("[\"test\"]", "[\"lib\"]");
+    let lib = library();
     let noisy = PASS
         .replace("1 test", "2 tests")
         .replace("1 passed", "2 passed")
@@ -650,4 +661,33 @@ fn names_stay_whole_and_long_messages_end_on_a_character_boundary() {
     let prefix = &message[1..];
     let split = FAIL.replace("why", &format!("{prefix}é"));
     assert_eq!(parse(&format!("{ARTIFACT}{split}"), Some(101)).results[0].message, format!("{prefix}…"));
+}
+
+#[test]
+fn oversized_assertion_lines_do_not_lose_a_failure_or_the_next_target() {
+    let lib = library();
+    let vector = "123, ".repeat(300_000);
+    let failed = FAIL.replace("why", &format!("assertion failed\n left: [{vector}]\nright: [{vector}]"));
+    let report = parse(&format!("{lib}{failed}   Doc-tests unit\n{PASS}"), Some(101));
+    assert!(report.complete);
+    assert_eq!(report.results[0].outcome, Failed);
+    assert_eq!(report.results[1].outcome, Passed);
+}
+
+#[test]
+fn a_rustdoc_diagnostic_can_span_several_reads() {
+    let lib = library();
+    let json = serde_json::json!({"$message_type":"diagnostic", "message": "a".repeat(100_000), "rendered":"warning: misspelled attribute\n"});
+    let ordinary =
+        serde_json::json!({"$message_type":"other", "rendered":"not a warning", "text": "b".repeat(100_000)});
+    let tests = PASS.replace("test one", &format!("{ordinary}\ntest one"));
+    let text = format!("{lib}{PASS}   Doc-tests unit\n{json}\n{tests}");
+    let mut shown = String::new();
+    let report = read(text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    assert!(report.passed() && report.results.len() == 2);
+    assert!(shown.ends_with(&format!("   Doc-tests unit\nwarning: misspelled attribute\n{tests}")));
+    shown.clear();
+    let cut = format!("{text}{{partial");
+    let report = read(cut.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    assert!(!report.complete && shown.ends_with("{partial"));
 }

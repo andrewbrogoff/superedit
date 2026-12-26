@@ -103,23 +103,53 @@ pub fn read(
         }
     }
     let mut line = Vec::new();
+    let mut output = Vec::new();
+    let mut held = 0;
     let read = crate::test_run::pieces(input, |bytes| {
         for part in bytes.split_inclusive(|byte| *byte == b'\n') {
-            if tests.built != Some(true) || !tests.reserve(part.len()) {
-                break;
-            }
-            if line.len() <= MAX_LINE {
+            let counting = tests.built == Some(true) && tests.reserve(part.len());
+            if counting && line.len() <= MAX_LINE {
                 line.extend_from_slice(part);
             }
-            if part.ends_with(b"\n") {
-                if line.len() <= MAX_LINE {
+            let whole = part.ends_with(b"\n");
+            // Only a possible rustdoc diagnostic has to wait for the rest of the line.
+            if counting
+                && line.starts_with(b"{")
+                && line.len() <= MAX_LINE
+                && tests.current.as_ref().is_some_and(|target| target.documentation)
+            {
+                if !whole {
+                    held = line.len();
+                    continue;
+                }
+                if let Ok(value) = serde_json::from_slice::<Value>(&line)
+                    && value["$message_type"] == "diagnostic"
+                    && let Some(rendered) = value["rendered"].as_str()
+                {
+                    output.extend_from_slice(rendered.as_bytes());
+                    held = 0;
+                    line.clear();
+                    continue;
+                }
+            }
+            output.extend_from_slice(&line[..held]);
+            held = 0;
+            output.extend_from_slice(part);
+            if whole {
+                if counting && line.len() <= MAX_LINE {
                     tests.line(&String::from_utf8_lossy(&line), &mut completed);
                 }
                 line.clear();
             }
         }
-        show(&String::from_utf8_lossy(bytes));
+        if !output.is_empty() {
+            show(&String::from_utf8_lossy(&output));
+            output.clear();
+        }
     });
+    if held != 0 {
+        show(&String::from_utf8_lossy(&line));
+    }
     if read.is_err() || !line.is_empty() || tests.cut {
         tests.cut = true;
         if let Some(target) = tests.current.take() {
@@ -142,6 +172,7 @@ impl CargoTests {
         let target = &value["target"];
         let name = target["name"].as_str()?;
         let kind = target["kind"][0].as_str()?;
+        let kind = if kind.ends_with("lib") { "lib" } else { kind };
         let (path, version) = value["package_id"].as_str()?.rsplit_once('#')?;
         let package = match version.split_once('@') {
             Some((name, _)) => name,

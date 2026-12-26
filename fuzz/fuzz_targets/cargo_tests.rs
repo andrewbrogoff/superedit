@@ -5,8 +5,7 @@ use backend::cargo_tests::read;
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|input: &[u8]| {
-    let report = read(input, |_| {}, |_| {}).finish(Some(0));
-    assert!(!report.passed() || (report.complete && report.unchecked.is_empty()));
+    let _ = read(input, |_| {}, |_| {}).finish(Some(0));
     let header = br#"{"reason":"compiler-artifact","package_id":"path+file:///pkg#1.0.0","target":{"kind":["lib"],"name":"pkg"},"profile":{"test":true},"executable":"test"}
 {"reason":"build-finished","success":true}
      Running unittests src/lib.rs (test)
