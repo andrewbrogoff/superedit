@@ -142,8 +142,7 @@ pub enum Request {
     /// commit gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`, goes on.
     StopCommit,
     /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
-    /// now on. Another `OpenFolder` ends it, also while it starts. The project's tools are asked first, and a tool that hangs gets three
-    /// seconds. Until the answer there is nothing to show but that the terminal is starting, and a way to send `Stop`.
+    /// now on. Another `OpenFolder` ends it, also while it starts.
     StartTerminal {
         /// How large it is at first.
         size: TerminalSize,

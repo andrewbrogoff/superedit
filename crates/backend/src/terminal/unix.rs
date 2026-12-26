@@ -144,6 +144,9 @@ impl Terminal {
         let mut activity = Activity { control, ..Activity::default() };
         if exited {
             self.exit = None;
+            // What it has not read was not meant for the jobs it leaves behind.
+            self.remaining.remove(PollFlags::OUT);
+            events.remove(PollFlags::OUT);
             activity.exit = status(Pid::from_child(self.device().child()))?;
         }
         if control {

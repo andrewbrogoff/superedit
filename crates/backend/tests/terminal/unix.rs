@@ -373,7 +373,6 @@ fn sleeps_when_the_program_has_gone(root: &Path) {
         session.advance(0, &mut &[][..]);
     }
     let mut input = &b"late"[..];
-    session.advance(0, &mut input); // This sees the hangup, once.
     let mut sender = session.sender.try_clone().unwrap();
     // If the wait is right, it is still waiting then, however slow the computer is.
     thread::spawn(move || {
