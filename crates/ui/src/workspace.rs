@@ -103,6 +103,8 @@ pub struct Workspace {
     pub(crate) tabs_in_view: TabsInView,
     /// The small window at the caret.
     pub(crate) popup: Option<Popup>,
+    /// Waits until the mouse has rested for a while. `None` if it has, or if it may not ask.
+    pub(crate) mouse_rest: Option<Task<()>>,
     pub(crate) find: Find,
     pub(crate) wishes: Wishes,
     /// The files and places from which the user went to a definition. The last one is the newest.
@@ -221,6 +223,7 @@ impl Workspace {
             tabs_scroll: ScrollHandle::new(),
             tabs_in_view: TabsInView::default(),
             popup: None,
+            mouse_rest: None,
             find: Find::new(cx),
             wishes: Wishes::default(),
             way_back: Vec::new(),

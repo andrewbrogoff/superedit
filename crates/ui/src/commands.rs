@@ -204,7 +204,7 @@ impl Language {
     pub(crate) fn comment_signs(self) -> CommentSigns {
         let (start, end, code) = match self {
             Self::Python => ("#", "", &[][..]),
-            Self::Html => ("<!--", "-->", &[][..]),
+            Self::Html | Self::Markdown => ("<!--", "-->", &[][..]),
             Self::Css => ("/*", "*/", &[][..]),
             Self::JavaScript | Self::C | Self::Cpp => ("//", "", &["///"][..]),
             Self::Rust | Self::Zig => ("//", "", &["///", "//!"][..]),
@@ -215,7 +215,7 @@ impl Language {
     /// One level of indentation in most code of this language.
     fn usual_indentation(self) -> &'static str {
         match self {
-            Self::JavaScript | Self::Html | Self::Css => "  ",
+            Self::JavaScript | Self::Html | Self::Css | Self::Markdown => "  ",
             Self::Python | Self::Rust | Self::C | Self::Cpp | Self::Zig => "    ",
         }
     }

@@ -28,6 +28,8 @@ pub enum Language {
     C,
     Cpp,
     Zig,
+    /// Only its blocks, such as titles, lists and code.
+    Markdown,
 }
 
 /// What is needed to read and colour one language.
@@ -73,6 +75,8 @@ const NAMES: &[(&str, Syntax)] = &[
     ("string", Syntax::String),
     ("string.escape", Syntax::Number),
     ("tag", Syntax::Keyword),
+    ("text.literal", Syntax::String),
+    ("text.title", Syntax::Keyword),
     ("type", Syntax::Type),
     ("variable", Syntax::Plain),
     ("variable.builtin", Syntax::Keyword),
@@ -118,7 +122,7 @@ impl Language {
 
     /// Making sense of a query takes many milliseconds, so it is done once per language, by the first `parse`.
     fn grammar(self) -> &'static Grammar {
-        static GRAMMARS: [OnceLock<Grammar>; 8] = [const { OnceLock::new() }; 8];
+        static GRAMMARS: [OnceLock<Grammar>; 9] = [const { OnceLock::new() }; 9];
         GRAMMARS[self as usize].get_or_init(|| {
             let (language, query) = self.source();
             let query = Query::new(&language, &query).expect("each query belongs to its grammar");
@@ -146,6 +150,7 @@ impl Language {
             Self::Zig => {
                 (tree_sitter_zig::LANGUAGE.into(), tree_sitter_zig::HIGHLIGHTS_QUERY.replace("#lua-match?", "#match?"))
             }
+            Self::Markdown => (tree_sitter_md::LANGUAGE.into(), tree_sitter_md::HIGHLIGHT_QUERY_BLOCK.into()),
         }
     }
 }

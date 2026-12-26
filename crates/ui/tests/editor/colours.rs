@@ -21,6 +21,8 @@ const C: &str = "// note\n#define LIMIT 4\nint area(char *s) { return s[LIMIT] +
 const CPP: &str = "// note\nclass Shape { public: int area() { return 42; } };\nauto s = \"é\";\n";
 const ZIG: &str = "// note\nconst Shape = struct { size: u8 };\nfn area(limit: u8) u8 { return limit + 42; }\n";
 
+const MARKDOWN: &str = "# Title\n\nSome `text`.\n\n```python\nreturn\n```\n";
+
 /// After so long without a change, a document is read afresh.
 const REST: Duration = Duration::from_secs(5);
 
@@ -33,6 +35,7 @@ const SAMPLES: &[(Language, &str)] = &[
     (Language::C, C),
     (Language::Cpp, CPP),
     (Language::Zig, ZIG),
+    (Language::Markdown, MARKDOWN),
 ];
 
 fn open(text: &str, language: Language) -> Screen {
@@ -158,6 +161,7 @@ fn every_language_has_its_colours() {
                 ("42", Syntax::Number),
             ],
         ),
+        (Language::Markdown, &[("Title", Syntax::Keyword), ("Some", Syntax::Plain), ("return", Syntax::String)]),
     ];
     for ((language, text), (_, words)) in SAMPLES.iter().zip(expected) {
         let screen = open(text, *language);

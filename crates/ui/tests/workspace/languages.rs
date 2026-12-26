@@ -1,5 +1,5 @@
-//! What a user does with a language server: see a problem, reformat, go to a definition and back, complete a name, and rename it. It is the
-//! same script for all languages, with the real servers, the real backend and real files. Only the window is that of the tests.
+//! What a user does with a language server: see a problem, reformat, read the documentation of a name, go to its definition and back,
+//! complete it, and rename it. It is the same script for all languages, with the real servers, the real backend and real files. Only the window is that of the tests.
 //!
 //! `ci/install-language-servers.sh` installs them. A missing one fails the tests.
 
@@ -83,6 +83,12 @@ fn script(project: &Project, messy: &str, tidy: &str) {
     let caret = format!("caret:{}:{}", line + 1, column + 1);
     story.screen.press("ctrl-home").press(&"down ".repeat(line)).press(&"right ".repeat(column));
     assert!(story.screen.sees(&caret));
+    again_and_again(&mut story, "the documentation", |story| {
+        story.screen.press("ctrl-q");
+        story.until("an answer", |screen| screen.sees("popup"));
+        story.screen.documentation().is_some_and(|text| text.contains("foo"))
+    });
+    story.screen.press("escape");
     again_and_again(&mut story, "the definition", |story| {
         story.screen.press("ctrl-b");
         story.until("an answer", |screen| screen.sees("popup") || screen.sees("button:Go back"));

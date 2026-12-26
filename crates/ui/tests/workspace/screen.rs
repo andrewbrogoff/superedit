@@ -190,6 +190,12 @@ impl Screen {
         nodes.filter(|[role, ..]| role.contains("TextInput") || role == "Terminal").collect()
     }
 
+    /// The documentation in the small window, if there is some.
+    pub fn documentation(&mut self) -> Option<String> {
+        let mut fields = self.fields().into_iter();
+        fields.find(|[_, name, _]| name == "Documentation").map(|[.., text]| text)
+    }
+
     /// What a screen reader says for each tab.
     pub fn tab_names(&mut self) -> Vec<String> {
         self.fields(); // It has the window drawn for a screen reader.
@@ -353,6 +359,7 @@ fn on_mac(key: &str) -> String {
         "shift-f9" => "ctrl-d".into(),
         "ctrl-space" => key.into(),
         "ctrl-shift-f10" => "ctrl-shift-r".into(),
+        "ctrl-q" => "f1".into(),
         "f3" => "cmd-g".into(),
         "shift-f3" => "cmd-shift-g".into(),
         "alt-c" | "alt-w" | "alt-x" => format!("cmd-{key}"),

@@ -41,7 +41,7 @@ const WAVE: Pixels = px(4.0);
 const MARK_MARGIN: Pixels = px(4.0);
 const MARK_GAP: Pixels = px(2.0);
 
-const CARET_WIDTH: Pixels = px(2.0);
+pub(crate) const CARET_WIDTH: Pixels = px(2.0);
 
 /// What was drawn last, and where.
 #[derive(Default)]

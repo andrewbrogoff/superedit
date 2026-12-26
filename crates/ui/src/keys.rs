@@ -50,7 +50,7 @@ actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, 
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
-actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
+actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem, ShowDocumentation]);
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
@@ -364,6 +364,7 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(WORKSPACE, "secondary-r", ReplaceText, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);
     bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
+    bind_in(WORKSPACE, if cx.platform_info().is_mac() { "f1" } else { "ctrl-q" }, ShowDocumentation, cx);
     bind_in(WORKSPACE, "shift-f2", PreviousProblem, cx);
     bind_in(WORKSPACE, "tab", NextButton, cx);
     bind_in(WORKSPACE, "shift-tab", PreviousButton, cx);
