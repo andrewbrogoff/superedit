@@ -280,8 +280,12 @@ fn programs_that_start_others_run_to_their_end() {
 #[test]
 fn a_debugger_that_starts_through_another_tool_runs_a_program_in_its_own_python() {
     let through_env = tool("env", &["-u", "NOTHING", "python", "-P", "-m", "debugpy.adapter"]);
-    let adapter = Adapter::Debugpy(through_env, Some("python".into()));
-    launch(adapter, source("children.py").to_str().unwrap(), &[], vec![]).wait_for_end();
+    let python =
+        dap::Python { interpreter: "python".into(), variables: vec![("CHILD_SAYS", "hello from the child".into())] };
+    let adapter = Adapter::Debugpy(through_env, Some(python));
+    let mut user = launch(adapter, source("children.py").to_str().unwrap(), &[], vec![]);
+    user.wait_for_end();
+    assert!(user.output().contains("hello from the child"), "{:?}", user.output());
 }
 
 /// js-debug says that something ended when the program shuts it out, and again when the program itself ends.

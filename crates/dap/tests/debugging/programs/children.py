@@ -2,5 +2,5 @@
 import subprocess
 import sys
 
-subprocess.run([sys.executable, "-c", "print('from the child')"], check=True)
+subprocess.run([sys.executable, "-c", "import os; print('from the child', os.environ.get('CHILD_SAYS'))"], check=True)
 print("the child has ended")

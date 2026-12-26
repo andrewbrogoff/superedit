@@ -5,6 +5,7 @@
 
 use super::known_files::KnownFiles;
 use super::{Inbox, NEVER_POISONED, News, Tool};
+use crate::environment::{self, Environment};
 use crate::tools::find_tool;
 use lsp::{Client, NOTE_ABOUT_OTHER_PARTS};
 use protocol::{Base, Event, Failure, LanguageAsk, Place, Response, Snapshot, ToUi, ToolState};
@@ -48,6 +49,8 @@ type ShownNotes = Arc<Mutex<HashSet<(PathBuf, String)>>>;
 /// A server that was started.
 struct Running {
     client: Client,
+    /// What it was started with.
+    environment: Environment,
     health: Arc<Health>,
     /// The thread of [`pass_on`].
     messages: JoinHandle<()>,
@@ -89,6 +92,7 @@ impl Server {
     }
 
     fn handle(&mut self, news: News) {
+        let was_opened = news.folder.is_some();
         if let Some((folder, trusted)) = news.folder {
             self.stop();
             self.folder = trusted.then_some(folder);
@@ -100,6 +104,13 @@ impl Server {
             if self.alive().is_some() {
                 self.stop();
             }
+        }
+        // A server keeps the environment that it was started with. For another one it takes another server.
+        if !news.changed.is_empty()
+            && let Some(running) = &self.running
+            && self.environment().is_some_and(|now| now.as_ref() != Ok(&running.environment))
+        {
+            self.stop();
         }
 
         let changed = match &mut self.files {
@@ -119,7 +130,10 @@ impl Server {
         self.documents.extend(news.texts);
 
         // A server that was stopped above is started again. One that ended by itself waits until it is needed.
-        if news.questions.is_empty() && (self.running.is_none() || has_new_text) {
+        // While somebody makes or deletes an environment, it is broken for a moment, and each step is news from the disk.
+        // Whether it stays broken shows, and is told, once a text or a question needs it.
+        let may_start = || was_opened || self.running.is_none() && matches!(self.environment(), Some(Ok(_)));
+        if news.questions.is_empty() && (has_new_text || may_start()) {
             self.start_if_needed();
         }
         for (id, at, ask) in news.questions {
@@ -130,6 +144,13 @@ impl Server {
             }
             self.ask(id, at, ask);
         }
+    }
+
+    /// The environment that a server would get now. There is none if no folder is trusted. That can have changed since the last
+    /// news, because stopping a server and listing a folder take a while.
+    fn environment(&self) -> Option<Result<Environment, Failure>> {
+        let folder = self.folder.as_ref().filter(|_| !self.inbox.has_new_folder_or_end())?;
+        Some(environment::for_server(self.tool.name, folder))
     }
 
     /// Makes sure that the server knows every file as it is on disk now. The watcher tells of a change only after a moment, and until
@@ -193,7 +214,7 @@ impl Server {
             Err(Failure::Failed(reason)) => {
                 (Failure::Failed(reason.clone()), ToolState::Stopped { last_error: reason })
             }
-            // The backend is about to end.
+            // There is news about that, or the backend is about to end.
             Err(_) => return,
         };
         // This happens again with each new text, and works as soon as the user has done something about it.
@@ -203,24 +224,25 @@ impl Server {
         }
     }
 
-    /// The failure is `Unsupported` if installing the server would help, and `Stale` if the backend is about to end.
+    /// The failure is `Unsupported` if installing the server would help, and `Stale` if the folder may no longer be the open one.
     fn start(&mut self, folder: &Path) -> Result<Running, Failure> {
         let command = find_tool(self.tool.name, self.tool.args)?;
+        let environment = self.environment().ok_or(Failure::Stale)??;
         // Before the server reads them, or a file that goes away in between would never be missed.
         self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
         // Only now, because a large folder takes a while.
-        if self.inbox.is_over() {
+        if self.inbox.has_new_folder_or_end() {
             return Err(Failure::Stale);
         }
         let (send, messages) = sync_channel(WAITING_MESSAGES);
-        let client = Client::start(self.tool.name, &command, folder, send)?;
+        let client = Client::start(self.tool.name, &command, folder, &environment.variables, send)?;
         let health = Arc::new(Health::default());
         let messages = thread::spawn({
             let (send, health) = (self.send.clone(), Arc::clone(&health));
             let (shown, folder) = (Arc::clone(&self.shown_notes), folder.to_owned());
             move || pass_on(messages, &send, &health, &shown, &folder)
         });
-        Ok(Running { client, health, messages })
+        Ok(Running { client, environment, health, messages })
     }
 
     /// Stops the server and waits until it is gone and everything it said was passed on. So the next one cannot be overtaken by it.

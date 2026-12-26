@@ -88,6 +88,12 @@ impl Home {
         assert!(status.success(), "git {arguments:?} failed");
     }
 
+    /// What Git says to a question.
+    pub fn output(&self, folder: &Path, arguments: &[&str]) -> String {
+        let output = self.isolate(Command::new("git").current_dir(folder).args(arguments)).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    }
+
     /// Makes a repository with one commit, in which `file` has the lines a, b and c.
     pub fn repository(&self, name: &str) -> PathBuf {
         let folder = self.0.join(name);

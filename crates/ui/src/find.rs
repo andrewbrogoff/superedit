@@ -664,7 +664,7 @@ fn render_field(field: &Entity<Editor>, window: &Window, cx: &App) -> Div {
 }
 
 /// Such as `23,456`.
-fn with_commas(number: usize) -> String {
+pub(crate) fn with_commas(number: usize) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {

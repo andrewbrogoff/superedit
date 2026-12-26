@@ -13,6 +13,7 @@
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
 use crate::real::{PATIENCE, Story};
 use crate::screen::{Screen, empty_folder, on_this_system};
+use crate::state_files::wait_for_file;
 use gpui::{
     AnyWindowHandle, HeadlessAppContext, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, point, px, size,
 };
@@ -32,7 +33,9 @@ const LONGEST: Duration = Duration::from_millis(100);
 /// Opens a large window with real letters and a trusted folder.
 fn open(fake: &Fake, state_dir: &Path) -> (HeadlessAppContext, AnyWindowHandle) {
     // Trusts the folder. A release build has no names to click on.
-    Screen::open(fake.connect(), state_dir, FOLDER).press("tab").press_button();
+    let mut screen = Screen::open(fake.connect(), state_dir, FOLDER);
+    screen.press("tab").press_button();
+    wait_for_file(&state_dir.join("trusted-folders.json"), "true"); // Otherwise the next window asks too, and that takes every key.
     let fonts = gpui_platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
     cx.update(ui::bind_keys);
@@ -115,6 +118,34 @@ fn is_in_time(name: &str, is_stuck: bool) -> bool {
 #[ignore = "needs a quiet computer and a release build"]
 fn a_hundred_thousand_lines_are_typed_and_saved_in_time() {
     assert!(is_in_time("100,000 lines", false));
+}
+
+/// The time from a key in the box to the list that it leads to. All paths fit all these keys, and that is the most work.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn a_hundred_thousand_files_are_searched_in_time() {
+    let name =
+        |number| format!("packages/module-{}/source/components/é/IntersectionObserver{number}.test.tsx", number / 40);
+    let paths: Vec<_> = (0..100_000).map(name).collect();
+    let fake = Fake::with_files(&[("a", "")]);
+    fake.state().disk.extend(paths.iter().map(|name| (path(name), String::new())));
+    let mut opened = open(&fake, &empty_folder("speed"));
+    time_of(&["ctrl-e"], &fake, &mut opened);
+    let mut slowest = Duration::ZERO;
+    for key in ["s", "\\", "c", "o", "m", "p", "é", "o", "b", "s", "e", "r", "v", "e", "r"] {
+        let (cx, window) = &mut opened;
+        let start = Instant::now();
+        cx.update_window(*window, |_, window, cx| window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(*window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        println!("{key}: {:?}", start.elapsed());
+        slowest = slowest.max(start.elapsed());
+    }
+    time_of(&["enter"], &fake, &mut opened);
+    let is_right = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::ReadFile { path: read, .. }, .. } if *read == path(&paths[0]));
+    assert!(fake.state().received.iter().any(is_right), "the keys have not gone to the box");
+    assert!(slowest < LONGEST, "{slowest:?}");
 }
 
 #[cfg(unix)]

@@ -22,6 +22,8 @@ pub(crate) const DIFFERENCES: &str = "Differences";
 pub(crate) const POPUP: &str = "Popup";
 // Around the field for a new name.
 pub(crate) const NEW_NAME: &str = "NewName";
+// The box at the top with a field and a list.
+pub(crate) const PICKER: &str = "Picker";
 // Around the bar that finds and replaces.
 pub(crate) const FIND: &str = "Find";
 pub(crate) const DEBUG: &str = "Debug";
@@ -37,6 +39,7 @@ actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLin
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
 actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, DebugPanel]);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
+actions!(moving, [GoToFile, GoToLine, ShiftTwice]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
@@ -112,14 +115,17 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(panel, "shift-escape", HidePanel, cx);
     }
     // These come after the keys of the editor, so they win. The small window lets those through that it does not need.
-    let in_popup = format!("{POPUP} > {EDITOR}");
-    bind_in(&in_popup, "up", SelectAbove, cx);
-    bind_in(&in_popup, "down", SelectBelow, cx);
-    bind_in(&in_popup, "enter", OpenSelected, cx);
-    bind_in(&in_popup, "tab", OpenSelected, cx);
-    bind_in(&in_popup, "escape", LeavePanel, cx);
-    // Shift is often still held after a capital letter. A name has no line below.
-    bind_in(&format!("{NEW_NAME} > {EDITOR}"), "shift-enter", OpenSelected, cx);
+    for list in [POPUP, PICKER].map(|list| format!("{list} > {EDITOR}")) {
+        bind_in(&list, "up", SelectAbove, cx);
+        bind_in(&list, "down", SelectBelow, cx);
+        bind_in(&list, "enter", OpenSelected, cx);
+        bind_in(&list, "tab", OpenSelected, cx);
+        bind_in(&list, "escape", LeavePanel, cx);
+    }
+    // Shift is often still held after a capital letter. A field has no line below.
+    for field in [NEW_NAME, PICKER] {
+        bind_in(&format!("{field} > {EDITOR}"), "shift-enter", OpenSelected, cx);
+    }
 
     let in_find = format!("{FIND} > {EDITOR}");
     bind_in(&in_find, "enter", OpenSelected, cx);
@@ -287,6 +293,9 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-5", DebugPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
         bind_in(WORKSPACE, "cmd-[", GoBack, cx);
+        bind_in(WORKSPACE, "cmd-shift-o", GoToFile, cx);
+        bind_in(WORKSPACE, "cmd-e", GoToFile, cx);
+        bind_in(WORKSPACE, "cmd-l", GoToLine, cx);
         bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
         bind_in(WORKSPACE, "cmd-g", NextMatch, cx);
         bind_in(WORKSPACE, "cmd-shift-g", PreviousMatch, cx);
@@ -302,6 +311,9 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-5", DebugPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
         bind_in(WORKSPACE, "ctrl-alt-left", GoBack, cx);
+        bind_in(WORKSPACE, "ctrl-shift-n", GoToFile, cx);
+        bind_in(WORKSPACE, "ctrl-e", GoToFile, cx);
+        bind_in(WORKSPACE, "ctrl-g", GoToLine, cx);
         bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
         bind_in(WORKSPACE, "f3", NextMatch, cx);
         bind_in(WORKSPACE, "shift-f3", PreviousMatch, cx);
@@ -311,6 +323,7 @@ fn bind_workspace_keys(cx: &mut App) {
         // KDE keeps Ctrl+F2 for itself.
         bind_in(WORKSPACE, "ctrl-2", StopDebugging, cx);
     }
+    bind_in(WORKSPACE, "shift shift", ShiftTwice, cx);
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
     bind_in(WORKSPACE, "secondary-f", FindText, cx);
