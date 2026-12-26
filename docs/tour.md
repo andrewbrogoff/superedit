@@ -637,11 +637,12 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
 ## Closing a tab or the window while a program runs in a terminal
 
 1. "×" on a tab calls `end` in [`ending`](../crates/ui/src/terminal_panel/ending.rs) with `Ending::Tab`. When the window should close, `may_close` in
-   [`workspace`](../crates/ui/src/workspace.rs) first asks about a commit that still runs, then `may_lose_texts` about unsaved files, and that ends in `may_end` with `Ending::Window`.
+   [`workspace`](../crates/ui/src/workspace.rs) first asks about a commit that still runs, then `may_end` with `Ending::Window`. `may_lose_texts` comes last, because "Discard" there closes the window at once.
 2. `may_end` lets both close at once if no shell runs there. Otherwise it sends `Running` and waits for two seconds at most. The backend looks for programs in the session of each shell, without
    those that the prompt had started before the first key.
-3. `ask_to_end` closes if there are none, or if the shells are gone by now, as they are after the end of the backend. Otherwise it asks. Unsaved text that the user has given up is discarded
-   only in `end_now`, so Cancel brings all of it back. An edit in the meantime ends the wish to close, as for saves, in `stop_closing`.
+3. `ask_to_end` closes if there are none, or if the shells are gone by now, as they are after the end of the backend. Otherwise it asks. `end_now` removes the tab,
+   or asks about the texts before it removes the window. An edit in the meantime ends the wish to close, as for saves, in `stop_closing`. Input for a terminal does the same in `keep_terminal`,
+   but another tab may still close.
 
 ## From the output of a program to a picture of it
 

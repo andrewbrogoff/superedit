@@ -64,8 +64,9 @@ From top to bottom:
   The folder is at the right. While a shell starts, there is "Stop". If it cannot, the panel says why, with "Retry". When it has ended, the last picture stays, with the exit code and "Start again",
   and its tab says `bash (ended)`.
   Closing the last tab closes the panel.
-  If closing a tab or superedit would end a program there, the user is asked once, with each program and its tab: "End cargo in bash and node in bash 2?" Cancel is chosen.
-  A shell that waits for a command closes at once, also with the helpers of its prompt. Unsaved files are asked about first, and none is given up before the window really closes.
+  If closing a tab or superedit would end a program there, the user is asked once, with each program and its tab: "End cargo and rustc in bash and node in bash 2?" Cancel is chosen.
+  A shell that waits for a command closes at once, also with the helpers of its prompt. Unsaved files are asked about last, once nothing else keeps the window open.
+  Typing in a terminal in the meantime means that it stays open, and the window with it.
   If it is not known within two seconds what runs, the question says why, with "Retry" and "End anyway". Known limit: what has cut itself off from the shell, as `setsid` or a tmux server does, is not
   named and goes on running.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
