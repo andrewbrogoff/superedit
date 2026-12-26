@@ -81,6 +81,7 @@ From top to bottom:
   A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
   If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, here and in the bar,
   and gets fainter, and the first line says why.
+  An edit in a file that was left out of the run counts only once it is saved.
   If the file watcher may miss changes, every result is out of date, also if only one folder cannot be watched, or if the backend has ended.
   What tests write themselves, such as reports of coverage, does not count.
   In a narrow window, the names in the bar give way to the result.
