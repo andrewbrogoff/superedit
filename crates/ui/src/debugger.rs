@@ -296,6 +296,7 @@ impl Workspace {
                     _ => exit.map_or("Ended".into(), |code| format!("Ended with exit code {code}")),
                 };
                 self.program_is_over(&how, cx);
+                self.match_rust_tests(None, cx);
             }
             _ => {}
         }

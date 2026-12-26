@@ -15,9 +15,19 @@ fn discover(interface: &mut Interface, path: &Path) -> Vec<RustTest> {
     let path = text_of(path);
     interface.send(&ToBackend::Sync(Snapshot { path: path.clone(), version: 1, text }));
     let at = Place { path, version: 1, point: Point { line: 0, utf16: 0 } };
-    match interface.ask(Request::Language { at, ask: LanguageAsk::RustTests }) {
-        Ok(Response::RustTests(tests)) => tests,
-        other => panic!("{other:?}"),
+    let request = Request::Language { at, ask: LanguageAsk::RustTests };
+    // Loading a workspace on a busy machine can outlast the server's first deadline.
+    let mut retries = 0;
+    loop {
+        match interface.ask(request.clone()) {
+            Ok(Response::RustTests(tests)) => return tests,
+            Err(protocol::Failure::Failed(reason))
+                if reason == "rust-analyzer is still loading the project. Try again in a moment." && retries < 5 =>
+            {
+                retries += 1
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }
 

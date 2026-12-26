@@ -42,7 +42,7 @@ impl Highlighter {
                     } else {
                         // A file query cannot tell us what ran in a module declared outside this file.
                         for &index in &modules {
-                            found[index].kind = Kind::Elsewhere(name.clone());
+                            found[index].kind = Kind::SplitModule;
                         }
                         Some(Kind::Elsewhere(name.clone()))
                     };
@@ -144,13 +144,13 @@ impl Editor {
         let mut chosen: Vec<_> = cases.iter().collect();
         if let TestScope::Named { name, .. } = scope {
             let tree = self.highlighter.as_ref().ok_or(NONE)?;
-            let mut items = tree.rust_tests(&self.document).iter().filter(|item| item.name == *name);
+            let mut items = tree
+                .rust_tests(&self.document)
+                .iter()
+                .filter(|item| item.name == *name && matches!(item.kind, Kind::Function | Kind::Module));
             let item = items.next().ok_or(NONE)?;
             if items.next().is_some() {
                 return Err(": two tests have this name. Run the file instead.");
-            }
-            if matches!(item.kind, Kind::Elsewhere(_)) {
-                return Err(": this module has tests in another file. Open that file.");
             }
             chosen.retain(|case| match item.kind {
                 Kind::Module => self.document.offset(case.at).is_some_and(|at| item.place.contains(&at)),
@@ -175,9 +175,14 @@ impl Editor {
             return None;
         }
         let tests = run.rust.get(path)?;
-        let first = tests.partition_point(|case| self.document.offset(case.at).is_some_and(|at| at < item.place.start));
-        let case = tests.get(first)?;
-        let name = self.in_item(item, case)?;
+        let start = self.document.point(item.place.start)?;
+        let end = self.document.point(item.place.end)?;
+        let first = tests.partition_point(|case| case.at < start);
+        // A macro can generate the first case without a function in the syntax tree.
+        let (group, name) = tests[first..]
+            .iter()
+            .take_while(|case| case.at < end)
+            .find_map(|case| Some((&case.group, self.in_item(item, case)?)))?;
         let all = match &run.scope {
             TestScope::All | TestScope::CargoTarget(_) => true,
             TestScope::File(file) => file == path,
@@ -186,7 +191,7 @@ impl Editor {
             }
             TestScope::Cargo { .. } => false,
         };
-        run.results.became(&case.group, &name, |_| true, all)
+        run.results.became(group, &name, |_| true, all)
     }
 }
 
@@ -257,8 +262,17 @@ impl Workspace {
     }
 
     /// Running all tests does not need the server. Its answer is only for the signs.
-    pub(crate) fn match_rust_tests(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn match_rust_tests(&mut self, only: Option<&str>, cx: &mut Context<Self>) {
+        if only.is_none()
+            && !self.debugger.current_tests().is_some_and(|tests| {
+                tests.runner == TestRunner::Cargo
+                    && matches!(tests.scope, TestScope::All | TestScope::CargoTarget(_) | TestScope::Cargo { .. })
+            })
+        {
+            return;
+        }
         let run = self.debugger.run;
+        let during_run = self.debugger.is_active();
         self.sync_now(cx);
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
@@ -266,7 +280,7 @@ impl Workspace {
                 continue;
             };
             let Some(tests) = &mut self.debugger.tests else { return };
-            if tests.changed.contains(path) || tests.rust.contains_key(path) {
+            if only.is_some_and(|file| file != path) || tests.changed.contains(path) || tests.rust.contains_key(path) {
                 continue;
             }
             // A second tab can open while the answer for this one is still on its way.
@@ -275,16 +289,23 @@ impl Workspace {
             let path = path.to_owned();
             let answer = self.request(Request::Language { at, ask: LanguageAsk::RustTests }, cx);
             cx.spawn(async move |workspace, cx| {
-                if let Ok(Response::RustTests(cases)) = answer.await {
-                    let _ = workspace.update(cx, |workspace, cx| {
-                        if workspace.debugger.run == run
-                            && let Some(tests) = &mut workspace.debugger.tests
-                        {
-                            tests.rust.insert(path, cases);
-                            cx.notify();
+                let answer = answer.await;
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if workspace.debugger.run != run {
+                        return;
+                    }
+                    let Some(tests) = &mut workspace.debugger.tests else { return };
+                    if let Ok(Response::RustTests(cases)) = answer {
+                        tests.rust.insert(path, cases);
+                        cx.notify();
+                    } else {
+                        tests.rust.remove(&path);
+                        // Cargo can finish before this refusal arrives. Give it the same single retry.
+                        if during_run && !workspace.debugger.is_active() {
+                            workspace.match_rust_tests(Some(&path), cx);
                         }
-                    });
-                }
+                    }
+                });
             })
             .detach();
         }

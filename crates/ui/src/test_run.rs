@@ -352,9 +352,7 @@ impl Workspace {
         if !self.debugger.is_testing {
             return;
         }
-        if self.debugger.current_tests().is_some_and(|run| run.runner == TestRunner::Cargo && run.rust.is_empty()) {
-            self.match_rust_tests(cx);
-        }
+        self.match_rust_tests(None, cx);
         if self.tools.has_stopped(FILE_WATCHER) {
             self.watcher_has_stopped(cx);
         }

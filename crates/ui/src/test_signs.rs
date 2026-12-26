@@ -44,6 +44,7 @@ enum Kind {
     Python(Option<usize>),
     Function,
     Module,
+    SplitModule,
     Elsewhere(String),
 }
 
@@ -162,7 +163,7 @@ impl Editor {
         };
         let tests = self.likely_tests(self.whole_line(first.number).start..self.whole_line(last.number).end);
         let in_view = tests.into_iter().filter_map(|test| {
-            if matches!(test.kind, Kind::Elsewhere(_)) {
+            if matches!(test.kind, Kind::Elsewhere(_) | Kind::SplitModule) {
                 return None;
             }
             let line = self.document.point(test.sign_at)?.line;
@@ -200,9 +201,17 @@ impl Editor {
                     around.truncate(index + 1);
                 }
             }
-            match around.last().map(|item| &item.kind) {
-                Some(Kind::Elsewhere(name)) => return Err(format!("Open the file of module {name} to run its tests.")),
-                Some(Kind::Function) => {}
+            match around.last() {
+                Some(LikelyTest { kind: Kind::Elsewhere(name), .. }) => {
+                    return Err(format!("Open the file of module {name} to run its tests."));
+                }
+                Some(LikelyTest { kind: Kind::SplitModule, .. }) => {
+                    return Err(
+                        "This module spans several files. In Files, right-click each file and choose “Run its tests”."
+                            .into(),
+                    );
+                }
+                Some(item) if item.kind == Kind::Function || self.lead().head < item.sign_at => {}
                 _ if self.in_rust_docs(line) => return Err("Run all tests to include Rust documentation tests.".into()),
                 _ => {}
             }

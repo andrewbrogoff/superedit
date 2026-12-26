@@ -1,4 +1,4 @@
-//! The signs beside the tests of a Python file, and running a part of the tests: from a sign, with the key, from the panel and from "Files".
+//! The signs beside Rust and Python tests, and running a part of the tests: from a sign, with the key, from the panel and from "Files".
 
 use crate::buttons::hears;
 use crate::fake::{Fake, path, stamp};
@@ -802,73 +802,164 @@ fn rust_answer(names: &[(String, u32)]) -> Response {
     )
 }
 
-fn rust_passed(name: &str) -> TestNews {
+fn rust_result(name: &str, outcome: TestOutcome) -> TestNews {
     TestNews::Result(TestResult {
         group: "shop · lib shop".into(),
         name: format!("root::{name}"),
-        outcome: TestOutcome::Passed,
+        outcome,
         place: None,
         microseconds: 0,
         message: String::new(),
     })
 }
 
+fn generated_before_normal(first: &str) {
+    let source = format!("mod tests {{\n{first}\n#[test] fn normal() {{}}\n}}");
+    let (fake, mut screen) = open("tax.rs", &source);
+    screen.click("button:Run tests");
+    fake.work(&mut screen);
+    let cases = [
+        ("tests::generated".into(), first.lines().count() as u32),
+        ("tests::normal".into(), first.lines().count() as u32 + 1),
+    ];
+    fake.answer(Ok(rust_answer(&cases)), &mut screen);
+    fake.say(Event::DebugStarted { pid: Some(1) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
+    let failed = rust_result("tests::generated", TestOutcome::Failed);
+    let passed = rust_result("tests::normal", TestOutcome::Passed);
+    tell(&fake, &mut screen, vec![TestNews::Found(2), failed, passed, TestNews::End]);
+    fake.say(Event::DebugEnded { exit: Some(101) }, &mut screen);
+    assert!(screen.sees("tick before tests::normal"));
+    assert!(screen.sees("cross before tests"));
+}
+
+#[test]
+fn a_module_counts_a_failure_from_a_macro_before_the_first_visible_test() {
+    generated_before_normal("     make!(generated);");
+}
+
+#[test]
+fn a_module_counts_a_failure_from_a_conditional_test_attribute() {
+    generated_before_normal("#[cfg_attr(test, test)]\n        fn generated() {}");
+}
+
+fn pass_rust_tests(fake: &Fake, screen: &mut Screen, cases: &[(String, u32)], results: Vec<TestNews>) {
+    fake.work(screen);
+    fake.answer(Ok(rust_answer(cases)), screen);
+    fake.say(Event::DebugStarted { pid: Some(1) }, screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), screen);
+    ends(fake, screen, results);
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 18, failure_persistence:None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 18, failure_persistence: None, ..ProptestConfig::default() })]
     #[test]
-    fn a_module_never_takes_the_tick_of_its_namesake(parts in prop::collection::vec(prop_oneof![Just("parse"),Just("read")],1..5), pick in 0..6usize) {
-        let mut source=String::new();
-        let mut signs=vec![];
+    fn a_module_never_takes_the_tick_of_its_namesake(
+        parts in prop::collection::vec(prop_oneof![Just("parse"), Just("read")], 1..5),
+        pick in 0..6usize,
+        generated in any::<bool>(),
+    ) {
+        let mut source = String::new();
+        let mut signs = vec![];
         for (depth, name) in parts.iter().enumerate() {
-            source+=&format!("mod {name} {{\n");
+            source += &format!("mod {name} {{\n");
             signs.push(parts[..=depth].join("::"));
         }
-        let leaf=format!("{}::{}",parts.join("::"),parts.last().unwrap());
+
+        let function = parts.last().unwrap();
+        let leaf = format!("{}::{function}", parts.join("::"));
         signs.push(leaf.clone());
-        source+=&format!("#[test] fn {}() {{}}\n",parts.last().unwrap());
-        let mut cases=vec![(leaf,parts.len() as u32)];
-        for depth in (1..=parts.len()).rev() {
-            cases.push((format!("{}::other",parts[..depth].join("::")),source.lines().count() as u32));
-            source+="#[test] fn other() {}\n}\n";
+        let mut cases = vec![];
+        if generated {
+            cases.push((format!("{}::generated", parts.join("::")), source.lines().count() as u32));
+            source += "     make!(generated);\n";
         }
-        let sibling=format!("mod {} {{\n#[test] fn untouched() {{}}\n}}",parts[0]);
-        let fake=Fake::with_files(&[("tax.rs",&source),("lib.rs",&sibling)]);
-        let mut screen=fake.open(&empty_folder("test-signs"));
-        screen.cx.simulate_resize(size(px(1200.0),px(1200.0)));
+        cases.push((leaf, source.lines().count() as u32));
+        source += &format!("#[test] fn {function}() {{}}\n");
+        for depth in (1..=parts.len()).rev() {
+            cases.push((format!("{}::other", parts[..depth].join("::")), source.lines().count() as u32));
+            source += "#[test] fn other() {}\n}\n";
+        }
+
+        let (fake, mut screen) = open("tax.rs", &source);
+        let selected = &signs[pick % signs.len()];
+        screen.click(&format!("button:Run {selected}"));
+        let below = |name: &str| name == selected || name.starts_with(&format!("{selected}::"));
+        let results = cases.iter().filter(|(name, _)| below(name))
+            .map(|(name, _)| rust_result(name, TestOutcome::Passed)).collect();
+        pass_rust_tests(&fake, &mut screen, &cases, results);
+
+        for name in &signs {
+            prop_assert_eq!(screen.sees(&format!("tick before {name}")), below(name), "selected {}, sign {}", selected, name);
+        }
+    }
+}
+
+#[test]
+fn a_module_in_another_file_never_gets_the_tick() {
+    for whole_file in [false, true] {
+        let fake = Fake::with_files(&[
+            ("tax.rs", "mod tests {\n#[test] fn one() {}\n}\n"),
+            ("lib.rs", "mod tests {\n#[test] fn untouched() {}\n}"),
+        ]);
+        let mut screen = fake.open(&empty_folder("test-signs"));
         screen.double_click("tree:tax.rs");
         fake.work(&mut screen);
-        let selected=&signs[if pick == 5 {0} else {pick%signs.len()}];
-        if pick == 5 {screen.press("ctrl-end").press(HERE);} else {screen.click(&format!("button:Run {selected}"));}
-        fake.work(&mut screen);
-        fake.answer(Ok(rust_answer(&cases)),&mut screen);
-        let below=|name:&str| name==selected || name.starts_with(&format!("{selected}::"));
-        let results=cases.iter().filter(|(name,_)| below(name)).map(|(name,_)|rust_passed(name)).collect();
-        fake.say(Event::DebugStarted{pid:Some(1)},&mut screen);
-        fake.answer_debugging(Ok(Response::TestsStarted{command:"cargo test".into()}),&mut screen);
-        ends(&fake,&mut screen,results);
-        for name in &signs {
-            prop_assert_eq!(screen.sees(&format!("tick before {name}")),below(name),"selected {}, sign {}",selected,name);
+        if whole_file {
+            screen.press("ctrl-end").press(HERE);
+        } else {
+            screen.click("button:Run tests");
         }
+        let passed = rust_result("tests::one", TestOutcome::Passed);
+        pass_rust_tests(&fake, &mut screen, &[("tests::one".into(), 1)], vec![passed]);
+        assert!(screen.sees("tick before tests"));
+
         screen.double_click("tree:lib.rs");
         fake.work(&mut screen);
-        fake.answer(Ok(rust_answer(&[(format!("{}::untouched",parts[0]),1)])),&mut screen);
-        prop_assert!(screen.sees(&format!("button:Run {}",parts[0])),"a different file got a tick");
+        fake.answer(Ok(rust_answer(&[("tests::untouched".into(), 1)])), &mut screen);
+        assert!(screen.sees("button:Run tests"));
     }
 }
 
 #[test]
 fn a_module_split_over_two_files_cannot_pass_without_its_child() {
-    let (fake, mut screen) = open("tax.rs", "mod tests {\n#[test] fn ok() {}\nmod inner;\n}");
-    screen.press(HERE);
+    let (fake, mut screen) = open("tax.rs", "mod tests {\n#[test] fn ok() {}\n\nmod inner;\n}");
+    screen.press("down down").press(HERE);
     fake.work(&mut screen);
     assert!(fake.questions().is_empty() && fake.debugging().is_empty());
-    assert!(screen.sees("notice:Open the file of module inner to run its tests."));
+    assert!(
+        screen.sees(
+            "notice:This module spans several files. In Files, right-click each file and choose “Run its tests”."
+        )
+    );
     screen.press("ctrl-home down").press(HERE);
     fake.work(&mut screen);
     fake.answer(Ok(rust_answer(&[("tests::ok".into(), 1)])), &mut screen);
     assert!(
         matches!(&fake.debugging()[..],[DebugRequest::RunTests(_,TestScope::Cargo{names,..})] if names == &["root::tests::ok"])
     );
+}
+
+#[test]
+fn an_external_module_and_a_test_can_share_a_name() {
+    let (fake, mut screen) = open("tax.rs", "mod parse;\n#[test] fn parse() {}");
+    screen.click("button:Run parse");
+    fake.work(&mut screen);
+    fake.answer(Ok(rust_answer(&[("parse".into(), 1)])), &mut screen);
+    assert!(
+        matches!(&fake.debugging()[..], [DebugRequest::RunTests(_, TestScope::Cargo { names, .. })] if names == &["root::parse"])
+    );
+}
+
+#[test]
+fn a_doc_comment_on_a_module_runs_the_module_but_one_on_a_helper_does_not() {
+    let source = "/// Examples\nmod tests {\n/// Helper\nfn helper() {}\n#[test] fn one() {}\n}";
+    let (fake, mut screen) = open("tax.rs", source);
+    screen.press("down down").press(HERE);
+    assert!(screen.sees("notice:Run all tests to include Rust documentation tests."));
+    screen.press("ctrl-home").press(HERE);
+    fake.work(&mut screen);
+    assert!(screen.sees("why:Waiting for rust-analyzer… · tests"));
 }
 
 #[test]
@@ -947,4 +1038,39 @@ fn opening_a_file_while_a_question_is_pending_does_not_ask_twice() {
     screen.double_click("tree:other.rs");
     fake.work(&mut screen);
     assert_eq!(fake.questions().len(), 2);
+}
+
+#[test]
+fn a_loading_server_gets_one_more_chance_to_match_a_finished_cargo_run() {
+    for (late, still_loading) in [(false, false), (true, false), (true, true)] {
+        let fake = Fake::with_files(&[("Cargo.toml", ""), ("tax.rs", "mod tests {\n#[test] fn one() {}\n}\n")]);
+        let mut screen = fake.open(&empty_folder("test-signs"));
+        screen.double_click("tree:tax.rs");
+        fake.work(&mut screen);
+        screen.press("shift-f10");
+        fake.work(&mut screen);
+        fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+        fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
+        let loading = || {
+            Err(protocol::Failure::Failed("rust-analyzer is still loading the project. Try again in a moment.".into()))
+        };
+        if !late {
+            fake.answer(loading(), &mut screen);
+        }
+        tell(&fake, &mut screen, vec![TestNews::Found(1), rust_result("tests::one", TestOutcome::Passed)]);
+        tell(&fake, &mut screen, vec![TestNews::End]);
+        assert_eq!(fake.questions().len(), usize::from(late));
+        fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+        if late {
+            fake.answer(loading(), &mut screen);
+        }
+        assert_eq!(fake.questions().len(), 1);
+        if still_loading {
+            fake.answer(loading(), &mut screen);
+        } else {
+            fake.answer(Ok(rust_answer(&[("tests::one".into(), 1)])), &mut screen);
+            assert!(screen.sees("tick before tests::one"));
+        }
+        assert!(fake.questions().is_empty());
+    }
 }

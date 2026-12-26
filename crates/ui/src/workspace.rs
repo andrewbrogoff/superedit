@@ -407,7 +407,7 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|run| run.command.is_some() && run.runner == protocol::TestRunner::Cargo)
             {
-                self.match_rust_tests(cx);
+                self.match_rust_tests(Some(&path), cx);
             }
         }
         if let Some((_, place)) = self.wanted.take_if(|(wanted, _)| *wanted == path) {
