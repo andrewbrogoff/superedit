@@ -3,6 +3,8 @@
 use super::no_folder;
 use std::io;
 use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 use winsafe::{HFILE, co, guard::CloseHandleGuard};
 
 pub struct Place {
@@ -84,6 +86,16 @@ impl Place {
                 return Err(io::Error::other(co::ERROR::ALREADY_EXISTS));
             }
         }
-        winsafe::MoveFileEx(&self.path, Some(&new.path), Default::default()).map_err(io::Error::other)
+        // Windows renames no folder while a program reads in it, and that can be a virus scanner or another thread of ours. As with a
+        // save, an error counts only after a second.
+        let start = Instant::now();
+        loop {
+            match winsafe::MoveFileEx(&self.path, Some(&new.path), Default::default()) {
+                Err(co::ERROR::ACCESS_DENIED | co::ERROR::SHARING_VIOLATION) if start.elapsed().as_secs() == 0 => {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                result => return result.map_err(io::Error::other),
+            }
+        }
     }
 }

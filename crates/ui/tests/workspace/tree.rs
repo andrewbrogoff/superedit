@@ -872,7 +872,7 @@ fn new_rules_are_read_for_the_folders_below_them() {
         fake.take_messages();
         let asked = |message: &ToBackend| match message {
             ToBackend::Request { body: Request::Ignored { root, path }, .. } => {
-                assert_eq!(root, crate::fake::path("").trim_end_matches('/'));
+                assert_eq!(root, FOLDER);
                 Some(PathBuf::from(path))
             }
             _ => None,

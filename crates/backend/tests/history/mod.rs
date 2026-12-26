@@ -95,7 +95,9 @@ fn every_occasion() {
     let home = Home::new("history-occasions", "");
     let project = home.repository("project");
     let (file, picture) = (project.join("file"), project.join("picture"));
-    fs::write(&picture, "\0").unwrap();
+    // Large enough to count, because Git gives the size in whole KiB.
+    let pixels: Vec<_> = (0..4000_u32).map(|number| (number * number / 7) as u8).collect();
+    fs::write(&picture, &pixels).unwrap();
     fs::write(project.join(".gitignore"), "*.log\n").unwrap();
     fs::write(project.join("ignored.log"), "").unwrap();
     let (child, mut interface) = home.backend();
@@ -113,7 +115,10 @@ fn every_occasion() {
         interface.ask(Request::History(HistoryRequest::Versions { path, text: text.map(String::from) }))
     };
     let answer = ask("file", Some("saved"));
-    assert!(matches!(&answer, Ok(Response::Versions { versions, bytes }) if versions.len() == 1 && *bytes > 0));
+    assert!(
+        matches!(&answer, Ok(Response::Versions { versions, bytes }) if versions.len() == 1 && *bytes > 0),
+        "{answer:?}"
+    );
     let beside = text_of(&project.with_file_name("beside"));
     for (name, reason) in [("ignored.log", "rule `*.log` in .gitignore, line 1"), (&*beside, "not in the open folder")]
     {
@@ -137,7 +142,7 @@ fn every_occasion() {
     // It is no text, and comes back all the same, but only once.
     let mut put_back =
         || interface.ask(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }));
-    assert_eq!((put_back(), fs::read(&picture).unwrap()), (Ok(Response::Done), b"\0".to_vec()));
+    assert_eq!((put_back(), fs::read(&picture).unwrap()), (Ok(Response::Done), pixels));
     assert!(matches!(put_back(), Err(Failure::Unsupported(why)) if why.contains("has its name")));
     #[cfg(unix)]
     assert_eq!(rights(&picture), 0o600);
