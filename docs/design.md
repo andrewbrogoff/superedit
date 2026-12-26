@@ -218,7 +218,8 @@ pub enum Response {
     LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
-    TerminalStarted { shell: String }, Running { programs: Vec<(u64, String)> },
+    TerminalStarted { shell: String, left_out: Option<String> }, // left_out: why a broken Python environment is not used
+    Running { programs: Vec<(u64, String)> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
     Environment { used: Result<String, String>, offers: Vec<Offer> }, // used: a word for the bar, or why nothing can be used
     Versions(Vec<Version>),                                      // the newest first

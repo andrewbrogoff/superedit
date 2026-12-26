@@ -287,6 +287,8 @@ pub enum Response {
     TerminalStarted {
         /// The path of the shell.
         shell: String,
+        /// Why the project's Python environment is not used in this terminal, if it is broken.
+        left_out: Option<String>,
     },
     /// Programs besides the shell and its prompt helpers.
     Running {
