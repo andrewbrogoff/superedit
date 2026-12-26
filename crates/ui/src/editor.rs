@@ -14,20 +14,23 @@ use crate::drawing::{self, Screen};
 use crate::font::code_font;
 use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
+use crate::long_line::Widths;
 use crate::mouse::Drag;
 use crate::problems::{Mark, hints};
 use crate::theme::theme;
 use crate::workspace::Goal;
+use futures::channel::oneshot;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
-    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Role, Subscription, Task, WeakFocusHandle, Window,
-    div, prelude::*, px, rgb,
+    ModifiersChangedEvent, MouseButton, PromptLevel, Render, Role, Subscription, Task, WeakFocusHandle, Window, div,
+    prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     ops::Range,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 use text::{Buffer, Change, Edit, Group, MAX_BYTES, Motion, Point, Selection};
@@ -38,12 +41,17 @@ const LINES_ABOVE: f64 = 6.0;
 /// Typing goes into one undo step until there is a pause this long.
 const PAUSE: Duration = Duration::from_secs(1);
 
+/// A document that has not changed for this long is read afresh for its colours, see [`Editor::parse`].
+const REST: Duration = Duration::from_secs(5);
+
 /// A view that shows one document and lets the user change it.
 pub struct Editor {
     pub(crate) document: Document,
     pub(crate) highlighter: Option<Highlighter>,
     /// Whether another thread is reading the document for its colours.
     pub(crate) parsing: bool,
+    /// Waits until the document can be read afresh for its colours.
+    rest: Option<Task<()>>,
     pub(crate) focus: FocusHandle,
     /// Of the sign on its tab that closes it.
     pub(crate) close_focus: FocusHandle,
@@ -60,10 +68,11 @@ pub struct Editor {
     pub(crate) composing: Vec<Range<usize>>,
     /// The first line in view. Between two whole numbers, that line is partly hidden.
     ///
-    /// This is not in pixels, because with millions of lines their number is too large for the precision of [`Pixels`].
+    /// This is not in pixels, because with millions of lines their number is too large for the precision of [`Pixels`](gpui::Pixels).
     pub(crate) top: f64,
-    /// How far the text is scrolled sideways.
-    pub(crate) left: Pixels,
+    /// How far the text is scrolled sideways, in pixels. In a very long line, that is more than [`Pixels`](gpui::Pixels) are precise for.
+    pub(crate) left: f64,
+    pub(crate) widths: Widths,
     /// Whether a line that is too long for the window is shown in several rows.
     pub wraps: bool,
     /// Whether the next drawing must scroll to the lead caret.
@@ -145,6 +154,7 @@ impl Editor {
             document,
             highlighter: language.map(Highlighter::new),
             parsing: false,
+            rest: None,
             focus: cx.focus_handle(),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             lead: 0,
@@ -153,7 +163,8 @@ impl Editor {
             burst: None,
             composing: Vec::new(),
             top: 0.0,
-            left: px(0.0),
+            left: 0.0,
+            widths: Widths::default(),
             wraps: false,
             reveal: false,
             screen: Screen::default(),
@@ -171,7 +182,7 @@ impl Editor {
             reformatting: None,
             name: None,
         };
-        editor.parse(cx);
+        editor.parse(false, cx);
         editor
     }
 
@@ -211,7 +222,7 @@ impl Editor {
             self.marks.retain_mut(|mark| mark.follow(&change.edits));
             self.found_follow(&change);
             self.breakpoints_follow(&change);
-            self.parse(cx);
+            self.parse(false, cx);
             cx.emit(Edited(change));
         }
         self.moved(cx);
@@ -255,7 +266,7 @@ impl Editor {
     /// Gives a document its new path and the colours that go with it.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
         self.highlighter = Language::of(&path).map(Highlighter::new);
-        self.parse(cx);
+        self.parse(false, cx);
         self.document.set_path(path);
         cx.notify();
     }
@@ -275,40 +286,59 @@ impl Editor {
         self.highlighter.as_ref().is_none_or(|highlighter| highlighter.tree.is_some())
     }
 
-    /// Reads the document for its colours on another thread, unless that is already going on.
-    fn parse(&mut self, cx: &mut Context<Self>) {
+    /// Reads the document for its colours on another thread, unless that is done or already going on.
+    ///
+    /// The new tree shares pieces with the old one, which saves time. But they lie all over the old one's memory, and the system does not
+    /// get that back. So a while after the last change, the document is read `afresh`: by a new thread, and without the old tree.
+    fn parse(&mut self, afresh: bool, cx: &mut Context<Self>) {
         let Some(highlighter) = &mut self.highlighter else { return };
-        if self.parsing {
+        if self.parsing || (highlighter.is_read() && !afresh) {
             return;
         }
         self.parsing = true;
         highlighter.newer.clear();
-        let (language, old_tree) = (highlighter.language, highlighter.tree.clone());
-        let (version, text) = (self.document.version(), self.document.text());
-        let parsed = cx.background_spawn(async move {
+        let last_reader = if afresh { highlighter.reader.take() } else { None };
+        let old_tree = if afresh { None } else { highlighter.tree.clone() };
+        let is_used = highlighter.reader.is_some();
+        let (language, version, text) = (highlighter.language, self.document.version(), self.document.text());
+        // This kind of channel has its place for the tree from the start. The other kind would allocate it in the reader.
+        let (sender, tree) = mpsc::sync_channel(1);
+        let reader = highlighter.some_reader().clone();
+        reader.run(move || {
             let text_from = |offset| text.as_bytes().get(offset..).unwrap_or_default();
-            language.parse(text_from, old_tree.as_ref())
+            let _ = sender.send(language.parse(text_from, old_tree.as_ref()));
         });
+        // Another thread waits for the tree, because other work needs those that GPUI has. In tests, GPUI's scheduler does it by itself.
+        // The reply is a channel from here, not the result of the task: that would be memory of the other thread, freed by this one. Its
+        // area can be the next reader's.
+        let (reply, parsed) = oneshot::channel();
+        let executor = cx.background_executor().scheduler_executor();
+        executor.spawn_dedicated(async move |_| drop(reply.send(tree.recv().ok().flatten()))).detach();
         cx.spawn(async move |editor, cx| {
-            let tree = parsed.await;
+            let mut tree = parsed.await.ok().flatten();
             // It fails if the editor was closed in the meantime. Then nobody needs the colours.
             let _ = editor.update(cx, |editor, cx| {
                 editor.parsing = false;
-                let mut unneeded = tree;
-                let now = editor.document.version();
+                let Some(highlighter) = &mut editor.highlighter else { return };
                 // Not if this thread has read a newer text in the meantime.
-                let is_next =
-                    |known: &&mut Highlighter| known.language == language && version + known.newer.len() as u64 == now;
-                if let Some(highlighter) = editor.highlighter.as_mut().filter(is_next) {
-                    unneeded = unneeded.and_then(|tree| highlighter.catch_up(tree));
+                let is_next = highlighter.language == language
+                    && version + highlighter.newer.len() as u64 == editor.document.version();
+                if let Some(tree) = tree.take_if(|_| is_next) {
+                    highlighter.catch_up(tree);
                 }
-                if editor.highlighter.as_ref().is_some_and(|known| !known.is_read()) {
-                    editor.parse(cx);
-                }
+                let unneeded = std::mem::take(&mut highlighter.unneeded);
+                last_reader.as_ref().unwrap_or(highlighter.some_reader()).run(|| drop(unneeded));
+                editor.parse(false, cx);
+                editor.rest = is_used.then(|| {
+                    cx.spawn(async |editor, cx| {
+                        cx.background_executor().timer(REST).await;
+                        let _ = editor.update(cx, |editor, cx| editor.parse(true, cx));
+                    })
+                });
                 cx.notify();
-                // Taking a large tree apart can take longer than a frame.
-                cx.background_spawn(async move { drop(unneeded) }).detach();
             });
+            // If nobody needs the tree, its reader takes it apart.
+            reader.run(|| drop(tree));
         })
         .detach();
     }
@@ -336,8 +366,9 @@ impl Editor {
 
     pub(crate) fn go_to_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
         self.select(vec![selection]);
-        if self.screen.place_of(selection.head).is_none() {
-            self.top = f64::from(self.line_of(selection.head)) - LINES_ABOVE;
+        let line = self.line_of(selection.head);
+        if self.screen.rows.iter().all(|row| row.number != line) {
+            self.top = f64::from(line) - LINES_ABOVE;
         }
         self.moved(cx);
     }

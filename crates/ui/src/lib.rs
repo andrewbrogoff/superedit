@@ -36,6 +36,7 @@ mod icon;
 mod input;
 mod keys;
 mod line;
+mod long_line;
 mod mouse;
 mod notice;
 mod output;

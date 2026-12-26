@@ -25,7 +25,11 @@ Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most
 A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
 Of a larger file, only the first 8 MiB are shown, and they cannot be changed or saved.
 To show all of it, the text would have to come in parts and only where the user looks, and the search and the line numbers would need the parts that are not there.
-Lines are drawn up to 10,000 characters, then marked as cut off; their text is still complete and editable.
+Of a long line, only the part in view is laid out. Where that part is, the widths of all letters and words before it tell, each measured once: with the
+places of 8 million letters from the text system, one key would take seconds. In the commit message, whose lines are wrapped, and in a diff, a line is drawn
+up to 10,000 characters and then marked as cut off.
+A line of Hebrew or Arabic without a Latin letter, such as JSON, that is longer than 4,096 bytes shows its pieces from left to right, and only the
+words in each from right to left.
 
 ## 2. Measured facts
 
@@ -505,8 +509,15 @@ A program can fill only so much memory. A million cells of plain text take 25 MB
 100 MB of output take about 2 s, and a picture of 200 × 60 cells takes 0.25 ms (2026-12-26).
 
 **Highlighting** is one `ui` module using tree-sitter and each grammar's own query (C++ also uses C's). Every `Change` moves the old
-syntax tree at once, so colours follow the text. One reparse per document runs in the background. If the text changed meanwhile, the result
-is dropped and a new parse starts. A result for a closed tab has nowhere to go. Only visible lines are queried. A crash in a C grammar
+syntax tree at once, so colours follow the text. One reparse per document runs on a thread of its own. If the text changed meanwhile, the result
+is dropped and a new parse starts. After five seconds without a change, a new thread parses all of it once more and the old one ends, because memory
+that a thread has freed stays with it, and a new tree is built in the holes of the old one: 600 letters in 100,000 lines of `x = 1` then need about 200 MB
+instead of 850. The C library of Linux must also give each thread an area of memory of its own. By default it makes as many as there are processors, so some
+reading thread shares one with the window, and the space of its tree stays: 100 to 400 MB after some rests. So on Linux `superedit` starts itself again,
+in the same process, with a setting for more areas. That takes 2 ms. The backend and what it starts do not get the setting.
+Nor may the window free anything that a reading thread allocated: it would keep those few bytes, and with them the space of the tree before them. So that
+thread waits for work at a channel of the standard library, not at one of GPUI, where the sender frees what the waiting thread wrote.
+A result for a closed tab has nowhere to go. Only the nodes in and around the visible lines are queried. A crash in a C grammar
 would end the interface; the journal means that at most the last moment of typing is lost, or what was typed while the disk is stuck.
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.

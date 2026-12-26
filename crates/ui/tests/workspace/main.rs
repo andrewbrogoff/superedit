@@ -26,6 +26,8 @@ mod keys;
 mod languages;
 mod late;
 mod marks;
+#[cfg(target_os = "linux")]
+mod memory;
 mod panel;
 mod paused;
 #[path = "../shared/picture.rs"]
