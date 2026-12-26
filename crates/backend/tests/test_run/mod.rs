@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 17] = [
+pub const TESTS: [(&str, fn()); 18] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
     ("pytest_tells_what_became_of_each_test", each_outcome),
     ("tools_that_look_at_code_or_places_do_not_trip_over_the_plugin", other_plugins),
+    ("more_tests_of_cargo_than_there_is_room_for_are_no_whole_report", too_many_of_cargo),
     ("a_test_that_runs_more_than_once_is_told_as_often_as_it_counts", more_than_once),
     ("a_report_that_is_cut_off_or_disturbed_never_comes_to_its_end", broken_reports),
     ("a_report_is_told_while_the_tests_run_and_has_limits", long_reports),
@@ -300,6 +301,32 @@ fn other_plugins() {
         assert_eq!((found, exit), (expected, Some(0)));
         assert_eq!(told.last(), Some(if is_told { &TestNews::End } else { &TestNews::Found(1) }));
     }
+    end(child, interface);
+}
+
+/// A pretend Cargo with one program that fits, and one that does not.
+fn too_many_of_cargo() {
+    let script = r#"import json
+for name in ["small", "large"]:
+    target = {"kind": ["test"], "name": name}
+    print(json.dumps({"reason": "compiler-artifact", "package_id": "path+file:///shop#1.0.0", "target": target,
+        "profile": {"test": True}, "executable": "/" + name}))
+print('{"reason":"build-finished","success":true}')
+for name, count in [("small", 1), ("large", 50_000)]:
+    print(f"     Running tests/{name}.rs ({name})\nrunning {count} test{'s' * (count > 1)}")
+    for number in range(count): print(f"test test_{number} ... ok")
+    print(f"\ntest result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n")
+"#;
+    let place = empty_folder("pretend-cargo").join("cargo.py");
+    fs::write(&place, script).unwrap();
+    let tools = json!({ "cargo": [PYTHON, text_of(&place)] });
+    let (child, mut interface, project) = start_backend("tests-too-many", &tools, None);
+    write(&project, &[("Cargo.toml", "")]);
+    start(&mut interface, TestRunner::Cargo);
+    let (told, exit) = report(&mut interface);
+    let found: Vec<_> = results(&told).map(|result| (&*result.group, result.outcome)).collect();
+    let expected = [("shop · test small", TestOutcome::Passed), ("shop · test large", TestOutcome::NotCounted)];
+    assert_eq!((found, told.last(), exit), (expected.to_vec(), Some(&TestNews::NoRoom), Some(0)));
     end(child, interface);
 }
 

@@ -121,9 +121,10 @@ impl TestResults {
         self.found > 0 || self.has_end
     }
 
-    /// Whether there is exactly one result of each test. If there are more, nobody knows which of them count.
+    /// Whether there is exactly one result of each test. If there are more, nobody knows which of them count. If something was not counted,
+    /// nobody knows how many there are.
     pub fn is_whole(&self) -> bool {
-        self.has_end && self.count() == self.found
+        self.has_end && self.count() == self.found && self.counts[TestOutcome::NotCounted as usize] == 0
     }
 
     pub fn found(&self) -> usize {

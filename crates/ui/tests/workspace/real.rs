@@ -341,3 +341,38 @@ fn text_survives_the_end_of_the_backend_and_of_the_window() {
     assert_eq!(story.read("main.rs"), format!("123{CODE}"));
     story.end();
 }
+
+/// Two packages of Rust, and what Cargo itself says about them.
+#[test]
+fn the_tests_of_cargo_are_listed() {
+    let folder = empty_folder("rust");
+    let write = |name: &str, text: &str| {
+        let file = folder.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    write("Cargo.toml", "[workspace]\nmembers = [\"second\"]\n[package]\nname = \"first\"\nedition = \"2024\"\n");
+    write("second/Cargo.toml", "[package]\nname = \"second\"\nedition = \"2024\"\n");
+    write("second/src/lib.rs", "#[test]\nfn same() {}\n");
+    let code = "#[test]\nfn right() {}\n#[test]\nfn wrong() {\n    assert_eq!(1 + 1, 3);\n}\n";
+    write("src/lib.rs", code);
+    let mut story = Story::open(folder.clone(), empty_folder("state"), "Trust");
+    story.sees("tree:Cargo.toml").screen.press("shift-f10");
+    // The cross is there while the others still run.
+    let running = ["why:Running: 1 failed, 1 passed", "why:Running: 1 failed, 2 passed"];
+    story.until("the end", |screen| screen.sees("cross before all") && !running.iter().any(|how| screen.sees(how)));
+    for row in [
+        "test:first · lib first: 1 failed, 1 passed",
+        "test:wrong: failed",
+        "test:right: passed",
+        "test:second · lib second: 1 passed",
+        "test:same: passed",
+    ] {
+        assert!(story.screen.sees(row), "{row}");
+    }
+    write("src/lib.rs", &code.replace("3", "2"));
+    story.screen.press("shift-f10");
+    story.sees("tick before all");
+    assert!(story.screen.sees("test:first · lib first: 2 passed"));
+    story.end();
+}

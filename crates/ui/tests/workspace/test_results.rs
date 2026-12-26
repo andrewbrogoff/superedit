@@ -132,6 +132,7 @@ fn a_run_has_passed_only_if_everything_says_so() {
         (vec![Found(1), one(CleanupFailed), End], Some(1), "1 failed in cleanup", true),
         (vec![Found(1), one(Unreadable), End], Some(1), "1 could not be read", true),
         (vec![Found(2), one(NotCounted), one(Passed)], Some(0), "1 passed, 1 not counted, exit code 0", false),
+        (vec![Found(2), one(NotCounted), one(Passed), End], Some(0), "1 passed, 1 not counted, exit code 0", false),
         (vec![], Some(0), "Exit code 0", true),
     ] {
         let is_counted = !news.is_empty();
@@ -378,10 +379,10 @@ fn something_has_the_keyboard_when_tests_or_a_program_take_the_place_below() {
     }
 }
 
-/// Cargo tells nothing about each test, so the list that had the keyboard is gone.
+/// Node tells nothing about each test, so the list that had the keyboard is gone.
 #[test]
 fn something_has_the_keyboard_when_the_next_tests_have_no_list() {
-    let fake = Fake::with_files(&[("test_a.py", ""), ("Cargo.toml", "")]);
+    let fake = Fake::with_files(&[("test_a.py", ""), ("package.json", "")]);
     let mut screen = fake.open(&empty_folder("test-results"));
     screen.press(RUN).click("button:Python: pytest");
     fake.work(&mut screen);
@@ -389,10 +390,72 @@ fn something_has_the_keyboard_when_the_next_tests_have_no_list() {
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
     tell(&fake, &mut screen, vec![TestNews::Found(1), passed("test")]);
     fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
-    screen.click("chosen test:All tests").press(RUN).click("button:Rust: cargo test");
+    screen.click("chosen test:All tests").press(RUN).click("button:JavaScript: node --test");
     fake.work(&mut screen);
     assert!(screen.sees("lower title:Tests") && !screen.sees("chosen test:All tests"));
     screen.check_keyboard();
+}
+
+fn with_cargo() -> (Fake, Screen) {
+    let fake = Fake::with_files(&[("Cargo.toml", "")]);
+    let screen = fake.open(&empty_folder("test-results"));
+    (fake, screen)
+}
+
+fn of_cargo(group: &str, name: &str, outcome: TestOutcome, message: &str) -> [TestNews; 2] {
+    let (group, name, message) = (group.into(), name.into(), message.into());
+    [TestNews::Found(1), TestNews::Result(TestResult { group, name, outcome, microseconds: 0, message, place: None })]
+}
+
+/// Cargo tells of tests only when they are over, and neither how long each took nor where it is.
+#[test]
+fn the_list_of_cargo_promises_no_more_than_it_tells() {
+    let (fake, mut screen) = with_cargo();
+    runs(&fake, &mut screen);
+    assert!(screen.sees("why:Running"));
+    let mut news = of_cargo("first · lib first", "sums::wrong", TestOutcome::Failed, "left: 1").to_vec();
+    news.extend(of_cargo("second · test api", "right", TestOutcome::Passed, ""));
+    tell(&fake, &mut screen, news.clone());
+    assert!(screen.sees("why:Running: 1 failed, 1 passed") && screen.sees("test:first · lib first: 1 failed"));
+    screen.click("test:sums::wrong: failed");
+    assert_eq!(beside(&mut screen), "left: 1");
+
+    // It says so only while that line is the chosen one.
+    let notice = "notice:It is not known where this is in the code.";
+    for (row, is_said) in
+        [("test:second · test api: 1 passed", true), ("test:All tests", false), ("test:right: passed", true)]
+    {
+        screen.click(row);
+        assert!(!screen.sees(notice), "{row}");
+        screen.press("enter");
+        assert_eq!(screen.sees(notice), is_said, "{row}");
+    }
+    screen.click("button:Stop");
+    fake.answer_debugging(Ok(Response::Done), &mut screen);
+    assert!(screen.sees("why:Stopped: 1 failed, 1 passed") && screen.sees("cross before all"));
+
+    news.push(TestNews::End);
+    run_all(&fake, &mut screen, news, Some(101));
+    assert!(!screen.sees(notice), "it was about the last run");
+    assert!(screen.sees("why:1 failed, 1 passed after 3.2 s") && screen.sees("cross before all"));
+}
+
+#[test]
+fn cargo_has_a_tick_only_if_every_program_was_counted() {
+    let (fake, mut screen) = with_cargo();
+    let good = of_cargo("first · lib first", "right", TestOutcome::Passed, "");
+    run_all(&fake, &mut screen, [&good[..], &[TestNews::End]].concat(), Some(0));
+    assert!(screen.sees("why:1 passed after 3.2 s") && screen.sees("tick before all"));
+
+    let other = of_cargo("first · test other", "", TestOutcome::NotCounted, "Nobody knows");
+    run_all(&fake, &mut screen, [good, other].concat(), Some(0));
+    assert!(screen.sees("why:1 passed, 1 not counted, exit code 0 after 3.2 s") && screen.sees("warning before all"));
+    assert!(screen.sees("test:All of it: not counted") && screen.sees(NOT_ALL));
+
+    // The build has failed, so there is only the output.
+    run_all(&fake, &mut screen, vec![], Some(101));
+    assert!(screen.sees("why:Exit code 101 after 3.2 s") && screen.sees("warning before all"));
+    assert!(!screen.sees("chosen test:All tests"));
 }
 
 /// This is what happens if pytest is missing. The output says it, and gets all of the room.

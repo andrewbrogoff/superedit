@@ -1,14 +1,15 @@
 //! Runs all tests of the project, with the tool that its language has for that. What the tests print is passed on as it comes.
 //!
-//! From pytest, `test_report.rs` also hears what becomes of each test. From the other two, only the exit code is learned. Each of the three
-//! has a case in which no test ran and the code is 0, so nobody may take that for success.
+//! From pytest, `test_report` also hears what becomes of each test, and for Cargo `cargo_tests` finds it in the output. From Node, only the
+//! exit code is learned. Each of the three has a case in which no test ran and the code is 0, so nobody may take that for success.
 
+use crate::cargo_tests;
 use crate::environment::{self, Environment, PYTHON};
 use crate::test_report::TestReport;
 use crate::tools::{find_on_path, find_or_explain};
 use git::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
-use protocol::{Event, Failure, TestRunner, ToUi, ToolCommand, Variables};
-use std::io::Read;
+use protocol::{Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, ToUi, ToolCommand, Variables};
+use std::io::{BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -43,6 +44,14 @@ impl TestRun {
         if let Some(report) = &report {
             report.load_plugin(&mut command);
         }
+        if runner == TestRunner::Cargo {
+            // A project can still force its own environment or runner. Only complete libtest reports count.
+            command
+                .args(["--color", "never", "--message-format=json-render-diagnostics"])
+                .env("RUST_TEST_NOCAPTURE", "0")
+                .env("CARGO_TERM_VERBOSE", "false")
+                .env("CARGO_TERM_QUIET", "false");
+        }
         let (group, output) = Group::start(command)
             .map_err(|error| Failure::Failed(format!("{program} could not be started: {error}")))?;
         tell(send, Event::DebugStarted { pid: Some(group.id()) });
@@ -53,7 +62,14 @@ impl TestRun {
         let (is_stopped, is_over, send) = (Arc::clone(&stop), Arc::clone(&has_ended), send.clone());
         let thread = thread::spawn(move || {
             let (output_send, output_is_over) = (send.clone(), Arc::clone(&is_over));
-            let reader = thread::spawn(move || pass_on(output, &output_send, &output_is_over));
+            let reader = thread::spawn(move || {
+                if runner == TestRunner::Cargo {
+                    let tests = read_cargo(output, &output_send, &output_is_over);
+                    (String::new(), Some(tests))
+                } else {
+                    (pass_on(output, &output_send, &output_is_over), None)
+                }
+            });
             let (is_running, end) = mpsc::channel();
             let report_send = send.clone();
             let results = report.map(|report| thread::spawn(move || follow(report, &report_send, &end)));
@@ -62,8 +78,15 @@ impl TestRun {
             // It fails only if the thread has panicked. Then the end of the report is missing, and the window says so.
             let _ = results.map(JoinHandle::join);
             // A program that has left the group can hold the output open for ever.
-            let start = wait_until(LAST_WORDS, || reader.is_finished()).then(|| reader.join());
-            if let (Some(python), Some(Ok(start))) = (python, start)
+            let (start, tests) = wait_until(LAST_WORDS, || reader.is_finished())
+                .then(|| reader.join().ok())
+                .flatten()
+                .unwrap_or_default();
+            // After a stop, nobody knows what the others would have told.
+            if let Some(tests) = tests.filter(|_| exit.is_some()) {
+                tell_the_end(tests.finish(exit), &send);
+            }
+            if let Some(python) = python
                 && lacks_pytest(&start)
             {
                 let text = format!(
@@ -159,28 +182,82 @@ fn follow(mut report: TestReport, send: &SyncSender<ToUi>, end: &Receiver<()>) {
     }
 }
 
+/// Passes on what Cargo prints, and what became of the tests of each program as soon as it has ended. How many there are to come is not
+/// known before.
+fn read_cargo(output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> cargo_tests::CargoTests {
+    let forward = |event| {
+        if !is_over.load(SeqCst) {
+            tell(send, event);
+        }
+    };
+    cargo_tests::read(
+        BufReader::new(output),
+        |line| forward(Event::Output { text: line.into() }),
+        |results| {
+            for cases in results.chunks(cargo_tests::BATCH) {
+                let mut news = vec![TestNews::Found(cases.len() as u32)];
+                news.extend(cases.iter().cloned().map(TestNews::Result));
+                forward(Event::Tests(news));
+            }
+        },
+    )
+}
+
+/// Tells what is only known when Cargo has ended.
+fn tell_the_end(report: cargo_tests::Report, send: &SyncSender<ToUi>) {
+    for group in report.unchecked {
+        let result = TestResult {
+            group,
+            name: String::new(),
+            outcome: TestOutcome::NotCounted,
+            microseconds: 0,
+            message: "Nobody knows which tests there were. Look in the output.".into(),
+            place: None,
+        };
+        tell(send, Event::Tests(vec![TestNews::Found(1), TestNews::Result(result)]));
+    }
+    if report.complete {
+        tell(send, Event::Tests(vec![TestNews::End]));
+    } else if report.lacks_room {
+        tell(send, Event::Tests(vec![TestNews::NoRoom]));
+    }
+}
+
 /// Sends what is printed until the end of it, and nothing after the end was told. Returns the first piece.
-fn pass_on(mut output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> String {
+fn pass_on(output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> String {
     let mut start = String::new();
-    let mut part = vec![0; 1 << 16];
-    let mut kept = 0;
-    // It goes on after the end, or a program that was set free would wait at a full pipe.
-    while let Ok(count @ 1..) = output.read(&mut part[kept..]) {
-        let length = kept + count;
-        let read = &part[..length];
-        // The last character can be there only in part.
-        let is_part = |rest: &&[u8]| str::from_utf8(rest).is_err_and(|error| error.error_len().is_none());
-        kept = read.utf8_chunks().last().map(|chunk| chunk.invalid()).filter(is_part).map_or(0, <[u8]>::len);
-        let text = String::from_utf8_lossy(&read[..length - kept]).into_owned();
-        part.copy_within(length - kept..length, 0);
+    let _ = pieces(output, |bytes| {
+        let text = String::from_utf8_lossy(bytes).into_owned();
         if start.is_empty() {
             start.clone_from(&text);
         }
         if !is_over.load(SeqCst) {
             tell(send, Event::Output { text });
         }
-    }
+    });
     start
+}
+
+/// Show even a partial line straight away, but never split a character between pieces.
+pub(super) fn pieces(mut output: impl Read, mut take: impl FnMut(&[u8])) -> std::io::Result<()> {
+    let mut part = vec![0; 1 << 16];
+    let mut kept = 0;
+    // It goes on after the end, or a program that was set free would wait at a full pipe.
+    loop {
+        let count = output.read(&mut part[kept..])?;
+        if count == 0 {
+            if kept != 0 {
+                take(&part[..kept]);
+            }
+            return Ok(());
+        }
+        let length = kept + count;
+        let read = &part[..length];
+        let is_part = |rest: &&[u8]| str::from_utf8(rest).is_err_and(|error| error.error_len().is_none());
+        kept = read.utf8_chunks().last().map(|chunk| chunk.invalid()).filter(is_part).map_or(0, <[u8]>::len);
+        take(&read[..length - kept]);
+        part.copy_within(length - kept..length, 0);
+    }
 }
 
 /// Whether this is what a Python without pytest says, a single line: `/usr/bin/python3: No module named pytest`.

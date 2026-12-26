@@ -476,6 +476,7 @@ The tests take the place of a debugged program, in the window and in the backend
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
+   It tells `DebugEnded` only after everything else, so nothing about these tests comes later.
    News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
 4. For pytest, `TestReport` in [`test_report`](../crates/backend/src/test_report.rs) first makes a private folder outside the project, with an empty file and our plugin
    [`superedit_pytest.py`](../crates/backend/src/superedit_pytest.py). A small `LOADER` runs its text, so that coverage does not take it for a
@@ -484,10 +485,14 @@ The tests take the place of a debugged program, in the window and in the backend
    All that pytest calls in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
    `End` is the last line. If it is missing, or something in the file is not from the plugin, the window never takes the results for all of them. `NoRoom` says that
    there were too many.
-5. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
+5. For Cargo, the thread that passes on the output is `read_cargo`, and [`cargo_tests`](../crates/backend/src/cargo_tests.rs) reads the results out of it. Cargo prints
+   its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
+   summary, they are sent as `Event::Tests`, with a `Found` for just these. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
+   only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
+6. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
    `add_test_results` keeps the chosen line where it is on the screen.
    `Debugger::is_testing` says whether the tests or a program were started last. The results stay when a program is debugged after them.
-6. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
+7. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
    changed file, during the run and later. If it is neither as it was at the start nor something that the tools write themselves, the result is out of date.
    `look_at_edit` does the same for each edit, except in a file that was left out, and `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes`
    puts what the user has to know in order, with that reason first.

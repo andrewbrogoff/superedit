@@ -706,11 +706,11 @@ pub enum TestRunner {
 /// What a tool tells about the tests that it runs. If it tells nothing, nobody knows how many ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestNews {
-    /// So many tests will run. If this comes several times, the numbers add up.
+    /// So many tests will run. If this comes several times, the numbers add up. With Cargo, each comes only together with its results.
     Found(u32),
     /// One of them is over.
     Result(TestResult),
-    /// There are too many results. The others are only in the output, and nothing comes after this.
+    /// There are too many results. Others can be in the output, and nothing comes after this.
     NoRoom,
     /// The tool has told everything. Without this, the report was cut off, and the run is no success.
     End,

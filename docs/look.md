@@ -42,15 +42,18 @@ From top to bottom:
   In a narrow window, a button changes between the variables and the output.
   Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.
   Beside them is how many tests failed, passed or were skipped, and the time. While they run, and after Stop, it also says how many there are.
-  With pytest, a list shows each test with its state, and its time from 1 ms. Files with a failure come first, and in each file its failed tests. Beside a file is how many
-  of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
+  With pytest and Cargo, a list shows each test with its state, and with pytest its time from 1 ms. Files with a failure come first, and in each
+  file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
-  If pytest ends without a word, such as when it is missing, there is only the output. For Cargo and Node there is no list yet, only the output and the exit code, and
-  the panel says that nothing was counted.
-  A tick means that all is well: pytest has told exactly once what became of every test, at least one has passed, none has failed, and the exit code is 0. With a failure the
-  sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
+  Cargo tells less than pytest. A program of tests stands where a file would, such as "shop · lib shop", and its tests come together when it has ended. So there is no
+  number of tests to come, no time, and no way to the test in its file: Enter says that its place is not known. A program that does not report as Rust's own tests
+  do gets a line of its own, "not counted".
+  If the tests end without a word, such as when pytest is missing or a build has failed, there is only the output. For Node there is no list yet, only the output and the
+  exit code, and the panel says that nothing was counted.
+  A tick means that all is well: it was told exactly once what became of every test, at least one has passed, none has failed, everything
+  was counted, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
   failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, not counted, and tests without a result.
   A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
   If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, here and in the bar,
@@ -133,9 +136,10 @@ Rules for all of it:
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
-  Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures. There is room for more than 100,000 tests and for 16 MB of messages. If there are
-  more messages, the output still has them. If there are more tests, the panel says that there are too many. We never change how the tests run: if something goes wrong while we listen, such as a full disk,
-  the panel says that these are not all results.
+  Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, and from the output of `cargo test`. With pytest, there is room for more than
+  100,000 tests and for 16 MB of messages. If there are more messages, the output can still have them. With Cargo, there is room for 50,000 tests and 16 MB of output.
+  If there are more tests, the panel says that there are too many. We never change how the tests of pytest run: if something goes wrong while we listen, such as a full
+  disk, the panel says that these are not all results.
   Only one program, or the tests, can run at a time. Stop ends everything that the tests have started. On Linux and macOS it gets five seconds to tidy up, as after Ctrl+C.
   Until all of it is gone, the bar says "Stopping…", also for a program.
   When the tests end by themselves, what they have left running ends too.

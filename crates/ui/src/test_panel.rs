@@ -36,6 +36,8 @@ const WIDE: Pixels = px(700.0);
 
 const FADED: f32 = 0.7;
 
+const NO_PLACE: &str = "It is not known where this is in the code.";
+
 const NO_MESSAGE: &str = "There is no message here.\n\u{201c}All tests\u{201d} shows the whole output.";
 
 pub(crate) struct TestPanel {
@@ -95,9 +97,9 @@ fn render_sign((name, lines, colour): Sign, before: &str) -> Div {
 }
 
 fn results_of(debugger: &Debugger) -> Option<&TestResults> {
-    // Only pytest tells anything yet. If it is over without a word, such as when it is missing, the output needs the room.
+    // Node tells nothing yet. If the others are over without a word, such as after a failed build, the output needs the room.
     let can_tell = |tests: &&TestRun| tests.how.is_empty() || tests.results.are_told();
-    let tests = debugger.tests.as_ref().filter(|tests| tests.runner == TestRunner::Pytest);
+    let tests = debugger.tests.as_ref().filter(|tests| tests.runner != TestRunner::Node);
     tests.filter(can_tell).map(|tests| &tests.results)
 }
 
@@ -144,6 +146,7 @@ impl Workspace {
     /// Must be called when other tests take the place of the last ones.
     pub(crate) fn forget_chosen_test(&mut self) {
         self.test_panel.chosen = Row::All;
+        self.messages.retain(|message| message != NO_PLACE);
     }
 
     /// The chosen test keeps its place on the screen, even if others come above it. If the user has scrolled away from it, it stays away.
@@ -178,6 +181,7 @@ impl Workspace {
             let message = results.test(row).map_or("", |test| &test.message);
             let message = if message.is_empty() { NO_MESSAGE } else { message };
             self.test_panel.message.update(cx, |printout, cx| printout.show_text(message, cx));
+            self.messages.retain(|message| message != NO_PLACE);
             self.test_panel.chosen = row;
         }
         cx.notify();
@@ -198,7 +202,7 @@ impl Workspace {
         self.choose_test_beside(|place| place + 1, cx);
     }
 
-    /// Goes to the chosen test in its file, or opens the chosen file.
+    /// Goes to the chosen test in its file, or opens the chosen file. Cargo tells neither.
     fn open_test(&mut self, _: &OpenSelected, window: &mut Window, cx: &mut Context<Self>) {
         let Some(results) = results_of(&self.debugger) else { return };
         let place = match self.test_panel.chosen {
@@ -211,6 +215,8 @@ impl Workspace {
         };
         if let Some((path, goal)) = place.filter(|(path, _)| Path::new(path).is_absolute()) {
             self.open_file(path, goal, window, cx);
+        } else if self.test_panel.chosen != Row::All {
+            self.tell(NO_PLACE.into(), cx);
         }
     }
 }

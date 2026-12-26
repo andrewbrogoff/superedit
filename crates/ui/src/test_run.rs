@@ -98,6 +98,10 @@ impl TestRun {
         }
         let sum = self.results.sum();
         let sum = if sum.is_empty() { sum } else { format!(": {sum}") };
+        // Cargo tells how many tests a program has only after they have run.
+        if self.runner == TestRunner::Cargo {
+            return format!("{what}{sum}");
+        }
         format!("{what}, {} of {}{sum}", self.results.count(), self.results.found())
     }
 

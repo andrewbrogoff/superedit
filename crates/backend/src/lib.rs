@@ -13,6 +13,7 @@
 //!   (`debug.rs`);
 //! - one writes all answers and news to the interface.
 
+pub mod cargo_tests;
 mod debug;
 mod environment;
 mod files;
