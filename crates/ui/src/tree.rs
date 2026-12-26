@@ -185,7 +185,7 @@ impl Workspace {
 }
 
 /// Whether this is a file that exists only while a save is under way. Showing it would make the tree flicker.
-fn is_temporary(name: &str) -> bool {
+pub(crate) fn is_temporary(name: &str) -> bool {
     let number = name.starts_with('.').then(|| name.rsplit_once(".superedit-")).flatten().map(|(_, number)| number);
     number.is_some_and(|number| number.parse::<u32>().is_ok())
 }

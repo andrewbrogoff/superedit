@@ -173,6 +173,7 @@ pub enum ToBackend { Sync(Snapshot), Close { path: String }, Request { id: u64, 
 pub enum Request {
     OpenFolder { path: String, trusted: bool },
     ReadDir { path: String }, ReadFile { path: String },
+    ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest),
     StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
@@ -196,7 +197,7 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Done, Entries(Vec<Entry>), Paths { more: bool }, File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
@@ -209,6 +210,7 @@ pub enum Response {
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
     ChangesMissed,                                               // look at every open file and folder again
+    Paths { id: u64, paths: Vec<String> },                       // a part of the answer to ListFiles, at most 256 KiB
     GitChanged,                                                  // ask again: branch, last commit or staging area
     // Replaces what this tool found in the file. `version` is the newest text of the open document that the tool has reported on.
     Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },
@@ -446,6 +448,7 @@ macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
 The debugged program runs in that Python, and it and ty get `VIRTUAL_ENV` and a `PATH` that begins with the environment's programs. debugpy itself stays in its own Python.
 Ruff gets nothing, because it neither runs Python nor looks for libraries. If the environment is broken, the user is told, and ty and the program do not start:
 another Python would only fail later, for a reason that is hard to see. Only files are looked at. No program is started to find out.
+A folder with a `:` in its name cannot be on `PATH`, so there a Python that the program starts by name is the one of the user.
 An environment that conda made has no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one, so for that one the variable is `CONDA_PREFIX`.
 ty is started again if `.venv` comes or goes, or if its `pyvenv.cfg` or the real folder of its libraries is another one, also behind a link. ty looks for that folder only when it starts.
 If the same environment is made again so fast that nobody saw it gone, ty hears of the new files, and that is enough. A program that runs keeps what it has.
@@ -490,6 +493,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Messages | `serde` 1, `serde_json` 1 |
 | Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time. `ui` uses it too, to find the lines of breakpoints again |
 | File addresses | `url` 2 |
+| Finding files | `ignore` 0.4, which reads the rules of Git without Git |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
 | Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |

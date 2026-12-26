@@ -8,7 +8,7 @@
 //!
 //! - one reads files and folders (`files.rs`);
 //! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
-//! - one watches the open folder (`watch.rs`);
+//! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
 //!   (`debug.rs`);
 //! - one writes all answers and news to the interface.
@@ -23,6 +23,7 @@ mod save;
 pub mod terminal;
 mod test_run;
 mod tools;
+mod walk;
 mod watch;
 
 pub use environment::home_of;
@@ -102,6 +103,8 @@ struct Dispatcher {
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
+    /// Ends the last walk through a folder when dropped, so there is only one at a time.
+    walk: Option<walk::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
     send: SyncSender<ToUi>,
@@ -120,6 +123,7 @@ impl Dispatcher {
             debug,
             language: Arc::new(Language::start(&send)),
             watch: None,
+            walk: None,
             trusted_folder: None,
             send,
         }
@@ -139,6 +143,7 @@ impl Dispatcher {
             Request::OpenFolder { path, trusted } => self.open_folder(id, path, trusted),
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
+            Request::ListFiles { path } => self.walk = Some(walk::start(id, path, self.send.clone())),
             Request::Save { snapshot, expected } => {
                 let language = Arc::clone(&self.language);
                 self.saves.run(id, move || {

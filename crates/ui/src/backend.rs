@@ -83,6 +83,8 @@ pub(crate) enum Asked {
         /// How many saves of the document were sent before this.
         saves: u64,
     },
+    /// All files of the open folder.
+    Files,
     Save(EntityId),
     /// A file without a tab that has breakpoints, because it may have changed.
     Closed {
@@ -94,13 +96,17 @@ pub(crate) enum Asked {
 }
 
 impl Workspace {
-    /// Sends a request. Its answer will arrive in [`Workspace::answered`].
-    pub(crate) fn ask(&mut self, body: Request, asked: Asked, cx: &mut Context<Self>) {
-        let Some(outbox) = &self.backend.outbox else { return self.has_no_answer(asked, cx) };
+    /// Sends a request, and returns its number if there is a backend. Its answer will arrive in [`Workspace::answered`].
+    pub(crate) fn ask(&mut self, body: Request, asked: Asked, cx: &mut Context<Self>) -> Option<u64> {
+        let Some(outbox) = &self.backend.outbox else {
+            self.has_no_answer(asked, cx);
+            return None;
+        };
         self.backend.last_id += 1;
         let id = self.backend.last_id;
         self.backend.asked.insert(id, asked);
         outbox.push(ToBackend::Request { id, body });
+        Some(id)
     }
 
     /// Sends a request, and returns its answer once it is there. This is for whoever can go on with nothing else before that.
@@ -162,6 +168,7 @@ impl Workspace {
         }
         // Before it answers `OpenFolder`, it goes through the whole project. That can take seconds, and the tree must not wait.
         self.list_folders(cx);
+        self.list_files(cx);
         cx.notify();
     }
 
@@ -190,6 +197,7 @@ impl Workspace {
             self.backend.restarts.push(now);
             self.start_backend(window, cx);
         }
+        self.search_files(window, cx); // An open box says what became of the list.
         cx.notify();
     }
 
@@ -208,6 +216,7 @@ impl Workspace {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
+            Asked::Files => self.no_files_come(),
             Asked::Debug(DebugAsk::Launch { run }) => {
                 self.launch_was_answered(run, Err(Failure::Failed("the backend ended".into())), cx);
             }
@@ -224,7 +233,7 @@ impl Workspace {
         match message {
             ToUi::Response { id, result } => {
                 if let Some(asked) = self.backend.asked.remove(&id) {
-                    self.answered(asked, result, window, cx);
+                    self.answered(id, asked, result, window, cx);
                 }
             }
             ToUi::Event(Event::FileChanged { path, stamp }) => {
@@ -240,6 +249,7 @@ impl Workspace {
             ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {
                 self.problems_were_found(tool, path, version, items, cx);
             }
+            ToUi::Event(Event::Paths { id, paths }) => self.files_came(id, paths),
             ToUi::Event(Event::GitChanged) => self.git_changed(cx),
             ToUi::Event(event) => self.debugger_said(event, cx),
         }
@@ -247,6 +257,7 @@ impl Workspace {
 
     fn answered(
         &mut self,
+        id: u64,
         asked: Asked,
         result: Result<Response, Failure>,
         window: &mut Window,
@@ -264,7 +275,10 @@ impl Workspace {
             Asked::Open { path } => match result {
                 Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, true, window, cx),
                 Ok(Response::Start { text, stamp }) => self.show_file(path, &text, stamp, false, window, cx),
-                Err(failure) => self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx),
+                Err(failure) => {
+                    self.forget_recent(&path);
+                    self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx);
+                }
                 Ok(_) => {}
             },
             Asked::Look { id, path, saves } => {
@@ -300,6 +314,7 @@ impl Workspace {
                 }
                 self.go_on_starting(window, cx);
             }
+            Asked::Files => self.files_are_complete(id, result, window, cx),
             Asked::Save(id) => {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);

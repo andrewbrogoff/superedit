@@ -10,6 +10,7 @@ mod fake_debugger;
 #[path = "language/fake.rs"]
 mod fake_server;
 mod git;
+mod ignored;
 mod support;
 mod test_run;
 mod together;
@@ -54,6 +55,7 @@ fn run_tests() {
     ];
     tests.extend(git::TESTS);
     tests.extend(test_run::TESTS);
+    tests.extend(ignored::TESTS);
     if cfg!(unix) {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }

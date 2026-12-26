@@ -102,7 +102,8 @@ impl Agent {
     }
 
     fn call(&mut self, id: impl Into<Value>) {
-        self.send(json!({ "jsonrpc": "2.0", "id": id.into(), "method": "tools/call", "params": { "name": "folder" } }));
+        let params = json!({ "name": "folder", "arguments": {} });
+        self.send(json!({ "jsonrpc": "2.0", "id": id.into(), "method": "tools/call", "params": params }));
     }
 
     #[cfg(unix)]
@@ -347,6 +348,11 @@ fn what_makes_no_sense_is_refused_and_the_next_message_still_works() {
     refuses(r#"{"id":1,"method":"server/discover"}"#, -32601, Some(json!(1)));
     refuses(r#"{"id":"b","method":"tools/call","params":{"name":"other"}}"#, -32602, Some(json!("b")));
     refuses(r#"{"id":"c","method":"tools/call"}"#, -32602, Some(json!("c")));
+    for arguments in [r#"{"path":"/"}"#, "[]", "1"] {
+        let call =
+            format!(r#"{{"id":"d","method":"tools/call","params":{{"name":"folder","arguments":{arguments}}}}}"#);
+        refuses(&call, -32602, Some(json!("d")));
+    }
 
     // Nobody waits for an answer to these.
     for method in ["ping", "tools/call", "other"] {

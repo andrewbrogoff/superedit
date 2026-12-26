@@ -18,6 +18,7 @@ mod differences;
 mod fake;
 mod find;
 mod format;
+mod go_to;
 mod keyboard;
 mod keys;
 mod languages;
