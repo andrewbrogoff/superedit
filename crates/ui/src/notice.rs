@@ -106,7 +106,7 @@ impl Workspace {
             let trust = button("trust", "Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.ask_for_trust(window, cx);
             }));
-            let text = "Language servers, Git, debuggers and tests are off until you trust this folder.";
+            let text = "Terminals, language servers, Git, debuggers and tests are off until you trust this folder.";
             add(text.into(), vec![trust]);
         }
         // Those with "Dismiss" come last and together, so that the keyboard can go from one to the next.

@@ -22,7 +22,7 @@ fn edit_two() -> (Fake, Screen, PathBuf) {
 
 /// Waits until there are so many journals. A thread of its own writes and deletes them.
 #[track_caller]
-fn has_journals(state_dir: &Path, count: usize) -> bool {
+pub fn has_journals(state_dir: &Path, count: usize) -> bool {
     let folders =
         || fs::read_dir(state_dir.join("journals")).unwrap().filter(|entry| entry.as_ref().unwrap().path().is_dir());
     let start = Instant::now();

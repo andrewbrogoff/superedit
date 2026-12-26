@@ -4,7 +4,6 @@ use crate::document::name_of;
 use crate::font::with_keycaps;
 use crate::git::Status;
 use crate::icon::{BRANCH, icon};
-use crate::starting::FIRST;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Context, Div, FontWeight, Pixels, div, prelude::*, px, rgb};
@@ -14,7 +13,7 @@ const HEIGHT: Pixels = px(32.0);
 impl Workspace {
     pub(crate) fn render_bar(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
-        let shrink = if self.debugger.is_testing { FIRST } else { 1.0 };
+        let shrink = self.shrink_of_names();
         let folder = name_of(Some(&self.tree.root)).to_owned();
         let folder = div()
             .debug_selector(|| format!("folder:{folder}"))

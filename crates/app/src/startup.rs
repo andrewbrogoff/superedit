@@ -1,4 +1,5 @@
 //! What must be known before the window opens: the folder to work on, and where to keep what must survive a crash.
+//! On Linux, also a setting for the window's memory.
 
 use std::env;
 use std::fs::DirBuilder;
@@ -26,6 +27,38 @@ pub fn state_folder() -> Result<PathBuf, String> {
     let created = builder.recursive(true).create(&folder);
     created.map_err(|error| format!("{} cannot be created: {error}", folder.display()))?;
     Ok(folder)
+}
+
+/// A setting of the C library, which it reads only when a program starts.
+///
+/// The library hands out memory from separate areas, and a large tree of code goes back to the system only if nothing else was put behind it
+/// in its area. By default there are as many areas as processors (seen in version 2.44), so the threads share them. Some reading thread
+/// then gets the window's, and 100 MB stay behind. With more areas than threads, each has its own.
+#[cfg(target_os = "linux")]
+pub(crate) const MEMORY_SETTING: (&str, &str) = ("GLIBC_TUNABLES", "glibc.malloc.arena_max=256");
+
+/// Starts this program again in the same process, with [`MEMORY_SETTING`]. Does nothing if there is one already, perhaps the user's own.
+/// Each area also reserves addresses, 64 MB at a time. So a user who limits either those or the areas gets no restart, because the window
+/// might not open under such a limit.
+#[cfg(target_os = "linux")]
+pub fn restart_with_memory_setting() {
+    use rustix::process::{Resource, getrlimit};
+    use std::ffi::{CString, OsString};
+    use std::os::unix::ffi::OsStringExt;
+    let (name, value) = MEMORY_SETTING;
+    let is_limited = getrlimit(Resource::As).current.is_some() || env::var_os("MALLOC_ARENA_MAX").is_some();
+    if env::var_os(name).is_none()
+        && !is_limited
+        && let Ok(program) = env::current_exe()
+    {
+        let text = |text: OsString| CString::new(text.into_vec()).expect("the system's texts end with their only zero");
+        let arguments: Vec<_> = env::args_os().map(text).collect();
+        let variables = env::vars_os().chain([(name.into(), value.into())]);
+        let variables: Vec<_> = variables.map(|(name, value)| text([name, value].join("=".as_ref()))).collect();
+        // This only comes back if it fails. Then the window works too, but may need more memory. The `exec` of the standard library would
+        // leave a changed signal behind, with which the window ends when it writes to a backend that has just died.
+        let _ = nix::unistd::execve(&text(program.into()), &arguments, &variables);
+    }
 }
 
 /// Where programs keep such things on this system.

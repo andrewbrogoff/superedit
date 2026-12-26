@@ -134,7 +134,7 @@ impl Editor {
 
     /// Scrolls by a distance. The next drawing makes sure that it does not go past the end of the text.
     fn scroll_by(&mut self, x: Pixels, y: Pixels) {
-        self.left += x;
+        self.left += f64::from(x);
         self.top = self.below(self.top, f64::from(y / self.screen.line_height));
     }
 
@@ -145,7 +145,7 @@ impl Editor {
         match clicks {
             1 => place..place,
             2 => {
-                let character = row.line.character_at(pointer.x - self.screen.text_left());
+                let character = row.line.character_at(pointer.x - self.screen.left_of(row));
                 if character.is_empty() { place..place } else { self.word_at(row.start + character.start) }
             }
             _ => self.whole_line(row.number),
@@ -154,7 +154,7 @@ impl Editor {
 
     /// Returns the place for a caret that is nearest to the mouse.
     pub(crate) fn offset_at(&self, pointer: Point<Pixels>) -> usize {
-        let nearest = |row: &Row| row.nearest(pointer.x - self.screen.text_left());
+        let nearest = |row: &Row| row.nearest(pointer.x - self.screen.left_of(row));
         self.screen.row_at(pointer.y).map_or(0, nearest)
     }
 

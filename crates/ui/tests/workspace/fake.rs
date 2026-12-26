@@ -10,7 +10,7 @@ use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
     ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LanguageAsk, LineChange,
-    LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, ToBackend, ToUi,
+    LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, TerminalAction, ToBackend, ToUi,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -63,6 +63,10 @@ pub struct State {
     pub git_waits: bool,
     /// The numbers of the requests for all files, if the test answers them itself.
     pub walks: Option<Vec<u64>>,
+    /// What runs in the terminals beside the shells.
+    pub programs: Vec<(u64, String)>,
+    /// Lets the question for these programs wait for ever.
+    pub is_stuck: bool,
 }
 
 #[derive(Clone, Default)]
@@ -203,7 +207,7 @@ impl Fake {
     pub fn take_messages(&self) -> bool {
         const LAST: ToBackend = ToBackend::Close { path: String::new() };
         let mut state = self.state();
-        let State { running: Some(running), disk, walks, .. } = &mut *state else { return false };
+        let State { running: Some(running), disk, walks, programs, is_stuck, .. } = &mut *state else { return false };
         // `next` waits if there is nothing, so this makes sure that there is something.
         running.outbox.push(LAST);
         let mut received = Vec::new();
@@ -225,8 +229,16 @@ impl Fake {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
                     running.git_work.push_back((*id, request.clone()));
-                } else if matches!(body, Request::Environment { .. } | Request::ChooseEnvironment { .. }) {
-                    // The test answers with `respond`.
+                } else if matches!(
+                    body,
+                    Request::Environment { .. } | Request::ChooseEnvironment { .. } | Request::StartTerminal { .. }
+                ) {
+                    // The test answers, see `respond`.
+                } else if let Request::Running { terminals } = body {
+                    let programs = programs.iter().filter(|(terminal, _)| terminals.contains(terminal)).cloned();
+                    let result = Ok(Response::Running { programs: programs.collect() });
+                    let answer = ToUi::Response { id: *id, result };
+                    running.from_watcher.extend((!*is_stuck).then_some(answer));
                 } else if *body == Request::StopCommit {
                     let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
@@ -459,10 +471,31 @@ impl Fake {
         self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
     }
 
-    /// Answers a request about the tools of a language.
-    pub fn respond(&self, id: u64, result: Result<Response, Failure>, screen: &mut Screen) {
+    /// The numbers of all terminals that were asked for, in order.
+    pub fn terminals(&self) -> Vec<u64> {
+        self.take_messages();
+        let start = |message: &ToBackend| match message {
+            ToBackend::Request { id, body: Request::StartTerminal { .. } } => Some(*id),
+            _ => None,
+        };
+        self.state().received.iter().filter_map(start).collect()
+    }
+
+    /// What a terminal was told, except how much of its output has been read.
+    pub fn told(&self, terminal: u64) -> Vec<TerminalAction> {
+        self.take_messages();
+        let told = |message: &ToBackend| match message {
+            ToBackend::Terminal { action: TerminalAction::Parsed { .. }, .. } => None,
+            ToBackend::Terminal { id, action } if *id == terminal => Some(action.clone()),
+            _ => None,
+        };
+        self.state().received.iter().filter_map(told).collect()
+    }
+
+    /// Answers a request by its number.
+    #[track_caller]
+    pub fn respond(&self, id: u64, result: Result<Response, Failure>) {
         self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
-        screen.cx.run_until_parked();
     }
 
     /// Another program writes a file, or deletes it.

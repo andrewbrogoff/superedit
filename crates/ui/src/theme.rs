@@ -3,7 +3,7 @@
 //! The user chooses one, and whether it is dark, light, or what the system wants. Whatever is drawn asks [`theme`] for its colours each
 //! time and keeps none, so a change is seen at once. Colours are written as `0xRRGGBB`.
 //!
-//! [`cell_colours`] is for the terminal, which comes next: a program there asks for colours by their number and does not know the theme.
+//! [`cell_colours`] is for the terminal: a program there asks for colours by their number and does not know the theme.
 
 use crate::highlight::Syntax;
 use crate::terminal::Colours;
@@ -364,8 +364,16 @@ pub enum CellColour {
 /// The colours to draw a character of the terminal with, and what is behind it. Bold letters have the same as others.
 ///
 /// A program that asks for one of the first 16 does not know how it looks here. If the letters would be hard to read on the other colour,
-/// they get another one. If a program says exactly what it wants, it gets that.
-pub fn cell_colours(letters: CellColour, behind: CellColour, dim: bool, reverse: bool, cx: &App) -> (u32, u32) {
+/// they get another one. If a program says exactly what it wants, it gets that, and so does a shape such as `█`: it is not read, and must
+/// have the same colour as the background of its neighbour.
+pub fn cell_colours(
+    letters: CellColour,
+    behind: CellColour,
+    dim: bool,
+    reverse: bool,
+    is_shape: bool,
+    cx: &App,
+) -> (u32, u32) {
     let theme = theme(cx);
     let colour = |wanted, default| match wanted {
         CellColour::Default => default,
@@ -374,12 +382,15 @@ pub fn cell_colours(letters: CellColour, behind: CellColour, dim: bool, reverse:
     };
     let is_exact = |wanted| matches!(wanted, CellColour::Numbered(16..) | CellColour::Exact(_));
     // On its own background, the theme lets a program have its way. Reversed, that background becomes the letters.
-    let is_ours =
-        !is_exact(letters) || matches!(behind, CellColour::Numbered(..16)) || reverse && behind == CellColour::Default;
+    let is_ours = !is_shape
+        && (!is_exact(letters)
+            || matches!(behind, CellColour::Numbered(..16))
+            || reverse && behind == CellColour::Default);
 
     // On black, programs want to show all their colours. On the grey that letters in black get, none of them could be read.
-    let mut behind = if behind == CellColour::Numbered(0) { theme.panel } else { colour(behind, theme.background) };
-    let mut letters = colour(letters, theme.text);
+    let area = |wanted, default| if wanted == CellColour::Numbered(0) { theme.panel } else { colour(wanted, default) };
+    let mut behind = area(behind, theme.background);
+    let mut letters = if is_shape { area(letters, theme.text) } else { colour(letters, theme.text) };
     if reverse {
         (letters, behind) = (behind, letters);
     }
