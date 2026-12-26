@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use crate::state_files::{leave, wait_for_file};
+use crate::state_files::{leave, marks, wait_for_file};
 use gpui::{
     Bounds, DEFAULT_WINDOW_SIZE, DisplayId, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, Size,
     WindowBounds, point, px, size,
@@ -154,7 +154,7 @@ fn what_is_older_than_two_seconds_survives_a_crash() {
     let fake = files();
     let mut screen = open(&fake, &["a", "b"], &state_dir);
     screen.click("tab:a").wait(2000);
-    wait_for_file(&state_dir.join(FOLDERS), "\"opening\":false");
+    wait_for_file(&state_dir.join(FOLDERS), "\"tabs\":");
     mem::forget(screen);
     let screen = fake.open(&state_dir);
     assert_eq!((tabs(&screen), screen.text().contains("a 1")), (vec!["a".into(), "b".into()], true));
@@ -215,10 +215,24 @@ fn the_tabs_are_the_recent_files() {
     assert!(screen.sees("front:a"));
 }
 
-/// Opens the folder, and lets the program die before anything has come back.
+/// Clicks a button whose choice is written after all that waits to be written now, and waits for that.
+fn wait_for_writes(screen: &mut Screen, state_dir: &Path) {
+    let theme = state_dir.join("theme.json");
+    let _ = fs::remove_file(&theme);
+    let button = ["button:Theme: Slate", "button:Theme: Paper"].into_iter().find(|name| screen.sees(name)).unwrap();
+    screen.click(button);
+    wait_for_file(&theme, "");
+}
+
+/// Opens the folder, and lets the program die before anything has come back. This process goes on, so its lock goes with the file.
 fn crash_while_opening(fake: &Fake, state_dir: &Path) {
-    let screen = Screen::open(fake.connect(), state_dir, FOLDER);
-    wait_for_file(&state_dir.join(FOLDERS), "\"opening\":true");
+    let mut screen = Screen::open(fake.connect(), state_dir, FOLDER);
+    wait_for_writes(&mut screen, state_dir);
+    let [mark] = &marks(state_dir)[..] else { panic!("there is one folder") };
+    let content = "opening";
+    assert_eq!(fs::metadata(mark).unwrap().len(), content.len() as u64);
+    fs::remove_file(mark).unwrap();
+    fs::write(mark, content).unwrap();
     mem::forget(screen);
 }
 
@@ -241,6 +255,18 @@ fn after_a_start_that_crashed_the_tabs_stay_closed_and_the_window_says_so() {
     assert!(tabs(&screen) == ["b"] && !screen.sees(&message), "that start went well");
 }
 
+/// The first one has not said yet that all went well.
+#[test]
+fn a_second_window_that_opens_the_folder_meanwhile_is_no_crash() {
+    let state_dir = empty_folder("place");
+    let (fake, other) = (files(), files());
+    leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
+    let first = fake.open(&state_dir);
+    let mut second = other.open(&state_dir);
+    assert!(tabs(&second) == ["a", "b"] && !second.sees("button:Dismiss"));
+    assert_eq!(tabs(&first), ["a", "b"]);
+}
+
 /// There was no tab that could be the reason.
 #[test]
 fn after_a_crash_without_tabs_there_is_nothing_to_say() {
@@ -251,16 +277,27 @@ fn after_a_crash_without_tabs_there_is_nothing_to_say() {
     assert!(!fake.open(&state_dir).sees("button:Dismiss"));
 }
 
+/// Opens the folder while something else that has to be written waits for another window, so that no tab comes back before that ends.
+fn open_behind_another_write(fake: &Fake, state_dir: &Path) -> (Screen, fs::File) {
+    let mut screen = Screen::empty(fake.connect(), state_dir);
+    let other_window = fs::File::create(state_dir.join("theme.json.lock")).unwrap();
+    other_window.lock().unwrap();
+    screen.click("button:Theme: Slate");
+    let workspace = screen.workspace.clone();
+    screen
+        .cx
+        .update(|window, cx| workspace.update(cx, |workspace, cx| workspace.open_folder(FOLDER.as_ref(), window, cx)));
+    fake.work(&mut screen);
+    (screen, other_window)
+}
+
 /// Otherwise a tab could crash the program before anybody knows of it.
 #[test]
 fn no_tab_comes_back_before_the_disk_knows_of_it() {
     let state_dir = empty_folder("place");
     let fake = files();
     leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
-    let other_window = fs::File::create(state_dir.join(format!("{FOLDERS}.lock"))).unwrap();
-    other_window.lock().unwrap();
-    let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
-    fake.work(&mut screen);
+    let (mut screen, other_window) = open_behind_another_write(&fake, &state_dir);
     assert!(screen.sees("tree:a") && screen.texts().is_empty());
     other_window.unlock().unwrap();
     fake.bring_back(&mut screen);
@@ -274,14 +311,11 @@ fn a_window_that_closes_before_the_tabs_are_back_does_not_forget_them() {
     let fake = files();
     leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
-    wait_for_file(&state_dir.join(FOLDERS), "\"opening\":true");
     assert!(fake.take_messages() && fake.do_file_work() && fake.tell(true));
     screen.wait(2000);
     assert!(screen.sees("tree:a") && screen.texts().is_empty());
-    // This is written after the place, so nothing has taken the mark away yet.
-    screen.click("button:Theme: Slate");
-    wait_for_file(&state_dir.join("theme.json"), "Paper");
-    wait_for_file(&state_dir.join(FOLDERS), "\"opening\":true");
+    wait_for_writes(&mut screen, &state_dir);
+    assert!(marks(&state_dir).iter().all(|mark| fs::metadata(mark).unwrap().len() > 0), "this start can still fail");
     leave(screen, &state_dir);
     let mut screen = fake.open(&state_dir);
     assert!(tabs(&screen) == ["a", "b"] && !screen.sees("button:Dismiss"));
@@ -307,10 +341,7 @@ fn a_file_that_the_user_opens_first_stays_as_it_is() {
     let mut screen = open(&fake, &["a"], &state_dir);
     screen.press("ctrl-end");
     leave(screen, &state_dir);
-    let other_window = fs::File::create(state_dir.join(format!("{FOLDERS}.lock"))).unwrap();
-    other_window.lock().unwrap();
-    let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
-    fake.work(&mut screen);
+    let (mut screen, other_window) = open_behind_another_write(&fake, &state_dir);
     screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.press("down");
@@ -318,6 +349,40 @@ fn a_file_that_the_user_opens_first_stays_as_it_is() {
     other_window.unlock().unwrap();
     fake.bring_back(&mut screen);
     assert_eq!((tabs(&screen), screen.caret()), (vec!["a".into()], caret));
+}
+
+#[test]
+fn a_tab_that_the_user_has_closed_meanwhile_does_not_come_back() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
+    let (mut screen, other_window) = open_behind_another_write(&fake, &state_dir);
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    assert!(tabs(&screen) == ["a"]);
+    screen.press("ctrl-f4");
+    other_window.unlock().unwrap();
+    fake.bring_back(&mut screen);
+    assert_eq!(tabs(&screen), ["b"]);
+}
+
+/// Without a click, because that would give the keyboard to the text.
+#[test]
+fn if_the_file_in_front_is_gone_the_next_tab_gets_the_keyboard() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    leave(open(&fake, &["a", "b", "c"], &state_dir), &state_dir);
+    fake.write("c", None);
+    let mut screen = fake.open(&state_dir);
+    screen.type_text("typed");
+    assert!(screen.sees("front:a") && screen.text().starts_with("typed"));
+    // But the text that nobody has saved is there already, and then it keeps the keyboard.
+    screen.press("ctrl-s").click("tab:b").press("alt-insert").type_text("new").click("tab:b");
+    fake.work(&mut screen);
+    leave(screen, &state_dir);
+    fake.write("b", None);
+    let mut screen = fake.open(&state_dir);
+    assert_eq!(screen.type_text("!").text(), "new!");
 }
 
 #[test]
@@ -360,10 +425,30 @@ fn without_room_on_the_disk_one_line_says_so_and_the_rest_works() {
     fake.work(&mut screen);
     assert!(fake.read("a").unwrap().starts_with('1'));
     screen.wait(2000);
-    // This is written after the place, so that has failed again by now.
-    screen.click("button:Theme: Slate");
-    wait_for_file(&state_dir.join("theme.json"), "Paper");
+    wait_for_writes(&mut screen, &state_dir);
     assert!(!screen.wait(100).sees("button:Dismiss"));
+}
+
+/// The user may have made room, and the window can be closed before the next try.
+#[test]
+fn what_could_not_be_written_is_written_when_there_is_room_again() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
+    for (file, waits) in [("c", 0), ("sub/a", 2000)] {
+        let mut screen = fake.open(&state_dir);
+        let obstacle = state_dir.join(format!("{FOLDERS}.new"));
+        fs::create_dir(&obstacle).unwrap();
+        screen.press("ctrl-e").type_text(file).press("enter");
+        fake.work(&mut screen);
+        screen.wait(2000).wait_until_sees("button:Dismiss", true);
+        fs::remove_dir(&obstacle).unwrap();
+        screen.wait(waits);
+        leave(screen, &state_dir);
+        let mut screen = fake.open(&state_dir);
+        assert!(tabs(&screen).contains(&file.into()) && !screen.sees("button:Dismiss"));
+        leave(screen, &state_dir);
+    }
 }
 
 #[test]
@@ -550,18 +635,25 @@ fn leave_window(state_dir: &Path, to: Size<Pixels>) -> (Bounds<Pixels>, String) 
 
 /// GPUI does not count the title bar and the borders, which are 39 pixels high together on Windows.
 #[test]
-fn the_first_window_is_inside_the_part_of_the_screen_that_no_taskbar_covers() {
-    // 2560x1440 at 150%, 1366x768 with the taskbar at the left, and a second screen that is much larger than the window.
-    for (x, y, width, height) in
-        [(0.0, 0.0, 1706.7, 920.0), (62.0, 0.0, 1304.0, 768.0), (-3840.0, 25.0, 3840.0, 2135.0)]
-    {
-        let visible = bounds(x, y, width, height);
-        let place = next_place(&[monitor(1, "one", visible)], &empty_folder("place"));
-        let with_borders = place.dilate(px(20.0));
-        assert_eq!(visible.intersect(&with_borders), with_borders, "{visible:?}");
-        assert_eq!(place.center(), visible.center());
-        let expected = size(px(1536.0_f32.min(width - 64.0)), px(1095.0_f32.min(height - 64.0)));
-        assert_eq!(place.size, expected, "{visible:?}");
+fn a_first_window_and_one_whose_screen_is_gone_or_smaller_are_inside_the_part_that_no_taskbar_covers() {
+    let (never, before) = (empty_folder("place"), empty_folder("place"));
+    let (last, own) = leave_window(&before, size(px(900.0), px(700.0)));
+    // 2560x1440 at 150%, 1366x768 with the taskbar at the left, screens at both sides of the last one, and its own with fewer pixels.
+    for (name, visible) in [
+        ("other", bounds(0.0, 0.0, 1706.7, 920.0)),
+        ("other", bounds(62.0, 0.0, 1304.0, 768.0)),
+        ("other", bounds(-3840.0, 25.0, 3840.0, 2135.0)),
+        ("other", bounds(5000.0, 3000.0, 1920.0, 1080.0)),
+        (&own, bounds(0.0, 0.0, 800.0, 600.0)),
+    ] {
+        let monitors = [monitor(1, name, visible), monitor(2, "third", bounds(9000.0, 0.0, 1920.0, 1080.0))];
+        let room = visible.size - size(px(64.0), px(64.0));
+        let first = next_place(&monitors, &never);
+        assert_eq!((first.center(), first.size), (visible.center(), DEFAULT_WINDOW_SIZE.min(&room)));
+        let next = next_place(&monitors, &before);
+        assert!(next.is_contained_within(&visible.dilate(px(1.0))), "{next:?} is not in {visible:?}");
+        assert_eq!(next.size, last.size.min(&room));
+        assert_eq!(window_options(&monitors, &before).display_id, Some(DisplayId::new(1)));
     }
 }
 
@@ -580,22 +672,49 @@ fn the_window_opens_where_the_last_one_was_and_on_its_screen() {
     assert_eq!(next_place(&[], &state_dir), place);
 }
 
+/// Written by hand, because no window has such a size.
 #[test]
-fn a_window_whose_screen_is_gone_or_smaller_moves_into_one_that_is_there() {
+fn numbers_that_no_window_can_have_count_as_never_written() {
+    let screens = [monitor(1, "one", bounds(0.0, 0.0, 1920.0, 1080.0))];
     let state_dir = empty_folder("place");
-    let (place, own) = leave_window(&state_dir, size(px(900.0), px(700.0)));
-    let far = |x, y| bounds(x, y, 1920.0, 1080.0);
-    for (name, visible, expected) in [
-        ("other", far(0.0, 0.0), place.size),
-        ("other", far(5000.0, 3000.0), place.size),
-        ("other", far(-5000.0, -3000.0), place.size),
-        (&own, bounds(0.0, 0.0, 800.0, 600.0), size(px(736.0), px(536.0))),
-    ] {
-        let monitors = [monitor(1, name, visible), monitor(2, "third", far(9000.0, 0.0))];
-        let now = next_place(&monitors, &state_dir);
-        assert!(now.is_contained_within(&visible.dilate(px(1.0))), "{now:?} is not in {visible:?}");
-        assert_eq!(now.size, expected);
-        assert_eq!(window_options(&monitors, &state_dir).display_id, Some(DisplayId::new(1)));
+    let first = next_place(&screens, &state_dir);
+    let good = [300.0, 200.0, 900.0, 700.0];
+    for (index, number) in
+        [(2, -65536.0), (3, -1.0), (2, 0.0), (3, 1.0), (2, 65536.0), (3, 1e300), (0, 1e300), (1, -1e300)]
+    {
+        let mut numbers = good;
+        numbers[index] = number;
+        let [x, y, width, height] = numbers;
+        let place = format!(
+            "{{\"origin\": {{\"x\": {x:?}, \"y\": {y:?}}}, \"size\": {{\"width\": {width:?}, \"height\": {height:?}}}}}"
+        );
+        fs::write(state_dir.join(WINDOW), format!("{{\"bounds\": {place}}}")).unwrap();
+        assert_eq!(next_place(&screens, &state_dir), first, "{place}");
+        assert_eq!(next_place(&[], &state_dir).size, DEFAULT_WINDOW_SIZE, "{place}");
+    }
+}
+
+#[test]
+fn a_window_with_strange_numbers_for_its_panels_and_tabs_works() {
+    let fake = files();
+    for number in ["-65536", "0", "4294967295", "1e300", "-1e300"] {
+        let state_dir = empty_folder("place");
+        let sizes = format!("{{\"panel_width\": {number}, \"lower_height\": {number}}}");
+        fs::write(state_dir.join(WINDOW), sizes).unwrap();
+        let caret =
+            if number.starts_with(|sign: char| sign.is_ascii_digit()) && !number.contains('e') { number } else { "7" };
+        let tab = serde_json::json!([{ "path": FOLDER, "lower_panel": "Problems", "front": path("a"), "tabs": [
+            { "path": path("a"), "caret": { "line": 0, "utf16": 0 }, "top": 0.5, "left": 0.5 }] }]);
+        let tab = tab.to_string().replace("0.5", number).replace(":0", &format!(":{caret}"));
+        fs::write(state_dir.join(FOLDERS), tab).unwrap();
+        let mut screen = fake.open(&state_dir);
+        assert_eq!(tabs(&screen), ["a"], "{number}");
+        let least = size(px(80.0), px(80.0));
+        for name in ["panel", "lower panel", "text"] {
+            let place = screen.cx.debug_bounds(name).unwrap();
+            assert_eq!(place.size.max(&least), place.size, "{name} {number}");
+        }
+        screen.type_text("x").check_keyboard();
     }
 }
 

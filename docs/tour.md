@@ -24,7 +24,8 @@ They talk through two pipes, one for each direction. The interface does everythi
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, `open_last_folder` takes the one that was open last, and
    asks for one if that is gone. `bring_back` opens the tabs of the last time, the one in front first. Before the first of them is shown,
-   the folder is marked as "opening" on the disk. A start that finds this mark leaves the tabs closed, because one of them may have ended the program.
+   the folder is marked as "opening" in a small file, which stays locked until all are there. A start that finds this mark without a lock
+   leaves the tabs closed, because one of them may have ended the program.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
    [`bar`](../crates/ui/src/bar.rs) with the folder and the branch, the [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs)
    or the [`changes`](../crates/ui/src/changes.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,

@@ -43,8 +43,11 @@ fn unsaved_text_comes_back_with_everything_that_was_done_to_it() {
     fake.work(&mut screen);
     assert_eq!(fake.read("a").unwrap(), text);
     leave(screen, &state_dir);
-    fake.write("a", Some("other"));
-    assert_eq!(fake.open(&state_dir).texts(), ["new", "other", "b", "xc"]);
+    // A journal that was left behind would show the text that was saved, and not this.
+    for (name, text) in [("a", "1"), ("b", "2"), ("c", "3")] {
+        fake.write(name, Some(text));
+    }
+    assert_eq!(fake.open(&state_dir).texts(), ["new", "1", "2", "3"]);
 }
 
 /// The window dies when the save is on disk, but before the interface knows. More was typed since.
