@@ -13,10 +13,12 @@ const HEIGHT: Pixels = px(32.0);
 impl Workspace {
     pub(crate) fn render_bar(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
+        let shrink = self.shrink_of_names();
         let folder = name_of(Some(&self.tree.root)).to_owned();
         let folder = div()
             .debug_selector(|| format!("folder:{folder}"))
             .min_w_0()
+            .flex_shrink(shrink)
             .truncate()
             .font_weight(FontWeight::SEMIBOLD)
             .child(with_keycaps(folder));
@@ -26,6 +28,7 @@ impl Workspace {
                 let sign = icon(BRANCH, px(14.0), theme.faint_text);
                 div()
                     .min_w_0()
+                    .flex_shrink(shrink)
                     .flex()
                     .items_center()
                     .gap(px(5.0))

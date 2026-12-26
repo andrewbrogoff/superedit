@@ -39,14 +39,23 @@ pub(crate) struct Files {
     asks_again: bool,
     /// Why the last request failed.
     problem: Option<String>,
-    /// The whole paths of the files that were in front, the last one first.
+    /// The whole paths of the files that were in front, the last one first. At the start, it is the tabs that were open the last time.
     pub recent: Vec<String>,
+}
+
+/// What a box is for.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Purpose {
+    File,
+    Line,
+    /// The tools of this language, see `environments.rs`.
+    Tools(&'static str),
 }
 
 /// The open box.
 pub(crate) struct Picking {
     pub view: Entity<Picker>,
-    is_for_file: bool,
+    pub purpose: Purpose,
     /// What had the keyboard before.
     before: FocusHandle,
     /// The files in the list.
@@ -120,7 +129,7 @@ impl Workspace {
 impl Workspace {
     pub(crate) fn go_to_file(&mut self, _: &GoToFile, window: &mut Window, cx: &mut Context<Self>) {
         if self.store.is_some() {
-            self.open_picker(true, "Go to a file", "A part of the path".into(), window, cx);
+            self.open_picker(Purpose::File, "Go to a file", "A part of the path".into(), window, cx);
             self.list_files(cx);
             self.search_files(window, cx);
         }
@@ -136,13 +145,13 @@ impl Workspace {
     pub(crate) fn go_to_line(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor() {
             let hint = format!("1 to {}", with_commas(editor.read(cx).document.line_count()));
-            self.open_picker(false, "Go to a line", hint, window, cx);
+            self.open_picker(Purpose::Line, "Go to a line", hint, window, cx);
         }
     }
 
-    fn open_picker(
+    pub(crate) fn open_picker(
         &mut self,
-        is_for_file: bool,
+        purpose: Purpose,
         name: &'static str,
         hint: String,
         window: &mut Window,
@@ -151,15 +160,21 @@ impl Workspace {
         let before = self.picking.take().map(|open| open.before).or_else(|| window.focused(cx));
         let before = before.unwrap_or(self.focus.clone());
         let view = cx.new(|cx| Picker::new(name, hint, cx));
-        cx.subscribe_in(&view, window, |workspace, _, picked, window, cx| match picked {
-            Picked::Typed => workspace.search_files(window, cx),
-            Picked::Taken => workspace.take_picked(window, cx),
+        cx.subscribe_in(&view, window, move |workspace, _, picked, window, cx| match picked {
+            Picked::Typed => {
+                workspace.search_files(window, cx);
+                workspace.show_offers(window, cx);
+            }
+            Picked::Taken => match purpose {
+                Purpose::Tools(language) => workspace.take_offer(language, window, cx),
+                Purpose::File | Purpose::Line => workspace.take_picked(window, cx),
+            },
             Picked::Left => workspace.close_picker(window, cx),
         })
         .detach();
         window.focus(&view.read(cx).field.read(cx).focus.clone(), cx);
         let found = Vec::new();
-        self.picking = Some(Picking { view, is_for_file, before, found, search: None });
+        self.picking = Some(Picking { view, purpose, before, found, search: None });
         cx.notify();
     }
 
@@ -168,7 +183,7 @@ impl Workspace {
         self.picking.take_if(|open| !open.view.read(cx).field.read(cx).focus.is_focused(window));
     }
 
-    fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(open) = self.picking.take() {
             window.focus(&open.before, cx); // If that is gone by now, the document gets the keyboard at the next drawing.
         }
@@ -177,7 +192,7 @@ impl Workspace {
 
     /// Shows what fits the text of the field, if the box for files is open.
     pub(crate) fn search_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = self.picking.as_ref().filter(|open| open.is_for_file) else { return };
+        let Some(open) = self.picking.as_ref().filter(|open| open.purpose == Purpose::File) else { return };
         let text = open.view.read(cx).text(cx);
         let typed = self.typed_paths(&text);
         let front = self.front_path(cx);
@@ -216,7 +231,7 @@ impl Workspace {
         open.search = None;
         let row = |path: &String| {
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-            Row { label: name.into(), detail: folder.into() }
+            Row { key: path.clone(), label: name.into(), detail: folder.into(), about: String::new() }
         };
         let rows = found.iter().map(row).collect();
         open.found = found;
@@ -246,13 +261,14 @@ impl Workspace {
         let first_comes = self.first_list_comes();
         let Some(open) = &self.picking else { return };
         let text = open.view.read(cx).text(cx);
-        let goal = if open.is_for_file { line_alone(&text) } else { place(&text).map(shown) };
+        let is_for_file = open.purpose == Purpose::File;
+        let goal = if is_for_file { line_alone(&text) } else { place(&text).map(shown) };
         if let Some((goal, editor)) = goal.zip(self.editor().cloned()) {
             self.way_back.extend(self.here(cx));
             self.close_picker(window, cx);
             self.focus_document(window, cx); // The box can have been opened from a panel.
             editor.update(cx, |editor, cx| editor.go_to_place(goal, cx));
-        } else if open.is_for_file {
+        } else if is_for_file {
             let one_comes = first_comes || open.search.is_some();
             let taken = open.view.update(cx, |view, _| view.take(one_comes));
             let Some(path) = taken.map(|index| &open.found[index]) else { return };

@@ -3,7 +3,7 @@
 use crate::fake::{FOLDER, Fake, Repo, path};
 use crate::screen::{Screen, empty_folder};
 use std::fs::{self, File};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,27 @@ pub fn wait_for_file(file: &Path, words: &str) {
         assert!(start.elapsed().as_secs() < 60, "{} never held {words:?}", file.display());
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Closes a window that [`Fake::open`] has opened, and waits until the next one can find everything. The program itself waits only for five
+/// seconds, which a disk with much to do does not always keep.
+pub fn leave(screen: Screen, state_dir: &Path) {
+    screen.kill();
+    wait_until_unmarked(state_dir);
+}
+
+/// Waits until it is written that all went well. This is the last thing of each write.
+pub fn wait_until_unmarked(state_dir: &Path) {
+    let start = Instant::now();
+    while marks(state_dir).iter().any(|mark| fs::metadata(mark).unwrap().len() > 0) {
+        assert!(start.elapsed().as_secs() < 60, "the last write never came");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The files that say "opening", one for each folder.
+pub fn marks(state_dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(state_dir.join("opening")).unwrap().map(|mark| mark.unwrap().path()).collect()
 }
 
 /// Opens a window in which the user can write a commit message. The answer about trust is on the disk already, so that nothing else has to

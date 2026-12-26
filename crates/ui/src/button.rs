@@ -8,8 +8,8 @@ use crate::font::window_font;
 use crate::keys;
 use crate::theme::theme;
 use gpui::{
-    Action, AnyView, App, ClickEvent, Context, Div, ElementId, MouseButton, MouseDownEvent, Render, Role, SharedString,
-    Stateful, Window, div, prelude::*, px, rgb, transparent_black,
+    Action, AnyView, App, ClickEvent, Context, Div, ElementId, MouseDownEvent, Render, Role, SharedString, Stateful,
+    Window, div, prelude::*, px, rgb, transparent_black,
 };
 use std::fmt::Display;
 
@@ -93,7 +93,7 @@ fn bare_button(id: impl Into<ElementId>, name: SharedString, cx: &App) -> Statef
         .border_1()
         .focus(|button| button.border_color(rgb(theme(cx).accent)))
         .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_any_mouse_down(|_, window, _| window.prevent_default())
 }
 
 /// What floats above the rest of the window, such as a tooltip.

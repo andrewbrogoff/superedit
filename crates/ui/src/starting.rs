@@ -10,12 +10,12 @@ use crate::document::{Document, name_of};
 use crate::editor::{Editor, LastEdit};
 use crate::font::with_keycaps;
 use crate::highlight::Language;
-use crate::icon::{START, STOP, TESTS, icon};
-use crate::keys::{RunAllTests, StartDebugging, StopDebugging};
+use crate::icon::{START, STOP, icon};
+use crate::keys::{StartDebugging, StopDebugging};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Context, Div, Entity, PathPromptOptions, Pixels, Window, div, prelude::*, px, rgb};
-use protocol::{DebugRequest, Launch};
+use protocol::{DebugRequest, Launch, TestRunner};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -23,8 +23,12 @@ use std::time::SystemTime;
 
 const ICON: Pixels = px(16.0);
 
-/// For what gets narrower only when nothing beside it can any more.
-const LAST: f32 = 0.000_001;
+/// For what gets narrower long before everything beside it. Very small numbers for the rest would not do: if all of them together are
+/// below one, not all that is too wide goes away.
+const FIRST: f32 = 1_000_000.0;
+
+/// The names beside it stay readable in a window of usual size.
+const WIDEST_RESULT: Pixels = px(360.0);
 
 /// The state of a text that no document ever has, see [`text::Buffer::state`].
 const NEVER: u64 = u64::MAX;
@@ -123,7 +127,7 @@ impl Workspace {
     fn start(&mut self, program: String, window: &mut Window, cx: &mut Context<Self>) {
         let choose = move |workspace: &mut Self| {
             workspace.debugger.last = Some(program);
-            workspace.debugger.tests = None;
+            workspace.debugger.is_testing = false;
         };
         self.start_chosen(choose, window, cx);
     }
@@ -139,7 +143,7 @@ impl Workspace {
             choose(self);
             return self.save_and_start(window, cx);
         }
-        let question = match (&self.debugger.tests, &self.debugger.last) {
+        let question = match (self.debugger.current_tests(), &self.debugger.last) {
             (None, Some(program)) => format!("{} is still being debugged.", self.path_inside(program)),
             _ => "The tests are still running.".into(),
         };
@@ -156,7 +160,8 @@ impl Workspace {
 
     fn save_and_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Even if nothing starts, or what the last one printed would look like the output of this one.
-        self.debug_panel.printout.update(cx, |printout, cx| printout.clear(cx));
+        self.current_output().update(cx, |printout, cx| printout.clear(cx));
+        self.new_tests_keep_focus(window, cx);
         if self.backend.outbox.is_none() {
             return self.not_started(": the backend ended", cx);
         }
@@ -179,7 +184,7 @@ impl Workspace {
 
     /// Whether the user wants to run the tests without some of the unsaved texts.
     fn leaves_out_some(&self) -> bool {
-        self.debugger.tests.as_ref().is_some_and(|tests| !tests.left_out.is_empty())
+        self.debugger.current_tests().is_some_and(|tests| !tests.left_out.is_empty())
     }
 
     /// Must be called after each save, and after each file that was read. Goes on once all are done.
@@ -203,9 +208,9 @@ impl Workspace {
             return;
         }
         let program = self.debugger.last.clone().unwrap_or_default();
-        let is_built = self.debugger.tests.is_none() && !is_script(&program);
+        let is_built = !self.debugger.is_testing && !is_script(&program);
         let source = self.front_path(cx).filter(|path| is_built && is_source_of_built(path));
-        let Some(source) = source else { return self.launch(cx) };
+        let Some(source) = source else { return self.launch(window, cx) };
         let paths = (program.clone(), source.clone());
         let is_older = cx.background_spawn(async move {
             let time = |path: &str| fs::metadata(path).and_then(|file| file.modified()).ok();
@@ -215,7 +220,7 @@ impl Workspace {
         self.debugger.state = State::Checking(cx.spawn_in(window, async move |workspace, cx| {
             let is_older = is_older.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
-                if is_older { workspace.ask_about_old(&source, window, cx) } else { workspace.launch(cx) }
+                if is_older { workspace.ask_about_old(&source, window, cx) } else { workspace.launch(window, cx) }
             });
         }));
     }
@@ -226,20 +231,32 @@ impl Workspace {
         let program = self.debugger.last.clone().unwrap_or_default();
         let question = format!("{} is older than {}.", self.path_inside(&program), self.path_inside(source));
         let detail = "It may stop at wrong lines. Build it again first.";
-        self.ask_user(&question, detail, &["Cancel", "Start anyway"], window, cx, move |workspace, answer, _, cx| {
+        let answers = ["Cancel", "Start anyway"];
+        self.ask_user(&question, detail, &answers, window, cx, move |workspace, answer, window, cx| {
             // The dialog of the system or a shortcut may have started another one in the meantime.
             if answer == 1 && !workspace.debugger.is_active() {
                 workspace.debugger.last = Some(program);
-                workspace.launch(cx);
+                workspace.launch(window, cx);
             }
         });
     }
 
     /// Asks the backend to start the program or the tests.
-    fn launch(&mut self, cx: &mut Context<Self>) {
+    fn launch(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let needs_python = match &self.debugger.tests {
+            Some(tests) => tests.runner == TestRunner::Pytest,
+            None => self.debugger.last.as_ref().is_some_and(|program| program.ends_with(".py")),
+        };
+        if needs_python && let Some(reason) = self.unusable_python(cx) {
+            return self.not_started(&format!(": {reason}\nIt is asked again now."), cx);
+        }
         self.debugger.state = State::Starting;
-        self.show_debug_panel(cx);
-        let is_debugged = self.debugger.tests.is_none();
+        let is_debugged = !self.debugger.is_testing;
+        if is_debugged {
+            self.show_debug_panel(window, cx)
+        } else {
+            self.show_test_panel(window, cx)
+        }
         let mut files = HashMap::new();
         for editor in &self.editors {
             editor.update(cx, |editor, _| {
@@ -250,15 +267,18 @@ impl Workspace {
             });
         }
         files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
-        self.debugger.started = Started { files, at: SystemTime::now() };
-        let request = match &self.debugger.tests {
-            Some(tests) => DebugRequest::RunTests(tests.runner),
-            None => DebugRequest::Launch(Launch {
+        let started = Started { files, at: SystemTime::now() };
+        let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| !is_debugged) {
+            tests.files = started;
+            DebugRequest::RunTests(tests.runner)
+        } else {
+            self.debugger.started = started;
+            DebugRequest::Launch(Launch {
                 program: self.debugger.last.clone().unwrap_or_default(),
                 args: Vec::new(),
                 cwd: self.tree.root.clone(),
                 breakpoints: self.all_breakpoints(cx),
-            }),
+            })
         };
         self.ask_debugger(request, DebugAsk::Launch { run: self.debugger.run }, cx);
         self.look_at_new_tests(cx);
@@ -314,7 +334,7 @@ impl Workspace {
     }
 
     pub(crate) fn not_started(&mut self, why: &str, cx: &mut Context<Self>) {
-        let what = match (&self.debugger.tests, &self.debugger.last) {
+        let what = match (self.debugger.current_tests(), &self.debugger.last) {
             (None, Some(program)) => format!("{} was", self.path_inside(program)),
             _ => "The tests were".into(),
         };
@@ -337,7 +357,8 @@ impl Workspace {
         if self.debugger.is_active() {
             let was_sent = self.debugger.was_sent();
             self.debugger.run += 1;
-            self.program_is_over("Stopped", cx);
+            let how = self.debugger.current_tests().map_or("Stopped".into(), |tests| tests.progress("Stopped"));
+            self.program_is_over(&how, cx);
             if was_sent {
                 self.ask_debugger(DebugRequest::Stop, DebugAsk::Stop, cx);
             }
@@ -357,39 +378,34 @@ impl Workspace {
             .h(px(24.0))
             .px_2()
             .min_w_0()
-            .flex_shrink(1.0)
+            .flex_shrink(self.shrink_of_names())
             .rounded_md()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.ask_for_program(window, cx)));
         let start = sign_button("debug", "Debug", Some(&StartDebugging), icon(START, ICON, theme.accent), false, cx)
             .size(px(24.0))
             .rounded_md()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.start_debugging(&StartDebugging, window, cx)));
-        let run_tests = icon(TESTS, ICON, theme.accent);
-        let run_tests = sign_button("tests", "Run all tests", Some(&RunAllTests), run_tests, false, cx)
-            .size(px(24.0))
-            .rounded_md()
-            .on_click(cx.listener(|workspace, _, window, cx| workspace.run_all_tests(&RunAllTests, window, cx)));
         // For the short time of a step, this would only flicker.
         let doing = if self.looks_paused() { "Paused".into() } else { self.debugger.doing() };
-        let doing = if self.debugger.tests.is_some() { format!("Tests: {doing}") } else { doing };
         let doing = div().debug_selector(|| format!("program is:{doing}")).min_w_0().truncate().child(doing);
-        // If there is little room, this gives way before the name of the program. But the names give way to the result of tests.
-        let is_result = self.debugger.tests.is_some();
-        let doing = doing.flex_shrink(if is_result { LAST } else { 100.0 });
-        let row = div()
-            .flex_auto()
-            .when(is_result, |row| row.flex_shrink(LAST))
-            .min_w(px(120.0))
-            .flex()
-            .justify_end()
-            .items_center()
-            .gap_1();
+        // If there is little room, this gives way before the name of the program.
+        let doing = if self.debugger.is_testing {
+            doing.flex_shrink(1.0).max_w(WIDEST_RESULT)
+        } else {
+            doing.flex_shrink(FIRST)
+        };
+        let row = div().flex_auto().min_w(px(120.0)).flex().justify_end().items_center().gap_1();
         row.text_color(rgb(theme.faint_text))
+            .children(self.render_environment(cx))
             .child(doing)
             .child(choose)
             .child(start)
-            .child(run_tests)
             .child(self.stop_button("stop", cx))
+    }
+
+    /// How much the names in the bar give way if there is little room. The result of tests needs it more than they do.
+    pub(crate) fn shrink_of_names(&self) -> f32 {
+        if self.debugger.is_testing { FIRST } else { 1.0 }
     }
 
     pub(crate) fn stop_button(&self, id: &'static str, cx: &mut Context<Self>) -> gpui::Stateful<Div> {

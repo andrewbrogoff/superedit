@@ -6,7 +6,7 @@ use crate::starting::REFUSED;
 use gpui::{EntityInputHandler, Modifiers, px, size};
 use protocol::{
     ChangeKind, DebugRequest, Diagnostic, Event, Failure, FileStatus, Frame, LanguageAsk, Response, Severity, Side,
-    Step, ToBackend, Variable,
+    Step, TerminalAction, ToBackend, Variable,
 };
 use std::path::Path;
 
@@ -652,6 +652,31 @@ fn a_stop_does_not_interrupt_somebody_who_types() {
     assert!(story.sees("front:a.py") && story.sees("behind:b.py"), "the user went on before the file was read");
 }
 
+/// An input method writes without a key.
+#[test]
+fn a_stop_does_not_interrupt_an_input_method_in_a_terminal() {
+    for is_chosen in [false, true] {
+        let mut story = Story::new();
+        story.screen.press("alt-7");
+        story.fake.respond(
+            story.fake.terminals()[0],
+            Ok(Response::TerminalStarted { shell: "/bin/bash".into(), left_out: None }),
+        );
+        story.stop("breakpoint");
+        story.answer(Response::Frames(vec![frame(1, "main", Some(("b.py", 4)))]));
+        story.fake.take_messages();
+        let workspace = story.screen.workspace.clone();
+        story.screen.cx.update(|window, cx| {
+            workspace.update(cx, |system, cx| match is_chosen {
+                true => system.replace_text_in_range(None, "你", window, cx),
+                false => system.replace_and_mark_text_in_range(None, "nǐ", None, window, cx),
+            });
+        });
+        story.fake.work(&mut story.screen);
+        assert!(story.sees("front:a.py") && story.sees("behind:b.py"), "{is_chosen}");
+    }
+}
+
 /// Every edit counts, not only letters. But a file that another program writes does not.
 #[test]
 fn a_stop_does_not_interrupt_an_edit_of_any_kind() {
@@ -904,6 +929,23 @@ fn the_panel_has_an_icon_and_a_shortcut_and_shares_its_place() {
     let mut screen = Screen::empty(Fake::default().connect(), &empty_folder("paused"));
     screen.press(PANEL);
     assert!(!screen.sees("lower panel"));
+}
+
+/// Everything else that is pressed there goes to the shell.
+#[test]
+fn the_keys_that_step_work_in_a_terminal_too() {
+    let mut story = Story::stopped();
+    story.screen.press("alt-7");
+    story.fake.respond(
+        story.fake.terminals()[0],
+        Ok(Response::TerminalStarted { shell: "/bin/bash".into(), left_out: None }),
+    );
+    story.screen.cx.run_until_parked();
+    story.screen.press_exactly("f3 f8");
+    assert_eq!(story.asked(), [step(Step::Over)]);
+    let told = story.fake.told(story.fake.terminals()[0]);
+    let input: Vec<_> = told.into_iter().filter(|action| matches!(action, TerminalAction::Input(_))).collect();
+    assert_eq!(input, [TerminalAction::Input(b"\x1bOR".to_vec())]);
 }
 
 #[test]

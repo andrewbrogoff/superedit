@@ -63,7 +63,7 @@ impl Window {
 
     fn run(&mut self, id: u64, program: &str) {
         let shell = terminal::shell().unwrap().program;
-        assert_eq!(self.interface.answer(id), Ok(Response::TerminalStarted { shell }));
+        assert_eq!(self.interface.answer(id), Ok(Response::TerminalStarted { shell, left_out: None }));
         self.read_until(id, "PS ");
         // Keep the marker out of the command that the console echoes.
         let script = format!("script{id}");

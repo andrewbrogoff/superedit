@@ -10,14 +10,15 @@ use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
     ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LanguageAsk, LineChange,
-    LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, ToBackend, ToUi,
+    LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, TerminalAction, ToBackend, ToUi,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{MAIN_SEPARATOR_STR, Path};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::{io, mem};
+use std::time::{Duration, Instant};
+use std::{io, mem, thread};
 use ui::Link;
 
 pub const FOLDER: &str = if cfg!(windows) { "C:\\project" } else { "/project" };
@@ -127,14 +128,28 @@ impl Fake {
         self.0.borrow_mut()
     }
 
-    /// Opens a window that uses this backend, and says that the folder is trusted.
+    /// Opens a window that uses this backend, and says that the folder is trusted. All tabs of the last time are there again.
     pub fn open(&self, state_dir: &Path) -> Screen {
         let mut screen = Screen::open(self.connect(), state_dir, FOLDER);
         if screen.sees("button:Trust") {
             screen.click("button:Trust");
         }
         self.work(&mut screen);
+        if state_dir.join("folders.json").exists() {
+            self.bring_back(&mut screen);
+        }
         screen
+    }
+
+    /// Does everything there is to do, until all tabs of the last time are there again. Before that, a thread writes to the real disk.
+    pub fn bring_back(&self, screen: &mut Screen) {
+        let start = Instant::now();
+        self.work(screen);
+        while !screen.cx.read(|cx| screen.workspace.read(cx).is_back(cx)) {
+            assert!(start.elapsed().as_secs() < 60, "the tabs never came back");
+            thread::sleep(Duration::from_millis(1));
+            self.work(screen);
+        }
     }
 
     pub fn connect(&self) -> impl Fn() -> io::Result<Link> + 'static {
@@ -210,6 +225,11 @@ impl Fake {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
                     running.git_work.push_back((*id, request.clone()));
+                } else if matches!(
+                    body,
+                    Request::Environment { .. } | Request::ChooseEnvironment { .. } | Request::StartTerminal { .. }
+                ) {
+                    // The test answers, see `respond`.
                 } else if *body == Request::StopCommit {
                     let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
@@ -439,6 +459,33 @@ impl Fake {
     pub fn send_from_debugger(&self, result: Result<Response, Failure>) {
         self.take_messages();
         let id = self.state().running.as_mut().unwrap().debugging.pop_front().expect("nothing was asked").0;
+        self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
+    }
+
+    /// The numbers of all terminals that were asked for, in order.
+    pub fn terminals(&self) -> Vec<u64> {
+        self.take_messages();
+        let start = |message: &ToBackend| match message {
+            ToBackend::Request { id, body: Request::StartTerminal { .. } } => Some(*id),
+            _ => None,
+        };
+        self.state().received.iter().filter_map(start).collect()
+    }
+
+    /// What a terminal was told, except how much of its output has been read.
+    pub fn told(&self, terminal: u64) -> Vec<TerminalAction> {
+        self.take_messages();
+        let told = |message: &ToBackend| match message {
+            ToBackend::Terminal { action: TerminalAction::Parsed { .. }, .. } => None,
+            ToBackend::Terminal { id, action } if *id == terminal => Some(action.clone()),
+            _ => None,
+        };
+        self.state().received.iter().filter_map(told).collect()
+    }
+
+    /// Answers a request by its number.
+    #[track_caller]
+    pub fn respond(&self, id: u64, result: Result<Response, Failure>) {
         self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
     }
 

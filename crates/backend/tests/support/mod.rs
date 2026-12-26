@@ -85,7 +85,7 @@ impl Interface {
     }
 
     pub fn open(&mut self, folder: &Path, trusted: bool) {
-        let request = Request::OpenFolder { path: text_of(folder), trusted, history: None };
+        let request = Request::OpenFolder { path: text_of(folder), trusted, chosen: Vec::new(), history: None };
         assert_eq!(self.ask(request), Ok(Response::Done));
     }
 

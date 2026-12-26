@@ -12,6 +12,8 @@ const USAGE: &str = "usage: superedit [folder]
        superedit mcp [folder]
        superedit --smoke
 
+  Without a folder, the one that was open last opens again.
+
   mcp      answer an AI agent that works in this folder; the program that runs the agent starts this
   --smoke  show some code until the standard input ends (for automated tests)";
 

@@ -27,7 +27,7 @@ fn open(files: &[&str]) -> (Fake, Screen) {
 fn runs(fake: &Fake, screen: &mut Screen) {
     fake.say(Event::DebugStarted { pid: Some(7) }, screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: COMMAND.into() }), screen);
-    assert!(screen.sees("program is:Tests: Running") || screen.sees("program is:Tests: Running, out of date"));
+    assert!(screen.sees("program is:Tests: Running") || screen.sees("program is:Tests, out of date: Running"));
 }
 
 const CARGO: DebugRequest = DebugRequest::RunTests(TestRunner::Cargo);
@@ -46,7 +46,7 @@ fn the_files_at_the_top_of_the_folder_say_which_tool_runs_the_tests() {
         ("test_all.py", PYTEST),
     ] {
         let (fake, mut screen) = open(&["notes.txt", file]);
-        screen.click("button:Run all tests");
+        screen.press("alt-4").click("button:Run all tests");
         assert_eq!(fake.debugging(), [request], "{file}");
     }
 }
@@ -84,7 +84,7 @@ fn if_no_tool_fits_the_user_can_still_pick_any() {
 fn the_result_is_the_command_the_exit_code_and_the_time_but_never_that_all_passed() {
     let (fake, mut screen) = open(&["Cargo.toml"]);
     let text = |screen: &mut Screen| {
-        screen.wait(100).press("alt-5 ctrl-a ctrl-c");
+        screen.wait(100).press("alt-4 ctrl-a ctrl-c");
         let text = screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
         screen.press("escape");
         text
@@ -177,7 +177,7 @@ fn a_save_that_is_under_way_is_waited_for_without_a_question() {
     fake.work(&mut screen);
     assert_eq!((fake.debugging(), fake.saves().len()), (vec![CARGO], 1));
     runs(&fake, &mut screen);
-    assert!(!screen.sees("program is:Tests: Running, out of date"));
+    assert!(!screen.sees("program is:Tests, out of date: Running"));
 }
 
 #[test]
@@ -209,7 +209,7 @@ fn makes_outdated(fake: &Fake, screen: &mut Screen, file: &str, text: Option<&st
     let shown = std::path::Path::new(file).components().collect::<std::path::PathBuf>();
     let note = format!("note:Out of date: {} has changed since the start.", shown.display());
     let is_outdated = screen.sees(&note);
-    assert_eq!(screen.sees("program is:Tests: Running, out of date"), is_outdated, "{file}");
+    assert_eq!(screen.sees("program is:Tests, out of date: Running"), is_outdated, "{file}");
     is_outdated
 }
 
@@ -259,7 +259,7 @@ fn a_change_during_the_run_makes_the_result_out_of_date() {
 fn a_change_after_the_run_makes_the_result_out_of_date_until_the_next_run() {
     let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
     let ended = "program is:Tests: Exit code 0 after 0.0 s";
-    let outdated = format!("{ended}, out of date");
+    let outdated = ended.replace("Tests:", "Tests, out of date:");
     let run = |screen: &mut Screen| {
         screen.press(RUN);
         fake.work(screen);
@@ -359,7 +359,7 @@ fn run_once(fake: &Fake, screen: &mut Screen) {
 }
 
 const ENDED: &str = "program is:Tests: Exit code 0 after 0.0 s";
-const OUTDATED: &str = "program is:Tests: Exit code 0 after 0.0 s, out of date";
+const OUTDATED: &str = "program is:Tests, out of date: Exit code 0 after 0.0 s";
 
 #[test]
 fn both_ways_to_start_wait_for_the_saves_that_are_under_way() {
@@ -419,7 +419,7 @@ fn what_is_typed_during_the_save_is_not_tested_and_makes_the_result_out_of_date(
     assert_eq!(fake.debugging(), [CARGO]);
     fake.answer_debugging(Ok(Response::TestsStarted { command: COMMAND.into() }), &mut screen);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
-    assert!(screen.sees("program is:Tests: Running, out of date"));
+    assert!(screen.sees("program is:Tests, out of date: Running"));
     assert!(screen.sees("note:Out of date: a.rs has changed since the start."));
 
     // The same while another file is left out.
@@ -481,7 +481,7 @@ fn a_change_of_the_lock_file_by_somebody_else_counts() {
 fn a_start_that_does_not_happen_leaves_no_old_output() {
     let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
     let output = |screen: &mut Screen| {
-        screen.wait(100).press("alt-5 ctrl-a ctrl-c");
+        screen.wait(100).press("alt-4 ctrl-a ctrl-c");
         let text = screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
         screen.press("escape");
         text
@@ -506,22 +506,25 @@ fn the_result_can_be_read_in_a_narrow_window() {
     let (fake, mut screen) = open(&["Cargo.toml", "a-long-name-of-a-program.py"]);
     screen.press(RUN).click("button:Rust: cargo test");
     runs(&fake, &mut screen);
-    screen.wait(125_900);
+    screen.wait(5_900);
     fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
     fake.say(Event::ChangesMissed, &mut screen);
-    let result = "program is:Tests: Exit code 0 after 2 min 5 s, out of date";
+    let result = "program is:Tests, out of date: Exit code 0 after 5.9 s";
     let bounds = |screen: &mut Screen, name: &str| screen.cx.debug_bounds(name.to_owned().leak()).unwrap();
     let whole = bounds(&mut screen, result).size.width;
+    assert!(whole < px(360.0), "it is not cut in a wide window either: {whole}");
     screen.cx.simulate_resize(size(px(480.0), px(400.0)));
     assert_eq!(bounds(&mut screen, result).size.width, whole);
     let notes = bounds(&mut screen, "notes");
     let missed = "note:Out of date: some changes may have been missed.";
     // In the font of the tests, the last one takes two rows.
-    for note in [missed, &format!("note:{COMMAND}"), NOT_COUNTED] {
+    for note in [missed, NOT_COUNTED] {
         let note = bounds(&mut screen, note);
         assert!(notes.top() <= note.top() && note.bottom() <= notes.bottom(), "{note:?} in {notes:?}");
     }
     assert_eq!(bounds(&mut screen, missed).top(), notes.top(), "the reason comes first");
+    let (command, output) = (bounds(&mut screen, &format!("note:{COMMAND}")), bounds(&mut screen, "printout"));
+    assert!(notes.bottom() <= command.top() && command.bottom() <= output.top(), "{command:?} above {output:?}");
 
     screen.cx.simulate_resize(ui::LEAST_SIZE);
     assert!(bounds(&mut screen, "button:Stop").right() < ui::LEAST_SIZE.width);

@@ -22,7 +22,7 @@ fn in_all_themes(check: impl Fn(&dyn Fn(CellColour, CellColour, bool, bool) -> (
         println!("{choice:?}");
         cx.update(|cx| {
             ui::choose(choice, cx);
-            check(&|letters, behind, dim, reverse| cell_colours(letters, behind, dim, reverse, cx));
+            check(&|letters, behind, dim, reverse| cell_colours(letters, behind, dim, reverse, false, cx));
         });
     }
 }
@@ -88,6 +88,23 @@ fn colours_stay_on_a_black_background() {
     });
 }
 
+/// A prompt puts an arrow in the colour of one part on the background of the next. Then the two must be the same.
+#[test]
+fn a_shape_has_the_colour_of_the_background_beside_it() {
+    let cx = TestAppContext::single();
+    for choice in all_themes() {
+        cx.update(|cx| {
+            ui::choose(choice, cx);
+            for one in of_the_theme() {
+                for other in (0..16).map(Numbered) {
+                    let shape = cell_colours(other, one, false, false, true, cx).0;
+                    assert_eq!(shape, cell_colours(Default, other, false, false, false, cx).1, "{other:?} on {one:?}");
+                }
+            }
+        });
+    }
+}
+
 /// A theme does not know these backgrounds, so its own letters may not fit. In the middle between dark and light, nothing fits quite.
 #[test]
 fn letters_of_the_theme_can_be_read_on_every_other_background() {
@@ -141,11 +158,11 @@ fn programs_that_ask_hear_the_colours_that_are_drawn() {
             ui::choose(choice, cx);
             let colours = terminal_colours(cx);
             for number in 0..=255 {
-                let drawn = cell_colours(Numbered(number), Default, false, false, cx).0;
+                let drawn = cell_colours(Numbered(number), Default, false, false, false, cx).0;
                 assert_eq!(colours[usize::from(number)], drawn, "{number}");
             }
             let [text, background, cursor] = colours[256..] else { panic!() };
-            assert_eq!((text, background), cell_colours(Default, Default, false, false, cx));
+            assert_eq!((text, background), cell_colours(Default, Default, false, false, false, cx));
             assert!(contrast_of((cursor, background)) > contrast_of((text, background)));
         });
     }

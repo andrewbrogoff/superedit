@@ -4,7 +4,7 @@
 use crate::debug::{PYTHON, accept, expect_end, failed, launch, stack, start_backend, stop};
 use crate::end;
 use crate::support::{Interface, empty_folder, saved, text_of};
-use protocol::{DebugRequest, Event, Failure, Request, Response, TestRunner};
+use protocol::{DebugRequest, Event, Failure, Request, Response, TestNews, TestOutcome, TestResult, TestRunner};
 use serde_json::json;
 use std::io::Write;
 use std::net::TcpListener;
@@ -12,9 +12,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 12] = [
+pub const TESTS: [(&str, fn()); 18] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
+    ("pytest_tells_what_became_of_each_test", each_outcome),
+    ("tools_that_look_at_code_or_places_do_not_trip_over_the_plugin", other_plugins),
+    ("more_tests_of_cargo_than_there_is_room_for_are_no_whole_report", too_many_of_cargo),
+    ("a_test_that_runs_more_than_once_is_told_as_often_as_it_counts", more_than_once),
+    ("a_report_that_is_cut_off_or_disturbed_never_comes_to_its_end", broken_reports),
+    ("a_report_is_told_while_the_tests_run_and_has_limits", long_reports),
     ("a_missing_test_runner_is_explained", missing_runners),
     ("cargo_runs_no_project_around_the_open_folder", no_manifest),
     ("a_python_without_pytest_is_named", without_pytest),
@@ -104,14 +110,364 @@ fn with_node_and_pytest() {
     start(&mut interface, TestRunner::Node);
     assert_eq!(result(&mut interface).1, Some(1));
 
-    // Not everybody who runs these tests has it. The other tests here show what is asked of it.
-    if Command::new(PYTHON).args(["-c", "import pytest"]).output().unwrap().status.success() {
+    if has("pytest") {
         write(&project, &[("test_a.py", "def test_sum():\n    assert 1 + 1 == 3\n")]);
         start(&mut interface, TestRunner::Pytest);
         let (output, exit) = result(&mut interface);
         assert!(output.contains("test_a.py") && output.contains("1 failed"), "{output}");
         assert_eq!(exit, Some(1));
     }
+    end(child, interface);
+}
+
+/// Whether Python has this. Not everybody who runs these tests has pytest. The tests with a pretend one show what is asked of it.
+fn has(module: &str) -> bool {
+    let import = format!("import {module}");
+    Command::new(PYTHON).args(["-c", &import]).output().unwrap().status.success()
+}
+
+/// Waits for the end of the tests. Returns what was told about them, and their exit code.
+fn report(interface: &mut Interface) -> (Vec<TestNews>, Option<i32>) {
+    let (_, told, exit) = everything(interface);
+    (told, exit)
+}
+
+/// The same, and before that what they have printed.
+fn everything(interface: &mut Interface) -> (String, Vec<TestNews>, Option<i32>) {
+    let (mut output, mut told) = (String::new(), Vec::new());
+    loop {
+        match interface.next_news() {
+            Event::Output { text } => output += &text,
+            Event::Tests(news) => {
+                assert!(news.len() <= 500, "the window would do nothing else for too long");
+                let messages: usize = results(&news).map(|result| result.name.len() + result.message.len()).sum();
+                assert!(messages <= 2 << 20, "too long for one message");
+                told.extend(news);
+            }
+            Event::DebugEnded { exit } => return (output, told, exit),
+            _ => {}
+        }
+    }
+}
+
+fn results(told: &[TestNews]) -> impl Iterator<Item = &TestResult> {
+    told.iter().filter_map(|news| if let TestNews::Result(result) = news { Some(result) } else { None })
+}
+
+/// Each line is the place of a test, how it ends, and a part of the message. The tests print what looks like a result.
+const OUTCOMES: &str = r#"import pytest, sys, unittest
+print('{"Result": {}}')
+def test_right():  # Passed
+    print('\n"End"\n')
+@pytest.mark.parametrize("a", ["é::x", "\udc80"])  # Passed Passed
+def test_names(a): pass
+def test_wrong():  # Failed assert (1 + 1) == 3
+    print("said by it")
+    assert 1 + 1 == 3
+@pytest.fixture
+def broken(): raise ValueError("no database")
+def test_unprepared(broken): pass  # SetupFailed ValueError: no database
+@pytest.fixture
+def dirty():
+    yield
+    raise ValueError("cannot clean")
+def test_untidy(dirty): pass  # CleanupFailed ValueError: cannot clean
+def test_both(dirty): assert not dirty, "first"  # Passed
+def test_wrong_and_untidy(dirty): assert dirty, "first"  # Failed first
+@pytest.mark.skip(reason="not here")  # Skipped not here
+def test_skipped(): pass
+def test_stopped(): pytest.skip("later")  # Skipped later
+@pytest.mark.xfail(reason="known")  # ExpectedFailure known
+def test_known(): assert False
+@pytest.mark.xfail(reason=1234)  # ExpectedFailure 1234
+def test_numbered(): assert False
+@pytest.mark.xfail(reason=None)  # ExpectedFailure
+def test_unexplained(): assert False
+@pytest.mark.xfail(reason="known")  # Passed It was expected to fail, but it has passed. known
+def test_better(): pass
+@pytest.mark.xfail(strict=True)  # Failed XPASS(strict)
+def test_must_fail(): pass
+class TestGroup(unittest.TestCase):
+    def test_parts(self):  # Failed AssertionError: 1 == 1
+        for part in range(3):
+            with self.subTest(part=part): self.assertNotEqual(part, 1)
+"#;
+
+fn each_outcome() {
+    if !has("pytest") {
+        return;
+    }
+    let (child, mut interface, project) = start_backend("tests-outcomes", &json!({}), None);
+    // The last one fails to clean, so its outcome is not that of its line.
+    let outcomes = OUTCOMES.replace("\"first\"  # Passed", "\"first\"  # CleanupFailed ValueError: cannot clean");
+    let test = project.join("part").join("test_all.py");
+    write(
+        &project,
+        &[
+            ("part/test_all.py", &outcomes),
+            ("test_unreadable.py", "def broken(:\n"),
+            ("test_whole.py", "import pytest\npytest.skip('not today', allow_module_level=True)\n"),
+        ],
+    );
+    let mut expected = Vec::new();
+    for (line, text) in outcomes.lines().enumerate() {
+        let Some((_, comment)) = text.split_once("  # ") else { continue };
+        let mut words = comment.split(' ').peekable();
+        let is_outcome =
+            |word: &str| ["Passed", "Skipped"].contains(&word) || word.ends_with("Failed") || word.ends_with("Failure");
+        let mut found = Vec::new();
+        while let Some(outcome) = words.next_if(|word| is_outcome(word)) {
+            found.push(outcome);
+        }
+        let message = words.collect::<Vec<_>>().join(" ");
+        expected.extend(found.iter().map(|outcome| (line as u32, outcome.to_string(), message.clone())));
+    }
+
+    // Without this option, pytest runs nothing if it cannot read a file.
+    let settings = "[pytest]\naddopts = --continue-on-collection-errors";
+    for processes in ["", " -n 2"] {
+        if !processes.is_empty() && !has("xdist") {
+            continue;
+        }
+        write(&project, &[("pytest.ini", &format!("{settings}{processes}\n"))]);
+        assert!(start(&mut interface, TestRunner::Pytest).ends_with(" -m pytest"));
+        let (told, exit) = report(&mut interface);
+        assert_eq!((told.last(), exit), (Some(&TestNews::End), Some(1)), "{processes}");
+        let found = told.iter().map(|news| if let TestNews::Found(count) = news { *count as usize } else { 0 });
+        assert_eq!(found.sum::<usize>(), results(&told).count());
+
+        let (mut of_tests, others): (Vec<_>, Vec<_>) =
+            results(&told).partition(|result| result.group == text_of(&test));
+        of_tests.sort_by_key(|result| result.place.as_ref().unwrap().1);
+        assert_eq!(of_tests.len(), expected.len(), "{of_tests:?}");
+        for (result, (line, outcome, message)) in of_tests.iter().zip(&expected) {
+            assert_eq!(result.place, Some((text_of(&test), *line)), "{result:?}");
+            assert_eq!(format!("{:?}", result.outcome), *outcome, "{result:?}");
+            assert!(result.message.contains(message.as_str()), "{message} in {result:?}");
+            assert_eq!(result.message.is_empty(), message.is_empty(), "{result:?}");
+        }
+        let test = |name: &str| *of_tests.iter().find(|result| result.name == name).unwrap();
+        test("test_names[\\xe9::x]");
+        let wrong = &test("test_wrong").message;
+        assert!(
+            wrong.starts_with("assert (1 + 1) == 3\n")
+                || !processes.is_empty() && wrong.contains("assert (1 + 1) == 3")
+        );
+        let both = &test("test_wrong_and_untidy").message;
+        assert!(both.contains("first") && both.contains("ValueError: cannot clean"), "{both}");
+        assert!(wrong.contains("said by it") && test("TestGroup::test_parts").microseconds > 0);
+
+        for (file, outcome, message, second) in [
+            ("test_unreadable.py", TestOutcome::Unreadable, "SyntaxError: ", "test_unreadable.py\", line 1"),
+            ("test_whole.py", TestOutcome::Skipped, "Skipped: not today", ""),
+        ] {
+            let path = text_of(&project.join(file));
+            let result = others.iter().find(|result| result.group == path).unwrap();
+            assert_eq!((result.name.as_str(), result.outcome), ("", outcome));
+            assert!(result.message.starts_with(message), "{result:?}");
+            assert!(result.message.lines().nth(1).unwrap_or_default().contains(second), "{result:?}");
+            assert_eq!(result.place, Some((path, 0)));
+        }
+        assert_eq!(others.len(), 2);
+    }
+    end(child, interface);
+}
+
+fn other_plugins() {
+    if !has("pytest") {
+        return;
+    }
+    let (child, mut interface, project) = start_backend("tests-other-plugins", &json!({}), None);
+    write(&project, &[("test_a.py", "def test_a(): pass\n")]);
+    // Like coverage, which asks for the file of all code that runs, and like Python, which can warn about files that are still open.
+    let conftest = "import atexit, gc, io, sys, pytest\n\
+        files = set()\nsys.setprofile(lambda frame, *_: files.add(frame.f_code.co_filename))\n\
+        @pytest.hookimpl(tryfirst=True)\ndef pytest_runtest_logreport(report):\n    \
+        report.location, report.nodeid = (report.location[0], LINE, report.location[2]), 'other name'\n\
+        @atexit.register\ndef look_back():\n    sys.setprofile(None)\n    \
+        still_open = [each for each in gc.get_objects() if isinstance(each, io.FileIO) and not each.closed]\n    \
+        print('seen', len(files) > 9, [name for name in files if 'superedit-tests-' in name], still_open)\n";
+    // The checks of whole files have no line. The other one stands for all that we do not expect.
+    for (line, is_told) in [("-1", true), ("'first'", false)] {
+        write(&project, &[("conftest.py", &conftest.replace("LINE", line))]);
+        start(&mut interface, TestRunner::Pytest);
+        let (output, told, exit) = everything(&mut interface);
+        assert!(output.contains("1 passed") && output.contains("seen True []"), "{output}");
+        assert!(!output.contains("superedit-tests-"), "{output}");
+        let found: Vec<_> =
+            results(&told).map(|result| (&*result.group, &*result.name, result.place.clone())).collect();
+        let path = text_of(&project.join("test_a.py"));
+        let expected = if is_told { vec![(&*path, "other name", Some((path.clone(), 0)))] } else { vec![] };
+        assert_eq!((found, exit), (expected, Some(0)));
+        assert_eq!(told.last(), Some(if is_told { &TestNews::End } else { &TestNews::Found(1) }));
+    }
+    end(child, interface);
+}
+
+/// A pretend Cargo with one program that fits, and one that does not.
+fn too_many_of_cargo() {
+    let script = r#"import json
+for name in ["small", "large"]:
+    target = {"kind": ["test"], "name": name}
+    print(json.dumps({"reason": "compiler-artifact", "package_id": "path+file:///shop#1.0.0", "target": target,
+        "profile": {"test": True}, "executable": "/" + name}))
+print('{"reason":"build-finished","success":true}')
+for name, count in [("small", 1), ("large", 50_000)]:
+    print(f"     Running tests/{name}.rs ({name})\nrunning {count} test{'s' * (count > 1)}")
+    for number in range(count): print(f"test test_{number} ... ok")
+    print(f"\ntest result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n")
+"#;
+    let place = empty_folder("pretend-cargo").join("cargo.py");
+    fs::write(&place, script).unwrap();
+    let tools = json!({ "cargo": [PYTHON, text_of(&place)] });
+    let (child, mut interface, project) = start_backend("tests-too-many", &tools, None);
+    write(&project, &[("Cargo.toml", "")]);
+    start(&mut interface, TestRunner::Cargo);
+    let (told, exit) = report(&mut interface);
+    let found: Vec<_> = results(&told).map(|result| (&*result.group, result.outcome)).collect();
+    let expected = [("shop · test small", TestOutcome::Passed), ("shop · test large", TestOutcome::NotCounted)];
+    assert_eq!((found, told.last(), exit), (expected.to_vec(), Some(&TestNews::NoRoom), Some(0)));
+    end(child, interface);
+}
+
+fn more_than_once() {
+    let (child, mut interface, project) = start_backend("tests-more-than-once", &json!({}), None);
+    // The first attempt passes, but not its cleanup. The second one is skipped.
+    let again = "import pytest\nruns = []\n@pytest.fixture\ndef dirty():\n    yield\n    assert len(runs) > 1\n\
+        @pytest.mark.flaky(reruns=1)\ndef test_again(dirty):\n    runs.append(1)\n    if len(runs) > 1: pytest.skip('later')\n";
+    let twice = "def test_a(): pass\ndef test_b(): assert False\ndef test_c(): pass\n";
+    let (reruns, each) = ("[pytest]\n", "[pytest]\naddopts = --dist=each --tx=2*popen\n");
+    // A first attempt that takes a thousand seconds.
+    let slow = "import pytest\n@pytest.hookimpl(tryfirst=True)\ndef pytest_runtest_logreport(report):\n    \
+        report.duration += 1000 * (report.rerun == 0)\n";
+    // Both workers are in the same test at the same time: none cleans up before the first process has heard of both.
+    let together = "import pathlib, pytest, time\nplace, calls = pathlib.Path(__file__).with_name('both'), []\n\
+        def pytest_runtest_logreport(report):\n    \
+        if hasattr(report, 'node') and report.when == 'call':\n        calls.append(report)\n        \
+        if len(calls) == 2: place.touch()\n\
+        @pytest.fixture(autouse=True)\ndef wait():\n    yield\n    end = time.monotonic() + 20\n    \
+        while not place.exists() and time.monotonic() < end: time.sleep(0.01)\n    assert place.exists()\n";
+    use TestOutcome::{Failed, Passed, Skipped};
+    for (module, settings, conftest, test, exit, expected) in [
+        ("pytest_rerunfailures", reruns, slow, again, 0, vec![("test_again", Skipped)]),
+        ("xdist", each, together, twice, 1, [("test_a", Passed), ("test_b", Failed), ("test_c", Passed)].repeat(2)),
+    ] {
+        if !has(module) {
+            continue;
+        }
+        write(&project, &[("pytest.ini", settings), ("conftest.py", conftest), ("test_a.py", test)]);
+        start(&mut interface, TestRunner::Pytest);
+        let (told, code) = report(&mut interface);
+        assert!(results(&told).all(|result| result.microseconds < 1_000_000_000), "{told:?}");
+        let mut found: Vec<_> = results(&told).map(|result| (result.name.as_str(), result.outcome)).collect();
+        found.sort_by_key(|(name, _)| *name);
+        let mut expected = expected;
+        expected.sort_by_key(|(name, _)| *name);
+        assert_eq!(found, expected, "{module}");
+        let count = told.iter().map(|news| if let TestNews::Found(count) = news { *count as usize } else { 0 });
+        assert_eq!((count.sum(), told.last(), code), (expected.len(), Some(&TestNews::End), Some(exit)), "{module}");
+    }
+    end(child, interface);
+}
+
+/// The tests of the user must run as if we did not listen, also if the disk is full or somebody has removed our file.
+#[cfg(unix)]
+pub fn unwritable_reports() {
+    if !has("pytest") {
+        return;
+    }
+    let (child, mut interface, project) = start_backend("tests-unwritable-report", &json!({}), None);
+    let place = "import os\nplace = os.path.join(os.environ['PYTHONPATH'].split(os.pathsep)[0], 'results')\n";
+    let no_file = format!("{place}os.remove(place)\nos.mkdir(place)\n");
+    // From here on, only half of the next line fits.
+    let full = format!(
+        "{place}import resource\ndef test_full():\n    size = os.path.getsize(place) + 20\n    \
+         resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))\ndef test_later(): pass\n"
+    );
+    write(&project, &[("pytest.ini", "[pytest]\naddopts = -p no:cacheprovider\n")]);
+    for (conftest, test, expected) in
+        [(no_file.as_str(), "def test_a(): pass\n", vec![]), ("", &full, vec![TestNews::Found(2)])]
+    {
+        write(&project, &[("conftest.py", conftest), ("test_a.py", test)]);
+        start(&mut interface, TestRunner::Pytest);
+        let (told, exit) = report(&mut interface);
+        assert_eq!((told, exit), (expected, Some(0)), "{test}");
+    }
+    end(child, interface);
+}
+
+/// Writes into the file of our plugin, as Python code. `results` is that file.
+const REPORT: &str = "place, other = os.environ['PYTHONPATH'].split(os.pathsep)\n\
+    assert other == 'of the user' and (os.name == 'nt' or os.stat(place).st_mode & 0o777 == 0o700)\nresults = open(os.path.join(place, 'results'), 'ab', buffering=0)\n";
+
+/// The code that writes about a test with this name and message, which are Python code too.
+fn tell_test(name: &str, message: &str) -> String {
+    format!(
+        "results.write(('{{\"Result\": {{\"group\": \"a\", \"name\": \"' + {name} + '\", \"outcome\": \"Passed\", \
+         \"microseconds\": 1, \"message\": \"' + {message} + '\", \"place\": null}}}}\\n').encode())\n"
+    )
+}
+
+fn broken_reports() {
+    let (child, mut interface, project) = start_backend("tests-broken-reports", &json!({}), None);
+    let test = tell_test("'one'", "''");
+    let end_of_it = "results.write(b'\"End\"\\n')\n";
+    for (disturbance, is_whole) in
+        [("", true), ("results.write(b'nonsense\\n')\n", false), ("results.write(b'x' * 2_000_000 + b'\\n')\n", false)]
+    {
+        let script = [REPORT, "open('place', 'w').write(place)\n", &test, disturbance, &test, end_of_it].concat();
+        pretend(&project, &listen(), &script);
+        start(&mut interface, TestRunner::Pytest);
+        let (told, exit) = report(&mut interface);
+        assert_eq!((told.last() == Some(&TestNews::End), exit), (is_whole, Some(0)), "{disturbance}");
+        assert_eq!(results(&told).count(), if is_whole { 2 } else { 1 }, "{disturbance}");
+        let place = fs::read_to_string(project.join("place")).unwrap();
+        assert!(Path::new(&place).is_absolute() && !Path::new(&place).exists(), "{place}");
+    }
+
+    if has("pytest") {
+        fs::remove_file(project.join("pytest.py")).unwrap();
+        // Python ends at once, with the code for success.
+        write(&project, &[("test_a.py", "import os\ndef test_a(): pass\ndef test_b(): os._exit(0)\n")]);
+        start(&mut interface, TestRunner::Pytest);
+        let (told, exit) = report(&mut interface);
+        assert_eq!((told[0].clone(), results(&told).count(), told.len(), exit), (TestNews::Found(2), 1, 2, Some(0)));
+    }
+    end(child, interface);
+}
+
+fn long_reports() {
+    let (child, mut interface, project) = start_backend("tests-long-reports", &json!({}), None);
+    let listener = listen();
+    // The first line comes in two parts, and the backend looks between them.
+    let halves =
+        "results.write(b'{\"Found\":')\nmeet().recv(1)\ntime.sleep(0.2)\nresults.write(b' 3000}\\n')\nmeet().recv(1)\n";
+    let many = format!(
+        "for number in range(3000):\n    {}",
+        tell_test("str(number)", "'x' * (10_000 if number > 999 else 1)")
+    );
+    pretend(&project, &listener, &[REPORT, halves, &many, "results.write(b'\"End\"\\n')"].concat());
+    start(&mut interface, TestRunner::Pytest);
+    accept(&listener).write_all(b"x").unwrap();
+    let mut friend = accept(&listener);
+    let first = interface.wait_for(|event| matches!(event, Event::Tests(_)));
+    assert_eq!(first, Event::Tests(vec![TestNews::Found(3000)]), "the tests still run");
+    friend.write_all(b"x").unwrap();
+    let (told, _) = report(&mut interface);
+    assert_eq!(told.last(), Some(&TestNews::End));
+    let names: Vec<_> = results(&told).map(|result| result.name.clone()).collect();
+    assert!(names.iter().enumerate().all(|(number, name)| *name == number.to_string()) && names.len() == 3000);
+    let messages: usize = results(&told).map(|result| result.message.len()).sum();
+    assert!((16_000_000..18_000_000).contains(&messages), "{messages}");
+    let last = &results(&told).last().unwrap().message;
+    assert!(last.starts_with("Too many tests have a message."), "{last}");
+
+    // Names have a limit too. The window has to know, or it would look for a mistake of the tests.
+    let many = format!("for number in range(500):\n    {}", tell_test("'x' * 100_000", "''"));
+    pretend(&project, &listener, &[REPORT, &many, "results.write(b'\"End\"\\n')"].concat());
+    start(&mut interface, TestRunner::Pytest);
+    let (told, _) = report(&mut interface);
+    assert!((300..350).contains(&told.len()) && told.last() == Some(&TestNews::NoRoom), "{}", told.len());
     end(child, interface);
 }
 
@@ -151,7 +507,8 @@ fn without_pytest() {
     let interpreter = command.strip_suffix(" -m pytest").unwrap();
     assert!(Path::new(interpreter).starts_with(project.join(".venv")), "{command}");
     let (output, exit) = result(&mut interface);
-    let explanation = format!("pytest is missing in the Python that was used, {interpreter}.\nInstall pytest there");
+    let explanation =
+        format!("pytest is missing in the Python that was used:\n{interpreter}\nInstall pytest there, or choose");
     assert!(output.contains(&explanation), "{output}");
     assert_eq!(exit, Some(1));
 
@@ -162,6 +519,17 @@ fn without_pytest() {
     let (output, exit) = result(&mut interface);
     assert!(output.starts_with(&format!("Testing {}", text_of(&project.join(".venv")))), "{output}");
     assert!(!output.contains("pytest is missing"), "{output}");
+    assert_eq!(exit, Some(0));
+
+    // The tests follow what the user chose for the folder.
+    let made =
+        Command::new(PYTHON).args(["-m", "venv", "--without-pip", "other"]).current_dir(&project).status().unwrap();
+    assert!(made.success());
+    let choice = Request::ChooseEnvironment { language: "Python".into(), choice: Some("other".into()) };
+    assert_eq!(interface.ask(choice), Ok(Response::Done));
+    start(&mut interface, TestRunner::Pytest);
+    let (output, exit) = result(&mut interface);
+    assert!(output.starts_with(&format!("Testing {}", text_of(&project.join("other")))), "{output}");
     assert_eq!(exit, Some(0));
     end(child, interface);
 }

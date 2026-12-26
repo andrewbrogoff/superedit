@@ -14,6 +14,10 @@ const MAX_LINE: usize = 1 << 20;
 const MAX_NAME: usize = 4 << 10;
 const MAX_MESSAGE: usize = 16 << 10;
 const MAX_GROUP: usize = 256;
+/// The window keeps what it is told, so no more tests are counted than this.
+const MAX_TESTS: usize = 50_000;
+/// The same for all that is read to count them.
+const MAX_BYTES: usize = 16 << 20;
 pub(super) const BATCH: usize = 500;
 // JSON can escape each byte as six. Leave room for the ellipsis, field names and envelope too.
 const _: () = assert!(BATCH * (6 * (MAX_GROUP + MAX_NAME + MAX_MESSAGE + 3) + 256) <= protocol::MAX_MESSAGE_BYTES);
@@ -27,6 +31,8 @@ pub struct Report {
     pub unchecked: Vec<String>,
     /// The whole run, including the exit status, agrees with the results.
     pub complete: bool,
+    /// There was more to count than fits. Whatever did not is unchecked.
+    pub lacks_room: bool,
 }
 
 impl Report {
@@ -165,7 +171,8 @@ impl CargoTests {
     // Includes all artifacts, headings and test output, even for thousands of tiny targets.
     fn reserve(&mut self, count: usize) -> bool {
         self.bytes = self.bytes.saturating_add(count);
-        self.cut |= self.bytes > 16 << 20;
+        self.report.lacks_room |= self.bytes > MAX_BYTES;
+        self.cut |= self.report.lacks_room;
         !self.cut
     }
 
@@ -268,6 +275,7 @@ impl CargoTests {
             completed(results);
             self.report.complete = true;
         } else {
+            self.report.lacks_room |= self.report.results.len() == MAX_TESTS;
             self.report.results.truncate(start);
             self.report.unchecked.push(target.group);
         }
@@ -347,7 +355,7 @@ impl Target {
             if name.is_empty()
                 || name.len() > MAX_NAME
                 || !names.insert(name)
-                || results.len() == 50_000
+                || results.len() == MAX_TESTS
                 || self.group.len() > MAX_GROUP
             {
                 return None;

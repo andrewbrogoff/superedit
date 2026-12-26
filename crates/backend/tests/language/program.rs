@@ -25,9 +25,15 @@ fn main() {
         "rustup" if arguments == ["helper"] => return thread::sleep(Duration::from_secs(20)),
         "rustup" if !explicit && !Path::new("hang").exists() => {
             assert_eq!(env::var("RUSTUP_AUTO_INSTALL").unwrap(), "0");
-            let channel = fs::read_to_string("rust-toolchain")
+            // What the user chose comes this way, and before the files.
+            let channel = env::var("RUSTUP_TOOLCHAIN")
+                .or_else(|_| fs::read_to_string("rust-toolchain"))
                 .or_else(|_| fs::read_to_string("rust-toolchain.toml"))
                 .unwrap_or("stable".into());
+            if arguments == ["toolchain", "list", "-v"] {
+                print!("{}", fs::read_to_string("../toolchains").unwrap());
+                return;
+            }
             if arguments == ["which", "rust-analyzer"] {
                 if Path::new("../missing-component").exists() {
                     eprintln!("error: unknown binary 'rust-analyzer' in toolchain '{channel}'\nmore details");
@@ -69,6 +75,15 @@ fn main() {
             eprintln!("error: Unknown binary 'rust-analyzer' in official toolchain 'stable'.");
             std::process::exit(1);
         }
+        // Each says the version that stands in a file beside its folder.
+        "rustc" => {
+            assert_eq!(arguments, ["--version"]);
+            let version = fs::read_to_string(Path::new(&program).parent().unwrap().with_file_name("version")).unwrap();
+            println!("rustc {version}");
+            return;
+        }
+        "python" if arguments == ["--version"] => return println!("Python 3.12.1 :: Anaconda, Inc."),
+        "git" => return println!("git version 2.56.1"),
         // Windows runs `zig.custom.exe`, and only `.exe` is taken off there.
         "zig" | "zig.custom" => {
             assert_eq!(arguments, ["version"]);
