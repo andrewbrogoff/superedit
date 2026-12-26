@@ -1063,3 +1063,56 @@ fn f7_steps_only_while_a_program_is_paused() {
     story.screen.press("shift-f7 shift-f7 f7");
     assert!(story.sees("keyboard:Change 2 of 2, line 41") && story.asked().is_empty());
 }
+
+#[test]
+fn moving_a_folder_checks_source_the_debugger_is_still_opening() {
+    let mut story = Story::new();
+    story.fake.write("src/link.py", Some("same"));
+    story.fake.write("other/config.py", Some("same"));
+    story.say(Event::DirChanged { path: FOLDER.into() });
+    story.fake.work(&mut story.screen);
+    story.stop("breakpoint");
+    story.answer(Response::Frames(vec![frame(1, "main", Some(("src/link.py", 0)))]));
+    story.screen.click("tree:src").press("shift-f6").type_text("other/moved").press("enter");
+    story.fake.take_messages();
+    assert!(story.fake.do_file_work() && story.fake.tell(true));
+    story.screen.cx.run_until_parked();
+    story.screen.click("tab:link.py").type_text("my ").press("ctrl-s");
+    assert!(story.fake.saves().is_empty());
+    // Only the file worker sees that link.py is a link. It needs its name to refuse the move.
+    assert!(story.fake.state().received.iter().any(|message| {
+        matches!(message, ToBackend::Request { body: protocol::Request::Move { open, .. }, .. } if open == &[path("src/link.py")])
+    }));
+    story.fake.work(&mut story.screen);
+    assert_eq!(story.fake.read("src/link.py").as_deref(), Some("my same"));
+    assert_eq!(story.fake.read("other/config.py").as_deref(), Some("same"));
+}
+
+#[test]
+fn a_pending_source_read_can_also_open_the_tab_for_the_user() {
+    for ended in [true, false] {
+        let mut story = Story::new();
+        story.stop("breakpoint");
+        story.answer(Response::Frames(vec![frame(1, "main", Some(("b.py", 4)))]));
+        story.screen.double_click("tree:b.py");
+        if ended {
+            story.say(Event::DebugEnded { exit: None });
+        }
+        story.fake.take_messages();
+        assert!(story.fake.do_file_work() && !story.fake.do_file_work() && story.fake.tell(true));
+        story.screen.cx.run_until_parked();
+        assert!(story.sees("front:b.py"));
+        assert_eq!(story.screen.caret(), 0);
+    }
+}
+
+#[test]
+fn the_debugger_skips_both_names_while_a_file_moves() {
+    for name in ["b.py", "moved.py"] {
+        let mut story = Story::new();
+        story.screen.click("tree:b.py").press("shift-f6").type_text("moved").press("enter");
+        story.stop("breakpoint");
+        story.answer(Response::Frames(vec![frame(1, "main", Some((name, 0)))]));
+        assert_eq!(story.asked(), [DebugRequest::Scopes { frame: 1 }], "{name}");
+    }
+}

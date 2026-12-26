@@ -344,11 +344,7 @@ impl Workspace {
         }
         self.wanted = Some((path.clone(), place));
         let Some(index) = self.position(&path, cx) else {
-            // A second answer could come after the user has closed the tab again, and bring it back.
-            if !self.backend.is_opening(&path) {
-                self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
-            }
-            return;
+            return self.read_for_tab(path, cx);
         };
         // It may still wait for a save to end before it closes, but the user wants it again.
         let id = self.editors[index].entity_id();
@@ -363,15 +359,22 @@ impl Workspace {
     pub(crate) fn show_file(
         &mut self,
         path: String,
-        text: &str,
-        stamp: Stamp,
-        is_whole: bool,
+        result: Result<Response, Failure>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (text, stamp, is_whole) = match result {
+            Ok(Response::File { text, stamp }) => (text, stamp, true),
+            Ok(Response::Start { text, stamp }) => (text, stamp, false),
+            Err(failure) => {
+                self.forget_recent(&path);
+                return self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx);
+            }
+            Ok(_) => return,
+        };
         // A new document that was saved there has a tab already.
         if self.position(&path, cx).is_none() {
-            self.add_file(path.clone(), text, stamp, is_whole, window, cx);
+            self.add_file(path.clone(), &text, stamp, is_whole, window, cx);
             self.sync_now(cx);
         }
         if let Some((_, place)) = self.wanted.take_if(|(wanted, _)| *wanted == path) {

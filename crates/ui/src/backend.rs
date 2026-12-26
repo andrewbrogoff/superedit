@@ -56,25 +56,19 @@ impl Backend {
 
     /// A pending read can open a tab before the file worker reaches a rename.
     pub fn opening_paths(&self) -> impl Iterator<Item = &str> {
-        self.asked.values().filter_map(|asked| match asked {
-            Asked::Open { path } => Some(path.as_str()),
-            _ => None,
-        })
-    }
-
-    pub fn is_opening(&self, file: &str) -> bool {
-        self.opening_paths().any(|path| path == file)
+        self.asked.values().filter_map(Asked::opening_path)
     }
 
     pub fn is_opening_inside(&self, folder: &str) -> bool {
         self.opening_paths().any(|path| std::path::Path::new(path).starts_with(folder))
     }
 
-    /// A tab can be discarded before its last save finishes.
-    pub fn is_saving_inside(&self, folder: &str) -> bool {
-        self.asked
-            .values()
-            .any(|asked| matches!(asked, Asked::Save { path, .. } if std::path::Path::new(path).starts_with(folder)))
+    /// A tab can be discarded before its last save finishes, or still be waiting for its file to be created.
+    pub fn is_writing_inside(&self, folder: &str) -> bool {
+        self.asked.values().any(|asked| {
+            matches!(asked, Asked::Save { path, .. } | Asked::Create { path, folder: false, .. }
+                if std::path::Path::new(path).starts_with(folder))
+        })
     }
 
     /// Whether a file is still being read that has breakpoints and no tab.
@@ -124,7 +118,47 @@ pub(crate) enum Asked {
     Once(oneshot::Sender<Result<Response, Failure>>),
 }
 
+impl Asked {
+    /// Only reads that can supply the text of a new tab. Creating a file asks for such a read afterwards.
+    fn opening_path(&self) -> Option<&str> {
+        match self {
+            Self::Open { path } | Self::Debug(DebugAsk::Source { path, .. }) => Some(path),
+            Self::OpenFolder
+            | Self::List { .. }
+            | Self::Look { .. }
+            | Self::Files
+            | Self::Save { .. }
+            | Self::Create { .. }
+            | Self::Move
+            | Self::CheckMove
+            | Self::Closed { .. }
+            | Self::Debug(
+                DebugAsk::Launch { .. }
+                | DebugAsk::Breakpoints { .. }
+                | DebugAsk::Step { .. }
+                | DebugAsk::Stack { .. }
+                | DebugAsk::Inside { .. }
+                | DebugAsk::Stop,
+            )
+            | Self::Once(_) => None,
+        }
+    }
+}
+
 impl Workspace {
+    /// A second answer could bring back a tab the user has already closed.
+    pub(crate) fn read_for_tab(&mut self, path: String, cx: &mut Context<Self>) {
+        let opening = self.backend.asked.values_mut().find(|asked| asked.opening_path() == Some(&path));
+        match opening {
+            // Even if the program runs on, the user still gets the tab.
+            Some(Asked::Debug(DebugAsk::Source { also_open, .. })) => *also_open = true,
+            Some(_) => (),
+            None => {
+                self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
+            }
+        }
+    }
+
     /// Sends a request, and returns its number if there is a backend. Its answer will arrive in [`Workspace::answered`].
     pub(crate) fn ask(&mut self, body: Request, asked: Asked, cx: &mut Context<Self>) -> Option<u64> {
         let Some(outbox) = &self.backend.outbox else {
@@ -239,7 +273,9 @@ impl Workspace {
     /// There is no backend to answer. Everything but the opening of a file is asked again when there is one.
     fn has_no_answer(&mut self, asked: Asked, cx: &mut Context<Self>) {
         match asked {
-            Asked::Open { path } => self.tell(format!("{path} was not opened, because the backend ended"), cx),
+            Asked::Open { path } | Asked::Debug(DebugAsk::Source { path, also_open: true, .. }) => {
+                self.tell(format!("{path} was not opened, because the backend ended"), cx)
+            }
             Asked::Look { id, .. } => {
                 if let Some(editor) = self.find(id) {
                     editor.update(cx, |editor, _| editor.document.reading = false);
@@ -301,29 +337,24 @@ impl Workspace {
             }
             Asked::Move => self.moved(result, false, window, cx),
             Asked::CheckMove => self.moved(result, true, window, cx),
-            Asked::Create { path, folder, acts, input } => match result {
-                Ok(_) => {
-                    if self.acts == acts {
-                        self.show_entry(&path, cx);
-                        if !folder {
-                            self.open_file(path, None, window, cx);
+            Asked::Create { path, folder, acts, input } => {
+                match result {
+                    Ok(_) => {
+                        if self.acts == acts {
+                            self.show_entry(&path, cx);
+                            if !folder {
+                                self.open_file(path, None, window, cx);
+                            }
+                        } else if !folder && !self.reserved(&path) && self.position(&path, cx).is_none() {
+                            self.read_for_tab(path, cx);
                         }
-                    } else if !folder && self.position(&path, cx).is_none() && !self.backend.is_opening(&path) {
-                        self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
                     }
+                    Err(error) => self.retry_name(input, acts, error, window, cx),
                 }
-                Err(error) => self.retry_name(input, acts, error, window, cx),
-            },
+                self.try_move(cx);
+            }
             Asked::List { path } => self.folder_was_listed(path, result, window, cx),
-            Asked::Open { path } => match result {
-                Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, true, window, cx),
-                Ok(Response::Start { text, stamp }) => self.show_file(path, &text, stamp, false, window, cx),
-                Err(failure) => {
-                    self.forget_recent(&path);
-                    self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx);
-                }
-                Ok(_) => {}
-            },
+            Asked::Open { path } => self.show_file(path, result, window, cx),
             Asked::Look { id, path, saves } => {
                 let Some(editor) = self.find(id) else { return };
                 if editor.read(cx).document.path() != Some(&path) {

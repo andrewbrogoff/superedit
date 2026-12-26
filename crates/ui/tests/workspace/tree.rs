@@ -676,3 +676,17 @@ fn naming_a_folder_checks_even_a_tab_still_opening_under_it() {
         .unwrap();
     assert_eq!(open, &[path("src/a"), path("src/b")]);
 }
+
+#[test]
+fn a_new_file_gets_its_tab_before_the_folder_moves() {
+    let fake = Fake::with_files(&[("src/a", "")]);
+    let mut screen = fake.open(&empty_folder("create then move"));
+    screen.click("tree:src").press("alt-insert b enter").click("tree:src").press("shift-f6 c enter");
+    assert!(moves(&fake).is_empty());
+    assert!(fake.do_file_work() && fake.tell(true));
+    screen.cx.run_until_parked();
+    fake.take_messages();
+    assert!(fake.state().received.iter().any(|message| {
+        matches!(message, ToBackend::Request { body: Request::Move { open, .. }, .. } if open == &[path("src/b")])
+    }));
+}

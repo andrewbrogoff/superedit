@@ -36,7 +36,8 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Opening a file
 
 1. A double click on a file in the [`tree`](../crates/ui/src/tree.rs) calls `open_file`, and so does Enter. A single click only selects it.
-   If the file has a tab, that is shown. Otherwise `Workspace::ask` sends `ReadFile` and notes in `asked` what the request was for.
+   If the file has a tab, that is shown. Otherwise `read_for_tab` uses a pending read or asks for one with `ReadFile`.
+   A read for the debugger can serve both. If the program runs on, the user still gets the tab.
 2. The answer arrives in `receive` in [`backend`](../crates/ui/src/backend.rs), and `answered` finds the note. An answer for a tab that was closed
    meanwhile is dropped here.
 3. `show_file` makes a [`Document`](../crates/ui/src/document.rs) with the text and the stamp of the file, and an `Editor` that shows it.
@@ -55,10 +56,12 @@ They talk through two pipes, one for each direction. The interface does everythi
    Both processes check that the path stays in the project. On Windows they also check for reserved names. The file worker in
    [`names`](../crates/backend/src/names.rs) refuses to go through a link. It can rename the link itself.
    A relative link must stay in its folder. Before moving a folder, the worker checks each part of the path below it for every
-   open file and every file still opening. A link can lead out and back through the old folder name, so even one that ends inside
+   open file and every file still opening. `Asked::opening_path` counts both ordinary reads for a tab and source reads for the debugger.
+   A link can lead out and back through the old folder name, so even one that ends inside
    stops the move. If any part cannot be checked, the move also stops. Closing the tab lets the link move with the folder.
    Neither command needs trust.
-2. `try_move` waits for earlier saves under the old name, even if their tabs have closed. Further saves and reads wait for the answer. On success `moved` gives
+2. `try_move` waits for files being created under the old name and for earlier saves, even if their tabs have closed.
+   Further saves wait for the answer. Opening a new tab at either name has to wait too. On success `moved` gives
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
 3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
@@ -475,7 +478,7 @@ The section above tells what the backend does. This is the same program, seen fr
    say later that a file has changed since.
 3. `Event::Stopped` arrives, and `has_stopped` in [`paused`](../crates/ui/src/paused.rs) asks one question after the other: the functions that the program is in,
    the text of the first one that has a source file, or after an error of the first one in the open folder, its groups of variables, and what is in the groups that are open. What was open at the last stop is
-   opened again. Each stop has a number, so an answer that comes after the next step changes nothing.
+   opened again. Each stop has a number, so an answer that comes after the next step leaves the debugger alone.
 4. When all of it is there, `show_stop` makes one copy of it, and [`debug_panel`](../crates/ui/src/debug_panel.rs) draws that. Until then the panel goes on
    showing the last stop, for 200 ms at most. Otherwise it would flicker with every step.
    `go_to_paused_line` shows the file in front, unless `is_typing` says that the user is just writing something.

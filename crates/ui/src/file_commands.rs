@@ -262,10 +262,10 @@ impl Workspace {
         self.tree.moving.as_ref().is_some_and(|pending| Path::new(path).starts_with(&pending.to))
     }
 
-    /// A save already sent has to finish at its old place. Saves from then on wait for the answer.
+    /// Finish earlier saves and let newly created files ask for their tabs before taking the list.
     pub(crate) fn try_move(&mut self, cx: &mut Context<Self>) {
         let Some(pending) = self.tree.moving.as_ref().filter(|pending| pending.request.is_none()) else { return };
-        if self.backend.is_saving_inside(&pending.from) {
+        if self.backend.is_writing_inside(&pending.from) {
             return;
         }
         let tabs = self.editors.iter().filter_map(|editor| editor.read(cx).document.path());
