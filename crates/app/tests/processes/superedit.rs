@@ -117,7 +117,11 @@ impl Superedit {
 
     pub fn request(&mut self, body: Request) {
         self.last_id += 1;
-        frame::write_frame(self.input.as_mut().unwrap(), &ToBackend::Request { id: self.last_id, body }).unwrap();
+        self.send(ToBackend::Request { id: self.last_id, body });
+    }
+
+    pub fn send(&mut self, message: ToBackend) {
+        frame::write_frame(self.input.as_mut().unwrap(), &message).unwrap();
     }
 
     /// Sends a request and waits for the answer. News is skipped.
@@ -186,7 +190,7 @@ impl Superedit {
 /// The connection of one process, which lasts exactly as long as the process.
 pub struct Witness {
     name: String,
-    process: String,
+    pub process: String,
     connection: BufReader<TcpStream>,
 }
 

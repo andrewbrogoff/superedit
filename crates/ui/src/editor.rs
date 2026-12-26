@@ -645,8 +645,10 @@ impl Render for Editor {
         div()
             .id("text")
             .debug_selector(|| "text".into())
-            .when_some(self.name, |field, name| field.role(role).aria_label(name))
-            .when(self.name.is_some() && window.is_a11y_active(), |field| field.aria_value(self.document.text()))
+            .when_some(self.name, |field, name| {
+                let field = field.role(role).aria_label(name);
+                field.when(window.is_a11y_active(), |field| field.aria_value(self.document.text()))
+            })
             .size_full()
             .overflow_hidden() // The first line can be partly scrolled out, and would then cover the tabs.
             .bg(rgb(theme(cx).background))

@@ -58,6 +58,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 2. In the new process, `main` calls [`run_backend`](../crates/app/src/cleanup.rs), and that calls `backend::run`. "Inside the backend" below goes on from here.
 3. `connect` starts three threads. One writes what the interface puts into the `Outbox`, and one reads what the backend says. The third, `Guard`,
    waits for the end. If the backend was asked to end and has not done so after four seconds, `Guard` kills it.
+   The last two seconds of that wait also serve to end terminal jobs if the backend is frozen.
 4. The interface gets a `Link`: the outbox, and the backend's messages. If it does not take them, the reading thread waits, then the pipe is full, and
    then the backend waits. So nothing piles up.
 
@@ -68,8 +69,9 @@ If it is the backend:
 1. The system closes its pipes. Its tools see their input end, and most of them end too.
 2. `read_messages` in [`connection`](../crates/app/src/connection.rs) reaches the end, so the interface's messages end. The interface can start a new backend at once.
    If something keeps it from the end, `Guard` still notices, because it asks the system four times a second whether the backend is alive.
-3. `Guard` kills the group of the debugged program at once, if there is one, and that of a commit. Both processes learn their numbers from the news that passes
-   through them, in `Groups::note`. The other tools get two seconds. Then `Guard` kills what is left of the backend's own group.
+3. `Guard` kills the group of the debugged program at once, if there is one, and the groups of commits and tool checks. Both processes learn their
+   numbers from the news that passes through them, in `Groups::note`. The same list holds whole terminal sessions, described below. The other tools
+   get two seconds. Then `Guard` kills what is left of the backend's own group.
 4. If the user closes the window during that time, `main` waits for it in `finish_cleanup`.
 5. On Windows, `Guard` ends the whole job at once.
 
@@ -488,12 +490,23 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
 
 1. `start` checks that the folder is inside the project and holds it open. The child enters it, checks its name and
    file number, turns off echo and says it is ready. The worker gives the session number to `register`.
-2. Only after registration may the child go on. It restores the terminal settings and checks the folder again.
+2. [`Control::register`](../crates/backend/src/terminal/control.rs) sends `TerminalSession`. Both processes check that
+   the starter is a child of this backend and leads its own session. They keep its start time and, on Linux, a handle
+   to the process. The interface's reading thread sends `Registered` before handing the message to the window.
+3. Only after registration may the child go on. It restores the terminal settings and checks the folder again.
    It then becomes the shell or another program, keeping its process number. The arguments stay separate.
-3. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
-   the program. Even after the program ends, the worker keeps reading until the terminal has given up its last byte.
+4. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
+   the program. It can still read the last output after exit.
    Once every program has closed the terminal, that is the end: what one of them prints after opening it again is lost.
-   The system keeps the process number reserved until the worker lets go of the terminal.
+   The system keeps the process number reserved until the worker lets go of the terminal. `Running` compares the
+   leader's name with the shell that was requested and with other shells, so it notices another program there even
+   before the first key. The first key records the numbers and start times of the prompt's helpers. Later helpers and
+   direct launches count as work.
+5. On Stop or shell exit, [`end_sessions`](../crates/backend/src/terminal/session.rs) finds all jobs in the session,
+   even those in other groups. It sends HUP and CONT so a suspended editor can save. After a second it kills what
+   remains, looks again for new children and reports any survivors by name. `TerminalEnded` removes the record.
+   If either process dies first, the other does this for all recorded sessions together. A program that starts a
+   session of its own with `setsid` stays alive.
 
 ## Saving a file
 
@@ -585,9 +598,22 @@ As an example, someone renames a function in a Rust file.
    If the server could not see the whole project, a warning says so. The note that other parts of the open folder may have been missed
    comes only the first time.
 
+Before starting a server, [`environment`](../crates/backend/src/environment.rs) checks the tools in the open folder.
+For [Rust](../crates/backend/src/environment/rust.rs) it asks rustup which toolchain is active there. The server and the Cargo it runs
+get that choice in `RUSTUP_TOOLCHAIN`, with automatic installation turned off. If rust-analyzer is a link to rustup, it checks the
+component before starting the server. An explicit `rustup run` keeps the toolchain the user chose.
+A standalone server works without rustup. If a toolchain file in the open folder or above it cannot be followed, a notice names the file.
+A pin above the open folder is outside the watch, so reopen the folder after changing it.
+For [Zig](../crates/backend/src/environment/zig.rs) it compares the releases of Zig and ZLS and checks the minimum in `build.zig.zon`.
+ZLS keeps its own settings for `zig`. If the executable has another name, the first message to ZLS gives its path.
+A version warning leaves ZLS available.
+Each check gets three seconds and reports its process group for cleanup. It stops if the folder changes or loses trust.
+One failed start answers all questions that waited for it.
+
 The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
-So is ty if another Python environment belongs to the folder now. While one is being made or deleted, it is broken for a moment, so `handle` waits with that for the next change, text or question.
+A change to `rust-toolchain` or `rust-toolchain.toml` in the open folder restarts rust-analyzer, and one to `build.zig.zon` restarts ZLS.
+A change of Python environment restarts ty. While one is being made or deleted, it is broken for a moment, so `handle` waits with that for the next change, text or question.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
 It also hears which version of the text the server has reported on, even if there is no problem.
