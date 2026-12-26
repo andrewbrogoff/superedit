@@ -7,6 +7,7 @@
 //! itself would go away with the old one, and on Windows it would be in the way of the new one.
 
 use futures::channel::oneshot;
+use journal::create_private;
 use serde::{Serialize, de::DeserializeOwned};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
@@ -64,7 +65,7 @@ pub(crate) fn change<T: DeserializeOwned + Default + Serialize>(
     };
     change(&mut content);
     let new_path = state_dir.join(format!("{name}.new"));
-    let mut file = File::create(&new_path)?;
+    let mut file = create_private(&new_path)?; // An unfinished commit message is nobody else's business.
     file.write_all(&serde_json::to_vec(&content)?)?;
     file.sync_all()?;
     drop(file);

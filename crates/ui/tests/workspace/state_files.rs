@@ -88,6 +88,14 @@ mod permissions {
         assert_eq!(fs::read_to_string(&file).unwrap(), before);
     }
 
+    #[test]
+    fn nobody_else_can_read_what_the_user_wrote() {
+        let state_dir = empty_folder("state-files");
+        trust(&state_dir);
+        let mode = fs::metadata(state_dir.join(TRUSTED)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
     /// As a virus scanner does it on Windows. Here, a folder in which no name can change does the same.
     #[test]
     fn a_file_that_is_blocked_for_a_moment_is_replaced_after_that() {

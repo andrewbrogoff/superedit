@@ -400,7 +400,7 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
    From the moment a save is sent until the file is saved or read, no version counts as saved, because nobody knows what the file holds.
    If it did not work, `save_error` in the `Document` keeps the reason, and a line in the window shows it with two buttons. "Retry" saves the text as it is now.
    "Save as" opens the dialog of step 1, also for a document that has a file. Once the user has chosen, `forget_place` makes it a new document,
-   so what is known about the old file stays there, and then it is saved like any other new one. The text stays unsaved, with its journal, until a save works.
+   so what is known about the old file stays there, also its breakpoints, and then it is saved like any other new one. The dialog does not open during a save. The text stays unsaved, with its journal, until a save works.
 8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts. "Save mine" is a new save that expects
    what the file holds now, so a third version is not overwritten either. If the user cancels, a new document loses its place, and the next save asks for another one.
 9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure, any other answer

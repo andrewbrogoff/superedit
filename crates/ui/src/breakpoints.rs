@@ -168,17 +168,21 @@ impl Workspace {
         self.send_breakpoints(editor, cx);
     }
 
-    /// Keeps the breakpoints of a document whose tab is closed.
+    /// Keeps the breakpoints of a file whose text leaves it, because the tab is closed or the text goes to another place.
     pub(crate) fn keep_breakpoints(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let Editor { document, breakpoints, .. } = editor.read(cx);
+        let document = &editor.read(cx).document;
         let Some(path) = document.path().map(String::from) else { return };
         if document.is_new {
             return self.look_at_closed(&path, cx); // This text is gone, and the file keeps its own.
         }
+        let breakpoints = editor.update(cx, |editor, _| {
+            editor.earlier.steps.clear(); // Undo must not bring one of them into another file.
+            mem::take(&mut editor.breakpoints)
+        });
         if breakpoints.is_empty() {
             return self.send_breakpoints(editor, cx); // The debugger may still have one whose line was deleted.
         }
-        let closed = Closed { breakpoints: breakpoints.clone(), text: copy(document), stamp: None };
+        let closed = Closed { breakpoints, text: copy(&editor.read(cx).document), stamp: None };
         self.closed_breakpoints.insert(path.clone(), closed);
         self.look_at_closed(&path, cx); // Its text may not be the one in the file.
     }

@@ -395,6 +395,17 @@ fn nothing_changes_before_another_place_is_chosen() {
     assert!(!screen.sees("●:a.txt") && !screen.sees("button:Choose"));
 }
 
+/// The answer to the save would count for the other place, where no file is.
+#[test]
+fn no_other_place_can_be_chosen_while_the_text_is_being_saved() {
+    let (fake, mut screen) = fail_to_save();
+    screen.press_and_click("ctrl-s", "button:Save as");
+    assert!(!screen.cx.did_prompt_for_new_path());
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old");
+    assert!(screen.sees("tab:a.txt") && !screen.sees("●:a.txt"));
+}
+
 /// The choice between two texts is about the file that the document belongs to, and there may be no other place.
 #[test]
 fn a_document_with_a_file_keeps_it_if_the_user_does_not_choose_a_text() {

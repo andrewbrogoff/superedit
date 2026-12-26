@@ -679,6 +679,9 @@ impl Workspace {
     /// Lets the user choose where a document goes, and saves it there. If there is a file already, that is a conflict. Until the user
     /// has chosen, the document stays as it is.
     pub(crate) fn ask_for_path(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        if editor.read(cx).document.saving.is_some() {
+            return; // Its answer must not be taken for one about another place.
+        }
         if editor.update(cx, |editor, _| std::mem::replace(&mut editor.document.choosing_place, true)) {
             return; // The answer to the dialog that is open will do.
         }
