@@ -17,8 +17,8 @@ const LONGEST_CHECK: Duration = Duration::from_secs(2);
 pub(crate) enum Ending {
     /// The tab of this terminal.
     Tab(u64),
-    /// The window. With `discards`, the user has given up all text that is not saved.
-    Window { discards: bool },
+    /// The window, if the texts allow it too.
+    Window,
 }
 
 impl Workspace {
@@ -55,7 +55,7 @@ impl Workspace {
     /// The shells that would end. One that is still starting has nothing to lose.
     fn shells_in(&self, ending: Ending) -> Vec<u64> {
         let tabs = self.terminals.tabs.iter().filter(|tab| tab.takes_input()).map(|tab| tab.id);
-        tabs.filter(|id| matches!(ending, Ending::Window { .. }) || ending == Ending::Tab(*id)).collect()
+        tabs.filter(|id| ending == Ending::Window || ending == Ending::Tab(*id)).collect()
     }
 
     fn ask_to_end(
@@ -80,6 +80,7 @@ impl Workspace {
                 ("Programs may still run in the terminal".into(), detail, &["Cancel", "End anyway", "Retry"])
             }
         };
+        self.stop_closing(); // Or a save that ends now would close the window under the question.
         self.ask_user(&question, &detail, answers, window, cx, move |workspace, answer, window, cx| match answer {
             1 => workspace.end_now(ending, window, cx),
             2 => workspace.end(ending, window, cx),
@@ -87,28 +88,26 @@ impl Workspace {
         });
     }
 
-    /// Such as `cargo in bash and node in bash 2`, or `None` if there are no programs.
+    /// Such as `cargo and rustc in bash and node in bash 2`, or `None` if there are no programs.
     fn in_words(&self, programs: Vec<(u64, String)>) -> Option<String> {
-        let tab = |id| self.terminals.tabs.iter().find(|tab| tab.id == id);
-        let names = programs.into_iter().filter_map(|(id, name)| Some(format!("{name} in {}", tab(id)?.name)));
-        let mut names: Vec<_> = names.collect();
-        let last = names.pop()?;
-        Some(if names.is_empty() { last } else { format!("{} and {last}", names.join(", ")) })
+        let tabs = self.terminals.tabs.iter().filter_map(|tab| {
+            let names = programs.iter().filter(|(id, _)| *id == tab.id).map(|(_, name)| name.clone());
+            Some(format!("{} in {}", list(names.collect())?, tab.name))
+        });
+        list(tabs.collect())
     }
 
     fn end_now(&mut self, ending: Ending, window: &mut Window, cx: &mut Context<Self>) {
         match ending {
             Ending::Tab(id) => self.remove_terminal(id, window, cx),
-            Ending::Window { discards } => {
-                let unsaved = self.unsaved(cx);
-                if discards || unsaved.is_empty() {
-                    unsaved.iter().for_each(|editor| editor.update(cx, |editor, _| editor.document.discard()));
-                    window.remove_window();
-                } else {
-                    // Its file was changed or deleted while the user was asked about the terminals.
-                    self.may_lose_texts(window, cx);
-                }
-            }
+            Ending::Window if self.may_lose_texts(window, cx) => window.remove_window(),
+            Ending::Window => {} // The question about the texts goes on from there.
         }
     }
+}
+
+/// Such as `a, b and c`, or `None` if there is nothing.
+fn list(mut names: Vec<String>) -> Option<String> {
+    let last = names.pop()?;
+    Some(if names.is_empty() { last } else { format!("{} and {last}", names.join(", ")) })
 }

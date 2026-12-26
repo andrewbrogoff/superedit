@@ -18,8 +18,8 @@ use crate::theme::{terminal_colours, theme};
 use crate::workspace::Workspace;
 use futures::StreamExt;
 use gpui::{
-    App, Context, Div, FocusHandle, FontWeight, Global, Pixels, Role, ScrollHandle, Stateful, Task, Window, div,
-    prelude::*, px, rgb,
+    Action, App, Context, Div, FocusHandle, FontWeight, Global, Pixels, Role, ScrollHandle, Stateful, Task, Window,
+    div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::path::Path;
@@ -51,7 +51,7 @@ pub(crate) struct TerminalPanel {
     tabs: Vec<Tab>,
     active: usize,
     scroll: ScrollHandle,
-    /// What decided which tabs can be seen: the one in front, the width of the window, and all names.
+    /// What decided which tabs can be seen: the one in front, the width of the window, and all labels.
     in_view: (usize, Pixels, Vec<String>),
     /// How much fits into the panel, or did when it was last drawn. A new terminal starts with this.
     size: TerminalSize,
@@ -227,13 +227,21 @@ impl Workspace {
     fn remove_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.terminals.tabs.iter().position(|tab| tab.id == id) else { return };
         self.tell_terminal(id, TerminalAction::Stop);
+        let has_keyboard = self.terminals.around.contains_focused(window, cx);
         self.terminals.tabs.remove(index);
-        let count = self.terminals.tabs.len();
-        if count == 0 {
-            return self.hide_terminals(window, cx);
+        let (count, active) = (self.terminals.tabs.len(), self.terminals.active);
+        let next = if index < active { active - 1 } else { active.min(count.saturating_sub(1)) };
+        match (count, has_keyboard) {
+            (0, true) => self.hide_terminals(window, cx),
+            (_, true) => self.show_terminal(next, window, cx),
+            // The user has gone on while the backend was asked. What they type now is for something else.
+            _ => {
+                self.terminals.active = next;
+                self.terminals.is_shown &= count > 0;
+                self.terminals.tabs.get(next).map(|tab| tab.terminal.picture()); // An old one, see `show_terminal`.
+                cx.notify();
+            }
         }
-        let active = self.terminals.active;
-        self.show_terminal(if index < active { active - 1 } else { active.min(count - 1) }, window, cx);
     }
 
     /// Goes some tabs to the right, and on from the first one after the last.
@@ -350,9 +358,11 @@ impl Workspace {
             self.terminals.scroll.scroll_to_item(in_view.0);
             self.terminals.in_view = in_view;
         }
-        let head = self.render_terminal_tabs(cx);
+        let head = self.render_terminal_tabs(window, cx);
         self.render_lower_panel(head, content, window, cx)
             .track_focus(&self.terminals.around)
+            // Or a click beside the tabs would take the keyboard from the shell, and give it to nobody.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .key_context(keys::TERMINAL)
             .on_action(cx.listener(|workspace, _: &HidePanel, window, cx| workspace.hide_terminals(window, cx)))
             .on_action(cx.listener(|workspace, _: &NextTab, window, cx| workspace.turn_terminals(1, window, cx)))
@@ -364,10 +374,11 @@ impl Workspace {
             }))
     }
 
-    fn render_terminal_tabs(&self, cx: &mut Context<Self>) -> Div {
+    fn render_terminal_tabs(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let faint = theme(cx).faint_text;
         let title = div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Terminal");
-        let tabs = (0..self.terminals.tabs.len()).map(|index| self.render_terminal_tab(index, cx)).collect::<Vec<_>>();
+        let count = self.terminals.tabs.len();
+        let tabs = (0..count).map(|index| self.render_terminal_tab(index, window, cx)).collect::<Vec<_>>();
         let tabs = div()
             .id("terminal tabs")
             .debug_selector(|| "terminal tabs".into())
@@ -401,15 +412,21 @@ impl Workspace {
             .child(folder)
     }
 
-    fn render_terminal_tab(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_terminal_tab(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = theme(cx);
-        let tab = &self.terminals.tabs[index];
-        let (id, name, label, is_active) = (tab.id, &tab.name, tab.label(), index == self.terminals.active);
-        let close = sign_button("close terminal", format!("Close {name}"), Some(&CloseTerminal), "×", false, cx)
+        let Tab { id, name, .. } = &self.terminals.tabs[index];
+        let (id, label, is_active) = (*id, self.terminals.in_view.2[index].clone(), index == self.terminals.active);
+        // Otherwise the key would close something else.
+        let has_key = is_active && self.terminals.around.contains_focused(window, cx);
+        let key = has_key.then_some(&CloseTerminal as &dyn Action);
+        let close = sign_button("close terminal", format!("Close {name}"), key, "×", false, cx)
             .px_1()
             .rounded_sm()
             .text_color(rgb(theme.faint_text))
-            .on_click(cx.listener(move |workspace, _, window, cx| workspace.end(Ending::Tab(id), window, cx)));
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                cx.stop_propagation(); // Or the click would show the tab first.
+                workspace.end(Ending::Tab(id), window, cx);
+            }));
         choosable(div().id(("terminal tab", id)), is_active, cx)
             .debug_selector(|| format!("terminal {}:{name}", if is_active { "front" } else { "behind" }))
             .role(Role::Tab)

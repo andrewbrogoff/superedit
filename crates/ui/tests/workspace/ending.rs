@@ -1,14 +1,17 @@
 //! The question before a program in a terminal ends because a tab or the window closes.
 
+use crate::closing::has_journals;
 use crate::fake::Fake;
 use crate::screen::{Screen, empty_folder};
 use crate::terminals::started;
-use protocol::{Event, Request, TerminalAction, ToBackend};
+use gpui::{App, EntityInputHandler, Window};
+use protocol::{Event, Request, Response, TerminalAction, ToBackend};
+use std::path::Path;
 
 const STUCK: &str = "question:Programs may still run in the terminal";
 const LATE: &str = "detail:There was no answer within two seconds. If you go on, all of them end.";
 
-/// A window with an open document and two shells, `bash` and `bash 2`, which is in front.
+/// A window with two open documents, of which `a` is in front, and two shells, `bash` and `bash 2`, which is in front.
 struct Story {
     fake: Fake,
     screen: Screen,
@@ -17,8 +20,14 @@ struct Story {
 
 impl Story {
     fn new() -> Self {
-        let fake = Fake::with_files(&[("a", "text")]);
-        let mut screen = fake.open(&empty_folder("ending"));
+        Self::at(&empty_folder("ending"))
+    }
+
+    fn at(state_dir: &Path) -> Self {
+        let fake = Fake::with_files(&[("a", "text"), ("b", "text")]);
+        let mut screen = fake.open(state_dir);
+        screen.double_click("tree:b");
+        fake.work(&mut screen);
         screen.double_click("tree:a");
         fake.work(&mut screen);
         let start = |screen: &mut Screen| {
@@ -53,6 +62,18 @@ impl Story {
     fn work(&mut self) -> bool {
         self.fake.work(&mut self.screen);
         self.screen.is_open() && self.screen.sees("words")
+    }
+
+    /// Answers the last check, although everything else is stuck.
+    fn answer_check(&mut self, programs: &[(usize, &str)]) {
+        self.fake.take_messages();
+        let id = self.fake.state().received.iter().rev().find_map(|message| match message {
+            ToBackend::Request { id, body: Request::Running { .. } } => Some(*id),
+            _ => None,
+        });
+        let programs = programs.iter().map(|(shell, name)| (self.shells[*shell], name.to_string())).collect();
+        self.fake.respond(id.unwrap(), Ok(Response::Running { programs }));
+        self.screen.cx.run_until_parked();
     }
 
     fn was_stopped(&self, shell: usize) -> bool {
@@ -114,7 +135,7 @@ fn the_question_names_each_program_and_its_tab() {
     let mut story = Story::new();
     story.run(&[(0, "cargo"), (0, "rustc"), (1, "node")]);
     assert!(story.close(None));
-    assert!(story.screen.sees("question:End cargo in bash, rustc in bash and node in bash 2?"));
+    assert!(story.screen.sees("question:End cargo and rustc in bash and node in bash 2?"));
     story.screen.click("button:End");
     assert!(!story.screen.is_open());
 }
@@ -217,28 +238,135 @@ fn quitting_twice_asks_about_the_same() {
     assert!(!story.screen.is_open());
 }
 
+/// So nobody gives up a text and then goes on, and a text that is only in the window by then is asked about too.
 #[test]
-fn unsaved_text_comes_first_and_stays_until_the_window_closes() {
+fn unsaved_texts_come_last() {
     let mut story = Story::new();
     story.run(&[(0, "node")]);
-    story.screen.press("alt-1").click("tab:a").type_text("1").shows("1text");
-    assert!(story.close(None));
-    story.screen.click("button:Discard");
-    assert!(story.work() && story.screen.sees("question:End node in bash?"));
-    story.screen.click("button:Cancel");
-    assert!(story.close(None) && story.screen.sees("question:Save the changes in a?"), "it is not given up yet");
-    story.screen.click("button:Save");
-    assert!(story.work() && story.screen.sees("question:End node in bash?"));
-    assert_eq!(story.fake.read("a").unwrap(), "1text");
+    story.screen.click("tab:a").type_text("1").shows("1text");
+    assert!(story.close(None) && story.screen.sees("question:End node in bash?"));
+    // Another program deletes a file that is open here.
+    story.fake.write("b", None);
+    story.fake.work(&mut story.screen);
+    story.screen.click("button:End");
+    assert!(story.screen.is_open() && story.screen.sees("question:Save the changes in 2 files?"));
     story.screen.click("button:Cancel").press("ctrl-s");
     assert!(!story.work() && story.screen.is_open(), "a later save closes nothing");
+    assert!(!story.was_stopped(0) && !story.was_stopped(1));
 
-    story.screen.type_text("2");
     assert!(story.close(None));
-    story.screen.click("button:Discard");
-    assert!(story.work());
     story.screen.click("button:End");
+    assert!(story.screen.sees("question:Save the changes in b?"));
+    story.screen.click("button:Discard");
     assert!(!story.screen.is_open() && story.fake.read("a").unwrap() == "1text");
+}
+
+#[test]
+fn a_copy_for_after_a_crash_stays_until_the_window_closes() {
+    for (answers, count) in [(&["Cancel"][..], 1), (&["End", "Cancel"], 1), (&["End", "Discard"], 0)] {
+        let state_dir = empty_folder("ending");
+        let mut story = Story::at(&state_dir);
+        story.run(&[(0, "node")]);
+        story.screen.click("tab:a").type_text("1");
+        assert!(has_journals(&state_dir, 1) && story.close(None));
+        for answer in answers {
+            story.screen.click(&format!("button:{answer}"));
+        }
+        story.screen.kill(); // Then nothing is written or deleted any more.
+        assert!(has_journals(&state_dir, count), "{answers:?}");
+    }
+}
+
+/// A save that is still under way when the user tries again must not answer for them.
+#[test]
+fn a_save_does_not_close_the_window_under_the_question() {
+    let mut story = Story::new();
+    story.run(&[(0, "node")]);
+    story.screen.click("tab:a").type_text("1");
+    assert!(story.close(None));
+    story.screen.click("button:End").click("button:Save");
+    assert!(!story.screen.cx.simulate_close());
+    story.answer_check(&[(0, "node")]);
+    assert!(story.work() && story.screen.sees("question:End node in bash?"));
+    assert_eq!(story.fake.read("a").unwrap(), "1text");
+}
+
+/// The program was started after the backend was asked, so its answer knows nothing of it.
+#[test]
+fn who_goes_on_typing_in_a_terminal_does_not_want_it_to_close() {
+    for button in [Some("button:Close bash 2"), None] {
+        for with_key in [true, false] {
+            let mut story = Story::new();
+            story.fake.state().is_stuck = true;
+            assert!(!story.close(button));
+            if with_key {
+                story.screen.press("enter");
+            } else {
+                let workspace = story.screen.workspace.clone();
+                let write = |window: &mut Window, cx: &mut App| {
+                    workspace.update(cx, |system, cx| system.replace_text_in_range(None, "你", window, cx));
+                };
+                story.screen.cx.update(write);
+            }
+            story.answer_check(&[]);
+            assert!(story.screen.is_open() && !story.was_stopped(1), "{button:?} {with_key}");
+            story.screen.wait(5000);
+            assert!(!story.screen.sees("words"), "{button:?} {with_key}");
+        }
+    }
+
+    let mut story = Story::new();
+    story.fake.state().is_stuck = true;
+    assert!(!story.close(Some("button:Close bash")));
+    story.screen.press("enter");
+    story.answer_check(&[]);
+    assert!(story.was_stopped(0) && !story.was_stopped(1), "it was typed in the other one");
+}
+
+/// The same while the window only waits for a save.
+#[test]
+fn who_goes_on_typing_in_a_terminal_keeps_the_window_open() {
+    let mut story = Story::new();
+    story.screen.click("tab:a").type_text("1");
+    assert!(story.close(None));
+    story.screen.click("button:Save").click("terminal front:bash 2").press("enter");
+    assert!(!story.work() && story.screen.is_open());
+    assert_eq!(story.fake.read("a").unwrap(), "1text");
+}
+
+/// What the user types next is for the document, if they have gone there by then.
+#[test]
+fn a_tab_that_closes_late_does_not_take_the_keyboard() {
+    for programs in [&[][..], &[(1, "node")]] {
+        for goes_on in [false, true] {
+            let mut story = Story::new();
+            story.fake.state().is_stuck = true;
+            assert!(!story.close(Some("button:Close bash 2")));
+            if goes_on {
+                story.screen.click("tab:a");
+            }
+            story.answer_check(programs);
+            if !programs.is_empty() {
+                story.screen.click("button:End");
+            }
+            assert!(story.was_stopped(1) && story.screen.sees("terminal front:bash"));
+            story.screen.type_text("x");
+            let is_in_shell = story.fake.told(story.shells[0]).contains(&TerminalAction::Input("x".into()));
+            assert_eq!((is_in_shell, story.screen.text() == "xtext"), (!goes_on, goes_on), "{programs:?}");
+        }
+    }
+    // A panel that was hidden meanwhile stays so, and one without a tab goes.
+    let mut story = Story::new();
+    story.fake.state().is_stuck = true;
+    assert!(!story.close(Some("button:Close bash 2")));
+    story.screen.press("alt-7");
+    story.answer_check(&[]);
+    assert!(story.was_stopped(1) && !story.screen.sees("lower panel"));
+    story.screen.press("alt-7");
+    assert!(!story.close(Some("button:Close bash")));
+    story.screen.click("tab:a");
+    story.answer_check(&[]);
+    assert!(!story.screen.sees("lower panel"));
 }
 
 /// The user goes on writing while the backend takes its time.
@@ -249,16 +377,4 @@ fn who_goes_on_writing_does_not_want_to_quit_any_more() {
     assert!(!story.close(None));
     story.screen.click("tab:a").type_text("1").wait(5000);
     assert!(!story.screen.sees("words") && story.screen.is_open());
-}
-
-/// Another program deletes a file while the question is open. Its text is only in the window then.
-#[test]
-fn a_text_that_loses_its_file_meanwhile_is_not_lost() {
-    let mut story = Story::new();
-    story.run(&[(0, "node")]);
-    assert!(story.close(None));
-    story.fake.write("a", None);
-    story.fake.work(&mut story.screen);
-    story.screen.click("button:End");
-    assert!(story.screen.is_open() && story.screen.sees("question:Save the changes in a?"));
 }

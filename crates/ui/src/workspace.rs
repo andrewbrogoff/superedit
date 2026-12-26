@@ -527,7 +527,7 @@ impl Workspace {
         is_listed && self.editor().is_none_or(|editor| editor.read(cx).is_coloured())
     }
 
-    pub(crate) fn unsaved(&self, cx: &Context<Self>) -> Vec<Entity<Editor>> {
+    fn unsaved(&self, cx: &Context<Self>) -> Vec<Entity<Editor>> {
         self.editors.iter().filter(|editor| editor.read(cx).document.is_unsaved()).cloned().collect()
     }
 }
@@ -990,24 +990,25 @@ impl Workspace {
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.commit.started.is_none() {
-            return self.may_lose_texts(window, cx);
+            return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
         }
         self.stop_closing();
         let detail = "If the window closes now, Git and its hooks are stopped, and there may be no commit.";
         let answers = &["Keep the window open", "Close"];
         self.ask_user("A commit is still running", detail, answers, window, cx, |workspace, answer, window, cx| {
-            if answer == 1 && workspace.may_lose_texts(window, cx) {
-                window.remove_window();
+            if answer == 1 {
+                workspace.end(Ending::Window, window, cx);
             }
         });
         false
     }
 
-    /// The same, when nothing else is in the way than texts that are not saved, and after them programs in terminals.
+    /// The same, when nothing else is in the way than texts that are not saved. This question is the last one. So nobody can lose a text that
+    /// changes while something else is asked.
     pub(crate) fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = self.unsaved(cx);
         if unsaved.is_empty() {
-            return self.may_end(Ending::Window { discards: false }, window, cx);
+            return true;
         }
         // As for a single tab.
         if unsaved.iter().all(|editor| self.is_being_saved(editor, cx)) && !self.quitting {
@@ -1025,7 +1026,12 @@ impl Workspace {
                 workspace.quitting = true;
                 workspace.save_and_quit(window, cx);
             }
-            1 => workspace.end(Ending::Window { discards: true }, window, cx),
+            1 => {
+                for editor in workspace.unsaved(cx) {
+                    editor.update(cx, |editor, _| editor.document.discard());
+                }
+                window.remove_window();
+            }
             _ => workspace.stop_closing(),
         });
         false
@@ -1035,7 +1041,7 @@ impl Workspace {
     fn save_and_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.unsaved(cx).first() {
             Some(editor) => self.save(editor, window, cx),
-            None => self.end(Ending::Window { discards: false }, window, cx),
+            None => window.remove_window(),
         }
     }
 
@@ -1055,6 +1061,13 @@ impl Workspace {
         self.closing.clear();
         self.quitting = false;
         self.terminals.check = None;
+    }
+
+    /// What the user types in a terminal can start a program, and the backend may not have seen it when it was asked. So it ends the wish to
+    /// close this terminal, by its tab or with the window, also while the window waits for a save.
+    pub(crate) fn keep_terminal(&mut self, id: u64) {
+        self.quitting = false;
+        self.terminals.check.take_if(|(ending, _)| [Ending::Window, Ending::Tab(id)].contains(ending));
     }
 }
 

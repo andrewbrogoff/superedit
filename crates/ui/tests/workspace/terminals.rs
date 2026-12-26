@@ -4,7 +4,10 @@ use crate::fake::{FOLDER, Fake, Repo, path};
 use crate::picture::{Glyph, ICON, Picture};
 use crate::screen::{Screen, empty_folder, on_this_system};
 use crate::themes::Window;
-use gpui::{Bounds, EntityInputHandler, Keystroke, Modifiers, OperatingSystem, Pixels, Point, Rgba, point, px, size};
+use gpui::{
+    Bounds, EntityInputHandler, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels, Point, Rgba, point, px,
+    size,
+};
 use protocol::{ChangeKind, Event, Failure, FileStatus, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -207,7 +210,7 @@ fn each_tab_has_its_own_shell_and_name() {
     story.screen.type_text("1").shows("1text");
 }
 
-/// Closing the first of three tabs, and then the one in the middle, which is in front.
+/// Closing the first of three tabs, and then the one in the middle, which is in front. At last one that is two to the left.
 #[test]
 fn the_tab_in_front_stays_there_until_it_is_closed() {
     let (mut story, _) = Story::with_shell();
@@ -226,6 +229,10 @@ fn the_tab_in_front_stays_there_until_it_is_closed() {
     story.screen.type_text("4");
     assert!(story.sees("terminal front:bash") && story.sees("terminal behind:bash 2"));
     assert_eq!(others.map(|id| story.typed(id)), ["2", ""]);
+    story.screen.click("button:New terminal");
+    story.answer(started());
+    story.close("bash 2");
+    assert!(story.sees("terminal front:bash 3") && story.sees("terminal behind:bash"));
 }
 
 #[test]
@@ -449,6 +456,25 @@ fn the_keys_of_the_panels_work_in_a_terminal_and_the_panels_share_a_place() {
     assert_eq!(story.typed(id), "x");
 }
 
+#[test]
+fn a_click_beside_the_tabs_leaves_the_keyboard_where_it_is() {
+    let (mut story, id) = Story::with_shell();
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        let click = |screen: &mut Screen, name: &str| {
+            let place = screen.place(name).unwrap();
+            screen.cx.simulate_mouse_down(place, button, Modifiers::none());
+            screen.cx.simulate_mouse_up(place, button, Modifiers::none());
+        };
+        click(&mut story.screen, &format!("terminal folder:{FOLDER}"));
+        story.screen.type_text("1").click("tab:a");
+        click(&mut story.screen, &format!("terminal folder:{FOLDER}"));
+        story.screen.type_text("2");
+        click(&mut story.screen, "terminal");
+        story.screen.type_text("3");
+    }
+    assert_eq!((story.typed(id), story.screen.text()), ("131313".into(), format!("222{TEXT}")));
+}
+
 /// On a Mac, Cmd never belongs to a program, so there the shortcut of the documents can close a terminal too.
 #[test]
 fn a_key_closes_the_terminal_and_not_the_document() {
@@ -475,6 +501,18 @@ fn a_key_closes_the_terminal_and_not_the_document() {
         screen.wait(600);
         let shown = if os == OperatingSystem::Mac { "Cmd+W" } else { "Ctrl+Shift+W" };
         assert!(screen.sees(&format!("tooltip:Close bash ({shown})")));
+        // The key would close something else then.
+        screen.click("tab:a");
+        screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+        screen.wait(600);
+        assert!(screen.sees("tooltip:Close bash"), "with the keyboard in the document");
+        screen.click("terminal front:bash").click("button:New terminal");
+        screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+        screen.wait(600);
+        assert!(screen.sees("tooltip:Close bash"), "while another tab is in front");
+        screen.press_exactly(close);
+        fake.work(&mut screen);
+        assert!(screen.sees("terminal front:bash"));
         fake.state().programs = vec![(id, "node".into())];
         screen.press_exactly(close);
         fake.work(&mut screen);
@@ -951,12 +989,28 @@ fn double_lines_meet_in_the_middle() {
     }
 }
 
-/// The square where two lines form a corner is filled, also for thick ones and on a screen with larger pixels.
+/// How many pixels a screen can have for each of ours.
+const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+
+#[test]
+fn lines_are_as_thick_in_every_column() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    for (scale, sign) in SCALES.into_iter().flat_map(|scale| "│┃║".chars().map(move |sign| (scale, sign))) {
+        drawn.window.set_scale(scale);
+        let lines = drawn.print(&format!("\x1b[?25l{}", sign.to_string().repeat(100))).boxes_in(colour);
+        assert!(lines.len() >= 100, "{sign} at {scale}");
+        let other = lines.iter().find(|line| (line.size.width - lines[0].size.width).abs() > px(0.1));
+        assert_eq!(other, None, "{sign} at {scale} is not like {:?}", lines[0]);
+    }
+}
+
+/// The square where two lines form a corner is filled, also for thick ones and wherever the pixels of the screen are.
 #[test]
 fn corners_are_whole() {
     let mut drawn = Drawn::new();
     let (colour, _) = drawn.colours(Default, Default);
-    for (scale, sign) in [1.0, 2.0].into_iter().flat_map(|scale| "┌┏╔┘┛╝".chars().map(move |sign| (scale, sign)))
+    for (scale, sign) in SCALES.into_iter().flat_map(|scale| "┌┏╔┘┛╝".chars().map(move |sign| (scale, sign)))
     {
         drawn.window.set_scale(scale);
         let lines = drawn.print(&format!("\x1b[?25l\r\n {sign}")).boxes_in(colour);

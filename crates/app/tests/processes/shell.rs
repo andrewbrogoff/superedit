@@ -5,6 +5,9 @@ use crate::{empty_folder, roles, superedit::Superedit};
 use std::io::Write;
 use std::{env, fs};
 
+/// What the shell prints once its settings have started the helper. Before that, the first key would be too early.
+const SETTINGS_READ: &str = "settings read";
+
 /// Runs a command, and goes on once its output can be read in the window. Then the shell ends, and the window says how.
 /// After that, tabs and the window close, and the window asks only if that ends a program.
 pub fn user() {
@@ -24,15 +27,14 @@ pub fn user() {
 
     // The shell has started a helper before the first key, as some prompts do. Nobody is asked about that one.
     screen.press_exactly("ctrl-shift-t");
-    until(&mut screen, |screen| screen.sees("terminal front:sh 2"));
+    until(&mut screen, |screen| screen.sees("terminal front:sh 2") && shown(screen, SETTINGS_READ));
     screen.type_text("jobs").press("enter");
     until(&mut screen, |screen| shown(screen, "sleep 1000"));
     screen.click("button:Close sh 2");
     until(&mut screen, |screen| !screen.sees("terminal front:sh 2"));
 
     screen.click("button:Start again");
-    until(&mut screen, |screen| !screen.sees("button:Start again") && screen.sees("terminal front:sh"));
-    until(&mut screen, |screen| !screen.sees("terminal says:The shell is starting…"));
+    until(&mut screen, |screen| !screen.sees("button:Start again") && shown(screen, SETTINGS_READ));
     let echoes = |screen: &mut Screen, text: &str| {
         screen.type_text(text).press("enter");
         until(screen, |screen| shown(screen, &format!("{text}\n{text}")));
@@ -57,7 +59,7 @@ pub fn test() {
     let folder = empty_folder("shell").join("project");
     fs::create_dir(&folder).unwrap();
     let settings = folder.with_file_name("settings");
-    fs::write(&settings, "sleep 1000 &\n").unwrap();
+    fs::write(&settings, format!("sleep 1000 &\necho {SETTINGS_READ}\n")).unwrap();
     let mut superedit = Superedit::prepare();
     superedit.run_with("user of a shell", &folder, "", |command| {
         // Nothing of the person who runs the tests: neither their shell nor its settings. `sh` reads ENV.
