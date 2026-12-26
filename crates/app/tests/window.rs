@@ -134,9 +134,9 @@ fn without_a_display_the_program_says_so_and_ends() {
 #[cfg(target_os = "linux")]
 #[test]
 fn without_graphics_drivers_the_program_gives_the_reason_and_ends() {
-    let nowhere = "/no/such/folder";
-    let output =
-        run(superedit().env("VK_DRIVER_FILES", nowhere).env("__EGL_VENDOR_LIBRARY_FILENAMES", nowhere).arg("--smoke"));
+    // The second one is the older name of the first.
+    let names = ["VK_DRIVER_FILES", "VK_ICD_FILENAMES", "__EGL_VENDOR_LIBRARY_FILENAMES"];
+    let output = run(superedit().envs(names.map(|name| (name, "/no/such/folder"))).arg("--smoke"));
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8(output.stderr).unwrap().contains("surface"));
 }

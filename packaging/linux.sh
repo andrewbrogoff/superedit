@@ -34,16 +34,17 @@ install -D "$program" "$tree/bin/superedit"
 install -Dm644 "$here/$id.desktop" "$tree/share/applications/$id.desktop"
 install -Dm644 "$here/../assets/icon.svg" "$tree/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 -t "$tree/share/licenses/superedit" "$here/../LICENSE" "$here/../crates/ui/fonts/OFL.txt" "$here/../crates/ui/LICENSE-APACHE" "$licences"
-# A fresh Ubuntu lacks these two libraries, so they come along. All others belong to every desktop.
+# A fresh Ubuntu lacks the first two libraries, so they come along. The third is on every desktop, but the first crashes with any other
+# version of it than its own.
 libraries=$tree/lib/superedit
 mkdir -p "$folder" "$libraries"
-for library in libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+for library in libxkbcommon-x11.so.0 libxcb-xkb.so.1 libxkbcommon.so.0; do
   file=$(ldd "$program" | awk -v name="$library" '$1 == name { print $3 }')
   cp -L "$file" "$libraries/$library"
   package=$(dpkg-query --search "*/$library" | sed 's/:.*//')
   cp "/usr/share/doc/$package/copyright" "$tree/share/licenses/superedit/$package.txt"
 done
-# The first library looks for the second in the same place, which only the older kind of path allows.
+# The first library looks for the others in the same place, which only the older kind of path allows.
 patchelf --force-rpath --set-rpath '$ORIGIN/../lib/superedit' "$tree/bin/superedit"
 
 mkdir "$work/AppDir"
