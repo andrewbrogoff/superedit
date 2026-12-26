@@ -8,7 +8,7 @@ use crate::commit::ROW;
 use crate::document::{Document, explain};
 use crate::editor::{Editor, range_of};
 use crate::font::code_font;
-use crate::keys::{Copy, ShowDocumentation};
+use crate::keys::ShowDocumentation;
 use crate::line::{TAB_COLUMNS, column_width};
 use crate::popup::{Content, Popup, Spot};
 use crate::problems::messages;
@@ -239,7 +239,7 @@ impl Workspace {
     }
 
     /// Copies what is selected in the documentation. If nothing is, the key does what it does without the window.
-    pub(crate) fn copy_documentation(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn copy_documentation(&mut self, cx: &mut Context<Self>) {
         let Some(popup) = &mut self.popup else { return };
         let Content::Known(known) = &popup.content else { return };
         let Some(editor) = known.selected(cx) else { return };

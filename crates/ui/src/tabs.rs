@@ -162,7 +162,10 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::previous_problem))
             .on_action(cx.listener(Self::show_problem))
             .on_action(cx.listener(Self::show_documentation))
-            .capture_action(cx.listener(Self::copy_documentation))
+            .capture_action(cx.listener(|workspace, _: &keys::Copy, _, cx| workspace.copy_documentation(cx)))
+            .capture_action(
+                cx.listener(|workspace, _: &keys::CopyDocumentation, _, cx| workspace.copy_documentation(cx)),
+            )
             .on_mouse_move(cx.listener(Self::mouse_moved))
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
