@@ -2,6 +2,7 @@
 //! the shell dies. Both ends of the pipe keep a guard until the worker has finished cleaning up.
 
 use super::process::{self, Program};
+use nix::errno::Errno;
 use nix::unistd::{Pid, getsid};
 use rustix::process::Signal;
 use std::io::{self, Error};
@@ -24,7 +25,7 @@ fn session(number: i32) -> io::Result<Option<i32>> {
     // A session outside our container can have number zero, which rustix cannot represent.
     match getsid(Some(Pid::from_raw(number))) {
         Ok(id) => Ok(Some(id.as_raw())),
-        Err(nix::errno::Errno::ESRCH) => Ok(None),
+        Err(Errno::ESRCH | Errno::EPERM | Errno::EACCES) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -60,14 +61,16 @@ impl Session {
 
     // A vanished leader leaves its number reserved while any member is still there.
     fn still_ours(&self, leader: Option<&Program>) -> io::Result<bool> {
-        let Some(leader) = leader else { return Ok(session(self.leader)?.is_none()) };
+        // Losing permission is not proof that the leader is gone.
+        let gone = || getsid(Some(Pid::from_raw(self.leader))) == Err(Errno::ESRCH);
+        let Some(leader) = leader else { return Ok(gone()) };
         #[cfg(target_os = "linux")]
         {
             use rustix::event::{PollFd, PollFlags, Timespec, poll};
             // Newer kernels also report HUP after reaping. Always compare the start time.
             let mut watch = [PollFd::new(&self.handle, PollFlags::empty())];
             if poll(&mut watch, Some(&Timespec::default()))? != 0 {
-                return Ok(session(self.leader)?.is_none());
+                return Ok(gone());
             }
         }
         Ok(self.start == leader.start)
@@ -82,13 +85,13 @@ pub fn end_sessions(sessions: &[Session]) -> io::Result<Vec<String>> {
     if sessions.is_empty() {
         return Ok(Vec::new());
     }
-    let start = Instant::now();
+    let end = Instant::now() + SWEEP;
+    let mut kill_at = end - Duration::from_millis(250);
     let mut first = true;
     let mut empty = false;
-    let mut killed = false;
     loop {
-        let elapsed = start.elapsed();
-        let signals: &[Signal] = if elapsed >= Duration::from_secs(1) {
+        let now = Instant::now();
+        let signals: &[Signal] = if now >= kill_at {
             &[Signal::KILL]
         } else if first {
             &[Signal::HUP, Signal::CONT]
@@ -102,14 +105,17 @@ pub fn end_sessions(sessions: &[Session]) -> io::Result<Vec<String>> {
                     return Ok(Vec::new());
                 }
                 empty = jobs.is_empty();
-                first = false;
-                killed |= signals == [Signal::KILL];
+                if first && !empty {
+                    // Time spent retrying a failed scan gave the editor no chance to save.
+                    kill_at = kill_at.min(Instant::now() + Duration::from_secs(1));
+                    first = false;
+                }
             }
-            Err(error) if elapsed >= SWEEP => return Err(error),
+            Err(error) if now >= end => return Err(error),
             Err(_) => empty = false,
         }
-        if killed && start.elapsed() >= SWEEP {
-            let mut left: Vec<_> = inspect(sessions, &[])?.into_iter().map(|job| job.name).collect();
+        if now >= kill_at && Instant::now() >= end {
+            let mut left: Vec<_> = inspect(sessions, &[])?.into_iter().map(Program::display_name).collect();
             left.sort_unstable();
             left.dedup();
             return Ok(left);
@@ -144,7 +150,7 @@ fn inspect(sessions: &[Session], signals: &[Signal]) -> io::Result<Vec<Program>>
             None
         } else {
             match pidfd_open(rustix::process::Pid::from_raw(number).unwrap(), PidfdFlags::empty()) {
-                Err(rustix::io::Errno::SRCH) => continue,
+                Err(rustix::io::Errno::SRCH | rustix::io::Errno::PERM | rustix::io::Errno::ACCESS) => continue,
                 result => Some(result?),
             }
         };
@@ -177,20 +183,34 @@ fn inspect(sessions: &[Session], signals: &[Signal]) -> io::Result<Vec<Program>>
 #[cfg(target_os = "linux")]
 fn program(number: i32) -> io::Result<Option<Program>> {
     let bytes = match std::fs::read(format!("/proc/{number}/stat")) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(nix::libc::ESRCH) => {
+        Err(error)
+            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)
+                || error.raw_os_error() == Some(nix::libc::ESRCH) =>
+        {
             return Ok(None);
         }
         result => result?,
     };
-    let mut program = process::stat(&String::from_utf8_lossy(&bytes))
-        .ok_or_else(|| Error::other("cannot read the terminal process list"))?;
-    // Node, among others, changes the main thread's name.
-    if let Ok(path) = std::fs::read_link(format!("/proc/{number}/exe"))
-        && let Some(name) = path.file_name()
-    {
-        program.name = name.to_string_lossy().into_owned();
+    process::stat(&String::from_utf8_lossy(&bytes))
+        .map(Some)
+        .ok_or_else(|| Error::other("cannot read the terminal process list"))
+}
+
+impl Program {
+    pub(super) fn display_name(self) -> String {
+        // stat names scripts, but can also give a thread name or truncate a long file name.
+        #[cfg(target_os = "linux")]
+        if let Ok(path) = std::fs::read_link(format!("/proc/{}/exe", self.number))
+            && let Some(name) = path.file_name()
+        {
+            let name = name.to_string_lossy();
+            let name = name.strip_suffix(" (deleted)").unwrap_or(&name);
+            if self.name == "MainThread" || name.starts_with(&self.name) {
+                return name.into();
+            }
+        }
+        self.name
     }
-    Ok(Some(program))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -210,8 +230,9 @@ fn ps() -> io::Result<Vec<Program>> {
     })?;
     let output = result.recv_timeout(Duration::from_millis(500)).map_err(Error::other)??;
     let failed = || Error::other("cannot list the programs on the terminal");
-    if !output.status.success() || output.stdout.is_empty() {
+    let programs: Vec<_> = String::from_utf8_lossy(&output.stdout).lines().filter_map(process::ps).collect();
+    if !output.status.success() || programs.is_empty() {
         return Err(failed());
     }
-    String::from_utf8_lossy(&output.stdout).lines().map(|line| process::ps(line).ok_or_else(failed)).collect()
+    Ok(programs)
 }

@@ -17,7 +17,8 @@ use std::thread;
 pub struct Terminal {
     device: Option<tty::Pty>,
     session: Option<Session>,
-    prompt: Option<HashMap<i32, (String, String)>>,
+    shell: Option<String>,
+    prompt: Option<HashMap<i32, String>>,
     exit: Option<OwnedFd>,
     remaining: PollFlags,
 }
@@ -36,14 +37,15 @@ pub struct Activity {
 }
 
 impl Terminal {
-    pub(super) fn open(options: &tty::Options, size: WindowSize, shell: bool) -> io::Result<Self> {
+    pub(super) fn open(options: &tty::Options, size: WindowSize, shell: Option<String>) -> io::Result<Self> {
         check_size(size)?;
         let device = tty::new(options, size, 0)?;
         let leader = Pid::from_child(device.child());
         let mut terminal = Self {
             device: Some(device),
             session: None,
-            prompt: (!shell).then(HashMap::new),
+            prompt: shell.is_none().then(HashMap::new),
+            shell,
             exit: None,
             remaining: PollFlags::IN.union(PollFlags::OUT),
         };
@@ -63,16 +65,17 @@ impl Terminal {
 
     /// Programs to name before closing. A shell replaced by exec keeps its process number and start time.
     pub fn programs(&self) -> io::Result<Vec<String>> {
-        let (Some(session), Some(prompt)) = (&self.session, &self.prompt) else { return Ok(Vec::new()) };
+        let Some(session) = &self.session else { return Ok(Vec::new()) };
         let mut names = Vec::new();
         for member in session.members()? {
-            if let Some((start, name)) = prompt.get(&member.number)
-                && *start == member.start
-                && (member.number as u32 != self.leader() || *name == member.name)
-            {
+            if member.number as u32 == self.leader() {
+                if self.shell.as_ref() == Some(&member.name) {
+                    continue;
+                }
+            } else if self.prompt.as_ref().is_none_or(|prompt| prompt.get(&member.number) == Some(&member.start)) {
                 continue;
             }
-            names.push(member.name);
+            names.push(member.display_name());
         }
         names.sort_unstable();
         names.dedup();
@@ -141,8 +144,9 @@ impl Terminal {
         if events.contains(PollFlags::OUT) {
             if self.prompt.is_none()
                 && let Some(session) = &self.session
+                && let Ok(members) = session.members()
             {
-                self.prompt = Some(session.members()?.into_iter().map(|p| (p.number, (p.start, p.name))).collect());
+                self.prompt = Some(members.into_iter().map(|p| (p.number, p.start)).collect());
             }
             match rustix::io::write(self.device().file(), input) {
                 Ok(count) => activity.written = count,

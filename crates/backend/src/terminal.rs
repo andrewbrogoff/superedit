@@ -71,6 +71,13 @@ pub fn start(
     if !Path::new(&command.program).is_absolute() {
         return Err(Error::other("the terminal needs the full path to the program"));
     }
+    let shell = shell.then(|| {
+        let name = command.program.rsplit('/').next().unwrap();
+        // Linux stat records just the first 15 bytes, even if this cuts a character in two.
+        #[cfg(target_os = "linux")]
+        let name = String::from_utf8_lossy(&name.as_bytes()[..name.len().min(15)]);
+        name.to_string()
+    });
     let project = root.canonicalize()?;
     let directory = folder.canonicalize()?;
     if !directory.starts_with(&project) {

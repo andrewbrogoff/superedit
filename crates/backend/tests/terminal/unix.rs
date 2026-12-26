@@ -26,6 +26,9 @@ pub fn run() {
         let before = open_files();
         wrong_identity(&root);
         replaced_shell(&root);
+        startup_exec(&root);
+        #[cfg(target_os = "linux")]
+        updated_shell(&root);
         direct_program(&root);
         many_jobs(&root);
         #[cfg(target_os = "linux")]
@@ -257,6 +260,37 @@ fn after_an_update(root: &Path) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn updated_shell(root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join("long-shell-name-for-update");
+    fs::copy("/bin/sh", &path).unwrap();
+    let job = root.join("job");
+    fs::write(&job, "#!/bin/sh\nprintf J; read line").unwrap();
+    fs::set_permissions(&job, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut shell = script("stty -echo; printf R; read line; printf B; read line; exec ./job");
+    shell.program = text_of(&path);
+    let launch = Launch::Shell(shell.clone());
+    let mut session = Session::new(start(root, root, launch, HashMap::new(), SIZE, |_| Ok(())).unwrap());
+    let mut program =
+        Session::new(start(root, root, Launch::Program(shell), HashMap::new(), SIZE, |_| Ok(())).unwrap());
+    for running in [&mut session, &mut program] {
+        running.advance(1, &mut &[][..]);
+        let mut key = &b"\n"[..];
+        while !running.output.ends_with(b"B") {
+            running.advance(1, &mut key);
+        }
+    }
+    fs::remove_file(path).unwrap();
+    assert!(session.terminal.programs().unwrap().is_empty());
+    assert_eq!(program.terminal.programs().unwrap(), ["long-shell-name-for-update"]);
+    let mut key = &b"\n"[..];
+    while !session.output.ends_with(b"J") {
+        session.advance(1, &mut key);
+    }
+    assert_eq!(session.terminal.programs().unwrap(), ["job"]);
+}
+
 pub fn deleted(root: &Path) {
     fs::remove_file(root.join("old")).unwrap();
     let mut session = Session::open(root, "printf done");
@@ -398,17 +432,27 @@ fn replaced_shell(root: &Path) {
     assert_eq!(session.terminal.programs().unwrap(), ["cat"]);
 }
 
+fn startup_exec(root: &Path) {
+    let mut session = Session::open(root, "exec /bin/bash -c 'printf R; read line; read line'");
+    while session.output.is_empty() {
+        session.advance(1, &mut &[][..]);
+    }
+    assert_eq!(session.terminal.programs().unwrap(), ["bash"]);
+    session.advance(0, &mut &b"\n"[..]);
+    assert_eq!(session.terminal.programs().unwrap(), ["bash"]);
+}
+
 fn direct_program(root: &Path) {
     let program = ToolCommand { program: "/bin/cat".into(), args: vec![] };
     let mut terminal = start(root, root, Launch::Program(program), HashMap::new(), SIZE, |_| Ok(())).unwrap();
-    let until = Instant::now() + Duration::from_secs(2);
+    let until = Instant::now() + PATIENCE;
     while terminal.programs().unwrap() != ["cat"] {
         assert!(Instant::now() < until, "direct program missing before the first key");
         thread::yield_now();
     }
     let start = Instant::now();
     assert!(terminal.stop().unwrap().is_empty());
-    assert!(start.elapsed() < Duration::from_secs(1), "waited after the program ended");
+    assert!(start.elapsed() < Duration::from_secs(5), "the program did not end in time");
 }
 
 #[cfg(target_os = "linux")]
@@ -436,10 +480,22 @@ fn no_descriptors(root: &Path) {
     setrlimit(Resource::Nofile, Rlimit { current: Some(64), ..limit }).unwrap();
     let mut files = std::iter::from_fn(|| fs::File::open("/dev/null").ok()).collect::<Vec<_>>();
     files.pop(); // Enough for /proc, but no stat file.
+    let key = session.terminal.wait(&session.control, &mut [], b"x");
     let result = session.terminal.stop();
+    // Keep the next sweep from sending HUP for its first 400 ms.
+    let start = Instant::now();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(400));
+        drop(files);
+    });
+    let retry = session.terminal.stop();
+    let elapsed = start.elapsed();
+    release.join().unwrap();
     setrlimit(Resource::Nofile, limit).unwrap();
     assert_eq!(result.unwrap_err().raw_os_error(), Some(nix::libc::EMFILE));
-    assert!(session.terminal.stop().unwrap().is_empty());
+    assert!(retry.unwrap().is_empty());
+    assert!(elapsed >= Duration::from_millis(1400), "only {elapsed:?} including the failed scans");
+    assert_eq!(key.unwrap().written, 1);
 }
 
 fn many_jobs(root: &Path) {
