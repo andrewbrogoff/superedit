@@ -51,10 +51,15 @@ impl Workspace {
                     Conflict::Unreadable(reason) => format!("{}: {reason}", document.describe(conflict)),
                 };
                 let (editor, conflict) = (editor.clone(), conflict.clone());
+                let compare = matches!(conflict, Conflict::Changed(_)).then(|| {
+                    let editor = editor.clone();
+                    button("compare", "Compare", cx)
+                        .on_click(cx.listener(move |workspace, _, window, cx| workspace.compare(&editor, window, cx)))
+                });
                 let choose = button("choose", "Choose", cx).on_click(cx.listener(move |workspace, _, window, cx| {
                     workspace.ask_about_conflict(&editor, conflict.clone(), window, cx);
                 }));
-                add(text, vec![choose]);
+                add(text, compare.into_iter().chain([choose]).collect());
             }
         }
         let renamed = self.unsaved_after_rename(cx).len();

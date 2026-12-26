@@ -12,8 +12,8 @@ use crate::drawing::plain_line;
 use crate::font::code_font;
 use crate::icon::{ARROW_DOWN, ARROW_UP, icon};
 use crate::keys::{
-    self, NextChange, OpenSelected, PageAbove, PageBelow, PreviousChange, ScrollLeft, ScrollRight, SelectAbove,
-    SelectBelow, TakeChange,
+    self, NextChange, OpenSelected, PageAbove, PageBelow, PreviousChange, Redo, ScrollLeft, ScrollRight, SelectAbove,
+    SelectBelow, TakeChange, Undo,
 };
 use crate::line::{Line, Look, TAB_COLUMNS, column_width};
 use crate::theme::{Theme, theme};
@@ -40,18 +40,30 @@ pub(crate) struct Content {
     pub instead: String,
     /// What the button of each change is called, if there is something to do with a single one.
     pub change_button: Option<&'static str>,
-    /// What the button for everything at once is called.
-    pub whole_button: Option<&'static str>,
+    /// What the buttons for everything at once are called.
+    pub whole_buttons: Vec<&'static str>,
+    /// Whose lines the removed and the added ones are, for a screen reader.
+    pub sides: [&'static str; 2],
+}
+
+impl Content {
+    /// Says something in words, because there are no lines to show.
+    pub fn words(title: String, instead: String, whole_buttons: Vec<&'static str>) -> Self {
+        Self { title, rows: vec![], instead, change_button: None, whole_buttons, sides: [""; 2] }
+    }
 }
 
 /// What the user wants to be done.
 pub(crate) enum Wish {
     /// What the button of a change says, for the change at this position.
     Change(usize),
-    /// What the button for everything says.
-    Whole,
+    /// What the button for everything with this name says.
+    Whole(&'static str),
     /// Show the file itself, at this line of the new version.
     Open(u32),
+    /// Take back the last change of the text, or make it again.
+    Undo,
+    Redo,
 }
 
 pub(crate) struct Differences {
@@ -261,6 +273,8 @@ impl Differences {
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(Self::scroll_left))
             .on_action(cx.listener(Self::scroll_right))
+            .on_action(cx.listener(|_, _: &Undo, _, cx| cx.emit(Wish::Undo)))
+            .on_action(cx.listener(|_, _: &Redo, _, cx| cx.emit(Wish::Redo)))
     }
 
     /// The line above everything: what is compared, and the buttons that are not about a single change.
@@ -273,10 +287,10 @@ impl Differences {
             .on_click(cx.listener(|view, _, window, cx| view.previous_change(&PreviousChange, window, cx)));
         let next = sign_button("next", "Next change", Some(&NextChange), sign(ARROW_DOWN), false, cx)
             .on_click(cx.listener(|view, _, window, cx| view.next_change(&NextChange, window, cx)));
-        let whole = self.content.whole_button.map(|name| {
-            button("whole", name, cx).on_click(cx.listener(|view, _, _, cx| {
+        let whole = self.content.whole_buttons.iter().enumerate().map(|(index, name)| {
+            button(("whole", index), *name, cx).on_click(cx.listener(|view, _, _, cx| {
                 if view.is_as_pressed() {
-                    cx.emit(Wish::Whole);
+                    cx.emit(Wish::Whole(name));
                 }
             }))
         });
@@ -349,14 +363,15 @@ impl Differences {
 
     /// What a screen reader says for a row. People count lines from one.
     fn label(&self, row: &Row) -> String {
+        let [removed, added] = self.content.sides;
         match row.kind {
             RowKind::Title => {
                 let count = self.content.rows.last().map_or(0, |row| row.hunk + 1);
                 format!("Change {} of {count}, line {}", row.hunk + 1, row.new + 1)
             }
             RowKind::Line(LineKind::Context) => format!("line {}: {}", row.new + 1, row.text),
-            RowKind::Line(LineKind::Added) => format!("new line {}: {}", row.new + 1, row.text),
-            RowKind::Line(LineKind::Removed) => format!("old line {}: {}", row.old + 1, row.text),
+            RowKind::Line(LineKind::Added) => format!("{added} line {}: {}", row.new + 1, row.text),
+            RowKind::Line(LineKind::Removed) => format!("{removed} line {}: {}", row.old + 1, row.text),
             RowKind::NoNewline => row.text.clone(),
         }
     }

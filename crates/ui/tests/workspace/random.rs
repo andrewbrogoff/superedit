@@ -24,6 +24,8 @@ enum Step {
     Open(&'static str),
     /// Clicks one of these, if there is such a question.
     Answer(&'static [&'static str]),
+    /// Compares a text with its file, or takes over something from there.
+    Compare(&'static str),
     /// Another program writes something new, something old, or deletes the file.
     Write(&'static str),
     WriteOld(&'static str),
@@ -61,6 +63,7 @@ fn step() -> impl Strategy<Value = Step> {
         3 => prop::sample::select(keys).prop_map(Step::Press),
         2 => prop::sample::select(&["tree:one.txt", "tree:two.txt"][..]).prop_map(Step::Open),
         8 => prop::sample::select(answers.to_vec()).prop_map(Step::Answer),
+        4 => prop::sample::select(&["Compare", "Take theirs", "Use all of theirs"][..]).prop_map(Step::Compare),
         3 => file().prop_map(Step::Write),
         1 => file().prop_map(Step::WriteOld),
         1 => file().prop_map(Step::Delete),
@@ -116,8 +119,9 @@ impl World {
         self.texts += 1;
         let new = format!("t{} ", self.texts);
         let before = self.tabs();
-        if matches!(step, Step::Press("ctrl-s")) && !before.is_empty() {
-            self.to_save.insert(self.screen.text());
+        let front = self.screen.cx.read(|cx| self.screen.workspace.read(cx).editor().map(|editor| editor.entity_id()));
+        if let (Step::Press("ctrl-s"), Some(front)) = (step, front) {
+            self.to_save.insert(before[&front].0.clone());
         }
         match step {
             Step::Type => drop(self.screen.type_text(&new)),
@@ -125,6 +129,7 @@ impl World {
             Step::Open(row) if self.screen.sees(row) => drop(self.screen.double_click(row)),
             Step::Open(_) => {}
             Step::Answer(answers) => self.answer(answers),
+            Step::Compare(name) => self.compare(name),
             Step::CloseWindow => self.close_window(),
             Step::WindowDies => self.window_dies(),
             _ => {
@@ -153,7 +158,7 @@ impl World {
                 self.check_texts(&before);
             }
         }
-        if matches!(step, Step::Type | Step::Press(_)) && self.has_new_draft(&before) {
+        if matches!(step, Step::Type | Step::Press(_) | Step::Compare(_)) && self.has_new_draft(&before) {
             self.wants_to_quit = false;
         }
         self.check_closed();
@@ -203,6 +208,14 @@ impl World {
         }
         if *answer == "Save mine" {
             self.known.extend(self.fake.state().told.clone());
+        }
+    }
+
+    fn compare(&mut self, name: &str) {
+        let texts = self.screen.texts();
+        // Behind a question, no button can be clicked.
+        if !self.screen.sees("button:Cancel") && self.click(&format!("button:{name}")) && name == "Use all of theirs" {
+            self.given_up.extend(texts);
         }
     }
 

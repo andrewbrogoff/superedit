@@ -263,7 +263,12 @@ impl Workspace {
                     return; // It was a new document, and got another place.
                 }
                 let was_new = editor.read(cx).document.is_new;
+                let compared =
+                    self.compared_in_front(cx).filter(|compared| *compared == editor).map(|_| result.clone());
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
+                if let Some(file) = compared {
+                    self.compare_with(file, &editor, cx);
+                }
                 if was_new && !editor.read(cx).document.is_new {
                     self.give_breakpoints(&editor, cx);
                 }

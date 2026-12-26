@@ -418,6 +418,7 @@ impl Workspace {
             } else {
                 workspace.git_changed(cx);
             }
+            workspace.look_at_compared(cx);
             workspace.sync_later(cx);
         })
         .detach();
@@ -605,13 +606,14 @@ impl Workspace {
                 if failure != Failure::Conflict {
                     let name = name_of(editor.read(cx).document.path()).to_owned();
                     self.tell(format!("{name} was not saved: {}", explain(failure)), cx);
-                    self.forget_place(editor, cx);
+                    self.forget_place(editor, window, cx);
                 }
                 let name = name_of(editor.read(cx).document.path()).to_owned();
                 self.give_up_starting(&name, cx);
             }
             Ok(_) => {
                 self.git_changed(cx);
+                self.look_at_compared(cx);
                 if was_new && let Some(path) = editor.read(cx).document.path() {
                     self.closed_breakpoints.remove(path); // This text has replaced the one that had them.
                     self.send_breakpoints(editor, cx);
@@ -630,7 +632,7 @@ impl Workspace {
     }
 
     /// If a document is not in its place yet, that did not work, and the next save asks for another one.
-    fn forget_place(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+    fn forget_place(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let path = editor.update(cx, |editor, _| {
             let path = editor.document.forget_place();
             if path.is_some() {
@@ -638,7 +640,7 @@ impl Workspace {
             }
             path
         });
-        self.tell_closed(path);
+        self.leave_file(path, window, cx);
         cx.notify();
     }
 
@@ -693,38 +695,48 @@ impl Workspace {
     ) {
         let question = editor.read(cx).document.describe(&conflict);
         let editor = editor.clone();
-        let (detail, theirs) = match &conflict {
+        // While the window is closing, this can appear at any moment. So the harmless answer comes first.
+        let (detail, answers): (_, &[_]) = match &conflict {
             Conflict::Changed(_) => (
                 "Yours replaces the file. Theirs replaces your text here, and Undo brings it back.".into(),
-                "Use theirs",
+                &["Cancel", "Compare", "Use theirs", "Save mine"],
             ),
-            Conflict::Unreadable(reason) => {
-                (format!("It may be gone. If you close the tab, its text is lost. {reason}"), "Close the tab")
-            }
+            Conflict::Unreadable(reason) => (
+                format!("It may be gone. If you close the tab, its text is lost. {reason}"),
+                &["Cancel", "Close the tab", "Save mine"],
+            ),
         };
-        self.ask_user(
-            &question,
-            &detail,
-            // While the window is closing, this can appear at any moment. So the harmless answer comes first.
-            &["Cancel", theirs, "Save mine"],
-            window,
-            cx,
-            move |workspace, answer, window, cx| {
-                if answer == 2 {
-                    editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
-                    return workspace.save(&editor, window, cx);
-                }
-                workspace.stop_closing();
-                match (answer, &conflict) {
-                    (1, Conflict::Changed(_)) => {
-                        editor.update(cx, |editor, _| editor.document.give_up());
-                        workspace.look(&editor, cx);
-                    }
-                    (1, Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
-                    _ => workspace.forget_place(&editor, cx),
-                }
-            },
-        );
+        self.ask_user(&question, &detail, answers, window, cx, move |workspace, answer, window, cx| {
+            let answer = answers.get(answer).copied();
+            if answer == Some("Save mine") {
+                return workspace.save_mine(&editor, &conflict, window, cx);
+            }
+            workspace.stop_closing();
+            match answer {
+                Some("Compare") => workspace.compare(&editor, window, cx),
+                Some("Use theirs") => workspace.use_theirs(&editor, cx),
+                Some("Close the tab") => workspace.close(&editor, window, cx),
+                _ => workspace.forget_place(&editor, window, cx),
+            }
+        });
+    }
+
+    /// Replaces the file with the text of its document, if it is still the one that the user has seen.
+    pub(crate) fn save_mine(
+        &mut self,
+        editor: &Entity<Editor>,
+        seen: &Conflict,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        editor.update(cx, |editor, _| editor.document.keep_mine(seen));
+        self.save(editor, window, cx);
+    }
+
+    /// Replaces the text of a document with what is in its file.
+    pub(crate) fn use_theirs(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        editor.update(cx, |editor, _| editor.document.give_up());
+        self.look(editor, cx);
     }
 }
 
@@ -829,6 +841,8 @@ impl Workspace {
     /// Then it moves at once, because the next key can come before the next drawing.
     fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
+        let path = editor.read(cx).document.path().map(String::from);
+        self.leave_file(path, window, cx);
         self.editors.remove(index);
         if self.renaming.is_some() {
             self.closed_while_renaming.push(editor.clone());
@@ -836,11 +850,7 @@ impl Workspace {
         let had_keyboard =
             [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         self.keep_breakpoints(editor, cx);
-        let path = editor.update(cx, |editor, _| {
-            editor.document.discard();
-            editor.document.path().map(String::from)
-        });
-        self.tell_closed(path);
+        editor.update(cx, |editor, _| editor.document.discard());
         if index < self.active || self.active == self.editors.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -852,9 +862,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Lets the backend forget a document, if it has a path.
-    fn tell_closed(&self, path: Option<String>) {
-        if let (Some(path), Some(outbox)) = (path, &self.backend.outbox) {
+    /// Must be called when there is no document of a file any more. The backend forgets it, and nothing is left to compare it with.
+    fn leave_file(&mut self, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = path else { return };
+        if self.is_compared(&path) {
+            self.close_difference(window, cx);
+        }
+        if let Some(outbox) = &self.backend.outbox {
             outbox.push(ToBackend::Close { path });
         }
     }

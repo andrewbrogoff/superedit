@@ -422,7 +422,7 @@ impl Editor {
         }
     }
 
-    fn redo(&mut self, _: &keys::Redo, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn redo(&mut self, _: &keys::Redo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(change) = self.document.edit(Buffer::redo) {
             self.changed(change, cx);
         }

@@ -1,0 +1,412 @@
+//! Comparing the file on disk with the text in the window: taking single changes, all of them, or saving the own text.
+
+use crate::buttons::hears;
+use crate::fake::{Fake, Repo, hunk, path};
+use crate::screen::{Screen, empty_folder};
+use proptest::prelude::*;
+use protocol::{ChangeKind, FileStatus, Side};
+
+const THEIRS: &str = "one\nTWO\nthree\nfour\nfive\nsix\n";
+const MINE: &str = "one\ntwo\nthree\nfour\nfive\n6\n";
+
+/// Opens `a.rs` with an unsaved `mine`, while another program has written `theirs`.
+fn clash(theirs: &str, mine: &str) -> (Fake, Screen) {
+    let fake = Fake::with_files(&[("a.rs", "x"), ("b.rs", "b")]);
+    let mut screen = fake.open(&empty_folder("compare"));
+    screen.double_click("tree:a.rs");
+    fake.work(&mut screen);
+    // Pasted, because typing brings brackets and indentation.
+    screen.cx.write_to_clipboard(gpui::ClipboardItem::new_string(mine.into()));
+    screen.press(if mine.is_empty() { "ctrl-a backspace" } else { "ctrl-a ctrl-v" });
+    fake.write("a.rs", Some(theirs));
+    fake.work(&mut screen);
+    (fake, screen)
+}
+
+/// The same, and compares both.
+fn compare(theirs: &str, mine: &str) -> (Fake, Screen) {
+    let (fake, mut screen) = clash(theirs, mine);
+    screen.click("button:Compare");
+    fake.work(&mut screen);
+    (fake, screen)
+}
+
+#[track_caller]
+fn sees(screen: &mut Screen, names: &[&str]) {
+    for name in names {
+        assert!(screen.sees(name), "{name}");
+    }
+}
+
+const SAME: &str = "instead:The file on disk and your text are the same.";
+
+#[test]
+fn it_shows_the_file_against_the_text_and_takes_single_changes() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    sees(
+        &mut screen,
+        &[
+            "front:a.rs (on disk)",
+            "compared:- on disk, + your text: a.rs",
+            "keyboard:Change 1 of 2, line 2",
+            "row:line 1: one",
+            "row:their line 2: TWO",
+            "row:your line 2: two",
+            "row:line 3: three",
+            "row:Change 2 of 2, line 6",
+            "row:their line 6: six",
+            "row:your line 6: 6",
+        ],
+    );
+    screen.press("space");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [MINE.replace("two", "TWO")]);
+    sees(&mut screen, &["keyboard:Change 1 of 1, line 6", "changed on disk:a.rs", "row:line 3: three"]);
+    screen.click("button:Take theirs");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [THEIRS]);
+    // Now nothing is left to choose.
+    sees(&mut screen, &[SAME, "button:Open file"]);
+    for name in ["changed on disk:a.rs", "●:a.rs", "button:Save mine", "button:Use all of theirs", "button:Take theirs"]
+    {
+        assert!(!screen.sees(name), "{name}");
+    }
+    screen.check_keyboard();
+    assert!(fake.saves().is_empty());
+}
+
+#[test]
+fn each_step_can_be_undone_right_there() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.press("space");
+    fake.work(&mut screen);
+    screen.press("ctrl-z");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [MINE]);
+    sees(&mut screen, &["row:your line 2: two"]);
+    screen.press("ctrl-shift-z");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [MINE.replace("two", "TWO")]);
+    assert!(!screen.sees("row:your line 2: two"));
+
+    screen.click("button:Use all of theirs");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [THEIRS]);
+    sees(&mut screen, &[SAME]);
+    screen.press("ctrl-z");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [MINE.replace("two", "TWO")]);
+    sees(&mut screen, &["row:your line 6: 6", "●:a.rs"]);
+}
+
+#[test]
+fn my_text_is_saved_and_the_view_says_so() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.press("space");
+    fake.work(&mut screen);
+    screen.click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), MINE.replace("two", "TWO"));
+    sees(&mut screen, &[SAME]);
+    assert!(!screen.sees("●:a.rs") && !screen.sees("changed on disk:a.rs"));
+}
+
+/// The second press is about something that the user has not seen yet.
+#[test]
+fn a_press_counts_only_for_the_text_that_was_compared() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.press("space space").click("button:Use all of theirs").click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [MINE.replace("two", "TWO")]);
+    assert!(fake.saves().is_empty());
+    screen.press("space");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [THEIRS]);
+}
+
+#[test]
+fn it_follows_the_file_and_a_later_one_is_not_overwritten() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    // The window does not know of it yet.
+    let later = THEIRS.replace("TWO", "later");
+    fake.write("a.rs", Some(&later));
+    screen.click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), later);
+    sees(&mut screen, &["row:their line 2: later", "changed on disk:a.rs"]);
+
+    // It arrives while the button is down.
+    for button in ["button:Save mine", "button:Take theirs", "button:Use all of theirs"] {
+        let newest = format!("{button}\n{later}");
+        screen.click_during(button, |screen| {
+            fake.write("a.rs", Some(&newest));
+            fake.work(screen);
+        });
+        fake.work(&mut screen);
+        assert_eq!((fake.read("a.rs").unwrap(), screen.texts()), (newest, vec![MINE.into()]));
+    }
+}
+
+/// An agent writes the same text again, or Git asks for something. That is no reason to miss a click.
+#[test]
+fn a_click_counts_if_nothing_has_changed() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.click_during("button:Take theirs", |screen| {
+        fake.write("a.rs", Some("something else"));
+        fake.write("a.rs", Some(THEIRS));
+        fake.end(screen); // The new backend has everything read again.
+        fake.work(screen);
+    });
+    assert_eq!(screen.texts(), [MINE.replace("6", "six")]);
+}
+
+#[test]
+fn it_shows_what_was_typed_since_and_leads_to_the_line() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.press("f7 down down down down enter");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs", "caret:6:1", "behind:a.rs (on disk)"]);
+    screen.type_text("new ").press("ctrl-tab");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs (on disk)", "row:your line 6: new 6"]);
+    // The same button leads to the same view, where the same line is chosen.
+    screen.press("pageup down").click("tab:a.rs").click("button:Compare");
+    sees(&mut screen, &["keyboard:line 1: one"]);
+    fake.work(&mut screen);
+    sees(&mut screen, &["keyboard:line 1: one", "row:your line 6: new 6"]);
+}
+
+#[test]
+fn a_file_that_is_gone_can_only_be_written_again() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    fake.write("a.rs", None);
+    fake.work(&mut screen);
+    let reason = format!("{}: no such file", path("a.rs"));
+    sees(&mut screen, &[&format!("instead:There is nothing to compare, because the file cannot be read: {reason}")]);
+    assert!(!screen.sees("button:Use all of theirs"));
+    screen.click("tab:a.rs");
+    assert!(screen.sees("button:Choose") && !screen.sees("button:Compare"));
+    screen.click("tab:a.rs (on disk)");
+    fake.work(&mut screen);
+    screen.click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), MINE);
+    sees(&mut screen, &[SAME]);
+}
+
+#[test]
+fn the_question_leads_there_too_and_the_window_stays_open() {
+    let (fake, mut screen) = clash(THEIRS, MINE);
+    assert!(!screen.cx.simulate_close());
+    screen.cx.run_until_parked();
+    screen.click("button:Save").click("button:Compare");
+    fake.work(&mut screen);
+    sees(&mut screen, &["keyboard:Change 1 of 2, line 2"]);
+    screen.click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), MINE);
+    assert!(screen.is_open(), "the user has gone on");
+}
+
+/// The text is being saved, and then the window would close.
+#[test]
+fn using_all_of_theirs_ends_a_pending_close() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.click("button:Save mine");
+    assert!(!screen.cx.simulate_close());
+    screen.cx.run_until_parked();
+    screen.click("button:Use all of theirs");
+    fake.work(&mut screen);
+    assert!(screen.is_open());
+}
+
+/// Three lines above and below each change, and none twice.
+#[test]
+fn it_shows_a_few_lines_around_each_change() {
+    let text = |changed: &[u32]| -> String {
+        (1..=20).map(|line| if changed.contains(&line) { "x\n".into() } else { format!("{line}\n") }).collect()
+    };
+    let (_, mut screen) = compare(text(&[]).trim_end(), &text(&[2, 7]));
+    let rows = hears(&mut screen, "ListBoxOption");
+    let rows: Vec<_> = rows.iter().map(|row| row["label"].as_str().unwrap()).collect();
+    let change = |line: u32| vec![format!("their line {line}: {line}"), format!("your line {line}: x")];
+    let same = |lines: std::ops::RangeInclusive<u32>| lines.map(|line| format!("line {line}: {line}")).collect();
+    let expected = [
+        vec!["Change 1 of 3, line 2".into()],
+        same(1..=1),
+        change(2),
+        same(3..=5),
+        vec!["Change 2 of 3, line 7".into()],
+        same(6..=6),
+        change(7),
+        same(8..=10),
+        vec!["Change 3 of 3, line 20".into()],
+        same(17..=19),
+        vec!["their line 20: 20".into(), "The file ends here, without a line ending".into(), "your line 20: 20".into()],
+    ];
+    assert_eq!(rows, expected.concat());
+}
+
+#[test]
+fn other_documents_do_not_touch_it() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.double_click("tree:b.rs");
+    fake.work(&mut screen);
+    screen.click("tab:a.rs (on disk)");
+    fake.write("b.rs", Some("newer"));
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [MINE, "newer"]);
+    sees(&mut screen, &["row:their line 2: TWO"]);
+    screen.click("close:b.rs");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs (on disk)", "row:their line 2: TWO"]);
+}
+
+#[test]
+fn it_closes_with_its_document() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.click("tab:a.rs").press("ctrl-f4").click("button:Discard");
+    assert!(!screen.sees("behind:a.rs (on disk)") && !screen.sees("front:a.rs (on disk)"));
+    screen.check_keyboard();
+
+    // From the view itself, with another document beside it.
+    let (_, mut screen) = (fake, compare(THEIRS, MINE).1);
+    screen.press("alt-insert ctrl-tab").click("close:a.rs").click("button:Discard");
+    sees(&mut screen, &["front:Untitled"]);
+    assert!(!screen.sees("differences"));
+    screen.check_keyboard();
+    screen.type_text("1").shows("1");
+}
+
+/// The place of a new document can be taken. It can be compared with what is there, until the user takes another place.
+#[test]
+fn a_new_document_is_compared_as_long_as_it_wants_that_place() {
+    let fake = Fake::with_files(&[]);
+    let mut screen = fake.open(&empty_folder("compare"));
+    fake.write("b.txt", Some("theirs"));
+    screen.press("alt-insert").type_text("new").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
+    fake.work(&mut screen);
+    screen.click("button:Compare");
+    fake.work(&mut screen);
+    sees(&mut screen, &["row:their line 1: theirs", "row:your line 1: new", "name taken:b.txt"]);
+    screen.click("tab:b.txt").click("button:Choose").click("button:Cancel");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:Untitled"]);
+    assert!(!screen.sees("tab:b.txt (on disk)"));
+}
+
+/// There is one view for both.
+#[test]
+fn what_git_says_and_the_comparison_take_turns() {
+    let (fake, mut screen) = clash(THEIRS, MINE);
+    fake.change_repo(&mut screen, |repo: &mut Repo| {
+        repo.files.push(FileStatus { path: path("a.rs"), staged: None, unstaged: Some(ChangeKind::Modified) });
+        *repo.hunks(&path("a.rs"), Side::Unstaged) = vec![hunk(0, 0, "-git\n+GIT")];
+    });
+    screen.press("alt-0").double_click("change:Changes:a.rs:M");
+    fake.settle(&mut screen);
+    sees(&mut screen, &["front:a.rs (changes)", "row:new line 1: GIT"]);
+    screen.press("ctrl-z"); // Nothing to undo there.
+    assert_eq!(screen.texts(), [MINE]);
+
+    screen.click("tab:a.rs").click("button:Compare");
+    fake.settle(&mut screen);
+    sees(&mut screen, &["front:a.rs (on disk)", "row:their line 2: TWO"]);
+    assert!(!screen.sees("tab:a.rs (changes)"));
+    screen.double_click("change:Changes:a.rs:M");
+    fake.settle(&mut screen);
+    sees(&mut screen, &["front:a.rs (changes)", "row:new line 1: GIT"]);
+}
+
+#[test]
+fn a_very_large_difference_still_has_the_buttons_for_everything() {
+    let (fake, mut screen) = compare(&"a\n".repeat(50_000), &"b\n".repeat(50_000));
+    sees(&mut screen, &["row:their line 1: a"]);
+    let theirs = "a\n".repeat(50_001);
+    fake.write("a.rs", Some(&theirs));
+    fake.work(&mut screen);
+    let text = "This is more than 100000 lines, too much to show. The buttons above still work.";
+    sees(&mut screen, &[&format!("instead:{text}")]);
+    screen.press("space"); // There is no change to choose.
+    screen.click("button:Use all of theirs");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [theirs]);
+}
+
+/// A few lines that are often the same, with every kind of ending. The last one can be without.
+fn text() -> impl Strategy<Value = String> {
+    let line = (prop::sample::select(vec!["", "a", "b", "é", "a\rb"]), prop::sample::select(vec!["\n", "\r\n"]));
+    (prop::collection::vec(line, 0..6), prop::sample::select(vec!["", "a", "b\r"])).prop_map(|(lines, last)| {
+        let lines: String = lines.into_iter().map(|(line, ending)| format!("{line}{ending}")).collect();
+        lines + last
+    })
+}
+
+/// The lines of a text, as the view names them.
+fn lines(text: &str) -> Vec<String> {
+    let shown = |line: &str| {
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        line.strip_suffix('\r').unwrap_or(line).replace('\r', " ")
+    };
+    text.split_inclusive('\n').map(shown).collect()
+}
+
+/// Without the shown changes, both texts must be the same, and every shown line must be where the view says it is.
+fn check_rows(screen: &mut Screen, theirs: &str, mine: &str) -> usize {
+    let [mut theirs, mut mine] = [theirs, mine].map(|text| lines(text).into_iter().map(Some).collect::<Vec<_>>());
+    let mut changes = 0;
+    for row in hears(screen, "ListBoxOption") {
+        let row = row["label"].as_str().unwrap().trim_end_matches('␍').to_owned();
+        changes += usize::from(row.starts_with("Change "));
+        let Some((which, (number, line))) =
+            row.split_once("line ").and_then(|(which, rest)| Some((which, rest.split_once(": ")?)))
+        else {
+            continue;
+        };
+        let place = number.parse::<usize>().unwrap() - 1;
+        match which {
+            "their " => assert_eq!(theirs[place].take().as_deref(), Some(line)),
+            "your " => assert_eq!(mine[place].take().as_deref(), Some(line)),
+            _ => assert_eq!(mine[place].as_deref(), Some(line)),
+        }
+    }
+    let left = |lines: Vec<Option<String>>| lines.into_iter().flatten().collect::<Vec<_>>();
+    assert_eq!(left(theirs), left(mine));
+    changes
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 60, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// However the changes are taken, in the end the text is that of the file, and the conflict is over.
+    #[test]
+    fn taking_all_changes_in_any_order_gives_the_file(
+        theirs in text(), mine in text(), order in prop::collection::vec(0..6_usize, 12),
+    ) {
+        prop_assume!(theirs != mine);
+        // The editor writes one kind of ending when it pastes. So the texts change places, and Undo brings the first back.
+        let (fake, mut screen) = clash(&mine, "x y");
+        screen.press("ctrl-s").click("button:Use theirs");
+        fake.work(&mut screen);
+        prop_assert_eq!(screen.texts(), [mine.clone()]);
+        screen.press("ctrl-end").type_text("1").press("backspace");
+        fake.write("a.rs", Some(&theirs));
+        fake.work(&mut screen);
+        screen.click("button:Compare");
+        fake.work(&mut screen);
+        for choice in order {
+            let mine = screen.texts().remove(0);
+            if mine == theirs {
+                break;
+            }
+            let changes = check_rows(&mut screen, &theirs, &mine);
+            screen.press("pageup pageup").press("f7 ".repeat(choice % changes).trim_end());
+            screen.press("space");
+            fake.work(&mut screen);
+        }
+        sees(&mut screen, &[SAME]);
+        prop_assert_eq!(screen.texts(), [theirs]);
+        prop_assert!(!screen.sees("changed on disk:a.rs") && !screen.sees("●:a.rs"));
+    }
+}

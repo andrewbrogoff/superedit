@@ -396,7 +396,7 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
    from the new file. Otherwise the journal is deleted. If another text was to be saved meanwhile, that is sent now, and there is a journal until
    it is answered too. If the first save did not work, the other text is not sent.
    From the moment a save is sent until the file is saved or read, no version counts as saved, because nobody knows what the file holds.
-8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts. "Save mine" is a new save that expects
+8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts, or [compare them](#comparing-with-the-file-on-disk). "Save mine" is a new save that expects
    what the file holds now, so a third version is not overwritten either.
 9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure, any other answer
    of the user and a new question about closing end that in `stop_closing`.
@@ -415,6 +415,19 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
    a save if there is one under way. So it does not matter if news is late or repeated, or says for a moment that a file is gone.
 6. `Document::file_was_read` compares. A text without unsaved edits follows the file as a single edit, which Undo takes back. Otherwise there is a
    conflict, and the user chooses.
+
+## Comparing with the file on disk
+
+1. "Compare", in the line about a conflict and in its question, calls `compare` in [`two_texts`](../crates/ui/src/two_texts.rs). It shows the same tab
+   as for [what Git says](#staging-part-of-a-file). Its `Source` tells the two apart, and there is one such tab for both.
+2. `look_at_compared` has the file read again when that tab comes to the front, and after each edit and each save. News of the file does the same as always.
+   So each answer passes through `Document::file_was_read` first, which ends the conflict once both texts are the same.
+3. The answer then goes to `compare_with`. On another thread, `compare` finds the lines that differ. It makes hunks of them, as if they came from Git, and for each
+   one the edit that brings the text of the file into the document.
+4. The view says which button was pressed, and `wished_of_disk` does it. "Take theirs" makes the edit, as typing would, so Undo works. "Use all of theirs" and
+   "Save mine" do what the answers of the question do. If the text has changed since it was compared, nothing happens, because the view is about to show another
+   one. "Save mine" names the file that was shown. If that has changed too, it is not overwritten, and the view shows the newer one.
+5. The tab goes when its document is closed or loses its place, in `leave_file`.
 
 ## Asking a language server
 
