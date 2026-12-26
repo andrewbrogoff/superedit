@@ -4,13 +4,14 @@ use crate::drawing::Row;
 use crate::editor::{Editor, caret, range_of};
 use crate::keys::GoToDefinition;
 use gpui::{
-    Context, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Task, Window, px,
+    Bounds, Context, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Task, Window,
+    point, px,
 };
 use std::{ops::Range, time::Duration};
 use text::{Motion, Selection};
 
 /// How often the text scrolls while the mouse is held beyond the edge.
-const SCROLL_INTERVAL: Duration = Duration::from_millis(30);
+pub(crate) const SCROLL_INTERVAL: Duration = Duration::from_millis(30);
 
 /// The left button is down, and a selection follows the mouse.
 pub(crate) struct Drag {
@@ -115,13 +116,9 @@ impl Editor {
     /// Scrolls faster the further the mouse is beyond the edge.
     fn scroll_while_dragging(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = &self.drag else { return };
-        let (pointer, area) = (drag.pointer, self.screen.area);
-        let beyond =
-            |place: Pixels, start: Pixels, end: Pixels| (place - end).max(px(0.0)) + (place - start).min(px(0.0));
-        let x = beyond(pointer.x, area.left(), area.right());
-        let y = beyond(pointer.y, area.top(), area.bottom());
-        if x != px(0.0) || y != px(0.0) {
-            self.scroll_by(x, y);
+        let (pointer, beyond) = (drag.pointer, beyond(drag.pointer, self.screen.area));
+        if beyond != Point::default() {
+            self.scroll_by(beyond.x, beyond.y);
             self.drag_to(pointer, cx);
         }
     }
@@ -171,4 +168,10 @@ impl Editor {
         self.select(before);
         word
     }
+}
+
+/// How far the mouse is beyond the edges of an area, to the right and downwards. That is how far to scroll while it stays there.
+pub(crate) fn beyond(pointer: Point<Pixels>, area: Bounds<Pixels>) -> Point<Pixels> {
+    let beyond = |place: Pixels, start: Pixels, end: Pixels| (place - end).max(px(0.0)) + (place - start).min(px(0.0));
+    point(beyond(pointer.x, area.left(), area.right()), beyond(pointer.y, area.top(), area.bottom()))
 }

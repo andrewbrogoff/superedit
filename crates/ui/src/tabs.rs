@@ -44,6 +44,9 @@ impl Workspace {
         if let Some(editor) = self.editor() {
             editor.update(cx, |editor, _| editor.drag = None); // Or it would go on scrolling out of sight.
         }
+        if let Some(difference) = self.difference_in_front() {
+            difference.view.update(cx, |view, _| view.end_drag()); // The same, and no button is heard there.
+        }
         self.active = index;
         self.focus_document(window, cx);
         self.tabs_scroll.scroll_to_item(index);

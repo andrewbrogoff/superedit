@@ -45,6 +45,7 @@ actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel])
 actions!(tree, [OpenFolder, CloseFolder]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
+actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
@@ -157,6 +158,10 @@ pub fn bind_keys(cx: &mut App) {
 
     bind_in(DIFFERENCES, "up", SelectAbove, cx);
     bind_in(DIFFERENCES, "down", SelectBelow, cx);
+    bind_in(DIFFERENCES, "shift-up", MarkAbove, cx);
+    bind_in(DIFFERENCES, "shift-down", MarkBelow, cx);
+    bind_in(DIFFERENCES, "secondary-a", SelectAll, cx);
+    bind_in(DIFFERENCES, "secondary-c", Copy, cx);
     bind_in(DIFFERENCES, "pageup", PageAbove, cx);
     bind_in(DIFFERENCES, "pagedown", PageBelow, cx);
     bind_in(DIFFERENCES, "left", ScrollLeft, cx);
