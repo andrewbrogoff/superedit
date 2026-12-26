@@ -66,13 +66,18 @@ impl Mark {
         Some(Self { tool: tool.into(), found: found.clone(), range: start..end })
     }
 
-    /// Moves along with some edits, which are sorted. Returns false if one of them replaced its text.
+    /// See [`follow`].
     pub fn follow(&mut self, edits: &[Edit]) -> bool {
-        let Range { start, end } = self.range;
-        // What is typed right beside a problem does not belong to it.
-        self.range = moved(start, edits, true)..moved(end, edits, false);
-        !edits.iter().any(|edit| edit.range.start <= start && end <= edit.range.end)
+        follow(&mut self.range, edits)
     }
+}
+
+/// Moves a marked part of the text along with some edits, which are sorted. Returns false if one of them replaced it.
+pub(crate) fn follow(range: &mut Range<usize>, edits: &[Edit]) -> bool {
+    let Range { start, end } = *range;
+    // What is typed right beside it does not belong to it.
+    *range = moved(start, edits, true)..moved(end, edits, false);
+    !edits.iter().any(|edit| edit.range.start <= start && end <= edit.range.end)
 }
 
 /// Where a place is after some edits, which are sorted. What is inserted right there is before it only if it `goes_behind`.

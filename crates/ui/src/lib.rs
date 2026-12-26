@@ -23,6 +23,7 @@ mod differences;
 mod document;
 mod drawing;
 mod editor;
+mod find;
 mod font;
 mod git;
 mod highlight;

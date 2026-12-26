@@ -72,6 +72,8 @@ pub struct Editor {
     pub(crate) drag: Option<Drag>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
+    /// The places with the text that the user looks for, from top to bottom.
+    pub(crate) found: Vec<Range<usize>>,
     pub(crate) breakpoints: Vec<Breakpoint>,
     pub(crate) earlier: Earlier,
     /// The state of the text that the debugged program was started with, see [`Buffer::state`].
@@ -144,6 +146,7 @@ impl Editor {
             screen: Screen::default(),
             drag: None,
             marks: Vec::new(),
+            found: Vec::new(),
             breakpoints: Vec::new(),
             earlier: Earlier::default(),
             started_with: None,
@@ -185,6 +188,7 @@ impl Editor {
                 highlighter.follow(&change);
             }
             self.marks.retain_mut(|mark| mark.follow(&change.edits));
+            self.found_follow(&change);
             self.breakpoints_follow(&change);
             self.parse(cx);
             cx.emit(Edited(change));
@@ -305,9 +309,13 @@ impl Editor {
 
     /// Puts the caret at a place that is far from where the user was.
     pub(crate) fn go_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.select(vec![caret(offset)]);
-        if self.screen.place_of(offset).is_none() {
-            self.top = f64::from(self.line_of(offset)) - LINES_ABOVE;
+        self.go_to_selection(caret(offset), cx);
+    }
+
+    pub(crate) fn go_to_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.select(vec![selection]);
+        if self.screen.place_of(selection.head).is_none() {
+            self.top = f64::from(self.line_of(selection.head)) - LINES_ABOVE;
         }
         self.moved(cx);
     }
@@ -334,6 +342,9 @@ impl Editor {
     }
 
     fn keep_one_caret(&mut self, _: &keys::KeepOneCaret, _: &mut Window, cx: &mut Context<Self>) {
+        if self.document.selections().len() == 1 {
+            cx.propagate(); // The window may have something to close.
+        }
         self.select(vec![self.lead()]);
         self.moved(cx);
     }

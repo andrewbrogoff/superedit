@@ -216,7 +216,10 @@ impl Workspace {
             let stack = stack.border_color(border).child(self.render_stack(cx));
             lists.child(stack).child(self.render_variables(cx))
         });
-        let printout = div().h_full().min_w_0().child(self.debug_panel.printout.clone());
+        let printed = div().flex_1().min_h_0().child(self.debug_panel.printout.clone());
+        let printout =
+            div().h_full().min_w_0().flex().flex_col().children(self.render_find(true, window, cx)).child(printed);
+        let printout = printout.on_action(cx.listener(Self::leave_find));
         let printout =
             if has_lists { printout.w(gpui::relative(0.36)).flex_none().border_l_1() } else { printout.flex_1() };
         let lists = lists.when(has_output, |lists| lists.child(printout.border_color(border)));
