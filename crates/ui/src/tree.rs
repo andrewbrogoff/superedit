@@ -79,6 +79,9 @@ impl Tree {
     fn arrange(&mut self) {
         self.rows.clear();
         self.add_rows(&self.root.clone(), 0);
+        if self.rows.is_empty() {
+            self.chosen = None;
+        }
     }
 
     fn add_rows(&mut self, folder: &str, depth: usize) {
@@ -299,12 +302,8 @@ impl Workspace {
             .children(self.name_field(cx))
             .when(self.tree.rows.is_empty() && self.tree.is_listed() && self.tree.input.is_none(), |tree| {
                 tree.child(div().debug_selector(|| "empty folder".into()).child("This folder is empty.")).child(
-                    crate::button::button("first file", "New file", cx).on_click(cx.listener(
-                        |workspace, _, window, cx| {
-                            workspace.tree.chosen = None;
-                            workspace.new_entry(window, cx)
-                        },
-                    )),
+                    crate::button::button("first file", "New file", cx)
+                        .on_click(cx.listener(|workspace, _, window, cx| workspace.new_entry(window, cx))),
                 )
             })
             .child(uniform_list("rows", self.tree.rows.len(), rows).flex_1().min_h_0().track_scroll(&self.tree.scroll))

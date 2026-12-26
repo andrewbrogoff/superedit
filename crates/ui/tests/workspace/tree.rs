@@ -549,8 +549,8 @@ fn naming_from_a_menu_still_means_its_own_row_after_a_late_answer() {
 }
 
 #[test]
-fn naming_a_new_file_never_falls_back_to_the_project_when_a_folder_vanishes() {
-    let fake = Fake::with_files(&[("src/a", "")]);
+fn naming_a_new_file_after_a_folder_vanishes_uses_the_project_only_if_empty() {
+    let fake = Fake::with_files(&[("src/a", ""), ("other", "")]);
     let mut screen = fake.open(&empty_folder("missing"));
     screen.click("tree:src").press("alt-insert");
     assert!(screen.sees("naming:New file in src"));
@@ -562,7 +562,11 @@ fn naming_a_new_file_never_falls_back_to_the_project_when_a_folder_vanishes() {
     fake.work(&mut screen);
     assert!(fake.read("x").is_none());
     assert!(screen.sees("notice:Choose a folder or file that is still in the list."));
-    screen.click("button:New file").press("x enter");
+    screen.click("tree:other");
+    fake.write("other", None);
+    fake.work(&mut screen);
+    assert!(screen.sees("empty folder"));
+    screen.press("alt-insert x enter");
     fake.work(&mut screen);
     assert!(screen.sees("front:x"));
 }
@@ -614,4 +618,39 @@ fn naming_a_file_after_an_existing_folder_names_the_folder_in_the_error() {
     screen.click("tree:file").press("shift-f6").type_text("src").press("enter");
     assert!(screen.sees(&format!("notice:{} already exists", path("src"))));
     assert!(moves(&fake).is_empty());
+}
+
+#[test]
+fn the_way_back_forgets_the_previous_file_at_the_new_name() {
+    let fake = Fake::with_files(&[("old", "from"), ("new", "gone"), ("other", "here")]);
+    let mut screen = fake.open(&empty_folder("way back"));
+    screen.double_click("tree:new");
+    fake.work(&mut screen);
+    screen.press("right ctrl-e").type_text("other").press("enter");
+    fake.work(&mut screen);
+    screen.click("close:new");
+    fake.write("new", None);
+    fake.work(&mut screen);
+    screen.click("tree:old").press("shift-f6").type_text("new").press("enter");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("new").as_deref(), Some("from"));
+    screen.press("ctrl-alt-left");
+    fake.work(&mut screen);
+    screen.shows("here");
+}
+
+#[test]
+fn a_late_naming_error_does_not_take_the_keyboard_back() {
+    let fake = Fake::with_files(&[("a", "a"), ("b", "b")]);
+    let mut screen = fake.open(&empty_folder("late refusal"));
+    screen.double_click("tree:a");
+    fake.work(&mut screen);
+    screen.press("alt-1 shift-f6 b enter escape");
+    fake.work(&mut screen);
+    assert_eq!(moves(&fake).len(), 1);
+    screen.type_text("1").shows("1a");
+
+    screen.press("alt-1 alt-insert b enter down");
+    fake.work(&mut screen);
+    assert!(screen.sees("keyboard:b"));
 }
