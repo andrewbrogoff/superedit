@@ -421,3 +421,63 @@ async function check(cases, changes, complete, {success = true, blocked = false,
     let output = Command::new("node").current_dir(&folder).args(["-e", script]).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
 }
+
+/// cargo-fuzz does not see into JavaScript. So each event of a real run gets lost once and comes twice once. If it tells how a test or a
+/// file has ended, the results do not add up any more, and must not count as all of them.
+#[test]
+fn a_lost_or_repeated_result_never_counts_as_a_whole_report() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-faults");
+    let write = |name: &str, text: &str| fs::write(folder.join(name), text).unwrap();
+    write("report.cjs", include_str!("../src/node_tests.cjs"));
+    fs::create_dir(folder.join("tests")).unwrap();
+    write("tests/empty.cjs", "");
+    write(
+        "tests/all.cjs",
+        r#"
+const { test, describe } = require('node:test');
+test('passes', () => {});
+test('fails', () => { throw new Error(); });
+test('skipped', { skip: 'why' }, () => {});
+test('todo', { todo: true }, () => { throw new Error(); });
+describe('suite', () => { test('same', () => {}); test('same', () => {}); });
+test('parent', async t => { await t.test('child', () => {}); });
+"#,
+    );
+    // Node hands a script after `-e` on to the tests that it starts, so this is a file.
+    write(
+        "faults.cjs",
+        r#"
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const { run } = require('node:test');
+const report = require('./report.cjs');
+async function isWhole(events) {
+    fs.writeFileSync('results', '');
+    async function* source() { yield* events; }
+    for await (const _ of report(source())) {}
+    return fs.readFileSync('results', 'utf8').endsWith('"End"\n');
+}
+(async () => {
+    const events = [];
+    for await (const event of run({ files: ['all', 'empty'].map(name => `${process.cwd()}/tests/${name}.cjs`) })) events.push(event);
+    assert.ok(await isWhole(events));
+    let results = 0;
+    for (const [at, { type, data }] of events.entries()) {
+        const isResult = /pass|fail/.test(type) && data.details.type === 'test' || type === 'test:summary' && data.file;
+        const lost = await isWhole(events.toSpliced(at, 1));
+        const twice = await isWhole(events.toSpliced(at, 0, events[at]));
+        if (isResult) {
+            results++;
+            assert.ok(!lost && !twice, JSON.stringify(events[at]));
+        }
+    }
+    assert.ok(results > 9, String(results));
+})();
+"#,
+    );
+    let output = Command::new("node").current_dir(&folder).arg("faults.cjs").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
