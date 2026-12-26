@@ -398,8 +398,9 @@ fn broken_reports() {
 fn long_reports() {
     let (child, mut interface, project) = start_backend("tests-long-reports", &json!({}), None);
     let listener = listen();
-    // The first line comes in two parts, long after each other.
-    let halves = "results.write(b'{\"Found\":')\nmeet().recv(1)\nresults.write(b' 3000}\\n')\nmeet().recv(1)\n";
+    // The first line comes in two parts, and the backend looks between them.
+    let halves =
+        "results.write(b'{\"Found\":')\nmeet().recv(1)\ntime.sleep(0.2)\nresults.write(b' 3000}\\n')\nmeet().recv(1)\n";
     let many = format!(
         "for number in range(3000):\n    {}",
         tell_test("str(number)", "'x' * (10_000 if number > 999 else 1)")
