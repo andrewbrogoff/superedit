@@ -228,7 +228,7 @@ pub enum Event {
     Tool { name: String, state: ToolState },                     // also after each recording of the "local history"
     DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
     GroupStarted { group: u32 }, GroupEnded { group: u32 },      // a process group beside the backend's own, such as that of a commit
-    TerminalSession { id: u64, leader: u32 },                    // waits for Registered, so that both processes can clean up
+    TerminalSession { id: u64, leader: u32 },                    // Unix waits for Registered, so both processes can clean up
     TerminalOutput { id: u64, bytes: Vec<u8> }, InputRefused { id: u64 },
     TerminalEnded { id: u64, code: Option<i32>, reason: String }, // once, after the last output
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
@@ -444,8 +444,14 @@ One dispatcher thread, one worker for Git, one per tool. At end of input it stop
 One file each for language, Git, debug and history requests.
 Each opened folder that is recorded has a thread of its own for that. The end of the backend does not wait for it.
 Each language server has a thread of its own. One that ended is started again for the next text or question, but not after three in a row that answered and reported nothing.
-Each terminal has a thread that never waits for the window, and one that sends its output. At most 256 KiB or 16 messages of that may be unconfirmed. Then the program waits.
-Its bytes are a list of numbers in the JSON. Base64 would be shorter, but it is another dependency, and has text that is wrong. `seq 1 2000000`, 17 MB, takes 0.8 s, and the backend grows by less than 1 MB.
+Each terminal has a worker that never waits for the window and a thread that sends its output. A Unix socket or a Windows channel wakes the worker.
+Only Unix needs registration before the shell runs. On Windows the backend first puts a private console host in a job of its own.
+At most 256 KiB or 16 output messages may be unconfirmed. Then reads pause until the window sends `Parsed`. Stop still wakes the worker.
+On Windows the host waits for a quarter of a second of quiet after shell exit. If output continues for a second and programs remain,
+the worker closes the console as on Stop, giving them a second to save. It warns that the last output may be missing.
+Neither reading limit counts time waiting for the window.
+On Unix the worker reads while ending the session, then allows up to 1 MiB more in case another session keeps the terminal open.
+Its bytes are a list of numbers in the JSON. Base64 would be shorter, but it is another dependency, and has text that is wrong. On Linux `seq 1 2000000`, 17 MB, takes 0.8 s, and the backend grows by less than 1 MB.
 One program is debugged at a time. A second start is refused, because the user may be looking at the first; `Stop` and then `Launch` start it again.
 Another folder, or the end of the backend, ends the program, also while it is still being started.
 The backend watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`

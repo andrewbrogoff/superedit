@@ -5,7 +5,7 @@
 use protocol::line::{Line, read_line};
 use protocol::{TestOutcome, TestResult};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::str::Lines;
@@ -43,9 +43,9 @@ impl Report {
 pub struct CargoTests {
     report: Report,
     built: Option<bool>,
-    programs: HashMap<String, (PathBuf, String)>,
+    programs: BTreeMap<String, (PathBuf, String)>,
     docs: HashMap<String, Option<String>>,
-    expected_docs: HashSet<String>,
+    expected_docs: BTreeSet<String>,
     current: Option<Target>,
     bytes: usize,
     cut: bool,
