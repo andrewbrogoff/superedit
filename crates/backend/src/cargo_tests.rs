@@ -10,6 +10,8 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::str::Lines;
 
+const MAX_LINE: usize = 1 << 20;
+
 /// The part that could be checked, even if another target used a different harness.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -17,8 +19,6 @@ pub struct Report {
     pub results: Vec<TestResult>,
     /// Targets without a reliable count.
     pub unchecked: Vec<String>,
-    /// Cargo said that the build failed.
-    pub build_failed: bool,
     /// The whole run, including the exit status, agrees with the results.
     pub complete: bool,
 }
@@ -53,6 +53,7 @@ struct Target {
 }
 
 /// Shows ordinary output and rendered compiler messages as they arrive. Keeps at most one target's raw report.
+/// Build records need whole lines, but once tests run even a partial line can name a hanging test.
 /// Each target stands on its own. Only [`CargoTests::finish`] can confirm the whole run.
 pub fn read(
     mut input: impl BufRead,
@@ -61,7 +62,7 @@ pub fn read(
 ) -> CargoTests {
     let mut tests = CargoTests::default();
     while tests.built.is_none() {
-        let bytes = match read_line(&mut input, 1 << 20) {
+        let bytes = match read_line(&mut input, MAX_LINE) {
             Ok(Some(Line::Whole(bytes))) => bytes,
             Ok(Some(Line::TooLong)) => {
                 tests.cut = true;
@@ -78,11 +79,9 @@ pub fn read(
         if !text.ends_with('\n') || matches!(text, std::borrow::Cow::Owned(_)) {
             tests.cut = true;
         }
-        if text.starts_with('{') {
-            let Ok(value) = serde_json::from_str::<Value>(&text) else {
-                tests.cut = true;
-                continue;
-            };
+        if text.starts_with('{')
+            && let Ok(value) = serde_json::from_str::<Value>(&text)
+        {
             match value["reason"].as_str() {
                 Some("compiler-artifact") => {
                     if tests.reserve(bytes.len()) && tests.artifact(&value).is_none() {
@@ -102,11 +101,12 @@ pub fn read(
             if tests.built != Some(true) || !tests.reserve(part.len()) {
                 break;
             }
-            line.extend_from_slice(part);
+            if line.len() <= MAX_LINE {
+                line.extend_from_slice(part);
+            }
             if part.ends_with(b"\n") {
-                match str::from_utf8(&line) {
-                    Ok(text) if line.len() <= 1 << 20 => tests.line(text, &mut completed),
-                    _ => tests.incomplete(),
+                if line.len() <= MAX_LINE {
+                    tests.line(&String::from_utf8_lossy(&line), &mut completed);
                 }
                 line.clear();
             }
@@ -114,21 +114,16 @@ pub fn read(
         show(&String::from_utf8_lossy(bytes));
     });
     if read.is_err() || !line.is_empty() || tests.cut {
-        tests.incomplete();
+        tests.cut = true;
+        if let Some(target) = tests.current.take() {
+            tests.report.unchecked.push(target.group);
+        }
     }
     tests.end_target(&mut completed);
     tests
 }
 
 impl CargoTests {
-    fn incomplete(&mut self) {
-        if let Some(target) = self.current.take() {
-            self.report.unchecked.push(target.group);
-        } else {
-            self.cut = true;
-        }
-    }
-
     // Includes all artifacts, headings and test output, even for thousands of tiny targets.
     fn reserve(&mut self, count: usize) -> bool {
         self.bytes = self.bytes.saturating_add(count);
@@ -222,7 +217,6 @@ impl CargoTests {
     /// Even if another target aborted, keep each target that gave a complete report.
     pub fn finish(mut self, exit: Option<i32>) -> Report {
         let report = &mut self.report;
-        report.build_failed = self.built == Some(false);
         if self.built == Some(true) {
             report.unchecked.extend(self.programs.into_values().map(|(_, group)| group));
             for name in self.expected_docs {

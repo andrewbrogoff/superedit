@@ -35,7 +35,8 @@ impl TestRun {
             command
                 .args(["--color", "never", "--message-format=json-render-diagnostics"])
                 .env("RUST_TEST_NOCAPTURE", "0")
-                .env("CARGO_TERM_VERBOSE", "false");
+                .env("CARGO_TERM_VERBOSE", "false")
+                .env("CARGO_TERM_QUIET", "false");
         }
         let (group, output) = Group::start(command)
             .map_err(|error| Failure::Failed(format!("{program} could not be started: {error}")))?;
@@ -62,7 +63,9 @@ impl TestRun {
                 .flatten()
                 .unwrap_or_default();
             is_over.store(true, SeqCst);
-            if let Some(tests) = tests {
+            if let Some(tests) = tests
+                && exit.is_some()
+            {
                 let report = tests.finish(exit);
                 if report.complete {
                     tell(&send, Event::Tests(vec![TestNews::End]));
@@ -71,7 +74,7 @@ impl TestRun {
                     let result = TestResult {
                         group,
                         name: String::new(),
-                        outcome: TestOutcome::Unreadable,
+                        outcome: TestOutcome::NotCounted,
                         message: "Cargo did not give a complete report for this target. See the output.".into(),
                         microseconds: 0,
                         place: None,

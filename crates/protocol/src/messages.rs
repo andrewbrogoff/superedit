@@ -748,6 +748,8 @@ pub enum TestOutcome {
     CleanupFailed,
     /// The tool cannot read the file, so nobody knows which tests are in it.
     Unreadable,
+    /// It ran, but its output does not say which tests there were.
+    NotCounted,
 }
 
 /// The program to debug.

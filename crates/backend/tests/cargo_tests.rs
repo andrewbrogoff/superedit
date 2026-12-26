@@ -4,7 +4,7 @@ mod support;
 
 use backend::cargo_tests::{Report, read};
 use proptest::prelude::*;
-use protocol::TestOutcome::*;
+use protocol::{DebugRequest, Event, Request, TestNews, TestOutcome::*, TestRunner};
 use std::io::{self, BufReader};
 use std::path::Path;
 use std::process::Command;
@@ -55,7 +55,7 @@ pub fn sample() {}
     let second = folder.join("second/src/lib.rs");
     fs::write(&second, r#"#[test] fn same() { println!("test fake ... ok"); panic!("broken"); }"#).unwrap();
     let (report, shown) = run(&folder);
-    assert!(report.complete && !report.build_failed && !report.passed(), "{report:?}\n{shown}");
+    assert!(report.complete && !report.passed(), "{report:?}\n{shown}");
     assert_eq!(report.results.len(), 8);
     let find = |group: &str, name: &str| {
         report.results.iter().find(|case| case.group == group && case.name.contains(name)).unwrap()
@@ -96,7 +96,7 @@ pub fn sample() {}
 
     fs::write(&second, "compile_error!(\"a build error\");").unwrap();
     let (report, shown) = run(&folder);
-    assert!(report.build_failed && !report.passed() && report.results.is_empty());
+    assert!(!report.complete && !report.passed() && report.results.is_empty());
     assert!(shown.contains("error: a build error") && shown.contains("src"), "{shown}");
 }
 
@@ -237,8 +237,15 @@ fn a_limit_does_not_stop_the_output() {
         read(format!("{ARTIFACT}{PASS}{long}\nlast line\n").as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(!report.complete && report.results.is_empty());
     assert!(shown.ends_with("last line\n"));
+    // The newline that puts this line over the limit comes in the next read.
+    let (heading, rows) = PASS.split_once('\n').unwrap();
+    let start = format!("{ARTIFACT}{heading}\n{long}");
+    let end = format!("\n{rows}");
+    let input = io::Read::chain(start.as_bytes(), end.as_bytes());
+    assert!(read(input, |_| {}, |_| {}).finish(Some(0)).passed());
     for (length, counted) in [(long.len() - 1, true), (long.len(), false)] {
-        let block = PASS.replace("test one", &format!("{}\ntest one", &long[..length]));
+        let row = format!("test {} ... ok", &long["test  ... ok".len()..length]);
+        let block = PASS.replace("test one ... ok", &row);
         assert_eq!(parse(&format!("{ARTIFACT}{block}"), Some(0)).complete, counted);
     }
 }
@@ -409,7 +416,6 @@ fn cargo_shows_the_whole_warning() {
 
 #[test]
 fn cargo_tells_each_target_in_order_and_captures_test_output() {
-    use protocol::{DebugRequest, Event, Request, TestNews, TestRunner};
     let folder = empty_folder("cargo-news");
     for part in ["src", "tests", ".cargo"] {
         fs::create_dir(folder.join(part)).unwrap();
@@ -455,10 +461,11 @@ fn cargo_tells_each_target_in_order_and_captures_test_output() {
     for broken in [fake, "#[test] fn last() { std::process::exit(1); }"] {
         let news = run(broken);
         assert!(
-            matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(first), TestNews::Found(1), TestNews::Result(last)] if first.name == "first" && last.name.is_empty() && last.outcome == Unreadable && last.group == "news · test last"),
+            matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(first), TestNews::Found(1), TestNews::Result(last)] if first.name == "first" && last.name.is_empty() && last.outcome == NotCounted && last.group == "news · test last"),
             "{news:?}"
         );
     }
+    fs::write(folder.join(".cargo/config.toml"), "[term]\nquiet=true").unwrap();
     let news = run("#[test] fn last() {}");
     assert!(
         matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(_), TestNews::Found(1), TestNews::Result(last), TestNews::End] if last.name == "last"),
@@ -508,4 +515,76 @@ fn a_test_name_is_shown_before_the_test_ends() {
     output.write_all(PASS.split_once(" ... ").unwrap().1.as_bytes()).unwrap();
     drop(output);
     assert!(thread.join().unwrap().passed());
+}
+
+#[test]
+fn non_json_from_a_macro_stays_visible() {
+    let text = format!("{{tokens here}}\n{ARTIFACT}{PASS}");
+    let mut shown = String::new();
+    let report = read(text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    assert!(shown.starts_with("{tokens here}\n") && report.passed(), "{shown}");
+}
+
+#[test]
+fn two_lines_in_latin_1_do_not_hide_results() {
+    let lib = ARTIFACT.replace("\"unit\"", "\"unit\",\"doctest\":true").replace("[\"test\"]", "[\"lib\"]");
+    let text = [
+        lib.as_bytes(),
+        b"running 1 test\nOl\xe1\nOl\xe1\n",
+        PASS.split_once('\n').unwrap().1.as_bytes(),
+        format!("   Doc-tests unit\n{PASS}").as_bytes(),
+    ]
+    .concat();
+    let report = read(&text[..], |_| {}, |_| {}).finish(Some(0));
+    assert!(report.passed() && report.results.len() == 2, "{report:?}");
+}
+
+fn custom_harness(stop: bool) -> Vec<TestNews> {
+    let folder = empty_folder(if stop { "cargo-stop" } else { "cargo-custom" });
+    fs::create_dir(folder.join("src")).unwrap();
+    fs::write(
+        folder.join("Cargo.toml"),
+        "[workspace]\n[package]\nname='custom'\nedition='2024'\n[lib]\nharness=false\n",
+    )
+    .unwrap();
+    fs::write(folder.join("src/lib.rs"), if stop { "fn main() { std::thread::park(); }" } else { "fn main() {}" })
+        .unwrap();
+    let (mut interface, end) = support::Interface::with_backend();
+    interface.open(&folder, true);
+    interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo))).unwrap();
+    let mut news = Vec::new();
+    let mut output = String::new();
+    loop {
+        match interface.next_news() {
+            Event::Output { text } if stop => {
+                output += &text;
+                if output.contains("Running unittests") {
+                    interface.ask(Request::Debug(DebugRequest::Stop)).unwrap();
+                    output.clear();
+                }
+            }
+            Event::Tests(items) => news.extend(items),
+            Event::DebugEnded { exit } => {
+                assert_eq!(exit, (!stop).then_some(0));
+                break;
+            }
+            _ => {}
+        }
+    }
+    interface.end(end);
+    news
+}
+
+#[test]
+fn stop_does_not_report_unfinished_targets() {
+    assert!(custom_harness(true).is_empty());
+}
+
+#[test]
+fn a_successful_custom_harness_did_not_fail() {
+    let news = custom_harness(false);
+    assert!(
+        matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(row)] if row.outcome == NotCounted && row.name.is_empty()),
+        "{news:?}"
+    );
 }
