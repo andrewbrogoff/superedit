@@ -309,9 +309,11 @@ impl Document {
         self.restart_journal();
     }
 
-    /// Makes it a new document, whatever file it belonged to. So the next save asks for a place. Returns the path that it had.
-    pub(crate) fn forget_place(&mut self) -> Option<String> {
-        let path = self.path.take()?;
+    /// Makes it a new document, whatever file it belonged to. So the next save asks for a place.
+    pub(crate) fn forget_place(&mut self) {
+        if self.path.take().is_none() {
+            return;
+        }
         self.is_new = true;
         self.base = None;
         self.conflict = None;
@@ -321,7 +323,6 @@ impl Document {
         self.outdated = false;
         self.synced = None;
         self.restart_journal();
-        Some(path)
     }
 
     /// Starts to save the current text, and returns what to send. During another save, it keeps the text until that is answered.

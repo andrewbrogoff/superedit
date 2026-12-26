@@ -477,7 +477,7 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
    a save if there is one under way. If a save was sent while the file was being read, it is read once more, because the answer may be the text from
    before the save. So it does not matter if news is late or repeated, or says for a moment that a file is gone.
 6. `Document::file_was_read` compares. A text without unsaved edits follows the file as a single edit, which Undo takes back. Otherwise there is a
-   conflict, and the user chooses.
+   conflict, and the user chooses. From then on the text never follows by itself, even if Undo makes it the saved one again, because Redo would lose the rest.
 
 ## Comparing with the file on disk
 
@@ -488,10 +488,11 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 3. The answer then goes to `compare_with`. On another thread, `compare` finds the lines that differ. It makes hunks of them, as if they came from Git, and for each
    one the edit that brings the text of the file into the document.
 4. The view says which button was pressed, and `wished_of_disk` does it. "Take theirs" makes the edit, as typing would, so Undo works. "Use all of theirs" and
-   "Save mine" do what the answers of the question do. If the text has changed since it was compared, nothing happens, because the view is about to show another
-   one. "Save mine" names the file that was shown. If that has changed too, it is not overwritten, and the view shows the newer one.
+   "Save mine" do what the answers of the question do. If the text has changed since it was compared, or `has_file` says that the file has, nothing happens,
+   because the view is about to show something else. A save names the file that was shown, so one that nobody has heard of yet is not overwritten either.
+   Ctrl+S does the same as in the document, under the same condition for the file.
 5. The tab goes when its document is closed or loses its place, in `leave_file`. It also goes when the file is too large or no text any more, because then
-   there is no whole text to take, and a save would be refused. The document comes to the front instead, and the line about it says why.
+   there is no whole text to take, and a save would be refused. Each time its document comes to the front, and a line about the file says why.
 
 ## Asking a language server
 

@@ -270,13 +270,34 @@ fn it_closes_with_its_document() {
     assert!(!screen.sees("behind:a.rs (on disk)") && !screen.sees("front:a.rs (on disk)"));
     screen.check_keyboard();
 
-    // From the view itself, with another document beside it.
-    let (_, mut screen) = (fake, compare(THEIRS, MINE).1);
+    // From the view itself, with other documents. The next one takes the place, as if the document had been in front.
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.double_click("tree:b.rs");
+    fake.work(&mut screen);
     screen.press("alt-insert ctrl-tab").click("close:a.rs").click("button:Discard");
-    sees(&mut screen, &["front:Untitled"]);
+    sees(&mut screen, &["front:b.rs", "behind:Untitled"]);
     assert!(!screen.sees("differences"));
     screen.check_keyboard();
-    screen.type_text("1").shows("1");
+    screen.type_text("1").shows("1b");
+}
+
+/// Ctrl+S does what it does in the document itself, as long as the view shows the file that would be replaced.
+#[test]
+fn the_shortcut_saves_the_text_that_is_compared() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.press("ctrl-s");
+    sees(&mut screen, &["question:Another program changed a.rs"]);
+    screen.click("button:Cancel").click("tab:a.rs");
+    fake.write("a.rs", Some("x")); // As it was opened, so the conflict is over.
+    fake.work(&mut screen);
+    screen.click("tab:a.rs (on disk)").press("ctrl-s");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), "x", "the view has still shown another file");
+    sees(&mut screen, &["row:their line 1: x"]);
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), MINE);
+    sees(&mut screen, &["front:a.rs (on disk)", SAME]);
 }
 
 /// The place of a new document can be taken. It can be compared with what is there, until the user takes another place.
@@ -458,6 +479,8 @@ fn my_text_is_not_saved_while_another_place_is_chosen() {
 #[test]
 fn the_comparison_does_not_go_along_to_another_place() {
     let (fake, mut screen) = compare_while_choosing_a_place();
+    screen.press("alt-insert").click("tab:a.rs (on disk)"); // The tab beside the comparison is another one.
+    fake.work(&mut screen);
     screen.click_during("button:Save mine", |screen| {
         screen.cx.simulate_new_path_selection(|_| Some(path("b.rs").into()));
         fake.work(screen);
@@ -466,7 +489,7 @@ fn the_comparison_does_not_go_along_to_another_place() {
     sees(&mut screen, &["front:b.rs", "name taken:b.rs"]);
     assert!(!screen.sees("differences"));
     assert_eq!([fake.read("a.rs"), fake.read("b.rs")], [Some("theirs".into()), Some("theirs".into())]);
-    assert_eq!(screen.texts(), ["1old"]);
+    assert_eq!(screen.texts(), ["1old", ""]);
     screen.check_keyboard();
 }
 
@@ -545,7 +568,8 @@ fn what_git_says_and_the_comparison_take_turns() {
     screen.press("alt-0").double_click("change:Changes:a.rs:M");
     fake.settle(&mut screen);
     sees(&mut screen, &["front:a.rs (changes)", "row:new line 1: GIT"]);
-    screen.press("ctrl-z"); // Nothing to undo there.
+    screen.press("ctrl-z ctrl-s"); // Nothing to undo or to save there.
+    assert!(!screen.sees("button:Save mine"));
     assert_eq!(screen.texts(), [MINE]);
 
     screen.click("tab:a.rs").click("button:Compare");

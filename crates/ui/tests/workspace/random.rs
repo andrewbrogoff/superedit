@@ -128,6 +128,9 @@ impl World {
         if let (Step::Press("ctrl-s"), Some(front)) = (step, front) {
             self.to_save.insert(before[&front].0.clone());
         }
+        if matches!(step, Step::Press("ctrl-s")) && self.screen.sees("differences") {
+            self.to_save.extend(self.screen.texts()); // One of them is compared.
+        }
         match step {
             Step::Type => drop(self.screen.type_text(&new)),
             Step::Press(keys) => drop(self.screen.press(keys)),

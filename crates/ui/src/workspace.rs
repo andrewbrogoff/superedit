@@ -594,7 +594,7 @@ impl Workspace {
 /// Saving.
 impl Workspace {
     pub(crate) fn save_active(&mut self, _: &Save, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(editor) = self.editor().cloned() {
+        if let Some(editor) = self.editor().cloned().or_else(|| self.compared_to_save(cx)) {
             self.save(&editor, window, cx);
         }
     }
@@ -684,11 +684,11 @@ impl Workspace {
     /// Makes a document a new one, which belongs to no file. What is known about its file stays with the file, as when a tab closes.
     fn forget_place(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_breakpoints(editor, cx);
-        let path = editor.update(cx, |editor, _| {
+        self.leave_file(editor, window, cx);
+        editor.update(cx, |editor, _| {
             editor.forget_problems();
-            editor.document.forget_place()
+            editor.document.forget_place();
         });
-        self.leave_file(path, window, cx);
         self.mark_paused_line(editor, cx);
         cx.notify();
     }
@@ -911,8 +911,7 @@ impl Workspace {
     /// Then it moves at once, because the next key can come before the next drawing.
     fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
-        let path = editor.read(cx).document.path().map(String::from);
-        self.leave_file(path, window, cx);
+        self.leave_file(editor, window, cx);
         self.editors.remove(index);
         if self.renaming.is_some() {
             self.closed_while_renaming.push(editor.clone());
@@ -932,10 +931,11 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Must be called when a file has no document any more. The backend forgets it, and nothing is left to compare it with.
-    fn leave_file(&mut self, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Must be called before a document closes or loses its place. The backend forgets the file, and nothing is left to compare it with.
+    fn leave_file(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let path = editor.read(cx).document.path().map(String::from);
         if path.as_ref().is_some_and(|path| self.is_compared(path)) {
-            self.close_difference(window, cx);
+            self.stop_comparing(window, cx);
         }
         self.tell_closed(path);
     }
