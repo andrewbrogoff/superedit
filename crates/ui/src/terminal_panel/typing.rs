@@ -50,9 +50,12 @@ fn bytes_of(key: &Keystroke) -> Option<String> {
         "f10" => numbered(21),
         "f11" => numbered(23),
         "f12" => numbered(24),
-        // With Shift it is no key of a program. Whoever wants to copy with Ctrl+Shift+C must not end it.
-        letter if key.modifiers == Modifiers::control() => match letter.as_bytes() {
-            [letter @ b'a'..=b'z'] => char::from(letter & 0x1f).into(),
+        // With Shift, a letter is no key of a program: whoever wants to copy with Ctrl+Shift+C must not end it. If a sign such as `^` needs
+        // Shift or AltGr on this keyboard, GPUI names the sign and leaves that out.
+        "space" if key.modifiers == Modifiers::control() => "\0".into(),
+        sign if key.modifiers == Modifiers::control() => match sign.as_bytes() {
+            [sign @ (b'a'..=b'z' | b'@'..=b'_')] => char::from(sign & 0x1f).into(),
+            b"/" => "\x1f".into(),
             _ => return None,
         },
         _ => return None,
@@ -82,6 +85,7 @@ impl EntityInputHandler for Workspace {
         window: &mut Window,
         _: &mut Context<Self>,
     ) {
+        self.user_acted(); // Input methods write without a key.
         self.terminals.composing = 0;
         // The shell can have ended since the window was drawn.
         if !text.is_empty() && self.terminals.takes_keys(window) {
@@ -97,6 +101,7 @@ impl EntityInputHandler for Workspace {
         _: &mut Window,
         _: &mut Context<Self>,
     ) {
+        self.user_acted();
         self.terminals.composing = text.encode_utf16().count();
     }
 

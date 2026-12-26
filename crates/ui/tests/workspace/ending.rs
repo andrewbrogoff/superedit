@@ -192,6 +192,17 @@ fn a_backend_that_is_stuck_does_not_keep_the_window_open() {
     assert_eq!(story.checks().len(), 3);
 }
 
+/// The answer about one tab says nothing about the others.
+#[test]
+fn the_window_does_not_wait_for_the_check_of_a_tab() {
+    let mut story = Story::new();
+    story.fake.state().is_stuck = true;
+    assert!(!story.close(Some("button:Close bash 2")) && !story.close(None));
+    story.screen.wait(2000).click("button:End anyway");
+    assert!(!story.screen.is_open());
+    assert_eq!(story.checks(), [vec![story.shells[1]], story.shells.to_vec()]);
+}
+
 /// Closing twice asks once. The first question gives way to the second one.
 #[test]
 fn quitting_twice_asks_about_the_same() {
@@ -219,17 +230,15 @@ fn unsaved_text_comes_first_and_stays_until_the_window_closes() {
     story.screen.click("button:Save");
     assert!(story.work() && story.screen.sees("question:End node in bash?"));
     assert_eq!(story.fake.read("a").unwrap(), "1text");
-    story.screen.click("button:Cancel").type_text("2");
-    story.fake.work(&mut story.screen);
-    story.screen.press("ctrl-s");
+    story.screen.click("button:Cancel").press("ctrl-s");
     assert!(!story.work() && story.screen.is_open(), "a later save closes nothing");
 
-    story.screen.type_text("3");
+    story.screen.type_text("2");
     assert!(story.close(None));
     story.screen.click("button:Discard");
     assert!(story.work());
     story.screen.click("button:End");
-    assert!(!story.screen.is_open() && story.fake.read("a").unwrap() == "12text");
+    assert!(!story.screen.is_open() && story.fake.read("a").unwrap() == "1text");
 }
 
 /// The user goes on writing while the backend takes its time.

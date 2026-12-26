@@ -4,7 +4,7 @@ use crate::fake::{FOLDER, Fake, Repo, path};
 use crate::picture::{Glyph, ICON, Picture};
 use crate::screen::{Screen, empty_folder, on_this_system};
 use crate::themes::Window;
-use gpui::{Bounds, EntityInputHandler, Keystroke, Pixels, Point, Rgba, point, px, size};
+use gpui::{Bounds, EntityInputHandler, Keystroke, Modifiers, OperatingSystem, Pixels, Point, Rgba, point, px, size};
 use protocol::{ChangeKind, Event, Failure, FileStatus, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -207,6 +207,27 @@ fn each_tab_has_its_own_shell_and_name() {
     story.screen.type_text("1").shows("1text");
 }
 
+/// Closing the first of three tabs, and then the one in the middle, which is in front.
+#[test]
+fn the_tab_in_front_stays_there_until_it_is_closed() {
+    let (mut story, _) = Story::with_shell();
+    let others = [2, 3].map(|_| {
+        story.screen.click("button:New terminal");
+        story.answer(started())
+    });
+    story.screen.press("ctrl-shift-tab");
+    story.close("bash");
+    story.screen.type_text("2");
+    assert!(story.sees("terminal front:bash 2") && story.sees("terminal behind:bash 3"));
+    story.screen.click("button:New terminal");
+    story.answer(started());
+    story.screen.press("ctrl-tab ctrl-tab");
+    story.close("bash 3");
+    story.screen.type_text("4");
+    assert!(story.sees("terminal front:bash") && story.sees("terminal behind:bash 2"));
+    assert_eq!(others.map(|id| story.typed(id)), ["2", ""]);
+}
+
 #[test]
 fn there_are_at_most_eight() {
     let mut story = Story::new();
@@ -267,7 +288,7 @@ fn a_shell_that_cannot_start_says_why_and_can_be_tried_again() {
     let why = format!("terminal says:No shell could start in {FOLDER}: SHELL must give the full path to a shell");
     // As the real backend does after each start.
     story.say(Event::TerminalEnded { id: failed, code: None, reason: "something else".into() });
-    assert!(story.sees(&why));
+    assert!(story.sees(&why) && story.screen.tab_names().contains(&"shell (failed)".into()));
     story.screen.type_text("lost").click("button:Retry");
     assert!(!story.sees(&why));
     let id = story.answer(started());
@@ -299,6 +320,7 @@ fn the_end_of_a_shell_is_told_and_another_one_can_start_there() {
         let (mut story, old) = Story::with_shell();
         story.say(Event::TerminalEnded { id: old, code, reason: reason.into() });
         assert!(story.sees(&format!("terminal says:{said}")), "{said}");
+        assert!(story.screen.tab_names().contains(&"bash (ended)".into()));
         story.screen.type_text("lost").press("enter");
         assert_eq!(story.typed(old), "");
         // The keys of the window work again.
@@ -307,6 +329,7 @@ fn the_end_of_a_shell_is_told_and_another_one_can_start_there() {
         story.screen.click("button:Start again");
         let new = story.answer(started());
         assert!(story.sees("terminal front:bash") && !story.sees(&format!("terminal says:{said}")));
+        assert!(story.screen.tab_names().contains(&"bash".into()));
         story.screen.type_text("x");
         assert_eq!(story.typed(new), "x");
     }
@@ -337,7 +360,7 @@ fn after_the_end_of_the_backend_nothing_starts_by_itself() {
 }
 
 /// What each key sends, as `infocmp -x xterm-256color` lists it.
-const KEYS: [(&str, &str); 47] = [
+const KEYS: [(&str, &str); 56] = [
     ("enter", "\r"),
     ("tab", "\t"),
     ("shift-tab", "\x1b[Z"),
@@ -377,7 +400,16 @@ const KEYS: [(&str, &str); 47] = [
     ("ctrl-s", "\x13"),
     ("ctrl-w", "\x17"),
     ("ctrl-z", "\x1a"),
+    ("ctrl-@", "\0"),
+    ("ctrl-[", "\x1b"),
+    ("ctrl-\\", "\x1c"),
+    ("ctrl-]", "\x1d"),
+    ("ctrl-^", "\x1e"),
+    ("ctrl-_", "\x1f"),
+    ("ctrl-/", "\x1f"),
+    ("ctrl-space", "\0"),
     ("ctrl-1", ""),
+    ("ctrl-.", ""),
     ("ctrl-shift-c", ""),
     ("alt-right", ""),
     ("cmd-c", ""),
@@ -417,6 +449,43 @@ fn the_keys_of_the_panels_work_in_a_terminal_and_the_panels_share_a_place() {
     assert_eq!(story.typed(id), "x");
 }
 
+/// On a Mac, Cmd never belongs to a program, so there the shortcut of the documents can close a terminal too.
+#[test]
+fn a_key_closes_the_terminal_and_not_the_document() {
+    for (os, close) in [(OperatingSystem::Linux, "ctrl-shift-w"), (OperatingSystem::Mac, "cmd-w")] {
+        let fake = Fake::with_files(&[("a", TEXT)]);
+        let mut screen = Screen::on(os, fake.connect(), &empty_folder("terminals"));
+        screen.open_folder(FOLDER);
+        fake.work(&mut screen);
+        screen.click("button:Trust");
+        screen.double_click("tree:a");
+        fake.work(&mut screen);
+        screen.click("button:Terminal");
+        let id = fake.terminals()[0];
+        fake.respond(id, started());
+        screen.cx.run_until_parked();
+        if os == OperatingSystem::Mac {
+            screen.press_exactly("cmd-e");
+            assert!(screen.sees("picker"), "the other shortcuts are still for the window");
+            screen.press_exactly("escape");
+            screen.click("terminal front:bash");
+        }
+        let place = screen.place("button:Close bash").unwrap();
+        screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+        screen.wait(600);
+        let shown = if os == OperatingSystem::Mac { "Cmd+W" } else { "Ctrl+Shift+W" };
+        assert!(screen.sees(&format!("tooltip:Close bash ({shown})")));
+        fake.state().programs = vec![(id, "node".into())];
+        screen.press_exactly(close);
+        fake.work(&mut screen);
+        assert!(screen.sees("question:End node in bash?"));
+        screen.click("button:End");
+        assert!(!screen.sees("lower panel") && screen.sees("front:a"));
+        assert_eq!(fake.told(id).last(), Some(&TerminalAction::Stop));
+        assert!(!fake.told(id).iter().any(|action| matches!(action, TerminalAction::Input(_))));
+    }
+}
+
 /// Keys that are meant for a shell must not end up in the document.
 #[test]
 fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types() {
@@ -438,11 +507,13 @@ fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types()
     assert_eq!(story.typed(id), "ls");
     assert!(!story.sees("output") && story.screen.pressed().contains(&"Terminal".into()));
     // The message waits, also while the user goes from one terminal to another.
-    story.screen.press_exactly("ctrl-shift-t");
+    story.screen.click("button:New terminal");
     assert!(!story.sees("output") && story.sees("terminal says:The shell is starting…"));
     story.answer(started());
     story.screen.press("ctrl-tab").click("terminal behind:bash 2");
     assert!(!story.sees("output") && story.sees("terminal front:bash 2"));
+    story.close("bash 2");
+    assert!(!story.sees("output") && story.sees("terminal front:bash"));
     story.screen.press("alt-1");
     assert!(story.sees("output says:a hook says no") && !story.sees("terminal"));
     assert!(!story.screen.pressed().contains(&"Terminal".into()));
@@ -510,6 +581,22 @@ fn a_terminal_has_as_many_whole_cells_as_there_is_room_for() {
     story.until("7 rows", |story| story.sizes(first).last().unwrap().1 == 7);
 }
 
+/// The name of the project is at the end of its path, so three dots stand for the start.
+#[test]
+fn a_folder_without_room_keeps_its_end() {
+    let mut shown = String::new();
+    for length in (90..150).step_by(3) {
+        let glyphs = Drawn::with_shell(&"x".repeat(length)).window.picture().glyphs;
+        if let Some(dots) = glyphs.iter().find(|glyph| glyph.character == '…') {
+            let is_behind = |glyph: &&Glyph| glyph.place.y == dots.place.y && glyph.place.x > dots.place.x;
+            shown = glyphs.iter().filter(is_behind).map(|glyph| glyph.character).collect();
+            break;
+        }
+    }
+    let shown = shown.trim_end_matches(['×', ICON]);
+    assert!(!shown.is_empty() && FOLDER.ends_with(shown), "{shown}");
+}
+
 #[test]
 fn a_screen_reader_hears_the_name_and_the_text() {
     let (mut story, _) = Story::with_shell();
@@ -565,11 +652,15 @@ fn number(colour: impl Into<Rgba>) -> u32 {
 
 impl Drawn {
     fn new() -> Self {
+        Self::with_shell("/usr/bin/bash")
+    }
+
+    fn with_shell(shell: &str) -> Self {
         let mut window = Window::open(Choice { theme: ThemeName::Slate, mode: Mode::Dark });
         window.trust();
         window.press("alt-7");
         let id = window.fake.terminals()[0];
-        window.fake.respond(id, started());
+        window.fake.respond(id, Ok(Response::TerminalStarted { shell: shell.into() }));
         window.settle();
         Self { window, id }
     }
@@ -776,6 +867,124 @@ fn lines_meet_those_in_the_next_cell() {
     }
 }
 
+/// The signs that go up, down, left and right, by their names in Unicode: with a light, a heavy and a double line.
+const SIDES: [[&str; 3]; 4] = [
+    ["│└┕┘┙├┝┟┢┤┥┧┪┴┵┶┷┼┽┾┿╁╅╆╈╘╛╞╡╧╪╵╽", "┃┖┗┚┛┞┠┡┣┦┨┩┫┸┹┺┻╀╂╃╄╇╉╊╋╹╿", "║╙╚╜╝╟╠╢╣╨╩╫╬"],
+    ["│┌┍┐┑├┝┞┡┤┥┦┩┬┭┮┯┼┽┾┿╀╃╄╇╒╕╞╡╤╪╷╿", "┃┎┏┒┓┟┠┢┣┧┨┪┫┰┱┲┳╁╂╅╆╈╉╊╋╻╽", "║╓╔╖╗╟╠╢╣╥╦╫╬"],
+    ["─┐┒┘┚┤┦┧┨┬┮┰┲┴┶┸┺┼┾╀╁╂╄╆╊╖╜╢╥╨╫╴╼", "━┑┓┙┛┥┩┪┫┭┯┱┳┵┷┹┻┽┿╃╅╇╈╉╋╸╾", "═╕╗╛╝╡╣╤╦╧╩╪╬"],
+    ["─┌┎└┖├┞┟┠┬┭┰┱┴┵┸┹┼┽╀╁╂╃╅╉╓╙╟╥╨╫╶╾", "━┍┏┕┗┝┡┢┣┮┯┲┳┶┷┺┻┾┿╄╆╇╈╊╋╺╼", "═╒╔╘╚╞╠╤╦╧╩╪╬"],
+];
+
+/// Every line reaches the side of its cell in the same places as the next sign goes on from there.
+#[test]
+fn lines_of_every_kind_go_on_in_the_next_cell() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    let round_or_not_whole = "┄┅┆┇┈┉┊┋╌╍╎╏╭╮╯╰╱╲╳";
+    for sign in ('─'..='╿').filter(|sign| !round_or_not_whole.contains(*sign)) {
+        let shown = drawn.print(&format!("\x1b[?25l\r\n {sign}"));
+        assert_eq!(shown.letters(), [], "no font draws {sign}");
+        let (lines, cell) = (shown.boxes_in(colour), cells(1, 1, 1));
+        for (side, kinds) in SIDES.iter().enumerate() {
+            // In half pixels from the middle, which is what this screen has.
+            let is_painted = |across: i32| {
+                let across = px(across as f32 / 2.0 + 0.25);
+                let place = match side {
+                    0 => point(cell.center().x + across, cell.top() + px(0.6)),
+                    1 => point(cell.center().x + across, cell.bottom() - px(0.6)),
+                    2 => point(cell.left() + px(0.6), cell.center().y + across),
+                    _ => point(cell.right() - px(0.6), cell.center().y + across),
+                };
+                lines.iter().any(|line| line.contains(&place))
+            };
+            let across: Vec<_> = (-6..6).filter(|across| is_painted(*across)).collect();
+            let first = across.first().copied().unwrap_or(0);
+            let places: Vec<_> = across.iter().map(|place| place - first).collect();
+            let expected: &[i32] = match kinds.iter().position(|kind| kind.contains(sign)) {
+                None => &[],
+                Some(0) => &[0, 1],
+                Some(1) => &[0, 1, 2, 3],
+                _ => &[0, 1, 4, 5],
+            };
+            assert_eq!(places, expected, "{sign} at side {side}");
+        }
+    }
+}
+
+/// The nine squares in the middle of a cell, each as large as a light line is thick. Two double lines leave their own middle free.
+#[test]
+fn double_lines_meet_in_the_middle() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    for (sign, middle) in [
+        ('╔', ["###", "#  ", "# #"]),
+        ('╝', ["# #", "  #", "###"]),
+        ('╠', ["# #", "#  ", "# #"]),
+        ('╦', ["###", "   ", "# #"]),
+        ('╬', ["# #", "   ", "# #"]),
+        ('╒', [" ##", " # ", " ##"]),
+        ('╜', ["# #", "###", "   "]),
+        ('╡', ["## ", " # ", "## "]),
+        ('╤', ["###", "   ", "###"]),
+        ('╥', ["   ", "###", "# #"]),
+        ('╟', ["# #", "# #", "# #"]),
+        ('╪', ["###", " # ", "###"]),
+        ('╫', ["# #", "###", "# #"]),
+        ('╆', [" # ", "###", "###"]),
+    ] {
+        let shown = drawn.print(&format!("\x1b[?25l\r\n {sign}"));
+        let lines = shown.boxes_in(colour);
+        // The middle of a cell can be half a pixel beside the middle of the line.
+        let places = middle.map(|row| row.chars().map(|square| square == '#').collect::<Vec<_>>());
+        let is_so = |x: f32, y: f32| {
+            places.iter().zip([-1.0, 0.0, 1.0]).all(|(row, down)| {
+                row.iter().zip([-1.0, 0.0, 1.0]).all(|(filled, right)| {
+                    let place = cells(1, 1, 1).center() + point(px(right + x), px(down + y));
+                    lines.iter().any(|line| line.contains(&place)) == *filled
+                })
+            })
+        };
+        assert!(
+            [-0.25, 0.0, 0.25].into_iter().any(|x| [-0.25, 0.0, 0.25].into_iter().any(|y| is_so(x, y))),
+            "{sign}: {lines:?}"
+        );
+    }
+}
+
+/// The square where two lines form a corner is filled, also for thick ones.
+#[test]
+fn corners_are_whole() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    for sign in "┌┏╔┘┛╝".chars() {
+        let lines = drawn.print(&format!("\x1b[?25l\r\n {sign}")).boxes_in(colour);
+        let whole = lines.iter().copied().reduce(|one, other| one.union(&other)).unwrap();
+        let inside = point(px(0.1), px(0.1));
+        let corner = if "┌┏╔".contains(sign) { whole.origin + inside } else { whole.bottom_right() - inside };
+        assert!(lines.iter().any(|line| line.contains(&corner)), "{sign}: {lines:?}");
+    }
+}
+
+/// The gaps are as wide where two cells meet as inside one.
+#[test]
+fn a_line_of_dashes_goes_on_in_the_next_cell() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    for (sign, count) in "╌╍┄┅┈┉╎╏┆┇┊┋".chars().zip([2, 2, 3, 3, 4, 4].into_iter().cycle()) {
+        let is_level = "╌╍┄┅┈┉".contains(sign);
+        let shown = drawn.print(&format!("\x1b[?25l{sign}{}{sign}", if is_level { "" } else { "\x1b[2;1H" }));
+        assert_eq!(shown.letters(), [], "no font draws {sign}");
+        let dashes = shown.boxes_in(colour);
+        assert_eq!(dashes.len(), 2 * count, "{sign}");
+        let whole = if is_level { CELL.width } else { CELL.height };
+        for (number, dash) in dashes.iter().enumerate() {
+            let centre = if is_level { dash.center().x } else { dash.center().y };
+            let expected = whole * ((number as f32 + 0.5) / count as f32);
+            assert!((centre - expected).abs() < px(0.6), "{sign}: {dashes:?}");
+        }
+    }
+}
+
 #[test]
 fn round_corners_go_to_two_sides() {
     let mut drawn = Drawn::new();
@@ -789,6 +998,17 @@ fn round_corners_go_to_two_sides() {
         assert!(has(x, 0.5) && has(0.5, y), "{corner} {:?}", shown.corners);
         assert!(!has(1.0 - x, 0.5) && !has(0.5, 1.0 - y), "{corner} {:?}", shown.corners);
         assert_eq!(shown.letters(), []);
+    }
+    for (diagonal, ends) in [('╱', [[0.0, 1.0], [1.0, 0.0]]), ('╲', [[0.0, 0.0], [1.0, 1.0]])] {
+        for sign in [diagonal, '╳'] {
+            let shown = drawn.print(&format!("\x1b[?25l\r\n {sign}"));
+            for [x, y] in ends {
+                let end = cells(1, 1, 1).origin + point(CELL.width * x, CELL.height * y);
+                let is_near = |corner: &Point<Pixels>| (corner.x - end.x).abs() + (corner.y - end.y).abs() < px(1.5);
+                assert!(shown.corners.iter().any(is_near), "{sign} {:?}", shown.corners);
+            }
+            assert_eq!(shown.letters(), []);
+        }
     }
 }
 

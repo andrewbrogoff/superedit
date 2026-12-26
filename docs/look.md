@@ -60,7 +60,8 @@ From top to bottom:
   In a narrow window, the names in the bar give way to the result.
 - **Terminal**, which is not offered on Windows yet, starts the user's shell in the open folder when it is opened for the first time, and asks for trust in the folder before that. Nothing else starts one:
   not a restart of superedit, and not one of its second process. Each shell has a tab, `bash`, `bash 2` and so on, at most eight, and "+" opens another one.
-  The folder is at the right. While a shell starts, there is "Stop". If it cannot, the panel says why, with "Retry". When it has ended, the last picture stays, with the exit code and "Start again".
+  The folder is at the right. While a shell starts, there is "Stop". If it cannot, the panel says why, with "Retry". When it has ended, the last picture stays, with the exit code and "Start again",
+  and its tab says `bash (ended)`.
   Closing the last tab closes the panel.
   If closing a tab or superedit would end a program there, the user is asked once, with each program and its tab: "End cargo in bash and node in bash 2?" Cancel is chosen.
   A shell that waits for a command closes at once, also with the helpers of its prompt. Unsaved files are asked about first, and none is given up before the window really closes.
@@ -102,6 +103,7 @@ Rules for all of it:
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
 | Changes, Debug, Problems, Terminal | Alt+0, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+5, Cmd+6, Cmd+7 | panels |
 | New terminal, while the terminal has the focus | Ctrl+Shift+T | Ctrl+Shift+T | terminal |
+| Close the terminal, while it has the focus | Ctrl+Shift+W | Cmd+W | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
@@ -135,8 +137,9 @@ Rules for all of it:
 | Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
 | Go to a line | Ctrl+G | Cmd+L | go to file |
 
-- A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new terminal,
+- A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
   Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
+  On a Mac, no program gets a key with Cmd, so Cmd+S and Cmd+E are still about the document.
   Known limits: Alt with a key, paste, the mouse and scrolling back do nothing there yet, and text that an input method has not committed is not shown.
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if

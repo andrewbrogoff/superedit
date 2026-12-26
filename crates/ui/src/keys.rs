@@ -50,7 +50,7 @@ actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBe
 actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
-actions!(terminal, [TerminalPanel, NewTerminal]);
+actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
@@ -333,6 +333,8 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(context, "ctrl-shift-tab", PreviousTab, cx);
     }
     bind_in(TERMINAL, "ctrl-shift-t", NewTerminal, cx);
+    // This comes after Cmd+W for the document, so it wins inside the panel.
+    bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-w" } else { "ctrl-shift-w" }, CloseTerminal, cx);
     bind_in(TERMINAL, "shift-escape", HidePanel, cx);
     bind_in(WORKSPACE, "shift-f10", RunAllTests, cx);
     bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);
@@ -380,6 +382,9 @@ fn bind(key: &str, action: impl Action, cx: &mut App) {
 }
 
 fn bind_in(context: &str, key: &str, action: impl Action, cx: &mut App) {
+    // No program in a terminal gets a key with Cmd, so the window keeps those.
+    let is_with_cmd = cx.platform_info().is_mac() && (key.starts_with("cmd-") || key.starts_with("secondary-"));
+    let context = if context == WORKSPACE && is_with_cmd { &format!("{WORKSPACE} || {TERMINAL}") } else { context };
     let context = gpui::KeyBindingContextPredicate::parse(context).expect("the tables hold only valid names");
     let binding = KeyBinding::load(key, Box::new(action), Some(context.into()), false, None, cx);
     cx.bind_keys([binding.expect("the tables hold only valid keys")]);

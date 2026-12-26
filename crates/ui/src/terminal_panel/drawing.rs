@@ -11,8 +11,8 @@ use crate::terminal::{Cursor, CursorShape, Picture, Run, Style, possible};
 use crate::theme::{cell_colours, theme};
 use crate::workspace::Workspace;
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Context, ElementInputHandler, FontWeight, IntoElement, PathBuilder, Pixels,
-    Point, Styled, TextStyleRefinement, Window, canvas, fill, outline, point, px, rgb, size,
+    Along, App, Axis, BorderStyle, Bounds, ContentMask, Context, ElementInputHandler, FontWeight, IntoElement,
+    PathBuilder, Pixels, Point, Styled, TextStyleRefinement, Window, canvas, fill, outline, point, px, rgb, size,
 };
 use protocol::TerminalSize;
 use std::sync::Arc;
@@ -178,11 +178,19 @@ fn width(run: &Run) -> usize {
     run.text.chars().filter_map(UnicodeWidthChar::width).sum()
 }
 
-// The lines that go from the middle of a cell to one of its sides.
-const UP: &str = "│└┘├┤┴┼╵╰╯";
-const DOWN: &str = "│┌┐├┤┬┼╷╭╮";
-const LEFT: &str = "─┐┘┤┬┴┼╴╮╯";
-const RIGHT: &str = "─┌└├┬┴┼╶╭╰";
+/// The lines and corners from U+2500 to U+257F. Each digit is the line from the middle to one side, which are up, down, left and right:
+/// 0 is none, 1 light, 2 heavy and 3 double. The three diagonals have none of them.
+#[rustfmt::skip]
+const LINES: [u16; 128] = [
+    0x0011, 0x0022, 0x1100, 0x2200, 0x0011, 0x0022, 0x1100, 0x2200, 0x0011, 0x0022, 0x1100, 0x2200, 0x0101, 0x0102, 0x0201, 0x0202,
+    0x0110, 0x0120, 0x0210, 0x0220, 0x1001, 0x1002, 0x2001, 0x2002, 0x1010, 0x1020, 0x2010, 0x2020, 0x1101, 0x1102, 0x2101, 0x1201,
+    0x2201, 0x2102, 0x1202, 0x2202, 0x1110, 0x1120, 0x2110, 0x1210, 0x2210, 0x2120, 0x1220, 0x2220, 0x0111, 0x0121, 0x0112, 0x0122,
+    0x0211, 0x0221, 0x0212, 0x0222, 0x1011, 0x1021, 0x1012, 0x1022, 0x2011, 0x2021, 0x2012, 0x2022, 0x1111, 0x1121, 0x1112, 0x1122,
+    0x2111, 0x1211, 0x2211, 0x2121, 0x2112, 0x1221, 0x1212, 0x2122, 0x1222, 0x2221, 0x2212, 0x2222, 0x0011, 0x0022, 0x1100, 0x2200,
+    0x0033, 0x3300, 0x0103, 0x0301, 0x0303, 0x0130, 0x0310, 0x0330, 0x1003, 0x3001, 0x3003, 0x1030, 0x3010, 0x3030, 0x1103, 0x3301,
+    0x3303, 0x1130, 0x3310, 0x3330, 0x0133, 0x0311, 0x0333, 0x1033, 0x3011, 0x3033, 0x1133, 0x3311, 0x3333, 0x0101, 0x0110, 0x1010,
+    0x1001, 0x0000, 0x0000, 0x0000, 0x0010, 0x1000, 0x0001, 0x0100, 0x0020, 0x2000, 0x0002, 0x0200, 0x0012, 0x1200, 0x0021, 0x2100,
+];
 
 /// Paints a character that must touch its neighbours. Returns whether it is one.
 fn paint_shape(sign: &str, cell: Bounds<Pixels>, colour: u32, window: &mut Window) -> bool {
@@ -201,12 +209,14 @@ fn paint_shape(sign: &str, cell: Bounds<Pixels>, colour: u32, window: &mut Windo
         paint_arrow(character, cell, colour, window);
         return true;
     }
-    let goes = [UP, DOWN, LEFT, RIGHT].map(|characters| characters.contains(character));
-    if goes.contains(&true) {
-        paint_lines(goes, "╭╮╰╯".contains(character), cell, colour, window);
-        return true;
+    let Some(lines) = (character as usize).checked_sub(0x2500).and_then(|index| LINES.get(index)) else { return false };
+    let lines = [12, 8, 4, 0].map(|shift| lines >> shift & 0xf);
+    match character {
+        '╭'..='╰' => paint_round_corner(lines, cell, colour, window),
+        '╱'..='╳' => paint_diagonals(character, cell, colour, window),
+        _ => paint_lines(lines, dashes(character), cell, colour, window),
     }
-    false
+    true
 }
 
 /// The parts of the cell that a block character fills, in eighths from its upper left corner, and how strongly.
@@ -248,33 +258,99 @@ fn paint_arrow(character: char, cell: Bounds<Pixels>, colour: u32, window: &mut 
     window.paint_path(path.build().expect("three points make a path"), rgb(colour));
 }
 
-/// Paints light lines from the middle of the cell to its upper, lower, left and right side, or a round corner between two of them.
-fn paint_lines(goes: [bool; 4], is_round: bool, cell: Bounds<Pixels>, colour: u32, window: &mut Window) {
-    let [up, down, left, right] = goes;
+/// The square in the middle of a cell that a light line fills.
+fn middle(cell: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
     let thick = on_screen(px(1.0), window);
-    let first = (cell.center() - point(thick, thick) / 2.0).map(|start| on_screen(start, window));
-    let last = first + point(thick, thick);
-    if !is_round {
-        let vertical = Bounds::from_corners(
-            point(first.x, if up { cell.top() } else { first.y }),
-            point(last.x, if down { cell.bottom() } else { last.y }),
-        );
-        let level = Bounds::from_corners(
-            point(if left { cell.left() } else { first.x }, first.y),
-            point(if right { cell.right() } else { last.x }, last.y),
-        );
-        for line in [vertical, level] {
-            window.paint_quad(fill(line, rgb(colour)));
-        }
-        return;
+    let start = (cell.center() - point(thick, thick) / 2.0).map(|start| on_screen(start, window));
+    Bounds::new(start, size(thick, thick))
+}
+
+/// In how many pieces a line is, which is 1 for most.
+fn dashes(character: char) -> u8 {
+    match character {
+        '╌'..='╏' => 2,
+        '┄'..='┇' => 3,
+        '┈'..='┋' => 4,
+        _ => 1,
     }
-    let middle = first + point(thick / 2.0, thick / 2.0);
-    let end = point(if left { cell.left() } else { cell.right() }, middle.y);
+}
+
+const DOUBLE: u16 = 3;
+
+/// Where a line has its edges, counted in light lines from the start of a light one. A double line has the room of one between its two.
+fn edges(line: u16) -> &'static [[f32; 2]] {
+    match line {
+        0 => &[],
+        1 => &[[0.0, 1.0]],
+        2 => &[[-0.5, 1.5]],
+        _ => &[[-1.0, 0.0], [1.0, 2.0]],
+    }
+}
+
+/// Where a line that comes from a side of the cell ends in the middle, counted as in [`edges`]. A smaller number is further from that side.
+///
+/// `beside` are the lines that cross there. If this is one of the two of a double line, the first of them is the one that it meets first.
+fn end_of(is_double: bool, beside: [u16; 2], goes_on: bool) -> f32 {
+    let stops_early = if is_double { beside[0] == DOUBLE } else { beside == [DOUBLE; 2] && !goes_on };
+    match beside.into_iter().max() {
+        _ if stops_early => 1.0,
+        Some(DOUBLE) => -1.0,
+        Some(2) => -0.5,
+        _ => 0.0,
+    }
+}
+
+/// Paints lines from the sides of the cell to its middle, so that they meet there and in the next cell.
+fn paint_lines([up, down, left, right]: [u16; 4], dashes: u8, cell: Bounds<Pixels>, colour: u32, window: &mut Window) {
+    let middle = middle(cell, window);
+    let thick = middle.size.width;
+    for (axis, sides, beside) in
+        [(Axis::Horizontal, [left, right], [up, down]), (Axis::Vertical, [up, down], [left, right])]
+    {
+        let [start, centre, end] = [cell.origin, middle.origin, cell.bottom_right()].map(|place| place.along(axis));
+        let mut paint = |from: Pixels, to: Pixels, edges: [f32; 2]| {
+            let [near, far] = edges.map(|edge| on_screen(middle.origin.along(axis.invert()) + thick * edge, window));
+            let corner = |along, across| point(across, across).apply_along(axis, |_| along);
+            window.paint_quad(fill(Bounds::from_corners(corner(from, near), corner(to, far)), rgb(colour)));
+        };
+        if dashes > 1 {
+            let at = |dash: u8, part: f32| start + (end - start) * ((f32::from(dash) + part) / f32::from(dashes));
+            for edges in edges(sides[0]) {
+                (0..dashes).for_each(|dash| paint(at(dash, 0.2), at(dash, 0.8), *edges));
+            }
+            continue;
+        }
+        for (side, line) in sides.into_iter().enumerate() {
+            for (number, edges) in edges(line).iter().enumerate() {
+                let inner = end_of(line == DOUBLE, [beside[number], beside[1 - number]], sides[1 - side] > 0);
+                match side {
+                    0 => paint(start, centre + thick * (1.0 - inner), *edges),
+                    _ => paint(centre + thick * inner, end, *edges),
+                }
+            }
+        }
+    }
+}
+
+fn paint_round_corner([up, _, left, _]: [u16; 4], cell: Bounds<Pixels>, colour: u32, window: &mut Window) {
+    let middle = middle(cell, window);
+    let (thick, middle) = (middle.size.width, middle.center());
+    let end = point(if left > 0 { cell.left() } else { cell.right() }, middle.y);
     let radius = (end.x - middle.x).abs();
-    let turn = middle.y + if up { -radius } else { radius };
+    let turn = middle.y + if up > 0 { -radius } else { radius };
     let mut path = PathBuilder::stroke(thick);
-    path.move_to(point(middle.x, if up { cell.top() } else { cell.bottom() }));
+    path.move_to(point(middle.x, if up > 0 { cell.top() } else { cell.bottom() }));
     path.line_to(point(middle.x, turn));
     path.curve_to(end, middle);
     window.paint_path(path.build().expect("a corner has points"), rgb(colour));
+}
+
+fn paint_diagonals(character: char, cell: Bounds<Pixels>, colour: u32, window: &mut Window) {
+    let ends = [(cell.bottom_left(), cell.top_right(), '╲'), (cell.origin, cell.bottom_right(), '╱')];
+    for (start, end, _) in ends.into_iter().filter(|(.., other)| character != *other) {
+        let mut path = PathBuilder::stroke(px(1.0));
+        path.move_to(start);
+        path.line_to(end);
+        window.paint_path(path.build().expect("a line has points"), rgb(colour));
+    }
 }
