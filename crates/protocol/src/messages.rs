@@ -139,8 +139,8 @@ pub enum Response {
     },
     /// A commit was stopped by [`Request::StopCommit`].
     CommitStopped {
-        /// Whether it was made all the same, because it can also be the hook after a commit that hangs. `None` if nobody can tell,
-        /// because the last commit is neither the one before nor surely ours.
+        /// Whether there is a new commit all the same, because it can also be the hook after a commit that hangs. `None` if nobody can
+        /// tell, because the last commit is neither the one before nor surely ours.
         made: Option<bool>,
         /// The end of what Git and the hooks have printed.
         said: String,

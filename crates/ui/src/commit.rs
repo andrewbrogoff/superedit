@@ -215,7 +215,7 @@ impl Workspace {
     fn commit_was_stopped(&mut self, made: Option<bool>, said: &str, cx: &mut Context<Self>) {
         let title = match made {
             Some(true) => "The commit was made, and what ran after it was stopped",
-            Some(false) => "The commit was stopped and not made",
+            Some(false) => "The commit was stopped, and there is no new one",
             None => "The commit was stopped, but maybe too late",
         };
         self.show_output(title, if said.is_empty() { "Nothing was printed." } else { said }, cx);

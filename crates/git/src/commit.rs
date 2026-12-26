@@ -63,8 +63,8 @@ impl Repo {
         }
     }
 
-    /// Whether a commit was made before it was stopped, because the hook after a commit can hang too. `None` if nobody can tell: an
-    /// agent may have made a commit meanwhile, or switched the branch.
+    /// Whether there is a new commit, because the hook after a commit can hang too. `None` if nobody can tell whether it is ours: an agent
+    /// may have made one meanwhile, or switched the branch.
     fn was_made(&self, message: &str, before: &Head) -> Option<bool> {
         let now = self.head().ok()?;
         if now == *before {
@@ -82,7 +82,9 @@ impl Repo {
         // Git tidies up the spaces, and a hook can add lines at the end.
         let mut its_words = its_message.split_whitespace();
         let is_ours = message.split_whitespace().all(|word| its_words.next() == Some(word));
-        (is_next && is_ours).then_some(true)
+        // A commit of ours takes all that is staged. An agent can commit only some files, with the same message.
+        let has_all = self.staged(&now.1, &["--raw"]).ok()?.is_empty();
+        (is_next && is_ours && has_all).then_some(true)
     }
 }
 

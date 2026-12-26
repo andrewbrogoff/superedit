@@ -356,23 +356,28 @@ fn a_program_that_a_hook_has_set_free_does_not_hold_up_the_stop() {
 fn nobody_claims_to_know_about_a_stopped_commit_if_the_branch_has_changed() {
     isolated("", &[], |sandbox| {
         sandbox.commit("file", "old\n");
+        let old = sandbox.git(&["write-tree"]);
+        let old = str::from_utf8(&old).unwrap().trim();
+        sandbox.write("file", "mine\n");
+        sandbox.apply_file("file", Side::Unstaged);
         let tree = sandbox.git(&["write-tree"]);
         let tree = str::from_utf8(&tree).unwrap().trim();
         let same = |parents: &[&str]| {
             let new = sandbox.git(&[&["commit-tree", "-m", "my message"], parents, &[tree]].concat());
             String::from_utf8(new).unwrap().trim().to_owned()
         };
-        // All of these have the same message as ours: a first commit, the last but one, and two that follow the last one, one of them
-        // on another branch and one as a merge into something else.
+        // All of these have the same message and files as ours: a first commit, the last but one, and two that follow the last one, one of
+        // them on another branch and one as a merge into something else.
         let first = same(&[]);
         sandbox.git(&["update-ref", "HEAD", &same(&["-p", "HEAD"])]);
-        sandbox.git(&["commit", "--quiet", "--allow-empty", "--message=later"]);
+        sandbox.commit("file", "later\n");
         sandbox.git(&["update-ref", "refs/heads/ahead", &same(&["-p", "HEAD"])]);
         let merge = same(&["-p", "HEAD~", "-p", "HEAD"]);
         sandbox.write("file", "mine\n");
         sandbox.apply_file("file", Side::Unstaged);
         for agent in [
-            "git update-ref HEAD $(git commit-tree -p HEAD -m agent HEAD^{tree})",
+            &format!("git update-ref HEAD $(git commit-tree -p HEAD -m agent {tree})"),
+            &format!("git update-ref HEAD $(git commit-tree -p HEAD -m 'my message' {old})"),
             "git update-ref HEAD HEAD~",
             "git symbolic-ref HEAD refs/heads/other; git update-ref HEAD main",
             "git symbolic-ref HEAD refs/heads/ahead",

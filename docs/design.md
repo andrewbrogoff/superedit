@@ -365,7 +365,7 @@ impl Repo {
   five seconds. SIGINT is what Ctrl+C sends: pre-commit and lint-staged then bring back the unstaged changes that they have put away, but not after SIGTERM. What a shell starts with `&`
   ignores SIGINT, so a hook that leaves such a program behind takes all five seconds. A program with a session of its own (`setsid`) is not in the group and goes on. Windows ends its
   job at once. The hook after a commit can hang too. So we look afterwards: the same branch and last commit mean that there is no new one. If the branch is the same, and its
-  last commit has the old one as its first parent and starts with our message, that is ours. For anything else nobody knows, because agents commit and switch branches meanwhile.
+  last commit has the old one as its first parent, starts with our message and has all that is staged, that is ours. For anything else nobody knows, because agents commit and switch branches meanwhile.
   Git and the hooks write into one pipe, which is always read, and only the last MiB is kept. A stop in the moment in which Git makes a lock can leave an empty `index.lock` or
   `HEAD.lock` behind, as Ctrl+C can (5 of 400 stops within the first 40 ms). On Windows, where Git cannot tidy up, any lock that it holds then stays. Git names the file the next time.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between

@@ -522,7 +522,9 @@ fn stop() -> (Fake, Screen) {
 fn a_commit_can_be_stopped_and_the_message_stays() {
     let (fake, mut screen) = stop();
     fake.stop_commit(Some(false), "linting…", &mut screen);
-    assert!(screen.sees("output:The commit was stopped and not made") && screen.sees("output says:linting…"));
+    assert!(
+        screen.sees("output:The commit was stopped, and there is no new one") && screen.sees("output says:linting…")
+    );
     assert!(commits(&fake).is_empty() && !screen.sees("button:Dismiss"));
     message(&mut screen, "message");
     // The next one is a new one.

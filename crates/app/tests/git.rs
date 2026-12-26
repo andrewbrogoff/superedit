@@ -245,7 +245,7 @@ fn a_hook_that_hangs_is_stopped() {
     let started = project.folder.join("started");
     window.until("the hook", |_| started.exists());
     window.sees("button:Stop the commit").click("button:Stop the commit");
-    window.sees("output:The commit was stopped and not made");
+    window.sees("output:The commit was stopped, and there is no new one");
     assert!(window.0.sees("output says:checking") && window.0.sees("commit message:Stopped"));
     assert_eq!(project.git(&["log", "--format=%s"]).trim(), "first");
     window.0.kill();
