@@ -228,15 +228,15 @@ impl Dispatcher {
                 let tell = move |event| drop(send.send(ToUi::Event(event)));
                 self.git.run(id, move || git::run(&folder, request, &stop, &tell));
             }
-            #[cfg(unix)]
+            #[cfg_attr(windows, expect(unused_variables, reason = "there is no terminal yet"))]
             Request::StartTerminal { size } => {
-                if let Err(failure) = self.terminals.start(id, folder, size, self.send.clone()) {
+                #[cfg(unix)]
+                let started = self.terminals.start(id, folder, size, self.send.clone());
+                #[cfg(windows)]
+                let started: Result<(), _> = Err(Failure::Unsupported("There is no terminal on Windows yet.".into()));
+                if let Err(failure) = started {
                     self.files.run(id, || Err(failure));
                 }
-            }
-            #[cfg(windows)]
-            Request::StartTerminal { .. } => {
-                self.files.run(id, || Err(Failure::Unsupported("There is no terminal on Windows yet.".into())));
             }
             Request::Debug(request) => self.debug.send(Some((id, folder, request))).expect(WORKER_CRASHED),
             Request::Language { at, ask } => {
