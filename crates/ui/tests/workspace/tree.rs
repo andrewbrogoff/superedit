@@ -551,6 +551,54 @@ fn naming_from_a_menu_still_means_its_own_row_after_a_late_answer() {
 }
 
 #[test]
+fn the_menu_asks_for_the_name_of_what_it_makes() {
+    let fake = Fake::with_files(&[("src/a", "")]);
+    let mut screen = fake.open(&empty_folder("menu"));
+    for (choice, question) in [("New file", "naming:New file in src"), ("New folder", "naming:New folder in src")] {
+        let place = screen.place("tree:src").unwrap();
+        screen.cx.simulate_mouse_down(place, MouseButton::Right, Modifiers::none());
+        screen.cx.simulate_mouse_up(place, MouseButton::Right, Modifiers::none());
+        screen.click(&format!("command:{choice}"));
+        assert!(screen.sees(question), "{choice}");
+        screen.press("escape");
+    }
+}
+
+#[test]
+fn a_new_name_can_lead_through_other_folders_of_the_project() {
+    let fake = Fake::with_files(&[("src/a", "")]);
+    let mut screen = fake.open(&empty_folder("dots"));
+    for (name, made) in [("./b", "src/b"), ("../c", "c"), (".././src/../d", "d")] {
+        screen.click("tree:src").press("alt-insert");
+        assert!(screen.sees("hint:File or folder/"));
+        screen.type_text(name);
+        assert!(!screen.sees("hint:File or folder/"));
+        screen.press("enter");
+        fake.work(&mut screen);
+        assert!(fake.read(made).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn a_file_that_is_being_opened_is_not_made_again() {
+    let fake = Fake::with_files(&[("a", "")]);
+    let mut screen = fake.open(&empty_folder("being opened"));
+    screen.double_click("tree:a").press("alt-insert").type_text("a").press("enter");
+    assert!(screen.sees(&format!("notice:{} is being opened in another tab", path("a"))));
+}
+
+/// A new file gets its tab even if the user has gone on in the meantime. A folder has none.
+#[test]
+fn a_new_folder_is_never_read_like_a_file() {
+    let fake = Fake::with_files(&[("src/a", "")]);
+    let mut screen = fake.open(&empty_folder("new folder"));
+    screen.press("alt-insert b / enter").click("tree:src");
+    fake.work(&mut screen);
+    let reads = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::ReadFile { .. }, .. });
+    assert!(!fake.state().received.iter().any(reads));
+}
+
+#[test]
 fn naming_a_new_file_after_a_folder_vanishes_uses_the_project_only_if_empty() {
     let fake = Fake::with_files(&[("src/a", ""), ("other", "")]);
     let mut screen = fake.open(&empty_folder("missing"));

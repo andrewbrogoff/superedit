@@ -60,6 +60,16 @@ fn nothing_was_changed(fake: &Fake, screen: &mut Screen, reason: &str) {
     assert!(screen.sees(&line), "{line}");
 }
 
+#[test]
+fn a_file_gets_no_new_name_while_a_name_in_the_code_changes() {
+    let (fake, mut screen) = open();
+    ask(&fake, &mut screen, "size");
+    screen.click("tree:c.py").press("shift-f6 d enter");
+    assert!(screen.sees("notice:Wait for the last rename to finish."));
+    fake.work(&mut screen);
+    assert!(fake.read("c.py").is_some());
+}
+
 /// Shift is often still held after a capital letter.
 #[test]
 fn enter_confirms_the_name_also_with_shift() {
