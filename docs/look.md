@@ -187,7 +187,7 @@ There are three themes, each dark and light:
 - If a program puts letters on a colour and the theme has chosen one of the two, the contrast is at least 4.5 or the letters change: to the background of the theme
   or the colour of its caret, whichever can be read better. On a few colours from 16 on, the better one has only about 4.
   The first 16 are about equally bright, so on each other the letters always change: there, all of them have one colour.
-- Colours from 16 on and exact ones stay as the program wants them, on each other and on the background of the theme.
+- Colours from 16 on and exact ones stay as the program wants them, on each other and on the background of the theme. If that is reversed, the background becomes the letters, and these change if they cannot be read.
 - Dim letters go up to a third of the way to what is behind them, and those of the theme only as far as they are easy to read. Reverse swaps the two colours.
 - Bold letters have the same colour in Geist Mono Bold, because on plain text a stronger colour could not be seen. Code is never bold.
 

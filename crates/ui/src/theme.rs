@@ -363,7 +363,9 @@ pub fn cell_colours(letters: CellColour, behind: CellColour, dim: bool, reverse:
         CellColour::Exact(colour) => colour,
     };
     let is_exact = |wanted| matches!(wanted, CellColour::Numbered(16..) | CellColour::Exact(_));
-    let is_ours = !is_exact(letters) || matches!(behind, CellColour::Numbered(..16));
+    // On its own background, the theme lets a program have its way. Reversed, that background becomes the letters.
+    let is_ours =
+        !is_exact(letters) || matches!(behind, CellColour::Numbered(..16)) || reverse && behind == CellColour::Default;
 
     let (mut letters, mut behind) = (colour(letters, theme.text), colour(behind, theme.background));
     if reverse {

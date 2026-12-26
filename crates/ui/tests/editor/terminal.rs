@@ -81,6 +81,11 @@ fn letters_of_the_theme_can_be_read_on_every_other_background() {
                 assert!(contrast >= 3.9, "{contrast} for {letters:?} on {behind}");
             }
         }
+        // `git diff` can do this: the background of the theme becomes the letters.
+        for behind in (16..=255).map(Numbered).chain([Exact(0xffffff), Exact(0x000000)]) {
+            let contrast = contrast_of(draw(behind, Default, false, true));
+            assert!(contrast >= 3.9, "{contrast} on {behind:?}");
+        }
         // The other way around it is the program's colour that gives way.
         assert!(contrast_of(draw(Exact(0x808080), Numbered(4), false, false)) >= 4.5);
         assert!(contrast_of(draw(Numbered(4), Exact(0x808080), false, true)) >= 3.9);
@@ -118,6 +123,7 @@ fn dim_letters_are_fainter() {
             assert!(dim < normal, "{letters:?}");
         }
         assert_eq!(draw(Exact(0xffffff), Exact(0x000000), true, false), (0xafafaf, 0x000000));
+        assert_eq!(draw(Exact(0x000000), Exact(0xffffff), true, true), (0xafafaf, 0x000000));
         assert_eq!(draw(Exact(0x102030), Exact(0x102030), true, false), (0x102030, 0x102030));
     });
 }

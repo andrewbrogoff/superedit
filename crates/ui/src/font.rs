@@ -1,8 +1,8 @@
 //! The fonts that are part of the program.
 //!
 //! Code is shown in Geist Mono by Vercel, so it looks the same on every system. Its bold face is for the terminal, which comes next. Both
-//! files come unchanged from version 1.10.0 of <https://github.com/vercel/geist-font>. Characters that they lack, such as most of Greek,
-//! come from a font of the system.
+//! files are unchanged from the tag <https://github.com/vercel/geist-font/tree/v1.10.0>; the archive of that release has others. Characters
+//! that they lack, such as most of Greek, come from a font of the system.
 //!
 //! On Linux, emoji and signs such as `⚠` do not. There GPUI takes them from the system's font for coloured emoji, and on some systems, such
 //! as Fedora, it cannot draw that one and leaves a gap. So they come from `signs.ttf`, a copy of Noto Emoji, in one colour. `signs.py` makes it.
