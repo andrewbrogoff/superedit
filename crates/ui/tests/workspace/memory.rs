@@ -101,9 +101,11 @@ fn check(text: &str, is_right: impl AsyncFnOnce(Fake, AnyWindowHandle, &mut Asyn
     Screen::open(fake.connect(), &state_dir, FOLDER).press("tab").press_button();
     let result = Rc::new(Cell::new(false));
     let found = result.clone();
-    gpui_platform::application().run(move |cx| {
+    let platform = gpui_platform::current_platform(false);
+    let fonts = platform.text_system();
+    gpui::Application::with_platform(platform).run(move |cx| {
         ui::bind_keys(cx);
-        ui::load_fonts(cx);
+        ui::load_fonts(fonts, cx);
         let connect = fake.connect();
         let window = cx.open_window(WindowOptions::default(), move |window, cx| {
             cx.new(|cx| {

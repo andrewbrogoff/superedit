@@ -11,7 +11,7 @@ mod roles;
 mod superedit;
 mod typist;
 
-use protocol::{Event, Request, Response, ToBackend, ToUi, frame};
+use protocol::{Event, GitRequest, Request, Response, Side as Staged, ToBackend, ToUi, frame};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -44,6 +44,7 @@ fn run_tests() {
         ("nothing_is_left_of_a_debugged_python_program", python_debugger),
         ("nothing_is_left_of_a_debugged_native_program", native_debugger),
         ("nothing_is_left_of_a_debugged_javascript_program", javascript_debugger),
+        ("nothing_is_left_of_a_hook_that_hangs", hanging_hook),
         ("a_slow_interface_gets_everything_and_memory_stays_small", slow_interface),
         ("an_interface_that_never_reads_can_still_leave", never_reads),
         ("the_backend_ends_when_it_is_told_to", told_to_end),
@@ -56,6 +57,7 @@ fn run_tests() {
     if cfg!(unix) {
         tests.push(("a_new_backend_starts_while_the_old_tools_get_time_to_end", new_backend_at_once));
         tests.push(("a_frozen_backend_is_killed", frozen_backend));
+        tests.push(("what_a_hook_has_left_in_the_background_goes_on", background_of_a_hook));
         tests.push(("a_group_is_left_alone_after_its_debugged_program_has_ended", ended_program));
         tests.push((
             "a_frozen_backend_is_killed_even_if_the_interface_leaves_at_once",
@@ -66,6 +68,8 @@ fn run_tests() {
     if cfg!(target_os = "linux") {
         tests.push(("a_backend_can_be_started_after_an_update_deleted_the_program", updated_program));
     }
+    #[cfg(unix)]
+    tests.push(("a_hook_can_tidy_up_when_the_interface_leaves", hook_that_tidies_up_at_the_end));
     #[cfg(unix)]
     tests.push(("a_stranger_is_left_alone_even_if_the_interface_is_busy", stranger_and_busy_interface));
     // All at once. A failure ends the program with an error when the scope ends.
@@ -273,6 +277,98 @@ fn debugger(name: &str) {
         }
         kill_and_check(side, superedit, programs.into())
     });
+}
+
+/// Commits a file with a hook that runs this script. In it, `$tool` starts this program as a tool.
+fn commit_with_hook(name: &str, script: &str) -> Superedit {
+    let folder = empty_folder(name);
+    let git = |arguments: &[&str]| {
+        let mut git = Command::new("git");
+        without_settings(&mut git, &folder);
+        assert!(git.current_dir(&folder).args(arguments).status().unwrap().success(), "git {arguments:?} failed");
+    };
+    git(&["init", "--quiet"]);
+    let hook = folder.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let program = env::current_exe().unwrap().to_str().unwrap().replace('\\', "/");
+    fs::write(&hook, format!("#!/bin/sh\ntool=\"{program}\"\n{script}\n")).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::write(folder.join("file"), "text").unwrap();
+
+    let mut superedit = Superedit::prepare();
+    superedit.run_with("interface", &folder, "", |command| without_settings(command, &folder));
+    let path = |path: &Path| path.to_str().unwrap().to_owned();
+    superedit.ask(Request::OpenFolder { path: path(&folder), trusted: true }).unwrap();
+    let paths = vec![path(&folder.join("file"))];
+    superedit.ask(Request::Git(GitRequest::ApplyFiles { paths, side: Staged::Unstaged, solved: false })).unwrap();
+    let Ok(Response::Status { stamp: seen, .. }) = superedit.ask(Request::Git(GitRequest::Status)) else {
+        panic!("no status")
+    };
+    superedit.request(Request::Git(GitRequest::Commit { message: "message".into(), seen }));
+    superedit
+}
+
+/// Lets Git see neither the settings of the person who runs the tests nor the repository around the folder.
+fn without_settings(command: &mut Command, folder: &Path) {
+    for (name, _) in env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) {
+        command.env_remove(name);
+    }
+    command.env("GIT_CONFIG_GLOBAL", folder.join("no-settings")).env("GIT_CONFIG_NOSYSTEM", "1");
+    command.env("GIT_CEILING_DIRECTORIES", folder.parent().unwrap());
+    for name in ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"] {
+        command.env(name, "test");
+    }
+}
+
+/// The hook starts a program, which starts another one. All of them are in the group of Git, and not in that of the backend.
+fn hanging_hook() {
+    let start = |name: &str| {
+        let mut superedit = commit_with_hook(&format!("hook-{name}"), "\"$tool\" tool stubborn");
+        let hook = ["stubborn", "child-of-stubborn"].map(|name| superedit.meet(name));
+        (superedit, hook)
+    };
+    kill_each_side(|side| {
+        let (superedit, hook) = start(&format!("{side:?}"));
+        kill_and_check(side, superedit, hook.into())
+    });
+
+    let (mut superedit, hook) = start("stop");
+    superedit.request(Request::StopCommit);
+    hook.into_iter().for_each(Witness::wait_until_gone);
+    let is_stopped = |message: &ToUi| {
+        matches!(message, ToUi::Response { result: Ok(Response::CommitStopped { made: Some(false), .. }), .. })
+    };
+    while !is_stopped(&superedit.next_message()) {}
+    superedit.end();
+}
+
+/// It gets the signal of Ctrl+C before anything is killed, so it can bring back what it has put away.
+#[cfg(unix)]
+fn hook_that_tidies_up_at_the_end() {
+    let superedit = commit_with_hook("hook-tidy", "trap 'echo > tidy; exit 1' INT\necho > started\nsleep 60");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("processes/hook-tidy");
+    let start = Instant::now();
+    while !folder.join("started").exists() {
+        assert!(start.elapsed() < PATIENCE, "the hook never started");
+        thread::sleep(Duration::from_millis(5));
+    }
+    superedit.end();
+    assert!(folder.join("tidy").exists());
+}
+
+/// The commit is over, so nobody can know any more whose group it is.
+fn background_of_a_hook() {
+    let script = "\"$tool\" tool background < /dev/null > /dev/null 2>&1 &";
+    let mut superedit = commit_with_hook("hook-background", script);
+    let mut background = superedit.meet("background");
+    superedit.wait_for(|event| matches!(event, Event::GroupEnded { .. }));
+    let backend = superedit.meet("backend");
+    backend.kill();
+    superedit.wait_for_end_of_backend();
+    backend.wait_until_gone();
+    assert!(background.is_there());
+    superedit.end();
 }
 
 /// The backend sends far more than the interface takes.

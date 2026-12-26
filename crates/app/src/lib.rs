@@ -4,15 +4,18 @@
 //! files and outside tools. This crate starts the second one and makes sure that nothing is left when either of them ends,
 //! even if it is killed.
 //!
-//! - `main.rs` reads the arguments and starts one of the two.
+//! - `main.rs` reads the arguments and starts one of the two, or the server for agents.
 //! - `startup.rs` finds out which folder to open and where to keep unsaved text.
 //! - `connection.rs` is the interface's side: it starts a backend and carries the messages.
 //! - `cleanup.rs` is the backend's side, and what both sides need to end the programs that are left.
+//! - `mcp.rs` answers a program that runs an AI agent. It has no window and no backend.
 
 mod cleanup;
 mod connection;
+mod mcp;
 mod startup;
 
 pub use cleanup::{Output, run_backend};
 pub use connection::{connect, finish_cleanup};
+pub use mcp::serve_agent;
 pub use startup::{folder_to_open, state_folder};

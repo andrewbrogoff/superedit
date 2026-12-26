@@ -1,16 +1,17 @@
 //! Buttons. All are made here, so that each has a name for screen readers, is reached with Tab, shows when the keyboard is on it, and
 //! leaves the keyboard where it is when it is clicked.
 //!
-//! GPUI knows by the `id` of a button whether it is still the same one in the next frame. So it must not depend on what can change,
-//! such as the text. Otherwise the button would lose the keyboard.
+//! GPUI knows by the `id` of a button whether it is still the same one in the next frame. So it must not depend on what can change
+//! while the button stays, such as the text on it. Otherwise the button would lose the keyboard.
 
 use crate::font::window_font;
 use crate::keys;
 use crate::theme::theme;
 use gpui::{
-    Action, AnyView, App, Context, Div, ElementId, MouseButton, Render, Role, SharedString, Stateful, Window, div,
-    prelude::*, px, rgb, transparent_black,
+    Action, AnyView, App, ClickEvent, Context, Div, ElementId, MouseButton, MouseDownEvent, Render, Role, SharedString,
+    Stateful, Window, div, prelude::*, px, rgb, transparent_black,
 };
+use std::fmt::Display;
 
 /// A button with a text on it.
 pub(crate) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
@@ -24,6 +25,31 @@ pub(crate) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, c
         .bg(rgb(theme.button))
         .hover(|button| button.bg(rgb(theme.chosen)))
         .child(label)
+}
+
+/// The id for a line of a list that can change while the user clicks. GPUI takes a press and a release for a click if both hit the same
+/// id. So it says what the line shows, and not only where it is. Otherwise the click would do something to a line that nobody chose.
+pub(crate) fn line_id(index: usize, shows: impl Display) -> ElementId {
+    ElementId::Name(format!("{index} {shows}").into())
+}
+
+/// What the first press of a double click hit. Until the second one, another line can come under the mouse, and nobody chose that one.
+#[derive(Default)]
+pub(crate) struct DoubleClick(String);
+
+impl DoubleClick {
+    /// Must be called when the button goes down on a line. `line` says what it shows.
+    pub fn press(&mut self, line: &str, event: &MouseDownEvent) {
+        // The system counts on, so the third of some quick clicks begins a second double click.
+        if !event.click_count.is_multiple_of(2) {
+            self.0 = line.into();
+        }
+    }
+
+    /// Whether a click on a line is the second one there.
+    pub fn is_over(&self, line: &str, event: &ClickEvent) -> bool {
+        event.click_count().is_multiple_of(2) && self.0 == line
+    }
 }
 
 /// Gives something its background: one colour if it is chosen, else another one under the mouse. That one says what a click would

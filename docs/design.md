@@ -13,7 +13,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Editor | One window, one folder, lazy file tree, new file, tabs, mouse and keyboard editing, multiple cursors, clipboard, input methods, atomic save, syntax highlighting |
 | Look and feel | A window and shortcuts that are familiar from other IDEs, three themes of our own, find in the file, go to a file by its name. See [look.md](look.md) |
 | Backend | Second process for files, watching and tools; restart without losing text |
-| Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig. Python also gets the problems that Ruff finds, and nothing else from it |
+| Languages | Diagnostics, completion, go to definition, rename, reformat. Python, JavaScript, Rust, C/C++, Zig. Python also gets the problems that Ruff finds, and is reformatted by it |
 | Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
@@ -22,6 +22,9 @@ terminal, searching the contents of a project, colour themes made by the user, c
 line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
+A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
+Of a larger file, only the first 8 MiB are shown, and they cannot be changed or saved.
+To show all of it, the text would have to come in parts and only where the user looks, and the search and the line numbers would need the parts that are not there.
 Of a long line, only the part in view is laid out. Where that part is, the widths of all letters and words before it tell, each measured once: with the
 places of 8 million letters from the text system, one key would take seconds. In the commit message, whose lines are wrapped, and in a diff, a line is drawn
 up to 10,000 characters and then marked as cut off.
@@ -52,18 +55,26 @@ up to 10,000 characters and then marked as cut off.
 ## 3. Processes and text safety
 
 One binary. `superedit` runs the interface and starts `superedit --backend`, talking over stdin and stdout.
+`superedit mcp` is a process of its own for one AI agent, without a window. It speaks the Model Context Protocol, version 2025-11-25, over stdin and stdout.
 
 **The interface process owns every buffer, its undo history and its selections. The backend never holds the only copy of anything.**
 
 | Failure | Why no text is lost |
 | --- | --- |
 | Backend dies | Buffers are untouched. The interface restarts it, reopens the folder and resends current text. Unanswered requests fail visibly, except saves, which are retried |
-| Interface dies | Each accepted edit goes to a thread that appends it to that document's journal. While the disk works, it is in the kernel within 50 ms. While the disk is stuck, what was typed since then and in the 50 ms before can be lost, and a line in the window says so within three seconds |
+| Interface dies | Each accepted edit goes to a thread that appends it to that document's journal. While the disk works, it is in the kernel within 50 ms. While the disk is stuck, what was typed since then and in the 50 ms before can be lost, and a line in the window says so within three seconds. If more than 32 MiB of changes come at once, what found no room is written up to two seconds later |
 | Power loss | A thread calls `fsync` on changed journals about once a second. This is a target, not a promise: a slow disk can take longer |
 
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
 after a restart sends the same thing. A second Ctrl+S keeps its own snapshot, which is sent once the first save has worked.
 Saving is idempotent. File-change events for that document wait for the answer, so our own save is never mistaken for an outside change.
+The backend saves on a thread of its own, one file after the other, so a save never waits for reading, watching or Git.
+If a save was sent while the file was being read, what was read counts for nothing, and the file is read again.
+After a second without an answer, a line says that saving takes long. A save that failed gives the reason and offers "Retry" and "Save as".
+
+**State folder.** The answers about trust, the theme and the commit messages are small files that all windows share. A thread of its own writes
+them, each as a new file that then takes the old one's name. Windows take turns with a lock on a separate file, because the lock on a file that
+is replaced would go away with it. If a disk is slow, only the newest of the commit messages that wait is written.
 
 **Journal.** One file per dirty document: a header (open folder, path, base stamp, base text), then one JSON line per `Change`, holding all its edits.
 It is a small crate of its own, so that its tests and its fuzz target need not build the interface.
@@ -71,7 +82,7 @@ It is a small crate of its own, so that its tests and its fuzz target need not b
 - A line is written with `write_all`, ending in a newline. Recovery replays complete lines and stops at the first incomplete one.
 - **Typing never waits for the disk.** One thread writes all journals. The interface sends it orders to create, append, replace, delete and let go, which it carries out one after the other.
   So a journal is unlocked only after everything of it is written. Syncing has a thread of its own, because nothing that is typed may wait behind it.
-- What waits has a limit of 32 MiB for all documents together: the whole text of three of the largest and hours of typing. A change that does not fit is left out, and the journal then needs the whole text. It gets that with the next edit for which there is room.
+- What waits has a limit of 32 MiB for all documents together: the whole text of three of the largest and hours of typing. A change that does not fit is left out, and the journal then needs the whole text. It gets that with the next edit for which there is room. A change larger than 8 MiB, such as Undo of a paste over a whole large text, is replaced by the whole text at once.
 - The interface looks at its journals every two seconds. One that has failed or left something out starts again from the whole text once the disk has done what was still waiting. An order that is not done after a second counts as an error too.
 - When the window closes or the program quits, it does the same once more, and waits up to five seconds for what is still to be written. A sleeping drive is mostly awake by then. After that the program ends, and a disk that is still stuck does not get the rest.
 - After `Saved`, the journal is deleted only if the buffer is clean. Otherwise it is atomically replaced by one based on the current text and new stamp:
@@ -116,6 +127,7 @@ impl Buffer {
     pub fn line_count(&self) -> usize;
     pub fn line(&self, index: usize) -> Option<String>;          // without its ending
     pub fn text(&self) -> String;
+    pub fn text_later(&self) -> impl FnOnce() -> String + Send;  // copies it on another thread
     pub fn slice(&self, range: Range<usize>) -> Option<String>;
     pub fn point(&self, offset: usize) -> Option<Point>;
     pub fn offset(&self, point: Point) -> Option<usize>;         // clamps past line end; None inside a surrogate pair
@@ -135,6 +147,17 @@ impl Buffer {
     pub fn mark_saved(&mut self, state: u64);        // the state of an older text than the current one leaves the buffer dirty
     pub fn is_dirty(&self) -> bool;                  // by history position, so undoing to the saved state is clean
 }
+
+pub struct Query { pub text: String, pub case: bool, pub words: bool, pub regex: bool }
+impl Pattern {                                       // looks at each line by itself, and is too slow for the interface to wait for
+    pub fn new(query: &Query) -> Result<Self, String>;           // the reason is for the user
+    pub fn find(&self, text: &str, is_wanted: &impl Fn() -> bool) -> impl Iterator<Item = Range<usize>>; // ends early if not
+    /// The edits that replace all matches or only one, and their number. None if the text would get larger than `most`.
+    /// One edit may replace several matches and what is between them, but none of the `kept` places, such as a caret.
+    pub fn replacements(
+        &self, text: &str, only: Option<&Range<usize>>, with: &str, most: usize, kept: &[usize],
+    ) -> Option<(Vec<Edit>, usize)>;
+}
 ```
 
 The resulting size is checked before any text is copied. `removed` is what undo restores, and gives tree-sitter the old end position.
@@ -152,11 +175,13 @@ pub enum ToBackend { Sync(Snapshot), Close { path: String }, Request { id: u64, 
 pub enum Request {
     OpenFolder { path: String, trusted: bool },
     ReadDir { path: String }, ReadFile { path: String },
+    ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest),
+    StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
-pub enum LanguageAsk { Complete, Definition, Rename { name: String } }
+pub enum LanguageAsk { Complete, Definition, Rename { name: String }, Format { tab: u32, spaces: bool } }
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
@@ -174,10 +199,11 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Done, Entries(Vec<Entry>), Paths { more: bool }, File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
+    CommitStopped { made: Option<bool>, said: String },          // made: also true if the hook after the commit hung. None: nobody can tell
     LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
@@ -185,11 +211,14 @@ pub enum Response {
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
+    ChangesMissed,                                               // look at every open file and folder again
+    Paths { id: u64, paths: Vec<String> },                       // a part of the answer to ListFiles, at most 256 KiB
     GitChanged,                                                  // ask again: branch, last commit or staging area
     // Replaces what this tool found in the file. `version` is the newest text of the open document that the tool has reported on.
     Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },
     Tool { name: String, state: ToolState },
     DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
+    GroupStarted { group: u32 }, GroupEnded { group: u32 },      // a process group beside the backend's own, such as that of a commit
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
     Stopped { thread: i64, reason: String }, Output { text: String }, DebugEnded { exit: Option<i32> },
 }
@@ -260,7 +289,7 @@ Each converts an outside tool's output into `protocol` types. Each request gets 
 ```rust
 // lsp
 impl Client {
-    pub fn start(name: &str, command: &ToolCommand, root: &Path, send: SyncSender<ToUi>) -> Result<Client, Failure>;
+    pub fn start(name: &str, command: &ToolCommand, root: &Path, variables: &Variables, send: SyncSender<ToUi>) -> Result<Client, Failure>;
     pub fn sync(&self, snapshot: &Snapshot);         // opens on first sight, then full-text change
     pub fn saved(&self, path: &str);
     pub fn changed_on_disk(&self, paths: &[String]);
@@ -275,7 +304,7 @@ impl Session {
     pub fn request(&self, id: u64, request: DebugRequest);
     pub fn stop(self);                               // terminate the program and what it started, then the adapter
 }
-pub enum Adapter { Debugpy(ToolCommand, Option<String>), JsDebug(ToolCommand), Lldb(ToolCommand) }
+pub enum Adapter { Debugpy(ToolCommand, Option<Python>), JsDebug(ToolCommand), Lldb(ToolCommand) }
 // git: blocking, run on a worker thread
 impl Repo {
     pub fn find(folder: &Path) -> Result<Option<Repo>, Failure>;
@@ -298,6 +327,7 @@ impl Repo {
 - **ZLS names no text**, so its report counts for the newest one. After quick typing this can be wrong for a few milliseconds, until the next report.
   Its reports cannot be counted instead: it sends one for each text, but one more when it has built a project whose `build.zig` has a `check` step.
 - **Python has two servers.** `language_servers` in `protocol` lists the servers of each kind of file. All of them get the texts, and only the first one is asked questions.
+  The last one reformats, because ty cannot.
   Ruff runs no other program for this, only its own rules with the user's configuration. A syntax error that both find is shown twice, each with the name of its tool. ty alone is not enough:
   it can be missing, and reports nothing for a file that its configuration leaves out.
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
@@ -360,6 +390,13 @@ impl Repo {
   failed, there is no commit, and everything is asked again.
 - **Between checking a stamp and Git's own lock, another program can still change what is staged.** The gap is one or two starts of Git: about 2 ms,
   and 3 to 4 ms with 20,000 files. A lock of our own would only stop our own program.
+- **A commit can be stopped.** Git and its hooks get a process group of their own, because ending only Git leaves the hook running. The group gets SIGINT, and SIGKILL after
+  five seconds. SIGINT is what Ctrl+C sends: pre-commit and lint-staged then bring back the unstaged changes that they have put away, but not after SIGTERM. What a shell starts with `&`
+  ignores SIGINT, so a hook that leaves such a program behind takes all five seconds. A program with a session of its own (`setsid`) is not in the group and goes on. Windows ends its
+  job at once. The hook after a commit can hang too. So we look afterwards: the same branch and last commit mean that there is no new one. If the branch is the same, and its
+  last commit has the old one as its first parent, starts with our message and has all that is staged, that is ours. For anything else nobody knows, because agents commit and switch branches meanwhile.
+  Git and the hooks write into one pipe, which is always read, and only the last MiB is kept. A stop in the moment in which Git makes a lock can leave an empty `index.lock` or
+  `HEAD.lock` behind, as Ctrl+C can (5 of 400 stops within the first 40 ms). On Windows, where Git cannot tidy up, any lock that it holds then stays. Git names the file the next time.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that
@@ -400,13 +437,23 @@ The backend watches the open folder except what tools write for themselves: `.gi
 file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are,
 and on Linux `.git` in the open folder, where a repository may be in the making. It tells
 `GitChanged` when `HEAD`, `index`, `logs/HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:
-a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted.
+a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted,
+and `ChangesMissed` makes the interface read everything that is open again. It also does so whenever its window gets the keyboard, because the system
+says nothing at all about some disks in the network.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.
 Tools are found on `PATH` (including `.cmd` files on Windows), or through an optional `tools.json` in the user's own settings folder,
-never the opened folder. That is also so for debugpy, but the Python program itself runs in the environment in which
-superedit was started (`VIRTUAL_ENV`), or else in the nearest `.venv` between its folder and the open one. If that has lost its Python, the user is told,
-and no other one is used.
+never the opened folder. That is also so for debugpy and ty.
 macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
+
+**Environments.** `environment.rs` alone decides which Python belongs to the open folder: that of the environment in which superedit was started
+(`VIRTUAL_ENV`, if it is absolute), or else of `.venv` in the open folder, or else the user's own. A `.venv` further down does not count, so another tab never means other tools.
+The debugged program runs in that Python, and it and ty get `VIRTUAL_ENV` and a `PATH` that begins with the environment's programs. debugpy itself stays in its own Python.
+Ruff gets nothing, because it neither runs Python nor looks for libraries. If the environment is broken, the user is told, and ty and the program do not start:
+another Python would only fail later, for a reason that is hard to see. Only files are looked at. No program is started to find out.
+A folder with a `:` in its name cannot be on `PATH`, so there a Python that the program starts by name is the one of the user.
+An environment that conda made has no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one, so for that one the variable is `CONDA_PREFIX`.
+ty is started again if `.venv` comes or goes, or if its `pyvenv.cfg` or the real folder of its libraries is another one, also behind a link. ty looks for that folder only when it starts.
+If the same environment is made again so fast that nobody saw it gone, ty hears of the new files, and that is enough. A program that runs keeps what it has.
 
 ### ui (3,000) and app (300)
 
@@ -429,7 +476,8 @@ would end the interface; the journal means that at most the last moment of typin
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
 The debugged program's group is killed at once, if it is still running (`DebugStarted` without `DebugEnded`) and its first program is not
-known to be in another session. After two seconds we kill whatever is left of the backend's own group, which holds the tools. If the
+known to be in another session. The same goes for the group of a commit (`GroupStarted` without `GroupEnded`).
+After two seconds we kill whatever is left of the backend's own group, which holds the tools. If the
 backend died, `app` does this, and a new one can start meanwhile. It collects the dead backend's exit status only afterwards, so the
 group's number cannot be reused by a stranger. If the interface died, the backend does it as its last act.
 A backend that was asked to end cleans up itself, so nobody waits after its end. If it is still there after four seconds, it is killed too.
@@ -443,11 +491,13 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Interface | `gpui` and `gpui_platform` =0.3.0, `futures` (already in GPUI's tree) |
 | Text | `ropey` 1.6.1 without default features, plus `cr_lines` and `simd`, so its lines are exactly LSP's |
 | Cursor movement | `unicode-segmentation` 1 |
+| Finding text | `regex` 1 (already in GPUI's tree). It has no expression that takes forever, but the time can grow with the square of the length of a line: `,(.*zzz)?` took 2.9 s on one line of 256 KiB. So it runs off the window's thread, and a search that nobody waits for ends at the next line or match |
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
 | Messages | `serde` 1, `serde_json` 1 |
 | Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time. `ui` uses it too, to find the lines of breakpoints again |
 | File addresses | `url` 2 |
+| Finding files | `ignore` 0.4, which reads the rules of Git without Git |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
 | Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |
@@ -526,7 +576,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 | CodeRabbit | Every PR | Finished on the latest commit, each finding fixed or answered |
 | Council | Every PR | 9.5 or higher from each member, and no fault that a user could meet is open |
 
-Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), LSP and DAP replies (every range is valid
+Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), lines (cut in the same places as by the standard library), LSP and DAP replies (every range is valid
 or refused, and no problem is lost because of the name of its rule), Git diffs (a parsed diff prints back the same raw bytes), journals (recovery gives a text that existed), file addresses (round trip), and editing
 sequences (same result as a plain `String`, and undo returns to the start). The interface is tested through GPUI's own test window with real
 keystrokes and mouse events, and the assembled program by scripts that start it.

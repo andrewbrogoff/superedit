@@ -55,7 +55,7 @@ impl Fake {
         let port = listener.local_addr().unwrap().port().to_string();
         let command = ToolCommand { program: file, args: vec![port, last_words.into()] };
         let (send, news) = sync_channel(10_000);
-        let client = Client::start(name, &command, folder.root(), send).unwrap();
+        let client = Client::start(name, &command, folder.root(), &vec![], send).unwrap();
         let output = listener.accept().unwrap().0;
         output.set_read_timeout(Some(LIMIT)).unwrap();
         output.set_nodelay(true).unwrap(); // Otherwise each small message can wait for 40 ms.

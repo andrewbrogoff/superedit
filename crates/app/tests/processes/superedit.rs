@@ -76,12 +76,18 @@ impl Superedit {
     }
 
     pub fn run(&mut self, role: &str, folder: &Path, tools: &str) {
+        self.run_with(role, folder, tools, |_| {});
+    }
+
+    /// The same, after a last change to the command.
+    pub fn run_with(&mut self, role: &str, folder: &Path, tools: &str, change: impl FnOnce(&mut Command)) {
         let mut command = self.program(&[role]);
         command.env(roles::TOOLS, tools).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped());
         if folder == Path::new(".") {
             // Only the real tools are looked up there. Cleaning up must work without it.
             command.env("PATH", "");
         }
+        change(&mut command);
         let mut interface = command.spawn().unwrap();
         self.input = interface.stdin.take();
         let mut output = interface.stdout.take().unwrap();

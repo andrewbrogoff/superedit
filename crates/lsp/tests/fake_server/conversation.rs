@@ -110,7 +110,16 @@ fn questions_name_the_place_and_get_the_answer() {
     assert_eq!(question["params"]["newName"], "new");
     assert_eq!(question["params"]["position"], place["position"]);
     fake.reply(&question, json!({ "changes": { address: [edit(1, 0, 3)] } }));
-    assert_eq!(renamed(fake.answer_to(3)), [(path, Base::Version(1))]);
+    assert_eq!(renamed(fake.answer_to(3)), [(path.clone(), Base::Version(1))]);
+
+    fake.ask(4, &path, (1, 2), LanguageAsk::Format { tab: 2, spaces: false });
+    let question = fake.expect("textDocument/formatting");
+    assert_eq!(question["params"]["textDocument"], place["textDocument"]);
+    assert_eq!(question["params"]["options"], json!({ "tabSize": 2, "insertSpaces": false }));
+    // From the last to the first, as some servers send them.
+    fake.reply(&question, json!([edit(1, 0, 3), edit(0, 0, 1)]));
+    let Ok(Response::Edits(edits)) = fake.answer_to(4) else { panic!("there should be edits") };
+    assert_eq!(edits.iter().map(|edit| (edit.start.line, edit.end.utf16)).collect::<Vec<_>>(), [(0, 1), (1, 3)]);
 }
 
 #[test]
@@ -132,7 +141,8 @@ fn an_answer_is_stale_if_its_document_changed_or_closed_meanwhile() {
     let folder = Folder::with(&[]);
     let path = folder.path("a.py");
     let mut fake = Fake::start("ty", &folder);
-    for (id, ask) in [(1, LanguageAsk::Complete), (2, LanguageAsk::Definition), (3, rename())] {
+    let format = LanguageAsk::Format { tab: 4, spaces: true };
+    for (id, ask) in [(1, LanguageAsk::Complete), (2, LanguageAsk::Definition), (3, rename()), (4, format)] {
         fake.open(&path, 1, "text");
         fake.ask(id, &path, (0, 0), ask.clone());
         let question = fake.read();

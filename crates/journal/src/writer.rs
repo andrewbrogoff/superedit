@@ -266,7 +266,7 @@ impl Drop for Files {
 }
 
 /// Creates a file that only this user can read, from the first moment.
-fn create_private(path: &Path) -> io::Result<File> {
+pub fn create_private(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.write(true).create(true).truncate(true);
     // On Windows, the user's own folders are private already, and so is everything in them.

@@ -23,8 +23,12 @@ mod differences;
 mod document;
 mod drawing;
 mod editor;
+mod find;
+mod fit;
 mod font;
+mod format;
 mod git;
+mod go_to;
 mod highlight;
 mod icon;
 mod input;
@@ -36,6 +40,7 @@ mod notice;
 mod output;
 mod panel;
 mod paused;
+mod picker;
 mod popup;
 mod printout;
 mod problems;
@@ -50,6 +55,7 @@ mod title_bar;
 mod tools;
 mod tree;
 mod trust;
+mod two_texts;
 mod typing;
 mod walk;
 mod workspace;
@@ -57,10 +63,11 @@ mod wrap;
 
 pub use document::{Document, Store};
 pub use editor::Editor;
-pub use font::load_fonts;
+pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
-pub use theme::{Choice, Mode, ThemeName, choose, set_appearance};
+pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance};
+pub use trust::{is_trusted, real_folder};
 pub use workspace::Workspace;
 
 use futures::channel::mpsc::Receiver;
@@ -117,7 +124,9 @@ pub fn window_options(visible: Option<Bounds<Pixels>>) -> WindowOptions {
 ///
 /// If no window can be opened, it prints the reason and ends the program with a failure.
 pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
-    gpui_platform::application().run(move |cx: &mut App| {
+    let platform = gpui_platform::current_platform(false);
+    let fonts = platform.text_system();
+    gpui::Application::with_platform(platform).run(move |cx: &mut App| {
         // On Linux without a screen, GPUI would go on with an invisible window and seem to hang.
         if cx.compositor_name() == "headless" {
             give_up("there is no display; WAYLAND_DISPLAY and DISPLAY are both unset");
@@ -125,7 +134,7 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
         // By default a Mac program stays open without windows. This one has a single window, so closing it is quitting.
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         bind_keys(cx);
-        load_fonts(cx);
+        load_fonts(fonts, cx);
         let visible = cx.primary_display().map(|display| display.visible_bounds());
         let window = cx.open_window(window_options(visible), move |window, cx| {
             cx.new(|cx| {

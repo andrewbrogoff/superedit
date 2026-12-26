@@ -332,6 +332,8 @@ fn brackets_work_before_the_code_was_read_again() {
         (Rust, "|()\"\n", &["\"", "right", "backspace"], "\"|)\"\n"),
         (Python, "|a(\n", &["#", "end", "enter"], "#a(\n|\n"),
         (Python, "|a(\n", &["#", "shift-enter"], "#a(\n|\n"),
+        // The first bracket was there already, so only the second one changes the text after the comment.
+        (Python, "a()\n|b\n", &["#", "up", "end", "left", ")", "down", "end", "("], "a()\n#b(|\n"),
     ] {
         let mut screen = open(language, before);
         screen.at_once(|screen, now| keys.iter().for_each(|key| now.key(screen, key)));
@@ -435,4 +437,11 @@ fn boxes_stay_on_their_brackets_while_typing() {
     assert_eq!(boxes_right_after("fn a(|) {}\n", "b"), [(0, 4), (0, 6)]);
     assert_eq!(boxes_right_after("fn a(|) {}\n", "delete"), []);
     assert_eq!(boxes_right_after("fn a[(b|) {}\n", "x"), [], "its other one was replaced");
+}
+
+#[test]
+fn the_boxes_are_beside_the_caret_far_along_a_long_line() {
+    let mut screen = open(Rust, &format!("fn a() {{{} b(c); }}|\n", " b();".repeat(20_000)));
+    let [(line, column)] = screen.press("left left left left").carets()[..] else { panic!("one caret") };
+    assert_eq!(screen.bracket_boxes(), [(line, column - 2), (line, column)]);
 }

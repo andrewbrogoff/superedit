@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Server {
     Ty,
-    /// Only looks for problems. Everything else is asked of ty.
+    /// Looks for problems and reformats. Everything else is asked of ty.
     Ruff,
     TypeScript,
     RustAnalyzer,
@@ -85,7 +85,7 @@ impl Server {
         }
     }
 
-    /// Whether the server has loaded what a correct rename needs.
+    /// Whether the server has loaded what a correct rename needs, and with rust-analyzer also reformatting.
     pub fn is_ready(self, loading: &Loading, has_project: bool, all_documents_checked: bool) -> bool {
         let has_finished = loading.finished == Some(true);
         match self {

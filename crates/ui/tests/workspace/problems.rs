@@ -283,15 +283,65 @@ fn the_keyboard_and_the_mouse_choose_a_problem_and_go_there() {
     screen.press("alt-6 down enter").type_text("?").shows("!1\n!?2\n!?3");
 }
 
-/// The key deletes the first problem, and the click comes before the window is drawn again.
+/// The key deletes the first line, and the click comes before the window is drawn again.
 #[test]
 fn a_click_opens_the_problem_that_the_user_saw() {
     let (fake, mut screen) = open(&[("a", "1\n2\n3")]);
     let items = vec![error(0, (0, 1), "a1"), error(1, (0, 1), "a2"), error(2, (0, 1), "a3")];
     report(&fake, &mut screen, "ty", "a", items);
-    screen.press("alt-6 escape ctrl-home");
+    screen.press("alt-6 escape ctrl-home shift-down");
     screen.press_and_click("delete", "problem:Error:a2:ty:a:2");
-    screen.type_text("!").shows("\n!2\n3");
+    screen.type_text("!").shows("!2\n3").press("alt-6");
+    assert!(screen.sees("keyboard:a2"));
+}
+
+/// Language servers often send the same list again, and then the panel stays as it was drawn.
+#[test]
+fn a_click_opens_a_problem_that_was_reported_again() {
+    let (fake, mut screen) = open(&[("a", "1\n2"), ("b", "1\n2")]);
+    screen.press("alt-6");
+    for _ in 0..2 {
+        // Only the file tells the two apart.
+        for name in ["a", "b"] {
+            report(&fake, &mut screen, "ty", name, vec![error(1, (0, 1), "twice")]);
+        }
+    }
+    screen.click("problem:Error:twice:ty:b:2");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:b"));
+    screen.type_text("!").shows("1\n!2");
+}
+
+/// Of two problems that look the same, the last one is clicked.
+#[test]
+fn a_click_chooses_its_own_line_of_two_that_are_the_same() {
+    let (fake, mut screen) = open(&[("a", "1\n2")]);
+    let twice = error(0, (0, 1), "twice");
+    report(&fake, &mut screen, "ty", "a", vec![twice.clone(), twice, error(1, (0, 1), "last")]);
+    screen.press("alt-6").click("problem:Error:twice:ty:a:1").press("alt-6 down");
+    assert!(screen.sees("keyboard:last"));
+}
+
+/// The tool reports again while the button is down, and another problem is under the mouse.
+#[test]
+fn a_click_that_began_on_another_problem_does_nothing() {
+    let (fake, mut screen) = open(&[("a", "1\n2\n3")]);
+    let [first, second, third] = [0, 1, 2].map(|line| error(line, (0, 1), &format!("a{}", line + 1)));
+    let shown = "problem:Error:a2:ty:a:2";
+    screen.press("alt-6");
+    for (news, text) in [
+        (vec![first, second.clone()], "1\n2\n!3"),
+        (vec![Diagnostic { source: "Ruff".into(), ..second.clone() }], "1\n2\n!!3"),
+        (vec![Diagnostic { start: third.start, ..second.clone() }], "1\n2\n!!!3"),
+        (vec![Diagnostic { start: Point { utf16: 1, ..second.start }, ..second.clone() }], "1\n2\n!!!!3"),
+        (vec![second.clone(), third], "1\n!2\n!!!!3"),
+    ] {
+        report(&fake, &mut screen, "ty", "a", vec![second.clone()]);
+        screen.press("escape ctrl-end home");
+        screen.click_during(shown, |screen| report(&fake, screen, "ty", "a", news));
+        screen.press("escape").type_text("!").shows(text); // The list may have the keyboard.
+        screen.press("alt-6");
+    }
 }
 
 #[test]

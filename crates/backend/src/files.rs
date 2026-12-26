@@ -26,16 +26,31 @@ pub fn read_dir(path: &str) -> Result<Response, Failure> {
     Ok(Response::Entries(entries))
 }
 
-/// Reads a whole text file.
+/// Reads a text file, or the start of a large one.
 pub fn read_file(path: &str) -> Result<Response, Failure> {
-    let bytes = read_start(Path::new(path)).map_err(|error| failed(path, error))?;
-    if bytes.len() > MAX_BYTES {
-        return Err(Failure::TooLarge);
-    }
+    let mut bytes = read_start(Path::new(path)).map_err(|error| failed(path, error))?;
     let stamp = Stamp::of(&bytes);
-    let text = String::from_utf8(bytes)
-        .map_err(|_| Failure::Unsupported(format!("{path}: only text files in UTF-8 can be opened")))?;
-    Ok(Response::File { text, stamp })
+    let is_whole = bytes.len() <= MAX_BYTES;
+    if !is_whole {
+        bytes.truncate(MAX_BYTES);
+        // The end may be in the middle of a character. Bytes that are wrong anywhere else stay, and are refused below.
+        if let Err(error) = str::from_utf8(&bytes)
+            && error.error_len().is_none()
+        {
+            bytes.truncate(error.valid_up_to());
+        }
+    }
+    // Zeros are valid in UTF-8, but no text has them. Windows often writes text in UTF-16, which is full of them and starts with a mark.
+    let is_utf_16 = bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff");
+    if bytes.contains(&0) && !is_utf_16 {
+        return Err(Failure::Unsupported(
+            "it looks like data, such as a picture or a program, and not like text".into(),
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        Failure::Unsupported("it is not text in UTF-8, the only encoding that superedit can read".into())
+    })?;
+    Ok(if is_whole { Response::File { text, stamp } } else { Response::Start { text, stamp } })
 }
 
 /// Reads a file, but at most one byte more than a document may have.

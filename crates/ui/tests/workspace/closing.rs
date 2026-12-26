@@ -394,6 +394,7 @@ fn a_closed_tab_does_not_come_back_with_a_place() {
     screen.press("alt-insert").type_text("secret").press("ctrl-s ctrl-f4").click("button:Discard");
     screen.cx.simulate_new_path_selection(|_| Some(path("c").into()));
     fake.work(&mut screen);
+    screen.kill(); // Then all journals are written, so none comes later.
     assert!(fake.read("c").is_none() && has_journals(&state_dir, 2));
 }
 

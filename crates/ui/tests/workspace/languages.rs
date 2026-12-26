@@ -1,4 +1,4 @@
-//! What a user does with a language server: see a problem, go to a definition and back, complete a name, and rename it. It is the
+//! What a user does with a language server: see a problem, reformat, go to a definition and back, complete a name, and rename it. It is the
 //! same script for all languages, with the real servers, the real backend and real files. Only the window is that of the tests.
 //!
 //! `ci/install-language-servers.sh` installs them. A missing one fails the tests.
@@ -13,30 +13,44 @@ use std::{fs, thread};
 
 #[test]
 fn python() {
-    script(&project::PYTHON);
+    script(
+        &project::PYTHON,
+        "x = [1,2]\n\n\n\n\ndef a(): return 1\ndef b(): return 2\ndef z(): return 3\n",
+        "x = [1, 2]\n\n\ndef a():\n    return 1\n\n\ndef b():\n    return 2\n\n\ndef z():\n    return 3\n",
+    );
 }
 
 #[test]
 fn javascript() {
-    script(&project::JAVASCRIPT);
+    script(
+        &project::JAVASCRIPT,
+        "let x = [1,2];\n\nif(x){\n  let y = 1;\n      f( z );\n}\n",
+        "let x = [1, 2];\n\nif (x) {\n  let y = 1;\n  f(z);\n}\n",
+    );
 }
 
 #[test]
 fn rust() {
-    script(&project::RUST);
+    // Only since the edition of 2018 can a function be `async`.
+    script(&project::RUST, "async fn f(){\n\n\n\n  g( z )\n}\n", "async fn f() {\n    g(z)\n}\n");
 }
 
 #[test]
 fn cpp() {
-    script(&project::CPP);
+    script(
+        &project::CPP,
+        "#include \"d.h\"\n#include \"c.h\"\n\nint f(int z){\n  z++;\n\n\n\n      return  z;\n}\n",
+        "#include \"c.h\"\n#include \"d.h\"\n\nint f(int z) {\n  z++;\n\n  return z;\n}\n",
+    );
 }
 
 #[test]
 fn zig() {
-    script(&project::ZIG);
+    script(&project::ZIG, "fn f(z:u8) u8 {\n\n\n\n  return  z;\n}\n", "fn f(z: u8) u8 {\n    return z;\n}\n");
 }
 
-fn script(project: &Project) {
+/// `messy` is some code, and `tidy` is what the formatter makes of it. The last `z` is in a line that moves.
+fn script(project: &Project, messy: &str, tidy: &str) {
     let mut story = Story::open(project.make("window"), empty_folder("state"), "Trust");
     let (user, definition) = (project.text(project.user), project.text(project.definition));
     let name_of = |path: &'static str| path.rsplit('/').next().unwrap();
@@ -59,6 +73,8 @@ fn script(project: &Project) {
         several => format!("{} report no problems", several.join(" and ")),
     };
     story.sees(&format!("no problems:{report}."));
+
+    reformat(&mut story, project, messy, tidy);
 
     // To the definition and back.
     let last_use = user.rfind("foo").unwrap();
@@ -128,6 +144,37 @@ fn script(project: &Project) {
     assert_eq!([story.read(project.definition), story.read(project.user)], renamed);
 
     end(story);
+}
+
+/// Another program writes messy code with the line endings of Windows into the file, and the user reformats it.
+fn reformat(story: &mut Story, project: &Project, messy: &str, tidy: &str) {
+    let [messy, tidy] = [messy, tidy].map(|text| text.replace('\n', "\r\n"));
+    let user = project.text(project.user);
+    fs::write(story.folder.join(project.user), &messy).unwrap();
+    story.shows(&messy);
+    let line_of_z = |text: &str| text[..text.rfind('z').unwrap()].matches('\n').count() as u32;
+    story.screen.press("ctrl-home").press(&vec!["down"; line_of_z(&messy) as usize].join(" ")).press("end");
+    while !messy[story.screen.caret()..].starts_with('z') {
+        story.screen.press("left");
+    }
+    story.screen.press("ctrl-f8");
+    assert_eq!(story.screen.breakpoints(), [line_of_z(&messy)]);
+
+    again_and_again(story, "reformatted", |story| {
+        story.screen.press("ctrl-alt-l");
+        // The news of what is on the disk can come in between, and then the user tries again.
+        story.until("an answer", |screen| screen.text() != messy || screen.sees("popup"));
+        !story.screen.sees("popup")
+    });
+    story.screen.shows(&tidy);
+    assert_eq!(story.screen.caret(), tidy.rfind('z').unwrap());
+    assert_eq!(story.screen.breakpoints(), [line_of_z(&tidy)]);
+    story.screen.press("ctrl-z").shows(&messy);
+    assert_eq!(story.screen.caret(), messy.rfind('z').unwrap());
+    assert_eq!(story.screen.breakpoints(), [line_of_z(&messy)]);
+
+    fs::write(story.folder.join(project.user), user).unwrap();
+    story.shows(user);
 }
 
 /// Python has two servers. What one of them finds has nothing to do with the other.

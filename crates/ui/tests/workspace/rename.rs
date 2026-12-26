@@ -1,6 +1,6 @@
 //! Renaming: the box for the name, and that all texts change or none.
 
-use crate::fake::{FOLDER, Fake, path, stamp};
+use crate::fake::{FOLDER, Fake, LARGE, path, stamp};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, point, px};
 use protocol::{Base, Failure, FileEdits, LanguageAsk, Response, TextEdit};
@@ -123,6 +123,37 @@ fn the_keyboard_stays_where_the_user_went_meanwhile() {
     screen.press("x").press("alt-1");
     assert_eq!(screen.text(), A.replace("area", "size"));
     assert!(!screen.sees("tree"), "the key hides the tree only if the tree has the keyboard");
+}
+
+/// The largest document grows. The text of its tab stays the same, but it is only the start of the file now.
+#[test]
+fn a_file_that_grows_too_large_while_the_question_waits_stops_the_rename() {
+    let large = format!("{LARGE}more");
+    let only_the_start = "big.py cannot be changed here: it is larger than 8 MiB, and only the first 8 MiB are shown";
+    let too_large = "the file is larger than 8 MiB, which is the most superedit can change";
+    for (is_open, base, reason) in
+        [(true, Base::Version(0), only_the_start), (false, Base::Disk(stamp(&large)), too_large)]
+    {
+        let (fake, mut screen) = open();
+        fake.write("big.py", Some(LARGE));
+        fake.settle(&mut screen);
+        if is_open {
+            screen.double_click("tree:big.py");
+            fake.work(&mut screen);
+            screen.click("tab:a.py");
+        }
+        ask(&fake, &mut screen, "size");
+        let mut files = all_files("size");
+        files.push(edits("big.py", base, &[(0, 0)], "size"));
+        fake.answer(Ok(Response::Rename { files, warning: Some("Look.".into()) }), &mut screen);
+        fake.write("big.py", Some(&large));
+        fake.settle(&mut screen);
+        let texts = screen.texts();
+        screen.click("button:Rename");
+        fake.settle(&mut screen);
+        assert_eq!(screen.texts(), texts);
+        nothing_was_changed(&fake, &mut screen, reason);
+    }
 }
 
 /// Another program writes the file while the renamed text waits to be saved. The normal save notices that.
@@ -411,7 +442,7 @@ fn a_file_in_which_nothing_changes_is_no_part_of_the_rename() {
 /// The last of the files is the one with the wrong edits.
 #[test]
 fn edits_that_cannot_be_made_change_nothing() {
-    let too_large = "the file is larger than 8 MiB, which is the most superedit can open";
+    let too_large = "the file is larger than 8 MiB, which is the most superedit can change";
     let stale = "a text was changed in the meantime";
     let huge = "x".repeat(text::MAX_BYTES);
     for (place, insert, reason) in [((9, 0), "size", stale), ((1, 2), &*huge, too_large)] {

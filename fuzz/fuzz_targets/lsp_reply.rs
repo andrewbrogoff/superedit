@@ -40,13 +40,15 @@ fuzz_target!(|input: (String, [u8; 2], Vec<[u8; 4]>, &[u8])| {
     let locations: Vec<Value> = ranges.map(|range| json!({ "uri": uri, "range": range })).collect();
     check(&text, caret, json!([{ "label": "a" }, { "label": "b", "additionalTextEdits": edits }]));
     check(&text, caret, json!(locations));
+    check(&text, caret, json!(edits));
     check(&text, caret, json!({ "changes": { &uri: edits } }));
 });
 
 fn check(text: &str, caret: Point, answer: Value) {
     let at = Place { path: FILE.into(), version: 1, point: caret };
     let find = |path: &str| Ok(Source { path: path.into(), text: text.into(), base: Base::Version(1), number: Some(1) });
-    for ask in [LanguageAsk::Complete, LanguageAsk::Definition, LanguageAsk::Rename { name: "new".into() }] {
+    let (rename, format) = (LanguageAsk::Rename { name: "new".into() }, LanguageAsk::Format { tab: 4, spaces: true });
+    for ask in [LanguageAsk::Complete, LanguageAsk::Definition, rename, format] {
         let edits = match read(&ask, &at, answer.clone(), &find) {
             Ok(Response::Locations(found)) => {
                 assert!(found.iter().all(|place| exists(text, place.start) && exists(text, place.end)));
@@ -54,6 +56,7 @@ fn check(text: &str, caret: Point, answer: Value) {
             }
             Ok(Response::Completions(found)) => found.into_iter().map(|completion| completion.edits).collect(),
             Ok(Response::Rename { files, .. }) => files.into_iter().map(|file| file.edits).collect::<Vec<_>>(),
+            Ok(Response::Edits(edits)) => vec![edits],
             _ => continue,
         };
         for edits in edits {

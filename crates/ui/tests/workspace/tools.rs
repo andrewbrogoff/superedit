@@ -55,6 +55,17 @@ fn a_dismissed_problem_does_not_come_back() {
     assert!(screen.sees("notice:clangd: install it") && screen.sees("notice:ty: it crashed"));
 }
 
+/// The tool stops while the button is down, so another line is under the mouse.
+#[test]
+fn a_problem_that_was_not_seen_is_not_dismissed() {
+    let (fake, mut screen) = open();
+    say(&fake, &mut screen, "ty", missing("install it"));
+    screen.click_during("button:Dismiss", |screen| say(&fake, screen, "ty", stopped("it crashed")));
+    assert!(screen.sees("notice:ty: it crashed"));
+    screen.click_during("button:Dismiss", |screen| say(&fake, screen, "ruff", missing("install it")));
+    assert!(!screen.sees("notice:ty: it crashed") && screen.sees("notice:ruff: install it"));
+}
+
 #[test]
 fn a_missing_tool_is_not_told_again_by_each_question() {
     let fake = Fake::with_files(&[("a.py", "one")]);

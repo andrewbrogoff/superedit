@@ -1,12 +1,12 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
-# CodeRabbit reviews every pull request. AGENTS.md says how its findings are handled.
+# CodeRabbit reviews everything before it is merged. AGENTS.md says how its findings are handled.
 reviews:
   # Report real problems, not matters of taste.
   profile: chill
   high_level_summary: false
-  # Every new push is reviewed too, because a merge needs a finished review of the latest commit.
+  # The number of reviews in an hour is limited. So it is asked once, with "@coderabbitai review", when a pull request is ready to merge.
   auto_review:
-    auto_pause_after_reviewed_commits: 0
+    enabled: false
   path_filters:
     - "!LICENSE"
   path_instructions:

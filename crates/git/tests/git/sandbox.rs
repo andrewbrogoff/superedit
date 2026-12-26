@@ -4,10 +4,11 @@
 //! the test program again, for itself alone, with a home folder and an environment made for it.
 
 use git::Repo;
-use protocol::{ChangeKind, Failure, FileStatus, GitRequest, Hunk, LineChange, Response, Side, Stamp};
+use protocol::{ChangeKind, Event, Failure, FileStatus, GitRequest, Hunk, LineChange, Response, Side, Stamp};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::{env, fs};
 
 /// Who commits, and no clean-up work in the background: that could still run when the test is over.
@@ -115,7 +116,12 @@ pub struct Sandbox {
 
 impl Sandbox {
     pub fn run(&self, request: GitRequest) -> Result<Response, Failure> {
-        Repo::find(&self.opened)?.expect("a repository").run(request)
+        self.run_until(request, &AtomicBool::new(false), &|_| {})
+    }
+
+    /// The same, for a commit that can be stopped.
+    pub fn run_until(&self, request: GitRequest, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<Response, Failure> {
+        Repo::find(&self.opened)?.expect("a repository").run(request, stop, tell)
     }
 
     /// Runs Git with ordinary settings, to prepare something or to check a result. Returns what it printed.

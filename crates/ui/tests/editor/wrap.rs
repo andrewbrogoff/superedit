@@ -225,3 +225,15 @@ proptest! {
         }
     }
 }
+
+/// The opening bracket is the last character of its row.
+#[test]
+fn a_bracket_at_the_end_of_a_row_has_its_box_there() {
+    let mut screen = Screen::with("abcdefghi|(j)", Some(Language::Rust), size(px(width(10)), px(5.0 * LINE)));
+    screen.editor.update(&mut screen.cx, |editor, cx| {
+        editor.wraps = true;
+        cx.notify();
+    });
+    screen.cx.run_until_parked();
+    assert_eq!(screen.bracket_boxes(), [(0, 9), (1, 1)]);
+}

@@ -9,7 +9,7 @@
 
 use crate::message::Message;
 use crate::session::Input;
-use protocol::{ToolCommand, content_length};
+use protocol::{ToolCommand, Variables, content_length};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{self, BufReader, Read};
@@ -37,10 +37,16 @@ pub(crate) struct Process {
 }
 
 impl Process {
-    /// Starts the server in the folder `root`. What it does is reported to `inputs`.
-    pub fn start(command: &ToolCommand, root: &Path, inputs: &SyncSender<Input>) -> io::Result<Self> {
+    /// Starts the server in the folder `root`, with these variables. What it does is reported to `inputs`.
+    pub fn start(
+        command: &ToolCommand,
+        root: &Path,
+        variables: &Variables,
+        inputs: &SyncSender<Input>,
+    ) -> io::Result<Self> {
         let mut child = Command::new(&command.program)
             .args(&command.args)
+            .envs(variables.iter().cloned())
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

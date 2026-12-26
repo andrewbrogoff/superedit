@@ -5,7 +5,7 @@
 //! the user has seen it or has chosen so. The window closes only if the user still wants it to. Once all is quiet, a tab
 //! without a mark shows what its file holds. And after each step, something on the screen has the keyboard.
 
-use crate::fake::{FOLDER, Fake, path};
+use crate::fake::{FOLDER, Fake, LARGE, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::EntityId;
 use proptest::prelude::*;
@@ -24,9 +24,13 @@ enum Step {
     Open(&'static str),
     /// Clicks one of these, if there is such a question.
     Answer(&'static [&'static str]),
+    /// Compares a text with its file, or takes over something from there.
+    Compare(&'static str),
     /// Another program writes something new, something old, or deletes the file.
     Write(&'static str),
     WriteOld(&'static str),
+    /// Another program makes a file so large that only its start is shown.
+    WriteLarge(&'static str),
     Delete(&'static str),
     /// The backend does one thing. If the chosen part of it has nothing to do, the next part does something.
     Backend(usize),
@@ -40,8 +44,9 @@ enum Step {
     WindowDies,
 }
 
-const PARTS: [fn(&Fake) -> bool; 6] = [
+const PARTS: [fn(&Fake) -> bool; 7] = [
     Fake::take_messages,
+    Fake::let_save_overtake,
     Fake::do_file_work,
     Fake::do_git_work,
     Fake::look_for_changes,
@@ -52,7 +57,8 @@ const PARTS: [fn(&Fake) -> bool; 6] = [
 fn step() -> impl Strategy<Value = Step> {
     let file = || prop::sample::select(&FILES[..]);
     let keys = vec!["ctrl-shift-z", "backspace", "ctrl-a ctrl-x", "ctrl-v", "alt-insert", "ctrl-f4"];
-    let answers = [&["Save", "Save mine"][..], &["Discard", "Use theirs", "Close the tab"], &["Cancel"]];
+    let answers =
+        [&["Save", "Save mine", "Retry"][..], &["Discard", "Use theirs", "Close the tab", "Save as"], &["Cancel"]];
     prop_oneof![
         6 => Just(Step::Type),
         6 => Just(Step::Press("ctrl-s")),
@@ -61,8 +67,10 @@ fn step() -> impl Strategy<Value = Step> {
         3 => prop::sample::select(keys).prop_map(Step::Press),
         2 => prop::sample::select(&["tree:one.txt", "tree:two.txt"][..]).prop_map(Step::Open),
         8 => prop::sample::select(answers.to_vec()).prop_map(Step::Answer),
+        4 => prop::sample::select(&["Compare", "Take theirs", "Use all of theirs"][..]).prop_map(Step::Compare),
         3 => file().prop_map(Step::Write),
         1 => file().prop_map(Step::WriteOld),
+        1 => file().prop_map(Step::WriteLarge),
         1 => file().prop_map(Step::Delete),
         25 => (0..PARTS.len()).prop_map(Step::Backend),
         1 => Just(Step::SavesFail(true)),
@@ -116,8 +124,12 @@ impl World {
         self.texts += 1;
         let new = format!("t{} ", self.texts);
         let before = self.tabs();
-        if matches!(step, Step::Press("ctrl-s")) && !before.is_empty() {
-            self.to_save.insert(self.screen.text());
+        let front = self.screen.cx.read(|cx| self.screen.workspace.read(cx).editor().map(|editor| editor.entity_id()));
+        if let (Step::Press("ctrl-s"), Some(front)) = (step, front) {
+            self.to_save.insert(before[&front].0.clone());
+        }
+        if matches!(step, Step::Press("ctrl-s")) && self.screen.sees("differences") {
+            self.to_save.extend(self.screen.texts()); // One of them is compared.
         }
         match step {
             Step::Type => drop(self.screen.type_text(&new)),
@@ -125,6 +137,7 @@ impl World {
             Step::Open(row) if self.screen.sees(row) => drop(self.screen.double_click(row)),
             Step::Open(_) => {}
             Step::Answer(answers) => self.answer(answers),
+            Step::Compare(name) => self.compare(name),
             Step::CloseWindow => self.close_window(),
             Step::WindowDies => self.window_dies(),
             _ => {
@@ -134,6 +147,10 @@ impl World {
                         self.fake.write(file, Some(&new));
                     }
                     Step::WriteOld(file) => self.fake.write(file, Some("first one")),
+                    Step::WriteLarge(file) => {
+                        self.others.insert(LARGE.into());
+                        self.fake.write(file, Some(&(LARGE.to_owned() + &new)));
+                    }
                     Step::Delete(file) => self.fake.write(file, None),
                     Step::Backend(part) => {
                         PARTS.iter().cycle().skip(part).take(PARTS.len()).any(|part| part(&self.fake));
@@ -153,7 +170,7 @@ impl World {
                 self.check_texts(&before);
             }
         }
-        if matches!(step, Step::Type | Step::Press(_)) && self.has_new_draft(&before) {
+        if matches!(step, Step::Type | Step::Press(_) | Step::Compare(_)) && self.has_new_draft(&before) {
             self.wants_to_quit = false;
         }
         self.check_closed();
@@ -199,10 +216,19 @@ impl World {
         match *answer {
             "Use theirs" => self.given_up.extend(texts),
             "Save" | "Save mine" => self.to_save.extend(texts),
+            "Retry" | "Save as" => self.to_save.extend(self.screen.texts()),
             _ => {}
         }
         if *answer == "Save mine" {
             self.known.extend(self.fake.state().told.clone());
+        }
+    }
+
+    fn compare(&mut self, name: &str) {
+        let texts = self.screen.texts();
+        // Behind a question, no button can be clicked.
+        if !self.screen.sees("button:Cancel") && self.click(&format!("button:{name}")) && name == "Use all of theirs" {
+            self.given_up.extend(texts);
         }
     }
 
@@ -271,6 +297,7 @@ impl World {
 
     fn check_overwritten(&mut self) {
         for (saved, _) in self.fake.saves() {
+            assert_ne!(saved.text, LARGE, "the rest of the file would be lost");
             assert!(self.to_save.contains(&saved.text), "nobody asked to save {:?}", saved.text);
             self.known.insert((saved.path, saved.text));
         }
@@ -312,7 +339,14 @@ impl World {
             let marks = ["●", "changed on disk", "name taken", "not on disk"];
             let has_mark = marks.iter().any(|mark| self.screen.sees(&format!("{mark}:{name}")));
             if self.click(&format!("tab:{name}")) && !has_mark {
-                assert_eq!(Some(self.screen.text()), self.fake.read(file), "{name} has no mark");
+                let gone = format!("its file cannot be read any more: {}: no such file", path(file));
+                let is_gone = self.screen.sees(&format!("notice:{name} cannot be changed here: {gone}."));
+                let shown = match self.fake.read(file) {
+                    Some(text) if text.starts_with(LARGE) => Some(LARGE.into()),
+                    None if is_gone => Some(self.screen.text()),
+                    text => text,
+                };
+                assert_eq!(Some(self.screen.text()), shown, "{name} has no mark");
             }
         }
         self.window_dies();

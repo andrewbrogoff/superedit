@@ -130,6 +130,34 @@ fn a_new_edit_drops_what_could_be_redone_but_a_key_without_effect_does_not() {
 }
 
 #[test]
+fn a_file_with_a_zero_would_not_open_again_so_none_gets_in() {
+    let mut buffer = Buffer::new("").unwrap();
+    buffer.insert("a\0\r\nb", Group::New).unwrap();
+    assert_eq!(buffer.text(), "a\nb");
+}
+
+#[test]
+fn forgetting_the_history_changes_nothing_else() {
+    let mut buffer = Buffer::new("a").unwrap();
+    for text in ["b", "c", "d"] {
+        buffer.insert(text, Group::New).unwrap();
+    }
+    buffer.undo();
+    buffer.mark_saved(buffer.state());
+    let before = (buffer.text(), buffer.version(), buffer.state(), buffer.selections().to_vec());
+    buffer.forget_history();
+    assert_eq!((buffer.text(), buffer.version(), buffer.state(), buffer.selections().to_vec()), before);
+    assert!(!buffer.is_dirty() && buffer.state_before() == buffer.state());
+    assert_eq!((buffer.undo(), buffer.redo()), (None, None));
+
+    // Undo leads back to this text, and it is still the saved one.
+    buffer.insert("e", Group::New).unwrap();
+    assert!(buffer.is_dirty() && buffer.state_before() == before.2);
+    buffer.undo();
+    assert!(!buffer.is_dirty() && buffer.text() == before.0);
+}
+
+#[test]
 fn undoing_and_redoing_to_the_saved_text_is_clean() {
     let mut buffer = Buffer::new("").unwrap();
     buffer.insert("a", Group::New).unwrap();
@@ -175,11 +203,22 @@ fn edits_leave_selections_on_the_text_they_were_on() {
         (caret(8), Edit { range: 6..11, insert: "a😀".into() }, caret(7)),
         // Text added behind changes nothing.
         (selected(1, 4), insertion(5, "!"), selected(1, 4)),
+        // Also right behind it, or the next letter would replace it. A caret has nothing before it that could be kept apart.
+        (selected(1, 4), insertion(4, "!"), selected(1, 4)),
+        (selected(4, 1), insertion(4, "!"), selected(4, 1)),
+        (selected(4, 1), insertion(1, "!"), selected(5, 2)),
+        (caret(4), insertion(4, "!"), caret(5)),
+        // What replaces the end of it stays selected.
+        (selected(1, 4), Edit { range: 3..4, insert: "123".into() }, selected(1, 6)),
     ] {
         let mut buffer = Buffer::new("hello world").unwrap();
         buffer.set_selections(vec![before]).unwrap();
         buffer.edit(vec![edit.clone()], Group::New).unwrap();
         assert_eq!(buffer.selections(), [after], "{before:?} after {edit:?}");
+        buffer.undo().unwrap();
+        assert_eq!(buffer.selections(), [before], "undo of {edit:?}");
+        buffer.redo().unwrap();
+        assert_eq!(buffer.selections(), [after], "redo of {edit:?}");
     }
 }
 

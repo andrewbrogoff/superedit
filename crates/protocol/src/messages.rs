@@ -67,7 +67,13 @@ pub enum Request {
         /// The folder's path.
         path: String,
     },
-    /// Read one file. Answered with `File`.
+    /// Find all files in a folder and the folders below it, except those that Git ignores. They come in some [`Event::Paths`], and then
+    /// it is answered with `Paths`. The next request of this kind ends it, and then the answer is `Stale`.
+    ListFiles {
+        /// The folder's path.
+        path: String,
+    },
+    /// Read one file. Answered with `File`, or with `Start` if it is too large to be a document.
     ReadFile {
         /// The file's path.
         path: String,
@@ -79,7 +85,8 @@ pub enum Request {
         /// The stamp the file must still have, so that another program's work is not overwritten. `None` if it must not exist yet.
         expected: Option<Stamp>,
     },
-    /// Ask a language server about a place in a document. It is the first of the [`language_servers`](crate::language_servers).
+    /// Ask a language server about a place in a document. It is the first of the [`language_servers`](crate::language_servers), and for
+    /// `Format` the [`formatter`](crate::formatter).
     Language {
         /// The place asked about.
         at: Place,
@@ -88,6 +95,9 @@ pub enum Request {
     },
     /// Do something with Git.
     Git(GitRequest),
+    /// Stop the last [`GitRequest::Commit`], which can wait for a hook that hangs. Answered with `Done`, also if it is over already. The
+    /// commit gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`, goes on.
+    StopCommit,
     /// Do something with the debugger.
     Debug(DebugRequest),
 }
@@ -99,11 +109,23 @@ pub enum Response {
     Done,
     /// What a folder contains.
     Entries(Vec<Entry>),
+    /// All paths were sent.
+    Paths {
+        /// Whether the folder has more files, which are left out because the list would get too long.
+        more: bool,
+    },
     /// A file's content.
     File {
         /// The whole text.
         text: String,
         /// The stamp of the file's bytes, to pass to a later save.
+        stamp: Stamp,
+    },
+    /// The first [`text::MAX_BYTES`] of a file that has more. It must never be saved, because the rest would be lost.
+    Start {
+        /// The text, without a character that would be cut in two at its end.
+        text: String,
+        /// The stamp that [`Event::FileChanged`] gives for the same file. A change further back leaves it as it is.
         stamp: Stamp,
     },
     /// The document is on disk.
@@ -117,6 +139,9 @@ pub enum Response {
     Completions(Vec<Completion>),
     /// Where a name is defined.
     Locations(Vec<Location>),
+    /// The edits that reformat the document, from top to bottom. There are none if the server has nothing to change, or if it cannot
+    /// read the code: most do not say which.
+    Edits(Vec<TextEdit>),
     /// The edits that rename something.
     Rename {
         /// The edits, file by file.
@@ -133,6 +158,14 @@ pub enum Response {
         /// The stamp of all that a commit would depend on: the branch, its last commit and what is staged. To pass to
         /// [`GitRequest::Commit`].
         stamp: Stamp,
+    },
+    /// A commit was stopped by [`Request::StopCommit`].
+    CommitStopped {
+        /// Whether there is a new commit all the same, because it can also be the hook after a commit that hangs. `None` if nobody can
+        /// tell, because the last commit is neither the one before nor surely ours.
+        made: Option<bool>,
+        /// The end of what Git and the hooks have printed.
+        said: String,
     },
     /// The files that are still where they were, each with the reason.
     LeftOut(Vec<(String, String)>),
@@ -176,6 +209,16 @@ pub enum Event {
         /// The folder's path.
         path: String,
     },
+    /// The system reported more changes than anybody could take in, so any file or folder may be another one now. News is complete again
+    /// from here on.
+    ChangesMissed,
+    /// Some of the files that a [`Request::ListFiles`] has found.
+    Paths {
+        /// The `id` of the request.
+        id: u64,
+        /// Their paths from the folder on, with `/` on every system.
+        paths: Vec<String>,
+    },
     /// The branch, the last commit or what is staged may be another one now, whoever did it. Earlier answers about Git may be out of date.
     /// It is only sent for a trusted folder. Commits inside a submodule, or another repository below the open folder, are not told,
     /// so the marks of the open files must be asked for again when the window gets the focus.
@@ -207,6 +250,17 @@ pub enum Event {
         /// The number of its process group, needed to end it if the backend dies. For JavaScript this is js-debug's. `None` when the
         /// debugger does not say.
         pid: Option<u32>,
+    },
+    /// Programs were started in a process group of their own, such as Git with the hooks of a commit. If the backend dies, that must be
+    /// ended too.
+    GroupStarted {
+        /// The number of the group.
+        group: u32,
+    },
+    /// The work of such a group is over.
+    GroupEnded {
+        /// The number of the group, which can soon belong to a stranger.
+        group: u32,
     },
     /// Where the debugger really put the breakpoints of one file.
     Breakpoints {
@@ -309,6 +363,13 @@ pub enum LanguageAsk {
     Rename {
         /// The new name.
         name: String,
+    },
+    /// What would have to change so that the whole document is formatted as its project wants it? Answered with `Edits`.
+    Format {
+        /// How many columns one level of indentation has. Of the servers we know, only TypeScript's asks us. The others have settings.
+        tab: u32,
+        /// Whether it is made of spaces, and not of a tab.
+        spaces: bool,
     },
 }
 
@@ -448,7 +509,7 @@ pub enum GitRequest {
         /// happens if there are.
         solved: bool,
     },
-    /// Commit what is staged. Answered with `Done`.
+    /// Commit what is staged. Answered with `Done`, or with `CommitStopped`.
     Commit {
         /// The commit message.
         message: String,

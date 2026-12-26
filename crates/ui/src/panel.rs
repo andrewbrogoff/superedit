@@ -24,6 +24,8 @@ pub(crate) const FIRST_HEIGHT: Pixels = px(220.0);
 const LEAST_HEIGHT: Pixels = px(80.0);
 /// What a high panel leaves for the text and the bars.
 const LEAST_ABOVE: Pixels = px(192.0);
+/// What the bar that finds text leaves for the text itself.
+pub(crate) const LEAST_TEXT_HEIGHT: Pixels = px(50.0);
 
 /// What the user drags to make the panel wider or narrower.
 struct Edge;
@@ -120,6 +122,9 @@ impl Workspace {
             .on_action(cx.listener(Self::commit))
             .relative()
             .w(width)
+            // As high as there is room. Only the documents say how much they need.
+            .h_0()
+            .min_h_full()
             .flex_none()
             .flex()
             .flex_col()
@@ -154,8 +159,8 @@ impl Workspace {
         div()
             .debug_selector(|| "lower panel".into())
             .relative()
-            .h(height_within_limits(self.lower_height, window))
-            .flex_none()
+            .flex_basis(height_within_limits(self.lower_height, window))
+            .min_h(LEAST_HEIGHT) // It gets lower if the bar that finds text needs the room.
             .flex()
             .flex_col()
             .border_t_1()

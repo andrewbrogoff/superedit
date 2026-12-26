@@ -10,19 +10,24 @@
 //! apart, `motion` finds where the caret goes, and `history` makes changes and takes them back. `lines` adds commands on whole lines,
 //! and `typing` what comes with a typed bracket.
 //!
-//! [`Printed`] stands apart: it makes plain text of what a program prints.
+//! Three parts stand apart: [`Printed`] makes plain text of what a program prints, [`Pattern`] finds words in any text, and
+//! [`split_place`] reads places such as `main.rs:12`.
 
 mod buffer;
 mod history;
 mod lines;
 mod motion;
+mod place;
 mod printed;
+mod search;
 mod selection;
 mod typing;
 
 pub use buffer::Buffer;
 pub use lines::{CommentSigns, LineBreak};
+pub use place::{place, split_place};
 pub use printed::Printed;
+pub use search::{Pattern, Query};
 pub use typing::{Companion, Typed};
 
 use serde::{Deserialize, Serialize};

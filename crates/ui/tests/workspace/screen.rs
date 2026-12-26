@@ -7,6 +7,7 @@ use gpui::{
     OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, TestAppContext, VisualTestContext, Window, point, px,
     size,
 };
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -143,19 +144,51 @@ impl Screen {
 
     /// Presses a key, and clicks on what is there until the window is drawn again.
     #[track_caller]
-    pub fn press_and_click(&mut self, key: &'static str, name: &str) {
+    pub fn press_and_click(&mut self, key: &str, name: &str) {
         let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
-        let key = Keystroke::parse(key).unwrap();
+        let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
         self.cx.update(|window, cx| {
             window.dispatch_keystroke(key, cx);
-            // GPUI draws only after everything that waits is done, and this comes right after the key.
+            // GPUI draws only after everything that waits is done, and this comes right after the key and what the key leads to.
             window.defer(cx, move |window, cx| {
-                let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
-                let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
-                window.dispatch_event(press.to_platform_input(), cx);
-                let release = MouseUpEvent { position, button, modifiers, click_count };
-                window.dispatch_event(release.to_platform_input(), cx);
+                window.defer(cx, move |window, cx| click_at(position, window, cx));
             });
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Clicks on something, and presses a key before anything else can happen.
+    #[track_caller]
+    pub fn click_and_press(&mut self, name: &str, key: &str) {
+        let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
+        self.cx.update(|window, cx| {
+            click_at(position, window, cx);
+            window.dispatch_keystroke(key, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// What a screen reader is told about each field: its role, its name and its text.
+    pub fn fields(&mut self) -> Vec<[String; 3]> {
+        self.cx.simulate_accessibility_activation();
+        let tree = self.cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().expect("a screen reader is there")
+        });
+        let tree: Value = serde_json::from_str(&tree).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
+        let nodes = nodes.map(|node| ["role", "label", "value"].map(|key| node[key].as_str().unwrap_or("").to_owned()));
+        nodes.filter(|[role, ..]| role.contains("TextInput")).collect()
+    }
+
+    /// Clicks a second time before the window is drawn again.
+    #[track_caller]
+    pub fn click_twice_at_once(&mut self, name: &str) {
+        let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        self.cx.update(|window, cx| {
+            click_at(position, window, cx);
+            click_at(position, window, cx);
         });
         self.cx.run_until_parked();
     }
@@ -171,12 +204,14 @@ impl Screen {
     #[track_caller]
     pub fn double_click(&mut self, name: &str) -> &mut Self {
         let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
-        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
-        for click_count in [1, 2] {
-            let first_mouse = false;
-            self.cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse });
-            self.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
-        }
+        self.click_again(position, 1).click_again(position, 2)
+    }
+
+    /// The system says how many quick clicks there were at this place, with this one.
+    pub fn click_again(&mut self, position: Point<Pixels>, click_count: usize) -> &mut Self {
+        let (button, modifiers, first_mouse) = (MouseButton::Left, Modifiers::none(), false);
+        self.cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse });
+        self.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
         self
     }
 
@@ -206,6 +241,12 @@ impl Screen {
     #[track_caller]
     pub fn text(&self) -> String {
         self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().text())
+    }
+
+    /// Whether the document in front has text that is not in its file, as far as the window knows.
+    #[track_caller]
+    pub fn has_unsaved_text(&self) -> bool {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().is_dirty())
     }
 
     /// The lines with a breakpoint in the document in front.
@@ -248,6 +289,14 @@ impl Screen {
     }
 }
 
+fn click_at(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+    let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+    window.dispatch_event(press.to_platform_input(), cx);
+    let release = MouseUpEvent { position, button, modifiers, click_count };
+    window.dispatch_event(release.to_platform_input(), cx);
+}
+
 /// The key that does here what `key` does on Linux.
 pub fn on_this_system(key: &str) -> String {
     above_the_letters(&if cfg!(target_os = "macos") { on_mac(key) } else { key.into() })
@@ -272,6 +321,9 @@ fn on_mac(key: &str) -> String {
         "alt-0" => "cmd-0".into(),
         "shift-f9" => "ctrl-d".into(),
         "ctrl-space" => key.into(),
+        "f3" => "cmd-g".into(),
+        "shift-f3" => "cmd-shift-g".into(),
+        "alt-c" | "alt-w" | "alt-x" => format!("cmd-{key}"),
         "ctrl-alt-left" => "cmd-[".into(),
         "ctrl-home" => "cmd-up".into(),
         "ctrl-end" => "cmd-down".into(),

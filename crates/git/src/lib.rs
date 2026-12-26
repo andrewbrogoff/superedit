@@ -4,19 +4,25 @@
 //! Both run the user's own `git` program and wait for it, so they belong on a worker thread.
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
-//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks.
+//! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks. `commit.rs` makes a commit, which can be stopped.
+//! [`History`] keeps earlier versions of the files in a repository of our own.
 
+mod commit;
+mod history;
 pub mod patch;
+
+pub use history::{History, Version};
 
 use patch::{Patch, RawHunk, Span, select_hunks};
 use protocol::{
-    ChangeKind, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES, Response,
-    Side, Stamp,
+    ChangeKind, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES,
+    Response, Side, Stamp,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{ErrorKind, Write};
 use std::path::{Display, MAIN_SEPARATOR, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::{fs, io, mem, thread};
 use text::MAX_BYTES;
 
@@ -67,6 +73,9 @@ const UNUSABLE: &str = "a name that may not be valid Unicode cannot be used";
 /// A file that was not moved, and why.
 type LeftOut = (String, String);
 
+/// The full name of the branch, or `HEAD` if none is checked out, and the last commit.
+type Head = (String, String);
+
 /// One Git repository with its files.
 #[derive(Debug)]
 pub struct Repo {
@@ -102,13 +111,15 @@ impl Repo {
     /// programs that a hook leaves running, unless the hook sends their output elsewhere.
     /// Git and signing never ask on a terminal. A hook that opens the terminal itself still can, unless the caller's process has none.
     ///
+    /// Setting `stop` ends a commit within a few seconds, or keeps it from starting. `tell` hears which process group makes the commit.
+    ///
     /// A diff without hunks means that the file has no changes, or that they can only be staged as a whole:
     /// a binary file, a changed file mode, a file that became a link, or a conflict.
-    pub fn run(&self, request: GitRequest) -> Result<Response, Failure> {
+    pub fn run(&self, request: GitRequest, stop: &AtomicBool, tell: &dyn Fn(Event)) -> Result<Response, Failure> {
         match request {
             GitRequest::Status => {
                 // First, so that it is never newer than the list. If something is staged in between, the commit is refused.
-                let stamp = self.stamp()?;
+                let stamp = self.stamp(&self.head()?)?;
                 let (branch, files) = self.status()?;
                 Ok(Response::Status { branch, files, stamp })
             }
@@ -138,44 +149,41 @@ impl Repo {
             GitRequest::ApplyFiles { paths, side, solved } => {
                 self.move_files(paths, side, solved).map(Response::LeftOut)
             }
-            GitRequest::Commit { message, seen } => {
-                if self.stamp()? != seen {
-                    return Err(Failure::Stale);
-                }
-                // Without `--cleanup`, a user setting could remove lines that start with `#`.
-                let commit = ["-c", "i18n.commitEncoding=UTF-8", "commit", "--cleanup=whitespace", "--file=-"];
-                self.git(&commit, message.as_bytes())?;
-                Ok(Response::Done)
-            }
+            GitRequest::Commit { message, seen } => self.commit(&message, seen, stop, tell),
         }
     }
 
     /// The stamp of all that a commit would depend on: the branch, its commit and what is staged. It does not look at the files in the
     /// folder, because filters of the user can make that slow, and an agent could stage something meanwhile.
-    fn stamp(&self) -> Result<Stamp, Failure> {
-        let (branch, commit) = self.head()?;
-        let staged = self.staged(&commit, &["--raw"])?;
+    fn stamp(&self, (branch, commit): &Head) -> Result<Stamp, Failure> {
+        let staged = self.staged(commit, &["--raw"])?;
         Ok(Stamp::of(&[branch.as_bytes(), commit.as_bytes(), &staged].join(&0)))
     }
 
-    /// The full name of the branch, or `HEAD` if none is checked out, and the last commit.
-    fn head(&self) -> Result<(String, String), Failure> {
+    /// What a new commit would follow.
+    fn head(&self) -> Result<Head, Failure> {
         let said = self.git(&["rev-parse", "--revs-only", "HEAD", "--symbolic-full-name", "HEAD"], b"")?;
         if let Some((commit, branch)) = String::from_utf8_lossy(&said).split_once('\n') {
             return Ok((branch.into(), commit.into()));
         }
-        // Before the first commit everything is new, as if compared with an empty folder. This is Git's name for one.
+        // Before the first commit everything is new, as if compared with an empty folder.
         // If the branch is damaged, this fails, and then there is nothing to compare with.
         let branch = self.git(&["symbolic-ref", "--quiet", "HEAD"], b"")?;
-        let empty = self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?;
-        Ok((String::from_utf8_lossy(&branch).into(), first_line(&empty)?))
+        Ok((String::from_utf8_lossy(&branch).into(), self.empty_folder()?))
+    }
+
+    /// Git's name for an empty folder. It stands for the last commit where there is none yet.
+    fn empty_folder(&self) -> Result<String, Failure> {
+        first_line(&self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?)
     }
 
     /// What differs between a commit and what is staged, in one of Git's formats, each part with a zero byte at its end.
     fn staged(&self, commit: &str, format: &[&str]) -> Result<Vec<u8>, Failure> {
+        // The monitor of the user says which files in the folder have changed. Nobody asks that here, and it can be slow or hang.
+        let options = ["-c", "core.fsmonitor=false"];
         // A file that Git was only told to expect is not in a commit yet.
-        let options = ["diff-index", "--cached", "-z", "--no-renames", "--ita-invisible-in-index", STAGED_REPOSITORIES];
-        self.git(&[&options, format, &[commit]].concat(), b"")
+        let command = ["diff-index", "--cached", "-z", "--no-renames", "--ita-invisible-in-index", STAGED_REPOSITORIES];
+        self.git(&[&options[..], &command, format, &[commit]].concat(), b"")
     }
 
     /// Asks for the branch and the files that changed.
@@ -278,8 +286,7 @@ impl Repo {
         let diff = self.git(&[&DIFF, options, &["--", path]].concat(), b"")?;
         // Git knows the link and not the files behind it. For those it prints nothing, as if they had no changes.
         // If it does print something, a folder of the repository became a link, and this is one of its deleted files.
-        let mut folders = Path::new(path).ancestors().skip(1).take_while(|folder| *folder != self.root);
-        match folders.find(|folder| folder.is_symlink()) {
+        match self.link_above(Path::new(path)) {
             Some(link) if diff.is_empty() => Err(Failure::Unsupported(format!(
                 "{path} is behind the link {}. Open it in its real folder to see its changes.",
                 link.display()
@@ -450,12 +457,20 @@ impl Repo {
 
     /// Whether Git finds something at this path. It does not follow links to a folder. If nobody may look there, that is no answer.
     fn is_there(&self, path: &Path) -> io::Result<bool> {
-        let mut folders = path.ancestors().skip(1).take_while(|folder| *folder != self.root);
+        // First, because behind a link that leads to itself, the system finds neither a file nor that there is none.
+        if self.link_above(path).is_some() {
+            return Ok(false);
+        }
         match fs::symlink_metadata(path) {
-            Ok(_) => Ok(!folders.any(Path::is_symlink)),
-            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+            Ok(_) => Ok(true),
+            Err(error) if is_gone(&error) => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    /// A folder on the way to this path that is a link. Git knows the link and not what is behind it.
+    fn link_above<'path>(&self, path: &'path Path) -> Option<&'path Path> {
+        path.ancestors().skip(1).take_while(|folder| *folder != self.root).find(|folder| folder.is_symlink())
     }
 
     /// Whether this is a folder that Git sees as one, and not as a link or as a repository of its own.
@@ -492,28 +507,42 @@ fn git(folder: &Path) -> Command {
 }
 
 /// Runs a command to its end. Returns what it printed, or everything it said if it failed.
-fn output(mut command: Command, input: &[u8]) -> Result<Vec<u8>, Failure> {
+fn output(command: Command, input: &[u8]) -> Result<Vec<u8>, Failure> {
+    output_and_warnings(command, input).map(|(printed, _)| printed)
+}
+
+/// The same, with what Git has warned about although it went on.
+fn output_and_warnings(mut command: Command, input: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Failure> {
     let child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-    let mut child = child.map_err(|error| match error.kind() {
-        ErrorKind::NotFound => Failure::Unsupported(
-            "Git is not installed, or not on the PATH. Get it from https://git-scm.com/downloads".into(),
-        ),
-        _ => failed(error),
-    })?;
+    let mut child = child.map_err(not_started)?;
     let stdin = child.stdin.take();
     let output = thread::scope(|scope| {
-        // On its own thread, because a hook may print so much that Git waits for us to read before it reads this.
+        // On its own thread, because Git may print so much that it waits for us to read before it reads this.
         // A failed write means that Git ended early, and its exit code says why.
         scope.spawn(move || stdin.map(|mut stdin| stdin.write_all(input)));
         child.wait_with_output()
     });
     let output = output.map_err(failed)?;
     if output.status.success() {
-        return Ok(output.stdout);
+        return Ok((output.stdout, output.stderr));
     }
-    // Both, because hooks use either, and Git itself prints "nothing to commit" as a normal answer.
     let said = [output.stdout, output.stderr].concat();
     Err(failed(String::from_utf8_lossy(&said).trim()))
+}
+
+/// Whether a file could not be opened because it is not there.
+fn is_gone(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+/// Why Git does not run.
+fn not_started(error: io::Error) -> Failure {
+    match error.kind() {
+        ErrorKind::NotFound => Failure::Unsupported(
+            "Git is not installed, or not on the PATH. Get it from https://git-scm.com/downloads".into(),
+        ),
+        _ => failed(error),
+    }
 }
 
 fn failed(reason: impl ToString) -> Failure {

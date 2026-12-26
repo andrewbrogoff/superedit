@@ -3,9 +3,9 @@
 //!
 //! It shows a copy of what `paused` knows, because it must not change with each of the many answers after a step.
 
-use crate::button::{button, choosable, floating, sign_button};
+use crate::button::{button, choosable, floating, line_id, sign_button};
 use crate::editor::Editor;
-use crate::font::code_font;
+use crate::font::{code_font, with_keycaps};
 use crate::icon::{ARROW_DOWN, ARROW_RIGHT, Icon, RESUME, STEP_INTO, STEP_OUT, STEP_OVER, icon};
 use crate::keys::{
     self, CloseFolder, Copy, DebugPanel as ShowPanel, HidePanel, LeavePanel, OpenFolder, OpenSelected, Resume,
@@ -16,7 +16,7 @@ use crate::printout::Printout;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    Action, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Pixels, Render, Role,
+    Action, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, Pixels, Render, Role,
     ScrollStrategy, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black,
     uniform_list,
 };
@@ -25,6 +25,8 @@ use std::ops::Range;
 
 /// In a window this wide, there is room for the output beside everything else.
 const WIDE: Pixels = px(900.0);
+/// A line of the output, and the space above it.
+const LEAST_OUTPUT: Pixels = px(26.0);
 
 const LINE: Pixels = px(24.0);
 const INDENT: f32 = 14.0;
@@ -206,7 +208,7 @@ impl Workspace {
             self.end_selecting(cx);
         }
         let border = rgb(theme(cx).border);
-        let lists = div().flex_1().min_h_0().flex().when(has_lists, |lists| {
+        let lists = div().flex_1().flex().when(has_lists, |lists| {
             let stack = div()
                 .w(gpui::relative(if is_wide { 0.24 } else { 0.36 }))
                 .min_w(px(140.0))
@@ -216,11 +218,14 @@ impl Workspace {
             let stack = stack.border_color(border).child(self.render_stack(cx));
             lists.child(stack).child(self.render_variables(cx))
         });
-        let printout = div().h_full().min_w_0().child(self.debug_panel.printout.clone());
+        let printed = div().flex_1().min_h(LEAST_OUTPUT).child(self.debug_panel.printout.clone());
+        let printout =
+            div().h_full().min_w_0().flex().flex_col().children(self.render_find(true, window, cx)).child(printed);
+        let printout = printout.on_action(cx.listener(Self::leave_find));
         let printout =
             if has_lists { printout.w(gpui::relative(0.36)).flex_none().border_l_1() } else { printout.flex_1() };
         let lists = lists.when(has_output, |lists| lists.child(printout.border_color(border)));
-        let content = div().flex_1().min_h_0().flex().flex_col().child(self.render_notes(cx)).child(lists);
+        let content = div().flex_1().flex().flex_col().child(self.render_notes(cx)).child(lists);
         let other = if has_lists { "Show output" } else { "Show variables" };
         let toggle = (is_paused && !is_wide).then(|| {
             button("output or variables", other, cx).on_click(cx.listener(|workspace, _, _, cx| {
@@ -229,7 +234,9 @@ impl Workspace {
             }))
         });
         let title = self.render_debug_title(cx).children(toggle);
+        let is_searched = self.find.is_shown_in_printout();
         self.render_lower_panel(title, content, window, cx)
+            .when(is_searched, |panel| panel.min_h_auto()) // The bar and a line of the output must fit in.
             .key_context(keys::DEBUG)
             .track_focus(&self.debug_panel.focus)
             .on_action(cx.listener(Self::hide_debug_panel))
@@ -350,10 +357,11 @@ impl Workspace {
         let has_keyboard = is_chosen && self.debug_panel.stack.focus.is_focused(window);
         // Without source, there is no line to go to.
         let colour = if frame.place.is_some() { theme.text } else { theme.faint_text };
-        let row = line(index, is_chosen, has_keyboard, cx)
+        let label = format!("{name} {place}");
+        let row = line(line_id(index, &label), is_chosen, has_keyboard, cx)
             .debug_selector(|| format!("{}:{name}:{place}", if is_chosen { "chosen function" } else { "function" }))
             .role(Role::ListBoxOption)
-            .aria_label(format!("{name} {place}"))
+            .aria_label(label)
             .aria_selected(is_chosen)
             .gap_2()
             .child(div().flex_none().max_w(gpui::relative(0.7)).truncate().text_color(rgb(colour)).child(name))
@@ -364,7 +372,7 @@ impl Workspace {
                     .overflow_hidden()
                     .text_ellipsis_start()
                     .text_color(rgb(theme.faint_text))
-                    .child(place),
+                    .child(with_keycaps(place)),
             )
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 window.focus(&workspace.debug_panel.stack.focus, cx);
@@ -375,7 +383,7 @@ impl Workspace {
 
     fn render_variable(&self, index: usize, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let theme = theme(cx);
-        let Row { depth, name, value, is_open, is_changed, .. } = self.paused.shown.rows.get(index)?;
+        let Row { key, depth, name, value, is_open, is_changed } = self.paused.shown.rows.get(index)?;
         let is_chosen = index == self.paused.shown.chosen_row;
         let has_keyboard = is_chosen && self.debug_panel.variables.focus.is_focused(window);
         let sign =
@@ -384,8 +392,8 @@ impl Workspace {
         let short = value.chars().take(MOST_IN_ROW).map(|sign| if sign.is_control() { ' ' } else { sign });
         let short: String = short.collect();
         let (state, colour) = if *is_changed { ("changed", theme.warning) } else { ("variable", theme.text) };
-        let is_open = *is_open;
-        let row = line(index, is_chosen, has_keyboard, cx)
+        let (key, is_open) = (key.clone(), *is_open);
+        let row = line(line_id(index, key.join("/")), is_chosen, has_keyboard, cx)
             .debug_selector(|| format!("{state}:{name}={value}"))
             .role(Role::TreeItem)
             .aria_label(format!("{name} {short}{}", if *is_changed { ", changed" } else { "" }))
@@ -408,16 +416,19 @@ impl Workspace {
             })
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 window.focus(&workspace.debug_panel.variables.focus, cx);
-                workspace.choose_variable(index, cx);
-                workspace.turn_row(index, cx);
+                // The list can have changed since it was drawn.
+                if let Some(index) = workspace.paused.shown.rows.iter().position(|row| row.key == key) {
+                    workspace.choose_variable(index, cx);
+                    workspace.turn_row(index, cx);
+                }
             }));
         Some(row)
     }
 }
 
 /// What the lines of both lists have in common.
-fn line(index: usize, is_chosen: bool, has_keyboard: bool, cx: &gpui::App) -> Stateful<Div> {
-    choosable(div().id(index), is_chosen, cx)
+fn line(id: ElementId, is_chosen: bool, has_keyboard: bool, cx: &gpui::App) -> Stateful<Div> {
+    choosable(div().id(id), is_chosen, cx)
         .w_full()
         .h(LINE)
         .px_1()

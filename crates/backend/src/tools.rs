@@ -7,8 +7,8 @@
 //! ```
 //!
 //! That is needed for tools that are not on `PATH`, and on macOS, where apps do not get the `PATH` of the terminal.
-//! The opened folder is never searched, because a stranger's project could bring its own program. Only the Python that runs the
-//! user's program can come from there, see `find_python` in `debug.rs`.
+//! The opened folder is never searched, because a stranger's project could bring its own program. Only the Python of the
+//! project can come from there, see `environment.rs`.
 
 use protocol::{Failure, ToolCommand};
 use std::collections::HashMap;

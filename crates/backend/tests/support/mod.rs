@@ -88,6 +88,23 @@ impl Interface {
         assert_eq!(self.ask(Request::OpenFolder { path: text_of(folder), trusted }), Ok(Response::Done));
     }
 
+    /// All files that the backend finds in a folder, sorted, and whether there are more.
+    #[track_caller]
+    pub fn list(&mut self, folder: &Path) -> (Vec<String>, bool) {
+        let id = self.request(Request::ListFiles { path: text_of(folder) });
+        let Ok(Response::Paths { more }) = self.answer(id) else { panic!("{} is not listed", folder.display()) };
+        let mut found = Vec::new();
+        self.news.retain(|event| match event {
+            Event::Paths { id: of, paths } if *of == id => {
+                found.extend(paths.clone());
+                false
+            }
+            _ => true,
+        });
+        found.sort();
+        (found, more)
+    }
+
     pub fn save(&mut self, path: &Path, text: &str, expected: Option<Stamp>) -> Result<Response, Failure> {
         self.ask(save_request(path, text, expected))
     }

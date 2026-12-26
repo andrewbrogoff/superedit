@@ -252,7 +252,7 @@ fn typing_goes_on_while_the_disk_is_stuck_and_everything_is_written_later() {
     assert_eq!(texts, ["123a", "123b"]);
 }
 
-/// It waits for a while, and then it must end all the same.
+/// It waits for a while, and then it must end all the same. The time is for all documents together.
 #[cfg(unix)]
 #[test]
 fn a_window_closes_even_if_the_disk_is_stuck() {
@@ -260,7 +260,7 @@ fn a_window_closes_even_if_the_disk_is_stuck() {
     let start = std::time::Instant::now();
     screen.kill();
     let time = start.elapsed().as_secs();
-    assert!((5..60).contains(&time), "it took {time} seconds");
+    assert!((5..12).contains(&time), "it took {time} seconds");
 }
 
 /// The length of a text. Of the changes that each hold all of it, five find room in what may wait for the disk.
@@ -281,7 +281,10 @@ fn open_full(state_dir: &Path) -> (Fake, Screen, PathBuf, PathBuf) {
     screen.type_text("1");
     let pipe = make_stuck(state_dir);
     screen.click("tab:b").type_text("1");
-    let is_of_b = |folder: &PathBuf| folder.join("0").exists() && !pipe.starts_with(folder);
+    // It has to be complete, because until then it takes room itself.
+    let is_of_b = |folder: &PathBuf| {
+        fs::metadata(folder.join("0")).is_ok_and(|file| file.len() > LARGE as u64) && !pipe.starts_with(folder)
+    };
     let start = std::time::Instant::now();
     let folder = std::iter::repeat_with(|| fs::read_dir(state_dir.join("journals")).unwrap())
         .take_while(|_| start.elapsed().as_secs() < 60)

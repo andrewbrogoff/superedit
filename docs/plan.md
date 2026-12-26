@@ -131,8 +131,8 @@ What the design of phase 3 starts from:
 - Planting mistakes runs broken code, which can delete the wrong thing. So it runs only when the user asks, until phase 4 can limit it.
 - Not every tool exists on every system. "Cannot be checked here" is an answer too.
 
-Without a place so far: shortcuts of the user's own, encodings other than UTF-8, folding, Git history and blame, conditional breakpoints,
-a definition shown in place, pieces of many files on one page, the threads of T3 Code in the window. Each phase looks at this list again.
+Without a place so far: shortcuts of the user's own, encodings other than UTF-8, the rest of a file over 8 MiB, folding, Git history and blame,
+conditional breakpoints, a definition shown in place, pieces of many files on one page, the threads of T3 Code in the window. Each phase looks at this list again.
 
 ## Not planned
 

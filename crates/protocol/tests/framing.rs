@@ -1,7 +1,10 @@
 //! Both message formats: what is written is read back, and input that is cut off, malformed or too large gives an error.
 
 use proptest::prelude::*;
-use protocol::{MAX_MESSAGE_BYTES, Request, Snapshot, ToBackend, content_length, frame};
+use protocol::{
+    MAX_MESSAGE_BYTES, Request, Snapshot, ToBackend, content_length, frame,
+    line::{Line, read_line},
+};
 use std::io::{self, BufReader, BufWriter, ErrorKind, Read};
 
 /// A message of 23 bytes, as JSON.
@@ -161,4 +164,15 @@ fn headers_are_read_as_loosely_as_real_tools_write_them() {
         let message = format!("{headers}{CLOSE}");
         assert_eq!(read_content_length(message.as_bytes()), (vec![expected.clone()], None), "{headers:?}");
     }
+}
+
+/// The fuzz target `line` checks the same with random input.
+#[test]
+fn a_line_that_is_too_long_is_passed_over() {
+    let whole = |line: &str| Some(Line::Whole(line.into()));
+    let mut input = BufReader::with_capacity(2, "abc\nabcd\n\nabcdefghijk\nabc".as_bytes());
+    let mut next = || read_line(&mut input, 4).unwrap();
+    assert_eq!((next(), next(), next()), (whole("abc\n"), Some(Line::TooLong), whole("\n")));
+    assert_eq!((next(), next(), next()), (Some(Line::TooLong), whole("abc"), None));
+    assert_eq!(read_line(&mut "abcd".as_bytes(), 4).unwrap(), Some(Line::TooLong));
 }

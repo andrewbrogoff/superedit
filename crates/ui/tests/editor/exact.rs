@@ -550,7 +550,9 @@ fn the_other_bracket_can_be_far_away() {
     check(Rust, &format!("b {{\n{far}|}}"), &["", "}"], &format!("b {{\n{far}}}|"));
     check(Rust, &format!("b(c, (|)); {far}"), &["", ")"], &format!("b(c, ()|); {far}"));
     check(Rust, &format!("a;\nb |\n{far}}}"), &["", "{"], &format!("a;\nb {{|}}\n{far}}}"));
-    check(Rust, &format!("b {{\n{far}a |\n}}"), &["", "{"], &format!("b {{\n{far}a {{|}}\n}}"));
+    for (language, start) in [(Rust, "fn b() {"), (C, "int b() {"), (JavaScript, "function b() {")] {
+        check(language, &format!("{start}\n{far}a |\n}}"), &["", "{"], &format!("{start}\n{far}a {{|}}\n}}"));
+    }
     let near = "a;\n".repeat(5_000);
     check(Rust, &format!("b {{\n{near}  |"), &["", "}"], &format!("b {{\n{near}}}|"));
     check(Rust, &format!("b {{\n{far}  |"), &["", "}"], &format!("b {{\n{far}  }}|"));
@@ -569,6 +571,14 @@ fn the_other_bracket_can_be_far_away() {
     let function = |line| format!("def f():\n    y = {line}\n{inside}");
     check(Python, &function("foo(bar(1|)"), &["", ")"], &function("foo(bar(1)|)"));
     check(JavaScript, &format!("y = foo(bar(1|);\n{far}"), &["", ")"], &format!("y = foo(bar(1)|);\n{far}"));
+    // The start of the document is far away, but a closing bracket that nothing there has opened is still free.
+    check(Python, &format!("{lines}def read|():\n    x\n"), &["delete", "("], &format!("{lines}def read(|):\n    x\n"));
+    for language in [Rust, C, JavaScript] {
+        let block = |line| format!("{far}{line}\n  a(b);\n  if (c) {{ d; }}\n}}\n{far}");
+        check(language, &block("f() |{"), &["delete", "{"], &block("f() {|"));
+        let inside = |line| format!("a {{\n{far}{line}\n  a(b);\n}}\n}}\n");
+        check(language, &inside("f() |{"), &["delete", "{"], &inside("f() {|"));
+    }
     // Many carets behave like one.
     let ten = |line: &str| format!("{line}\n{near}").repeat(10);
     check(JavaScript, &ten("y = foo(bar(1|);"), &["", ")"], &ten("y = foo(bar(1)|);"));
@@ -643,6 +653,21 @@ fn quick_typing_between_many_lines_sees_what_is_around_it() {
         &[("", "f(\"x\", '')")],
         "a = <div>\n    {f(\"x\", '')|}\n</div>;",
     );
+    check(JavaScript, "a = `b ${|}\nc`;", &[("", "x(")], "a = `b ${x(|)}\nc`;");
+    // Or it is in a text that is too long to be read for a key.
+    let long = |line: &str| line.repeat(900);
+    let tags = |line| format!("a = <div>\n{0}    {{{line}}}\n{0}</div>;", long("    <i>value</i>\n"));
+    check(JavaScript, &tags("|"), &[("", "f(\"x\", '')")], &tags("f(\"x\", '')|"));
+    let string = |line| format!("f\"\"\"a\n{0}{{{line}}}\n{0}\"\"\"", long("some value or other\n"));
+    check(Python, &string("|"), &[("", "f(d['k'], \"\")")], &string("f(d['k'], \"\")|"));
+    let comments = |line| format!("/*\n{0}*/ {line}; /*\n{0}*/", long("a comment (with \"some\n"));
+    check(C, &comments("|"), &[("", "f(\"x\", ')')")], &comments("f(\"x\", ')')|"));
+    check(
+        C,
+        &comments("a").replacen("with", "|with", 1),
+        &[("", "(\"")],
+        &comments("a").replacen("with", "(\"|with", 1),
+    );
     check(JavaScript, "a = `b\n${|}`;", &[("", "f(\"x\")")], "a = `b\n${f(\"x\")|}`;");
     check(Python, "f\"\"\"a\n{|}\"\"\"", &[("", "d['k']")], "f\"\"\"a\n{d['k']|}\"\"\"");
 }
@@ -655,6 +680,25 @@ fn quick_typing_between_many_lines_works_with_several_carets() {
     let mut screen = Screen::with(&text(""), Some(Rust), size(px(800.0), px(10.0 * LINE)));
     do_quickly(&mut screen, &[("", "f(\"(\", ')', g(1))")]);
     assert!(screen.marked() == text("f(\"(\", ')', g(1))"), "{}", &screen.marked()[far.len()..far.len() + 100]);
+}
+
+/// So many changes at once are too much for a tree. Until the document is read again, each caret only knows its own line.
+#[test]
+fn quick_typing_with_a_thousand_carets_comes_out_as_it_was_typed() {
+    let check = |language, before: &str, typed: &str, behind: &str| {
+        let text = |typed| format!("{before}{typed}|{behind}\n").repeat(1_000);
+        let mut screen = Screen::with(&text(""), Some(language), size(px(800.0), px(10.0 * LINE)));
+        do_quickly(&mut screen, &[("", typed)]);
+        assert!(screen.marked() == text(typed), "{language:?} {}", &screen.marked()[..100]);
+    };
+    for language in [Python, JavaScript, Rust] {
+        check(language, "delta = f(", "now(\")\")", " - MAX_REQUEST_TIMEOUT)");
+    }
+    check(Python, "f(\n    other_argument,\n    ", "now()", ")");
+    // The closing one is there already, as after a deleted name. The braces show that it belongs to nothing else.
+    check(Rust, "{ ", "f(", ") }");
+    // The comment ends before the next line, which no caret is in.
+    check(Rust, "f(", "g()", " // (a)\n)");
 }
 
 /// While the other thread reads, the user goes on typing. Its tree still says that the line begins in a text.
@@ -672,7 +716,7 @@ fn a_text_over_several_lines_is_seen_without_a_pause_in_typing() {
 }
 
 /// Some of the pieces cut out of finished code go wrong when they are typed again. Mostly, the cut goes through a text: its rest looks
-/// like code, and the code behind it like a text. How many they are may only go down.
+/// like code, and the code behind it like a text. These two are known, and there may be no others.
 #[test]
 fn a_piece_that_is_typed_again_comes_out_as_it_was() {
     let mut wrong = String::new();
@@ -690,11 +734,12 @@ fn a_piece_that_is_typed_again_comes_out_as_it_was() {
             }
         }
     }
-    assert!(wrong.lines().count() <= 2, "\n{wrong}");
+    let known = [r#"Python "\"" after "lass=ABCMeta):\n    \"""#, r#"JavaScript "e({" after " onClick={() => clos""#];
+    assert_eq!(wrong.lines().collect::<Vec<_>>(), known);
 }
 
 /// Where two brackets close something side by side, one is taken away and typed again. The one that is left must not stand in for it.
-/// It only does where more of them are open in the lines above, because the missing one could be theirs. That may only become rarer.
+/// It only does where more of them are open in the lines above, because the missing one could be theirs. Only these two are known.
 #[test]
 fn a_bracket_beside_the_same_one_is_not_mistaken_for_it() {
     let mut wrong = String::new();
@@ -704,14 +749,15 @@ fn a_bracket_beside_the_same_one_is_not_mistaken_for_it() {
             let mut screen = open(*language, [&code[..place], &code[place + 1..]]);
             screen.type_text(&code[place..=place]);
             if screen.text() != *code {
-                wrong += &format!("{language:?} {:?}\n", &code[..place + 2]);
+                wrong += &format!("{language:?} {:?}\n", &code[place.saturating_sub(15)..place + 2]);
             }
         }
     }
-    assert!(wrong.lines().count() <= 2, "\n{wrong}");
+    let known = [r#"Cpp ", T>> all{{1, {}}""#, r#"Cpp "}, {2, T(8'000)}}""#];
+    assert_eq!(wrong.lines().collect::<Vec<_>>(), known);
 }
 
-/// The same with a bracket missing somewhere, when one of the next lines is typed again. How many go wrong may only go down.
+/// The same with a bracket missing somewhere, when one of the next lines is typed again. Only these two are known.
 #[test]
 fn a_missing_bracket_does_not_matter_in_other_lines() {
     let mut wrong = String::new();
@@ -741,7 +787,11 @@ fn a_missing_bracket_does_not_matter_in_other_lines() {
             }
         }
     }
-    assert!(wrong.lines().count() <= 2, "\n{wrong}");
+    let known = [
+        r#"JavaScript "} else {" without ( in "te(\"\");\n  useEffect(""#,
+        r#"JavaScript "} else {" without { in "/[\"'(]/.test(text)) ""#,
+    ];
+    assert_eq!(wrong.lines().collect::<Vec<_>>(), known);
 }
 
 /// There is no difference between a bracket that the editor has closed and any other.

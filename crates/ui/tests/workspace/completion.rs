@@ -420,6 +420,43 @@ fn a_click_on_a_line_that_is_gone_does_nothing() {
     }
 }
 
+/// The list changes while the button is down, and another line is under the mouse.
+#[test]
+fn a_click_that_began_on_another_line_does_nothing() {
+    let (fake, mut screen) = open("");
+    screen.type_text("p");
+    fake.answer(suggest((0, 1), &["pass", "print", "private"]), &mut screen);
+    let editor = screen.cx.update(|_, cx| screen.workspace.read(cx).editor().cloned()).unwrap();
+    // As dictation does it. A key would end the click.
+    let write = |screen: &mut Screen, text| {
+        screen.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.replace_text_in_range(None, text, window, cx));
+        });
+        lists(screen, &["print", "private"]);
+    };
+    screen.click_during("chosen:pass:", |screen| write(screen, "r"));
+    lists(screen.shows("pr"), &["print", "private"]);
+    screen.click_during("choice:private:", |screen| write(screen, "i"));
+    screen.shows("private");
+}
+
+/// A new answer comes while the button is down. Its line looks the same, but adds another import.
+#[test]
+fn a_click_that_began_on_another_import_does_nothing() {
+    let (fake, mut screen) = open("\n");
+    let import = |module: &str| {
+        let edits = vec![edit(0, (0, 0), &format!("from {module} import Path\n")), edit(1, (0, 1), "Path")];
+        Ok(Response::Completions(vec![Completion { label: "Path".into(), detail: None, edits }]))
+    };
+    screen.press("ctrl-end").type_text("P");
+    fake.answer(import("pathlib"), &mut screen);
+    for (module, text) in [("path", "\nP"), ("path", "from path import Path\n\nPath")] {
+        screen.press("ctrl-space");
+        screen.click_during("chosen:Path:", |screen| fake.answer(import(module), screen));
+        screen.shows(text);
+    }
+}
+
 /// Tab and Enter choose from the list. This key has a job of its own.
 #[test]
 fn shift_enter_starts_a_line_below_also_while_the_list_is_open() {

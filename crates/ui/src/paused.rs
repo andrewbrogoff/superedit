@@ -92,7 +92,7 @@ pub(crate) struct Shown {
 /// A line of the tree of variables.
 #[derive(Clone)]
 pub(crate) struct Row {
-    key: Key,
+    pub key: Key,
     pub depth: usize,
     pub name: String,
     pub value: String,
@@ -350,10 +350,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some((path, _)) = self.paused.frames[frame].place.clone() else { return };
+        let is_whole = matches!(result, Ok(Response::File { .. }));
         match result {
-            Ok(Response::File { text, stamp }) => {
+            Ok(Response::File { text, stamp } | Response::Start { text, stamp }) => {
                 if self.position(&path, cx).is_none() {
-                    self.add_file(path, &text, stamp, window, cx);
+                    self.add_file(path, &text, stamp, is_whole, window, cx);
                     self.sync_now(cx);
                 }
                 self.choose_frame(frame, cx);
@@ -507,9 +508,10 @@ impl Workspace {
     }
 
     /// Whether a text that the user is just writing would suffer if another document came to the front. This is so for whatever they
-    /// type in, and also if they have stopped to think in the box for a new name, or before a word that an input method has not finished.
+    /// type in, and also if they have stopped to think in the box for a new name or for a file, or before a word that an input method has not finished.
     fn is_typing(&self, window: &Window, cx: &App) -> bool {
-        let has_box = matches!(&self.popup, Some(Popup { content: Content::NewName { .. }, .. }));
+        let has_box =
+            self.picking.is_some() || matches!(&self.popup, Some(Popup { content: Content::NewName { .. }, .. }));
         let is_composing = self.editor().is_some_and(|editor| !editor.read(cx).composing.is_empty());
         let has_edited = cx.try_global::<LastEdit>().and_then(|last| last.0.as_ref()).is_some_and(|(focus, time)| {
             let is_recent = cx.background_executor().now().duration_since(*time) < TYPING;

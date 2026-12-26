@@ -10,12 +10,11 @@ mod fake_debugger;
 #[path = "language/fake.rs"]
 mod fake_server;
 mod git;
+mod ignored;
 mod support;
 mod together;
 
-use protocol::{
-    DebugRequest, Event, Failure, GitRequest, LanguageAsk, Place, Request, Response, ToBackend, ToolState, frame,
-};
+use protocol::{DebugRequest, Event, Failure, GitRequest, LanguageAsk, Place, Request, Response, ToBackend, frame};
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -46,7 +45,7 @@ fn run_tests() {
         ("the_end_of_the_backend_ends_the_debugged_program", debug::end_of_the_backend),
         ("a_missing_debugger_is_explained", debug::missing_debuggers),
         ("a_breakpoint_stops_in_all_six_languages", debug::all_six_languages),
-        ("a_python_program_runs_in_the_nearest_environment", debug::python_environments),
+        ("a_python_program_runs_in_the_environment_of_the_folder", debug::python_environments),
         ("a_javascript_program_ends_even_if_its_debugger_is_lost", debug::lost_js_debug),
         ("tools_are_refused_until_the_open_folder_is_trusted", tools_need_trust),
         ("the_backend_ends_within_five_seconds_even_if_its_workers_are_stuck", stuck_workers),
@@ -54,11 +53,12 @@ fn run_tests() {
         ("another_folder_or_less_trust_waits_for_no_stuck_tool", together::other_folder),
     ];
     tests.extend(git::TESTS);
+    tests.extend(ignored::TESTS);
     if cfg!(unix) {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }
     if cfg!(target_os = "linux") {
-        tests.push(("the_user_hears_that_changes_were_lost", lost_changes));
+        tests.push(("the_interface_hears_that_changes_were_missed", missed_changes));
     }
     #[cfg(target_os = "linux")]
     tests.push(("a_file_whose_group_cannot_be_kept_opens_to_nobody_new", foreign_group));
@@ -254,15 +254,6 @@ fn finding_tools() {
     assert!(find("both").contains("tools.json"));
 }
 
-/// Waits for bad news about the file watcher, and returns the reason it gives.
-fn watcher_problem(interface: &mut Interface) -> String {
-    let bad = |event: &Event| matches!(event, Event::Tool { state: ToolState::Stopped { .. }, .. });
-    match interface.wait_for(bad) {
-        Event::Tool { name, state: ToolState::Stopped { last_error } } if name == "file watcher" => last_error,
-        other => panic!("unexpected news: {other:?}"),
-    }
-}
-
 fn signal(child: &Child, name: &str) {
     assert!(Command::new("kill").args([name, &child.id().to_string()]).status().unwrap().success());
 }
@@ -298,7 +289,7 @@ fn changed_while_saving() {
 }
 
 /// Freezes the backend, so that more changes pile up in the system than it keeps for a program.
-fn lost_changes() {
+fn missed_changes() {
     let home = git::Home::new("lost", "");
     let folder = home.repository("project");
     let (child, mut interface) = home.backend();
@@ -317,9 +308,8 @@ fn lost_changes() {
     fs::rename(folder.join(".git"), folder.with_file_name("gone")).unwrap();
     signal(&child, "-CONT");
 
-    interface.wait_for(|event| *event == Event::GitChanged);
-    let reason = watcher_problem(&mut interface);
-    assert!(reason.contains("missed"), "{reason}");
+    // Once it hears this, all folders are watched again.
+    interface.wait_for(|event| *event == Event::ChangesMissed);
     let path = text_of(&folder.join("made-meanwhile/file"));
     fs::write(&path, "text").unwrap();
     interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: Some(stamp("text")) });

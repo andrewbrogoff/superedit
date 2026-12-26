@@ -7,7 +7,7 @@ use crate::document::difference;
 use crate::drawing::{CUT_OFF, DRAWN_CHARACTERS};
 use crate::editor::clip;
 use crate::highlight::{Highlighter, Language, Syntax};
-use protocol::{Hunk, LineKind};
+use protocol::{Hunk, LineKind, MOST_SHOWN_LINES};
 use std::ops::Range;
 use text::{Buffer, Edit};
 
@@ -38,10 +38,18 @@ pub(crate) enum RowKind {
     NoNewline,
 }
 
-/// Makes the rows for all hunks. If `file` is the whole new version, the colours are those of the editor. Otherwise they are only as
-/// good as can be told from the hunks.
+/// Says why there are no rows, although there are hunks.
+pub(crate) fn too_much() -> String {
+    format!("This is more than {MOST_SHOWN_LINES} lines, too much to show. The buttons above still work.")
+}
+
+/// Makes the rows for all hunks, or none if they have more than [`MOST_SHOWN_LINES`] lines. If `file` is the whole new version, the
+/// colours are those of the editor. Otherwise they are only as good as can be told from the hunks.
 pub(crate) fn rows(hunks: &[Hunk], path: &str, file: Option<&str>) -> Vec<Row> {
     let mut rows = Vec::new();
+    if hunks.iter().map(|hunk| hunk.lines.len()).sum::<usize>() > MOST_SHOWN_LINES {
+        return rows;
+    }
     for (index, hunk) in hunks.iter().enumerate() {
         let title = rows.len();
         let (mut old, mut new) = (hunk.old_start, hunk.new_start);

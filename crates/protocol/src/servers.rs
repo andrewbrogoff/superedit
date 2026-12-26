@@ -1,10 +1,10 @@
-//! Which language servers look at which files.
+//! Which language servers look at which files, and what each is asked.
 //!
 //! The backend starts them, and the window says which of them have reported on a text. Both must mean the same ones, so the list is here.
 
 use std::path::Path;
 
-/// The endings of the names of files, and the servers for them.
+/// The endings of the names of files, and the servers for them. The order counts, see below.
 const SERVERS: [(&[&str], &[&str]); 5] = [
     (&["py", "pyi"], &["ty", "ruff"]),
     (&["js", "mjs", "cjs", "jsx"], &["tsc"]),
@@ -13,8 +13,13 @@ const SERVERS: [(&[&str], &[&str]); 5] = [
     (&["zig"], &["zls"]),
 ];
 
-/// Returns the names of the language servers that look for problems in this file. Only the first one is asked questions about the code.
+/// Returns the names of the language servers that look for problems in this file. The first one is asked questions about the code.
 pub fn language_servers(path: &str) -> &'static [&'static str] {
     let ending = Path::new(path).extension().and_then(|ending| ending.to_str()).unwrap_or_default();
     SERVERS.iter().find(|(endings, _)| endings.contains(&ending)).map_or(&[], |(_, servers)| servers)
+}
+
+/// Returns the name of the language server that reformats this file: the last of them, because ty cannot do it and Ruff can.
+pub fn formatter(path: &str) -> Option<&'static str> {
+    language_servers(path).last().copied()
 }

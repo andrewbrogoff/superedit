@@ -3,10 +3,10 @@
 //! The backend needs time to answer, and the user goes on working. So each question remembers its [`Spot`]. An answer counts only if
 //! the user is still there and has done nothing since. The small window closes as soon as they are not there any more.
 
-use crate::button::{choosable, floating};
+use crate::button::{choosable, floating, line_id};
 use crate::completion::Suggestions;
 use crate::definition::Definition;
-use crate::document::explain;
+use crate::document::{Document, explain};
 use crate::editor::Editor;
 use crate::font::code_font;
 use crate::keys::{self, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
@@ -15,8 +15,9 @@ use crate::problems::messages;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    AnyElement, App, AvailableSpace, Canvas, Context, Div, Entity, EntityId, MouseButton, Pixels, Role, ScrollStrategy,
-    Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size, uniform_list,
+    AnyElement, App, AvailableSpace, Canvas, Context, Div, ElementId, Entity, EntityId, MouseButton, Pixels, Role,
+    ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size,
+    uniform_list,
 };
 use protocol::{Diagnostic, Failure, LanguageAsk, Place, Request, Response};
 use std::{ops::Range, rc::Rc};
@@ -24,8 +25,8 @@ use text::Selection;
 
 /// The largest size of a list, if there is enough room for it.
 const WIDTH: Pixels = px(460.0);
-const ROW: Pixels = px(24.0);
-const MOST_ROWS: usize = 10;
+pub(crate) const ROW: Pixels = px(24.0);
+pub(crate) const MOST_ROWS: usize = 10;
 /// Between the text of a line and what else is known about it.
 const GAP: Pixels = px(16.0);
 
@@ -86,6 +87,11 @@ impl Popup {
         }
     }
 
+    /// Whether the next key of the user is for this window, which stands over the text of this editor.
+    fn waits_for_key_in(&self, editor: EntityId) -> bool {
+        self.spot.editor == editor && (self.count() > 0 || matches!(self.content, Content::NewName { .. }))
+    }
+
     /// The text of a line, and more about it.
     pub fn row(&self, index: usize) -> Option<(&str, &str)> {
         match &self.content {
@@ -93,6 +99,16 @@ impl Popup {
             Content::Suggestions(suggestions) => suggestions.row(index),
             Content::Definitions(definitions) => Some((&definitions.get(index)?.label, "")),
         }
+    }
+
+    /// The id of a line. It also says what a click does, because two lines can look the same and add different imports.
+    fn id(&self, index: usize) -> Option<ElementId> {
+        let line = match &self.content {
+            Content::Note(_) | Content::Problems(_) | Content::NewName { .. } => return None,
+            Content::Suggestions(suggestions) => format!("{:?}", suggestions.get(index)?),
+            Content::Definitions(definitions) => format!("{:?}", definitions.get(index)?),
+        };
+        Some(line_id(index, line))
     }
 
     pub fn choose(&mut self, index: usize) {
@@ -110,9 +126,11 @@ impl Workspace {
         Some(Spot { editor: id, version: editor.document.version(), selection: editor.lead(), acts: self.acts })
     }
 
-    /// Whether a language server can be asked. It cannot if the user does not trust the folder, or if the document has no file yet.
+    /// Whether a language server can be asked. It cannot if the user does not trust the folder, or if the document has no file yet. Nor does
+    /// it know a text that is only the start of a file.
     pub(crate) fn can_ask(&self, cx: &App) -> bool {
-        self.trusted == Some(true) && self.editor().is_some_and(|editor| editor.read(cx).document.path().is_some())
+        let is_known = |document: &Document| document.path().is_some() && document.read_only().is_none();
+        self.trusted == Some(true) && self.editor().is_some_and(|editor| is_known(&editor.read(cx).document))
     }
 
     /// Asks a language server about the caret, or returns `None` if it cannot be asked.
@@ -151,6 +169,11 @@ impl Workspace {
     pub(crate) fn is_at(&self, spot: Spot, window: &Window, cx: &App) -> bool {
         let has_keyboard = self.editor().is_some_and(|editor| editor.read(cx).focus.is_focused(window));
         has_keyboard && self.spot(cx).is_some_and(|now| now.is_same_place(spot))
+    }
+
+    /// Whether a late edit of this text would disturb the user: a box or a list over it waits for a key, or a new name for its answer.
+    pub(crate) fn is_busy_with(&self, editor: EntityId) -> bool {
+        self.renaming.is_some() || self.popup.as_ref().is_some_and(|popup| popup.waits_for_key_in(editor))
     }
 
     /// Whether the user has done nothing since they were there. After Escape, or after a step to the right and back, they do not
@@ -265,36 +288,39 @@ impl Workspace {
     }
 
     fn render_popup_row(&self, index: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let theme = theme(cx);
         let popup = self.popup.as_ref()?;
         let (label, detail) = popup.row(index)?;
-        let is_chosen = index == popup.chosen;
-        let row = choosable(div().id(index), is_chosen, cx)
-            .debug_selector(|| format!("{}:{label}:{detail}", if is_chosen { "chosen" } else { "choice" }))
-            .role(Role::ListBoxOption)
-            .aria_label(format!("{label} {detail}"))
-            .aria_selected(is_chosen)
-            .w_full()
-            .h(ROW)
-            .px_2()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(GAP)
-            .rounded_sm()
-            .cursor_pointer()
-            .child(div().flex_none().max_w_full().truncate().child(label.to_owned()))
-            .child(div().min_w_0().truncate().text_color(rgb(theme.faint_text)).child(detail.to_owned()));
-        let drawn = (label.to_owned(), detail.to_owned());
+        let id = popup.id(index)?;
+        let row = list_row(id.clone(), label, detail, index == popup.chosen, cx);
         Some(row.on_click(cx.listener(move |workspace, _, window, cx| {
             // Another list can have come since the last drawing.
-            let is_there = |popup: &&mut Popup| popup.row(index) == Some((&drawn.0, &drawn.1));
+            let is_there = |popup: &&mut Popup| popup.id(index).as_ref() == Some(&id);
             if let Some(popup) = workspace.popup.as_mut().filter(is_there) {
                 popup.chosen = index;
                 workspace.take_chosen(&OpenSelected, window, cx);
             }
         })))
     }
+}
+
+/// A line of a list to choose from. If there is too little room, `detail` is cut first.
+pub(crate) fn list_row(id: ElementId, label: &str, detail: &str, is_chosen: bool, cx: &App) -> Stateful<Div> {
+    choosable(div().id(id), is_chosen, cx)
+        .debug_selector(|| format!("{}:{label}:{detail}", if is_chosen { "chosen" } else { "choice" }))
+        .role(Role::ListBoxOption)
+        .aria_label(format!("{label} {detail}"))
+        .aria_selected(is_chosen)
+        .w_full()
+        .h(ROW)
+        .px_2()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(GAP)
+        .rounded_sm()
+        .cursor_pointer()
+        .child(div().flex_none().max_w_full().truncate().child(label.to_owned()))
+        .child(div().min_w_0().truncate().text_color(rgb(theme(cx).faint_text)).child(detail.to_owned()))
 }
 
 /// Shows the small window at its place in the text. That is known only once the text was laid out, so this must come after the text.

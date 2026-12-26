@@ -6,26 +6,33 @@
 //! The thread that calls [`run`] only passes requests on, so it always notices when the interface goes away. The work happens on
 //! other threads, and each is free to be slow:
 //!
-//! - one reads and saves files, in the order asked (`files.rs` and `save.rs`);
-//! - one watches the open folder (`watch.rs`);
+//! - one reads files and folders (`files.rs`);
+//! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
+//! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger (`debug.rs`);
 //! - one writes all answers and news to the interface.
 
 mod debug;
+mod environment;
 mod files;
 mod git;
 mod language;
 mod save;
+#[cfg(unix)]
+pub mod terminal;
 mod tools;
+mod walk;
 mod watch;
 
+pub use environment::home_of;
 pub use tools::find_tool;
 
 use language::Language;
-use protocol::{DebugRequest, Failure, Request, Response, ToBackend, ToUi, frame};
+use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
 use std::time::Duration;
@@ -85,12 +92,17 @@ fn write_messages(mut output: impl FnMut(&ToUi) -> io::Result<()>, messages: Rec
 /// Gives each message to the thread that does the work. It never waits for one of them.
 struct Dispatcher {
     files: Worker,
+    saves: Worker,
     git: Worker,
+    /// Stops the last commit when set. Each commit has its own, so that a late stop never reaches the next one.
+    stop_commit: Arc<AtomicBool>,
     /// `None` tells the debugger that another folder is opened.
     debug: Sender<Option<(u64, PathBuf, DebugRequest)>>,
     language: Arc<Language>,
     /// Ends the watching of the open folder when dropped.
     watch: Option<watch::Handle>,
+    /// Ends the last walk through a folder when dropped, so there is only one at a time.
+    walk: Option<walk::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
     send: SyncSender<ToUi>,
@@ -103,10 +115,13 @@ impl Dispatcher {
         thread::spawn(move || debug::run(debug_requests, debug_send));
         Self {
             files: Worker::start(send.clone()),
+            saves: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
+            stop_commit: Arc::default(),
             debug,
             language: Arc::new(Language::start(&send)),
             watch: None,
+            walk: None,
             trusted_folder: None,
             send,
         }
@@ -126,13 +141,19 @@ impl Dispatcher {
             Request::OpenFolder { path, trusted } => self.open_folder(id, path, trusted),
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
+            Request::ListFiles { path } => self.walk = Some(walk::start(id, path, self.send.clone())),
             Request::Save { snapshot, expected } => {
                 let language = Arc::clone(&self.language);
-                self.files.run(id, move || {
+                self.saves.run(id, move || {
                     let saved = save::save(&snapshot, expected)?;
                     language.saved(&snapshot.path);
                     Ok(saved)
                 });
+            }
+            // The worker for Git is busy with the commit. The trust may be gone since that began.
+            Request::StopCommit => {
+                self.stop_commit.store(true, Relaxed);
+                self.files.run(id, || Ok(Response::Done));
             }
             Request::Language { .. } | Request::Git(_) | Request::Debug(_) => self.tool_request(id, body),
         }
@@ -149,13 +170,21 @@ impl Dispatcher {
     }
 
     /// Passes on a request that can make a tool run code from the folder, but only if the user trusts the folder.
-    fn tool_request(&self, id: u64, body: Request) {
+    fn tool_request(&mut self, id: u64, body: Request) {
         let Some(folder) = self.trusted_folder.clone() else {
             // The file worker answers, because sending from this thread could wait for the interface.
             return self.files.run(id, || Err(Failure::Untrusted));
         };
         match body {
-            Request::Git(request) => self.git.run(id, move || git::run(&folder, request)),
+            Request::Git(request) => {
+                if matches!(request, GitRequest::Commit { .. }) {
+                    self.stop_commit = Arc::default();
+                }
+                let (stop, send) = (Arc::clone(&self.stop_commit), self.send.clone());
+                // Sending fails only while the backend ends.
+                let tell = move |event| drop(send.send(ToUi::Event(event)));
+                self.git.run(id, move || git::run(&folder, request, &stop, &tell));
+            }
             Request::Debug(request) => self.debug.send(Some((id, folder, request))).expect(WORKER_CRASHED),
             Request::Language { at, ask } => {
                 if let Err(failure) = self.language.ask(id, at, ask) {
@@ -168,6 +197,8 @@ impl Dispatcher {
 
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
     fn stop(self) {
+        // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
+        self.stop_commit.store(true, Relaxed);
         self.language.stop();
     }
 }

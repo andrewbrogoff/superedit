@@ -81,7 +81,7 @@ impl Closed {
         let old = self.text.text();
         self.stamp = stamp;
         if old != text {
-            self.text = Buffer::new(text).expect("the backend refuses larger files");
+            self.text = Buffer::new(text).expect("the backend sends no larger text");
             let edit = Edit { range: 0..old.len(), insert: text.into() };
             let change = Change { before: 0, after: 0, edits: vec![edit], removed: vec![old] };
             Moves::new(&change, &self.text).follow_all(&mut self.breakpoints);
@@ -132,6 +132,15 @@ impl Editor {
         cx.notify();
     }
 
+    /// The breakpoints and the ends of their lines. They stay where they are as long as no edit goes over one of these.
+    pub(crate) fn places_of_breakpoints(&self) -> impl Iterator<Item = usize> {
+        let places = self.breakpoints.iter().map(|breakpoint| breakpoint.place).chain(self.paused_at);
+        places.flat_map(|place| {
+            let line = self.whole_line(self.line_of(place));
+            [line.start, place, line.end]
+        })
+    }
+
     /// Must be called after each change of the text.
     pub(crate) fn breakpoints_follow(&mut self, change: &Change) {
         let now = self.document.state();
@@ -168,17 +177,21 @@ impl Workspace {
         self.send_breakpoints(editor, cx);
     }
 
-    /// Keeps the breakpoints of a document whose tab is closed.
+    /// Keeps the breakpoints of a file whose text leaves it, because the tab is closed or the text goes to another place.
     pub(crate) fn keep_breakpoints(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let Editor { document, breakpoints, .. } = editor.read(cx);
+        let document = &editor.read(cx).document;
         let Some(path) = document.path().map(String::from) else { return };
         if document.is_new {
             return self.look_at_closed(&path, cx); // This text is gone, and the file keeps its own.
         }
+        let breakpoints = editor.update(cx, |editor, _| {
+            editor.earlier.steps.clear(); // Undo must not bring one of them into another file.
+            mem::take(&mut editor.breakpoints)
+        });
         if breakpoints.is_empty() {
             return self.send_breakpoints(editor, cx); // The debugger may still have one whose line was deleted.
         }
-        let closed = Closed { breakpoints: breakpoints.clone(), text: copy(document), stamp: None };
+        let closed = Closed { breakpoints, text: copy(&editor.read(cx).document), stamp: None };
         self.closed_breakpoints.insert(path.clone(), closed);
         self.look_at_closed(&path, cx); // Its text may not be the one in the file.
     }
@@ -223,10 +236,16 @@ impl Workspace {
         files
     }
 
+    /// The open document whose breakpoints the debugger has. A new one that will replace the file has others until then.
+    fn editor_of_file(&self, path: &str, cx: &App) -> Option<Entity<Editor>> {
+        let editor = &self.editors[self.position(path, cx)?];
+        (!editor.read(cx).document.is_new).then(|| editor.clone())
+    }
+
     /// Takes in where the debugger put the breakpoints of a file, in the order in which they were sent.
     pub(crate) fn breakpoints_were_placed(&mut self, path: &str, lines: &[Option<u32>], cx: &mut Context<Self>) {
-        if let Some(index) = self.position(path, cx) {
-            self.editors[index].update(cx, |editor, cx| {
+        if let Some(editor) = self.editor_of_file(path, cx) {
+            editor.update(cx, |editor, cx| {
                 // The debugger counts the lines of the text that it has read. Those of a newer one may be others.
                 let may_move = !editor.has_changed_since_start();
                 place(&mut editor.breakpoints, lines, may_move, &editor.document);
@@ -241,8 +260,8 @@ impl Workspace {
     /// Nobody knows where the debugger has put the breakpoints of a file.
     pub(crate) fn breakpoints_failed(&mut self, path: &str, failure: Failure, cx: &mut Context<Self>) {
         self.tell(format!("The breakpoints of {} were not changed: {}", self.path_inside(path), explain(failure)), cx);
-        if let Some(index) = self.position(path, cx) {
-            self.editors[index].read(cx).forget_answers(State::Refused);
+        if let Some(editor) = self.editor_of_file(path, cx) {
+            editor.read(cx).forget_answers(State::Refused);
         } else if let Some(closed) = self.closed_breakpoints.get(path) {
             set_all(&closed.breakpoints, State::Refused);
         }
@@ -326,9 +345,11 @@ impl<'a> Moves<'a> {
             let has_break = [removed, &edit.insert].iter().any(|text| text.contains(BREAKS));
             has_break && edit.range.start >= place && line_of(moved(edit.range.start, edits, false), self.text) == line
         };
-        let is_replaced = edits.iter().any(|edit| edit.range.contains(&place));
-        let line = if is_replaced || edits.iter().zip(&self.change.removed).any(changes_lines) {
-            self.compared.get_or_init(|| self.compare()).follow(place)?
+        let replaced = edits.iter().zip(&self.change.removed).find(|(edit, _)| edit.range.contains(&place));
+        let line = if replaced.is_some() || edits.iter().zip(&self.change.removed).any(changes_lines) {
+            // An edit inside the line leaves the line where it is, also if it replaces the first letter.
+            let stays = |(edit, removed): (&Edit, &String)| !edit.insert.contains(BREAKS) && !removed.contains(BREAKS);
+            self.compared.get_or_init(|| self.compare()).follow(place, replaced.is_none_or(stays).then_some(line))?
         } else {
             line
         };
@@ -394,8 +415,8 @@ struct Compared {
 }
 
 impl Compared {
-    /// Returns the line where an old place is now.
-    fn follow(&self, place: usize) -> Option<u32> {
+    /// Returns the line where an old place is now. `kept` is the line where the edits have left its letter, unless they replaced it.
+    fn follow(&self, place: usize, kept: Option<u32>) -> Option<u32> {
         let index = line_of(place - self.start, &self.old) as usize;
         let step = self.steps.iter().find(|step| step.old_range().contains(&index))?;
         let same_place = step.new_range().start + index - step.old_range().start;
@@ -408,9 +429,10 @@ impl Compared {
         } else {
             with_text.min_by_key(|line| line.abs_diff(same_place))
         };
-        // Otherwise it was changed itself, if there is still a line in its place.
-        let line = found.or(Some(same_place).filter(|line| step.new_range().contains(line)))?;
-        Some(self.first_line + line as u32)
+        // Otherwise it was changed itself, as when a formatter makes several lines of it, or it is gone.
+        let kept = kept.map(|line| (line - self.first_line) as usize);
+        let same_place = Some(same_place).filter(|line| step.new_range().contains(line));
+        Some(self.first_line + found.or(kept).or(same_place)? as u32)
     }
 }
 

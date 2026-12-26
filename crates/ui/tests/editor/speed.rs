@@ -54,12 +54,10 @@ fn measure_both(
     turns: usize,
     pause: usize,
 ) -> [Duration; 2] {
-    let mut cx =
-        HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), Arc::new(()), || {
-            Ok(None)
-        });
+    let fonts = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
     cx.update(ui::bind_keys);
-    cx.update(|cx| ui::load_fonts(cx));
+    cx.update(|cx| ui::load_fonts(fonts, cx));
     let mut buffer = Buffer::new(text).unwrap();
     buffer.set_selections(carets.iter().map(|caret| Selection { anchor: *caret, head: *caret }).collect()).unwrap();
     let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {

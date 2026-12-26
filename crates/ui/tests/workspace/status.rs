@@ -269,13 +269,41 @@ fn a_long_name_leaves_a_little_of_the_words_about_a_conflict() {
     can_be_closed(&mut screen, &name);
 }
 
+/// However long a path or a name is, the answers are in the smallest window, and so is what trust allows.
 #[test]
-fn a_question_fits_into_a_small_window() {
-    let fake = Fake::with_files(&[("a", "a")]);
-    let mut screen = Screen::open(fake.connect(), &empty_folder("status"), crate::fake::FOLDER);
-    screen.cx.simulate_resize(size(px(300.0), px(260.0)));
-    let question = screen.cx.debug_bounds("question:Do you trust the files in this folder?").unwrap();
-    assert!(question.left() >= px(0.0) && question.right() <= px(300.0), "{question:?}");
+fn a_question_fits_into_the_smallest_window() {
+    let parts = |screen: &mut Screen, parts: &[&str]| {
+        parts.iter().for_each(|part| {
+            let place = screen.cx.debug_bounds(part.to_string().leak()).unwrap_or_else(|| panic!("no {part}"));
+            assert!(place.left() >= px(0.0) && place.right() <= ui::LEAST_SIZE.width, "{part} is at {place:?}");
+            assert!(place.top() >= px(0.0) && place.bottom() <= ui::LEAST_SIZE.height, "{part} is at {place:?}");
+        });
+    };
+    let nested = format!("{}/short", ["folder"; 500].join("/"));
+    for folder in [path("short"), path(&nested), path(&"repo".repeat(63))] {
+        let fake = Fake::default();
+        let mut screen = Screen::open(fake.connect(), &empty_folder("status"), &folder);
+        screen.cx.simulate_resize(ui::LEAST_SIZE);
+        parts(&mut screen, &["words", "question:Do you trust this folder?", "button:Do not trust", "button:Trust"]);
+        let detail = format!(
+            "detail:If you do, language servers, Git and debuggers can run code from it. \
+            Otherwise they stay off, and you can still read, edit and save files.\n\n{folder}"
+        );
+        let detail = screen.cx.debug_bounds(detail.leak()).expect("the full path is there");
+        let words = screen.cx.debug_bounds("words").unwrap();
+        assert!(words.bottom() - detail.top() >= px(60.0), "three lines say what trust allows: {words:?} {detail:?}");
+        screen.click("button:Trust");
+        assert!(!screen.sees("button:Trust"));
+    }
+
+    let name = "long".repeat(60);
+    let (fake, mut screen) = open_all(&[&name], 420.0);
+    screen.type_text("1");
+    fake.write(&name, Some("theirs"));
+    fake.work(&mut screen);
+    screen.press("ctrl-s");
+    screen.cx.simulate_resize(ui::LEAST_SIZE);
+    parts(&mut screen, &["words", "button:Cancel", "button:Use theirs", "button:Save mine"]);
 }
 
 /// The Git panel, the debugger and the tools have something to say in both bars at the same time. What they say is cut before anything

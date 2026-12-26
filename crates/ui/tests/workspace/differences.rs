@@ -588,8 +588,11 @@ fn a_new_file_is_shown_and_staged_like_any_change() {
     fake.settle(&mut screen);
     sees(&mut screen, &["instead:Everything in this file is staged or committed."]);
 
-    let (_, mut screen) = open_with(crate::fake::NOT_TEXT, status(Some(Untracked)), vec![]);
-    sees(&mut screen, &["instead:This file is new, but cannot be shown: only text can be opened"]);
+    let too_large = "the file is larger than 8 MiB, which is the most superedit can change";
+    for (text, reason) in [(crate::fake::NOT_TEXT, "only text can be opened"), ("large file\nmore", too_large)] {
+        let (_, mut screen) = open_with(text, status(Some(Untracked)), vec![]);
+        sees(&mut screen, &[&format!("instead:This file is new, but cannot be shown: {reason}")]);
+    }
 }
 
 #[test]
@@ -618,7 +621,7 @@ fn a_very_large_difference_is_not_shown() {
     let (_, mut screen) = open(lines(100_000));
     sees(&mut screen, &["row:new line 1: x"]);
     let (_, mut screen) = open(lines(100_001));
-    let text = "This is more than 100000 lines, too much to show. You can still use the button for the whole file.";
+    let text = "This is more than 100000 lines, too much to show. The buttons above still work.";
     sees(&mut screen, &[&format!("instead:{text}"), "button:Stage file"]);
 }
 

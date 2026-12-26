@@ -23,9 +23,18 @@ From top to bottom:
   being staged, the panel says "Changing what is staged…" and does not commit. "Stage all" is above its text, so that a second click never hits "Commit", which comes below it.
   A click counts only if the list, or the content of the tab, is still the one that was there when the button went down.
   A click on "Commit" counts as long as the branch and what is staged are the same. After a commit, the status bar shows the first line of its message.
+  While Git works, the panel says for how long. After a second it also has the button "Stop", because a hook can hang. The hook gets five seconds to end, as after
+  Ctrl+C in a terminal. Then the window says whether the commit was made, or that nobody knows, and shows what was printed. What a hook has set free on purpose, such as with
+  `setsid`, goes on. Managers of hooks, such as pre-commit and lint-staged, put away the changes that are not staged while the hooks run, and bring them back when they are stopped,
+  also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
+  also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
+- **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
+  It is in the line about that and in the question. "-" is the file on disk, and "+" the own text. "Take theirs" takes a single change from the file,
+  "Use all of theirs" the whole file, and "Save mine" writes the own text. Ctrl+S does what it does in the document.
+  The tab follows both texts. It stays when they are the same, so that no key that was meant for it reaches the text.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
 - **Problems** and **Debug** below the text. They share one place, so opening one hides the other. What a hook says when it stops a commit is shown there too,
   until it is closed or one of the two is opened.
@@ -36,6 +45,8 @@ From top to bottom:
 Rules for all of it:
 - What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its two buttons.
 - Every command on a key that a desktop may keep for itself also has a button.
+- Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
+- A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint.
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
   Between the line number and that bar comes one narrow column. From phase 2, a test has a triangle there that runs it, and its last result.
@@ -44,6 +55,8 @@ Rules for all of it:
 - A breakpoint is a filled dot. If the debugger has no place for it, or none yet, it is only an outline. Undo brings back the breakpoints that an edit has taken away.
 - A triangle that points to the right starts or resumes something. One that points up means that something is wrong.
 - A message says in plain words what happened, and then the technical name.
+- A file that is not text in UTF-8 gets no tab, and a line says why. Of one larger than 8 MiB, the first 8 MiB are shown. A line says so as long as its tab is in
+  front. Keys that change text do nothing there and say why at the caret.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
 
 ## Shortcuts
@@ -62,12 +75,15 @@ Rules for all of it:
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
+| Reformat the whole file, as its project wants it | Ctrl+Alt+L, Ctrl+Alt+Shift+L | Cmd+Option+L | panels |
 | Next, previous problem | F2, Shift+F2 | F2, Shift+F2 | panels |
 | What is wrong at the caret | Ctrl+F1 | Cmd+F1 | panels |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
 | Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
 | Stage or unstage the chosen file, group or change | Space | Space | panels |
 | Show what has changed in the chosen file | Enter | Enter | panels |
+| Take the chosen change from the file on disk, while it is compared | Space | Space | compare |
+| Take back, do again what was taken there | Ctrl+Z, Ctrl+Shift+Z | Cmd+Z, Cmd+Shift+Z | compare |
 | Next, previous change, while they are shown | F7, Shift+F7 | F7, Shift+F7 | panels |
 | Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
@@ -82,16 +98,28 @@ Rules for all of it:
 | Start a line below | Shift+Enter | Shift+Enter | commands |
 | Find, replace | Ctrl+F, Ctrl+R | Cmd+F, Cmd+R | find |
 | Next, previous match | F3, Shift+F3 | Cmd+G, Cmd+Shift+G | find |
+| In the bar that finds: match case, whole words, regular expression | Alt+C, Alt+W, Alt+X | Cmd+Option+C, W, X | find |
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
+| Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
+| Go to a line | Ctrl+G | Cmd+L | go to file |
 
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
-  the box for a new name is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
+  the box for a new name, a file or a line is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
   stays where it is.
 - An error that the program does not handle pauses it too. Known limits: a program cannot ask for input yet, it only hears that there is none.
   In Rust, a panic that the program catches pauses it as well, and in JavaScript an error in a promise that the program handles only later.
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
+- "Go to a file" opens a box at the top of the window. A file fits if its path has the typed letters in that order. It comes first if they follow each
+  other, start words or are in its name. A path that is typed as it is comes before all others, and then a whole name, with or without its ending.
+  The list has at most 100 files.
+  An empty box lists the last files, so Ctrl+E and Enter switch between two. If Enter comes before the list does, the box waits for it.
+  A line of a compiler such as `panicked at src/main.rs:12:5` can be pasted there, and leads to that place. `:12` alone means the document in front.
+  `\` counts as `/`. Shift twice does not count if the mouse was used with it, and does nothing in the open box.
+  Up and Down choose, Enter or Tab opens, and Escape or a click elsewhere closes the box. `Go back` leads back from the file or the line.
+  Known limits: an accent that is a character of its own in the name of a file is not found by a letter that has it, and the other way round.
+  Other worktrees of a repository are left out. So a folder that has only a bare repository and its worktrees lists no source files.
 - F7 means "step into" everywhere else. Only where changes are shown, and nobody steps through a program, does it go to the next one. The two signs above the
   changes do the same.
 - Shift+Escape in the commit message hides the panel, as in its list. Escape only goes back to the text.
@@ -121,11 +149,14 @@ Rules for all of it:
   - After `{`, `(` or `[`, Enter and a line of code, the closing sign typed in a new line comes on top of the one that is there already. Typed in the line of that one, it does not.
   - In scripts and styles of a page, and in files without colours, nothing is closed.
   - 20,000 characters before and behind the caret are searched for the other bracket, or with several carets, each its part of them.
-    If it is farther away, an opening one gets a new one.
+    If it is farther away, an opening one gets a new one. In a very long piece of code that cannot be read because of a mistake, a closing one
+    near the caret counts as free, although it can belong to one far above.
   - A quote or accent that a dead key makes closes nothing.
   - Some very large files, such as a list of 100,000 lines, take a fraction of a second to read again after each bracket, quote or Enter. Until then
     only the code near the caret is known as it is now. With several carets, a text over several lines that was begun a moment ago is only known at the first one.
   - With many carets, a bracket, a quote or Enter takes longer: about a frame or two with 900 in a very large file, and up to a quarter of a second with 3,000.
+    This holds for code that is sound or not finished yet. In code that is broken in thousands of places, it can take many seconds.
+  - In a JSX element of more than 20,000 bytes, a `}` can be left over if `{`, code and `}` are typed faster than the other thread reads.
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
   With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
 - Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.
@@ -139,16 +170,30 @@ Rules for all of it:
   and `.gitignore`. In all other files, Ctrl+/ does nothing.
 - Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
+- Ctrl+F opens a bar above the text, and Ctrl+R the same with a second field for what takes the place of a match. If a part of one line is selected, it is what the
+  user looks for, unless it is the match that was just found, or longer than 1,000 bytes. Otherwise the bar still has the last text. Matches are marked while the user types,
+  and the nearest one behind the caret is selected. While the user corrects the text, that counts from where the caret was at first.
+- Enter and F3 go on to the next match, Shift+Enter and Shift+F3 back, and around the end with a note. Tab goes from the first field to the second and then to the buttons.
+  Escape closes the bar, in the text too if there is only one caret. After that F3 still goes on, and says at the caret if there is nothing more to find.
+- Enter in the second field replaces the selected match and goes to the next one. If no match is selected, it only goes there. "Replace all" is one step to undo, and gives the
+  keyboard to the document, so Ctrl+Z takes it back.
+  If the text would get larger than 8 MiB, nothing is changed.
+- Each line is searched by itself, so a match never goes over the end of a line, and a field has only one line. With a regular expression, `$1` in the second field
+  stands for what the first group has matched, and `$0` for the whole match. `\n` is a new line, `\t` a tab, `$$` one `$` and `\\` one `\`. Any other of these signs is
+  just that sign.
+- Only the first 10,000 matches are marked and counted. Going from match to match and "Replace all" have no limit.
+- What a program has printed is searched in the same way, if the keyboard is there. It cannot be changed, so it has no second field. The view of changes cannot be searched.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.
 - Ctrl twice: the second press is held, and then each Up or Down adds a caret. It ends when Ctrl is let go or the editor loses the focus.
   Otherwise the keys keep their normal meaning. Its bindings are added last, because the last one wins.
   Known limits: the first Up or Down must come within a second after the first press is let go, because GPUI waits no longer.
   Ctrl+click and then Ctrl+Up within a second adds a caret too. So does pressing Ctrl, going to another window and back, and then Ctrl+Up,
-  all within a second. Two Shift+clicks within a second open the list of files.
+  all within a second.
 - On a Mac, a shifted sign arrives as that sign: Cmd+Shift+] is `cmd-}`. The tests press what the system really sends.
 - Known limits of other keyboards: where a digit needs Shift, as on a French one, Alt+1, Ctrl+4 and Cmd+1 need it too.
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.
+  On Windows, both keys to reformat write `ł` and `Ł` with a Polish keyboard, and nothing is reformatted. That comes from reading GPUI and was not tried.
 - Alt codes on Windows, such as Alt+130 for `é`, are no shortcuts. Known limit: while Num Lock is off, a code fails if 4, 6 or 0 is its first
   digit, or follows a 5 at the start. GPUI does not say that these keys are on the number pad.
   And after Alt+Up, Down, Home, End, PageUp or PageDown, the shortcuts Alt+Left, Alt+Right and Alt+Insert wait until Alt is let go.
@@ -170,10 +215,30 @@ There are three themes, each dark and light:
 - The highlighter keeps what kind of code each piece is, not its colour. Otherwise a change of theme would leave the old colours in place.
 - Known limit: on Linux and Windows the title bar of the system keeps the colours of the desktop, also if the user chose another mode.
 
+**The terminal** comes in phase 2. Its colours are ready in each theme:
+
+| Number | Colour |
+| --- | --- |
+| 0 to 7 | Faint text a quarter of the way to the colour of the caret, error, added, warning, modified, magenta, cyan, text. Only magenta and cyan are there for the terminal alone |
+| 8 | Faint text. Shells use it for what they suggest |
+| 9 to 15 | As 1 to 7, a quarter of the way to the colour of the caret, so they stand out more |
+| 0 behind letters | The background of the panels. All the colours can be read on it |
+| 16 to 255 | The usual cube of colours and the greys, the same in every theme |
+
+- Letters and background without a colour of their own have those of the text.
+- If a program puts letters on a colour and the theme has chosen one of the two, the contrast is at least 4.5 or the letters change: to the background of the theme
+  or the colour of its caret, whichever can be read better. On a few colours from 16 on, the better one has only about 4.
+  The first 16 are about equally bright, so on each other the letters always change: there, all of them have one colour. Only black behind letters is another one, see above.
+- Colours from 16 on and exact ones stay as the program wants them, on each other and on the background of the theme. If that is reversed, the background becomes the letters, and these change if they cannot be read.
+- Dim letters go up to a third of the way to what is behind them, and those of the theme only as far as they are easy to read. Reverse swaps the two colours.
+- Bold letters have the same colour in Geist Mono Bold, because on plain text a stronger colour could not be seen. Code is never bold.
+
 Code is shown in Geist Mono Regular, which is part of the program under its own licence (OFL 1.1). That licence is in the repository and in every release package. Size 13, lines 22 high. Its ligatures are switched off (`calt` and `liga`): they draw `!=` as one sign,
 so that columns do not line up and the caret has no place inside. Characters that it lacks, such as most of Greek, come from a font of the system.
 On Linux, emoji and signs that the font of the text lacks, such as `⚠` and `❄`, come from Noto Emoji first, which is also part of the program. That holds for the whole window. They have
-one colour, that of the text. The coloured emoji font of some systems, such as Fedora, cannot be drawn by GPUI, which then leaves a gap.
+one colour, that of the text. A character that no font has is shown as a box, which is a sign of Geist Mono. The coloured emoji font of some systems, such as Fedora,
+cannot be drawn by GPUI, which leaves a gap for the few newest emoji that only this font has. Code, differences and what a program prints show a box in the faint colour there, as wide as the emoji.
+A keycap such as `1️⃣` can overlap what follows it in notices, questions, tooltips and the messages of problems. Names of files, folders and branches show it whole.
 
 ## Pull requests
 
@@ -185,10 +250,11 @@ one colour, that of the text. The coloured emoji font of some systems, such as F
 | themes: Paper and Dusk, the two buttons, remembering the choice | look | Each click changes the whole window. Dark stays dark when the desktop changes, and going back to System follows it at once. The choice is there after a restart, and a damaged file does no harm |
 | the three panels | look | As in [design.md](design.md). Language comes first and brings the place for panels at the bottom. Git also brings the name of the branch, and marks the lines that changed since the last commit. It compares the file with that commit directly, and hides the marks while the text differs from the file |
 | commands: those above, Tab and Shift+Tab indent the chosen lines | keys | Each command is one step to undo, with several carets and in every line ending |
-| find: in the open file, plain text | look | Replacing everything is one step to undo |
+| find: in the open file and in what a program has printed | look | It finds what `git grep` finds. Replacing everything is one step to undo. No key waits for a search, also in the largest file |
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
 
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file
-worker also saves. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files and says so.
+worker also reads the files that are opened. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files or 32 MiB of paths and says so.
+Another copy of the repository below the open folder, as `git worktree add` makes it, is left out. Otherwise each file would be there once for each copy.
 A file that Git tracks although a rule ignores it is missing from the list, but not from the tree.
 Searching the contents of files comes after it, see [plan.md](plan.md).

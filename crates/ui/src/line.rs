@@ -3,9 +3,11 @@
 //! GPUI's own [`ShapedLine`] does most of this, but it does not know tabs. So a line is cut at its tabs into pieces. A very long one is
 //! also cut where [`long_line`](crate::long_line) says.
 
-use crate::font::SIGNS;
+use crate::font::{SIGNS, after_keycap, is_blank};
+use crate::theme::theme;
 use gpui::{
-    App, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, font, px, rgb,
+    App, BorderStyle, Bounds, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window,
+    font, outline, point, px, rgb,
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -101,6 +103,7 @@ impl Line {
         for piece in &self.pieces {
             let origin = Point { x: origin.x + piece.x, y: origin.y };
             let line_height = window.line_height();
+            piece.paint_boxes(origin, window, cx);
             // It fails if a character cannot be put into the graphics memory. The others are still painted next time.
             let _ = piece.shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
         }
@@ -112,6 +115,30 @@ pub(crate) fn tab_stop(x: f64, column: Pixels) -> f64 {
     let tab = f64::from(column * TAB_COLUMNS);
     // Half a column more, because the letters can end just before a tab stop. The tab would have no width there.
     tab * (((x + f64::from(column) * 0.5) / tab).floor() + 1.0)
+}
+
+impl Piece {
+    /// Shows a box for each sign that GPUI leaves out, so that the user sees that something is there.
+    fn paint_boxes(&self, origin: Point<Pixels>, window: &mut Window, cx: &App) {
+        let size = self.shaped.font_size;
+        let signs = || self.shaped.runs.iter().flat_map(|run| run.glyphs.iter().map(|sign| (run.font_id, sign)));
+        let blank = signs().filter(|&(font, sign)| is_blank(font, sign, size, window, cx));
+        let blank: Vec<_> = blank.map(|(_, sign)| sign.position.x).collect();
+        if blank.is_empty() {
+            return;
+        }
+        // GPUI starts Hebrew and Arabic at the right end.
+        let mut starts: Vec<_> = signs().map(|(_, sign)| sign.position.x).collect();
+        starts.sort();
+        for start in blank {
+            let next = starts.partition_point(|&other| other <= start);
+            let end = starts.get(next).copied().unwrap_or(self.shaped.width());
+            let top = (window.line_height() - size) / 2.0;
+            let place = Bounds::from_corners(point(start, top), point(end, top + size)) + origin;
+            // The gap at each side keeps two boxes apart.
+            window.paint_quad(outline(place.inset(px(1.0)), rgb(theme(cx).faint_text), BorderStyle::Solid));
+        }
+    }
 }
 
 /// The width of a digit, and of every other plain character in a font for code.
@@ -153,10 +180,4 @@ fn run(look: Look, is_keycap: bool, style: &TextStyle) -> TextRun {
         run.font = font(signs);
     }
     run
-}
-
-/// What follows if a text starts with a keycap, such as `1\u{fe0f}\u{20e3}`.
-fn after_keycap(text: &str) -> Option<&str> {
-    let marks = text.strip_prefix(|key| "0123456789#*".contains(key))?;
-    marks.strip_prefix('\u{fe0f}').unwrap_or(marks).strip_prefix('\u{20e3}')
 }

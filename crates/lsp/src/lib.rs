@@ -23,7 +23,7 @@
 //!    ```ignore
 //!    if client.must_restart_before_rename() {
 //!        client.stop();
-//!        client = Client::start("clangd", &command, &folder, send.clone())?;
+//!        client = Client::start("clangd", &command, &folder, &variables, send.clone())?;
 //!        for snapshot in open_documents.values() {
 //!            client.sync(snapshot);
 //!        }
@@ -45,7 +45,7 @@ mod server;
 mod session;
 
 use process::Process;
-use protocol::{Failure, LanguageAsk, Place, Snapshot, ToUi, ToolCommand};
+use protocol::{Failure, LanguageAsk, Place, Snapshot, ToUi, ToolCommand, Variables};
 use server::Server;
 use session::{Input, Session};
 use std::path::Path;
@@ -69,12 +69,18 @@ pub struct Client {
 }
 
 impl Client {
-    /// Starts the server `name` for the folder `root`. Its answers and news go to `send`.
+    /// Starts the server `name` for the folder `root`, with these variables. Its answers and news go to `send`.
     ///
     /// The name is given, because the program can be another one that only starts the server, as in `uv run ty server`.
     ///
     /// The failure is `Unsupported` if the program itself is at fault, so that it may help to install it again.
-    pub fn start(name: &str, command: &ToolCommand, root: &Path, send: SyncSender<ToUi>) -> Result<Self, Failure> {
+    pub fn start(
+        name: &str,
+        command: &ToolCommand,
+        root: &Path,
+        variables: &Variables,
+        send: SyncSender<ToUi>,
+    ) -> Result<Self, Failure> {
         let program = &command.program;
         let server = Server::from_name(name)
             .ok_or_else(|| Failure::Failed(format!("superedit does not know the language server {name}.")))?;
@@ -84,7 +90,7 @@ impl Client {
         let real_root = root.canonicalize().map_err(|_| not_a_folder())?;
 
         let (inputs, received) = sync_channel(QUEUE);
-        let process = Process::start(command, root, &inputs)
+        let process = Process::start(command, root, variables, &inputs)
             .map_err(|error| Failure::Unsupported(format!("{program} could not be started: {error}")))?;
         let session = Session::new(server, real_root, process, send, received);
         Ok(Self { server, inputs, session: Some(thread::spawn(move || session.run(&address))) })

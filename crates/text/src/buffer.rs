@@ -22,6 +22,8 @@ pub struct Buffer {
     columns: BTreeMap<usize, usize>,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// The [`Buffer::state`] of the text before all of these steps.
+    oldest: u64,
     /// Makes the next `insert` or `delete` start a new undo step, even if it asks to join.
     burst_over: bool,
     /// The text on disk, named as in [`Buffer::state`].
@@ -40,6 +42,7 @@ impl Buffer {
             columns: BTreeMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            oldest: 0,
             burst_over: false,
             saved: 0,
         })
@@ -74,6 +77,12 @@ impl Buffer {
     /// The whole text.
     pub fn text(&self) -> String {
         self.text.to_string()
+    }
+
+    /// Copies the whole text when the returned function is called, on whichever thread that is. Nothing is copied before.
+    pub fn text_later(&self) -> impl FnOnce() -> String + Send + use<> {
+        let text = self.text.clone(); // Cheap: the two share their pieces.
+        move || text.to_string()
     }
 
     /// Part of the text, or `None` if the range is not inside the text or cuts a character in half.
@@ -239,7 +248,7 @@ impl Buffer {
     /// Insertions at the same place keep their order. Selections move along with the text around them.
     pub fn edit(&mut self, edits: Vec<Edit>, group: Group) -> Result<Change, EditError> {
         let edits = self.check_edits(edits)?;
-        Ok(self.commit(edits, self.selections.clone(), group))
+        Ok(self.commit(edits, self.selections.clone(), group, false))
     }
 
     /// Like [`Buffer::edit`], but puts a caret behind each edit, as typing does. Redo brings these carets back.
@@ -247,7 +256,7 @@ impl Buffer {
     pub fn replace(&mut self, edits: Vec<Edit>, group: Group) -> Result<Change, EditError> {
         let edits = self.check_edits(edits)?;
         let carets = carets_behind(&edits);
-        Ok(self.commit(edits, carets, group))
+        Ok(self.commit(edits, carets, group, false))
     }
 
     /// Like [`Buffer::set_selections`] and then [`Buffer::edit`], as one step: undo brings back the selections from before both.
@@ -255,7 +264,7 @@ impl Buffer {
         let edits = self.check_edits(edits)?;
         let before = self.selections.clone();
         self.set_selections(selections)?;
-        let change = self.commit(edits, self.selections.clone(), Group::New);
+        let change = self.commit(edits, self.selections.clone(), Group::New, false);
         if !change.edits.is_empty() {
             self.undo.last_mut().expect("the edit made one").selections_before = before;
         }
@@ -299,9 +308,9 @@ impl Buffer {
 
     /// Replaces every selection with `text`, as typing and pasting do. The only possible error is [`EditError::TooLarge`].
     ///
-    /// Line endings in `text` become those of the document, taken from its first line. So Enter is always `"\n"`.
+    /// `text` is fitted to the document, see [`Buffer::with_line_endings`]. So Enter is always `"\n"`.
     pub fn insert(&mut self, text: &str, group: Group) -> Result<Change, EditError> {
-        // A paste can be far larger than any document. At least half of it is left once its line endings are converted.
+        // A paste can be far larger than any document. At least half of a text is left once its line endings are converted.
         check_size(text.len().div_ceil(2))?;
         let text = self.with_line_endings(text);
         let removed: usize = self.selections.iter().map(|selection| selection.range().len()).sum();
@@ -312,9 +321,10 @@ impl Buffer {
         Ok(self.type_over(edits, group))
     }
 
-    /// Returns `text` with the line endings of the document, which are those of its first line.
+    /// Returns `text` with the line endings of the document, which are those of its first line. Zero characters are left out: no text
+    /// needs them, and a file that has one looks like data and would not be opened again.
     pub fn with_line_endings(&self, text: &str) -> String {
-        text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', &self.line_ending())
+        text.replace('\0', "").replace("\r\n", "\n").replace('\r', "\n").replace('\n', &self.line_ending())
     }
 
     /// Deletes every selection. A plain caret deletes what `motion` would move over: `Left` is the Backspace key.
@@ -383,14 +393,27 @@ impl Buffer {
         Ok(change)
     }
 
+    /// Forgets all undo steps, for a text that nobody can edit. The text stays the same one, so its version and state do too.
+    pub fn forget_history(&mut self) {
+        self.oldest = self.state();
+        self.undo.clear();
+        self.redo.clear();
+    }
+
     /// Makes edits that put a caret after each of them.
     pub(crate) fn type_over(&mut self, edits: Vec<Edit>, group: Group) -> Change {
         let carets = carets_behind(&edits);
-        self.commit(edits, carets, if self.burst_over { Group::New } else { group })
+        self.commit(edits, carets, if self.burst_over { Group::New } else { group }, false)
     }
 
-    /// Makes checked, sorted edits and records them for undo. `selections` are places in the old text.
-    pub(crate) fn commit(&mut self, mut edits: Vec<Edit>, selections: Vec<Selection>, group: Group) -> Change {
+    /// Makes checked, sorted edits and records them for undo. `selections` are places in the old text, and `grow` as [`follow`] says.
+    pub(crate) fn commit(
+        &mut self,
+        mut edits: Vec<Edit>,
+        selections: Vec<Selection>,
+        group: Group,
+        grow: bool,
+    ) -> Change {
         edits.retain(|edit| !edit.range.is_empty() || !edit.insert.is_empty());
         let removed = edits.iter().map(|edit| self.text.byte_slice(edit.range.clone()).to_string()).collect();
         let change = Change { before: self.version, after: self.version, edits, removed };
@@ -400,7 +423,7 @@ impl Buffer {
 
         let old_text = self.text.clone(); // Cheap: the two share their pieces.
         let selections_before = self.selections.clone();
-        let selections = follow(&selections, &change.edits);
+        let selections = follow(&selections, &change.edits, grow);
         let change = self.make(change, selections);
         let mut step = Step { change: change.clone(), selections_before, selections_after: self.selections.clone() };
         if group == Group::Join
@@ -464,12 +487,12 @@ impl Buffer {
     ///
     /// Unlike the version, it goes back to its earlier value on undo.
     pub fn state(&self) -> u64 {
-        self.undo.last().map_or(0, |step| step.change.after)
+        self.undo.last().map_or(self.oldest, |step| step.change.after)
     }
 
     /// The state to which [`Buffer::undo`] would lead.
     pub fn state_before(&self) -> u64 {
-        self.undo.iter().nth_back(1).map_or(0, |step| step.change.after)
+        self.undo.iter().nth_back(1).map_or(self.oldest, |step| step.change.after)
     }
 }
 

@@ -27,6 +27,14 @@ const SHORTCUTS: &[Shortcut] = &[
     ),
     ("show the files", &["alt-1 alt-1 alt-1"], &["cmd-1 cmd-1 cmd-1"], "tree, a [b] c: 1/2/3"),
     ("go to the changes and hide them", &["alt-0 alt-0"], &["cmd-0 cmd-0"], "a [b] c: 1/!2/3"),
+    (
+        "go to a file",
+        &["ctrl-shift-n c enter", "+shift -shift +shift -shift c enter"],
+        &["cmd-shift-o c enter", "+shift -shift +shift -shift c enter"],
+        "tree, a b [c]: !c",
+    ),
+    ("go to the last file", &["ctrl-e enter"], &["cmd-e enter"], "tree, a b [c]: !c"),
+    ("go to a line", &["ctrl-g 3 enter"], &["cmd-l 3 enter"], "tree, a [b] c: 1/2/!3"),
     ("redo", &["ctrl-shift-z"], &["cmd-shift-z"], "tree, a [b] c: 1/x!2/3"),
     ("new file", &["alt-insert"], &["cmd-n"], "tree, a b c [Untitled]: !"),
     ("caret above", &["+ctrl -ctrl +ctrl ctrl-up -ctrl"], &["+alt -alt +alt alt-up -alt"], "tree, a [b] c: !1/!2/3"),
@@ -36,6 +44,15 @@ const SHORTCUTS: &[Shortcut] = &[
         &["+alt -alt +alt alt-down -alt"],
         "tree, a [b] c: 1/!2/!3",
     ),
+    // The expression `.` finds each of the three signs.
+    ("next match", &["ctrl-f alt-x . escape f3"], &["cmd-f cmd-alt-x . escape cmd-g"], "tree, a [b] c: 1/2/!"),
+    (
+        "previous match",
+        &["ctrl-f alt-x . escape shift-f3"],
+        &["cmd-f cmd-alt-x . escape cmd-shift-g"],
+        "tree, a [b] c: !/2/3",
+    ),
+    ("replace", &["ctrl-r 2 tab x enter escape"], &["cmd-r 2 tab x enter escape"], "tree, a [b] c: 1/x!/3"),
     (
         "nothing",
         &["ctrl-n", "ctrl-0", "ctrl-up", "ctrl-down", "ctrl-alt-up", "ctrl-alt-down", "shift-escape"],
@@ -108,7 +125,8 @@ fn press(screen: &mut Screen, keys: &str) {
         match key {
             "+ctrl" => screen.cx.simulate_modifiers_change(Modifiers::control()),
             "+alt" => screen.cx.simulate_modifiers_change(Modifiers::alt()),
-            "-ctrl" | "-alt" => screen.cx.simulate_modifiers_change(Modifiers::none()),
+            "+shift" => screen.cx.simulate_modifiers_change(Modifiers::shift()),
+            "-ctrl" | "-alt" | "-shift" => screen.cx.simulate_modifiers_change(Modifiers::none()),
             _ => screen.press_exactly(key),
         }
     }
@@ -179,7 +197,7 @@ type Step = fn(&mut Screen);
 #[test]
 fn the_answer_to_a_question_that_replaced_another_gives_the_keyboard_back() {
     let open_question: [(&str, Step); 4] = [
-        ("Do you trust the files in this folder?", |screen| {
+        ("Do you trust this folder?", |screen| {
             screen.click("button:Trust…");
         }),
         ("Another program changed a", |screen| {
@@ -231,6 +249,38 @@ fn a_button_that_goes_away_gives_the_keyboard_back() {
     screen.press("alt-1 tab tab").press_button(); // The first one is on the button that closes the tab.
     assert!(!screen.sees("button:Dismiss"));
     screen.type_text("!").shows("!a");
+}
+
+/// Whoever dismisses all of them with Enter must not end up in the text.
+#[test]
+fn the_keyboard_goes_from_one_notice_to_the_next() {
+    for start_at_the_last in [false, true] {
+        let fake = Fake::with_files(&[("a", "a"), ("x", NOT_TEXT), ("y", NOT_TEXT), ("z", NOT_TEXT)]);
+        let mut screen = Screen::open(fake.connect(), &empty_folder("focus"), FOLDER);
+        screen.press("escape");
+        fake.work(&mut screen);
+        for name in ["tree:x", "tree:y", "tree:z", "tree:a"] {
+            screen.double_click(name);
+            fake.work(&mut screen);
+        }
+        for tool in ["ruff", "ty"] {
+            let state = ToolState::Missing { hint: "install it".into() };
+            fake.send(Event::Tool { name: tool.into(), state });
+        }
+        fake.work(&mut screen);
+        // The button that closes the tab comes first, and then "Trust…".
+        screen.press("alt-1 tab tab tab");
+        if start_at_the_last {
+            screen.press("tab tab tab tab");
+        }
+        for _ in 0..5 {
+            assert!(screen.sees("button:Dismiss"));
+            screen.press_button();
+        }
+        screen.shows("a");
+        assert!(!screen.sees("button:Dismiss"));
+        screen.type_text("!").shows("!a");
+    }
 }
 
 /// The test window draws after each update, but in a real one a key can come first.

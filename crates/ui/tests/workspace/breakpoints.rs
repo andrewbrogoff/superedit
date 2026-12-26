@@ -2,6 +2,7 @@
 
 use crate::fake::Fake;
 use crate::screen::{Screen, empty_folder};
+use crate::starting::REFUSED;
 use gpui::{Bounds, Modifiers, Pixels, point, px};
 use proptest::prelude::*;
 use protocol::{DebugRequest, Event, Response};
@@ -268,6 +269,9 @@ fn the_debugger_hears_of_a_new_document_when_it_has_replaced_the_file() {
         screen.cx.simulate_new_path_selection(|_| Some(crate::fake::path("b.py").into()));
         fake.work(&mut screen);
         screen.press("ctrl-f8");
+        // This is about the file, which can have had breakpoints of its own.
+        fake.say(Event::Breakpoints { path: crate::fake::path("b.py"), lines: vec![None] }, &mut screen);
+        assert!(!screen.sees(REFUSED));
         if answer == "Discard" {
             screen.press("ctrl-f4").click("button:Discard");
         } else {

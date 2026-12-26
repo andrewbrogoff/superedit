@@ -4,6 +4,7 @@
 use crate::button::sign_button;
 use crate::document::name_of;
 use crate::editor::Editor;
+use crate::font::with_keycaps;
 use crate::state_file;
 use crate::theme::{Choice, FILE, choice, choose, theme};
 use crate::workspace::Workspace;
@@ -19,7 +20,9 @@ impl Workspace {
         let theme = theme(cx);
         let bar = div().h(px(30.0)).flex_none().flex().items_center().gap(px(18.0)).px_4().border_t_1();
         let bar = bar.border_color(rgb(theme.border)).text_color(rgb(theme.faint_text)).text_size(px(12.0));
-        let part = |name, text: String| div().debug_selector(|| format!("{name}:{text}")).child(text).flex_none();
+        let part = |name, text: String| {
+            div().debug_selector(|| format!("{name}:{text}")).child(with_keycaps(text)).flex_none()
+        };
         // Cut when nothing is left of the path.
         let news = |name, text| part(name, text).flex_shrink(1.0).min_w_0().truncate();
         let editor = self.editor().map(|editor| editor.read(cx));
@@ -72,7 +75,7 @@ fn choice_button(
             let next = next(before);
             choose(next, cx);
             // Another window may have changed the other one.
-            let keep = |kept: &mut Choice| {
+            let keep = move |kept: &mut Choice| {
                 if next.theme != before.theme {
                     kept.theme = next.theme;
                 }
@@ -80,12 +83,8 @@ fn choice_button(
                     kept.mode = next.mode;
                 }
             };
-            if let Err(error) = state_file::change(&workspace.state_dir, FILE, keep) {
-                workspace.tell(
-                    format!("The next start will not know your choice, because it could not be kept: {error}"),
-                    cx,
-                );
-            }
+            let lost = "The next start will not know your choice, because it could not be kept";
+            workspace.keep(lost, move |state_dir| state_file::change(state_dir, FILE, keep), cx);
         }))
 }
 
@@ -97,6 +96,14 @@ impl Editor {
         let start = self.document.offset(Point { line, utf16: 0 }).expect("the line of the caret exists");
         let before = self.document.slice(start..caret).expect("both ends are between characters");
         format!("{}:{}", line + 1, before.chars().count() + 1)
+    }
+
+    /// The place of such a line and column, or the nearest one.
+    pub(crate) fn shown_place(&self, line: usize, column: usize) -> usize {
+        let line = self.whole_line(line.clamp(1, self.document.line_count()) as u32 - 1);
+        let text = self.document.slice(line.clone()).expect("the line is in the document");
+        let before = text.trim_end_matches(['\r', '\n']).chars().take(column.saturating_sub(1));
+        line.start + before.map(char::len_utf8).sum::<usize>()
     }
 
     /// What Enter puts at the end of a line.

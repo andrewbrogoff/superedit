@@ -387,6 +387,21 @@ fn the_largest_document_is_recovered_and_a_larger_one_is_not() {
     assert_eq!(recovery.damaged.len(), 1);
 }
 
+/// Undo of a paste over a large text holds both texts. A few of those in a moment would leave no room for anything else.
+#[test]
+fn a_change_larger_than_any_text_needs_the_whole_text() {
+    let journals = Journals::new(&state("large-change"));
+    let mut journal = journals.create(document(String::new()));
+    let largest = MAX_BYTES - size_of::<Edit>() - size_of::<String>();
+    assert!(journal.append(&typed(&"x".repeat(largest))));
+    assert!(!journal.append(&typed(&"y".repeat(largest + 1))));
+    journal.replace(document("both".into()));
+    assert!(journal.append(&typed("not ")));
+    drop(journal);
+    let_write(&journals);
+    assert_eq!(recover(&journals, "/project"), [document("not both".into())]);
+}
+
 #[cfg(unix)]
 #[test]
 fn only_the_user_can_read_a_journal() {

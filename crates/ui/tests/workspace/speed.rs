@@ -1,4 +1,5 @@
-//! How long typing takes in a document that is also written to a journal, sent to the backend and saved.
+//! How long typing takes in a document that is also written to a journal, sent to the backend and saved. And how long a save takes while
+//! another program keeps the real backend busy.
 //!
 //! These need a quiet computer and a release build, so they only run when asked for:
 //!
@@ -10,12 +11,17 @@
 //! interface and not in its way.
 
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
+use crate::real::{PATIENCE, Story};
 use crate::screen::{Screen, empty_folder, on_this_system};
-use gpui::{AnyWindowHandle, HeadlessAppContext, Keystroke, px, size};
+use crate::state_files::wait_for_file;
+use gpui::{
+    AnyWindowHandle, HeadlessAppContext, InputEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, point, px, size,
+};
 use protocol::{ChangeKind, Event, FileStatus, GitRequest, MOST_SHOWN_LINES, Request, Response, Side, ToBackend};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use std::{fs, thread};
 use ui::Workspace;
 
 /// Most screens show 60 pictures in a second, which leaves this long for each.
@@ -27,11 +33,13 @@ const LONGEST: Duration = Duration::from_millis(100);
 /// Opens a large window with real letters and a trusted folder.
 fn open(fake: &Fake, state_dir: &Path) -> (HeadlessAppContext, AnyWindowHandle) {
     // Trusts the folder. A release build has no names to click on.
-    Screen::open(fake.connect(), state_dir, FOLDER).press("tab").press_button();
-    let platform = gpui_platform::current_platform(true);
-    let mut cx = HeadlessAppContext::with_platform(platform.text_system(), Arc::new(()), || Ok(None));
+    let mut screen = Screen::open(fake.connect(), state_dir, FOLDER);
+    screen.press("tab").press_button();
+    wait_for_file(&state_dir.join("trusted-folders.json"), "true"); // Otherwise the next window asks too, and that takes every key.
+    let fonts = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
     cx.update(ui::bind_keys);
-    cx.update(|cx| ui::load_fonts(cx));
+    cx.update(|cx| ui::load_fonts(fonts, cx));
     let connect = fake.connect();
     let window = cx.open_window(size(px(1920.0), px(1200.0)), |window, cx| {
         gpui::AppContext::new(cx, |cx| {
@@ -112,6 +120,34 @@ fn a_hundred_thousand_lines_are_typed_and_saved_in_time() {
     assert!(is_in_time("100,000 lines", false));
 }
 
+/// The time from a key in the box to the list that it leads to. All paths fit all these keys, and that is the most work.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn a_hundred_thousand_files_are_searched_in_time() {
+    let name =
+        |number| format!("packages/module-{}/source/components/é/IntersectionObserver{number}.test.tsx", number / 40);
+    let paths: Vec<_> = (0..100_000).map(name).collect();
+    let fake = Fake::with_files(&[("a", "")]);
+    fake.state().disk.extend(paths.iter().map(|name| (path(name), String::new())));
+    let mut opened = open(&fake, &empty_folder("speed"));
+    time_of(&["ctrl-e"], &fake, &mut opened);
+    let mut slowest = Duration::ZERO;
+    for key in ["s", "\\", "c", "o", "m", "p", "é", "o", "b", "s", "e", "r", "v", "e", "r"] {
+        let (cx, window) = &mut opened;
+        let start = Instant::now();
+        cx.update_window(*window, |_, window, cx| window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(*window, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+        println!("{key}: {:?}", start.elapsed());
+        slowest = slowest.max(start.elapsed());
+    }
+    time_of(&["enter"], &fake, &mut opened);
+    let is_right = |message: &ToBackend| matches!(message, ToBackend::Request { body: Request::ReadFile { path: read, .. }, .. } if *read == path(&paths[0]));
+    assert!(fake.state().received.iter().any(is_right), "the keys have not gone to the box");
+    assert!(slowest < LONGEST, "{slowest:?}");
+}
+
 #[cfg(unix)]
 #[test]
 #[ignore = "needs a quiet computer and a release build"]
@@ -125,6 +161,37 @@ fn the_largest_document_stays_usable() {
     let line = "let a = \"b\";\n";
     let (most, _) = measure("8 MiB", &line.repeat((8 * 1024 * 1024 - 1000) / line.len()), false);
     assert!(most < 3 * FRAME, "{most:?}");
+}
+
+/// While the bar is open, each letter in the text or in the field starts a search in all of it.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn finding_text_holds_up_no_key_in_the_largest_document() {
+    let line = "let a = \"b\";\n";
+    let text = line.repeat((8 * 1024 * 1024 - 1000) / line.len());
+    let fake = Fake::with_files(&[("big.txt", &text)]);
+    let mut opened = open(&fake, &empty_folder("speed"));
+    for key in ["down", "enter", "ctrl-f", "alt-x"] {
+        time_of(&[key], &fake, &mut opened);
+    }
+    let mut check = |place: &str, keys: &[&str], is_edited: bool| {
+        let mut times: Vec<_> = (0..10).flat_map(|_| keys).map(|key| time_of(&[key], &fake, &mut opened)).collect();
+        times.sort();
+        let (most, slowest) = (times[times.len() * 95 / 100], times[times.len() - 1]);
+        println!("finding in 8 MiB, keys in the {place}: 95% within {most:?}, slowest {slowest:?}");
+        assert!(most < FRAME && slowest < LONGEST);
+        let (cx, window) = &mut opened;
+        let workspace = window.downcast::<Workspace>().unwrap();
+        let now = cx.update(|cx| workspace.read(cx).unwrap().editor().unwrap().read(cx).buffer().text());
+        assert_eq!(now != text, is_edited, "the keys have gone elsewhere");
+        // Then a click into the text.
+        let (position, button, modifiers, click_count) =
+            (point(px(1000.0), px(600.0)), MouseButton::Left, Modifiers::none(), 1);
+        let click = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+        cx.update_window(*window, |_, window, cx| window.dispatch_event(click.to_platform_input(), cx)).unwrap();
+    };
+    check("field", &["l", "e", "t", ".", "*", "f3", "shift-f3", "backspace", "backspace", "enter"], false);
+    check("text", &["x", "y", "f3", "z", "backspace", "shift-f3"], true);
 }
 
 /// Another program has written the file anew, and every breakpoint looks for its line.
@@ -254,4 +321,56 @@ fn tens_of_thousands_of_changes_are_scrolled_in_time() {
     };
     assert!(fake.state().received.iter().any(is_staging));
     assert!(slowest < FRAME, "{slowest:?}");
+}
+
+/// Saves again and again while another program makes 12,000 files in the open folder. Returns the time that 95% of the saves did not
+/// exceed, from the key until the window knows that the text is on the disk.
+fn time_of_saves_beside_a_busy_program() -> Duration {
+    let folder = empty_folder("project");
+    fs::write(folder.join("a.txt"), "").unwrap();
+    let mut story = Story::open(folder.clone(), empty_folder("state"), "Trust");
+    story.screen.press("tab").press_button(); // A release build has no names to click on.
+    story.until("the file is open", |screen| {
+        screen.press("down enter").wait(100);
+        !screen.texts().is_empty()
+    });
+    let maker = thread::spawn(move || {
+        for number in 0..12_000 {
+            fs::write(folder.join(format!("made-{number}")), "made").unwrap();
+            if number % 100 == 0 {
+                thread::sleep(Duration::from_millis(20)); // So that it takes a few seconds, as when packages are installed.
+            }
+        }
+    });
+    let mut times = Vec::new();
+    while !maker.is_finished() {
+        story.screen.type_text("x");
+        let start = Instant::now();
+        story.screen.press("ctrl-s");
+        while story.screen.has_unsaved_text() {
+            assert!(start.elapsed() < PATIENCE, "the text was not saved");
+            story.screen.wait(1);
+        }
+        times.push(start.elapsed());
+    }
+    maker.join().unwrap();
+    // The last Enter may have come when the file was open already.
+    assert_eq!(story.read("a.txt").trim_start(), "x".repeat(times.len()));
+    story.end();
+    times.sort();
+    println!(
+        "{} saves beside a busy program: middle {:?}, slowest {:?}",
+        times.len(),
+        times[times.len() / 2],
+        times[times.len() - 1]
+    );
+    times[times.len() * 95 / 100]
+}
+
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn saving_beside_a_program_that_makes_many_files_is_in_time() {
+    let times: Vec<_> = (0..3).map(|_| time_of_saves_beside_a_busy_program()).collect();
+    println!("saves beside a busy program: 95% within {times:?}");
+    assert!(times.iter().any(|time| *time < Duration::from_millis(150)));
 }
