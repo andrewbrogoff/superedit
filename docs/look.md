@@ -33,8 +33,8 @@ From top to bottom:
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
   It is in the line about that and in the question. "-" is the file on disk, and "+" the own text. "Take theirs" takes a single change from the file,
-  "Use all of theirs" the whole file, and "Save mine" writes the own text. Ctrl+S does what it does in the document. The tab follows both texts. It stays when they are the same, so that no key
-  that was meant for it reaches the text.
+  "Use all of theirs" the whole file, and "Save mine" writes the own text. Ctrl+S does what it does in the document.
+  The tab follows both texts. It stays when they are the same, so that no key that was meant for it reaches the text.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
 - **Problems** and **Debug** below the text. They share one place, so opening one hides the other. What a hook says when it stops a commit is shown there too,
   until it is closed or one of the two is opened.

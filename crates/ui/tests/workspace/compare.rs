@@ -265,7 +265,7 @@ fn other_documents_do_not_touch_it() {
 
 #[test]
 fn it_closes_with_its_document() {
-    let (fake, mut screen) = compare(THEIRS, MINE);
+    let (_, mut screen) = compare(THEIRS, MINE);
     screen.click("tab:a.rs").press("ctrl-f4").click("button:Discard");
     assert!(!screen.sees("behind:a.rs (on disk)") && !screen.sees("front:a.rs (on disk)"));
     screen.check_keyboard();
