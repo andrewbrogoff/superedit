@@ -685,6 +685,28 @@ fn a_file_that_comes_back_late_does_not_take_the_keyboard() {
     assert_eq!((screen.texts(), fake.read("also.rs")), (vec![format!("mine {NOW}")], Some("also\n".into())));
 }
 
+/// A dot or two of a folder say nothing. So the folder stands behind the name only where a useful part of it fits.
+#[test]
+fn a_folder_stands_behind_the_name_of_its_file_if_there_is_room() {
+    let (fake, mut screen) = with_deleted();
+    let names: Vec<String> = (1..=10).map(|length| format!("deep/{}", "n".repeat(2 * length))).collect();
+    for name in &names {
+        fake.state().history.insert(path(name), vec![(now() - 30, "text\n".into())]);
+    }
+    screen.click("button:This file").click("button:Deleted files");
+    fake.work(&mut screen);
+    let mut folder_in_line = |name: &String| {
+        let inside = path(name).replace(&format!("{FOLDER}{}", std::path::MAIN_SEPARATOR), "");
+        let mut part = |part: &str| screen.cx.debug_bounds(format!("{part} of:{inside}").leak());
+        let (name, folder) = (part("name").unwrap(), part("folder"));
+        let folder = folder.filter(|folder| folder.top() < name.bottom())?;
+        assert!(name.right() <= folder.left() && folder.size.width >= gpui::px(40.0), "{name:?} before {folder:?}");
+        Some(folder)
+    };
+    let in_line: Vec<bool> = names.iter().map(|name| folder_in_line(name).is_some()).collect();
+    assert!(in_line[0] && !in_line[9], "{in_line:?}");
+}
+
 /// The file is written whatever the user looks at meanwhile, so the answer is told beside the other view, which stays.
 #[test]
 fn a_file_that_comes_back_behind_another_view_is_told() {

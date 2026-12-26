@@ -12,6 +12,7 @@ use crate::font::with_keycaps;
 use crate::git::{Status, kind_on};
 use crate::icon::{MINUS, PLUS, icon};
 use crate::keys::{self, ChangesPanel, HidePanel, LeavePanel, OpenSelected, SelectAbove, SelectBelow, StageSelected};
+use crate::panel::name_before_folder;
 use crate::staging::moved;
 use crate::theme::{Theme, theme};
 use crate::workspace::Workspace;
@@ -20,7 +21,7 @@ use gpui::{
     Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
 };
 use protocol::{ChangeKind, Failure, GitRequest, Request, Response, Side, Stamp};
-use std::{cell::Cell, ops::Range, path::Path};
+use std::{cell::Cell, ops::Range};
 
 pub(crate) struct Changes {
     pub is_shown: bool,
@@ -366,15 +367,10 @@ impl Workspace {
             }
             Content::File { path, kind } => {
                 let inside = self.path_inside(path);
-                let folder = Path::new(&inside).parent().map_or(String::new(), |folder| folder.display().to_string());
-                let name = name_of(Some(path)).to_owned();
                 let (letter, word, colour) = letter(*kind, theme);
                 let names = (format!("change:{group}:{inside}:{letter}"), format!("{inside}, {word}, {group}"));
-                // The folder makes room before the name does.
                 let place =
-                    div().flex_1().min_w_0().flex().gap_2().child(div().min_w_0().truncate().child(with_keycaps(name)));
-                let place = place.child(faint(folder).flex_1().min_w_0().truncate());
-                let place = place.id("place").tooltip(move |_, cx| tooltip(inside.clone(), cx));
+                    name_before_folder(&inside, cx).id("place").tooltip(move |_, cx| tooltip(inside.clone(), cx));
                 let parts = vec![
                     div().flex_1().min_w_0().child(place),
                     div().w(px(12.0)).flex_none().text_color(rgb(colour)).child(letter),

@@ -36,7 +36,8 @@ From top to bottom:
   A link has no list: the panel names the file that it leads to, which is the one to open. A comparison closes when its file becomes a link.
   "This file" and "Deleted files" at the top choose the list. The second names the files that are gone from the folder, the last one first,
   each with when it went. Enter or two clicks show the last text of one, and "Put back file" writes it to its place, also if it is no text.
-  Each line shows the name of the file first and its folder after it, and the whole path when the mouse rests there.
+  Each line shows the name of the file first, and its folder after it if a useful part of the folder fits there. A dot or two of it
+  would say nothing, so then it is left out. The whole path appears when the mouse rests there. The list of changed files does the same.
   Nothing is written over: if something has the name by now, a line in the window says so, and the tab keeps the text.
   The file opens when it is back. If the user went on to something else meanwhile, a line says that it is back, and nothing moves.
   A file that only got another name is not listed. A file comes back for the user alone, with its right to be run:

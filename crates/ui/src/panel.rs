@@ -1,6 +1,8 @@
 //! The stripe at the left edge of the window, with an icon for each panel, the panel beside it, and the place for panels below the text.
 
 use crate::button::sign_button;
+use crate::document::name_of;
+use crate::font::with_keycaps;
 use crate::icon::{DEBUG, FOLDER, HISTORY, Icon, PLUS, PLUS_MINUS, WARNING, icon};
 use crate::keys::{ChangesPanel, DebugPanel, FilesPanel, HistoryPanel, NewFile, ProblemsPanel};
 use crate::theme::theme;
@@ -9,6 +11,7 @@ use gpui::{
     Action, App, Context, CursorStyle, Div, DragMoveEvent, Empty, FontWeight, Pixels, Stateful, Toggled, Window, div,
     prelude::*, px, rgb,
 };
+use std::path::Path;
 
 const STRIPE: Pixels = px(44.0);
 const ICON: Pixels = px(16.0);
@@ -26,6 +29,21 @@ const LEAST_HEIGHT: Pixels = px(80.0);
 const LEAST_ABOVE: Pixels = px(192.0);
 /// What the bar that finds text leaves for the text itself.
 pub(crate) const LEAST_TEXT_HEIGHT: Pixels = px(50.0);
+
+/// What a folder needs beside the name of its file. Less room shows a dot or two of it, which say nothing.
+const LEAST_FOLDER: Pixels = px(40.0);
+
+/// The name of a file with its folder behind it, for one line of a list. The folder is fainter. It is drawn only if a useful part
+/// of it fits: beside a long name it goes to a second line, which is cut off. `inside` is the path below the opened folder.
+pub(crate) fn name_before_folder(inside: &str, cx: &App) -> Div {
+    const LINE: Pixels = px(20.0);
+    let folder = Path::new(inside).parent().map_or(String::new(), |folder| folder.display().to_string());
+    let name = div().debug_selector(|| format!("name of:{inside}")).min_w_0().truncate();
+    let behind = div().debug_selector(|| format!("folder of:{inside}")).flex_1().min_w(LEAST_FOLDER).truncate();
+    let line = div().flex_1().min_w_0().h(LINE).line_height(LINE).overflow_hidden().flex().flex_wrap().gap_x_2();
+    line.child(name.child(with_keycaps(name_of(Some(inside)).to_owned())))
+        .child(behind.text_color(rgb(theme(cx).faint_text)).child(with_keycaps(folder)))
+}
 
 /// What the user drags to make the panel wider or narrower.
 struct Edge;

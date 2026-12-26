@@ -11,6 +11,7 @@ use crate::differences::{Content, Wish};
 use crate::document::{explain, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, HidePanel, HistoryPanel, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
+use crate::panel::name_before_folder;
 use crate::staging::{Difference, Source};
 use crate::theme::theme;
 use crate::two_texts::{Names, content};
@@ -636,13 +637,10 @@ impl Workspace {
             None => ("version", when.clone(), format!("Version of {when}")),
         };
         let name = format!("{}:{shown}", if has_keyboard { "keyboard" } else { kind });
-        // A file that is gone shows its name, then its folder, which makes room first, and when it went at the right.
-        let place = gone.clone().map(|inside| {
-            let folder = Path::new(&inside).parent().map_or(String::new(), |folder| folder.display().to_string());
-            let file = div().min_w_0().truncate().child(name_of(Some(&version.path)).to_owned());
-            let folder = div().flex_1().min_w_0().truncate().text_color(faint).child(folder);
+        // A file that is gone shows its name, then its folder, and when it went at the right.
+        let place = gone.as_ref().map(|inside| {
             let went = div().flex_none().px_1().text_color(faint).child(when.clone());
-            vec![div().flex_1().min_w_0().flex().gap_2().child(file).child(folder), went]
+            vec![name_before_folder(inside, cx), went]
         });
         let shown = || vec![div().flex_1().min_w_0().truncate().child(when.clone())];
         let (pressed, clicked) = (key.clone(), key.clone());
