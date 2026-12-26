@@ -255,7 +255,15 @@ impl Window {
         self.debugger_says(Response::TestsStarted { command: "python -m pytest".into() });
         let test = |name: &str, outcome| {
             let (group, name, message) = ("a.py".into(), name.into(), "assert 1 == 2".into());
-            TestNews::Result(TestResult { group, name, outcome, microseconds: 2_000, message, place: None })
+            TestNews::Result(TestResult {
+                group,
+                name,
+                around: Vec::new(),
+                outcome,
+                microseconds: 2_000,
+                message,
+                place: None,
+            })
         };
         let (good, bad) = (
             test(&("test_good_".repeat(20) + "[last]"), TestOutcome::Passed),

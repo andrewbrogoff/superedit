@@ -28,6 +28,7 @@ pub fn result(file: &str, name: &str, outcome: TestOutcome, message: &str) -> Te
     TestNews::Result(TestResult {
         group,
         name: name.into(),
+        around: Vec::new(),
         outcome,
         microseconds: 12_345,
         message: message.into(),
@@ -86,6 +87,7 @@ fn the_list_fills_while_the_tests_run() {
     let whole = TestResult {
         group: "package (lib)".into(),
         name: String::new(),
+        around: Vec::new(),
         outcome: TestOutcome::Unreadable,
         microseconds: 1_500_000,
         message: String::new(),
@@ -411,7 +413,18 @@ fn with_cargo() -> (Fake, Screen) {
 
 fn of_cargo(group: &str, name: &str, outcome: TestOutcome, message: &str) -> [TestNews; 2] {
     let (group, name, message) = (group.into(), name.into(), message.into());
-    [TestNews::Found(1), TestNews::Result(TestResult { group, name, outcome, microseconds: 0, message, place: None })]
+    [
+        TestNews::Found(1),
+        TestNews::Result(TestResult {
+            group,
+            name,
+            around: Vec::new(),
+            outcome,
+            microseconds: 0,
+            message,
+            place: None,
+        }),
+    ]
 }
 
 /// Cargo tells of tests only when they are over, and neither how long each took nor where it is.

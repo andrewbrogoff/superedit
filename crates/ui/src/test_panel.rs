@@ -231,7 +231,7 @@ impl Workspace {
             Row::Group(group) => (&results.group(group).name, ""),
             Row::Failed(group, _) | Row::Other(group, _) => {
                 let group = results.group(group);
-                (&group.name, group.outermost(&results.test(self.test_panel.chosen)?.name))
+                (&group.name, group.outermost(results.test(self.test_panel.chosen)?))
             }
             Row::All => return Some(tests.scope.clone()),
         };

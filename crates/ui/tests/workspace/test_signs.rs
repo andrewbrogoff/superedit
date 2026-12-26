@@ -112,7 +112,7 @@ pub fn ends(fake: &Fake, screen: &mut Screen, results: Vec<TestNews>) {
 pub fn signs(screen: &mut Screen) -> Vec<String> {
     let names = hears(screen, "Button").into_iter().map(|aria| aria["label"].as_str().unwrap().to_owned());
     let mut signs: Vec<_> = names
-        .filter(|name| name.strip_prefix("Run ").is_some_and(|name| name.to_lowercase().starts_with(['t', 'p'])))
+        .filter(|name| name.strip_prefix("Run ").is_some_and(|name| name.to_lowercase().starts_with(['t', 'p', 'o'])))
         .map(|name| (screen.place(&format!("button:{name}")).unwrap().y, name["Run ".len()..].to_owned()))
         .collect();
     signs.sort_by_key(|(y, _)| *y);
@@ -441,6 +441,8 @@ fn one_test_that_has_passed_is_not_taken_for_all() {
         );
         ends(&fake, &mut screen, results.iter().map(|name| passed(name)).collect());
         assert!(screen.sees(&format!("chosen test:{what}")) && screen.sees("tick before all"));
+        // pytest runs only what was asked for.
+        assert!(!screen.sees("note:This test did not run, only others in this file with the same name."));
         assert!(screen.sees(&format!("why:{} passed after 0.0 s · {what}", results.len())));
         let has_tick = |name: &&str| screen.sees(&format!("tick before {name}"));
         assert_eq!(SIGNS.into_iter().filter(has_tick).collect::<Vec<_>>(), ticks_in_order(&ticks), "{what}");

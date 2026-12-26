@@ -894,6 +894,9 @@ pub struct TestResult {
     pub group: String,
     /// Its name in there. It is empty if this is about the whole group. A name of more than 1000 characters has lost its middle.
     pub name: String,
+    /// Where in this name that of each suite or test around it ends, from the outermost one. A name can contain ` > ` itself. Only for Node.
+    #[serde(default)]
+    pub around: Vec<u32>,
     /// How it ended.
     pub outcome: TestOutcome,
     /// How long it took.

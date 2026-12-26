@@ -42,8 +42,16 @@ pub(crate) fn is_failure(outcome: TestOutcome) -> bool {
     matches!(outcome, Failed | SetupFailed | CleanupFailed | Unreadable)
 }
 
+/// The one of these that counts most.
+pub(crate) fn worst(outcomes: &[TestOutcome]) -> Option<TestOutcome> {
+    OUTCOMES.into_iter().find(|outcome| outcomes.contains(outcome))
+}
+
 /// How many tests ended in each way.
 type Counts = [usize; OUTCOMES.len()];
+
+/// The first and the last line of some tests in their file.
+pub(crate) type Lines = Option<(u32, u32)>;
 
 /// Such as "2 failed, 17 passed". It is empty if no test is over.
 fn sum(counts: &Counts) -> String {
@@ -91,18 +99,18 @@ pub(crate) struct Group {
 #[derive(Default)]
 struct Named {
     counts: Counts,
-    /// Whether a result has exactly this name. Then there are no cases.
-    is_single: bool,
-    /// The first and the last line of them in this file.
-    lines: Option<(u32, u32)>,
+    /// Where those are that have exactly this name. If there is one, there are no cases. One from another file is behind every line.
+    own: Lines,
+    /// Where all of them are that stand in this file.
+    lines: Lines,
 }
 
 impl Group {
     /// The outermost test around this one, or else itself. Node cannot run one alone that is inside of another test and not of a suite.
-    pub fn outermost<'name>(&self, name: &'name str) -> &'name str {
+    pub fn outermost<'test>(&self, test: &'test TestResult) -> &'test str {
         // Only a test has a result of its own, or a suite that has failed as a whole.
-        let is_test = |outer: &&str| self.by_name.get(*outer).is_some_and(|named| named.is_single);
-        name.match_indices(NODE).map(|(end, _)| &name[..end]).find(is_test).unwrap_or(name)
+        let is_test = |outer: &&str| self.by_name.get(*outer).is_some_and(|named| named.own.is_some());
+        test.around.iter().filter_map(|end| test.name.get(..*end as usize)).find(is_test).unwrap_or(&test.name)
     }
 
     pub fn sum(&self) -> String {
@@ -115,20 +123,23 @@ impl Group {
     /// Takes in a result for each name in the code that it belongs to, such as `TestA::test_b` and `TestA` for `TestA::test_b[1]`.
     fn add_by_name(&mut self, result: &TestResult, separator: &str) {
         let line = result.place.as_ref().filter(|(path, _)| *path == self.name).map(|(_, line)| *line);
-        // In a name of Node, this sign is one like any other.
-        let mut names = if separator == NODE { Some(&*result.name) } else { result.name.split('[').next() };
-        while let Some(name) = names.filter(|name| !name.is_empty()) {
+        // In a name of Node, these signs can be ones like any other.
+        let is_plain = separator != NODE;
+        let whole = result.name.split('[').next().filter(|_| is_plain).unwrap_or(&result.name);
+        let classes = whole.match_indices(separator).map(|(end, _)| end).filter(|_| is_plain);
+        let ends = classes.chain(result.around.iter().map(|end| *end as usize));
+        for name in ends.filter_map(|end| whole.get(..end)).chain([whole]).filter(|name| !name.is_empty()) {
             if !self.by_name.contains_key(name) {
                 self.by_name.insert(name.into(), Named::default());
             }
             let named = self.by_name.get_mut(name).expect("it was just added");
             named.counts[result.outcome as usize] += 1;
-            named.is_single |= name == result.name;
-            if let Some(line) = line {
-                let (first, last) = named.lines.unwrap_or((line, line));
-                named.lines = Some((first.min(line), last.max(line)));
+            let with =
+                |lines: Lines, line| lines.map_or((line, line), |(first, last)| (first.min(line), last.max(line)));
+            if name == result.name {
+                named.own = Some(with(named.own, line.unwrap_or(u32::MAX)));
             }
-            names = name.rsplit_once(separator).map(|(class, _)| class);
+            named.lines = line.map(|line| with(named.lines, line)).or(named.lines);
         }
     }
 }
@@ -205,10 +216,6 @@ impl TestResults {
         !self.bad.is_empty()
     }
 
-    pub fn has_passed_one(&self) -> bool {
-        self.counts[TestOutcome::Passed as usize] > 0
-    }
-
     pub fn sum(&self) -> String {
         sum(&self.counts)
     }
@@ -226,29 +233,36 @@ impl TestResults {
 
     /// What became of all that has this name in the code of a file, and the same in words. `None` as long as that is not known. A failure
     /// counts at once. But other cases can still fail after a good one, or were not run. `had_all_to_run` says whether they were asked for.
-    /// `is_here` says whether what ran in a line can be the one that is meant.
+    /// `is_here` says whether what ran in some lines can be the one that is meant. The second ones are of those that have the name itself.
     pub fn became(
         &self,
         file: &str,
         name: &str,
-        is_here: impl Fn(u32) -> bool,
+        is_here: impl Fn(Lines, Lines) -> bool,
         had_all_to_run: bool,
     ) -> Option<(TestOutcome, String)> {
         let named = self.groups[*self.places.get(file)?].by_name.get(name)?;
-        let Named { counts, is_single, .. } = named;
-        if !named.lines.is_none_or(|(first, last)| is_here(first) && is_here(last)) {
+        let Named { counts, own, lines } = named;
+        if !is_here(*lines, *own) {
             return None;
         }
         let worst = OUTCOMES.into_iter().find(|outcome| counts[*outcome as usize] > 0)?;
-        let is_known = is_failure(worst) || *is_single || had_all_to_run && self.is_whole();
+        let is_known = is_failure(worst) || own.is_some() || had_all_to_run && self.is_whole();
         let words = if counts.iter().sum::<usize>() == 1 { in_words(worst).into() } else { sum(counts) };
         is_known.then_some((worst, words))
     }
 
-    /// How many tests have this name in the code of a file, or are in the class or suite with this name.
-    pub fn count_of(&self, file: &str, name: &str) -> usize {
+    /// How the tests ended that have this name in the code of a file, or are in the class or suite with this name.
+    pub fn counts_of(&self, file: &str, name: &str) -> Counts {
         let named = self.places.get(file).and_then(|group| self.groups[*group].by_name.get(name));
-        named.map_or(0, |named| named.counts.iter().sum())
+        named.map_or(Counts::default(), |named| named.counts)
+    }
+
+    /// Whether tests of Node ran besides these. A file or a suite that is broken itself is told whatever was asked for.
+    pub fn has_others(&self, asked: &Counts) -> bool {
+        use TestOutcome::{CleanupFailed, NoTests, SetupFailed, Unreadable};
+        let is_test = |outcome: &TestOutcome| !matches!(outcome, NoTests | Unreadable | SetupFailed | CleanupFailed);
+        OUTCOMES.into_iter().filter(is_test).any(|outcome| self.count_with(outcome) > asked[outcome as usize])
     }
 
     /// How many tests ended in this way.

@@ -10,11 +10,13 @@ use crate::button::{line_id, sign_button};
 use crate::document::name_of;
 use crate::drawing::Screen;
 use crate::editor::Editor;
+use crate::go_to::Purpose;
 use crate::highlight::{Highlighter, Language, start_of};
 use crate::icon::RUN;
 use crate::keys::RunTest;
+use crate::picker::Row;
 use crate::test_panel::{FADED, render_sign, sign_of};
-use crate::test_results::NODE;
+use crate::test_results::{Lines, NODE, is_failure, worst};
 use crate::test_run::{NAMELESS, NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, TestRun};
 use crate::theme::theme;
 use crate::workspace::Workspace;
@@ -46,6 +48,7 @@ struct LikelyTest {
     sign_at: usize,
     /// The number of the node in which it stands, such as the text of a class or one branch of an `if`.
     parent: Option<usize>,
+    is_suite: bool,
 }
 
 /// Which tool looks for tests in a file with this path in the open folder. `tests.py` and names that end in `_tests` are for Django, whose
@@ -73,35 +76,37 @@ fn test_of_node(text: &Buffer, call: Node) -> Option<(bool, String)> {
     let called = start_of(text, call.child_by_field_name("function")?.byte_range());
     let (function, how) = called.split_once('.').unwrap_or((&called, ""));
     let is_suite = ["describe", "suite"].contains(&function);
-    let is_test = is_suite || ["test", "it"].contains(&function);
+    if !(is_suite || ["test", "it"].contains(&function)) || !["", "only", "skip", "todo"].contains(&how) {
+        return None;
+    }
     let name = call.child_by_field_name("arguments").and_then(|arguments| arguments.named_child(0));
-    let name = name.and_then(|name| plain_text(text, name)).unwrap_or_default();
-    (is_test && ["", "only", "skip", "todo"].contains(&how)).then_some((is_suite, name))
+    Some((is_suite, name.and_then(|name| plain_text(text, name)).unwrap_or_default()))
 }
 
 /// What a text in the code of JavaScript stands for. `None` if it is put together, or has a sign that is written in a rare way.
 fn plain_text(text: &Buffer, node: Node) -> Option<String> {
-    let is_text = ["string", "template_string"].contains(&node.kind()) && node.byte_range().len() <= LONGEST;
-    let parts = node.named_children(&mut node.walk()).collect::<Vec<_>>();
+    if !["string", "template_string"].contains(&node.kind()) || node.byte_range().len() > LONGEST {
+        return None;
+    }
     let read = |part: Node| {
         let written = start_of(text, part.byte_range());
         Some(match (part.kind(), &*written) {
-            ("string_fragment", _) => written,
+            // JavaScript reads each line ending as this one.
+            ("string_fragment", _) => written.replace("\r\n", "\n"),
             ("escape_sequence", r"\n") => "\n".into(),
             ("escape_sequence", r"\t") => "\t".into(),
             ("escape_sequence", r"\'" | r#"\""# | r"\`" | r"\\") => written[1..].into(),
             _ => return None,
         })
     };
-    is_text.then(|| parts.into_iter().map(read).collect())?
+    node.named_children(&mut node.walk()).map(read).collect()
 }
 
-/// A test beside which a sign is to be drawn.
+/// A sign that is to be drawn.
 struct Signed {
-    /// The line of its name.
     line: u32,
-    test: TestScope,
-    became: Option<(TestOutcome, String)>,
+    /// The tests whose names are in this line, and what became of them. Only with Node can there be several.
+    tests: Vec<(TestScope, Option<(TestOutcome, String)>)>,
     place: Bounds<Pixels>,
 }
 
@@ -139,7 +144,7 @@ impl Highlighter {
                         }
                         let whole = decorated.unwrap_or(node);
                         let parent = whole.parent().map(|parent| parent.id());
-                        found.push(LikelyTest { name, place: whole.byte_range(), sign_at, parent });
+                        found.push(LikelyTest { name, place: whole.byte_range(), sign_at, parent, is_suite: false });
                     }
                     is_test_class
                 }
@@ -156,7 +161,7 @@ impl Highlighter {
                             around.push(found.len());
                         }
                         let place = node.byte_range();
-                        found.push(LikelyTest { name, sign_at: place.start, place, parent: None });
+                        found.push(LikelyTest { name, sign_at: place.start, place, parent: None, is_suite });
                     }
                     // Node finds a test inside of another one only together with that.
                     is_suite
@@ -203,17 +208,20 @@ impl Editor {
         self.highlighter.as_ref().map_or(Vec::new(), |known| known.likely_tests(&self.document, part))
     }
 
-    /// Whether what ran in a line can be this test. A file can have several of one name, such as in the branches of an `if`, and only one of
-    /// them ran. A test can also come from elsewhere, for example from the class above that of the test, or with Node from a function that
-    /// several suites call. But Node takes no test from one place in the code to another.
-    fn can_be(&self, test: &LikelyTest, line: u32) -> bool {
+    /// Whether what ran in some lines can be this test. A file can have several of one name, such as in the branches of an `if`, and only one
+    /// of them ran. A test can also come from elsewhere, for example from the class above that of the test, or with Node from a function
+    /// that several suites call. `own` are the lines of those that have the name itself.
+    fn can_be(&self, test: &LikelyTest, lines: Lines, own: Lines) -> bool {
         // Until the text is read again after an edit, a place can be inside of a character. That has no line.
         let line_at = |place| self.document.point(place).map(|point| point.line);
-        let is_inside = (line_at(test.place.start)..=line_at(test.place.end)).contains(&Some(line));
+        let is_inside = |line| (line_at(test.place.start)..=line_at(test.place.end)).contains(&Some(line));
         let is_of_node = self.highlighter.as_ref().is_some_and(|known| known.language == Language::JavaScript);
-        let is_another =
-            |other: &LikelyTest| other.name == test.name || is_of_node && !other.place.contains(&test.place.start);
-        is_inside || !self.likely_tests(self.whole_line(line)).iter().any(is_another)
+        let is_another = |other: &LikelyTest| other.name == test.name;
+        let can_be_here = |line| is_inside(line) || !self.likely_tests(self.whole_line(line)).iter().any(is_another);
+        // Another function can make a test with the same name, and nothing here tells that it does. Only a suite has tests from elsewhere.
+        let is_its_own = |(first, last)| is_inside(first) && is_inside(last);
+        (!is_of_node || test.is_suite || own.or(lines).is_some_and(is_its_own))
+            && lines.is_none_or(|(first, last)| can_be_here(first) && can_be_here(last))
     }
 
     /// The tests whose names are in view.
@@ -226,25 +234,30 @@ impl Editor {
             return Vec::new();
         }
         let tests = self.likely_tests(self.whole_line(first.number).start..self.whole_line(last.number).end);
-        let in_view = tests.into_iter().filter_map(|test| {
-            let line = self.document.point(test.sign_at)?.line;
-            let row = rows.iter().find(|row| row.is_first && row.number == line)?;
+        let mut signs: Vec<Signed> = Vec::new();
+        for test in tests {
+            let Some(line) = self.document.point(test.sign_at).map(|point| point.line) else { continue };
+            let Some(row) = rows.iter().find(|row| row.is_first && row.number == line) else { continue };
             let end = point(test_signs.end, row.top + *line_height);
             let place = Bounds::from_corners(point(test_signs.start, row.top), end);
-            let scope = match &test.name {
-                name if name.is_empty() => TestScope::File(path.into()),
-                name => TestScope::Named { path: path.into(), name: name.clone() },
-            };
-            let became = run.and_then(|run| run.became(&scope, |line| self.can_be(&test, line)));
-            Some(Signed { line, test: scope, became, place })
-        });
-        in_view.collect()
+            let scope = scope_of(path, &test.name);
+            let became = run.and_then(|run| run.became(&scope, |lines, own| self.can_be(&test, lines, own)));
+            match signs.last_mut().filter(|sign| sign.line == line) {
+                Some(sign) => {
+                    sign.tests.push((scope, became));
+                    sign.tests.dedup(); // Those without a known name all stand for the file.
+                }
+                None => signs.push(Signed { line, tests: vec![(scope, became)], place }),
+            }
+        }
+        signs
     }
 
-    /// The smallest test around a line, or else the class or suite, or else the whole file. If nothing can be run, this says why.
-    fn tests_around(&self, line: u32) -> Result<(TestRunner, TestScope), &'static str> {
-        let path = self.document.path().ok_or(NO_TEST)?.to_owned();
-        let runner = self.test_tool().ok_or(if is_of_node(&path) { NOT_OF_NODE } else { NO_TEST })?;
+    /// The name of the smallest test around a line, or else that of the class or suite. There are several if they share the line and the
+    /// caret is in none of them, and none if there is only the whole file. If nothing can be run, this says why.
+    fn tests_around(&self, line: u32, caret: Option<usize>) -> Result<(TestRunner, Vec<String>), &'static str> {
+        let path = self.document.path().ok_or(NO_TEST)?;
+        let runner = self.test_tool().ok_or(if is_of_node(path) { NOT_OF_NODE } else { NO_TEST })?;
         if self.highlighter.as_ref().is_some_and(|known| !known.is_read()) {
             return Err(NOT_READ);
         }
@@ -253,30 +266,47 @@ impl Editor {
             let later = self.likely_tests(test.place.end..self.document.len());
             later.iter().any(|other| other.parent == test.parent && other.name == test.name)
         };
-        let mut around = self.likely_tests(self.whole_line(line));
+        let whole = self.whole_line(line);
+        let mut around = self.likely_tests(whole.clone());
         if runner == TestRunner::Pytest && around.iter().any(is_replaced) {
             return Err(REPLACED);
         }
-        let scope = match around.pop() {
-            Some(LikelyTest { name, .. }) if name.is_empty() => return Err(NAMELESS),
-            Some(LikelyTest { name, .. }) => TestScope::Named { path, name },
-            None => TestScope::File(path),
-        };
-        Ok((runner, scope))
+        let begins_here = |test: &LikelyTest| whole.contains(&test.place.start);
+        // The space at the start of a line belongs to what comes after it.
+        let caret = caret.map(|caret| caret.max(self.document.indentation(line as usize).end));
+        // Behind a test, the caret is in the suite around that. This counts only where the suite itself begins or ends.
+        let at_caret = caret.and_then(|caret| around.iter().rposition(|test| test.place.contains(&caret)));
+        let at_caret = at_caret.filter(|at| begins_here(&around[*at]) || around[*at].place.end <= whole.end);
+        if let Some(at) = at_caret {
+            around = vec![around.swap_remove(at)];
+        } else if around.iter().any(begins_here) {
+            around.retain(begins_here);
+        } else {
+            around.drain(..around.len().saturating_sub(1));
+        }
+        let mut names: Vec<_> = around.into_iter().map(|test| test.name).collect();
+        names.dedup();
+        if names == [""] { Err(NAMELESS) } else { Ok((runner, names)) }
     }
+}
+
+/// `name` is that of a test, or empty for the whole file.
+fn scope_of(path: &str, name: &str) -> TestScope {
+    let path = path.to_owned();
+    if name.is_empty() { TestScope::File(path) } else { TestScope::Named { path, name: name.into() } }
 }
 
 /// Lies over the text and shows the signs. This must come after the text, which knows the places only once it was laid out.
 pub(crate) fn test_signs(editor: Entity<Editor>, cx: &mut Context<Workspace>) -> Canvas<AnyElement> {
     let workspace = cx.entity();
     let prepare = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-        let tests = editor.read(cx).tests_in_view(workspace.read(cx).debugger.tests.as_ref());
+        let signs = editor.read(cx).tests_in_view(workspace.read(cx).debugger.tests.as_ref());
         let signs = workspace.update(cx, |workspace, cx| {
-            let sign = |mut test: Signed| {
-                test.place.origin -= bounds.origin;
-                workspace.render_test_sign(test, cx)
+            let sign = |mut sign: Signed| {
+                sign.place.origin -= bounds.origin;
+                workspace.render_test_sign(sign, cx)
             };
-            tests.into_iter().map(sign).collect::<Vec<_>>()
+            signs.into_iter().map(sign).collect::<Vec<_>>()
         });
         let mut signs = div().size_full().relative().overflow_hidden().children(signs).into_any_element();
         signs.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
@@ -292,14 +322,57 @@ impl Workspace {
             return self.run_chosen_tests(window, cx);
         }
         let editor = self.editor().map(|editor| editor.read(cx));
-        self.run_tests_around(editor.map_or(0, |editor| editor.line_of(editor.lead().head)), window, cx);
+        let (line, caret) = editor.map_or((0, 0), |editor| (editor.line_of(editor.lead().head), editor.lead().head));
+        self.run_tests_around(line, Some(caret), window, cx);
     }
 
-    fn run_tests_around(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
-        match self.editor().map_or(Err(NO_TEST), |editor| editor.read(cx).tests_around(line)) {
-            Ok((runner, scope)) => self.run_tests(runner, scope, window, cx),
-            Err(NAMELESS) => self.offer_file(window, cx),
-            Err(why) => self.tell(why.into(), cx),
+    fn run_tests_around(&mut self, line: u32, caret: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let around = self.editor().map_or(Err(NO_TEST), |editor| editor.read(cx).tests_around(line, caret));
+        match (around, self.front_path(cx)) {
+            (Ok((_, names)), _) if names.len() > 1 => {
+                self.open_picker(Purpose::Tests, "Choose a test", "A part of the name".into(), window, cx);
+                if let Some(open) = &mut self.picking {
+                    open.found = names;
+                }
+                self.show_tests(cx);
+            }
+            (Ok((runner, names)), Some(path)) => {
+                let name = names.first().map_or("", |name| name);
+                self.run_tests(runner, scope_of(&path, name), window, cx);
+            }
+            (Err(NAMELESS), _) => self.offer_file(window, cx),
+            (Err(why), _) => self.tell(why.into(), cx),
+            (Ok(_), None) => {}
+        }
+    }
+
+    /// The tests that fit the text of the field, if the box for them is open.
+    fn fitting_tests(&self, cx: &Context<Self>) -> Vec<Row> {
+        let open = self.picking.as_ref().filter(|open| open.purpose == Purpose::Tests);
+        let Some((open, path)) = open.zip(self.front_path(cx)) else { return Vec::new() };
+        let typed = open.view.read(cx).text(cx).to_lowercase();
+        let row = |name: &String| {
+            let detail =
+                if name.is_empty() { "the whole file, because only a run can tell the name of the test" } else { "" };
+            let label = self.name_of_tests(&scope_of(&path, name));
+            Row { key: name.clone(), label, detail: detail.into(), about: String::new() }
+        };
+        open.found.iter().map(row).filter(|row| row.label.to_lowercase().contains(&typed)).collect()
+    }
+
+    pub(crate) fn show_tests(&mut self, cx: &mut Context<Self>) {
+        let rows = self.fitting_tests(cx);
+        if let Some(open) = self.picking.as_ref().filter(|open| open.purpose == Purpose::Tests) {
+            open.view.update(cx, |view, cx| view.show(rows, None, false, cx));
+        }
+    }
+
+    pub(crate) fn take_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let taken = self.picking.as_ref().and_then(|open| open.view.update(cx, |view, _| view.take(false)));
+        let row = taken.and_then(|index| self.fitting_tests(cx).into_iter().nth(index));
+        if let Some((row, path)) = row.zip(self.front_path(cx)) {
+            self.close_picker(window, cx);
+            self.run_tests(TestRunner::Node, scope_of(&path, &row.key), window, cx);
         }
     }
 
@@ -315,19 +388,30 @@ impl Workspace {
         });
     }
 
-    fn render_test_sign(&self, test: Signed, cx: &mut Context<Self>) -> Stateful<Div> {
-        let Signed { line, test, became, place } = test;
+    fn render_test_sign(&self, sign: Signed, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Signed { line, tests, place } = sign;
         let run = self.debugger.tests.as_ref();
-        let is_faded = became.is_some() && run.is_some_and(TestRun::is_outdated);
-        let name = self.name_of_tests(&test);
+        let known: Vec<_> =
+            tests.iter().filter_map(|(_, became)| became.as_ref().map(|(outcome, _)| *outcome)).collect();
+        // As with a suite, a failure counts at once.
+        let outcome = worst(&known).filter(|worst| is_failure(*worst) || known.len() == tests.len());
+        let is_faded = !known.is_empty() && run.is_some_and(TestRun::is_outdated);
+        let names: Vec<_> = tests.iter().map(|(test, _)| self.name_of_tests(test)).collect();
+        let name = names.join(", ");
         let id = line_id(line as usize, &name);
-        let (label, sign) = match became {
-            Some((outcome, words)) => {
-                let outdated = if is_faded { ", out of date" } else { "" };
-                (format!("{name}: {words}{outdated}. Run again"), sign_of(outcome, theme(cx)))
-            }
-            None => (format!("Run {name}"), ("triangle", RUN, theme(cx).accent)),
+        let outdated = if is_faded { ", out of date" } else { "" };
+        let said = tests.iter().zip(&names).map(|((_, became), name)| match became {
+            Some((_, words)) => format!("{name}: {words}"),
+            None => name.clone(),
+        });
+        let said = said.collect::<Vec<_>>().join(", ");
+        let label = match (known.is_empty(), tests.len()) {
+            (true, 1) => format!("Run {name}"),
+            (true, _) => format!("Run one of {name}"),
+            (false, 1) => format!("{said}{outdated}. Run again"),
+            (false, _) => format!("{said}{outdated}. Choose one to run"),
         };
+        let sign = outcome.map_or(("triangle", RUN, theme(cx).accent), |outcome| sign_of(outcome, theme(cx)));
         sign_button(id, label, None, render_sign(sign, &name), false, cx)
             .tab_stop(false) // There can be one in each line, and the keyboard has a key for this.
             .block_mouse_except_scroll()
@@ -339,7 +423,7 @@ impl Workspace {
             .rounded_sm()
             .when(is_faded, |sign| sign.opacity(FADED))
             .on_click(cx.listener(move |workspace, _, window, cx| {
-                workspace.run_tests_around(line, window, cx);
+                workspace.run_tests_around(line, None, window, cx);
             }))
     }
 }

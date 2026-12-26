@@ -513,6 +513,103 @@ describe.skip('off', () => { it('never', () => {}); });
     interface.end(end);
 }
 
+/// A helper can make the suite or the test itself. Node tells only where that was written.
+#[test]
+fn what_a_helper_makes_belongs_to_the_file_that_calls_it() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-helpers");
+    fs::create_dir(folder.join("lib")).unwrap();
+    // Waiting for a program gives Node time to tell about the earlier tests before the end.
+    let helper = r#"const {describe, test} = require('node:test');
+exports.describeWithDb = (name, body) => describe(name, body);
+exports.check = (name, body) => test(name, body);
+exports.leave = code => new Promise(() => {
+    require('node:child_process').execFile(process.execPath, ['-v'], () => process.exit(code));
+});"#;
+    fs::write(folder.join("lib/db.js"), helper).unwrap();
+    let calls = "const {it} = require('node:test');\nconst {describeWithDb, check, leave} = require('./lib/db.js');\n";
+    // The others are over long before the first one. Two of them end early, and one of those says nothing about it.
+    let suite = "describeWithDb('orders', () => { it('creates', () => { throw Error(); }); });";
+    let files = [
+        ("a", format!("{suite} check('slow', () => new Promise(done => setTimeout(done, 300)));")),
+        ("b", format!("{suite} check('one', () => {{}}); check('two', () => leave(0));")),
+        ("c", suite.into()),
+        ("d", "check('one', () => {}); check('two', () => leave(3));".into()),
+        ("e", format!("check('one', () => {{}}); {suite}")),
+    ];
+    for (name, tests) in files {
+        fs::write(folder.join(format!("{name}.test.cjs")), format!("{calls}{tests}")).unwrap();
+    }
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    let (results, _, complete) = collect(&mut interface, 1);
+    assert!(!complete);
+    let told: Vec<_> = results.iter().map(|result| (result.group.clone(), &*result.name, result.outcome)).collect();
+    let creates = ("orders > creates", Failed);
+    let expected = [
+        ("a", creates),
+        ("a", ("slow", Passed)),
+        ("b", creates),
+        ("b", ("one", Passed)),
+        ("c", creates),
+        ("d", ("one", Passed)),
+        ("d", ("", Unreadable)),
+        ("e", ("one", Passed)),
+        ("e", creates),
+    ];
+    let expected =
+        expected.map(|(file, (name, outcome))| (text_of(&folder.join(format!("{file}.test.cjs"))), name, outcome));
+    assert_eq!(told, expected);
+    interface.end(end);
+}
+
+/// Node starts the link, but its tests say where the file really is.
+#[cfg(unix)]
+#[test]
+fn a_file_behind_a_link_keeps_the_path_that_the_user_sees() {
+    if !supported() {
+        return;
+    }
+    let (folder, link) = (empty_folder("node-links"), empty_folder("node-linked").join("a.test.cjs"));
+    fs::write(folder.join("real.cjs"), "require('node:test')('a', () => {});").unwrap();
+    std::os::unix::fs::symlink(folder.join("real.cjs"), &link).unwrap();
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(link.parent().unwrap(), true);
+    let (results, _) = run(&mut interface, 0);
+    let [a] = &results[..] else { panic!("{results:?}") };
+    assert_eq!((&a.group, &a.place), (&text_of(&link), &Some((text_of(&link), 0))));
+    interface.end(end);
+}
+
+/// A name can look like that of a test in a suite. Only the reporter knows what is around a test.
+#[test]
+fn a_result_says_what_is_around_the_test() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-around");
+    let code = "const {describe, test} = require('node:test');
+test('a', () => {});
+test('a > b', () => {});
+describe('é > 🎉', () => { describe('c', () => { test('d > e', () => {}); }); });
+test('f', async t => { await t.test('g', () => {}); });
+";
+    fs::write(folder.join("a.test.cjs"), code).unwrap();
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    let (results, _) = run(&mut interface, 0);
+    let around = |result: &TestResult| {
+        result.around.iter().map(|end| result.name[..*end as usize].to_owned()).collect::<Vec<_>>()
+    };
+    let told: Vec<_> = results.iter().map(|result| (&*result.name, around(result))).collect();
+    let expected: [(_, &[&str]); 5] =
+        [("a", &[]), ("a > b", &[]), ("é > 🎉 > c > d > e", &["é > 🎉", "é > 🎉 > c"]), ("f > g", &["f"]), ("f", &[])];
+    assert_eq!(told, expected.map(|(name, around)| (name, around.iter().map(|name| name.to_string()).collect())));
+    interface.end(end);
+}
+
 /// Node takes a path for a pattern too.
 #[test]
 fn a_path_with_signs_of_a_pattern_is_that_file_or_refused() {

@@ -311,7 +311,7 @@ fn twenty_thousand_results_do_not_slow_a_key_down() {
             (TestOutcome::Passed, String::new())
         };
         let place = Some((group.clone(), 7));
-        TestNews::Result(TestResult { group, name, outcome, microseconds: 10, message, place })
+        TestNews::Result(TestResult { group, name, around: Vec::new(), outcome, microseconds: 10, message, place })
     };
     let mut measure = |what: &str, keys: &[&str], is_running: bool| {
         let mut times = Vec::new();
@@ -366,7 +366,15 @@ fn the_signs_of_ten_thousand_tests_do_not_slow_scrolling_down() {
                 let case = if file == "test_a.py" { format!("[{}]", number % 2) } else { String::new() };
                 let (file, name) = (path(file), format!("test_{}{case}", number / 2));
                 let (outcome, message) = (TestOutcome::Passed, String::new());
-                TestNews::Result(TestResult { group: file, name, outcome, microseconds: 10, message, place: None })
+                TestNews::Result(TestResult {
+                    group: file,
+                    name,
+                    around: Vec::new(),
+                    outcome,
+                    microseconds: 10,
+                    message,
+                    place: None,
+                })
             };
             fake.send(Event::Tests((part * 500..(part + 1) * 500).map(result).collect()));
             opened.0.run_until_parked();

@@ -76,7 +76,7 @@ From top to bottom:
   Cargo tells less than pytest. A program of tests stands where a file would, such as "shop · lib shop", and its tests come together when it has ended. So there is no
   number of tests to come and no time per test. Enter on a failed test goes to its panic if it names a file in the open folder. Otherwise Enter says that its place is not known. A program that does not report as Rust's own tests
   do gets a line of its own, "not counted".
-  Node lists each test under its file, with the names of its parents. Suites do not count. If Node passes a file without reporting any tests,
+  Node lists each test under the file that it ran, also if a helper in another file has made it, with the names of its parents. Suites do not count, unless one is broken itself. If Node passes a file without reporting any tests,
   the file gets its own line and a separate count. It may be a helper. It may also have ended early and hidden tests that never ran.
   Such a file still allows a tick if another test passed. A test that Node says began and never finished rules out a tick.
   A file that cannot run gets a failure of its own. Node runs only its own tests, including TypeScript files if that version of Node finds them.
@@ -223,7 +223,9 @@ Rules for all of it:
   For Node, `test`, `it`, `describe` and `suite` count, also with `.only`, `.skip` and `.todo`, if `node:test` is within the first 10,000 characters of the file. The tests of
   other runners look the same, so without it there are no signs, and the key says that superedit runs only Node's own. Node finds a test by its name and the names of the suites around it.
   If one of these is not a plain text in the code, such as `` `takes ${count}` ``, a question offers to run the whole file instead. All tests in the file that Node calls the same run
-  together: those of one name in one suite, which then have no sign of their own result, and for a name at the top also one like it in a suite. The panel says if others ran too. If only others ran, or none, the run gets no tick.
+  together: those of one name in one suite, which then have no sign of their own result, and for a name at the top also one like it in a suite. The panel says if others ran too. If the test itself has not passed, the run gets no tick.
+  Tests that share a line share its sign too: it is a cross as soon as one has failed, and a tick only when all have a result. A click opens a list to choose one from. So does the key, unless the caret is inside of one of them.
+  If a function with another name has made the test, that has a result in the panel, but no sign.
   One test alone needs Node 22.15, 23.9 or newer, because older ones do not tell enough to check the result. In TypeScript, only whole files run so far. A path with a `{` is refused, because Node would
   read it as a choice between several files.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.

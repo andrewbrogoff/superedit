@@ -8,7 +8,7 @@ use crate::debugger::Started;
 use crate::document::name_of;
 use crate::editor::Editor;
 use crate::keys::RunAllTests;
-use crate::test_results::TestResults;
+use crate::test_results::{Lines, TestResults};
 use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Window};
@@ -110,21 +110,29 @@ impl TestRun {
         format!("{how} after {}", in_words(now.duration_since(self.started)))
     }
 
-    /// Whether all is well: the tool has told everything and says so too, and at least one test has passed.
+    /// Whether all is well: the tool has told everything and says so too, and at least one test has passed that was asked for.
     pub fn has_passed(&self) -> bool {
         let results = &self.results;
         let is_good = self.exit == Some(0) && results.is_whole() && !results.has_failures();
-        is_good && results.has_passed_one() && self.others() != Some(ONLY_OTHERS)
+        let passed = match &self.scope {
+            TestScope::Named { path, name } if self.runner == TestRunner::Node => {
+                results.counts_of(path, name)[TestOutcome::Passed as usize]
+            }
+            _ => results.count_with(TestOutcome::Passed),
+        };
+        is_good && passed > 0
     }
 
     /// What to say if tests ran that were not asked for. Node takes all that have the name, also in a suite with another one around it.
     fn others(&self) -> Option<&'static str> {
         let TestScope::Named { path, name } = &self.scope else { return None };
-        let (results, asked) = (&self.results, self.results.count_of(path, name));
-        // These two are about whole files.
-        let files = results.count_with(TestOutcome::NoTests) + results.count_with(TestOutcome::Unreadable);
-        let has_others = self.runner == TestRunner::Node && results.count() > asked + files;
-        has_others.then_some(if asked == 0 { ONLY_OTHERS } else { "Others in this file with the same name ran too." })
+        let asked = self.results.counts_of(path, name);
+        let has_others = self.runner == TestRunner::Node && self.results.has_others(&asked);
+        has_others.then_some(if asked.iter().sum::<usize>() == 0 {
+            ONLY_OTHERS
+        } else {
+            "Others in this file with the same name ran too."
+        })
     }
 
     /// What was asked for, to stand behind the result, so that nobody takes a part of the tests for all.
@@ -132,9 +140,9 @@ impl TestRun {
         if self.scope == TestScope::All { String::new() } else { format!(" · {}", self.what) }
     }
 
-    /// What became of a test, of all its cases or of a class, for the sign beside it. `is_here` says whether what ran in a line can be this
-    /// one. `None` if that is not known, or its file has changed.
-    pub fn became(&self, test: &TestScope, is_here: impl Fn(u32) -> bool) -> Option<(TestOutcome, String)> {
+    /// What became of a test, of all its cases or of a class, for the sign beside it. `is_here` says whether what ran in some lines
+    /// can be this one. `None` if that is not known, or its file has changed.
+    pub fn became(&self, test: &TestScope, is_here: impl Fn(Lines, Lines) -> bool) -> Option<(TestOutcome, String)> {
         let TestScope::Named { path, name } = test else { return None };
         let had_all_to_run = match &self.scope {
             TestScope::All | TestScope::File(_) => true,

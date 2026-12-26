@@ -41,16 +41,30 @@ module.exports = async function* report(source) {
     const names = [];
     // The file of the outermost suite or test around the current one.
     let outermost;
+    // The files that Node has started, by their real paths: it can start a link, but a test tells where it really is.
+    const files = new Map();
+    // Those that are not over. Node tells about one after the other, in this order.
+    const running = new Set();
     const unfinished = new Map();
     const messages = new Map();
     let room = 1 << 20;
     let passed = 0, failed = 0, skipped = 0, todo = 0;
     let filePasses = 0, fileFailures = 0, suiteFailures = 0, cases = 0;
     let total;
+    function ends(file) {
+        if (!running.has(file)) return;
+        // One that has ended itself early has no end of its own.
+        for (const earlier of running) {
+            running.delete(earlier);
+            if (earlier === file) return;
+        }
+    }
     function resultOf({ type, data }) {
         if (type === 'test:summary') {
-            if (data.file) cases += data.counts.tests;
-            else total = data;
+            if (data.file) {
+                cases += data.counts.tests;
+                ends(resolve(data.file));
+            } else total = data;
             return;
         }
         // Older Nodes without isolation give only the name for an empty file.
@@ -82,7 +96,14 @@ module.exports = async function* report(source) {
             if (count > 0) unfinished.set(key, count);
             else unfinished.delete(key);
         }
-        if (type === 'test:dequeue') return;
+        if (type === 'test:dequeue') {
+            if (file) {
+                files.set(fs.existsSync(group) ? fs.realpathSync(group) : group, group);
+                running.add(group);
+            }
+            return;
+        }
+        if (file) ends(group);
         const { error, duration_ms } = data.details;
         const suite = data.details.type === 'suite';
         if (suite && (!error || error.failureType === 'subtestsFailed')) return;
@@ -118,14 +139,18 @@ module.exports = async function* report(source) {
             passed++;
             outcome = 'Passed';
         }
+        // A helper can make a test or a suite. Whoever asks for the file or the suite must hear of them too.
+        const [current] = running;
+        const caller = files.get(group) || current || data.nesting && outermost || group;
+        let end = -3;
         return {
-            // A suite can take tests from a helper. Whoever asks for the suite must hear of them too.
-            group: data.nesting && outermost || group,
+            group: caller,
+            around: names.slice(0, data.nesting).map(name => end += 3 + Buffer.byteLength(name)),
             name: file ? '' : shorten([...names.slice(0, data.nesting), data.name].join(' > '), 1000),
             outcome,
             message: shorten(message, 20000),
             microseconds: Math.round(duration_ms * 1000),
-            place: data.line > 0 ? [group, data.line - 1] : null
+            place: data.line > 0 ? [files.get(group) || group, data.line - 1] : null
         };
     }
 

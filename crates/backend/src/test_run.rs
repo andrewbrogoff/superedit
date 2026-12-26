@@ -341,6 +341,7 @@ fn tell_the_end(report: cargo_tests::Report, send: &SyncSender<ToUi>) {
         let result = TestResult {
             group,
             name: String::new(),
+            around: Vec::new(),
             outcome: TestOutcome::NotCounted,
             microseconds: 0,
             message: "Nobody knows which tests there were. Look in the output.".into(),
