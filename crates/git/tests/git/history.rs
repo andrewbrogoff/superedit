@@ -278,7 +278,10 @@ fn one_file_that_cannot_be_recorded_does_not_stop_the_others() {
 fn what_is_behind_a_link_is_not_recorded() {
     isolated("", &[], |sandbox| {
         sandbox.commit("folder/file", "inside\n");
+        sandbox.commit("loop/file", "inside\n");
         sandbox.record();
+        fs::remove_dir_all(sandbox.root.join("loop")).unwrap();
+        std::os::unix::fs::symlink("loop", sandbox.root.join("loop")).unwrap();
         fs::create_dir(sandbox.home.join("outside")).unwrap();
         fs::write(sandbox.home.join("outside/file"), "elsewhere\n").unwrap();
         fs::remove_dir_all(sandbox.root.join("folder")).unwrap();
@@ -295,11 +298,11 @@ fn what_is_behind_a_link_is_not_recorded() {
         )
         .unwrap();
         sandbox.record();
-        assert_eq!(sandbox.recorded(), ["folder"]);
+        assert_eq!(sandbox.recorded(), ["folder", "loop"]);
         assert!(!sandbox.everything().contains("elsewhere\n"));
         assert_eq!(sandbox.contents("folder"), [sandbox.home.join("outside").as_os_str().as_encoded_bytes()]);
         assert_eq!(sandbox.contents("folder/file"), [b"inside\n"]);
-        assert_eq!(sandbox.deleted(), [sandbox.path("folder/file")]);
+        assert_eq!(sandbox.deleted(), [sandbox.path("folder/file"), sandbox.path("loop/file")]);
     });
 }
 

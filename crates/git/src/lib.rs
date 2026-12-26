@@ -453,8 +453,12 @@ impl Repo {
 
     /// Whether Git finds something at this path. It does not follow links to a folder. If nobody may look there, that is no answer.
     fn is_there(&self, path: &Path) -> io::Result<bool> {
+        // First, because behind a link that leads to itself, the system finds neither a file nor that there is none.
+        if self.link_above(path).is_some() {
+            return Ok(false);
+        }
         match fs::symlink_metadata(path) {
-            Ok(_) => Ok(self.link_above(path).is_none()),
+            Ok(_) => Ok(true),
             Err(error) if is_gone(&error) => Ok(false),
             Err(error) => Err(error),
         }
