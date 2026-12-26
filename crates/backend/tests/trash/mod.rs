@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 10] = [
+pub const TESTS: [(&str, fn()); 12] = [
     ("what_goes_to_the_trash_can_be_found_there", whole),
     ("a_folder_goes_whole_or_not_at_all", all_or_nothing),
     ("without_a_trash_nothing_is_gone", no_trash),
@@ -20,6 +20,8 @@ pub const TESTS: [(&str, fn()); 10] = [
     ("each_disk_has_its_own_trash", own_trash),
     ("nothing_is_copied_to_the_trash_of_another_disk", no_copy),
     ("what_is_mounted_in_a_folder_keeps_it_out_of_the_trash", mounted),
+    ("a_mount_below_another_path_of_the_disk_counts_too", mounted_twice),
+    ("the_trash_never_takes_itself_apart", itself),
     ("what_cannot_be_renamed_into_the_trash_is_explained", explained),
     ("a_part_of_a_disk_gets_no_trash_that_nobody_finds", subvolume),
 ];
@@ -272,6 +274,40 @@ fn mounted() {
     end(child, interface);
 }
 
+fn mounted_twice() {
+    // At the second path is the whole disk, or only a part of it. What is mounted at the same place of another disk does not count.
+    for (name, part, path) in [("whole", ".", "second/project"), ("part", "project", "second")] {
+        let home = Home::new(&format!("trash-twice-{name}"), "");
+        let prepare = format!(
+            "mkdir -p project/part/dir project/free second && mount --bind {part} second && \
+             mount -t tmpfs none {path}/part/dir && echo theirs > {path}/part/dir/file && \
+             mkdir other && mount -t tmpfs none other && mkdir -p other/project/free && mount -t tmpfs none other/project/free"
+        );
+        let (child, mut interface, disk) = with_disk(&home, &prepare);
+        let mut go = |name: &str| trash(&mut interface, &home.0.join("disk/project").join(name));
+        assert_refused(&go("part"), "something else is mounted in it");
+        assert_eq!(go("free"), Ok(Response::Done));
+        assert_eq!(names_in(&disk.join("project")), ["a", "part"]);
+        assert_eq!(fs::read_to_string(disk.join(path).join("part/dir/file")).unwrap(), "theirs\n");
+        end(child, interface);
+    }
+}
+
+/// Without its notes, nobody can bring back what is in the trash.
+fn itself() {
+    let home = Home::new("trash-itself", "");
+    let (child, mut interface, disk) = with_disk(&home, "true");
+    let top = home.0.join("disk");
+    assert_eq!(trash(&mut interface, &top.join("project/a")), Ok(Response::Done));
+    interface.open(&top, false);
+    for name in [".Trash-0/info", ".Trash-0/files", ".Trash-0"] {
+        assert_refused(&trash(&mut interface, &top.join(name)), "the trash needs it, or is in it");
+        assert_eq!(names_in(&disk.join(".Trash-0/info")), ["a.trashinfo"], "{name}");
+        assert_eq!(names_in(&disk.join(".Trash-0/files")), ["a"], "{name}");
+    }
+    end(child, interface);
+}
+
 fn explained() {
     for (name, prepare, folder, reason) in [
         // As in a container, whose files are changed in a layer above them.
@@ -285,7 +321,7 @@ fn explained() {
             "inside",
             "export XDG_DATA_HOME=\"$1/project/data\" && mkdir project/data",
             "data",
-            "the trash itself is in it",
+            "the trash needs it, or is in it",
         ),
         (
             "full",

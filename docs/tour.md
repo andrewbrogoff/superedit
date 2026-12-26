@@ -97,9 +97,9 @@ They talk through two pipes, one for each direction. The interface does everythi
 6. [`trash`](../crates/backend/src/trash.rs) never copies or deletes. On Linux it renames into the trash of the same disk: the user's own, or
    else one at the top of that disk. The top is where the disk is mounted, because desktops look for a trash only there. So a project that is
    mounted itself gets a `.Trash-1000`, with the number of the user. A folder in which something is mounted stays, because emptying the trash
-   would delete that too. Before the rename, it writes the note that says where the file was, which also takes the name. If that
-   disk has no trash that the user can write to, a line says why and the file stays. If the rename fails, the note goes away again.
-   Windows and macOS do it themselves, and refuse too.
+   would delete that too. That also counts if it is only seen at another path of the same disk. Before the rename, it writes the note that
+   says where the file was, which also takes the name. If that disk has no trash that the user can write to, a line says why
+   and the file stays. If the rename fails, the note goes away again. Windows and macOS do it themselves, and refuse too.
 7. A name that is not Unicode is shown with replacement marks, and another file can really have that name. So `exact` in
    [`files`](../crates/backend/src/files.rs) refuses to open, rename or move anything by such a name.
 

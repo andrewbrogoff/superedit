@@ -42,6 +42,7 @@ mod on_the_same_disk {
     use rustix::io::Errno;
     use rustix::process::getuid;
     use std::env;
+    use std::ffi::OsStr;
     use std::fs::{DirBuilder, File};
     use std::io::{self, ErrorKind, Write as _};
     use std::os::fd::{AsRawFd, OwnedFd};
@@ -59,11 +60,11 @@ mod on_the_same_disk {
         // Without links, all folders above it that are on the same disk really lead there.
         let folder = path.parent().unwrap().canonicalize()?;
         let from = folder.join(&place.name);
-        if has_mount(&from)? {
+        let here = disk(&folder)?;
+        if has_mount(&from, here.mount)? {
             let reason = "something else is mounted in it, and whoever empties the trash would delete that too";
             return Err(io::Error::other(reason));
         }
-        let here = disk(&folder)?;
         let (trash, top) = if let Some(trash) = home_trash(here)? {
             (trash, Path::new(""))
         } else {
@@ -77,8 +78,10 @@ mod on_the_same_disk {
         };
         let files = private_folder(&trash, "files")?;
         let notes = private_folder(&trash, "info")?;
-        if std::fs::read_link(format!("/proc/self/fd/{}", files.as_raw_fd()))?.starts_with(&from) {
-            return Err(io::Error::other("the trash itself is in it"));
+        for folder in [&files, &notes] {
+            if std::fs::read_link(format!("/proc/self/fd/{}", folder.as_raw_fd()))?.starts_with(&from) {
+                return Err(io::Error::other("the trash needs it, or is in it"));
+            }
         }
 
         // In the trash of a disk, the path begins at its top, because it can be somewhere else tomorrow.
@@ -137,8 +140,10 @@ mod on_the_same_disk {
         Ok(Disk { device: (info.stx_dev_major, info.stx_dev_minor), mount: info.stx_mnt_id })
     }
 
-    /// Whether something is mounted at this path or below it. The system has a list, in which some signs are written as `\040`.
-    fn has_mount(path: &Path) -> io::Result<bool> {
+    /// Whether something is mounted at this path, which is on the mount `own`, or below it. A disk can be mounted twice, and something else only
+    /// below its other path. So places inside the file systems are compared, and not paths.
+    fn has_mount(path: &Path, own: u64) -> io::Result<bool> {
+        // The list of the system has some signs as `\040`.
         let mut written = Vec::new();
         for byte in path.as_os_str().as_bytes() {
             if b" \t\n\\".contains(byte) {
@@ -148,11 +153,20 @@ mod on_the_same_disk {
             }
         }
         let list = std::fs::read("/proc/self/mountinfo")?;
-        let mut mounts = list.split(|byte| *byte == b'\n').filter_map(|line| line.split(|byte| *byte == b' ').nth(4));
-        let is_in_there = |mount: &[u8]| {
-            mount.strip_prefix(&written[..]).is_some_and(|rest| matches!(rest.first(), None | Some(b'/')))
+        let lines = list.split(|byte| *byte == b'\n');
+        let words = lines.map(|line| line.split(|byte| *byte == b' ').map(OsStr::from_bytes).collect::<Vec<_>>());
+        // Each has a number, that of the mount around it, its device, a folder in the file system there, and the path where that is seen.
+        let mounts: Vec<_> = words.filter(|words| words.len() > 4).collect();
+        let place = |mount: &OsStr, path: &OsStr| {
+            let mount = mounts.iter().find(|words| words[0] == mount)?;
+            let below = Path::new(path).strip_prefix(mount[4]).ok()?;
+            Some((mount[2], Path::new(mount[3]).join(below)))
         };
-        Ok(mounts.any(is_in_there))
+        let Some((device, folder)) = place(OsStr::new(&own.to_string()), OsStr::from_bytes(&written)) else {
+            return Err(io::Error::other("the system does not say what is mounted there"));
+        };
+        let mut others = mounts.iter().filter_map(|words| place(words[1], words[4]));
+        Ok(others.any(|other| other.0 == device && other.1.starts_with(&folder)))
     }
 
     /// The trash of the user, if it is on this disk.
