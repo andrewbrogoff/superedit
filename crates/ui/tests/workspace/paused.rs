@@ -2,6 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
+use crate::starting::REFUSED;
 use gpui::{EntityInputHandler, Modifiers, px, size};
 use protocol::{
     ChangeKind, DebugRequest, Diagnostic, Event, Failure, FileStatus, Frame, LanguageAsk, Response, Severity, Side,
@@ -585,6 +586,39 @@ fn the_panel_says_that_lines_may_be_wrong_after_a_change() {
     assert_eq!(story.screen.paused_line(), None);
     story.screen.press("ctrl-z");
     assert_eq!(story.screen.paused_line(), Some(1));
+}
+
+/// The program still runs the old file, and its breakpoints are in that one. Whatever the debugger says about those of the new file, and
+/// whatever is undone there, is not about them.
+#[test]
+fn a_text_that_goes_to_another_file_leaves_the_program_with_the_old_one() {
+    let mut story = Story::stopped();
+    // The breakpoint in the last line goes away with it, and Undo would bring it back.
+    story.screen.press("ctrl-f8 ctrl-end up ctrl-f8").type_text("#").press("ctrl-y ctrl-home down");
+    assert_eq!(story.screen.breakpoints(), [1]);
+    story.fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    story.screen.press("ctrl-s");
+    story.fake.work(&mut story.screen);
+    story.fake.state().save_failure = None;
+    story.screen.click("button:Save as");
+    story.screen.cx.simulate_new_path_selection(|_| Some(path("c.py").into()));
+    story.fake.work(&mut story.screen);
+    assert!(story.sees("tab:c.py") && !story.sees("tab:a.py"));
+    assert_eq!((story.screen.paused_line(), story.screen.breakpoints()), (None, vec![]));
+    story.screen.press("ctrl-z");
+    assert!(story.screen.breakpoints().is_empty());
+    story.screen.press("ctrl-f8");
+    story.screen.double_click("tree:a.py");
+    story.fake.work(&mut story.screen);
+    assert_eq!((story.screen.paused_line(), story.screen.breakpoints()), (Some(1), vec![1]));
+    while !story.asked().is_empty() {
+        story.answer(Response::Done);
+    }
+    story.say(Event::Breakpoints { path: path("c.py"), lines: vec![None] });
+    story.screen.press("ctrl-home down");
+    assert!(!story.sees(REFUSED));
+    story.screen.click("tab:c.py");
+    assert!(story.sees(REFUSED));
 }
 
 /// What they type next would go into another file.

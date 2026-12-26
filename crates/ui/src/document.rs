@@ -9,7 +9,7 @@
 use crate::wrap::Wrap;
 use journal::{Journal, Journals, Recovery};
 use protocol::{Failure, Request, Snapshot, Stamp, TextEdit};
-use std::{io, ops::Deref, path::Path, rc::Rc};
+use std::{io, ops::Deref, path::Path, rc::Rc, time::Instant};
 use text::{Buffer, Change, Edit, EditError, Group, Motion, Point, Selection};
 
 /// The version of no text at all. Marking it as saved says that the text is not on disk, whatever is undone.
@@ -57,6 +57,10 @@ pub struct Document {
     pub(crate) choosing_place: bool,
     /// The save that the backend has not answered yet.
     pub(crate) saving: Option<Saving>,
+    /// How many saves were sent so far. A file that was read meanwhile may be the one from before a save or from after it.
+    pub(crate) saves: u64,
+    /// Why the last save failed, until there is another one.
+    pub(crate) save_error: Option<String>,
     /// Whether the backend is reading the file for this document.
     pub(crate) reading: bool,
     /// Whether the file may have changed since the backend was last asked to read it.
@@ -81,6 +85,8 @@ pub(crate) enum Conflict {
 pub(crate) struct Saving {
     snapshot: Snapshot,
     expected: Option<Stamp>,
+    /// When it was sent.
+    pub since: Instant,
     /// The text that the user asked to save in the meantime.
     next: Option<Snapshot>,
 }
@@ -123,6 +129,8 @@ impl Document {
             read_only: None,
             choosing_place: false,
             saving: None,
+            saves: 0,
+            save_error: None,
             reading: false,
             outdated: false,
             synced: None,
@@ -285,20 +293,21 @@ impl Document {
 
 /// Saving, and what other programs do to the file.
 impl Document {
-    /// Gives a new document its place.
+    /// Gives a document without a place its place.
     pub(crate) fn set_path(&mut self, path: String) {
         self.path = Some(path);
         self.buffer.mark_saved(NEVER); // Even an empty document is not on disk yet.
         self.restart_journal();
     }
 
-    /// Takes back the place of a document that is not in it yet, so that the next save asks for another one.
-    /// Returns the path if there was such a place.
+    /// Makes it a new document, whatever file it belonged to. So the next save asks for a place. Returns the path that it had.
     pub(crate) fn forget_place(&mut self) -> Option<String> {
-        let path = self.path.take_if(|_| self.is_new)?;
+        let path = self.path.take()?;
+        self.is_new = true;
         self.base = None;
         self.conflict = None;
         self.given_up = None;
+        self.save_error = None;
         self.reading = false;
         self.outdated = false;
         self.synced = None;
@@ -308,32 +317,34 @@ impl Document {
 
     /// Starts to save the current text, and returns what to send. During another save, it keeps the text until that is answered.
     /// A document without a path cannot be saved. The text is named by its state, so that Undo can come back to it.
-    pub(crate) fn start_save(&mut self) -> Option<Request> {
+    pub(crate) fn start_save(&mut self, now: Instant) -> Option<Request> {
         let snapshot = Snapshot { path: self.path.clone()?, version: self.buffer.state(), text: self.buffer.text() };
         if let Some(saving) = &mut self.saving {
             saving.next = (snapshot.version != saving.snapshot.version).then_some(snapshot);
             self.buffer.mark_saved(NEVER); // So Undo stops at this text too, as at that of the first save.
             return None;
         }
-        Some(self.send(snapshot))
+        Some(self.send(snapshot, now))
     }
 
     /// Until the save is answered, nobody knows what the file holds. So no version counts as saved, not even one that Undo
     /// brings back. If the save fails, it stays like that until the file is saved or read.
-    fn send(&mut self, snapshot: Snapshot) -> Request {
+    fn send(&mut self, snapshot: Snapshot, now: Instant) -> Request {
         self.buffer.mark_saved(NEVER);
-        self.saving.insert(Saving { snapshot, expected: self.base, next: None }).request()
+        self.saves += 1;
+        self.save_error = None;
+        self.saving.insert(Saving { snapshot, expected: self.base, since: now, next: None }).request()
     }
 
     /// The backend has answered the save. `saved` is the state of the text and the stamp of the file, if it worked.
     /// If it did, the text that the user asked to save in the meantime is next, and this returns what to send.
-    pub(crate) fn end_save(&mut self, saved: Option<(u64, Stamp)>) -> Option<Request> {
+    pub(crate) fn end_save(&mut self, saved: Option<(u64, Stamp)>, now: Instant) -> Option<Request> {
         let next = self.saving.take().and_then(|saving| saving.next);
         let request = saved.and_then(|(state, stamp)| {
             self.is_new = false;
             self.base = Some(stamp);
             self.buffer.mark_saved(state);
-            next.map(|snapshot| self.send(snapshot))
+            next.map(|snapshot| self.send(snapshot, now))
         });
         if !self.is_unsaved() {
             self.discard();
@@ -372,6 +383,7 @@ impl Document {
             self.is_new = false;
             self.base = Some(stamp);
             self.conflict = None;
+            self.save_error = None;
             self.buffer.mark_saved(self.buffer.state());
             self.discard();
             return Some(change);

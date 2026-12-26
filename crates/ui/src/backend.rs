@@ -80,6 +80,8 @@ pub(crate) enum Asked {
     Look {
         id: EntityId,
         path: String,
+        /// How many saves of the document were sent before this.
+        saves: u64,
     },
     Save(EntityId),
     /// A file without a tab that has breakpoints, because it may have changed.
@@ -259,10 +261,15 @@ impl Workspace {
                 Err(failure) => self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx),
                 Ok(_) => {}
             },
-            Asked::Look { id, path } => {
+            Asked::Look { id, path, saves } => {
                 let Some(editor) = self.find(id) else { return };
                 if editor.read(cx).document.path() != Some(&path) {
-                    return; // It was a new document, and got another place.
+                    return; // It got another place.
+                }
+                if editor.read(cx).document.saves != saves {
+                    // Saving waits for no reading. So this may be the text from before the save, even if the save is answered already.
+                    editor.update(cx, |editor, _| editor.document.reading = false);
+                    return self.look(&editor, cx);
                 }
                 let was_new = editor.read(cx).document.is_new;
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));

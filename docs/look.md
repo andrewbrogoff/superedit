@@ -203,6 +203,6 @@ A keycap such as `1️⃣` can overlap what follows it in notices, questions, to
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
 
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file
-worker also saves. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files and says so.
+worker also reads the files that are opened. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files and says so.
 A file that Git tracks although a rule ignores it is missing from the list, but not from the tree.
 Searching the contents of files comes after it, see [plan.md](plan.md).

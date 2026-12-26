@@ -163,6 +163,7 @@ fn a_folder_has_its_real_path_however_it_was_opened() {
     let state_dir = empty_folder("state");
     let mut story = Story::open(link.join("sub/.."), state_dir.clone(), "Do not trust");
     story.screen.press("alt-insert").type_text("unsaved");
+    crate::state_files::wait_for_file(&state_dir.join("trusted-folders.json"), "false");
     story.end();
     // It is the same folder, so its text comes back, and nobody is asked again whether they trust it.
     let mut screen = Screen::open(connect(Last::default()), &state_dir, &format!("{}/", real.display()));
@@ -236,6 +237,26 @@ fn a_change_by_another_program_is_not_overwritten() {
     story.screen.click("button:Save mine");
     story.until("saved", |screen| !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs"));
     assert_eq!(story.read("main.rs"), format!("mine {CODE}"));
+    story.end();
+}
+
+/// The text is safe all the while, and in the end it has a file again.
+#[test]
+fn a_text_whose_folder_is_gone_finds_another_place() {
+    let mut story = Story::begin();
+    let folder = story.folder.join("sub");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("inner.txt"), "text").unwrap();
+    story.sees("tree:sub").screen.double_click("tree:sub");
+    story.sees("tree:inner.txt").screen.double_click("tree:inner.txt");
+    story.shows("text").screen.type_text("my ");
+    fs::remove_dir_all(&folder).unwrap();
+    story.sees("not on disk:inner.txt").screen.press("ctrl-s").click("button:Save mine");
+    story.sees("notice:inner.txt was not saved: its folder is gone").screen.click("button:Save as");
+    let new = story.folder.join("saved.txt");
+    story.screen.cx.simulate_new_path_selection(|_| Some(new));
+    story.until("saved", |screen| screen.sees("tab:saved.txt") && !screen.sees("●:saved.txt"));
+    assert_eq!(story.read("saved.txt"), "my text");
     story.end();
 }
 

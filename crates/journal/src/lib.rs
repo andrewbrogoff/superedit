@@ -28,6 +28,7 @@ mod sync;
 mod writer;
 
 pub use recovery::Recovery;
+pub use writer::create_private;
 
 use serde::{Deserialize, Serialize};
 use std::hash::{BuildHasher, RandomState};

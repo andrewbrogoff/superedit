@@ -11,7 +11,7 @@ use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::rename::files;
 use crate::theme::theme;
 use crate::title_bar;
-use crate::workspace::Workspace;
+use crate::workspace::{LONG_SAVE, Workspace};
 use gpui::{
     App, ClickEvent, Context, ElementId, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render,
     Role, Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
@@ -36,8 +36,28 @@ impl Workspace {
             }));
             add(format!("Files cannot be opened or saved, because the backend keeps ending{reason}"), vec![restart]);
         }
+        let now = cx.background_executor().now();
         for editor in &self.editors {
             let document = &editor.read(cx).document;
+            let is_slow = document.saving.as_ref().is_some_and(|saving| now.duration_since(saving.since) >= LONG_SAVE);
+            if is_slow && self.backend.outbox.is_some() {
+                add(format!("Saving {} takes long", name_of(document.path())), vec![]);
+            }
+            if let Some(error) = &document.save_error {
+                let text = format!("{} was not saved: {error}", name_of(document.path()));
+                let (id, retried, moved) = (editor.entity_id(), editor.clone(), editor.clone());
+                let retry =
+                    button(("retry", id), "Retry", cx).on_click(cx.listener(move |workspace, _, window, cx| {
+                        workspace.save(&retried, window, cx);
+                    }));
+                let save_as = button(("save as", id), "Save as", cx)
+                    .on_click(cx.listener(move |workspace, _, window, cx| workspace.ask_for_path(&moved, window, cx)));
+                if document.choosing_place {
+                    add(format!("{text}. Choose a place for it in the dialog that is open, or close it."), vec![]);
+                } else {
+                    add(text, vec![retry, save_as]);
+                }
+            }
             if let Some(error) = document.journal_error() {
                 let name = name_of(document.path());
                 add(format!("A crash would lose the unsaved text of {name}: {error}"), vec![]);

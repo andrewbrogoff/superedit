@@ -1,8 +1,8 @@
 //! Saving: what is sent, what the tab says, and typing meanwhile.
 
-use crate::fake::{Fake, path, stamp};
+use crate::fake::{Fake, LARGE, path, stamp};
 use crate::screen::{Screen, empty_folder};
-use protocol::{Failure, Request, ToBackend};
+use protocol::{Event, Failure, Request, ToBackend};
 use std::path::Path;
 
 /// Opens a window with the open file `a.txt`, which holds `old`.
@@ -242,10 +242,236 @@ fn a_save_that_failed_says_why_and_can_be_repeated() {
     fake.work(&mut screen);
     let reason = "the file is larger than 8 MiB, which is the most superedit can change";
     assert!(screen.sees(&format!("notice:a.txt was not saved: {reason}")));
-    fake.state().save_failure = None;
     screen.press("ctrl-s");
+    assert!(!screen.sees("button:Retry"), "the last word about it is out of date");
+    fake.work(&mut screen);
+    fake.state().save_failure = None;
+    screen.click("button:Retry");
     fake.work(&mut screen);
     assert_eq!(fake.read("a.txt").unwrap(), "1old");
+    assert!(!screen.sees("button:Retry") && !screen.sees("●:a.txt"));
+}
+
+/// Nothing is on the screen that a user would have to close.
+#[test]
+fn a_failure_is_forgotten_once_the_file_holds_the_text() {
+    let (fake, mut screen) = open_file();
+    fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    screen.type_text("1").press("ctrl-s");
+    fake.work(&mut screen);
+    fake.write("a.txt", Some("1old"));
+    fake.work(&mut screen);
+    assert!(!screen.sees("button:Retry") && !screen.sees("●:a.txt"));
+}
+
+#[test]
+fn the_text_of_a_failed_save_comes_back_after_a_crash() {
+    let state_dir = empty_folder("saving");
+    let fake = Fake::with_files(&[("a.txt", "old")]);
+    let mut screen = fake.open(&state_dir);
+    screen.double_click("tree:a.txt");
+    fake.work(&mut screen);
+    fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    screen.type_text("1").press("ctrl-s");
+    screen.press("alt-insert").type_text("new").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
+    fake.work(&mut screen);
+    screen.kill();
+    let mut screen = fake.open(&state_dir);
+    assert!(screen.sees("●:a.txt") && screen.sees("●:b.txt"));
+    let mut texts = screen.texts();
+    texts.sort();
+    assert_eq!(texts, ["1old", "new"]);
+}
+
+#[test]
+fn a_save_that_takes_long_is_mentioned_until_it_is_over() {
+    const LINE: &str = "notice:Saving a.txt takes long";
+    const OTHER: &str = "notice:Saving b.txt takes long";
+    let (fake, mut screen) = save_twice(&empty_folder("saving"));
+    screen.wait(999);
+    assert!(!screen.sees(LINE));
+    assert!(screen.wait(1).sees(LINE));
+    // The second one begins now, and its second too.
+    answer_one_save(&fake, &mut screen);
+    assert!(!screen.sees(LINE) && !screen.wait(999).sees(LINE));
+    assert!(screen.wait(1).sees(LINE));
+    screen.press("alt-insert").type_text("new").press("ctrl-s");
+    screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
+    assert!(screen.wait(999).sees(LINE) && !screen.sees(OTHER));
+    assert!(screen.wait(1).sees(LINE) && screen.sees(OTHER));
+    fake.work(&mut screen);
+    assert!(!screen.sees(LINE) && !screen.sees(OTHER) && !screen.sees("●:a.txt") && !screen.sees("●:b.txt"));
+
+    // Without a backend nothing is being saved, and another line says so.
+    screen.type_text("1").press("ctrl-s").wait(1000);
+    fake.state().cannot_start = true;
+    fake.end(&mut screen);
+    assert!(screen.sees("button:Restart") && !screen.sees(OTHER));
+}
+
+/// The backend reads and saves on two threads. What was read before a save may arrive after the answer to the save.
+#[test]
+fn a_text_that_was_read_before_a_save_does_not_come_back_after_it() {
+    let (fake, mut screen) = open_file();
+    fake.say(Event::FileChanged { path: path("a.txt"), stamp: None }, &mut screen);
+    screen.type_text("1").press("ctrl-s");
+    fake.take_messages();
+    while fake.do_file_work() {}
+    assert!(fake.let_save_overtake());
+    let mut answers = 0;
+    while fake.tell(true) {
+        screen.cx.run_until_parked();
+        assert!(!screen.shows("1old").sees("●:a.txt"));
+        answers += 1;
+    }
+    assert!(answers >= 2);
+    fake.work(&mut screen);
+    assert!(!screen.shows("1old").sees("●:a.txt"));
+}
+
+/// The file is read when it holds the text already, but the user hears of the save only later and has typed on.
+#[test]
+fn a_text_that_was_read_after_a_save_is_no_change_by_another_program() {
+    let (fake, mut screen) = open_file();
+    fake.say(Event::FileChanged { path: path("a.txt"), stamp: None }, &mut screen);
+    screen.type_text("1").press("ctrl-s").type_text("2");
+    fake.take_messages();
+    while fake.let_save_overtake() | fake.do_file_work() {}
+    let mut answers = 0;
+    while fake.tell(true) {
+        screen.cx.run_until_parked();
+        assert!(!screen.shows("12old").sees("changed on disk:a.txt"));
+        answers += 1;
+    }
+    assert!(answers >= 2);
+}
+
+/// Lets a save of `1old` in `a.txt` fail, so that "Save as" is offered.
+fn fail_to_save() -> (Fake, Screen) {
+    let (fake, mut screen) = open_file();
+    fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    screen.type_text("1").press("ctrl-s");
+    fake.work(&mut screen);
+    fake.state().save_failure = None;
+    (fake, screen)
+}
+
+#[test]
+fn a_text_that_cannot_be_saved_can_go_to_another_place() {
+    let (fake, mut screen) = fail_to_save();
+    screen.click("button:Save as");
+    screen.cx.simulate_new_path_selection(|_| Some(path("b.rs").into()));
+    fake.work(&mut screen);
+    assert_eq!((fake.read("a.txt").unwrap(), fake.read("b.rs").unwrap()), ("old".into(), "1old".into()));
+    assert!(screen.sees("tab:b.rs") && !screen.sees("tab:a.txt"));
+    assert!(!screen.sees("●:b.rs") && !screen.sees("button:Retry"));
+    assert!(fake.state().received.contains(&ToBackend::Close { path: path("a.txt") }));
+
+    // From now on it has nothing to do with the old file.
+    fake.write("a.txt", Some("theirs"));
+    fake.work(&mut screen);
+    screen.shows("1old").double_click("tree:a.txt");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), ["1old", "theirs"]);
+}
+
+/// Until the user has chosen, and also if they choose nothing, the text belongs to its file.
+#[test]
+fn nothing_changes_before_another_place_is_chosen() {
+    let (fake, mut screen) = fail_to_save();
+    screen.click("button:Save as").press("ctrl-s");
+    assert!(!screen.sees("button:Retry") && !screen.sees("button:Save as"), "they would do nothing");
+    fake.work(&mut screen);
+    assert_eq!(fake.saves().len(), 1, "it is not saved while the user chooses");
+    screen.cx.simulate_new_path_selection(|_| None);
+    screen.cx.run_until_parked();
+    assert!(!screen.cx.did_prompt_for_new_path(), "there is a second dialog");
+    assert!(screen.sees("●:a.txt") && screen.sees("notice:a.txt was not saved: the disk is full"));
+
+    // The place that it has is as good as Retry.
+    screen.click("button:Save as");
+    screen.cx.simulate_new_path_selection(|_| Some(path("a.txt").into()));
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old");
+    assert!(!screen.sees("●:a.txt") && !screen.sees("button:Choose"));
+}
+
+/// The dialog is a window of the system, so the user can still answer here.
+#[test]
+fn a_text_that_is_to_replace_the_file_is_not_saved_while_another_place_is_chosen() {
+    let (fake, mut screen) = fail_to_save();
+    screen.click("button:Save as");
+    fake.write("a.txt", Some("theirs"));
+    fake.work(&mut screen);
+    screen.click("button:Choose").click("button:Save mine");
+    let reason = "a.txt was not saved: the disk is full";
+    let line = format!("notice:{reason}. Choose a place for it in the dialog that is open, or close it.");
+    assert!(screen.sees(&line) && !screen.sees("button:Choose"));
+    screen.cx.simulate_new_path_selection(|_| None);
+    screen.cx.run_until_parked();
+    assert!(!screen.sees(&line) && screen.sees(&format!("notice:{reason}")));
+    screen.click("button:Retry");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old");
+}
+
+/// The question stays while the text goes to another place. Its answer is not about the file there, even if that holds the same text.
+#[test]
+fn an_answer_about_one_file_does_not_count_for_another_one() {
+    for answer in ["Use theirs", "Save mine", "Cancel"] {
+        let (fake, mut screen) = fail_to_save();
+        screen.click("button:Save as");
+        for name in ["a.txt", "b.txt"] {
+            fake.write(name, Some("theirs"));
+        }
+        fake.work(&mut screen);
+        screen.click("button:Choose");
+        screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
+        fake.work(&mut screen);
+        screen.click(&format!("button:{answer}"));
+        fake.work(&mut screen);
+        assert_eq!(fake.read("b.txt").unwrap(), "theirs", "{answer}");
+        assert!(screen.shows("1old").sees("name taken:b.txt"), "{answer}");
+    }
+}
+
+/// The file has grown while the dialog was open, and only its start is shown. That is no text to save anywhere.
+#[test]
+fn the_start_of_a_large_file_does_not_go_to_another_place() {
+    let (fake, mut screen) = fail_to_save();
+    screen.click("button:Save as").press("ctrl-z");
+    // The second one is what the user has now, so nothing is unsaved any more.
+    for text in ["theirs", "old", &format!("{LARGE}the rest")] {
+        fake.write("a.txt", Some(text));
+        fake.work(&mut screen);
+    }
+    screen.shows(LARGE).cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
+    fake.work(&mut screen);
+    assert_eq!(fake.read("b.txt"), None);
+    assert!(screen.sees("tab:a.txt") && !screen.sees("tab:b.txt"));
+}
+
+/// The answer to the save would count for the other place, where no file is.
+#[test]
+fn no_other_place_can_be_chosen_while_the_text_is_being_saved() {
+    let (fake, mut screen) = fail_to_save();
+    screen.press_and_click("ctrl-s", "button:Save as");
+    assert!(!screen.cx.did_prompt_for_new_path());
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old");
+    assert!(screen.sees("tab:a.txt") && !screen.sees("●:a.txt"));
+}
+
+/// The choice between two texts is about the file that the document belongs to, and there may be no other place.
+#[test]
+fn a_document_with_a_file_keeps_it_if_the_user_does_not_choose_a_text() {
+    let (fake, mut screen) = open_file();
+    screen.type_text("1");
+    fake.write("a.txt", Some("theirs"));
+    fake.work(&mut screen);
+    screen.press("ctrl-s").click("button:Cancel");
+    assert!(screen.sees("changed on disk:a.txt") && screen.sees("button:Choose"));
 }
 
 #[test]
@@ -342,25 +568,22 @@ fn the_backend_gets_the_text_after_a_pause_and_before_a_save() {
 }
 
 #[test]
-fn a_place_that_does_not_work_is_asked_for_again() {
+fn a_new_document_can_try_the_same_place_again_or_another_one() {
     let (fake, mut screen) = open_file();
     fake.state().save_failure = Some(Failure::Failed("permission denied".into()));
     screen.press("alt-insert").type_text("new").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("locked.rs").into()));
     fake.work(&mut screen);
-    assert!(screen.sees("notice:locked.rs was not saved: permission denied") && screen.sees("●:Untitled"));
-    assert!(fake.state().received.contains(&ToBackend::Close { path: path("locked.rs") }));
-    fake.state().save_failure = None;
+    assert!(screen.sees("notice:locked.rs was not saved: permission denied") && screen.sees("●:locked.rs"));
     screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert_eq!(fake.saves().len(), 2);
+    fake.state().save_failure = None;
+    screen.click("button:Save as");
     screen.cx.simulate_new_path_selection(|_| Some(path("open.rs").into()));
     fake.work(&mut screen);
     assert_eq!((fake.read("open.rs").unwrap(), fake.read("locked.rs")), ("new".into(), None));
-
-    // From now on the document belongs to its file, whatever goes wrong.
-    fake.state().save_failure = Some(Failure::Failed("permission denied".into()));
-    screen.type_text("1").press("ctrl-s");
-    fake.work(&mut screen);
-    assert!(screen.sees("●:open.rs"));
+    assert!(fake.state().received.contains(&ToBackend::Close { path: path("locked.rs") }));
 }
 
 #[test]

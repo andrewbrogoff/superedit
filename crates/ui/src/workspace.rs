@@ -28,6 +28,7 @@ use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::rename::LastRename;
 use crate::staging::Difference;
+use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
@@ -48,8 +49,11 @@ const SYNC_DELAY: Duration = Duration::from_millis(50);
 /// How often to look whether a journal has failed. Then it is started again, which writes the whole text.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
-/// How long the window waits at its end for the journals. A sleeping drive is mostly awake by then. The window may stay on the screen
-/// that long. Any longer would look like a hang.
+/// After this time, the user is told that a save takes long.
+pub(crate) const LONG_SAVE: Duration = Duration::from_secs(1);
+
+/// How long the window waits at its end for the journals and the state folder. A sleeping drive is mostly awake by then. The window may
+/// stay on the screen that long. Any longer would look like a hang.
 const LAST_WRITES: Duration = Duration::from_secs(5);
 
 /// The view that fills the window.
@@ -58,6 +62,7 @@ pub struct Workspace {
     /// Has the keyboard while there is neither a document nor a panel, so that all shortcuts of the window still work.
     pub(crate) focus: FocusHandle,
     pub(crate) state_dir: PathBuf,
+    state_writer: StateWriter,
     /// `None` until a folder is open. Without one there are no documents.
     pub(crate) store: Option<Rc<Store>>,
     /// Whether the user trusts the open folder, or `None` if they have not said it.
@@ -168,6 +173,7 @@ impl Workspace {
         Self {
             backend: Backend::new(connect),
             focus,
+            state_writer: StateWriter::new(state_dir.clone()),
             state_dir,
             store: None,
             trusted: None,
@@ -292,10 +298,9 @@ impl Workspace {
                 1 => true,
                 _ => return,
             };
-            if let Err(error) = trust::remember(&workspace.state_dir, &workspace.tree.root, trusted) {
-                workspace
-                    .tell(format!("Your answer will be asked for again, because it could not be kept: {error}"), cx);
-            }
+            let folder = workspace.tree.root.clone();
+            let lost = "Your answer will be asked for again, because it could not be kept";
+            workspace.keep(lost, move |state_dir| trust::remember(state_dir, &folder, trusted), cx);
             workspace.trusted = Some(trusted);
             workspace.tell_folder(cx);
         });
@@ -529,6 +534,22 @@ impl Workspace {
         }
     }
 
+    /// Writes to the state folder behind the scenes. If that fails, the user is told what it means for them, `lost`, and the reason.
+    pub(crate) fn keep(
+        &self,
+        lost: &'static str,
+        write: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let written = self.state_writer.run(write);
+        cx.spawn(async move |workspace, cx| {
+            if let Ok(Err(error)) = written.await {
+                let _ = workspace.update(cx, |workspace, cx| workspace.tell(format!("{lost}: {error}"), cx));
+            }
+        })
+        .detach();
+    }
+
     /// Looks at the journals from now on, until the window is closed. A thread of its own writes them, so this is how the user hears
     /// of what went wrong.
     fn watch_journals(&self, cx: &mut Context<Self>) {
@@ -547,9 +568,9 @@ impl Workspace {
         if let Some(outbox) = self.backend.outbox.take() {
             outbox.close();
         }
+        let end = Instant::now() + LAST_WRITES;
+        let patience = || end.saturating_duration_since(Instant::now());
         if let Some(store) = &self.store {
-            let end = Instant::now() + LAST_WRITES;
-            let patience = || end.saturating_duration_since(Instant::now());
             for editor in &self.editors {
                 // Once nothing waits, there is room for any text, also for one that was left out before.
                 store.journals.wait(patience());
@@ -557,6 +578,7 @@ impl Workspace {
             }
             store.journals.finish(patience());
         }
+        self.state_writer.finish(patience());
     }
 
     fn look_at_journals(&mut self, cx: &mut Context<Self>) {
@@ -579,6 +601,9 @@ impl Workspace {
     /// Saves a document, after asking the user for whatever is missing.
     pub(crate) fn save(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let document = &editor.read(cx).document;
+        if document.choosing_place {
+            return; // The answer to the dialog saves it.
+        }
         if let Some(conflict) = document.conflict() {
             return self.ask_about_conflict(editor, conflict.clone(), window, cx);
         }
@@ -589,9 +614,20 @@ impl Workspace {
             return self.go_on_closing(editor, window, cx);
         }
         self.sync_now(cx);
-        if let Some(request) = editor.update(cx, |editor, _| editor.document.start_save()) {
-            self.ask(request, Asked::Save(editor.entity_id()), cx);
+        let now = cx.background_executor().now();
+        if let Some(request) = editor.update(cx, |editor, _| editor.document.start_save(now)) {
+            self.send_save(editor, request, cx);
         }
+    }
+
+    fn send_save(&mut self, editor: &Entity<Editor>, request: Request, cx: &mut Context<Self>) {
+        self.ask(request, Asked::Save(editor.entity_id()), cx);
+        cx.notify(); // What was said about the last save is over.
+        cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(LONG_SAVE).await;
+            let _ = workspace.update(cx, |_, cx| cx.notify()); // If it is still under way, a line says so from now on.
+        })
+        .detach();
     }
 
     pub(crate) fn save_was_answered(
@@ -602,13 +638,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let was_new = editor.read(cx).document.is_new;
+        let now = cx.background_executor().now();
         let next = editor.update(cx, |editor, cx| {
             cx.notify();
             let saved = match result {
                 Ok(Response::Saved { version, stamp }) => Some((version, stamp)),
                 _ => None,
             };
-            editor.document.end_save(saved)
+            editor.document.end_save(saved, now)
         });
         // After a conflict, the user will be asked about what is there now.
         if editor.read(cx).document.outdated || result == Err(Failure::Conflict) {
@@ -618,9 +655,7 @@ impl Workspace {
             Err(failure) => {
                 self.stop_closing();
                 if failure != Failure::Conflict {
-                    let name = name_of(editor.read(cx).document.path()).to_owned();
-                    self.tell(format!("{name} was not saved: {}", explain(failure)), cx);
-                    self.forget_place(editor, cx);
+                    editor.update(cx, |editor, _| editor.document.save_error = Some(explain(failure)));
                 }
                 let name = name_of(editor.read(cx).document.path()).to_owned();
                 self.give_up_starting(&name, cx);
@@ -636,7 +671,7 @@ impl Workspace {
                     self.renamed.retain(|id| *id != editor.entity_id());
                 }
                 match next {
-                    Some(request) => self.ask(request, Asked::Save(editor.entity_id()), cx),
+                    Some(request) => self.send_save(editor, request, cx),
                     None => self.go_on_closing(editor, window, cx),
                 }
                 self.go_on_starting(window, cx);
@@ -644,30 +679,36 @@ impl Workspace {
         }
     }
 
-    /// If a document is not in its place yet, that did not work, and the next save asks for another one.
+    /// Makes a document a new one, which belongs to no file. What is known about its file stays with the file, as when a tab closes.
     fn forget_place(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        self.keep_breakpoints(editor, cx);
         let path = editor.update(cx, |editor, _| {
-            let path = editor.document.forget_place();
-            if path.is_some() {
-                editor.forget_problems(); // They belong to the place.
-            }
-            path
+            editor.forget_problems();
+            editor.document.forget_place()
         });
         self.tell_closed(path);
+        self.mark_paused_line(editor, cx);
         cx.notify();
     }
 
-    /// Lets the user choose where a new document goes, and saves it there. If there is a file already, that is a conflict.
-    fn ask_for_path(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Lets the user choose where a document goes, and saves it there. If there is a file already, that is a conflict. Until the user
+    /// has chosen, the document stays as it is.
+    pub(crate) fn ask_for_path(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        if editor.read(cx).document.saving.is_some() {
+            return; // Its answer must not be taken for one about another place.
+        }
         if editor.update(cx, |editor, _| std::mem::replace(&mut editor.document.choosing_place, true)) {
             return; // The answer to the dialog that is open will do.
         }
-        let chosen = cx.prompt_for_new_path(Path::new(&self.tree.root), None);
+        cx.notify(); // The line about a failed save says that the dialog is open.
+        let name = editor.read(cx).document.path().map(|path| name_of(Some(path)));
+        let chosen = cx.prompt_for_new_path(Path::new(&self.tree.root), name);
         let editor = editor.clone();
         cx.spawn_in(window, async move |workspace, cx| {
             let chosen = chosen.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 editor.update(cx, |editor, _| editor.document.choosing_place = false);
+                cx.notify();
                 let path = match chosen {
                     Ok(Ok(Some(path))) => {
                         let place =
@@ -683,12 +724,17 @@ impl Workspace {
                 if workspace.find(editor.entity_id()).is_none() {
                     return; // The tab was closed in the meantime.
                 }
+                if editor.read(cx).document.read_only().is_some() {
+                    return; // It has only the start of its file by now, and a save would pass that off as all of it.
+                }
                 match path {
+                    Some(path) if editor.read(cx).document.path() == Some(&path) => workspace.save(&editor, window, cx),
                     Some(path) if workspace.position(&path, cx).is_some() => {
                         workspace.stop_closing();
                         workspace.tell(format!("{path} is already open in another tab"), cx);
                     }
                     Some(path) => {
+                        workspace.forget_place(&editor, cx);
                         editor.update(cx, |editor, cx| editor.set_path(path, cx));
                         workspace.save(&editor, window, cx);
                     }
@@ -707,6 +753,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let question = editor.read(cx).document.describe(&conflict);
+        let place = editor.read(cx).document.path().map(String::from);
         let editor = editor.clone();
         // While the window is closing, this can appear at any moment. So the harmless answer comes first.
         let (detail, answers) = match &conflict {
@@ -729,8 +776,12 @@ impl Workspace {
             ),
         };
         self.ask_user(&question, &detail, answers, window, cx, move |workspace, answer, window, cx| {
+            if editor.read(cx).document.path() != place.as_deref() {
+                return workspace.stop_closing(); // The user has chosen another place meanwhile. It may have a file of its own.
+            }
             if answer == 2 {
                 editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
+                cx.notify(); // It is not saved now if the user is choosing another place.
                 return workspace.save(&editor, window, cx);
             }
             workspace.stop_closing();
@@ -740,7 +791,9 @@ impl Workspace {
                     workspace.look(&editor, cx);
                 }
                 (1, Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
-                _ => workspace.forget_place(&editor, cx),
+                // It may be the wrong place, so the next save asks for another one.
+                _ if editor.read(cx).document.is_new => workspace.forget_place(&editor, cx),
+                _ => {}
             }
         });
     }
@@ -773,7 +826,8 @@ impl Workspace {
         let path = editor.read(cx).document.path().map(String::from);
         if let Some(path) = path.filter(|_| !must_wait) {
             editor.update(cx, |editor, _| editor.document.reading = true);
-            let asked = Asked::Look { id: editor.entity_id(), path: path.clone() };
+            let saves = editor.read(cx).document.saves;
+            let asked = Asked::Look { id: editor.entity_id(), path: path.clone(), saves };
             self.ask(Request::ReadFile { path }, asked, cx);
         }
     }

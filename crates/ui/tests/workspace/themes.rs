@@ -3,6 +3,7 @@
 use crate::fake::{FOLDER, Fake, NOT_TEXT, Repo, hunk, path};
 use crate::picture::{Glyph, ICON, Picture, Studio, all_themes, contrast};
 use crate::screen::{BAR, Screen, empty_folder, on_this_system};
+use crate::state_files::wait_for_file;
 use gpui::{
     AnyWindowHandle, Corners, Decorations, InputEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
@@ -484,6 +485,8 @@ fn the_choice_is_there_after_a_restart_unless_its_file_is_damaged() {
     let open = || Screen::empty(Fake::default().connect(), &state_dir);
     let mut screen = open();
     screen.click("button:Theme: Slate").double_click("button:Mode: System");
+    let file = state_dir.join("theme.json");
+    wait_for_file(&file, r#""Paper","mode":"Dark""#);
     screen.kill();
 
     let mut screen = open();
@@ -495,15 +498,16 @@ fn the_choice_is_there_after_a_restart_unless_its_file_is_damaged() {
         paper,
         "it was Paper from the start"
     );
+    wait_for_file(&file, "Slate");
     screen.kill();
 
-    let file = state_dir.join("theme.json");
     for damaged in ["", "{\"theme\":\"Pap", "{\"theme\":\"Plaid\",\"mode\":\"Dark\"}", "7"] {
         fs::write(&file, damaged).unwrap();
         let mut screen = open();
         assert!(screen.sees("button:Theme: Slate") && screen.sees("button:Mode: System"), "{damaged}");
         assert!(!screen.sees("button:Dismiss"));
         screen.click("button:Theme: Slate");
+        wait_for_file(&file, "Paper");
         screen.kill();
         assert!(open().sees("button:Theme: Paper"), "a click repairs {damaged}");
     }
@@ -517,6 +521,9 @@ fn a_click_keeps_what_was_chosen_in_another_window() {
     first.click("button:Theme: Slate");
     second.click("button:Mode: System");
     first.click("button:Theme: Paper");
+    wait_for_file(&state_dir.join("theme.json"), r#""Dusk","mode":"Light""#);
+    first.kill();
+    second.kill();
     let mut next = open();
     assert!(next.sees("button:Theme: Dusk") && next.sees("button:Mode: Light"));
 }
@@ -526,10 +533,11 @@ fn a_choice_that_cannot_be_kept_still_counts_for_now() {
     let state_dir = empty_folder("themes").join("file");
     fs::write(&state_dir, "").unwrap();
     let mut screen = Screen::empty(Fake::default().connect(), &state_dir);
-    screen.click("button:Theme: Slate").click("button:Mode: System");
-    assert!(screen.sees("button:Theme: Paper") && screen.sees("button:Mode: Light"));
+    screen.click("button:Theme: Slate").wait_until_sees("button:Dismiss", true);
     screen.click("button:Dismiss");
     assert!(!screen.sees("button:Dismiss"), "it is said once");
+    screen.click("button:Mode: System");
+    assert!(screen.sees("button:Theme: Paper") && screen.sees("button:Mode: Light"));
 }
 
 #[test]

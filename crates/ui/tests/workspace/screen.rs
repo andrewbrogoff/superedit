@@ -143,9 +143,9 @@ impl Screen {
 
     /// Presses a key, and clicks on what is there until the window is drawn again.
     #[track_caller]
-    pub fn press_and_click(&mut self, key: &'static str, name: &str) {
+    pub fn press_and_click(&mut self, key: &str, name: &str) {
         let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
-        let key = Keystroke::parse(key).unwrap();
+        let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
         self.cx.update(|window, cx| {
             window.dispatch_keystroke(key, cx);
             // GPUI draws only after everything that waits is done, and this comes right after the key.
@@ -213,6 +213,12 @@ impl Screen {
     #[track_caller]
     pub fn text(&self) -> String {
         self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().text())
+    }
+
+    /// Whether the document in front has text that is not in its file, as far as the window knows.
+    #[track_caller]
+    pub fn has_unsaved_text(&self) -> bool {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().is_dirty())
     }
 
     /// The lines with a breakpoint in the document in front.

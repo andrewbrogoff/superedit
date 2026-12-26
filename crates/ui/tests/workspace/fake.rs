@@ -1,7 +1,8 @@
 //! A backend whose every step is taken by the test, so that it can take them in any order.
 //!
-//! It keeps the rules of the real one. One worker reads and writes files in the order asked. Another looks at what changed. Each
-//! sends its own messages in order, but nothing is said about the order between the two. Its disk is a list of texts.
+//! It keeps the rules of the real one. One worker reads files, one saves them, and one looks at what changed. Each does its work and
+//! sends its messages in order, but nothing is said about the order between them. Its disk is a list of texts. Reading and saving
+//! are done in the order asked, unless the test lets a save [overtake](Fake::let_save_overtake).
 //!
 //! A third worker is Git. It answers what the test has put into a [`Repo`].
 
@@ -316,6 +317,21 @@ impl Fake {
         // It fails if the window was closed.
         let _ = running.send.try_send(message);
         true
+    }
+
+    /// Lets the next save be done, or the last one be answered, before everything that was to be read. Returns whether there was any.
+    pub fn let_save_overtake(&self) -> bool {
+        fn overtake<T>(queue: &mut VecDeque<T>, is_save: impl Fn(&T) -> bool) -> bool {
+            let Some(index) = queue.iter().position(is_save).filter(|index| *index > 0) else { return false };
+            let save = queue.remove(index).unwrap();
+            queue.push_front(save);
+            true
+        }
+        let mut state = self.state();
+        let Some(running) = &mut state.running else { return false };
+        let is_answer = |message: &ToUi| matches!(message, ToUi::Response { result: Ok(Response::Saved { .. }), .. });
+        overtake(&mut running.file_work, |(_, request)| matches!(request, Request::Save { .. }))
+            | overtake(&mut running.from_files, |(_, message)| is_answer(message))
     }
 
     /// What the file worker is about to say comes in the opposite order. The real one never does this, but nothing promises that.
