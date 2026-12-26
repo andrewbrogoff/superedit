@@ -29,7 +29,8 @@ const USERS_ZDOTDIR: &str = "SUPEREDIT_ZDOTDIR";
 /// Its variables have names that nobody else uses: the settings can forbid any change to a name, also inside a function.
 /// The inner loop leaves `superedit_first` non-empty exactly when the folder is one of ours. It compares with `[`, because `case`
 /// takes large and small letters as the same after `shopt -s nocasematch` in the settings.
-/// The settings can forbid a change to a variable. Then none is changed, so that they still fit together. The line in `( )` finds that out.
+/// The settings can forbid a change to a variable. Then none is changed, so that they still fit together. The line in `( )` finds that out,
+/// with `unset`, because bash 3.2 on a Mac would not leave the `( )` after an assignment that is forbidden.
 const BASH: &str = r#"# superedit starts bash with this file. It reads your own settings as bash does, and then puts the tools of the
 # open project first on PATH again.
 __superedit_path() {
@@ -44,7 +45,7 @@ __superedit_path() {
   done
   unset SUPEREDIT_FIRST_PATH SUPEREDIT_VIRTUAL_ENV SUPEREDIT_CONDA_PREFIX
   unset -f __superedit_path
-  (PATH= VIRTUAL_ENV= CONDA_PREFIX=) 2> /dev/null || return 0
+  (unset PATH VIRTUAL_ENV CONDA_PREFIX) 2> /dev/null || return 0
   PATH=$superedit_new
   if [ -n "$superedit_venv" ]; then
     export VIRTUAL_ENV=$superedit_venv
