@@ -215,6 +215,14 @@ impl Window {
         self.send(MouseUpEvent { position, button, modifiers, click_count });
     }
 
+    /// Presses the key that copies, and returns what that has put on the clipboard, if anything.
+    pub fn copy(&mut self) -> Option<String> {
+        self.studio.cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+        self.press("ctrl-c");
+        let copied = self.studio.cx.update(|cx| cx.read_from_clipboard()).and_then(|item| item.text());
+        copied.filter(|text| !text.is_empty())
+    }
+
     /// Draws the window as it is now.
     pub fn picture(&mut self) -> Picture {
         self.studio.take_picture(self.handle)

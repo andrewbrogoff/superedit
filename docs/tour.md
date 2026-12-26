@@ -354,6 +354,9 @@ In the window, this starts in [`staging`](../crates/ui/src/staging.rs). `open_di
 about Git: it gets lines and names for its buttons, and says which button was pressed. `move_seen` then sends step 3 below, or `ApplyFile` for the whole
 file, also with the stamp. If the answer is `Stale`, nothing was staged. The window says so, and the next round of questions shows what the file is like now.
 
+Text in the view can be marked and copied, whatever it shows. `lines` draws a row and tells the view which letter the mouse is on, `marked_in` says what of a
+row is marked, and `copy` asks each [`Row`](../crates/ui/src/compared.rs) for that part of its line as it is in the file, which can be more than the row shows.
+
 1. A thread of the backend does one Git request after the other, in [`git::run`](../crates/backend/src/git.rs). So a slow commit hook holds up only Git.
    [`Repo::find`](../crates/git/src/lib.rs) asks Git for the top folder of the repository. `Repo::run` then carries out the request by
    starting the user's own `git`.

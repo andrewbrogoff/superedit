@@ -34,6 +34,11 @@ From top to bottom:
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
   It is in the line about that and in the question. "-" is the file on disk, and "+" the own text. "Take theirs" takes a single change from the file,
   "Use all of theirs" the whole file, and "Save mine" writes the own text. Ctrl+S does what it does in the document.
+- **Copying from the differences**: a drag with the mouse marks text from letter to letter, Shift+click marks up to there, and Shift+Up and Shift+Down mark
+  whole lines. Ctrl+C copies what is marked, without signs and numbers, and each line ends as in its file. Only one version is marked: the old lines if the
+  marks begin in an old line, or begin in an unchanged one and end in an old one, and the new lines otherwise. Without marks, Ctrl+C copies the chosen line,
+  and a text takes it in above the line of the caret, like a line that was copied there without a selection. The buttons and Space are about the chosen
+  change, whatever is marked. When the view shows something new, nothing is marked any more.
   The tab follows both texts. It stays when they are the same, so that no key that was meant for it reaches the text.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
 - **Problems** and **Debug** below the text. They share one place, so opening one hides the other. What a hook says when it stops a commit is shown there too,
@@ -84,6 +89,7 @@ Rules for all of it:
 | Show what has changed in the chosen file | Enter | Enter | panels |
 | Take the chosen change from the file on disk, while it is compared | Space | Space | compare |
 | Take back, do again what was taken there | Ctrl+Z, Ctrl+Shift+Z | Cmd+Z, Cmd+Shift+Z | compare |
+| Mark whole lines of the shown changes, copy what is marked | Shift+Up, Shift+Down, Ctrl+C | Shift+Up, Shift+Down, Cmd+C | compare |
 | Next, previous change, while they are shown | F7, Shift+F7 | F7, Shift+F7 | panels |
 | Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |

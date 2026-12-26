@@ -76,6 +76,23 @@ fn it_shows_the_file_against_the_text_and_takes_single_changes() {
     assert!(fake.saves().is_empty());
 }
 
+/// As from what Git says. The marks are apart from the chosen change.
+#[test]
+fn their_lines_and_mine_can_be_copied() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    let copied = |screen: &mut Screen, keys| {
+        screen.press(keys).press("ctrl-c");
+        screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap()
+    };
+    assert_eq!(copied(&mut screen, "down down"), "TWO\n");
+    assert_eq!(copied(&mut screen, "shift-up"), "one\nTWO\n");
+    assert_eq!(copied(&mut screen, "shift-down shift-down shift-down"), "TWO\nthree\n");
+    assert_eq!(copied(&mut screen, "up up up shift-down shift-down"), "one\ntwo\n");
+    screen.press("space");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [MINE.replace("two", "TWO")]);
+}
+
 #[test]
 fn each_step_can_be_undone_right_there() {
     let (fake, mut screen) = compare(THEIRS, MINE);

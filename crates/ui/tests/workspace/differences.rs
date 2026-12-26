@@ -2,9 +2,10 @@
 
 use crate::buttons::hears;
 use crate::fake::{Fake, Repo, hunk, path};
-use crate::picture::Glyph;
+use crate::picture::{Glyph, Picture};
 use crate::screen::{Screen, empty_folder};
 use crate::themes::Window;
+use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point};
 use protocol::ChangeKind::{self, Added, Conflicted, Deleted, Modified, Untracked};
 use protocol::{Event, Failure, FileStatus, GitRequest, Hunk, Request, Side, ToBackend};
 use ui::Choice;
@@ -750,4 +751,254 @@ fn it_is_asked_about_only_while_it_is_in_front() {
     screen.press("ctrl-tab");
     fake.settle(&mut screen);
     sees(&mut screen, &["row:new line 1: newer"]);
+}
+
+/// Presses the key that copies, and returns what is on the clipboard then. Before, something else is there.
+fn copied(screen: &mut Screen) -> String {
+    screen.cx.write_to_clipboard(gpui::ClipboardItem::new_string("nothing".into()));
+    screen.press("ctrl-c");
+    screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap()
+}
+
+#[test]
+fn shift_and_the_arrows_mark_whole_lines_of_one_version() {
+    let (fake, mut screen) = open(two_hunks());
+    // From an unchanged line to a new one. The old line between them is not a part of that version.
+    screen.press("down shift-down shift-down");
+    assert_eq!(copied(&mut screen), "one\nTWO\n");
+    // Back to the old line, which is meant now.
+    screen.press("shift-up");
+    assert_eq!(copied(&mut screen), "one\ntwo\n");
+    // Marks that begin in an old line stay with the old version, through the next change.
+    screen.press("up down shift-down shift-down shift-down");
+    assert_eq!(copied(&mut screen), "two\nthree\n");
+    screen.press("shift-down shift-down shift-down");
+    assert_eq!(copied(&mut screen), "two\nthree\nx\ny\n");
+    // Upwards, the line where they began is still a whole one.
+    screen.press("pageup down down down down down shift-up shift-up");
+    assert_eq!(copied(&mut screen), "TWO\nmore\nthree\n");
+    // A key that goes elsewhere without Shift leaves nothing marked.
+    screen.press("down");
+    assert_eq!(copied(&mut screen), "more\n");
+    screen.press("shift-up f7");
+    assert_eq!(copied(&mut screen), "nothing", "a title is no line");
+
+    // The button and its key are about the chosen row, whatever is marked.
+    screen.press("shift-down shift-down shift-down shift-down space");
+    fake.settle(&mut screen);
+    assert_eq!(moves(&fake), [(Side::Unstaged, vec![1])]);
+    sees(&mut screen, &["keyboard:Change 1 of 1, line 2"]);
+    assert_eq!(copied(&mut screen), "nothing", "the marks went with the content, and a title is no line");
+}
+
+/// As a line that is copied from a text without a selection.
+#[test]
+fn without_marks_the_chosen_line_is_copied_and_pasted_as_a_line_of_its_own() {
+    let hunks = vec![hunk(0, 0, " one\n-two\n\\\n+TWO\n+more")];
+    let (fake, mut screen) = open_with("one\nTWO\nmore", status(Some(Modified)), hunks);
+    screen.press("down down down");
+    sees(&mut screen, &["keyboard:The file ends here, without a line ending"]);
+    assert_eq!(copied(&mut screen), "nothing");
+    // The old version has no line ending there, so marks do not have it either.
+    screen.press("up shift-up");
+    assert_eq!(copied(&mut screen), "one\ntwo");
+    screen.press("shift-down");
+    assert_eq!(copied(&mut screen), "two");
+    screen.press("up down");
+    assert_eq!(copied(&mut screen), "two\n");
+    screen.press("enter");
+    fake.settle(&mut screen);
+    sees(&mut screen, &["front:a.rs", "caret:2:1"]);
+    screen.press("right ctrl-v");
+    assert_eq!(screen.text(), "one\ntwo\nTWO\nmore");
+    assert_eq!(screen.caret(), "one\ntwo\nT".len());
+}
+
+/// The view does not show the line endings of Windows, or it shows a sign for them, and it shows only the start of a long line.
+#[test]
+fn a_copy_has_each_line_as_it_is_in_its_file() {
+    let long = "é".repeat(20_000);
+    let lines = format!("-same\r\n-a\rb\r\n+same\n+{long}\n windows\r");
+    let (_, mut screen) = open(vec![hunk(0, 0, &lines)]);
+    sees(&mut screen, &["row:old line 1: same␍", "row:old line 2: a b", "row:line 3: windows"]);
+    for line in ["same\r\n", "a\rb\r\n", "same\n", &format!("{long}\n"), "windows\r\n"] {
+        screen.press("down");
+        assert_eq!(copied(&mut screen), line);
+    }
+    screen.press("shift-up shift-up");
+    assert_eq!(copied(&mut screen), format!("same\n{long}\nwindows\r\n"));
+}
+
+/// Two old lines and one new one, so that no words in them are marked as different.
+const CODE: &str = " fn first() {\n-\tlet 😀 = old;\n-\taway();\n+\tlet 😀 = new;\n } // last line";
+
+/// What is painted, from left to right in each row. An emoji is painted after all letters.
+fn in_rows(window: &mut Window) -> Vec<Glyph> {
+    let mut glyphs = window.picture().glyphs;
+    glyphs.sort_by(|one, other| (one.place.y, one.place.x).partial_cmp(&(other.place.y, other.place.x)).unwrap());
+    glyphs
+}
+
+/// Where a word is painted, and where the letter behind it is.
+#[track_caller]
+fn ends_of(window: &mut Window, word: &str) -> [Point<Pixels>; 2] {
+    let glyphs = in_rows(window);
+    let count = word.chars().count();
+    let is_here = |glyphs: &&[Glyph]| glyphs[..count].iter().map(|glyph| glyph.character).eq(word.chars());
+    let found = glyphs.windows(count + 1).find(is_here).unwrap_or_else(|| panic!("{word} is not painted"));
+    [found[0].place, found[count].place]
+}
+
+/// Presses the mouse button at the first place, moves over the others, and lets go at the last one.
+fn drag(window: &mut Window, places: &[Point<Pixels>], modifiers: Modifiers) {
+    let (button, click_count) = (MouseButton::Left, 1);
+    window.picture(); // The mouse meets what was drawn last.
+    window.send(MouseDownEvent { position: places[0], button, modifiers, click_count, first_mouse: false });
+    for &position in &places[1..] {
+        window.picture();
+        window.send(MouseMoveEvent { position, pressed_button: Some(button), modifiers });
+    }
+    window.send(MouseUpEvent { position: places[places.len() - 1], button, modifiers, click_count });
+}
+
+/// The letters that have another colour behind them than any letter of `plain` has, row by row. Without what cannot be seen.
+fn marked(window: &mut Window, plain: &Picture) -> Vec<String> {
+    let glyphs = in_rows(window);
+    let is_marked = |glyph: &&Glyph| plain.glyphs.iter().all(|usual| usual.behind != glyph.behind);
+    let rows = glyphs.chunk_by(|one, other| one.place.y == other.place.y);
+    let rows = rows.map(|row| row.iter().filter(is_marked).map(|glyph| glyph.character).collect::<String>());
+    rows.map(|row| row.replace(' ', "")).filter(|row| !row.is_empty()).collect()
+}
+
+/// What a copy holds, in the same way.
+fn lines_of(copied: Option<String>) -> Vec<String> {
+    let copied = copied.unwrap_or_default().replace([' ', '\t', '\r'], "");
+    copied.split('\n').filter(|line| !line.is_empty()).map(String::from).collect()
+}
+
+#[test]
+fn the_mouse_marks_from_letter_to_letter_and_exactly_that_is_copied() {
+    let mut window = open_picture("", vec![hunk(0, 0, CODE)]);
+    let plain = window.picture();
+    let none = Modifiers::none();
+    let [first, old, away, new, last] = ["first", "old", "away", "new", "last"].map(|word| ends_of(&mut window, word));
+    let emoji = ends_of(&mut window, "😀");
+    // A tab and an emoji are as wide as they are drawn.
+    drag(&mut window, &[emoji[0], old[1]], none);
+    assert_eq!(window.copy().as_deref(), Some("😀 = old"));
+    assert_eq!(marked(&mut window, &plain), ["😀=old"]);
+    // Backwards, and over the end of a line.
+    drag(&mut window, &[away[1], old[0]], none);
+    assert_eq!(window.copy().as_deref(), Some("old;\n\taway"));
+    // From unchanged to unchanged, these are the new lines.
+    drag(&mut window, &[first[0], away[0], last[0]], none);
+    assert_eq!(window.copy().as_deref(), Some("first() {\n\tlet 😀 = new;\n} // "));
+    // To an old line, or from one, they are the old ones.
+    drag(&mut window, &[first[1], away[1]], none);
+    assert_eq!(window.copy().as_deref(), Some("() {\n\tlet 😀 = old;\n\taway"));
+    drag(&mut window, &[old[0], new[0], last[1]], none);
+    assert_eq!(window.copy().as_deref(), Some("old;\n\taway();\n} // last"));
+
+    // Whatever is marked is what a copy holds.
+    let places = [first[0], emoji[0], emoji[1], old[1], away[0], new[0], new[1], last[1]];
+    for (from, to) in places.iter().flat_map(|from| places.iter().map(move |to| (*from, *to))) {
+        drag(&mut window, &[from, to], none);
+        let seen = marked(&mut window, &plain);
+        assert_eq!(seen.is_empty(), from == to, "{from:?} {to:?}");
+        // A click alone marks nothing. Then the line that it has chosen is copied.
+        let copied = window.copy().filter(|_| from != to);
+        assert_eq!(lines_of(copied), seen, "{from:?} {to:?}");
+    }
+}
+
+#[test]
+fn shift_and_a_click_mark_up_to_there() {
+    let mut window = open_picture("", vec![hunk(0, 0, CODE)]);
+    let [first, away, last] = ["first", "away", "last"].map(|word| ends_of(&mut window, word));
+    drag(&mut window, &[first[0]], Modifiers::none());
+    drag(&mut window, &[last[0]], Modifiers::shift());
+    assert_eq!(window.copy().as_deref(), Some("first() {\n\tlet 😀 = new;\n} // "));
+    drag(&mut window, &[away[1]], Modifiers::shift());
+    assert_eq!(window.copy().as_deref(), Some("first() {\n\tlet 😀 = old;\n\taway"));
+    // Without marks, they begin at the start of the chosen row. The arrows go on from the click.
+    window.press("up");
+    drag(&mut window, &[away[1]], Modifiers::shift());
+    assert_eq!(window.copy().as_deref(), Some("\tlet 😀 = old;\n\taway"));
+    window.press("shift-up shift-up shift-up");
+    assert_eq!(window.copy().as_deref(), Some("fn first() {\n\tlet 😀 = old;\n"));
+}
+
+/// The lines are wider than the view, and the note at the end of a long one stands for the rest of it.
+#[test]
+fn the_mouse_marks_the_letter_that_is_drawn_there_in_a_long_line() {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let long: String = (0..4_000).map(|number| format!("{number} ")).collect();
+    let mut window = open_picture("", vec![hunk(0, 0, &format!("+{long}\n qq\rjj; zzz\r"))]);
+    let place = painted(&mut window)[0].1[0].place;
+    // A CR in a line is shown as a space, and one at the end not at all.
+    let [inside, last] = ["jj", "zzz"].map(|word| ends_of(&mut window, word));
+    drag(&mut window, &[inside[0], inside[1]], Modifiers::none());
+    assert_eq!(window.copy().as_deref(), Some("jj"));
+    drag(&mut window, &[last[0], point(px(1_190.0), last[0].y)], Modifiers::none());
+    assert_eq!(window.copy().as_deref(), Some("zzz"));
+    window.press("right");
+    let [four, six] = ["4", "6"].map(|word| ends_of(&mut window, word)[0]);
+    drag(&mut window, &[four, six], Modifiers::none());
+    assert_eq!(window.copy().as_deref(), Some("4 5 "));
+
+    let delta = ScrollDelta::Pixels(point(px(-500_000.0), px(0.0)));
+    window.send(ScrollEvent { position: place, delta, ..Default::default() });
+    window.press("left left left left left left");
+    let [note, end] = ends_of(&mut window, "…");
+    let before = point(note.x - (end.x - note.x) * 4.0, note.y);
+    drag(&mut window, &[before, end], Modifiers::none());
+    assert_eq!(window.copy().as_deref(), Some(&long[10_000 - 3..]));
+    drag(&mut window, &[end, point(end.x * 2.0 - note.x, end.y)], Modifiers::none());
+    assert_eq!(window.copy(), None, "the note is not in the file");
+}
+
+/// An agent changes the file while the mouse button is down. Then other text can be where the marks were.
+#[test]
+fn marks_go_away_when_the_content_is_replaced_during_a_drag() {
+    let mut window = open_picture("", vec![hunk(0, 0, CODE)]);
+    let plain = window.picture();
+    let [first, away, last] = ["first", "away", "last"].map(|word| ends_of(&mut window, word));
+    let (button, modifiers) = (Some(MouseButton::Left), Modifiers::none());
+    window.send(MouseDownEvent {
+        position: first[0],
+        button: MouseButton::Left,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    });
+    window.send(MouseMoveEvent { position: away[0], pressed_button: button, modifiers });
+    assert_eq!(marked(&mut window, &plain).len(), 2);
+    window.fake.state().repo.as_mut().unwrap().hunks(&path("a.rs"), Side::Unstaged)[0] =
+        hunk(0, 0, &CODE.replace("old", "agent"));
+    window.fake.send(Event::GitChanged);
+    window.settle();
+    assert!(marked(&mut window, &plain).is_empty());
+    window.send(MouseMoveEvent { position: last[1], pressed_button: button, modifiers });
+    assert!(marked(&mut window, &plain).is_empty());
+    assert_eq!(window.copy().as_deref(), Some("\taway();\n"), "only the chosen line, where the mouse was last");
+}
+
+/// The mouse button went down in another panel, or was let go outside of the window.
+#[test]
+fn only_a_press_in_the_view_makes_the_marks_follow_the_mouse() {
+    let mut window = open_picture("", vec![hunk(0, 0, CODE)]);
+    let plain = window.picture();
+    let [first, away, last] = ["first", "away", "last"].map(|word| ends_of(&mut window, word));
+    let modifiers = Modifiers::none();
+    drag(&mut window, &[first[0], away[0]], modifiers);
+    let seen = marked(&mut window, &plain);
+    assert_eq!(seen.len(), 2);
+    for pressed_button in [None, Some(MouseButton::Left)] {
+        window.send(MouseMoveEvent { position: last[1], pressed_button, modifiers });
+        assert_eq!(marked(&mut window, &plain), seen);
+    }
+    // The keyboard is in the list of changes. A press in the view brings it there.
+    window.press("alt-0");
+    drag(&mut window, &[first[0], away[0]], modifiers);
+    assert_eq!(window.copy().as_deref(), Some("first() {\n\tlet 😀 = old;\n\t"));
 }
