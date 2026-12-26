@@ -59,15 +59,11 @@ pub fn run() -> ExitCode {
             let (done, end) = mpsc::channel();
             thread::spawn(move || {
                 let root = empty_folder("terminal ü");
-                eprintln!("Startup and cancellation");
                 failed_start(&root);
-                eprintln!("Output after exit");
                 paused(&root);
                 drain(&root);
                 replacement(&root);
-                eprintln!("PowerShell and a sibling");
                 shell_and_sibling(&root);
-                eprintln!("Process cleanup");
                 for backend_dies in [true, false] {
                     crash(&root, backend_dies);
                 }
@@ -121,27 +117,24 @@ fn paused(root: &Path) {
         Ok(())
     })
     .unwrap();
-    let (wake, control) = flume::bounded(1);
-    assert!(terminal.wait(&control, &mut [], &[]).unwrap().exit.unwrap().success());
+    assert!(terminal.wait(None, &mut [], &[], None).unwrap().exit.unwrap().success());
+    assert!(!terminal.is_drained());
     let process = HPROCESS::OpenProcess(co::PROCESS::QUERY_LIMITED_INFORMATION, false, host).unwrap();
     let cpu = || {
         let (_, _, kernel, user) = process.GetProcessTimes().unwrap();
         u64::from(kernel) + u64::from(user)
     };
     let before = cpu();
-    thread::spawn(move || {
-        // Measure an idle second, longer than the drain timeout.
-        thread::sleep(Duration::from_secs(1));
-        wake.send(()).unwrap();
-    });
-    assert!(terminal.wait(&control, &mut [], &[]).unwrap().control);
+    // Measure an idle second, longer than the drain timeout.
+    let idle = Instant::now();
+    assert_eq!(terminal.wait(None, &mut [], &[], Some(Duration::from_secs(1))).unwrap().read, None);
+    assert!(idle.elapsed() >= Duration::from_millis(990));
     assert!(cpu() - before < 500_000, "over 50 ms of CPU at rest");
-    let (_wake, control) = flume::bounded(1);
     let resumed = Instant::now();
     let mut data = Vec::new();
     loop {
         let mut bytes = [0; 11];
-        let count = terminal.wait(&control, &mut bytes, &[]).unwrap().read.unwrap();
+        let count = terminal.wait(None, &mut bytes, &[], None).unwrap().read.unwrap();
         if count == 0 {
             break;
         }
@@ -166,22 +159,19 @@ fn drain(root: &Path) {
         ("term".into(), Some("wrong".into())),
     ]);
     let mut terminal = start(root, &directory, Launch::Program(command), changes, SIZE, |_| Ok(())).unwrap();
-    let (_wake, control) = flume::bounded(1);
     let mut data = Vec::new();
     let mut buffer = [0; 32768];
     let mut input = &b"go\r"[..];
     let mut exit = None;
-    let mut end = false;
-    while !end {
+    while !terminal.is_drained() {
         let ready = !input.is_empty() && data.windows(5).any(|word| word == b"READY");
         let activity = terminal
-            .wait(&control, if ready { &mut [] } else { &mut buffer }, if ready { input } else { &[] })
+            .wait(None, if ready { &mut [] } else { &mut buffer }, if ready { input } else { &[] }, None)
             .unwrap();
         input = &input[activity.written..];
         if let Some(count) = activity.read {
             assert!(!ready);
             data.extend_from_slice(&buffer[..count]);
-            end = count == 0;
         }
         if let Some(status) = activity.exit {
             assert!(exit.replace(Instant::now()).is_none());
@@ -197,9 +187,8 @@ fn replacement(root: &Path) {
     fs::copy(env::current_exe().unwrap(), root.join("bash.exe")).unwrap();
     let mut terminal =
         start(root, root, Launch::Shell(program("--replace")), HashMap::new(), SIZE, |_| Ok(())).unwrap();
-    let (_wake, control) = flume::bounded(1);
-    assert_eq!(terminal.wait(&control, &mut [], b"\r").unwrap().written, 1);
-    assert!(terminal.wait(&control, &mut [], &[]).unwrap().exit.unwrap().success());
+    assert_eq!(terminal.wait(None, &mut [], b"\r", None).unwrap().written, 1);
+    assert!(terminal.wait(None, &mut [], &[], None).unwrap().exit.unwrap().success());
     let shell = fs::read_to_string(root.join("replacement")).unwrap().parse().unwrap();
     assert!(alive(shell));
     assert!(terminal.programs().unwrap().is_empty());
@@ -266,10 +255,9 @@ fn shell_and_sibling(root: &Path) {
     assert_eq!(sibling.programs().unwrap(), [name]);
     let mut data = Vec::new();
     for marker in ["READY", "WIDTH120"] {
-        eprintln!("Waiting for {marker}");
         while !String::from_utf8_lossy(&data).contains(marker) {
             let mut bytes = [0; 4096];
-            let activity = terminal.wait(&control, &mut bytes, &[]).unwrap();
+            let activity = terminal.wait(None, &mut bytes, &[], None).unwrap();
             assert!(activity.exit.is_none(), "{}", String::from_utf8_lossy(&data));
             data.extend_from_slice(&bytes[..activity.read.unwrap()]);
         }
@@ -277,17 +265,18 @@ fn shell_and_sibling(root: &Path) {
         for num_cols in 81..=120 {
             terminal.resize(WindowSize { num_cols, ..SIZE }).unwrap();
         }
-        assert_eq!(terminal.wait(&control, &mut [], b"\r").unwrap().written, 1);
+        assert_eq!(terminal.wait(None, &mut [], b"\r", None).unwrap().written, 1);
     }
     let mut ids = tree(root);
     assert_eq!(terminal.programs().unwrap(), [name]);
     ids.extend([host, terminal.leader()]);
     wake.send(()).unwrap();
-    assert!(terminal.wait(&control, &mut [], &[]).unwrap().control);
-    assert!(terminal.stop().unwrap().is_empty());
+    assert!(terminal.wait(Some(&control), &mut [], &[], None).unwrap().control);
+    assert!(terminal.stop(|_, _| unreachable!()).unwrap().is_empty());
+    assert!(terminal.is_drained());
     gone(&ids);
     assert!(alive(sibling.leader()));
-    sibling.stop().unwrap();
+    sibling.stop(|_, _| unreachable!()).unwrap();
     gone(&[sibling.leader()]);
     let backend = HPROCESS::GetCurrentProcess();
     let before = backend.GetProcessHandleCount().unwrap();

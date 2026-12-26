@@ -159,6 +159,7 @@ pub fn start(
         replies,
         prompt: (!shell).then(HashMap::new),
         reading: false,
+        drained: false,
         writing: false,
         pending: VecDeque::new(),
     })
@@ -173,6 +174,7 @@ pub struct Terminal {
     replies: Receiver<Reply>,
     prompt: Option<HashMap<u32, u64>>,
     reading: bool,
+    drained: bool,
     writing: bool,
     pending: VecDeque<u8>,
 }
@@ -197,9 +199,15 @@ impl Terminal {
     }
 
     /// End just this tab, even if the host is stuck writing or resizing.
-    pub fn stop(&mut self) -> io::Result<Vec<String>> {
+    /// Closing a job is immediate. On natural exit, drain the host before calling this.
+    pub fn stop(&mut self, _pause: impl FnMut(&mut Self, Duration)) -> io::Result<Vec<String>> {
         self.job = None;
         Ok(vec![])
+    }
+
+    /// Whether the host has seen the end of output or Stop closed the job.
+    pub fn is_drained(&self) -> bool {
+        self.drained || self.job.is_none()
     }
 
     /// Send the new cell counts to ConPTY.
@@ -208,7 +216,13 @@ impl Terminal {
     }
 
     /// An empty output buffer pauses reads. Keep offering the same input until it is accepted.
-    pub fn wait(&mut self, control: &Receiver<()>, output: &mut [u8], input: &[u8]) -> io::Result<Activity> {
+    pub fn wait(
+        &mut self,
+        control: Option<&Receiver<()>>,
+        output: &mut [u8],
+        input: &[u8],
+        limit: Option<Duration>,
+    ) -> io::Result<Activity> {
         let mut activity = Activity::default();
         if !input.is_empty() && !self.writing {
             if self.prompt.is_none() {
@@ -224,7 +238,18 @@ impl Terminal {
             self.reading = true;
         }
         if output.is_empty() || self.pending.is_empty() {
-            let reply = Selector::new().recv(control, |_| None).recv(&self.replies, Some).wait();
+            let mut select = Selector::new();
+            if let Some(control) = control {
+                select = select.recv(control, |_| None);
+            }
+            let select = select.recv(&self.replies, Some);
+            let reply = match limit {
+                None => select.wait(),
+                Some(time) => match select.wait_timeout(time) {
+                    Ok(reply) => reply,
+                    Err(_) => return Ok(activity),
+                },
+            };
             match reply {
                 None => activity.control = true,
                 Some(Ok(Reply::Written(count))) => {
@@ -234,6 +259,7 @@ impl Terminal {
                 Some(Ok(Reply::Output(bytes))) => {
                     self.reading = false;
                     if bytes.is_empty() {
+                        self.drained = true;
                         activity.read = Some(0);
                     }
                     self.pending = bytes.into();
