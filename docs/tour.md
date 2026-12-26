@@ -63,7 +63,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    For an existing file, `open_file` handles the tab and the desired caret as below. A missing file in an existing folder gets an unsaved tab.
    No request can answer a question, give trust or save a document.
 5. With no window to take a file, [`folder_for_file`](../crates/ui/src/place.rs) chooses its deepest recent folder,
-   then the nearest ancestor with a `.git` file or directory, then its own parent.
+   then the nearest ancestor with a `.git` file or directory, then its own parent. On Windows, the name used for a junction
+   or mapped drive keeps its trust and journals. A file link or a path outside that folder uses the target to choose the folder.
 
 ## Opening a file
 

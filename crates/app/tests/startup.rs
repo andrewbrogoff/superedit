@@ -176,3 +176,35 @@ fn the_folder_is_resolved_but_a_link_keeps_the_name_of_its_tab() {
     assert_eq!(options.folder.as_ref(), Some(&project));
     assert_eq!(Path::new(&options.file.unwrap().path), project.join("link"));
 }
+
+#[cfg(windows)]
+#[test]
+fn a_junction_keeps_its_recent_folder_unless_the_target_is_outside_it() {
+    let home = ui::real_folder(&empty_folder("junction"));
+    let real = home.join("Real");
+    let project = home.join("project");
+    let link = project.join("link");
+    fs::create_dir_all(real.join(".git")).unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::write(real.join("a.rs"), "disk").unwrap();
+    let status = Command::new("cmd")
+        .current_dir(&home)
+        .args(["/d", "/c", "mklink", "/J", r"project\link", "Real"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let recent =
+        |folder: &Path| fs::write(home.join("folders.json"), serde_json::json!([{"path":folder}]).to_string()).unwrap();
+    let open = |file: &str| superedit::window_to_open(&link.join(file), home.clone()).unwrap().unwrap();
+    recent(&link);
+    for name in ["a.rs", "new.rs"] {
+        let options = open(name);
+        assert_eq!(options.folder.as_ref(), Some(&link));
+        assert_eq!(Path::new(&options.file.unwrap().path), link.join(name));
+    }
+    recent(&project);
+    let options = open("a.rs");
+    assert_eq!(options.folder.as_ref(), Some(&real));
+    assert_eq!(Path::new(&options.file.unwrap().path), real.join("a.rs"));
+}

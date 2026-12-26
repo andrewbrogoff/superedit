@@ -240,27 +240,36 @@ impl OpenFile {
     }
 
     // The target chooses the window. The name in its tree identifies the tab, even on the very first command.
-    fn in_window(&self, folder: &Path, root: &Path, target: &Path) -> Option<Self> {
-        let relative = target.strip_prefix(root).ok()?;
+    fn in_window(&self, folder: &Path, root: &Path, target: &Path) -> io::Result<Self> {
+        let relative = target.strip_prefix(root).map_err(|_| io::Error::other("it leads out of the open folder"))?;
         let requested = Path::new(&self.path);
         let path = if let Ok(name) = protocol::tree_path(folder, requested) {
             folder.join(name)
         } else if requested.is_symlink()
-            && let Ok(parent) = real(requested.parent()?).ok()?.strip_prefix(root)
+            && let Ok(parent) = real(requested.parent().ok_or(io::ErrorKind::InvalidInput)?)?.strip_prefix(root)
         {
             // The caller came through another name for the project. Keep the link's own last name.
-            folder.join(parent).join(requested.file_name()?)
+            folder.join(parent).join(requested.file_name().ok_or(io::ErrorKind::InvalidInput)?)
         } else {
             folder.join(relative)
         };
-        Some(Self { path: path.into_os_string().into_string().ok()?, point: self.point })
+        let path = path.into_os_string().into_string().map_err(|_| io::Error::other("the name is not Unicode"))?;
+        Ok(Self { path, point: self.point })
     }
 
     /// Choose a new window's folder and use the same tab name as a later request to that window.
     pub fn for_new_window(&mut self, state: &Path) -> io::Result<PathBuf> {
         let target = self.target()?;
-        let folder = crate::folder_for_file(state, &target);
-        *self = self.in_window(&folder, &folder, &target).ok_or_else(|| io::Error::other("the name is not Unicode"))?;
+        // On Windows a junction or mapped drive has its own name in trust, recent folders and journals.
+        let path = Path::new(&self.path);
+        let named = if cfg!(windows) && !path.is_symlink() { crate::real_folder(path) } else { target.clone() };
+        let mut folder = crate::folder_for_file(state, &named);
+        let mut root = real(&folder)?;
+        if !target.starts_with(&root) {
+            folder = crate::folder_for_file(state, &target);
+            root = folder.clone();
+        }
+        *self = self.in_window(&folder, &root, &target)?;
         Ok(folder)
     }
 }
@@ -289,23 +298,20 @@ pub fn send(state: &Path, folder: Option<&Path>, file: Option<&OpenFile>) -> io:
                 Some(wanted) => wanted == &root,
                 None => target.is_some(),
             };
-            if !fits {
+            if !fits || target.as_ref().is_some_and(|(_, path)| !path.starts_with(&root)) {
                 return None;
             }
-            let file = match &target {
-                Some((file, path)) => Some(file.in_window(&window.folder, &root, path)?),
-                None => None,
-            };
-            Some((root.components().count(), window, file))
+            Some((root, window))
         })
-        .max_by_key(|(depth, ..)| *depth);
-    let Some((_, window, file)) = best else { return Ok(false) };
-    let Some(file) = file.as_ref() else { return window.post(None) };
-    check(&window.folder, file)?;
-    if window.post(Some(file))? {
+        .max_by_key(|(root, _)| root.components().count());
+    let Some((root, window)) = best else { return Ok(false) };
+    let Some((file, path)) = target else { return window.post(None) };
+    let file = file.in_window(&window.folder, &root, &path)?;
+    check(&window.folder, &file)?;
+    if window.post(Some(&file))? {
         return Ok(true);
     }
-    check(&window.folder, file)?;
+    check(&window.folder, &file)?;
     Ok(false)
 }
 
