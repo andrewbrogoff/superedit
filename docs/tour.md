@@ -484,14 +484,19 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
 
 `StartTerminal` asks for the user's shell in the open folder. `Dispatcher::tool_request` refuses it without trust. Otherwise
 [`Terminals::start`](../crates/backend/src/terminal/control.rs) gives it a worker, a thread of its own, and the number of the request names the terminal from then on.
-The shell gets the project's Python from [`environment`](../crates/backend/src/environment.rs). If that is broken, it starts without, because the user may need it for the repair.
+`check_place` makes sure that no link to another folder has taken the place of the one that the user trusts.
+
+`for_terminal` in [`environment`](../crates/backend/src/environment.rs) says what the shell gets: the folders of the project's Python and of the user's own Zig at
+the start of `PATH`, and the Rust that rustup chooses for this folder. A broken Python environment is left out here, though a language server would refuse it,
+because the user may need this very shell to repair it. The user's own settings, such as `.bashrc`, are read after this and can put another Python first.
+rustup gets three seconds, and without its answer the shell starts too. Until then the terminal is only starting, and Stop, another folder or less trust ends the wait.
 
 1. `start` checks that the folder is inside the project and holds it open. The child enters it, checks its name and
    file number, turns off echo and says it is ready. The worker gives the session number to `register`.
 2. [`Control::register`](../crates/backend/src/terminal/control.rs) sends `TerminalSession`. Both processes check that
    the starter is a child of this backend and leads its own session. They keep its start time and, on Linux, a handle
    to the process. The interface's reading thread sends `Registered` before handing the message to the window.
-   Stop, another folder and less trust all close the worker's socket. `register` looks at that last, so the shell never runs then.
+   Stop, another folder and less trust set a flag and close the worker's socket. `start` looks at the flag last, so the shell never runs then.
 3. Only after registration may the child go on. It restores the terminal settings and checks the folder again.
    It then becomes the shell or another program, keeping its process number. The arguments stay separate.
 4. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
@@ -513,7 +518,7 @@ The shell gets the project's Python from [`environment`](../crates/backend/src/e
 then wait for the next thing. The dispatcher only puts orders into a queue and wakes the worker through the socket.
 
 1. `Input` holds the bytes of a key or a paste. They go to the end of one queue, and the program gets them in that order. If it does not read, at most 1 MiB waits.
-   What does not fit is refused as a whole, and `InputRefused` says so.
+   What does not fit is refused as a whole, and `InputRefused` says so. Stop goes before all input that still waits.
 2. `TerminalOutput` holds what the program printed, up to 32 KiB. The bytes cross the pipe as a list of numbers in the JSON. A second thread sends them, so the worker
    never waits for a slow window.
 3. The window says with `Parsed` how far it has got. [`Flow`](../crates/backend/src/terminal/flow.rs) counts what it has not confirmed. At 256 KiB or 16 messages the
@@ -522,6 +527,7 @@ then wait for the next thing. The dispatcher only puts orders into a queue and w
    the end can only do so if somebody takes what it prints. After Stop that is thrown away.
 5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a session of its own still holds the terminal open, the output ends once it
    has been quiet for a quarter of a second. Time in which the window was behind does not count.
+   Such a program can also print without end. After 1 MiB the rest is left out, and the reason says so. It also names a signal that has ended the shell.
 6. A size or a position that cannot be right ends its own terminal and no other.
 
 ## Saving a file

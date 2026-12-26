@@ -124,7 +124,7 @@ impl Terminal {
         Ok(())
     }
 
-    /// Wait for work, but no longer than `limit`. An empty output buffer pauses reads without blocking input or control.
+    /// Wait for work, but no longer than `limit`. A command comes before all input and output, because it can be Stop. An empty output buffer pauses reads without blocking input or control.
     /// Without a limit, stop calling after both a zero read and an exit. A hangup alone does not mean the buffer is empty.
     pub fn wait(
         &mut self,
@@ -145,6 +145,9 @@ impl Terminal {
         if exited {
             self.exit = None;
             activity.exit = status(Pid::from_child(self.device().child()))?;
+        }
+        if control {
+            return Ok(activity);
         }
         if events.intersects(PollFlags::HUP.union(PollFlags::ERR)) {
             // Nobody takes input any more, and only a read tells whether output is left.

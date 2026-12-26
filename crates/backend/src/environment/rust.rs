@@ -5,6 +5,7 @@ use super::{Check, Environment};
 use crate::tools::find_tool;
 use protocol::{Failure, ToolCommand};
 use std::env::consts::EXE_SUFFIX;
+use std::ffi::OsString;
 use std::path::Path;
 
 pub(super) fn rust(server: &ToolCommand, check: &Check<'_>) -> Result<(Environment, Option<String>), Failure> {
@@ -41,6 +42,13 @@ pub(super) fn rust(server: &ToolCommand, check: &Check<'_>) -> Result<(Environme
     }
     environment.variables.push(("RUSTUP_TOOLCHAIN", selected.into()));
     Ok((environment, None))
+}
+
+/// What a shell gets, so that it starts with the same Rust as the servers. If rustup is missing or cannot say, it gets nothing: the user
+/// can then ask rustup there. The default is left out, or it would count more than the pin of another project that the user goes to.
+pub(super) fn for_terminal(check: &Check<'_>) -> Option<OsString> {
+    let answer = check.run(&find_tool("rustup", &[]).ok()?, &["show", "active-toolchain"]).ok()?;
+    (!answer.ends_with(" (default)")).then(|| toolchain(&answer).into())
 }
 
 fn ignored_pin(folder: &Path) -> Option<String> {

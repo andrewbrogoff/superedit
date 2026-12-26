@@ -2,11 +2,11 @@
 
 use super::{Check, Environment, path_with};
 use crate::files::read_start;
-use crate::tools::find_tool;
+use crate::tools::{find_on_path, find_tool};
 use protocol::{Failure, ToolCommand};
 use semver::Version;
 use std::env::consts::EXE_SUFFIX;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) fn zig(server: &ToolCommand, check: &Check<'_>) -> Result<(Environment, Option<String>), Failure> {
     let mut environment = Environment::default();
@@ -36,6 +36,17 @@ pub(super) fn zig(server: &ToolCommand, check: &Check<'_>) -> Result<(Environmen
         Err(other) => return Err(other),
     };
     Ok((environment, warning))
+}
+
+/// The folder of the user's own Zig, if a shell would find another one or none. If its file has another name, a folder does not help.
+pub(super) fn for_terminal() -> Option<PathBuf> {
+    let zig = find_tool("zig", &[]).ok()?.program;
+    if find_on_path("zig").as_ref() == Some(&zig) {
+        return None;
+    }
+    let zig = PathBuf::from(zig);
+    zig.file_name().filter(|name| *name == format!("zig{EXE_SUFFIX}").as_str())?;
+    zig.parent().map(Path::to_owned)
 }
 
 fn versions(compiler: &ToolCommand, server: &ToolCommand, check: &Check<'_>) -> Result<Option<String>, Failure> {

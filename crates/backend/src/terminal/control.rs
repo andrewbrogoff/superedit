@@ -2,14 +2,16 @@
 //! terminal, even when neither side of its pseudo terminal has any room left.
 
 use super::flow::{Flow, MOST_IN_PIECE};
-use super::{Activity, Launch, Terminal, WindowSize, shell, start};
+use super::{Activity, Launch, Terminal, WindowSize, check_place, shell, start};
 use crate::environment;
 use protocol::{Event, Failure, MOST_TERMINAL_INPUT, Response, TerminalAction, TerminalSize, ToUi};
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, Error, Read, Write};
+use std::io::{self, Error, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -27,15 +29,26 @@ pub struct Terminals(HashMap<u64, Worker>);
 
 struct Worker {
     wake: UnixStream,
+    shared: Arc<Shared>,
     actions: Sender<TerminalAction>,
     questions: Sender<Question>,
     registered: bool,
+}
+
+/// What the worker must know at once, however much waits in the queue and the socket.
+#[derive(Default)]
+struct Shared {
+    /// The user pressed Stop, trusts the folder no longer or has opened another one.
+    is_stopped: AtomicBool,
+    /// Only while the shell runs. A start or an end can take seconds, and nobody would count what comes in meanwhile.
+    takes_input: AtomicBool,
 }
 
 /// The worker's end of the connection.
 pub struct Control {
     id: u64,
     socket: UnixStream,
+    shared: Arc<Shared>,
     actions: Receiver<TerminalAction>,
     questions: Receiver<Question>,
     /// Never full. A thread of its own waits for a slow window, so that this one can always hear Stop.
@@ -58,7 +71,10 @@ impl Terminals {
         thread::spawn(move || {
             let started = control.start_shell(&folder, size);
             let result = match &started {
-                Ok((shell, _)) => Ok(Response::TerminalStarted { shell: shell.clone() }),
+                Ok((shell, _)) => {
+                    control.shared.takes_input.store(true, Relaxed);
+                    Ok(Response::TerminalStarted { shell: shell.clone() })
+                }
                 Err(error) => Err(Failure::Failed(error.to_string())),
             };
             let _ = control.send.send(ToUi::Response { id, result });
@@ -78,11 +94,24 @@ impl Terminals {
         wake.set_nonblocking(true)?;
         let (action, actions) = mpsc::channel();
         let (question, questions) = mpsc::channel();
-        self.0.insert(id, Worker { wake, actions: action, questions: question, registered: false });
+        let shared = Arc::<Shared>::default();
+        self.0.insert(
+            id,
+            Worker { wake, shared: Arc::clone(&shared), actions: action, questions: question, registered: false },
+        );
         let (queue, messages) = mpsc::channel();
         // Sending fails only while the backend ends.
         thread::spawn(move || messages.into_iter().for_each(|message| drop(send.send(message))));
-        Ok(Control { id, socket, actions, questions, send: queue, input: VecDeque::new(), flow: Flow::default() })
+        Ok(Control {
+            id,
+            socket,
+            shared,
+            actions,
+            questions,
+            send: queue,
+            input: VecDeque::new(),
+            flow: Flow::default(),
+        })
     }
 
     /// Passes on what the window wants, without waiting for the worker.
@@ -99,6 +128,7 @@ impl Terminals {
             action => {
                 if let Some(worker) = self.0.get_mut(&id)
                     && worker.registered
+                    && (worker.shared.takes_input.load(Relaxed) || !matches!(action, TerminalAction::Input(_)))
                     && worker.actions.send(action).is_ok()
                 {
                     worker.wake();
@@ -140,7 +170,8 @@ impl Terminals {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Closing alone may come too late: a program that is just being started has a copy of the socket for a moment.
+        self.shared.is_stopped.store(true, Relaxed);
+        // Closing alone may not wake it: a program that is just being started has a copy of the socket for a moment.
         let _ = self.wake.shutdown(Shutdown::Both);
     }
 }
@@ -156,27 +187,37 @@ impl Control {
     fn start_shell(&mut self, folder: &Path, size: TerminalSize) -> io::Result<(String, Terminal)> {
         let shell = shell()?;
         let program = shell.program.clone();
-        // The user may need this very terminal to repair a broken environment, so that is no reason to refuse one.
-        let variables = environment::python(folder).unwrap_or_default().variables;
+        // Already now, because the project's tools are asked in there.
+        check_place(folder)?;
+        let cancelled = self.cancelled();
+        let variables = environment::for_terminal(folder, &cancelled, &|event| {
+            let _ = self.send.send(ToUi::Event(event));
+        });
         let changes =
             variables.into_iter().filter_map(|(name, value)| Some((name.into(), Some(value.into_string().ok()?))));
-        let terminal = start(folder, folder, Launch::Shell(shell), changes.collect(), cells(size), |leader| {
-            self.register(leader)
-        })?;
+        let register = |leader| self.register(leader);
+        let terminal =
+            start(folder, folder, Launch::Shell(shell), changes.collect(), cells(size), register, &cancelled)?;
         Ok((program, terminal))
     }
 
-    /// Use in the registration callback of `start`. Losing the trust in the folder closes the socket, as Stop does.
+    /// For the `cancelled` of `start`.
+    pub fn cancelled(&self) -> impl Fn() -> bool + use<> {
+        let shared = Arc::clone(&self.shared);
+        move || shared.is_stopped.load(Relaxed)
+    }
+
+    /// Use in the registration callback of `start`. Stop ends the wait too, and `start` asks `cancelled` after this.
     pub fn register(&mut self, leader: u32) -> io::Result<()> {
         let _ = self.send.send(ToUi::Event(Event::TerminalSession { id: self.id, leader }));
         self.socket.set_read_timeout(Some(Duration::from_secs(10)))?;
-        // Nothing but Registered comes first. The end can be right behind it, and `step` looks for the rest before it waits.
-        let registered = self.socket.read(&mut [0])?;
-        self.socket.set_nonblocking(true)?;
-        if registered == 0 || matches!(self.socket.read(&mut [0]), Ok(0)) {
-            return Err(Error::other("the terminal start was cancelled"));
+        // Before Registered nothing else is sent. Unlike `read`, this goes on after the news that some program of ours has ended.
+        if let Err(error) = self.socket.read_exact(&mut [0])
+            && error.kind() != ErrorKind::UnexpectedEof
+        {
+            return Err(Error::other("the window took too long to register the terminal"));
         }
-        Ok(())
+        self.socket.set_nonblocking(true)
     }
 
     /// Serves the terminal until all of it is over, and says so. That finishes the registration even if the folder changed or the
@@ -191,17 +232,19 @@ impl Control {
 
     /// Returns the exit code of the program, and what the user should know about the end.
     fn serve(&mut self, mut terminal: Terminal) -> (Option<i32>, String) {
-        let mut code = None;
+        let (mut code, mut signal) = (None, None);
         let mut result = loop {
             match self.step(&mut terminal, None) {
                 Ok(Activity { exit: Some(exit), .. }) => {
                     code = exit.exit_status();
+                    signal = exit.terminating_signal();
                     break Ok(());
                 }
                 Ok(_) => {}
                 Err(error) => break Err(error),
             }
         };
+        self.shared.takes_input.store(false, Relaxed);
         let left = terminal.stop(|terminal, time| {
             let end = Instant::now() + time;
             while let rest = end.saturating_duration_since(Instant::now())
@@ -222,18 +265,28 @@ impl Control {
                 Err(error) => result = Err(error),
             }
         }
-        let left = match left {
-            Ok(names) if names.is_empty() => String::new(),
-            Ok(names) => format!("Still running: {}", names.join(", ")),
-            Err(error) => error.to_string(),
-        };
-        let reasons = [result.err().map_or(String::new(), |error| error.to_string()), left];
-        (code, reasons.into_iter().filter(|reason| !reason.is_empty()).collect::<Vec<_>>().join(". "))
+        let mut reasons = vec![result.err().map_or(String::new(), |error| error.to_string())];
+        if let Some(signal) = signal {
+            reasons.push(format!("Ended by signal {signal}"));
+        }
+        if bytes_left == 0 && !terminal.is_drained() {
+            reasons
+                .push("A program that goes on without the shell printed more than 1 MiB. The rest was left out".into());
+        }
+        match left {
+            Ok(names) => reasons.extend(names.into_iter().map(|name| format!("{name} is still running"))),
+            Err(error) => reasons.push(error.to_string()),
+        }
+        reasons.retain(|reason| !reason.is_empty());
+        (code, reasons.join(". "))
     }
 
     /// Does what the window has asked for, then waits until something happens, but no longer than `limit`. An error ends the terminal
     /// at once. It has no text if the user wanted that.
     fn step(&mut self, terminal: &mut Terminal, limit: Option<Duration>) -> io::Result<Activity> {
+        if self.shared.is_stopped.load(Relaxed) {
+            return Err(Error::other(""));
+        }
         for action in self.actions.try_iter() {
             match action {
                 TerminalAction::Input(bytes) if self.input.len() + bytes.len() > MOST_TERMINAL_INPUT => {
@@ -259,8 +312,8 @@ impl Control {
             self.flow.sent(count);
             let _ = self.send.send(ToUi::Event(Event::TerminalOutput { id: self.id, bytes: output[..count].into() }));
         }
-        if activity.control && self.socket.read(&mut [0; 256])? == 0 {
-            return Err(Error::other(""));
+        if activity.control {
+            let _ = self.socket.read(&mut [0; 256])?;
         }
         Ok(activity)
     }

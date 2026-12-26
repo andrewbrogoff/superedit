@@ -22,7 +22,7 @@ pub fn run() {
     // A broken poll must fail the test even when the worker never wakes up.
     let (done, end) = mpsc::channel();
     thread::spawn(move || {
-        let root = empty_folder("terminal");
+        let root = empty_folder("terminal").canonicalize().unwrap();
         let before = open_files();
         wrong_identity(&root);
         replaced_shell(&root);
@@ -103,7 +103,7 @@ fn cancelled_or_replaced(parent: &Path) {
     let mut command = script("touch \"$0\"");
     command.args.push(text_of(&marker));
     let attempt = |register: &mut dyn FnMut(u32) -> io::Result<()>| {
-        start(root, &folder, Launch::Shell(command.clone()), HashMap::new(), SIZE, register)
+        start(root, &folder, Launch::Shell(command.clone()), HashMap::new(), SIZE, register, &|| false)
     };
     symlink(root.parent().unwrap(), &folder).unwrap();
     assert!(attempt(&mut |_| panic!("outside the project")).is_err());
@@ -162,7 +162,7 @@ struct Session {
 
 impl Session {
     fn open(root: &Path, text: &str) -> Self {
-        Self::new(start(root, root, Launch::Shell(script(text)), HashMap::new(), SIZE, |_| Ok(())).unwrap())
+        Self::new(start(root, root, Launch::Shell(script(text)), HashMap::new(), SIZE, |_| Ok(()), &|| false).unwrap())
     }
 
     fn new(terminal: Terminal) -> Self {
@@ -211,7 +211,8 @@ fn command_and_environment(root: &Path) {
     );
     command.args.extend(["name", "$(touch bad) ' ☀", ""].map(String::from));
     let changes = HashMap::from([("NAME".into(), Some("a value".into())), ("HOME".into(), None)]);
-    let mut session = Session::new(start(root, &folder, Launch::Shell(command), changes, SIZE, |_| Ok(())).unwrap());
+    let mut session =
+        Session::new(start(root, &folder, Launch::Shell(command), changes, SIZE, |_| Ok(()), &|| false).unwrap());
     let leader = session.terminal.leader();
     while !session.output.ends_with(b"24 80\r\n") {
         assert!(!session.end);
@@ -230,10 +231,11 @@ fn command_and_environment(root: &Path) {
 
     let mut command = script("");
     command.program = "sh".into();
-    assert!(start(root, root, Launch::Shell(command.clone()), HashMap::new(), SIZE, |_| Ok(())).is_err());
+    assert!(start(root, root, Launch::Shell(command.clone()), HashMap::new(), SIZE, |_| Ok(()), &|| false).is_err());
     command.program = text_of(&root.join("missing"));
-    let mut session =
-        Session::new(start(root, root, Launch::Shell(command.clone()), HashMap::new(), SIZE, |_| Ok(())).unwrap());
+    let mut session = Session::new(
+        start(root, root, Launch::Shell(command.clone()), HashMap::new(), SIZE, |_| Ok(()), &|| false).unwrap(),
+    );
     session.finish(&[], 1);
     assert!(String::from_utf8(session.output).unwrap().contains(&format!("Cannot start {}:", command.program)));
 }
@@ -278,9 +280,9 @@ fn updated_shell(root: &Path) {
     let mut shell = script("stty -echo; printf R; read line; printf B; read line; exec ./job");
     shell.program = text_of(&path);
     let launch = Launch::Shell(shell.clone());
-    let mut session = Session::new(start(root, root, launch, HashMap::new(), SIZE, |_| Ok(())).unwrap());
+    let mut session = Session::new(start(root, root, launch, HashMap::new(), SIZE, |_| Ok(()), &|| false).unwrap());
     let mut program =
-        Session::new(start(root, root, Launch::Program(shell), HashMap::new(), SIZE, |_| Ok(())).unwrap());
+        Session::new(start(root, root, Launch::Program(shell), HashMap::new(), SIZE, |_| Ok(()), &|| false).unwrap());
     for running in [&mut session, &mut program] {
         running.advance(1, &mut &[][..]);
         let mut key = &b"\n"[..];
@@ -344,8 +346,10 @@ fn full_in_both_directions(root: &Path) {
     let first = session.advance(0, &mut input);
     assert!(first.written > 0 && !input.is_empty());
     assert!(first.read.is_none());
+    // Nothing is written then, because the command can be Stop.
     session.sender.write_all(b"!").unwrap();
-    assert!(session.advance(0, &mut &[][..]).control);
+    let interrupted = session.terminal.wait(Some(&session.control), &mut [0; 8], b"x", None).unwrap();
+    assert!(interrupted.control && interrupted.written == 0 && interrupted.read.is_none());
     let mut byte = [0];
     std::io::Read::read_exact(&mut session.control, &mut byte).unwrap();
     let size = WindowSize { num_cols: 120, num_lines: 40, ..SIZE };
@@ -457,7 +461,8 @@ fn startup_exec(root: &Path) {
 
 fn direct_program(root: &Path) {
     let program = ToolCommand { program: "/bin/cat".into(), args: vec![] };
-    let mut terminal = start(root, root, Launch::Program(program), HashMap::new(), SIZE, |_| Ok(())).unwrap();
+    let mut terminal =
+        start(root, root, Launch::Program(program), HashMap::new(), SIZE, |_| Ok(()), &|| false).unwrap();
     let until = Instant::now() + PATIENCE;
     while terminal.programs().unwrap() != ["cat"] {
         assert!(Instant::now() < until, "direct program missing before the first key");

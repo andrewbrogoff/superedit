@@ -39,6 +39,7 @@ pub enum TerminalAction {
     /// The interface can now clean up if the backend dies. Until then only `Stop` counts.
     Registered,
     /// One key, one paste or one answer to a question of the program. The program gets all input in the order in which it was sent.
+    /// Nobody takes any before `TerminalStarted` or after the end of the shell.
     /// At most [`MOST_TERMINAL_INPUT`] bytes, or it may not even fit into a message.
     Input(Vec<u8>),
     /// The window shows this many cells now.
@@ -141,7 +142,8 @@ pub enum Request {
     /// commit gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`, goes on.
     StopCommit,
     /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
-    /// now on. Another `OpenFolder` ends it, also while it starts.
+    /// now on. Another `OpenFolder` ends it, also while it starts. The project's tools are asked first, and a tool that hangs gets three
+    /// seconds. Until the answer there is nothing to show but that the terminal is starting, and a way to send `Stop`.
     StartTerminal {
         /// How large it is at first.
         size: TerminalSize,
@@ -348,7 +350,8 @@ pub enum Event {
     TerminalEnded {
         /// The start request number.
         id: u64,
-        /// The exit code of the shell. `None` if it was stopped or never ran.
+        /// The exit code of the shell. `None` if it was stopped, never ran or was ended by a signal. Only after Stop, another
+        /// `OpenFolder` or a loss of trust can `reason` be empty then.
         code: Option<i32>,
         /// Empty on success. Otherwise the error or the names of programs left running.
         reason: String,

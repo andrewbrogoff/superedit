@@ -1,16 +1,18 @@
 //! Terminals of a real backend in a process of its own, seen from the other end of the pipe.
 
-use crate::support::{Interface, empty_folder, saved, text_of};
-use backend::terminal::{Flow, MOST_IN_PIECE, Terminals};
+use crate::support::{Interface, PATIENCE, empty_folder, saved, text_of};
+use backend::terminal::{self, Flow, Launch, MOST_IN_PIECE, Terminals, WindowSize};
 use proptest::prelude::*;
-use protocol::{Event, Failure, MOST_TERMINAL_INPUT, Request, Response, TerminalAction, TerminalSize, ToBackend};
+use protocol::{
+    Event, Failure, MOST_TERMINAL_INPUT, Request, Response, TerminalAction, TerminalSize, ToBackend, ToolCommand,
+};
 use std::collections::HashMap;
 use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, thread};
 
 const SIZE: TerminalSize = TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 16 };
@@ -19,9 +21,11 @@ const SIZE: TerminalSize = TerminalSize { columns: 80, rows: 24, cell_width: 8, 
 const SHELL: &str = "#!/bin/sh\n: > ran\nstty -echo\nprintf R\nread -r line\neval \"$line\"\n";
 
 pub fn run() {
-    let tests: [(&str, fn()); 12] = [
+    let tests: [(&str, fn()); 20] = [
         ("flow", flow),
         ("cancelled_after_registration", cancelled_after_registration),
+        ("numbers", numbers),
+        ("running_programs", running_programs),
         ("slow_window", slow_window),
         ("late_window", late_window),
         ("full_in_both_directions", full_in_both_directions),
@@ -29,7 +33,13 @@ pub fn run() {
         ("one_floods", one_floods),
         ("cancelled_starts", cancelled_starts),
         ("lost_trust_and_another_folder", lost_trust_and_another_folder),
-        ("python_environment", python_environment),
+        ("environment", environment),
+        ("rust_toolchain", rust_toolchain),
+        ("hanging_tool", hanging_tool),
+        ("link_in_place_of_the_folder", link_in_place_of_the_folder),
+        ("too_early", too_early),
+        ("all_bytes", all_bytes),
+        ("killed_shell", killed_shell),
         ("bad_data", bad_data),
         ("the_end_of_the_backend", the_end_of_the_backend),
     ];
@@ -40,6 +50,13 @@ pub fn run() {
         #[cfg(target_os = "linux")]
         thread::Builder::new().name("held_open".into()).spawn_scoped(scope, held_open).unwrap();
     });
+}
+
+/// Writes a program.
+fn install(file: &Path, text: &str) {
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+    fs::set_permissions(file, Permissions::from_mode(0o700)).unwrap();
 }
 
 /// What the window knows of one terminal.
@@ -65,12 +82,15 @@ impl Window {
     fn open(name: &str) -> Self {
         let folder = empty_folder(name).canonicalize().unwrap();
         let shell = folder.with_extension("shell");
-        fs::write(&shell, SHELL).unwrap();
-        fs::set_permissions(&shell, Permissions::from_mode(0o700)).unwrap();
+        install(&shell, SHELL);
+        let home = empty_folder(&format!("{name}.home")).canonicalize().unwrap();
         let mut backend = Command::new(env::current_exe().unwrap())
             .arg("--backend")
             .env("SHELL", shell)
+            .env("HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
             .env_remove("VIRTUAL_ENV")
+            .env_remove("RUSTUP_TOOLCHAIN")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -78,6 +98,11 @@ impl Window {
         let mut interface = Interface::new(backend.stdin.take().unwrap(), backend.stdout.take().unwrap());
         interface.open(&folder, true);
         Self { folder, backend, interface, shells: HashMap::new() }
+    }
+
+    /// A file of the user, outside the project. They have only the programs of the system and those in `bin`.
+    fn home(&self, file: &str) -> PathBuf {
+        self.folder.with_extension("home").join(file)
     }
 
     fn tell(&mut self, id: u64, action: TerminalAction) {
@@ -228,23 +253,53 @@ fn flow() {
     });
 }
 
-/// The trust can go right after the window has registered the terminal, before the worker looks. That counts at once, also while
-/// other threads start programs, which have copies of all our open files for a moment.
+/// The trust can go right after the window has registered the terminal, and more can lie before that news.
 fn cancelled_after_registration() {
-    thread::scope(|scope| {
-        let starting = scope.spawn(|| {
-            for _ in 0..100 {
-                Command::new("/bin/sh").args(["-c", ""]).status().unwrap();
-            }
-        });
-        while !starting.is_finished() {
-            let mut terminals = Terminals::default();
-            let mut control = terminals.add(1, mpsc::sync_channel(1).0).unwrap();
-            terminals.tell(1, TerminalAction::Registered);
-            drop(terminals);
-            assert!(control.register(1).is_err());
-        }
-    });
+    let root = empty_folder("cancelled-at-last").canonicalize().unwrap();
+    let mut terminals = Terminals::default();
+    let mut control = terminals.add(1, mpsc::sync_channel(1).0).unwrap();
+    let cancelled = control.cancelled();
+    terminals.tell(1, TerminalAction::Registered);
+    for _ in 0..3 {
+        terminals.tell(1, TerminalAction::Resize(SIZE));
+    }
+    drop(terminals);
+    let shell = ToolCommand { program: "/bin/sh".into(), args: vec!["-c".into(), ": > ran; read line".into()] };
+    let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
+    let register = |leader| control.register(leader);
+    let started = terminal::start(&root, &root, Launch::Shell(shell), HashMap::new(), size, register, &cancelled);
+    assert_eq!(started.err().unwrap().to_string(), "the terminal start was cancelled");
+    assert!(!root.join("ran").exists());
+}
+
+/// A number is free again once its terminal is over, also without Stop.
+fn numbers() {
+    let mut terminals = Terminals::default();
+    let mut add = || terminals.add(1, mpsc::sync_channel(1).0);
+    let first = add().unwrap();
+    assert!(add().is_err());
+    drop(first);
+    assert!(add().is_ok());
+}
+
+fn running_programs() {
+    let mut window = Window::open("running-programs");
+    let idle = window.start("printf A; read -r line");
+    let busy = window.start("printf A; read -r line; /bin/sleep 100");
+    window.read_until(idle, "A");
+    window.read_until(busy, "A");
+    let ask = |window: &mut Window| window.interface.ask(Request::Running { terminals: vec![idle, busy, 999] });
+    assert_eq!(ask(&mut window), Ok(Response::Running { programs: vec![] }));
+    window.tell(busy, TerminalAction::Input(b"\n".to_vec()));
+    let programs = vec![(busy, "sleep".to_string())];
+    let start = Instant::now();
+    while ask(&mut window) != Ok(Response::Running { programs: programs.clone() }) {
+        assert!(start.elapsed() < PATIENCE);
+    }
+    window.tell(busy, TerminalAction::Stop);
+    assert_eq!(window.finish(busy), ended(None));
+    assert_eq!(ask(&mut window), Ok(Response::Running { programs: vec![] }));
+    window.close();
 }
 
 fn slow_window() {
@@ -399,24 +454,124 @@ fn lost_trust_and_another_folder() {
     window.close();
 }
 
-fn python_environment() {
-    let mut window = Window::open("python-in-terminal");
+/// The project's Python comes first, then the user's own Zig, though that has a Python beside it.
+fn environment() {
+    let mut window = Window::open("environment");
     let place = window.folder.join(".venv");
-    fs::create_dir_all(place.join("bin")).unwrap();
-    let python = place.join("bin/python");
-    let show = "echo \"<$VIRTUAL_ENV>\"; command -v python; exit 0";
+    let (python, zig) = (place.join("bin/python"), window.home("zig/zig"));
+    for program in [&python, &zig, &zig.with_file_name("python"), &window.home("bin/zig")] {
+        install(program, "");
+    }
+    fs::create_dir(window.home(".config")).unwrap();
+    fs::create_dir(window.home(".config/superedit")).unwrap();
+    fs::write(window.home(".config/superedit/tools.json"), format!("{{\"zig\": [\"{}\"]}}", zig.display())).unwrap();
+    let mut show = || {
+        let id = window.start("echo \"<$VIRTUAL_ENV>\"; command -v python; command -v zig; exit 0");
+        assert_eq!(window.finish(id), ended(0));
+        String::from_utf8(window.shells[&id].output.clone()).unwrap().replace("\r\n", "\n")
+    };
     // It is broken without its settings, and the user needs a terminal to repair it.
-    fs::write(&python, "").unwrap();
-    fs::set_permissions(&python, Permissions::from_mode(0o700)).unwrap();
-    let id = window.start(show);
-    window.finish(id);
-    assert!(window.shells[&id].output.starts_with(b"<>\r\n"));
-
+    assert_eq!(show(), format!("<>\n{}\n{}\n", zig.with_file_name("python").display(), zig.display()));
     fs::write(place.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
-    let id = window.start(show);
-    window.finish(id);
-    let expected = format!("<{}>\r\n{}\r\n", place.display(), python.display());
-    assert_eq!(String::from_utf8_lossy(&window.shells[&id].output), expected);
+    assert_eq!(show(), format!("<{}>\n{}\n{}\n", place.display(), python.display(), zig.display()));
+    window.close();
+}
+
+fn rust_toolchain() {
+    let mut window = Window::open("rust-toolchain");
+    // The default would count more than the pin of the next project the user goes to.
+    for (answer, expected) in [("mine (overridden by '/a/rust-toolchain')", "mine"), ("stable (default)", "none")] {
+        install(&window.home("bin/rustup"), &format!("#!/bin/sh\necho \"{answer}\"\n"));
+        let id = window.start("echo \"<${RUSTUP_TOOLCHAIN-none}><${RUSTUP_AUTO_INSTALL-none}>\"; exit 0");
+        assert_eq!(window.finish(id), ended(0));
+        assert_eq!(String::from_utf8_lossy(&window.shells[&id].output), format!("<{expected}><none>\r\n"));
+    }
+    window.close();
+}
+
+/// It gets three seconds, and then the shell starts without its answer. Stop and less trust do not wait for that.
+fn hanging_tool() {
+    let mut window = Window::open("hanging-tool");
+    let folder = window.folder.clone();
+    install(&window.home("bin/rustup"), "#!/bin/sh\nexec /bin/sleep 100\n");
+    for loses_trust in [false, true] {
+        let mut cancel = || {
+            window.interface.open(&folder, true);
+            let id = window.interface.request(Request::StartTerminal { size: SIZE });
+            window.shells.insert(id, Shell::default());
+            window.interface.wait_for(|event| matches!(event, Event::GroupStarted { .. }));
+            let start = Instant::now();
+            if loses_trust {
+                window.interface.open(&folder, false);
+            } else {
+                window.tell(id, TerminalAction::Stop);
+            }
+            let reason = "the terminal start was cancelled".to_string();
+            assert_eq!(window.interface.answer(id), Err(Failure::Failed(reason.clone())));
+            let time = start.elapsed();
+            assert_eq!(window.finish(id), (None, reason));
+            assert!(!window.has_run());
+            time
+        };
+        // A busy computer can be that slow by itself, but not every time.
+        assert!((0..5).any(|_| cancel() < Duration::from_secs(2)));
+    }
+    window.interface.open(&folder, true);
+    let id = window.start("exit 6");
+    assert_eq!(window.finish(id), ended(6));
+    window.close();
+}
+
+/// Another program renames the trusted folder and puts a link to a strange one there. Nothing runs in that, not even rustup.
+fn link_in_place_of_the_folder() {
+    let mut window = Window::open("replaced-by-link");
+    install(&window.home("bin/rustup"), "#!/bin/sh\n: > ran\n");
+    let strange = empty_folder("strange").canonicalize().unwrap();
+    let moved = window.folder.with_extension("moved");
+    let _ = fs::remove_dir_all(&moved);
+    fs::rename(&window.folder, &moved).unwrap();
+    symlink(&strange, &window.folder).unwrap();
+    let answer = window.interface.ask(Request::StartTerminal { size: SIZE });
+    fs::remove_file(&window.folder).unwrap();
+    assert_eq!(answer, Err(Failure::Failed("the open folder was moved or replaced. Open it again".into())));
+    assert!(!strange.join("ran").exists() && !moved.join("ran").exists());
+    window.close();
+}
+
+/// Input that comes before the shell takes any is left out, or it would pile up while a start is slow.
+fn too_early() {
+    let mut window = Window::open("too-early");
+    let (id, leader) = window.begin();
+    let signal =
+        |name| assert!(Command::new("kill").args(["-s", name, &leader.to_string()]).status().unwrap().success());
+    signal("STOP");
+    window.tell(id, TerminalAction::Registered);
+    window.tell(id, TerminalAction::Input(b"exit 9\n".to_vec()));
+    // The answer shows that the input was dealt with.
+    let path = text_of(&window.folder);
+    assert!(window.interface.ask(Request::ReadDir { path }).is_ok());
+    signal("CONT");
+    window.read_until(id, "R");
+    window.tell(id, TerminalAction::Input(b"exit 3\n".to_vec()));
+    assert_eq!(window.finish(id), ended(3));
+    window.close();
+}
+
+fn all_bytes() {
+    let mut window = Window::open("all-bytes");
+    let id = window.start("stty raw; printf R; head -c 256; exit 0");
+    window.read_until(id, "R");
+    let bytes: Vec<u8> = (0..=255).collect();
+    window.tell(id, TerminalAction::Input(bytes.clone()));
+    assert_eq!(window.finish(id), ended(0));
+    assert_eq!(window.shells[&id].output, [b"R", &bytes[..]].concat());
+    window.close();
+}
+
+fn killed_shell() {
+    let mut window = Window::open("killed-shell");
+    let id = window.start("kill -s KILL $$");
+    assert_eq!(window.finish(id), (None, "Ended by signal 9".into()));
     window.close();
 }
 
@@ -468,7 +623,9 @@ fn held_open() {
         let id = window.start(&format!(
             "exec 3<&0; setsid sh -c ': > {program}; exec {program}' <&3 & while ! test -e {program}; do :; done; echo LAST; exit 4"
         ));
-        assert_eq!(window.finish(id), ended(4));
+        let (code, reason) = window.finish(id);
+        assert_eq!((code, reason.contains("left out")), (Some(4), program == "yes"), "{reason}");
+        assert!(program == "cat" || window.shells[&id].received >= 1 << 20);
         assert!(String::from_utf8_lossy(&window.shells[&id].output).contains("LAST"));
     }
     window.close();

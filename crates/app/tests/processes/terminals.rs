@@ -53,8 +53,16 @@ pub fn start(terminals: &mut Terminals, tool: &str, output: impl Fn(&ToUi) -> io
             let program = env::current_exe().unwrap().to_str().unwrap().to_owned();
             let shell = ToolCommand { program: "/bin/sh".into(), args: vec!["-c".into(), script.into(), program] };
             let launch = if id == 2 { terminal::Launch::Program(shell) } else { terminal::Launch::Shell(shell) };
-            let mut result =
-                terminal::start(&root, &root, launch, Default::default(), SIZE, |leader| commands.register(leader));
+            let cancelled = commands.cancelled();
+            let mut result = terminal::start(
+                &root,
+                &root,
+                launch,
+                Default::default(),
+                SIZE,
+                |leader| commands.register(leader),
+                &cancelled,
+            );
             if pending {
                 assert!(result.is_err());
             } else if id == 1 {
