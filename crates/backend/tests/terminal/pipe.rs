@@ -4,7 +4,7 @@ use crate::support::{Interface, PATIENCE, empty_folder, saved, text_of};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{run, rustup};
+pub use windows::{run, wait_if_asked};
 
 #[cfg(unix)]
 use crate::unix::is_gone;

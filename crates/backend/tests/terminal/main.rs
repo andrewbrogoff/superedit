@@ -38,11 +38,7 @@ mod windows;
 fn main() -> std::process::ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("--backend") => support::run_backend(std::io::stdin(), std::io::stdout()).unwrap(),
-        Some("--rustup") => pipe::rustup(),
-        None => {
-            assert_eq!(windows::run(), std::process::ExitCode::SUCCESS);
-            pipe::run();
-        }
+        Some("--rustup") => std::fs::write("asked-rustup", "").unwrap(),
         _ => return windows::run(),
     }
     std::process::ExitCode::SUCCESS

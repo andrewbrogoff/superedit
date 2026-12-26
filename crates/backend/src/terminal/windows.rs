@@ -260,6 +260,19 @@ pub struct Activity {
     pub exit: Option<ExitStatus>,
 }
 
+impl Control {
+    fn finish(&mut self, mut terminal: Terminal, exit: io::Result<ExitStatus>) -> (Option<i32>, String) {
+        let code = exit.as_ref().ok().and_then(|status| status.code());
+        // The host owns the last output and measures quiet only when there is room to read.
+        let mut result = exit.map(drop);
+        while result.is_ok() && !terminal.is_drained() {
+            result = self.step(&mut terminal, None).map(drop);
+        }
+        terminal.stop();
+        (code, result.err().map_or(String::new(), |error| error.to_string()))
+    }
+}
+
 impl Terminal {
     /// The shell or program's own process number.
     pub fn leader(&self) -> u32 {

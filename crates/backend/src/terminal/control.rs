@@ -163,14 +163,12 @@ impl Terminals {
     pub(crate) fn running(&mut self, ids: Vec<u64>) -> impl FnOnce() -> Result<Response, Failure> + use<> {
         let mut replies = Vec::new();
         for id in ids {
-            if let Some(worker) = self.0.get_mut(&id)
-                && worker.registered
-            {
-                // A Windows host has no registration handshake. It cannot answer until the shell has started.
-                #[cfg(windows)]
-                if !worker.shared.takes_input.load(Relaxed) {
-                    continue;
-                }
+            let Some(worker) = self.0.get_mut(&id) else { continue };
+            #[cfg(unix)]
+            let ready = worker.registered;
+            #[cfg(windows)]
+            let ready = worker.shared.takes_input.load(Relaxed);
+            if ready {
                 let (send, reply) = mpsc::channel();
                 if worker.questions.send(send).is_ok() {
                     worker.wake();
@@ -285,18 +283,6 @@ impl Control {
         self.finish(terminal, exit)
     }
 
-    #[cfg(windows)]
-    fn finish(&mut self, mut terminal: Terminal, exit: io::Result<std::process::ExitStatus>) -> (Option<i32>, String) {
-        let code = exit.as_ref().ok().and_then(|status| status.code());
-        // The host owns the last output and measures quiet only when there is room to read.
-        let mut result = exit.map(drop);
-        while result.is_ok() && !terminal.is_drained() {
-            result = self.step(&mut terminal, None).map(drop);
-        }
-        terminal.stop();
-        (code, result.err().map_or(String::new(), |error| error.to_string()))
-    }
-
     #[cfg(unix)]
     fn finish(
         &mut self,
@@ -348,7 +334,7 @@ impl Control {
 
     /// Does what the window has asked for, then waits until something happens, but no longer than `limit`. An error ends the terminal
     /// at once. It has no text if the user wanted that.
-    fn step(&mut self, terminal: &mut Terminal, limit: Option<Duration>) -> io::Result<Activity> {
+    pub(super) fn step(&mut self, terminal: &mut Terminal, limit: Option<Duration>) -> io::Result<Activity> {
         if self.shared.is_stopped.load(Relaxed) {
             return Err(Error::other(""));
         }

@@ -27,33 +27,25 @@ pub(super) fn configure(command: &mut Command, home: &Path) {
         .env("HOME", home)
         .env("APPDATA", home)
         .env("LOCALAPPDATA", home)
-        .env("PATH", &system)
+        .env("PATH", system)
+        .env("SUPEREDIT_TEST_HOST_GATE", home)
         .env("TEST_TOOL", env::current_exe().unwrap())
         .env_remove("RUSTUP_AUTO_INSTALL");
 }
 
-/// A controlled answer to rustup show active-toolchain, sometimes delayed until Stop or a file.
-pub fn rustup() {
-    let answer = env::args().nth(2).unwrap();
-    if answer == "wait" {
-        while !Path::new("release").exists() {
+/// Pause before the real host takes the request. The dispatcher must still handle Stop and input.
+pub fn wait_if_asked() {
+    if let Some(home) = env::var_os("SUPEREDIT_TEST_HOST_GATE").map(PathBuf::from)
+        && home.join("pause").exists()
+    {
+        fs::write(home.join("waiting"), "").unwrap();
+        while home.join("pause").exists() {
             thread::sleep(Duration::from_millis(10));
         }
     }
-    println!("{answer}");
 }
 
 impl Window {
-    fn tools(&self, answer: &str) {
-        let file = self.home(".config/superedit/tools.json");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let settings = serde_json::json!({
-            "rustup": [env::current_exe().unwrap(), "--rustup", answer],
-            "zig": [self.home("zig/zig.exe")],
-        });
-        fs::write(file, settings.to_string()).unwrap();
-    }
-
     fn request(&mut self) -> u64 {
         let id = self.interface.request(Request::StartTerminal { size: SIZE });
         self.shells.insert(id, Shell::default());
@@ -83,13 +75,18 @@ impl Window {
 }
 
 fn starts() {
-    let mut window = Window::open("slow-rustup");
-    window.tools("wait");
+    let mut window = Window::open("slow-host");
+    fs::write(window.home("pause"), "").unwrap();
     let folder = window.folder.clone();
     for action in ["stop", "distrust", "start"] {
         window.interface.open(&folder, true);
         let id = window.request();
-        window.interface.wait_for(|event| matches!(event, Event::GroupStarted { .. }));
+        let start = Instant::now();
+        while !window.home("waiting").exists() {
+            assert!(start.elapsed() < PATIENCE);
+            thread::sleep(Duration::from_millis(10));
+        }
+        fs::remove_file(window.home("waiting")).unwrap();
         let running = window.interface.ask(Request::Running { terminals: vec![id] });
         assert_eq!(running, Ok(Response::Running { programs: vec![] }));
         window.tell(id, TerminalAction::Registered);
@@ -99,7 +96,7 @@ fn starts() {
             "distrust" => window.interface.open(&folder, false),
             _ => {
                 assert!(window.interface.ask(Request::ReadDir { path: text_of(&folder) }).is_ok());
-                fs::write(folder.join("release"), "").unwrap();
+                fs::remove_file(window.home("pause")).unwrap();
                 window.run(id, "exit 6");
                 assert_eq!(window.finish(id), ended(6));
                 continue;
@@ -142,17 +139,25 @@ fn environment() {
     fs::write(scripts.join("python.exe"), "").unwrap();
     fs::create_dir(window.home("zig")).unwrap();
     fs::write(window.home("zig/zig.exe"), "").unwrap();
-    window.tools("stable (default)");
+    let file = window.home(".config/superedit/tools.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let settings = serde_json::json!({
+        "rustup": [env::current_exe().unwrap(), "--rustup"],
+        "zig": [window.home("zig/zig.exe")],
+    });
+    fs::write(file, settings.to_string()).unwrap();
     let id = window.start("if (!$env:VIRTUAL_ENV -and !$env:RUSTUP_TOOLCHAIN -and ($env:PATH -split ';')[0].EndsWith('\\zig')) { exit 5 }; exit 1");
     assert_eq!(window.finish(id), ended(5));
     fs::write(place.join("pyvenv.cfg"), format!("home = {}\n", window.folder.display())).unwrap();
-    window.tools("mine (overridden by a pin)");
-    let id = window.start(r"
+    let id = window.start(
+        r"
         $folders = $env:PATH -split ';'
         if ($env:VIRTUAL_ENV -eq (Join-Path $pwd .venv) -and $folders[0] -eq (Join-Path $env:VIRTUAL_ENV Scripts) -and
-            $folders[1].EndsWith('\zig') -and $env:RUSTUP_TOOLCHAIN -eq 'mine' -and !$env:RUSTUP_AUTO_INSTALL) { exit 6 }
-        exit 1");
+            $folders[1].EndsWith('\zig') -and !$env:RUSTUP_TOOLCHAIN -and !$env:RUSTUP_AUTO_INSTALL) { exit 6 }
+        exit 1",
+    );
     assert_eq!(window.finish(id), ended(6));
+    assert!(!window.folder.join("asked-rustup").exists());
     window.close();
 }
 
@@ -210,6 +215,7 @@ fn busy_and_idle() {
     window.tell(idle, TerminalAction::Input(b"hello\r".to_vec()));
     assert_eq!(window.finish(idle), ended(3));
     assert!(window.contains(idle, "<hello>"));
+    window.tell(flood, TerminalAction::Input(vec![b'x'; MOST_TERMINAL_INPUT]));
     window.tell(flood, TerminalAction::Stop);
     while window.shells[&flood].end.is_none() {
         window.receive();

@@ -49,7 +49,10 @@ pub fn run() -> ExitCode {
         Some("--flood") => {
             io::copy(&mut io::repeat(b'x'), &mut io::stdout()).unwrap();
         }
-        Some("--terminal-host") => return terminal::host(),
+        Some("--terminal-host") => {
+            crate::pipe::wait_if_asked();
+            return terminal::host();
+        }
         Some("--burst") => {
             assert_eq!(env::args().skip(2).collect::<Vec<_>>(), ARGUMENTS);
             assert_eq!(env::var("TERM").unwrap(), "xterm-256color");
@@ -111,6 +114,7 @@ pub fn run() -> ExitCode {
                 done.send(()).unwrap();
             });
             end.recv_timeout(PATIENCE * 2).expect("Windows terminal tests did not finish");
+            crate::pipe::run();
         }
     }
     ExitCode::SUCCESS
