@@ -16,6 +16,7 @@
 //! - A file that belongs to someone else belongs to the user who saved it afterwards.
 //! - A backend that is killed while it saves leaves its temporary file behind, such as `.main.rs.superedit-0`. Only Unix hides it.
 //!   The same holds while a deleted file is put back, which `names.rs` writes with the parts of this file.
+//! - If a folder is renamed while a save writes into it, the temporary file can stay in the renamed folder.
 
 use crate::files::{open_regular, read_start};
 use protocol::{Failure, RealPlace, Response, Snapshot, Stamp};
