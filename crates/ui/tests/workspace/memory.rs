@@ -13,6 +13,7 @@
 use crate::fake::{FOLDER, Fake};
 use crate::real::PATIENCE;
 use crate::screen::{Screen, empty_folder};
+use crate::state_files::wait_for_file;
 use gpui::{AnyWindowHandle, App, AppContext, AsyncApp, Keystroke, WindowOptions};
 use std::cell::Cell;
 use std::fs;
@@ -99,6 +100,7 @@ fn check(text: &str, is_right: impl AsyncFnOnce(Fake, AnyWindowHandle, &mut Asyn
     let fake = Fake::with_files(&[("big.py", text)]);
     // Trusts the folder. A release build has no names to click on.
     Screen::open(fake.connect(), &state_dir, FOLDER).press("tab").press_button();
+    wait_for_file(&state_dir.join("trusted-folders.json"), "true");
     let result = Rc::new(Cell::new(false));
     let found = result.clone();
     let platform = gpui_platform::current_platform(false);
