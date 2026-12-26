@@ -376,6 +376,10 @@ async function check(cases, changes, complete, success = true, blocked = false) 
         const data = {file: 'one.js', nesting: 0, name: 'one', line: 1, details: {type:'test', duration_ms:1}};
         yield {type:'test:start', data};
         yield {type:'test:pass', data};
+        if (blocked) {
+            fs.rmdirSync('results');
+            yield {type:'test:pass', data};
+        }
         yield {type:'test:summary', data: {file:'one.js', counts:{tests:cases}}};
         const counts = {tests:1, passed:1, failed:0, cancelled:0, skipped:0, todo:0, ...changes};
         yield {type:'test:summary', data: {success, counts}};
@@ -384,7 +388,8 @@ async function check(cases, changes, complete, success = true, blocked = false) 
     if (blocked) fs.mkdirSync('results');
     for await (const _ of report(events())) {}
     assert.ok(drained);
-    if (!blocked) {
+    if (blocked) assert.ok(!fs.existsSync('results'));
+    else {
         assert.equal(fs.readFileSync('results', 'utf8').includes('"End"'), complete);
         fs.unlinkSync('results');
     }
