@@ -121,13 +121,12 @@ proptest! {
         });
         prop_assert_eq!(rows(&picture), wanted.collect::<Vec<_>>());
         let is_shown = term.mode().contains(TermMode::SHOW_CURSOR);
-        prop_assert_eq!(picture.cursor.is_some(), is_shown);
-        if let Some(cursor) = picture.cursor {
-            let Point { line, column } = term.grid().cursor.point;
-            let is_second_half = term.grid()[line][column].flags.contains(Flags::WIDE_CHAR_SPACER);
-            prop_assert_eq!(line, cursor.row);
-            prop_assert!(column == cursor.column || is_second_half && column == cursor.column + 1);
-        }
+        let Cursor { row, column: shown, shape } = picture.cursor;
+        prop_assert_eq!(shape != CursorShape::Hidden, is_shown);
+        let Point { line, column } = term.grid().cursor.point;
+        let is_second_half = term.grid()[line][column].flags.contains(Flags::WIDE_CHAR_SPACER);
+        prop_assert_eq!(line, row);
+        prop_assert!(column == shown || is_second_half && column == shown + 1);
     }
 
     /// A pipe cuts the output anywhere, also inside of a character.
@@ -230,7 +229,7 @@ fn deleting_more_than_the_rest_of_a_row_leaves_what_is_before_the_cursor() {
 fn half_a_character_is_blank() {
     let picture = screen_with("界ab\x1b[1;1H\x1b[P").picture();
     assert_eq!(rows(&picture)[0], " ab");
-    assert_eq!(picture.cursor.unwrap().column, 0);
+    assert_eq!(picture.cursor.column, 0);
     assert_eq!(first_row("界ab\x1b[1;2H\x1b[P"), " ab");
 }
 
@@ -242,10 +241,11 @@ fn the_cursor_is_where_the_program_wants_it() {
         screen.picture().cursor
     };
     let cursor = Cursor { row: 1, column: 0, shape: CursorShape::Block };
-    assert_eq!(cursor_after(""), Some(cursor));
-    assert_eq!(cursor_after("\x1b[4 q"), Some(Cursor { shape: CursorShape::Underline, ..cursor }));
-    assert_eq!(cursor_after("\x1b[6 q\x1b[3;7H"), Some(Cursor { row: 2, column: 6, shape: CursorShape::Beam }));
-    assert_eq!(cursor_after("\x1b[?25l"), None);
+    assert_eq!(cursor_after(""), cursor);
+    assert_eq!(cursor_after("\x1b[4 q"), Cursor { shape: CursorShape::Underline, ..cursor });
+    assert_eq!(cursor_after("\x1b[6 q\x1b[3;7H"), Cursor { row: 2, column: 6, shape: CursorShape::Beam });
+    // It keeps its place, because an input method still writes there.
+    assert_eq!(cursor_after("\x1b[?25l"), Cursor { row: 2, column: 6, shape: CursorShape::Hidden });
 }
 
 #[test]

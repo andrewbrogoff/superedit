@@ -225,6 +225,11 @@ fn leave_alt_codes_to_windows(cx: &mut App) {
     .detach();
 }
 
+/// Whether the key that is pressed now is for Windows.
+pub(crate) fn is_in_alt_code(cx: &App) -> bool {
+    cx.try_global::<InAltCode>().is_some_and(|code| code.0)
+}
+
 /// Letting go of Alt ends the code, so Alt+Insert is a shortcut again.
 pub(crate) fn end_alt_code(event: &ModifiersChangedEvent, _: &mut Window, cx: &mut App) {
     if !event.modifiers.alt {
@@ -339,6 +344,7 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(TERMINAL, "ctrl-shift-t", NewTerminal, cx);
     // This comes after Cmd+W for the document, so it wins inside the panel.
     bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-w" } else { "ctrl-shift-w" }, CloseTerminal, cx);
+    bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-v" } else { "ctrl-shift-v" }, Paste, cx);
     bind_in(TERMINAL, "shift-escape", HidePanel, cx);
     bind_in(WORKSPACE, "shift-f10", RunAllTests, cx);
     bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);

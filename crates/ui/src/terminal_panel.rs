@@ -1,10 +1,11 @@
 //! The panel with the terminals, below the text: its tabs, and starting and ending the shell in each.
 //!
-//! What a terminal shows comes from [`Terminal`]. Here is what the user does with it, `drawing` paints it, and `typing` sends the keys. A shell
-//! starts only when the user asks for one, so after the end of the backend each tab waits for that.
+//! What a terminal shows comes from [`Terminal`]. Here is what the user does with it, `drawing` paints it, and `typing` and `pasting` send the
+//! input. A shell starts only when the user asks for one, so after the end of the backend each tab waits for that.
 
 mod drawing;
 mod ending;
+mod pasting;
 mod typing;
 
 use crate::backend::Asked;
@@ -57,8 +58,8 @@ pub(crate) struct TerminalPanel {
     size: TerminalSize,
     /// Those that the terminals know.
     colours: Option<Colours>,
-    /// How many UTF-16 units an input method has not committed yet.
-    composing: usize,
+    /// What an input method has not committed yet. It belongs to the keyboard, so it stays when another tab comes to the front.
+    composing: String,
     /// The question to the backend what still runs, before something closes.
     pub check: Option<(Ending, Task<()>)>,
 }
@@ -125,7 +126,7 @@ impl TerminalPanel {
             in_view: Default::default(),
             size: TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 22 },
             colours: None,
-            composing: 0,
+            composing: String::new(),
             check: None,
         }
     }
@@ -295,7 +296,8 @@ impl Workspace {
 
     pub(crate) fn input_was_refused(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(Tab { name, .. }) = self.terminals.find(id) {
-            let message = format!("{name} did not get what you typed last. Its program has not read what came before.");
+            let message =
+                format!("{name} did not get what you typed or pasted last. Its program has not read what came before.");
             self.tell(message, cx);
         }
     }
@@ -363,6 +365,7 @@ impl Workspace {
             // Or a click beside the tabs would take the keyboard from the shell, and give it to nobody.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .key_context(keys::TERMINAL)
+            .on_action(cx.listener(Self::paste_from_clipboard))
             .on_action(cx.listener(|workspace, _: &HidePanel, window, cx| workspace.hide_terminals(window, cx)))
             .on_action(cx.listener(|workspace, _: &NextTab, window, cx| workspace.turn_terminals(1, window, cx)))
             .on_action(cx.listener(move |workspace, _: &CloseTerminal, window, cx| {

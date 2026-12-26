@@ -234,6 +234,15 @@ impl Window {
         self.studio.cx.update(change)
     }
 
+    /// Does what only the system can do.
+    pub fn with_workspace(
+        &mut self,
+        change: impl FnOnce(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>),
+    ) {
+        let workspace = self.handle.downcast::<Workspace>().unwrap();
+        workspace.update(&mut self.studio.cx, change).unwrap();
+    }
+
     /// Draws the window as it is now.
     pub fn picture(&mut self) -> Picture {
         self.studio.take_picture(self.handle)

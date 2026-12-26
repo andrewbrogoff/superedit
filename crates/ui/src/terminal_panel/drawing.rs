@@ -8,7 +8,7 @@ use super::Tab;
 use crate::drawing::plain_line;
 use crate::line::column_width;
 use crate::terminal::{Cursor, CursorShape, Picture, Run, Style, possible};
-use crate::theme::{cell_colours, theme};
+use crate::theme::{CellColour, cell_colours, theme};
 use crate::workspace::Workspace;
 use gpui::{
     Along, App, Axis, BorderStyle, Bounds, ContentMask, Context, ElementInputHandler, FontWeight, IntoElement,
@@ -36,6 +36,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let (workspace, painted) = (cx.entity(), cx.entity());
         let focus = self.terminals.focus.clone();
+        let composed = composed(&self.terminals.composing, &picture);
         let (is_over, takes_keys) = (tab.terminal.end().is_some(), self.terminals.takes_keys(window));
         canvas(
             move |bounds, window, cx| {
@@ -44,14 +45,17 @@ impl Workspace {
                 Grid { origin: bounds.origin + point(MARGIN, UPPER_MARGIN), cell }
             },
             move |bounds, grid, window, cx| {
-                let cursor = picture.cursor.filter(|_| !is_over);
+                let cursor = picture.cursor;
                 if takes_keys {
-                    let place = cursor.map_or(grid.cells(0, 0, 1), |cursor| grid.cells(cursor.row, cursor.column, 1));
+                    let column = composed.first().map_or(cursor.column, |run| run.column);
+                    let place = grid.cells(cursor.row, column, 1);
                     window.handle_input(&focus, ElementInputHandler::new(place, painted), cx);
                 }
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     grid.paint(&picture, window, cx);
-                    if let Some(cursor) = cursor {
+                    if !composed.is_empty() {
+                        grid.paint_composed(cursor.row, &composed, window, cx);
+                    } else if !is_over {
                         grid.paint_cursor(&picture, cursor, takes_keys, window, cx);
                     }
                 });
@@ -134,6 +138,14 @@ impl Grid {
         }
     }
 
+    /// Paints what an input method composes over what is there.
+    fn paint_composed(&self, row: usize, runs: &[Run], window: &mut Window, cx: &mut App) {
+        for run in runs {
+            window.paint_quad(fill(self.cells(row, run.column, width(run)), rgb(theme(cx).background)));
+            self.paint_run(row, run, None, window, cx);
+        }
+    }
+
     fn paint_cursor(&self, picture: &Picture, cursor: Cursor, takes_keys: bool, window: &mut Window, cx: &mut App) {
         let Cursor { row, column, shape } = cursor;
         let is_below = |run: &&Run| (run.column..run.column + width(run)).contains(&column);
@@ -160,6 +172,28 @@ impl Grid {
             _ => window.paint_quad(outline(place, caret, BorderStyle::Solid)),
         }
     }
+}
+
+/// Puts what an input method composes at the cursor, sign by sign. If there is too little room, it moves to the left, and its start is cut.
+fn composed(text: &str, picture: &Picture) -> Vec<Run> {
+    let style = Style {
+        letters: CellColour::Default,
+        behind: CellColour::Default,
+        bold: false,
+        dim: false,
+        reverse: false,
+        underline: true,
+    };
+    let runs = text.graphemes(true).map(|sign| Run { column: 0, text: sign.into(), is_wide: false, style });
+    let runs: Vec<_> = runs.collect();
+    let all: usize = runs.iter().map(width).sum();
+    let mut next = (picture.cursor.column as isize).min(picture.columns as isize - all as isize);
+    let place = |run: Run| {
+        let column = next;
+        next += width(&run) as isize;
+        Some(Run { column: usize::try_from(column).ok()?, ..run })
+    };
+    runs.into_iter().filter_map(place).collect()
 }
 
 fn colours(style: Style, is_shape: bool, cx: &App) -> (u32, u32) {

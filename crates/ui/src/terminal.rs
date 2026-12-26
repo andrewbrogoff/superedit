@@ -3,10 +3,11 @@
 
 mod screen;
 
-pub use screen::{Colours, Cursor, CursorShape, Picture, Run, Screen, Style, possible};
+pub use screen::{Colours, Cursor, CursorShape, Picture, Run, Screen, Style, TermMode, possible};
 
 use futures::channel::mpsc as signal;
 use protocol::{Outbox, TerminalAction, TerminalSize, ToBackend};
+use std::mem::replace;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -45,6 +46,8 @@ enum Order {
 struct Shared {
     size: TerminalSize,
     colours: Colours,
+    has_focus: bool,
+    mode: TermMode,
     picture: Arc<Picture>,
     /// Whether the window has taken the picture. Before that, another one would be made for nothing.
     is_taken: bool,
@@ -59,7 +62,9 @@ impl Terminal {
     pub fn new(id: u64, size: TerminalSize, colours: Colours, outbox: Arc<Outbox>) -> (Self, signal::Receiver<()>) {
         let (orders, receive) = channel();
         let (changed, signals) = signal::channel(0);
-        let shared = Arc::new(Mutex::new(Shared { size, colours, picture: Arc::default(), is_taken: true }));
+        let (picture, mode) = (Arc::default(), TermMode::default());
+        let shared = Shared { size, colours, has_focus: false, mode, picture, is_taken: true };
+        let shared = Arc::new(Mutex::new(shared));
         let worker = Worker { id, outbox, orders: receive, shared: Arc::clone(&shared), changed };
         thread::spawn(move || worker.run(size, colours));
         (Self { orders, shared, end: None }, signals)
@@ -93,6 +98,18 @@ impl Terminal {
     pub fn set_colours(&self, colours: Colours) {
         lock(&self.shared).colours = colours;
         self.order(Order::Look);
+    }
+
+    /// Says whether the keys go to this terminal.
+    pub fn set_focus(&self, has_focus: bool) {
+        if replace(&mut lock(&self.shared).has_focus, has_focus) != has_focus {
+            self.order(Order::Look);
+        }
+    }
+
+    /// What the program has asked for in all that the thread has read.
+    pub fn mode(&self) -> TermMode {
+        lock(&self.shared).mode
     }
 
     /// The picture that was made last. Only taking it has the next one made, if something has changed. So take that of a hidden terminal
@@ -153,6 +170,11 @@ impl Worker {
                 }
                 Order::Finish => screen.finish(),
                 Order::Look => {}
+            }
+            {
+                let mut shared = lock(&self.shared);
+                screen.set_focus(shared.has_focus);
+                shared.mode = screen.mode();
             }
             let answers = screen.take_answers();
             if !answers.is_empty() {

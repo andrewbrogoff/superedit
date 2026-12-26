@@ -653,8 +653,13 @@ If the settings make `PATH` or one of the two names read-only, all of them stay 
 ## Typing into a terminal and reading from it
 
 While a program takes the keys, `takes_keys` gives the whole window the name `Terminal` in place of `Workspace`, so [`keys`](../crates/ui/src/keys.rs) finds only the few
-shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and Ctrl with a letter or a sign such as `[`, into what xterm
-sends for them. Text comes from the system through `replace_text_in_range`, as in the editor. Both end in `type_in_terminal`, which sends `Input`.
+shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and those with Ctrl or Alt, into what xterm
+sends for them. A program can ask for other bytes. The thread that keeps the rows reads that, and `Terminal::mode` says it.
+Text comes from the system through `replace_text_in_range`, as in the editor. Until an input method commits it, `composing` holds it and
+[`drawing`](../crates/ui/src/terminal_panel/drawing.rs) shows it at the cursor. The input method knows nothing of tabs, so it stays there when another tab comes to the front.
+`paste_in_terminal` in [`pasting`](../crates/ui/src/terminal_panel/pasting.rs) cleans a text, puts the marks around it if the program has asked for them, and otherwise asks the user about line breaks.
+All of them end in `type_in_terminal`, which sends one `Input` for each key or paste.
+At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
 then wait for the next thing. The dispatcher queues commands and wakes the worker through a Unix socket or a Windows channel.
