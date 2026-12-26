@@ -306,6 +306,70 @@ fn what_is_behind_a_link_is_not_recorded() {
     });
 }
 
+/// Without such a file, Git only warns, and lists what it would have ignored.
+#[test]
+fn nothing_is_recorded_while_an_ignore_file_cannot_be_read() {
+    // In a German environment, Git may warn in German.
+    let german = [("LC_ALL", "en_US.UTF-8"), ("LANGUAGE", "de")];
+    isolated("[core]\n    excludesFile = ~/ignored-everywhere\n", &german, |sandbox| {
+        let plain = sandbox.home.join("plain-folder");
+        for root in [sandbox.root.clone(), plain] {
+            let sandbox = Sandbox { opened: root.join("opened"), root, home: sandbox.home.clone() };
+            sandbox.write("opened/page", "page\n");
+            // The second one ignores itself, so Git does not list it either.
+            let mut files = vec!["opened/.gitignore", "opened/deep/.gitignore", "../ignored-everywhere"];
+            if sandbox.root.join(".git").exists() {
+                files.extend([".gitignore", ".git/info/exclude"]);
+            }
+            for (number, name) in files.iter().enumerate() {
+                sandbox.write(name, format!("*.secret{number}\n.gitignore\n"));
+                sandbox.write(&format!("opened/deep/my.secret{number}"), "a secret\n");
+            }
+            let history = sandbox.history();
+            history.record().unwrap();
+            sandbox.write("opened/page", "changed\n");
+            for name in files {
+                let result = while_closed(&sandbox.root.join(name), || history.record());
+                let file = Path::new(name).file_name().unwrap().to_str().unwrap();
+                let says_why = |reason: &str| reason.contains("which files to ignore") && reason.contains(file);
+                assert!(matches!(&result, Err(Failure::Failed(reason)) if says_why(reason)), "{name}: {result:?}");
+            }
+            assert_eq!(sandbox.contents_in(&history, "opened/page"), [b"page\n"]);
+            history.record().unwrap();
+            assert_eq!(sandbox.contents_in(&history, "opened/page"), [&b"changed\n"[..], b"page\n"]);
+            for name in ["opened/deep/my.secret0", "opened/deep/my.secret1", "opened/deep/my.secret2"] {
+                assert_eq!(history.versions(&sandbox.path(name)), Ok(vec![]));
+            }
+            // Git never follows a link there, so this is no reason to stop.
+            #[cfg(unix)]
+            {
+                fs::remove_file(sandbox.root.join("opened/.gitignore")).unwrap();
+                std::os::unix::fs::symlink("page", sandbox.root.join("opened/.gitignore")).unwrap();
+                history.record().unwrap();
+            }
+        }
+    });
+}
+
+/// Does something while nobody can read a file.
+fn while_closed<Answer>(path: &Path, action: impl FnOnce() -> Answer) -> Answer {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        let answer = action();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        answer
+    }
+    // On Windows, a program can keep others from opening its file.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _open = fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+        action()
+    }
+}
+
 /// The outer repository follows files in there, and so it lists all others too. It does not know what the inner one ignores.
 #[test]
 fn a_repository_that_begins_in_a_followed_folder_is_left_out() {

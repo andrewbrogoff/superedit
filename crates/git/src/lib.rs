@@ -503,7 +503,12 @@ fn git(folder: &Path) -> Command {
 }
 
 /// Runs a command to its end. Returns what it printed, or everything it said if it failed.
-fn output(mut command: Command, input: &[u8]) -> Result<Vec<u8>, Failure> {
+fn output(command: Command, input: &[u8]) -> Result<Vec<u8>, Failure> {
+    output_and_warnings(command, input).map(|(printed, _)| printed)
+}
+
+/// The same, with what Git has warned about although it went on.
+fn output_and_warnings(mut command: Command, input: &[u8]) -> Result<(Vec<u8>, Vec<u8>), Failure> {
     let child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = child.map_err(|error| match error.kind() {
         ErrorKind::NotFound => Failure::Unsupported(
@@ -520,7 +525,7 @@ fn output(mut command: Command, input: &[u8]) -> Result<Vec<u8>, Failure> {
     });
     let output = output.map_err(failed)?;
     if output.status.success() {
-        return Ok(output.stdout);
+        return Ok((output.stdout, output.stderr));
     }
     // Both, because hooks use either, and Git itself prints "nothing to commit" as a normal answer.
     let said = [output.stdout, output.stderr].concat();

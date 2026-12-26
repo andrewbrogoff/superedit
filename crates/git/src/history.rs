@@ -11,7 +11,7 @@
 //! history/5d1f09c2ab734e60.lock   locked by the window that changes it. Outside, so that the repository can be moved or deleted
 //! ```
 
-use crate::{LITERAL, Repo, entries, failed, first_line, git, is_gone, output};
+use crate::{LITERAL, Repo, entries, failed, first_line, git, is_gone, output, output_and_warnings};
 use protocol::{Failure, Stamp};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File};
@@ -102,7 +102,8 @@ impl History {
     /// Records the files as they are now. Does nothing if they are as they were last time.
     ///
     /// Left out are files that Git ignores, that are larger than [`MAX_BYTES`] or whose name is not valid Unicode, and repositories
-    /// inside the folder. What cannot be read at the moment stays as it was, whether it is a file or a whole folder.
+    /// inside the folder. What cannot be read at the moment stays as it was, whether it is a file or a whole folder. But if that is a
+    /// file which says what Git ignores, nothing is recorded.
     pub fn record(&self) -> Result<(), Failure> {
         if real_path(&self.opened.root)? != self.real.root {
             return Err(failed(format!(
@@ -170,18 +171,35 @@ impl History {
         Ok(lock)
     }
 
-    /// The names of the files that may be recorded.
-    fn allowed(&self) -> Result<HashSet<String>, Failure> {
-        let root = &self.real.root;
-        let mut command = git(root);
-        if Repo::find(root)?.is_none() {
+    /// The names of the files that Git does not ignore.
+    fn listed(&self) -> Result<HashSet<String>, Failure> {
+        let mut command = git(&self.real.root);
+        if Repo::find(&self.real.root)?.is_none() {
             // Then our repository lists them, by the user's own rules. It must not list what it knows already, because that can be
             // ignored by now, so it gets an index that does not exist.
             self.lead(&mut command).env("GIT_INDEX_FILE", self.store.join("none"));
         }
         // The project's settings can name a program for `fsmonitor`, which would run each time.
         command.args(["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-        let mut allowed = names(&output(command, b"")?);
+        // The warnings are recognised by their English text.
+        command.env("LC_ALL", "C");
+        let (listing, warnings) = output_and_warnings(command, b"")?;
+        // Git goes on without an ignore file that it cannot read, and lists what may be a secret. It warns about each one that counts,
+        // also the user's own. It does not warn if it cannot read the settings that name that one, and nobody notices an ignore file
+        // that is gone or half written for a moment. A `.gitignore` that is a link brings a warning too, but Git never uses one.
+        let warnings = String::from_utf8_lossy(&warnings);
+        let is_unread = |line: &&str| line.contains("unable to access") && !line.contains("symbolic link");
+        if let Some(warning) = warnings.lines().find(is_unread) {
+            let reason = warning.trim_start_matches("warning: ");
+            return Err(failed(format!("Git cannot tell which files to ignore: {reason}")));
+        }
+        Ok(names(&listing))
+    }
+
+    /// The names of the files that may be recorded.
+    fn allowed(&self) -> Result<HashSet<String>, Failure> {
+        let root = &self.real.root;
+        let mut allowed = self.listed()?;
         // Git can still list what is behind a link by now, or in a repository of its own. It does not know what that one ignores.
         let is_foreign = |folder: &Path| folder.is_symlink() || fs::symlink_metadata(folder.join(".git")).is_ok();
         let mut is_elsewhere = HashMap::new();
