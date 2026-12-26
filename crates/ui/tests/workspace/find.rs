@@ -215,6 +215,8 @@ fn a_closed_bar_still_goes_on_and_says_what_it_must_at_the_caret() {
     assert!(screen.sees("note:Went on from the start") && !screen.sees("find"));
     screen.press("ctrl-a").type_text("x").press("f3");
     assert!(screen.sees("note:No matches"));
+    screen.press("f3");
+    assert!(screen.sees("note:No matches") && !screen.sees("notice:No matches"), "a note is in nobody's way");
     screen.press("ctrl-f alt-x").type_text("(").press("escape f3");
     assert!(screen.sees("note:This is not a valid regular expression: unclosed group"));
     // Escape in the text closes the bar too, but only once there is a single caret.
