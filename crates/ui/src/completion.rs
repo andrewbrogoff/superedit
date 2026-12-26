@@ -45,7 +45,8 @@ pub(crate) struct Suggestions {
     fitting: Vec<usize>,
 }
 
-struct Suggestion {
+#[derive(Debug)]
+pub(crate) struct Suggestion {
     label: String,
     detail: String,
     /// In the text that the question was asked about, from top to bottom.
@@ -88,9 +89,12 @@ impl Suggestions {
         self.fitting.len()
     }
 
+    pub fn get(&self, index: usize) -> Option<&Suggestion> {
+        Some(&self.all[*self.fitting.get(index)?])
+    }
+
     pub fn row(&self, index: usize) -> Option<(&str, &str)> {
-        let suggestion = &self.all[*self.fitting.get(index)?];
-        Some((&suggestion.label, &suggestion.detail))
+        self.get(index).map(|Suggestion { label, detail, .. }| (label.as_str(), detail.as_str()))
     }
 }
 

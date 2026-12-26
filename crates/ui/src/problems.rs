@@ -422,7 +422,9 @@ impl Workspace {
         let label = format!("{how_bad}: {message}, {tool}, {place}");
         let is_chosen = index == self.problems.chosen;
         let has_keyboard = is_chosen && self.problems.focus.is_focused(window);
-        choosable(div().id(line_id(index, &label)), is_chosen, cx)
+        // The same can be wrong twice in a line.
+        let id = line_id(index, format!("{label}:{}", row.place.utf16));
+        choosable(div().id(id), is_chosen, cx)
             .debug_selector(|| format!("problem:{how_bad}:{message}:{tool}:{place}"))
             .role(Role::ListBoxOption)
             .aria_label(label)

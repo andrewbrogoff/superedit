@@ -322,7 +322,9 @@ fn a_click_that_began_on_another_problem_does_nothing() {
     for (news, text) in [
         (vec![first, second.clone()], "1\n2\n!3"),
         (vec![Diagnostic { source: "Ruff".into(), ..second.clone() }], "1\n2\n!!3"),
-        (vec![second.clone(), third], "1\n!2\n!!3"),
+        (vec![Diagnostic { start: third.start, ..second.clone() }], "1\n2\n!!!3"),
+        (vec![Diagnostic { start: Point { utf16: 1, ..second.start }, ..second.clone() }], "1\n2\n!!!!3"),
+        (vec![second.clone(), third], "1\n!2\n!!!!3"),
     ] {
         report(&fake, &mut screen, "ty", "a", vec![second.clone()]);
         screen.press("escape ctrl-end home");

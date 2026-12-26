@@ -384,6 +384,23 @@ fn a_click_that_began_on_another_line_does_nothing() {
     screen.shows("private");
 }
 
+/// A new answer comes while the button is down. Its line looks the same, but adds another import.
+#[test]
+fn a_click_that_began_on_another_import_does_nothing() {
+    let (fake, mut screen) = open("\n");
+    let import = |module: &str| {
+        let edits = vec![edit(0, (0, 0), &format!("from {module} import Path\n")), edit(1, (0, 1), "Path")];
+        Ok(Response::Completions(vec![Completion { label: "Path".into(), detail: None, edits }]))
+    };
+    screen.press("ctrl-end").type_text("P");
+    fake.answer(import("pathlib"), &mut screen);
+    for (module, text) in [("path", "\nP"), ("path", "from path import Path\n\nPath")] {
+        screen.press("ctrl-space");
+        screen.click_during("chosen:Path:", |screen| fake.answer(import(module), screen));
+        screen.shows(text);
+    }
+}
+
 /// Tab and Enter choose from the list. This key has a job of its own.
 #[test]
 fn shift_enter_starts_a_line_below_also_while_the_list_is_open() {

@@ -314,9 +314,11 @@ impl Workspace {
                 window.focus(&workspace.tree.focus, cx);
                 // The list can have changed since it was drawn.
                 let Some(index) = workspace.tree.index_of(&clicked) else { return };
+                // Between two quick clicks, another line can come under the mouse.
+                let was_chosen = workspace.tree.chosen.as_ref() == Some(&clicked);
                 workspace.tree.choose(index);
                 // The system counts on, so the fourth of some quick clicks ends a second double click.
-                if event.click_count().is_multiple_of(2) {
+                if was_chosen && event.click_count().is_multiple_of(2) {
                     workspace.use_row(index, window, cx);
                 }
                 cx.notify();

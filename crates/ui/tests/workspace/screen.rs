@@ -176,12 +176,14 @@ impl Screen {
     #[track_caller]
     pub fn double_click(&mut self, name: &str) -> &mut Self {
         let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
-        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
-        for click_count in [1, 2] {
-            let first_mouse = false;
-            self.cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse });
-            self.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
-        }
+        self.click_again(position, 1).click_again(position, 2)
+    }
+
+    /// The system says how many quick clicks there were at this place, with this one.
+    pub fn click_again(&mut self, position: Point<Pixels>, click_count: usize) -> &mut Self {
+        let (button, modifiers, first_mouse) = (MouseButton::Left, Modifiers::none(), false);
+        self.cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse });
+        self.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
         self
     }
 

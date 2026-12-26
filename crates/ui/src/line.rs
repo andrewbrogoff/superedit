@@ -108,22 +108,22 @@ impl Piece {
     /// Shows a box for each sign that GPUI leaves out, so that the user sees that something is there.
     fn paint_boxes(&self, origin: Point<Pixels>, window: &mut Window, cx: &App) {
         let size = self.shaped.font_size;
-        let signs = self.shaped.runs.iter().flat_map(|run| run.glyphs.iter().map(|sign| (run.font_id, sign)));
-        let mut signs: Vec<_> =
-            signs.map(|(font, sign)| (sign.position.x, is_blank(font, sign, size, window, cx))).collect();
-        // GPUI starts a line of Hebrew or Arabic at its right end.
-        if signs.first() > signs.last() {
-            signs.reverse();
+        let signs = || self.shaped.runs.iter().flat_map(|run| run.glyphs.iter().map(|sign| (run.font_id, sign)));
+        let blank = signs().filter(|&(font, sign)| is_blank(font, sign, size, window, cx));
+        let blank: Vec<_> = blank.map(|(_, sign)| sign.position.x).collect();
+        if blank.is_empty() {
+            return;
         }
-        let ends = signs.iter().skip(1).map(|&(x, _)| x).chain([self.shaped.width()]);
-        for (&(start, is_blank), end) in signs.iter().zip(ends) {
-            if is_blank {
-                let top = (window.line_height() - size) / 2.0;
-                let place = Bounds::from_corners(point(start, top), point(end, top + size)) + origin;
-                // The gap at each side keeps two boxes apart.
-                let place = place.inset(px(1.0));
-                window.paint_quad(outline(place, rgb(theme(cx).faint_text), BorderStyle::Solid));
-            }
+        // GPUI starts Hebrew and Arabic at the right end.
+        let mut starts: Vec<_> = signs().map(|(_, sign)| sign.position.x).collect();
+        starts.sort();
+        for start in blank {
+            let next = starts.partition_point(|&other| other <= start);
+            let end = starts.get(next).copied().unwrap_or(self.shaped.width());
+            let top = (window.line_height() - size) / 2.0;
+            let place = Bounds::from_corners(point(start, top), point(end, top + size)) + origin;
+            // The gap at each side keeps two boxes apart.
+            window.paint_quad(outline(place.inset(px(1.0)), rgb(theme(cx).faint_text), BorderStyle::Solid));
         }
     }
 }

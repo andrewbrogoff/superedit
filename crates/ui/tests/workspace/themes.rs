@@ -849,7 +849,7 @@ fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_keycap_in_a_name_is_drawn_as_one_sign() {
-    let name = "7\u{fe0f}\u{20e3}/1\u{fe0f}\u{20e3}m.rs";
+    let name = "7\u{fe0f}\u{20e3}/1\u{fe0f}\u{20e3}m.py";
     let files = vec![FileStatus { path: path(name), staged: None, unstaged: Some(ChangeKind::Modified) }];
     let mut repo = Repo { files, ..Repo::default() };
     *repo.hunks(&path(name), Side::Unstaged) = vec![hunk(0, 0, "+m")];
@@ -865,11 +865,16 @@ fn a_keycap_in_a_name_is_drawn_as_one_sign() {
 
     window.trust();
     window.press("down enter down enter");
-    are_shown(&mut window, 3, 2, "the tree, the tab with the file only, and the status bar");
+    are_shown(
+        &mut window,
+        4,
+        2,
+        "the tree, the status bar, and with the file only the tab and the button that starts it",
+    );
     window.press("alt-0");
-    are_shown(&mut window, 3, 2, "the list of changed files instead of the tree");
+    are_shown(&mut window, 4, 2, "the list of changed files instead of the tree");
     window.find_a_problem_in(name, "it is wrong");
-    are_shown(&mut window, 3, 2, "the place of the problem, whose panel leaves the list no room");
+    are_shown(&mut window, 4, 2, "the place of the problem, whose panel leaves the list no room");
     window.press("alt-0 down down down enter");
     are_shown(
         &mut window,

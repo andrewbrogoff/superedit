@@ -15,8 +15,9 @@ use crate::problems::messages;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    AnyElement, App, AvailableSpace, Canvas, Context, Div, Entity, EntityId, MouseButton, Pixels, Role, ScrollStrategy,
-    Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size, uniform_list,
+    AnyElement, App, AvailableSpace, Canvas, Context, Div, ElementId, Entity, EntityId, MouseButton, Pixels, Role,
+    ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*, px, rgb, size,
+    uniform_list,
 };
 use protocol::{Diagnostic, Failure, LanguageAsk, Place, Request, Response};
 use std::{ops::Range, rc::Rc};
@@ -93,6 +94,16 @@ impl Popup {
             Content::Suggestions(suggestions) => suggestions.row(index),
             Content::Definitions(definitions) => Some((&definitions.get(index)?.label, "")),
         }
+    }
+
+    /// The id of a line. It also says what a click does, because two lines can look the same and add different imports.
+    fn id(&self, index: usize) -> Option<ElementId> {
+        let line = match &self.content {
+            Content::Note(_) | Content::Problems(_) | Content::NewName { .. } => return None,
+            Content::Suggestions(suggestions) => format!("{:?}", suggestions.get(index)?),
+            Content::Definitions(definitions) => format!("{:?}", definitions.get(index)?),
+        };
+        Some(line_id(index, line))
     }
 
     pub fn choose(&mut self, index: usize) {
@@ -269,11 +280,11 @@ impl Workspace {
         let popup = self.popup.as_ref()?;
         let (label, detail) = popup.row(index)?;
         let is_chosen = index == popup.chosen;
-        let name = format!("{label} {detail}");
-        let row = choosable(div().id(line_id(index, &name)), is_chosen, cx)
+        let id = popup.id(index)?;
+        let row = choosable(div().id(id.clone()), is_chosen, cx)
             .debug_selector(|| format!("{}:{label}:{detail}", if is_chosen { "chosen" } else { "choice" }))
             .role(Role::ListBoxOption)
-            .aria_label(name)
+            .aria_label(format!("{label} {detail}"))
             .aria_selected(is_chosen)
             .w_full()
             .h(ROW)
@@ -286,10 +297,9 @@ impl Workspace {
             .cursor_pointer()
             .child(div().flex_none().max_w_full().truncate().child(label.to_owned()))
             .child(div().min_w_0().truncate().text_color(rgb(theme.faint_text)).child(detail.to_owned()));
-        let drawn = (label.to_owned(), detail.to_owned());
         Some(row.on_click(cx.listener(move |workspace, _, window, cx| {
             // Another list can have come since the last drawing.
-            let is_there = |popup: &&mut Popup| popup.row(index) == Some((&drawn.0, &drawn.1));
+            let is_there = |popup: &&mut Popup| popup.id(index).as_ref() == Some(&id);
             if let Some(popup) = workspace.popup.as_mut().filter(is_there) {
                 popup.chosen = index;
                 workspace.take_chosen(&OpenSelected, window, cx);

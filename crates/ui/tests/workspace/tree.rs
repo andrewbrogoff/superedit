@@ -132,6 +132,32 @@ fn a_click_that_began_on_another_line_does_nothing() {
     assert!(screen.sees("tree:d.txt") && screen.sees("keyboard:c.txt"), "what changes elsewhere does not matter");
 }
 
+/// Another program adds a file between the two clicks, or while the button is down for the first one.
+#[test]
+fn a_double_click_opens_only_what_both_clicks_hit() {
+    for is_down in [false, true] {
+        let fake = Fake::with_files(&[("a.txt", "a"), ("c.txt", "c")]);
+        let mut screen = fake.open(&empty_folder("tree"));
+        let place = screen.place("tree:c.txt").unwrap();
+        let add = |screen: &mut Screen| {
+            fake.write("b.txt", Some("b"));
+            fake.work(screen);
+        };
+        if is_down {
+            screen.click_during("tree:c.txt", add);
+        } else {
+            screen.click("tree:c.txt");
+            add(&mut screen);
+        }
+        screen.click_again(place, 2);
+        fake.work(&mut screen);
+        assert!(screen.sees("keyboard:b.txt") && !screen.sees("front:b.txt"), "is down: {is_down}");
+        screen.click_again(place, 3).click_again(place, 4);
+        fake.work(&mut screen);
+        assert!(screen.sees("front:b.txt"));
+    }
+}
+
 /// The key closes the folder, and the click comes before the window is drawn again.
 #[test]
 fn a_click_chooses_the_line_that_the_user_saw() {
