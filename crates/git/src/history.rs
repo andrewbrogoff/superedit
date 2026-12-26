@@ -203,15 +203,20 @@ impl History {
     }
 
     /// The last version of each file that is gone, with the one that was deleted last at the top. A link is no file. Nor is one
-    /// listed that only got another name, which Git sees if nothing else about it changed in the same recording.
+    /// listed that only got another name, which Git sees if nothing else about it changed in the same recording. A file also
+    /// counts as moved if a new one with the same content came in the recording in which it went: its text is in that one.
+    /// Only empty files are never taken for each other.
     pub fn deleted(&self) -> Result<Vec<Version>, Failure> {
         self.check_place()?;
-        let files = self.log("%P", &["--find-renames=100%", "--diff-filter=DR"])?;
+        let files = self.log("%P", &["--find-renames=100%", "--no-rename-empty", "--diff-filter=DR"])?;
         let mut seen = HashSet::new();
-        // `:120000 000000 <content before> <content after> D` for a link, and `R100` for another name.
         let is_gone = |(change, file): &(String, Version)| {
-            // The last time that a name went counts, and one look at the disk is enough for it.
-            if !seen.insert(file.path.clone()) || change.contains(":120000") || change.contains(" R") {
+            // The last time that a name went counts, also if it then was a link or only got another name.
+            if !seen.insert(file.path.clone()) {
+                return false;
+            }
+            // `:120000 000000 <content before> <content after> D` for a link, and `R100` for another name.
+            if change.contains(":120000") || change.contains(" R") {
                 return false;
             }
             // It may only be ignored by now. If a folder has its name, the file is gone all the same.
@@ -225,7 +230,7 @@ impl History {
 
     /// Writes a file that is gone back to its place, as it was in the recording `at`, with its right to be run. Folders that are
     /// missing are made. Nothing is ever written over: it is `Unsupported` if something has the name by now, or if a folder on the
-    /// way is a link, which can lead out of the opened folder.
+    /// way is a link, which can lead out of the opened folder. If it cannot be written whole, nothing of it stays.
     pub fn put_back(&self, at: &str, path: &str) -> Result<(), Failure> {
         let content = self.read(at, path)?;
         let name = self.name(path);
@@ -235,20 +240,27 @@ impl History {
         if !entry.starts_with(b"100") || self.real.link_above(&target).is_some() {
             return Err(Failure::Unsupported("it was a link, or a folder on the way to it is one by now".into()));
         }
-        let taken = |error: io::Error| match error.kind() {
+        let refused = |error: io::Error| match error.kind() {
             io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => {
                 Failure::Unsupported("something has its name or the name of its folder by now".into())
             }
+            io::ErrorKind::StorageFull => failed("the disk is full"),
             _ => failed(error),
         };
-        fs::create_dir_all(target.parent().unwrap_or(&target)).map_err(taken)?;
+        fs::create_dir_all(target.parent().unwrap_or(&target)).map_err(refused)?;
         let mut options = File::options();
         options.write(true).create_new(true);
-        // The system takes away what the user's settings never give a new file.
+        // Git keeps only the right to run. Nobody knows any more whether the file was private, so it comes back for the user alone.
         #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, if entry.starts_with(b"100755") { 0o777 } else { 0o666 });
-        let mut file = options.open(target).map_err(taken)?;
-        file.write_all(&content).and_then(|()| file.sync_all()).map_err(failed)
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, if entry.starts_with(b"100755") { 0o700 } else { 0o600 });
+        let mut file = options.open(&target).map_err(refused)?;
+        let written = file.write_all(&content).and_then(|()| file.sync_all());
+        drop(file); // Windows deletes no file that is open.
+        written.map_err(|error| {
+            // It was made here, so it is ours. Half a file would look like the file, and stand in the way of the next try.
+            let _ = fs::remove_file(&target);
+            refused(error)
+        })
     }
 
     /// The content of a file as it was in the recording `at`. Of a link, that is where it leads. It is `Unsupported` if the recording

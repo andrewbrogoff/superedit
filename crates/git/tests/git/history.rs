@@ -114,6 +114,7 @@ fn a_file_that_got_another_name_and_a_link_are_not_listed_as_deleted() {
     isolated("", &[], |sandbox| {
         sandbox.write("old", "text\n");
         sandbox.write("changed", "one\n");
+        sandbox.write("package/__init__.py", "");
         #[cfg(unix)]
         std::os::unix::fs::symlink("old", sandbox.root.join("link")).unwrap();
         sandbox.record();
@@ -121,13 +122,56 @@ fn a_file_that_got_another_name_and_a_link_are_not_listed_as_deleted() {
         // With another text, nobody knows that it is the same file.
         fs::remove_file(sandbox.root.join("changed")).unwrap();
         sandbox.write("renamed and changed", "two\n");
+        // Empty files are all the same, so one that comes says nothing about one that goes.
+        fs::remove_dir_all(sandbox.root.join("package")).unwrap();
+        sandbox.write("other/__init__.py", "");
         let _ = fs::remove_file(sandbox.root.join("link"));
         sandbox.record();
-        assert_eq!(sandbox.deleted(), [sandbox.path("changed")]);
+        let gone = [sandbox.path("changed"), sandbox.path("package/__init__.py")];
+        assert_eq!(sandbox.deleted(), gone);
         // Under its new name it can go.
         fs::remove_file(sandbox.root.join("new")).unwrap();
         sandbox.record();
-        assert_eq!(sandbox.deleted(), [sandbox.path("new"), sandbox.path("changed")]);
+        assert_eq!(sandbox.deleted(), [&[sandbox.path("new")], &gone[..]].concat());
+        // The last time that a name went counts. Then it only got another name, so the time before says nothing any more.
+        sandbox.write("new", "again\n");
+        sandbox.record();
+        fs::rename(sandbox.root.join("new"), sandbox.root.join("newer")).unwrap();
+        sandbox.record();
+        assert_eq!(sandbox.deleted(), gone);
+    });
+}
+
+/// As when the disk is full. Half a file would look like the file, and it would stand in the way of putting it back.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_written_whole_leaves_nothing_behind() {
+    isolated("", &[], |sandbox| {
+        const LIMITED: &str = "SUPEREDIT_TEST_SMALL_FILES";
+        let (file, history) = (sandbox.root.join("large"), sandbox.history());
+        let put_back = || {
+            let Version { at, path, .. } = history.deleted().unwrap().remove(0);
+            history.put_back(&at, &path)
+        };
+        if std::env::var_os(LIMITED).is_some() {
+            let refused = put_back();
+            return assert!(matches!(refused, Err(Failure::Failed(_))) && !file.exists(), "{refused:?}");
+        }
+        sandbox.write("large", "a".repeat(1 << 20));
+        sandbox.record();
+        fs::remove_file(&file).unwrap();
+        sandbox.record();
+        // This test runs once more, where the system lets it write no file of more than 64 KiB and says so instead of ending it.
+        let limited = std::process::Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f 64; exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "history::a_file_that_cannot_be_written_whole_leaves_nothing_behind", "--nocapture"])
+            .env(LIMITED, "1")
+            .output()
+            .unwrap();
+        assert!(limited.status.success(), "{}", String::from_utf8_lossy(&limited.stdout));
+        put_back().unwrap();
+        assert_eq!(fs::read(&file).unwrap().len(), 1 << 20);
     });
 }
 
@@ -154,9 +198,10 @@ fn a_deleted_file_is_put_back_where_it_was_and_never_over_something() {
         );
         #[cfg(unix)]
         {
-            let runs =
-                |file| std::os::unix::fs::PermissionsExt::mode(&fs::metadata(file).unwrap().permissions()) & 0o111;
-            assert_eq!((runs(&script) != 0, runs(&picture)), (true, 0), "only the script may be run");
+            let rights =
+                |file| std::os::unix::fs::PermissionsExt::mode(&fs::metadata(file).unwrap().permissions()) & 0o777;
+            // Nobody knows any more who else could read them, so only the user can.
+            assert_eq!((rights(&script), rights(&picture)), (0o700, 0o600), "only the script may be run");
         }
         assert_eq!(sandbox.deleted(), [""; 0]);
 
