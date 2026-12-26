@@ -200,7 +200,8 @@ Rules for all of it:
 - What is pasted into a terminal goes to the program as text: line breaks become Enter, and other control characters, such as Escape, are left out. If the program can tell a paste from typing,
   as bash and zsh can, nothing runs before Enter. Otherwise a text with a line break is shown first, in "Paste 3 lines into bash?", with Cancel chosen.
   The lines are in the font of the code there. While an input method composes, such a text is refused, because the question would take the keyboard from it.
-  More than a megabyte is refused as a whole, and so is any text if a busy terminal does not say within 0.2 seconds what the program has asked for. Without a running shell, a line says that nothing was pasted.
+  More than a megabyte is refused as a whole, and so is any text if a busy terminal does not say within 0.2 seconds what the program has asked for. Then a question with only "Dismiss" says so, because Enter would run what stands there without the text.
+  While an input method composes, or without a running shell, a line says that nothing was pasted.
 - Known limits of the terminal: the mouse and scrolling back do nothing there yet. The keys of the number pad send what the same keys elsewhere do. If a program asks for others, xterm sends
   those while NumLock is off, but superedit does not know whether it is.
   Ctrl with a sign that needs Option on a Mac sends nothing, and neither does Ctrl with a dead key, such as `^` on a German keyboard on Linux, or with the first letter after one: Ctrl+C then works the second time.

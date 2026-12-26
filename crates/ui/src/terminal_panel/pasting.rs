@@ -63,7 +63,12 @@ impl Workspace {
             None
         };
         if let Some(problem) = problem {
-            return self.tell(format!("{name} did not get the text. {problem}"), cx);
+            let refusal = format!("{name} did not get the text.");
+            if tab.takes_input() && !is_composing {
+                // The user may press Enter next, which must not run the command without the text.
+                return self.ask_user(&refusal, problem, &["Dismiss"], window, cx, |_, _, _, _| ());
+            }
+            return self.tell(format!("{refusal} {problem}"), cx);
         }
         if !must_ask {
             return self.type_in_terminal(id, input);

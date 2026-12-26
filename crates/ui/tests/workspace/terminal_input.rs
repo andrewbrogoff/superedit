@@ -15,7 +15,7 @@ use ui::Workspace;
 
 const SYSTEMS: [OperatingSystem; 3] = [OperatingSystem::Linux, OperatingSystem::Mac, OperatingSystem::Windows];
 
-const BUSY: &str = "notice:bash did not get the text. It is busy. Paste again.";
+const BUSY: &str = "detail:It is busy. Paste again.";
 
 /// What some keys send, on every system, as in xterm. `the_keys_are_those_of_xterm_256color` has all those with a name.
 const KEYS: &[(&str, &str)] = &[
@@ -127,10 +127,14 @@ impl Story {
     /// Pastes, and again if the thread of the terminal got no time, as on a computer that runs other tests too.
     fn paste(&mut self, text: &str) {
         self.paste_once(text);
-        while self.sees(BUSY) {
-            self.screen.click("button:Dismiss");
-            self.paste_once(text);
-        }
+        self.until("the terminal answers in time", |story| {
+            let is_busy = story.sees(BUSY);
+            if is_busy {
+                story.screen.click("button:Dismiss");
+                story.paste_once(text);
+            }
+            !is_busy
+        });
     }
 
     fn paste_once(&mut self, text: &str) {
@@ -397,7 +401,8 @@ fn a_program_that_asks_gets_a_paste_with_marks_and_no_control_characters() {
     let count = story.inputs(id).len();
     story.paste("\x1b");
     assert_eq!(story.inputs(id).len(), count);
-    assert!(story.sees("notice:bash did not get the text. It has only control characters."));
+    assert!(story.sees("question:bash did not get the text.") && story.sees("detail:It has only control characters."));
+    story.screen.press_button();
     story.paste("first\nsecond");
     story.screen.type_text("x");
     assert_eq!(story.inputs(id)[count..], ["\x1b[200~first\rsecond\x1b[201~", "x"]);
@@ -480,7 +485,7 @@ fn a_key_after_a_paste_meets_the_question() {
     assert_eq!(story.typed(id), "echo early > before");
 }
 
-/// Without its marks, Vim would take the text for commands, also a text without a line break.
+/// Without its marks, Vim would take the text for commands, also a text without a line break. And Enter would run what stands there without it.
 #[test]
 fn a_terminal_that_is_too_busy_to_know_the_marks_gets_nothing() {
     let (mut story, id) = Story::with_shell();
@@ -495,9 +500,11 @@ fn a_terminal_that_is_too_busy_to_know_the_marks_gets_nothing() {
             story.paste_once(text);
         }
         assert!(story.sees(BUSY) && !story.sees("button:Paste"), "{text:?}");
-        story.screen.click("button:Dismiss");
+        story.screen.press_button();
+        assert!(!story.sees(BUSY));
     }
-    assert_eq!(story.typed(id), "");
+    story.screen.type_text("x");
+    assert_eq!(story.typed(id), "x", "only now the terminal has the keyboard again");
 }
 
 /// The question would take the keyboard, and what is composed would be lost.
@@ -540,16 +547,19 @@ fn a_question_that_loses_its_place_to_another_is_told() {
 #[test]
 fn a_paste_that_cannot_arrive_is_told() {
     let (mut story, id) = Story::with_shell();
-    let refused = "notice:bash did not get the text. It is longer than a megabyte.";
+    let refused = "detail:It is longer than a megabyte.";
     let most = "x".repeat(MOST_TERMINAL_INPUT);
     story.paste(&most);
     assert!(story.inputs(id) == [&*most] && !story.sees(refused));
     story.paste(&(most.clone() + "x"));
-    assert!(story.sees(refused) && story.inputs(id).len() == 1);
+    assert!(story.sees(refused));
+    story.screen.press_button();
+    assert!(!story.sees(refused) && story.inputs(id).len() == 1, "Enter runs nothing");
     story.print(id, "\x1b[?2004h");
     story.paste(&most[12..]);
     assert_eq!(story.inputs(id).pop().unwrap().len(), MOST_TERMINAL_INPUT);
     story.paste(&most[11..]);
+    story.screen.press_button();
     assert_eq!(story.inputs(id).len(), 2);
 
     story.screen.press_exactly("ctrl-shift-t");
