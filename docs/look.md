@@ -175,6 +175,22 @@ There are three themes, each dark and light:
 - The highlighter keeps what kind of code each piece is, not its colour. Otherwise a change of theme would leave the old colours in place.
 - Known limit: on Linux and Windows the title bar of the system keeps the colours of the desktop, also if the user chose another mode.
 
+**The terminal** comes in phase 2. Its colours are ready in each theme:
+
+| Number | Colour |
+| --- | --- |
+| 0 to 7 | Faint text, error, added, warning, modified, magenta, cyan, text. Only magenta and cyan are there for the terminal alone |
+| 8 to 15 | The same, a quarter of the way to the colour of the caret, so they stand out more |
+| 16 to 255 | The usual cube of colours and the greys, the same in every theme |
+
+- Letters and background without a colour of their own have those of the text.
+- If a program puts letters on a colour and the theme has chosen one of the two, the contrast is at least 4.5 or the letters change: to the background of the theme
+  or the colour of its caret, whichever can be read better. On a few colours from 16 on, the better one has only about 4.
+  The first 16 are about equally bright, so on each other the letters always change: there, all of them have one colour.
+- Colours from 16 on and exact ones stay as the program wants them, on each other and on the background of the theme.
+- Dim letters go up to a third of the way to what is behind them, and those of the theme only as far as they are easy to read. Reverse swaps the two colours.
+- Bold letters have the same colour in Geist Mono Bold, because on plain text a stronger colour could not be seen. Code is never bold.
+
 Code is shown in Geist Mono Regular, which is part of the program under its own licence (OFL 1.1). That licence is in the repository and in every release package. Size 13, lines 22 high. Its ligatures are switched off (`calt` and `liga`): they draw `!=` as one sign,
 so that columns do not line up and the caret has no place inside. Characters that it lacks, such as most of Greek, come from a font of the system.
 On Linux, emoji and signs that the font of the text lacks, such as `⚠` and `❄`, come from Noto Emoji first, which is also part of the program. That holds for the whole window. They have
