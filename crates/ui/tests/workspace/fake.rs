@@ -62,6 +62,10 @@ pub struct State {
     pub git_waits: bool,
     /// The numbers of the requests for all files, if the test answers them itself.
     pub walks: Option<Vec<u64>>,
+    /// What runs in the terminals beside the shells.
+    pub programs: Vec<(u64, String)>,
+    /// Lets the question for these programs wait for ever.
+    pub is_stuck: bool,
 }
 
 #[derive(Clone, Default)]
@@ -188,7 +192,7 @@ impl Fake {
     pub fn take_messages(&self) -> bool {
         const LAST: ToBackend = ToBackend::Close { path: String::new() };
         let mut state = self.state();
-        let State { running: Some(running), disk, walks, .. } = &mut *state else { return false };
+        let State { running: Some(running), disk, walks, programs, is_stuck, .. } = &mut *state else { return false };
         // `next` waits if there is nothing, so this makes sure that there is something.
         running.outbox.push(LAST);
         let mut received = Vec::new();
@@ -212,6 +216,11 @@ impl Fake {
                     running.git_work.push_back((*id, request.clone()));
                 } else if matches!(body, Request::StartTerminal { .. }) {
                     // The test answers, see `respond`.
+                } else if let Request::Running { terminals } = body {
+                    let programs = programs.iter().filter(|(terminal, _)| terminals.contains(terminal)).cloned();
+                    let result = Ok(Response::Running { programs: programs.collect() });
+                    let answer = ToUi::Response { id: *id, result };
+                    running.from_watcher.extend((!*is_stuck).then_some(answer));
                 } else if *body == Request::StopCommit {
                     let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {

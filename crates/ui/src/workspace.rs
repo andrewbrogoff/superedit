@@ -32,7 +32,7 @@ use crate::rename::LastRename;
 use crate::staging::Difference;
 use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
-use crate::terminal_panel::TerminalPanel;
+use crate::terminal_panel::{Ending, TerminalPanel};
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
@@ -527,7 +527,7 @@ impl Workspace {
         is_listed && self.editor().is_none_or(|editor| editor.read(cx).is_coloured())
     }
 
-    fn unsaved(&self, cx: &Context<Self>) -> Vec<Entity<Editor>> {
+    pub(crate) fn unsaved(&self, cx: &Context<Self>) -> Vec<Entity<Editor>> {
         self.editors.iter().filter(|editor| editor.read(cx).document.is_unsaved()).cloned().collect()
     }
 }
@@ -1003,11 +1003,11 @@ impl Workspace {
         false
     }
 
-    /// The same, when nothing else is in the way than texts that are not saved.
-    fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The same, when nothing else is in the way than texts that are not saved, and after them programs in terminals.
+    pub(crate) fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = self.unsaved(cx);
         if unsaved.is_empty() {
-            return true;
+            return self.may_end(Ending::Window { discards: false }, window, cx);
         }
         // As for a single tab.
         if unsaved.iter().all(|editor| self.is_being_saved(editor, cx)) && !self.quitting {
@@ -1025,12 +1025,7 @@ impl Workspace {
                 workspace.quitting = true;
                 workspace.save_and_quit(window, cx);
             }
-            1 => {
-                for editor in workspace.unsaved(cx) {
-                    editor.update(cx, |editor, _| editor.document.discard());
-                }
-                window.remove_window();
-            }
+            1 => workspace.end(Ending::Window { discards: true }, window, cx),
             _ => workspace.stop_closing(),
         });
         false
@@ -1040,7 +1035,7 @@ impl Workspace {
     fn save_and_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.unsaved(cx).first() {
             Some(editor) => self.save(editor, window, cx),
-            None => window.remove_window(),
+            None => self.end(Ending::Window { discards: false }, window, cx),
         }
     }
 
@@ -1059,6 +1054,7 @@ impl Workspace {
     pub(crate) fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;
+        self.terminals.check = None;
     }
 }
 

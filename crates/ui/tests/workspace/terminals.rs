@@ -17,7 +17,7 @@ const TEXT: &str = "text";
 /// Longer than this only takes something that hangs.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-fn started() -> Result<Response, Failure> {
+pub fn started() -> Result<Response, Failure> {
     Ok(Response::TerminalStarted { shell: "/usr/bin/bash".into() })
 }
 
@@ -52,6 +52,12 @@ impl Story {
         self.fake.respond(id, result);
         self.screen.cx.run_until_parked();
         id
+    }
+
+    /// Closes a tab in which only the shell runs.
+    fn close(&mut self, name: &str) {
+        self.screen.click(&format!("button:Close {name}"));
+        self.fake.work(&mut self.screen);
     }
 
     fn say(&mut self, event: Event) {
@@ -184,17 +190,18 @@ fn each_tab_has_its_own_shell_and_name() {
     story.screen.press("ctrl-shift-tab ctrl-shift-tab").type_text("3").click("terminal behind:bash 2").type_text("2");
     assert_eq!([first, second, third].map(|id| story.typed(id)), ["1", "22", "33"]);
 
-    story.screen.click("button:Close bash 2");
+    story.close("bash 2");
     assert!(!story.sees("terminal behind:bash 2") && story.sees("terminal front:bash 3"));
     assert!(story.fake.told(second).contains(&TerminalAction::Stop));
-    story.screen.click("button:Close bash").type_text("3");
+    story.close("bash");
+    story.screen.type_text("3");
     assert_eq!(story.typed(third), "333", "the tab in front stays there");
     story.screen.click("button:New terminal");
     story.answer(started());
     assert!(story.sees("terminal front:bash"), "the name is free again");
-    story.screen.click("button:Close bash");
+    story.close("bash");
     assert!(story.sees("terminal front:bash 3"), "the one beside it comes to the front");
-    story.screen.click("button:Close bash 3");
+    story.close("bash 3");
     assert!(!story.sees("lower panel"));
     story.screen.type_text("1").shows("1text");
 }

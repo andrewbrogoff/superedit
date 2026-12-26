@@ -6,6 +6,7 @@ use std::io::Write;
 use std::{env, fs};
 
 /// Runs a command, and goes on once its output can be read in the window. Then the shell ends, and the window says how.
+/// After that, tabs and the window close, and the window asks only if that ends a program.
 pub fn user() {
     let mut test = roles::report("interface");
     let folder = env::current_dir().unwrap();
@@ -20,18 +21,45 @@ pub fn user() {
     screen.type_text("exit 3").press("enter");
     until(&mut screen, |screen| screen.sees("terminal says:Ended with exit code 3"));
     assert!(shown(&mut screen, "42 in project"), "the last picture stays");
+
+    // The shell has started a helper before the first key, as some prompts do. Nobody is asked about that one.
+    screen.press("ctrl-shift-t");
+    until(&mut screen, |screen| screen.sees("terminal front:sh 2"));
+    screen.type_text("jobs").press("enter");
+    until(&mut screen, |screen| shown(screen, "sleep 1000"));
+    screen.click("button:Close sh 2");
+    until(&mut screen, |screen| !screen.sees("terminal front:sh 2"));
+
+    screen.click("button:Start again");
+    until(&mut screen, |screen| !screen.sees("button:Start again") && screen.sees("terminal front:sh"));
+    until(&mut screen, |screen| !screen.sees("terminal says:The shell is starting…"));
+    let echoes = |screen: &mut Screen, text: &str| {
+        screen.type_text(text).press("enter");
+        until(screen, |screen| shown(screen, &format!("{text}\n{text}")));
+    };
+    screen.type_text("cat").press("enter");
+    echoes(&mut screen, "one");
+    screen.click("button:Close sh");
+    until(&mut screen, |screen| screen.sees("question:End cat in sh?"));
+    screen.click("button:Cancel");
+    echoes(&mut screen, "two");
+    assert!(!screen.cx.simulate_close());
+    until(&mut screen, |screen| screen.sees("question:End cat in sh?"));
+    screen.click("button:End");
+    assert!(!screen.is_open());
     writeln!(test, "1").unwrap();
-    screen.kill();
     ::superedit::finish_cleanup();
 }
 
 pub fn test() {
     let folder = empty_folder("shell").join("project");
     fs::create_dir(&folder).unwrap();
+    let settings = folder.with_file_name("settings");
+    fs::write(&settings, "sleep 1000 &\n").unwrap();
     let mut superedit = Superedit::prepare();
     superedit.run_with("user of a shell", &folder, "", |command| {
-        // Nothing of the person who runs the tests: neither their shell nor its settings.
-        command.env("SHELL", "/bin/sh").env("HOME", &folder).env_remove("ENV");
+        // Nothing of the person who runs the tests: neither their shell nor its settings. `sh` reads ENV.
+        command.env("SHELL", "/bin/sh").env("HOME", &folder).env("ENV", &settings);
     });
     superedit.meet("interface").wait_for_number(1);
     superedit.meet("backend").wait_until_gone();

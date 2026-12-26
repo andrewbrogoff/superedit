@@ -4,6 +4,7 @@
 //! starts only when the user asks for one, so after the end of the backend each tab waits for that.
 
 mod drawing;
+mod ending;
 mod typing;
 
 use crate::backend::Asked;
@@ -19,6 +20,8 @@ use futures::StreamExt;
 use gpui::{Context, Div, FocusHandle, FontWeight, Global, Role, Stateful, Task, Window, div, prelude::*, px, rgb};
 use protocol::{Failure, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::path::Path;
+
+pub(crate) use ending::Ending;
 
 const MOST_TABS: usize = 8;
 
@@ -47,6 +50,8 @@ pub(crate) struct TerminalPanel {
     colours: Option<Colours>,
     /// How many UTF-16 units an input method has not committed yet.
     composing: usize,
+    /// The question to the backend what still runs, before something closes.
+    pub check: Option<(Ending, Task<()>)>,
 }
 
 struct Tab {
@@ -99,6 +104,7 @@ impl TerminalPanel {
             size: TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 22 },
             colours: None,
             composing: 0,
+            check: None,
         }
     }
 
@@ -194,7 +200,7 @@ impl Workspace {
         }
     }
 
-    fn close_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.terminals.tabs.iter().position(|tab| tab.id == id) else { return };
         self.tell_terminal(id, TerminalAction::Stop);
         self.terminals.tabs.remove(index);
@@ -286,7 +292,7 @@ impl Workspace {
         };
         let starting = is_starting.then(|| {
             let stop = button("stop starting", "Stop", cx)
-                .on_click(cx.listener(move |workspace, _, window, cx| workspace.close_terminal(id, window, cx)));
+                .on_click(cx.listener(move |workspace, _, window, cx| workspace.end(Ending::Tab(id), window, cx)));
             // It lies above the picture. If it took room from it, the shell would get another size as soon as it runs.
             note("The shell is starting…".into()).absolute().top_0().child(stop)
         });
@@ -359,7 +365,7 @@ impl Workspace {
             .px_1()
             .rounded_sm()
             .text_color(rgb(theme.faint_text))
-            .on_click(cx.listener(move |workspace, _, window, cx| workspace.close_terminal(id, window, cx)));
+            .on_click(cx.listener(move |workspace, _, window, cx| workspace.end(Ending::Tab(id), window, cx)));
         choosable(div().id(("terminal tab", id)), is_active, cx)
             .debug_selector(|| format!("terminal {}:{name}", if is_active { "front" } else { "behind" }))
             .role(Role::Tab)

@@ -15,6 +15,7 @@ mod completion;
 mod debugging;
 mod definition;
 mod differences;
+mod ending;
 mod fake;
 mod find;
 mod format;
