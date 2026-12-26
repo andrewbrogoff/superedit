@@ -459,14 +459,18 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    `compare_with_earlier` compares that with the text of the document, with the same `content` as the comparison with the file on disk, and again after each edit.
 3. "Put back" and "Put back all" reach `wished_of_earlier`, which makes the edits that came with the comparison. The document is edited as by typing.
    Ctrl+S in the tab saves the document. If the version is no longer kept when it is read, the tab says so, and the list is asked for again.
-4. "Deleted files" at the top of the panel has `list` ask for `Deleted`. `History::deleted` lists the files that are gone from the disk, with
-   the last one first. It leaves out links, and a file that only got another name: Git sees that if nothing else about the file changed
-   in the same recording, and not if its text changed too. The tab shows the last text of the chosen file as lines that are gone.
-   "Put back file" reaches `put_back_file`, which sends `PutBack`. `History::put_back` makes the missing folders and writes the file only
-   if nothing has its name, with its right to be run, and never through a link. Then the window opens the file if it is text.
    When the file of the document was read again, `file_of_earlier_was_read` closes the tab if the text can only be read by now. It also
    closes it if the backend has read the file through a link, as `File` says: the file, or a folder between the open folder and it, is
    a link by now, so the text is that of another file.
+4. "Deleted files" at the top of the panel has `list` ask for `Deleted`. `History::deleted` lists the files that are gone from the disk, with
+   the last one first. It leaves out links, and a file that only got another name: Git sees that if nothing else about the file changed
+   in the same recording, and not if its text changed too. A file whose content came under a new name in the recording in which it went
+   counts as moved there too, unless it was empty. The tab shows the last text of the chosen file as lines that are gone.
+   "Put back file" reaches `put_back_file`, which sends `PutBack`. `History::put_back` makes the missing folders and writes the file only
+   if nothing has its name, and never through a link. Git keeps only the right to run a file, so it comes back for the user alone: nobody
+   knows any more whether it was private. If it cannot be written whole, what was written is removed. A backend that is killed in that
+   moment leaves half a file. Then the window opens the file if it is text, unless the user did something else meanwhile. Then, and
+   after a refusal, a line in the window says what happened, also if the user looks at another file by then: that view stays.
 
 ## Debugging a program
 

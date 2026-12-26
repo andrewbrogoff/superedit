@@ -17,12 +17,12 @@ use crate::two_texts::{Names, content};
 use crate::workspace::Workspace;
 use gpui::{
     AnyElement, AsyncApp, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, MouseButton, Role, ScrollStrategy,
-    Stateful, Task, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, rgb, transparent_black,
+    Stateful, Task, Toggled, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, rgb, transparent_black,
     uniform_list,
 };
 use protocol::{Failure, HistoryRequest, Request, Response, Version};
 use std::time::{Duration, SystemTime};
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, path::Path, sync::Arc};
 use text::{Edit, Group};
 
 /// After this long without an answer, the panel says that it waits. The first recording of a large folder can take a minute.
@@ -88,8 +88,8 @@ pub(crate) struct Earlier {
     text: Option<Result<Arc<str>, String>>,
     /// The version of the document that the view compares it with, and for each change the edit that puts it back.
     shown: Option<(u64, Vec<Edit>)>,
-    /// Reads it, or puts the file back. It ends with the view.
-    asking: Task<()>,
+    /// Reads it. It ends with the view.
+    _reading: Task<()>,
     /// Compares it with the newest text.
     comparing: Task<()>,
 }
@@ -323,6 +323,13 @@ async fn list(workspace: WeakEntity<Workspace>, path: Option<String>, is_same_fi
     });
 }
 
+/// What the view of a file that is gone is called: the name first, because a narrow view cuts off the end.
+fn title_of_gone(inside: &str) -> String {
+    let folder = Path::new(inside).parent().filter(|folder| *folder != Path::new(""));
+    let place = folder.map(|folder| format!(" in {}", folder.display())).unwrap_or_default();
+    format!("deleted: {}{place}", name_of(Some(inside)))
+}
+
 /// Comparing an earlier version with the text, and putting it back.
 impl Workspace {
     /// Shows how a listed version differs from the text of its document, or the last text of a file that is gone, and gives the
@@ -344,7 +351,8 @@ impl Workspace {
                 let answer = ask(&workspace, request, cx).await;
                 let _ = workspace.update(cx, |workspace, cx| workspace.version_was_read(answer, cx));
             });
-            let earlier = Earlier { at, is_gone, text: None, shown: None, asking: reading, comparing: Task::ready(()) };
+            let earlier =
+                Earlier { at, is_gone, text: None, shown: None, _reading: reading, comparing: Task::ready(()) };
             let instead = if is_gone { "Reading the deleted file…" } else { "Reading the earlier version…" };
             self.replace_difference(path, Source::History(earlier), instead, window, cx);
         }
@@ -377,13 +385,14 @@ impl Workspace {
         }
         let (view, inside) = (view.clone(), self.path_inside(path));
         let compared = cx.background_spawn(async move {
-            let (mut content, edits) =
-                content(&inside, theirs.as_deref(), &mine, if is_gone { &GONE } else { &EARLIER });
-            if is_gone {
-                (content.title, content.change_button) = (format!("deleted: {inside}"), None);
-                content.whole_buttons = vec![PUT_BACK_FILE];
+            let names = if is_gone { &GONE } else { &EARLIER };
+            let (content, edits) = content(&inside, theirs.as_deref(), &mine, names);
+            if !is_gone {
+                return (content, edits);
             }
-            (content, edits)
+            // The backend puts the file back as a whole, so there is no edit to keep.
+            let (title, whole_buttons) = (title_of_gone(&inside), vec![PUT_BACK_FILE]);
+            (Content { title, change_button: None, whole_buttons, has_file: false, ..content }, vec![])
         });
         let comparing = cx.spawn(async move |workspace, cx| {
             let (content, edits) = compared.await;
@@ -419,12 +428,11 @@ impl Workspace {
     /// Does what the user wants in the view. "Put back" edits the text, for one change or for all, and nothing writes the file.
     pub(crate) fn wished_of_earlier(&mut self, path: String, wish: &Wish, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(&self.difference, Some(Difference { source: Source::History(Earlier { is_gone: true, .. }), .. })) {
-            return match wish {
-                Wish::Whole(_) => self.put_back_file(path, window, cx),
-                // As in the view of a file that Git has as deleted: the window then says that there is none.
-                Wish::Open(_) => self.open_file(path, None, window, cx),
-                _ => {}
-            };
+            // Its only button puts it back. There is no text to change, and no file to open.
+            if let Wish::Whole(_) = wish {
+                self.put_back_file(path, window, cx);
+            }
+            return;
         }
         let Some(editor) = self.wished_of_document(path, wish, window, cx) else { return };
         let Some(Difference { source: Source::History(earlier), .. }) = &self.difference else { return };
@@ -444,42 +452,60 @@ impl Workspace {
 
 /// A file that is gone.
 impl Workspace {
-    /// Chooses between the versions of the file in front and the files that are gone.
-    fn list_deleted(&mut self, of_deleted: bool, cx: &mut Context<Self>) {
+    /// Chooses between the versions of the file in front and the files that are gone. The list gets the keyboard, so that the
+    /// arrow keys and Enter go on from the button.
+    fn list_deleted(&mut self, of_deleted: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.history.of_deleted = of_deleted;
+        window.focus(&self.history.focus, cx);
         cx.notify();
     }
 
     /// Has the backend write the file in the view back to its place, and then opens it if it is text. Until the answer, the view
-    /// has no button: a second press would ask for a file that is there by then.
+    /// has no button: a second press would ask for a file that is there by then. The answer is told even if the view is gone by
+    /// then, because the file is written all the same.
     fn put_back_file(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Difference { view, source: Source::History(earlier), .. }) = &self.difference else { return };
         let (view, at, is_text) = (view.clone(), earlier.at.clone(), matches!(earlier.text, Some(Ok(_))));
-        let title = format!("deleted: {}", self.path_inside(&path));
-        let wait = Content::words(title.clone(), "Putting the file back…".into(), vec![]);
-        view.update(cx, |view, cx| view.show(wait, cx));
+        let wait = Content::words(title_of_gone(&self.path_inside(&path)), "Putting the file back…".into(), vec![]);
+        view.update(cx, |view, cx| view.show(Content { has_file: false, ..wait }, cx));
         let answer = self.request(Request::History(HistoryRequest::PutBack { at, path: path.clone() }), cx);
-        let asking = cx.spawn_in(window, async move |workspace, cx| {
+        // What an earlier try said is no longer so.
+        let name = name_of(Some(&path)).to_string();
+        let refusal = format!("{name} cannot be put back: ");
+        self.messages.retain(|message| !message.starts_with(&refusal));
+        let acts = self.acts;
+        cx.spawn_in(window, async move |workspace, cx| {
             let answer = answer.await;
-            let _ = workspace.update_in(cx, |workspace, window, cx| match answer {
-                Ok(_) => {
-                    workspace.close_difference(window, cx);
-                    if is_text {
-                        workspace.open_file(path, None, window, cx);
-                    } else {
-                        workspace.tell(format!("{} is back in its place.", name_of(Some(&path))), cx);
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                // The user may look at another file by now. That view stays as it is.
+                let is_shown = workspace.difference.as_ref().is_some_and(|open| open.view == view);
+                match answer {
+                    Ok(_) => {
+                        if is_shown {
+                            workspace.close_difference(window, cx);
+                        }
+                        // If the user went on working meanwhile, the file must not come to the front and take what is typed.
+                        if is_text && workspace.acts == acts {
+                            workspace.open_file(path, None, window, cx);
+                        } else {
+                            workspace.tell(format!("{name} is back in its place."), cx);
+                        }
+                        workspace.history.is_outdated = true;
+                    }
+                    Err(failure) => {
+                        workspace.tell(format!("{refusal}{}", explain(failure)), cx);
+                        // The text is shown again, with the button for another try.
+                        if let Some(Difference { source: Source::History(earlier), .. }) =
+                            workspace.difference.as_mut().filter(|_| is_shown)
+                        {
+                            earlier.shown = None;
+                            workspace.compare_with_earlier(cx);
+                        }
                     }
                 }
-                Err(failure) => {
-                    let instead = format!("This file cannot be put back: {}", explain(failure));
-                    let refused = Content::words(title, instead, vec![PUT_BACK_FILE]);
-                    view.update(cx, |view, cx| view.show(refused, cx));
-                }
             });
-        });
-        if let Some(Difference { source: Source::History(earlier), .. }) = &mut self.difference {
-            earlier.asking = asking;
-        }
+        })
+        .detach();
     }
 }
 
@@ -522,11 +548,8 @@ impl Workspace {
         };
         let of_deleted = self.history.of_deleted;
         // `None` stands for the files that are gone.
-        let listed = match self.why_history_is_off().filter(|_| of_deleted) {
-            Some(reason) => Err(reason),
-            None if of_deleted => Ok(None),
-            None => self.listed(cx).map(Some),
-        };
+        let listed =
+            if of_deleted && self.why_history_is_off().is_none() { Ok(None) } else { self.listed(cx).map(Some) };
         let content = match (&listed, &self.history.answer) {
             (Err(reason), _) => {
                 let trust = (self.trusted != Some(true)).then(|| {
@@ -554,9 +577,10 @@ impl Workspace {
         let which = self.why_history_is_off().is_none().then(|| {
             let which = [("This file", false), ("Deleted files", true)].map(|(name, deleted)| {
                 let list = button(name, name, cx)
-                    .on_click(cx.listener(move |workspace, _, _, cx| workspace.list_deleted(deleted, cx)));
+                    .on_click(cx.listener(move |workspace, _, window, cx| workspace.list_deleted(deleted, window, cx)));
                 // With less room around the words, both fit side by side in a panel of the first width.
-                let list = list.px_1p5().aria_selected(deleted == of_deleted);
+                let toggled = if deleted == of_deleted { Toggled::True } else { Toggled::False };
+                let list = list.px_1p5().aria_toggled(toggled);
                 list.when(deleted != of_deleted, |list| list.bg(transparent_black()).border_color(transparent_black()))
             });
             div().flex_none().flex().flex_wrap().gap_1().px_2().pt_1().children(which)
@@ -605,14 +629,22 @@ impl Workspace {
         let is_chosen = self.history.chosen.as_ref() == Some(key);
         let has_keyboard = is_chosen && self.history.focus.is_focused(window);
         let when = ago(version.time, now);
-        // A file that is gone shows its name, and when it went at the right.
+        let faint = rgb(theme(cx).faint_text);
         let gone = self.history.of_deleted.then(|| self.path_inside(&version.path));
         let (kind, shown, label) = match &gone {
             Some(file) => ("deleted", file.clone(), format!("{file}, deleted {when}")),
             None => ("version", when.clone(), format!("Version of {when}")),
         };
         let name = format!("{}:{shown}", if has_keyboard { "keyboard" } else { kind });
-        let went = gone.map(|_| div().flex_none().px_1().text_color(rgb(theme(cx).faint_text)).child(when));
+        // A file that is gone shows its name, then its folder, which makes room first, and when it went at the right.
+        let place = gone.clone().map(|inside| {
+            let folder = Path::new(&inside).parent().map_or(String::new(), |folder| folder.display().to_string());
+            let file = div().min_w_0().truncate().child(name_of(Some(&version.path)).to_owned());
+            let folder = div().flex_1().min_w_0().truncate().text_color(faint).child(folder);
+            let went = div().flex_none().px_1().text_color(faint).child(when.clone());
+            vec![div().flex_1().min_w_0().flex().gap_2().child(file).child(folder), went]
+        });
+        let shown = || vec![div().flex_1().min_w_0().truncate().child(when.clone())];
         let (pressed, clicked) = (key.clone(), key.clone());
         // The key names the line, so that a click counts only for the version that was under the mouse when the button went down.
         let row = choosable(div().id(ElementId::Name(key.clone().into())), is_chosen, cx)
@@ -630,8 +662,8 @@ impl Workspace {
             .border_color(transparent_black())
             .cursor_pointer()
             .when(has_keyboard, |row| row.border_color(rgb(theme(cx).accent)))
-            .child(div().flex_1().min_w_0().truncate().child(shown))
-            .children(went)
+            .children(place.unwrap_or_else(shown))
+            .when_some(gone, |row, inside| row.tooltip(move |_, cx| tooltip(inside.clone(), cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workspace, event, _, _| workspace.history.double_click.press(&pressed, event)),

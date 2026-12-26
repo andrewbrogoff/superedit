@@ -309,5 +309,6 @@ fn content(
     // For what is staged, the file can hold newer changes. Then `rows` does without it.
     let rows = rows(&hunks, &title, file.as_deref().ok());
     let sides = ["old", "new"];
-    Content { title, rows, instead: too_much(), change_button: Some(change), whole_buttons: vec![whole], sides }
+    let (change_button, whole_buttons) = (Some(change), vec![whole]);
+    Content { title, rows, instead: too_much(), change_button, whole_buttons, sides, has_file: true }
 }

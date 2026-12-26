@@ -580,27 +580,38 @@ fn files_that_are_gone_are_listed_shown_and_put_back() {
     assert!(screen.place("deleted:also.rs").unwrap().y < screen.place("deleted:picture").unwrap().y, "the last first");
     let rows = hears(&mut screen, "ListBoxOption");
     assert_eq!(rows[2]["label"], "picture, deleted 1 day ago");
+    let is_on = |name: &str| {
+        hears(&mut screen, "Button").iter().any(|button| button["label"] == name && button["toggled"] == "True")
+    };
+    assert_eq!(["This file", "Deleted files"].map(is_on), [false, true]);
+    // The whole path is there for whoever asks, because a narrow panel shows the name and cuts off the folder.
+    let place = screen.place(&format!("deleted:{deep}")).unwrap();
+    screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+    screen.wait(600);
+    sees(&mut screen, &[&format!("tooltip:{deep}")]);
     // Two of them went in the same recording, and still each is a line of its own.
     screen.press("down down");
     sees(&mut screen, &[&format!("keyboard:{deep}"), "deleted:also.rs"]);
     screen.press("enter");
     fake.work(&mut screen);
-    let title = format!("compared:deleted: {deep}");
-    sees(&mut screen, &["front:gone.rs (deleted)", &title, "row:deleted line 1: last", "button:Put back file"]);
-    sees_none(&mut screen, &["button:Put back", "button:Put back all"]);
+    let title = "compared:deleted: gone.rs in deep";
+    sees(&mut screen, &["front:gone.rs (deleted)", title, "row:deleted line 1: last", "button:Put back file"]);
+    // There is no file to open, and no text to put a change into.
+    sees_none(&mut screen, &["button:Put back", "button:Put back all", "button:Open file"]);
 
     // Until the backend has answered, a second press has nothing to hit.
     fake.state().history_waits = true;
     screen.click("button:Put back file");
     fake.work(&mut screen);
     sees(&mut screen, &["instead:Putting the file back…"]);
-    sees_none(&mut screen, &["button:Put back file"]);
+    sees_none(&mut screen, &["button:Put back file", "button:Open file"]);
     fake.state().history_waits = false;
     fake.work(&mut screen);
     sees(&mut screen, &["front:gone.rs"]);
     sees_none(&mut screen, &["behind:gone.rs (deleted)"]);
     assert_eq!((screen.texts(), fake.read("deep/gone.rs")), (vec!["last\n".to_owned()], Some("last\n".into())));
-    record(&fake, &mut screen);
+    // It leaves the list by itself, and not only with the next recording.
+    settle(&fake, &mut screen);
     sees(&mut screen, &["deleted:also.rs"]);
     sees_none(&mut screen, &[&format!("deleted:{deep}")]);
 
@@ -619,6 +630,12 @@ fn files_that_are_gone_are_listed_shown_and_put_back() {
 #[test]
 fn a_file_whose_tab_is_still_open_is_put_back_under_it() {
     let (fake, mut screen) = open(&KEPT);
+    // The tab compares its text with the last version first. That is the same recording, and still another view.
+    fake.write("a.rs", Some("other"));
+    settle(&fake, &mut screen);
+    screen.double_click("version:5 min ago");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs (earlier)"]);
     fake.write("a.rs", None);
     fake.work(&mut screen);
     screen.click("button:Deleted files");
@@ -634,20 +651,81 @@ fn a_file_whose_tab_is_still_open_is_put_back_under_it() {
     screen.check_keyboard();
 }
 
+/// The button gives the keyboard to the list. Otherwise Enter would press the button again and open nothing.
+#[test]
+fn the_keyboard_alone_lists_the_deleted_files_and_shows_one() {
+    let (fake, mut screen) = with_deleted();
+    screen.press("tab").press_button();
+    fake.work(&mut screen);
+    sees(&mut screen, &["history says:Open a file to see its earlier versions."]);
+    screen.press("tab tab").press_button();
+    fake.work(&mut screen);
+    screen.press("down enter");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:also.rs (deleted)", "row:deleted line 1: also"]);
+    screen.check_keyboard();
+}
+
+/// The answer can take long. What the user types meanwhile belongs to the file that it was typed in.
+#[test]
+fn a_file_that_comes_back_late_does_not_take_the_keyboard() {
+    let (fake, mut screen) = with_deleted();
+    screen.press("alt-1").double_click("tree:a.rs");
+    fake.work(&mut screen);
+    screen.press("alt-9").double_click("deleted:also.rs");
+    fake.work(&mut screen);
+    fake.state().history_waits = true;
+    screen.click("button:Put back file");
+    fake.work(&mut screen);
+    screen.click("tab:a.rs").type_text("mine ");
+    fake.state().history_waits = false;
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs", "notice:also.rs is back in its place."]);
+    sees_none(&mut screen, &["behind:also.rs (deleted)", "behind:also.rs"]);
+    assert_eq!((screen.texts(), fake.read("also.rs")), (vec![format!("mine {NOW}")], Some("also\n".into())));
+}
+
+/// The file is written whatever the user looks at meanwhile, so the answer is told beside the other view, which stays.
+#[test]
+fn a_file_that_comes_back_behind_another_view_is_told() {
+    let (fake, mut screen) = with_deleted();
+    screen.double_click("deleted:also.rs");
+    fake.work(&mut screen);
+    fake.state().history_waits = true;
+    screen.click("button:Put back file");
+    fake.work(&mut screen);
+    screen.double_click("deleted:picture");
+    fake.state().history_waits = false;
+    fake.work(&mut screen);
+    sees(&mut screen, &["notice:also.rs is back in its place.", "front:picture (deleted)", "button:Put back file"]);
+    settle(&fake, &mut screen);
+    sees_none(&mut screen, &["deleted:also.rs"]);
+    assert_eq!(fake.read("also.rs"), Some("also\n".into()));
+}
+
+/// The choice stays when another folder is opened, and nothing of that one is asked for or shown without trust.
+#[test]
+fn deleted_files_are_not_listed_without_trust() {
+    let (fake, mut screen) = with_deleted();
+    screen.open_folder(std::path::Path::new(FOLDER).join("deep"));
+    screen.click("button:Do not trust").press("alt-9");
+    fake.work(&mut screen);
+    sees(&mut screen, &["history says:The local history is off until you trust this folder.", "button:Trust…"]);
+    sees_none(&mut screen, &["deleted:also.rs", "button:Deleted files", "button:This file"]);
+}
+
 #[test]
 fn a_file_is_not_put_back_over_what_has_its_name_by_now() {
     let (fake, mut screen) = with_deleted();
     screen.double_click("deleted:also.rs");
     fake.work(&mut screen);
-    // "Open file" says that there is none, as in the view of a file that Git has as deleted.
-    screen.click("button:Open file");
-    fake.work(&mut screen);
-    sees(&mut screen, &["front:also.rs (deleted)"]);
     fake.write("also.rs", Some("newer"));
     fake.work(&mut screen);
     screen.click("button:Put back file");
     fake.work(&mut screen);
-    sees(&mut screen, &["instead:This file cannot be put back: something has its name by now", "button:Put back file"]);
+    // Its text can still be read, and there can be another try.
+    let refusal = "notice:also.rs cannot be put back: something has its name by now";
+    sees(&mut screen, &[refusal, "front:also.rs (deleted)", "row:deleted line 1: also", "button:Put back file"]);
     assert_eq!(fake.read("also.rs").unwrap(), "newer");
 
     // The other list is one click away, and each says so if it is empty.
@@ -660,6 +738,14 @@ fn a_file_is_not_put_back_over_what_has_its_name_by_now() {
     screen.click("button:Deleted files");
     fake.work(&mut screen);
     sees(&mut screen, &["history says:No file that was deleted in this folder is kept."]);
+
+    // What the first try said goes with the next one.
+    fake.write("also.rs", None);
+    fake.work(&mut screen);
+    screen.click("button:Put back file");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:also.rs"]);
+    sees_none(&mut screen, &[refusal]);
 }
 
 #[test]

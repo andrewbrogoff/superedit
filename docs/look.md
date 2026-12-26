@@ -36,7 +36,11 @@ From top to bottom:
   A link has no list: the panel names the file that it leads to, which is the one to open. A comparison closes when its file becomes a link.
   "This file" and "Deleted files" at the top choose the list. The second names the files that are gone from the folder, the last one first,
   each with when it went. Enter or two clicks show the last text of one, and "Put back file" writes it to its place, also if it is no text.
-  Nothing is written over: if something has the name by now, the tab says so. A file that only got another name is not listed.
+  Each line shows the name of the file first and its folder after it, and the whole path when the mouse rests there.
+  Nothing is written over: if something has the name by now, a line in the window says so, and the tab keeps the text.
+  The file opens when it is back. If the user went on to something else meanwhile, a line says that it is back, and nothing moves.
+  A file that only got another name is not listed. A file comes back for the user alone, with its right to be run:
+  who else could read it before is not kept.
   The foot says in one or two lines that the copies are kept on this computer for 30 days, and how much room they take. They take at most 1 GB: then the
   oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
   the mouse rests on it.

@@ -230,6 +230,7 @@ pub(crate) fn content(path: &str, theirs: Result<&str, &String>, mine: &str, nam
         change_button: Some(names.change_button),
         whole_buttons: names.whole_buttons.to_vec(),
         sides: [names.side, "your"],
+        has_file: true,
     };
     (content, edits)
 }
