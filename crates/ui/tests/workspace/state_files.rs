@@ -27,6 +27,13 @@ fn open(state_dir: &Path) -> Screen {
     fake.open(state_dir)
 }
 
+/// Trusts a folder, and returns what the file about that holds.
+fn trust(state_dir: &Path) -> String {
+    let _screen = open(state_dir);
+    wait_for_file(&state_dir.join(TRUSTED), "true");
+    fs::read_to_string(state_dir.join(TRUSTED)).unwrap()
+}
+
 /// Another window is writing for as long as the user types, and the last letters come just before the window closes.
 #[test]
 fn typing_does_not_wait_for_the_state_folder_but_the_end_of_the_window_does() {
@@ -50,8 +57,7 @@ fn typing_does_not_wait_for_the_state_folder_but_the_end_of_the_window_does() {
 #[test]
 fn a_write_that_fails_leaves_the_old_answers() {
     let state_dir = empty_folder("state-files");
-    open(&state_dir).kill();
-    let before = fs::read_to_string(state_dir.join(TRUSTED)).unwrap();
+    let before = trust(&state_dir);
     fs::create_dir(state_dir.join(format!("{TRUSTED}.new"))).unwrap();
     let mut screen = Screen::open(Fake::default().connect(), &state_dir, &path("other"));
     screen.click("button:Trust").wait_until_sees("button:Dismiss", true);
@@ -73,9 +79,8 @@ mod permissions {
     #[test]
     fn a_file_that_cannot_be_read_is_not_replaced() {
         let state_dir = empty_folder("state-files");
-        open(&state_dir).kill();
+        let before = trust(&state_dir);
         let file = state_dir.join(TRUSTED);
-        let before = fs::read_to_string(&file).unwrap();
         set_mode(&file, 0o000);
         let mut screen = Screen::open(Fake::default().connect(), &state_dir, &path("other"));
         screen.click("button:Trust").wait_until_sees("button:Dismiss", true);
@@ -90,7 +95,8 @@ mod permissions {
         let mut screen = open(&state_dir);
         screen.press("ctrl-k").type_text("a");
         wait_for_file(&state_dir.join(MESSAGES), "\"a\"");
-        File::create(state_dir.join(format!("{MESSAGES}.new"))).unwrap();
+        let new = state_dir.join(format!("{MESSAGES}.new")); // With it, only the change of the name is blocked.
+        File::create(&new).unwrap();
         set_mode(&state_dir, 0o555);
         screen.type_text("b");
         thread::sleep(Duration::from_millis(300));
@@ -99,6 +105,7 @@ mod permissions {
         wait_for_file(&state_dir.join(MESSAGES), "\"ab\"");
 
         // If it stays blocked, the user hears of it.
+        File::create(&new).unwrap();
         set_mode(&state_dir, 0o555);
         screen.type_text("c").wait_until_sees("button:Dismiss", true);
         set_mode(&state_dir, 0o755);
