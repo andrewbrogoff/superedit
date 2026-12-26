@@ -5,9 +5,10 @@
 //! closer together than ours, so they are drawn here.
 
 use super::Tab;
+use super::mouse::follow_mouse;
 use crate::drawing::plain_line;
 use crate::line::column_width;
-use crate::terminal::{Cursor, CursorShape, Picture, Run, Style, possible};
+use crate::terminal::{Cursor, CursorShape, Picture, Place, Run, Style, possible};
 use crate::theme::{CellColour, cell_colours, theme};
 use crate::workspace::Workspace;
 use gpui::{
@@ -26,6 +27,10 @@ pub(super) const ROW: Pixels = px(22.0);
 const MARGIN: Pixels = px(18.0);
 const UPPER_MARGIN: Pixels = px(4.0);
 
+/// How wide the scrollbar is. It stands in the margin.
+const THUMB: Pixels = px(6.0);
+const LEAST_THUMB: Pixels = px(24.0);
+
 impl Workspace {
     pub(super) fn draw_terminal(
         &self,
@@ -42,15 +47,15 @@ impl Workspace {
         let (is_over, takes_keys) = (tab.terminal.end().is_some(), self.terminals.takes_keys(window));
         canvas(
             move |bounds, window, cx| {
-                let cell = size(column_width(window), ROW);
-                let grid = Grid { origin: bounds.origin + point(MARGIN, UPPER_MARGIN), cell };
+                let grid = Grid { area: bounds, cell: size(column_width(window), ROW) };
                 workspace.update(cx, |workspace, _| {
-                    workspace.fit_terminal(bounds, cell);
+                    workspace.fit_terminal(grid);
                     workspace.terminals.input_place = grid.cells(cursor.row, input_column, 1);
                 });
                 grid
             },
             move |bounds, grid, window, cx| {
+                follow_mouse(&painted, window);
                 if takes_keys {
                     window.handle_input(&focus, ElementInputHandler::new(bounds, painted), cx);
                 }
@@ -61,6 +66,9 @@ impl Workspace {
                     } else if !is_over {
                         grid.paint_cursor(&picture, cursor, takes_keys, window, cx);
                     }
+                    if let Some(thumb) = grid.thumb(&picture) {
+                        window.paint_quad(fill(thumb, rgb(theme(cx).line_number)).corner_radii(THUMB / 2.0));
+                    }
                 });
             },
         )
@@ -68,30 +76,55 @@ impl Workspace {
     }
 
     /// Tells the terminal in front how many whole cells there is room for.
-    fn fit_terminal(&mut self, bounds: Bounds<Pixels>, cell: gpui::Size<Pixels>) {
+    fn fit_terminal(&mut self, grid: Grid) {
         let count = |room: Pixels, each: Pixels| (room / each) as u16;
         // The notice of an ended shell can leave no room for a single row. The backend starts nothing in that.
         let size = possible(TerminalSize {
-            columns: count(bounds.size.width - MARGIN * 2.0, cell.width),
-            rows: count(bounds.size.height - UPPER_MARGIN, cell.height),
-            cell_width: f32::from(cell.width).round() as u16,
-            cell_height: f32::from(cell.height) as u16,
+            columns: count(grid.area.size.width - MARGIN * 2.0, grid.cell.width),
+            rows: count(grid.area.size.height - UPPER_MARGIN, grid.cell.height),
+            cell_width: f32::from(grid.cell.width).round() as u16,
+            cell_height: f32::from(grid.cell.height) as u16,
         });
         self.terminals.size = size;
+        self.terminals.grid = grid;
         self.terminals.tabs[self.terminals.active].terminal.resize(size);
     }
 }
 
 /// Where the cells are.
-struct Grid {
-    origin: Point<Pixels>,
+#[derive(Clone, Copy, Default)]
+pub(super) struct Grid {
+    /// All that belongs to the terminal, with the room around the cells.
+    pub area: Bounds<Pixels>,
     cell: gpui::Size<Pixels>,
 }
 
 impl Grid {
+    fn origin(&self) -> Point<Pixels> {
+        self.area.origin + point(MARGIN, UPPER_MARGIN)
+    }
+
+    /// The nearest cell to the mouse.
+    pub fn place_at(&self, pointer: Point<Pixels>) -> Place {
+        let from = pointer - self.origin();
+        let column = (from.x / self.cell.width).max(0.0);
+        // Rounding down is meant, also at the edges.
+        Place { row: (from.y / self.cell.height) as usize, column: column as usize, is_right: column.fract() >= 0.5 }
+    }
+
+    /// The part of the scrollbar that stands for the rows in view, if there are others.
+    pub fn thumb(&self, picture: &Picture) -> Option<Bounds<Pixels>> {
+        let (rows, history) = (picture.rows.len() as f32, picture.history as f32);
+        let height = self.area.size.height;
+        let length = (height * (rows / (rows + history))).max(LEAST_THUMB).min(height);
+        let top = (height - length) * (1.0 - picture.back as f32 / history);
+        let corner = self.area.top_right() + point(-THUMB - px(4.0), top);
+        (picture.history > 0).then_some(Bounds::new(corner, size(THUMB, length)))
+    }
+
     fn cells(&self, row: usize, column: usize, count: usize) -> Bounds<Pixels> {
         let corner = |row: usize, column: usize| {
-            self.origin + point(self.cell.width * column as f32, self.cell.height * row as f32)
+            self.origin() + point(self.cell.width * column as f32, self.cell.height * row as f32)
         };
         Bounds::from_corners(corner(row, column), corner(row + 1, column + count))
     }
@@ -186,6 +219,7 @@ fn composed(text: &str, picture: &Picture) -> Vec<Run> {
         dim: false,
         reverse: false,
         underline: true,
+        selected: false,
     };
     let runs = text.graphemes(true).map(|sign| Run { column: 0, text: sign.into(), is_wide: false, style });
     let runs: Vec<_> = runs.collect();
@@ -200,14 +234,17 @@ fn composed(text: &str, picture: &Picture) -> Vec<Run> {
 }
 
 fn colours(style: Style, is_shape: bool, cx: &App) -> (u32, u32) {
-    let Style { letters, behind, dim, reverse, .. } = style;
+    let Style { letters, behind, dim, reverse, selected, .. } = style;
+    if selected {
+        return (theme(cx).text, theme(cx).selection);
+    }
     cell_colours(letters, behind, dim, reverse, is_shape, cx)
 }
 
-/// The rows as plain text, for a screen reader.
+/// The rows as plain text, for a screen reader. Nobody needs to hear the empty cells at the end, which a selection can have.
 pub(super) fn text_of(picture: &Picture) -> String {
     let rows = picture.rows.iter().map(|runs| runs.iter().map(|run| run.text.as_str()).collect::<String>());
-    rows.collect::<Vec<_>>().join("\n").trim_end().into()
+    rows.map(|row| row.trim_end().to_string()).collect::<Vec<_>>().join("\n").trim_end().into()
 }
 
 /// How many cells a run fills.

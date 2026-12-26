@@ -5,7 +5,7 @@
 
 use super::Tab;
 use crate::keys::is_in_alt_code;
-use crate::terminal::TermMode;
+use crate::terminal::{Scroll, TermMode};
 use crate::workspace::Workspace;
 use gpui::{
     Bounds, Context, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, OperatingSystem, Pixels, Point,
@@ -89,6 +89,9 @@ fn with_control(sign: &str) -> Option<char> {
 
 impl Workspace {
     pub(super) fn press_in_terminal(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_with_key(&event.keystroke) {
+            return cx.stop_propagation();
+        }
         // With AltGr or a number on the pad, Windows makes a character.
         let is_text = event.prefer_character_input || is_in_alt_code(cx);
         if is_text || !self.terminals.takes_keys(window) {
@@ -126,6 +129,9 @@ impl Workspace {
 
     pub(super) fn type_in_terminal(&mut self, id: u64, text: String) {
         self.keep_terminal(id);
+        if let Some(tab) = self.terminals.find(id) {
+            tab.terminal.change(|screen| screen.scroll(Scroll::Bottom)); // The user wants to see what comes of it.
+        }
         self.tell_terminal(id, TerminalAction::Input(text.into()));
     }
 }
@@ -158,6 +164,7 @@ impl EntityInputHandler for Workspace {
     ) {
         self.user_acted();
         self.terminals.composing = text.into();
+        self.change_front(|screen| screen.scroll(Scroll::Bottom));
         cx.notify();
     }
 

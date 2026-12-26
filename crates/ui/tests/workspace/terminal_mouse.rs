@@ -1,0 +1,281 @@
+//! Scrolling back in a terminal, and selecting and copying its text, with the wheel, the mouse and the keys. The backend is not real.
+
+use crate::terminals::{Story, started};
+use gpui::{ClipboardItem, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, point, px};
+use protocol::Event;
+use std::ops::RangeInclusive;
+
+/// The size of a cell in these tests.
+const CELL: gpui::Size<Pixels> = gpui::size(px(7.8), px(22.0));
+
+impl Story {
+    /// Prints rows with these numbers, and nothing after the last.
+    fn count(&mut self, id: u64, numbers: RangeInclusive<usize>) {
+        let rows: Vec<_> = numbers.map(|number| format!("row {number}")).collect();
+        self.print(id, &format!("\r\n{}", rows.join("\r\n")));
+    }
+
+    /// The name that a screen reader says, and the rows.
+    fn heard(&mut self) -> (String, Vec<String>) {
+        let [_, name, text] =
+            self.screen.drawn_fields().into_iter().find(|[role, ..]| role == "Terminal").expect("it is shown");
+        (name, text.lines().map(String::from).collect())
+    }
+
+    /// Waits until the window shows this row first.
+    #[track_caller]
+    fn starts_with(&mut self, row: &str) {
+        self.until(row, |story| story.heard().1.first().is_some_and(|first| first == row));
+    }
+
+    /// The middle of the left half of a cell.
+    fn cell(&mut self, row: usize, column: usize) -> Point<Pixels> {
+        let corner = self.screen.cx.debug_bounds("terminal").unwrap().origin + point(px(18.0), px(4.0));
+        corner + point(CELL.width * (column as f32 + 0.25), CELL.height * (row as f32 + 0.5))
+    }
+
+    /// Waits until all is done that the thread of the terminal has to do so far. The window goes on without that.
+    fn catch_up(&mut self, id: u64) {
+        self.print(id, "\x1b[m");
+        self.screen.cx.run_until_parked();
+    }
+
+    fn turn_wheel(&mut self, rows: f32) {
+        let position = self.cell(1, 1);
+        let delta = ScrollDelta::Pixels(point(px(0.0), CELL.height * rows));
+        self.screen.cx.simulate_event(ScrollEvent { position, delta, ..ScrollEvent::default() });
+    }
+
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.screen.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        self.screen.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        self.screen.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    }
+
+    /// Copies, and returns what is in the clipboard then.
+    fn copied(&mut self, id: u64) -> String {
+        self.screen.press_exactly(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-shift-c" });
+        self.catch_up(id);
+        self.screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+    }
+}
+
+/// A shell that has printed a hundred rows, of which the last ones are in view, and how many those are.
+fn with_rows() -> (Story, u64, usize) {
+    let (mut story, id) = Story::with_shell();
+    story.screen.fields(); // From now on, a screen reader is there.
+    story.count(id, 1..=100);
+    story.until("the last row", |story| story.heard().1.last().is_some_and(|last| last == "row 100"));
+    let rows = story.heard().1.len();
+    (story, id, rows)
+}
+
+#[test]
+fn the_user_scrolls_back_and_new_output_moves_nothing() {
+    let (mut story, id, rows) = with_rows();
+    let top = |back: usize| format!("row {}", 101 - rows - back);
+    assert_eq!(story.heard().0, "Terminal, bash");
+    assert!(!story.sees("button:Latest"));
+    story.turn_wheel(2.5);
+    story.starts_with(&top(2));
+    story.turn_wheel(0.5);
+    story.starts_with(&top(3));
+    assert_eq!(story.heard().0, "Terminal, bash, scrolled back");
+    story.count(id, 101..=120);
+    assert_eq!(story.heard().1[0], top(3));
+    story.turn_wheel(-1.0);
+    story.starts_with(&top(2));
+    let (from, to) = (story.cell(0, 0), story.cell(0, 3));
+    story.drag(from, to);
+    story.screen.click("button:Latest");
+    story.starts_with(&format!("row {}", 121 - rows));
+    assert!(!story.sees("button:Latest"));
+    assert_eq!(story.copied(id), "row", "a click on it is none on the text below");
+    assert_eq!((story.heard().0.as_str(), story.typed(id)), ("Terminal, bash", String::new()));
+
+    // Typing shows the prompt again, and so do a paste and an input method.
+    for act in [
+        |story: &mut Story| {
+            story.screen.type_text("x");
+        },
+        |story: &mut Story| story.paste("y"),
+        |story: &mut Story| story.compose("ni"),
+    ] {
+        story.turn_wheel(5.0);
+        story.starts_with(&format!("row {}", 116 - rows));
+        act(&mut story);
+        story.starts_with(&format!("row {}", 121 - rows));
+    }
+    assert_eq!(story.typed(id), "xy");
+}
+
+#[test]
+fn keys_scroll_unless_a_program_has_the_whole_screen() {
+    let (mut story, id, rows) = with_rows();
+    let last = format!("row {}", 101 - rows);
+    story.screen.press_exactly("shift-pageup");
+    story.starts_with(&format!("row {}", 101 - 2 * rows));
+    story.screen.press_exactly("shift-pagedown");
+    story.starts_with(&last);
+    story.screen.press_exactly("shift-home");
+    story.until("the oldest row", |story| story.heard().1.contains(&"row 1".into()));
+    story.screen.press_exactly("shift-end");
+    story.starts_with(&last);
+    story.screen.press_exactly("ctrl-shift-home");
+    assert_eq!(story.typed(id), "\x1b[1;6H", "with others it is for the program");
+
+    // Such as less, which gets the wheel as arrows.
+    story.print(id, "\x1b[?1049h");
+    story.screen.press_exactly("shift-pageup");
+    story.turn_wheel(2.0);
+    story.turn_wheel(-1.0);
+    story.print(id, "\x1b[?1h");
+    story.turn_wheel(-1.0);
+    assert_eq!(story.typed(id), "\x1b[1;6H\x1b[5;2~\x1b[A\x1b[A\x1b[B\x1bOB");
+    story.print(id, "\x1b[?1007l");
+    story.turn_wheel(3.0); // The program wants none of that.
+    story.print(id, "\x1b[?1007h");
+    story.turn_wheel(0.2);
+    assert_eq!(story.typed(id).len(), 24);
+    assert!(story.inputs(id).iter().all(|input| !input.is_empty()), "a part of a row is nothing yet");
+
+    // What an ended shell has printed can still be read.
+    story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
+    story.turn_wheel(3.0);
+    assert_eq!(story.typed(id).len(), 24);
+    story.print(id, "\x1b[?1049l");
+    story.screen.press_exactly("shift-home");
+    story.until("the oldest row", |story| story.heard().1.contains(&"row 1".into()));
+}
+
+#[test]
+fn the_scrollbar_can_be_dragged_and_clicked() {
+    let (mut story, _, rows) = with_rows();
+    let area = story.screen.cx.debug_bounds("terminal").unwrap();
+    let bar = |y| point(area.right() - px(7.0), y);
+    story.drag(bar(area.bottom() - px(2.0)), bar(area.top() - px(50.0)));
+    story.until("the oldest row", |story| story.heard().1.contains(&"row 1".into()));
+    // The mouse holds it where it has pressed.
+    story.screen.cx.simulate_mouse_down(bar(area.top() + px(20.0)), MouseButton::Left, Modifiers::none());
+    story.screen.cx.simulate_mouse_move(bar(area.top() + px(20.0)), MouseButton::Left, Modifiers::none());
+    assert!(story.heard().1.contains(&"row 1".into()));
+    story.screen.cx.simulate_mouse_move(bar(area.bottom() + px(9.0)), MouseButton::Left, Modifiers::none());
+    story.starts_with(&format!("row {}", 101 - rows));
+    // Without the button it moves no more, also if nobody has seen that the button went up.
+    story.screen.cx.simulate_mouse_move(bar(area.top()), None, Modifiers::none());
+    story.screen.cx.simulate_mouse_move(bar(area.top()), MouseButton::Left, Modifiers::none());
+    assert!(!story.sees("button:Latest"));
+    story.screen.cx.simulate_click(bar(area.center().y), Modifiers::none());
+    story.until("the middle", |story| {
+        story.heard().1.iter().any(|row| ["row 48", "row 49", "row 50"].contains(&&**row))
+    });
+}
+
+#[test]
+fn what_the_mouse_selects_is_copied() {
+    let (mut story, id) = Story::with_shell();
+    story.print(id, "one two-three\r\n  four\r\nfive");
+    story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    assert_eq!(story.copied(id), "before", "nothing is selected");
+    let (from, to) = (story.cell(0, 4), story.cell(1, 4));
+    story.drag(from, to);
+    assert_eq!(story.copied(id), "two-three\n  fo");
+    story.drag(from + point(CELL.width * 0.5, px(0.0)), to + point(CELL.width * 0.5, px(0.0)));
+    assert_eq!(story.copied(id), "wo-three\n  fou", "from the right half of a cell to that of another");
+    story.drag(from, to);
+    let modifiers = Modifiers::shift();
+    let position = story.cell(2, 2);
+    story.screen.cx.simulate_click(position, modifiers);
+    assert_eq!(story.copied(id), "two-three\n  four\nfi");
+    story.screen.click_again(from, 1).click_again(from, 2);
+    assert_eq!(story.copied(id), "two-three");
+    story.screen.click_again(from, 3);
+    assert_eq!(story.copied(id), "one two-three");
+    story.screen.cx.simulate_click(from, Modifiers::none());
+    story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    assert_eq!(story.copied(id), "before", "a click selects nothing");
+    assert_eq!(story.typed(id), "", "the program gets none of it");
+    // The right and the middle button select nothing.
+    story.screen.cx.simulate_mouse_down(from, MouseButton::Right, Modifiers::none());
+    story.screen.cx.simulate_mouse_move(to, MouseButton::Right, Modifiers::none());
+    story.screen.cx.simulate_mouse_up(to, MouseButton::Right, Modifiers::none());
+    assert_eq!(story.copied(id), "before");
+}
+
+/// No more events come while the mouse stays there.
+#[test]
+fn dragging_beyond_the_edge_scrolls() {
+    let (mut story, id, rows) = with_rows();
+    let (from, area) = (story.cell(rows - 1, 3), story.screen.cx.debug_bounds("terminal").unwrap());
+    let above = point(area.left(), area.top() - px(60.0));
+    story.screen.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    story.screen.cx.simulate_mouse_move(above, MouseButton::Left, Modifiers::none());
+    story.until("the oldest row", |story| {
+        story.screen.wait(50);
+        story.heard().1.contains(&"row 1".into())
+    });
+    let text = story.copied(id);
+    story.screen.cx.simulate_mouse_up(above, MouseButton::Left, Modifiers::none());
+    assert!(text.trim_start().starts_with("row 1\nrow 2\n") && text.ends_with("\nrow 99\nrow"), "{text}");
+    story.screen.press_exactly("shift-end");
+    story.screen.wait(500);
+    story.starts_with(&format!("row {}", 101 - rows));
+}
+
+/// The rows scroll away under a mouse that stays where it is, and nobody has dragged anything.
+#[test]
+fn a_click_selects_nothing_also_while_more_is_printed_or_another_tab_comes() {
+    let (mut story, id, _) = with_rows();
+    story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    let (place, other) = (story.cell(1, 1), story.cell(2, 5));
+    story.screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
+    story.count(id, 101..=103);
+    story.screen.cx.simulate_mouse_up(place, MouseButton::Left, Modifiers::none());
+    assert_eq!(story.copied(id), "before");
+    story.screen.press_exactly("ctrl-shift-t");
+    let second = story.answer(started());
+    story.count(second, 1..=100);
+    story.screen.cx.simulate_mouse_down(place, MouseButton::Left, Modifiers::none());
+    story.screen.press("ctrl-tab");
+    story.screen.cx.simulate_mouse_move(place, MouseButton::Left, Modifiers::none());
+    story.screen.cx.simulate_mouse_move(other, MouseButton::Left, Modifiers::none());
+    assert_eq!(story.copied(id), "before");
+}
+
+/// What is selected is there for the middle button in every window, and the clipboard keeps what it has.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_middle_button_pastes_what_is_selected() {
+    let (mut story, id) = Story::with_shell();
+    story.print(id, "one\r\ntwo");
+    story.screen.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    let (from, to) = (story.cell(0, 0), story.cell(0, 3));
+    story.drag(from, to);
+    story.catch_up(id);
+    let middle = |story: &mut Story| {
+        story.screen.cx.simulate_mouse_down(from, MouseButton::Middle, Modifiers::none());
+        story.screen.cx.simulate_mouse_up(from, MouseButton::Middle, Modifiers::none());
+        story.catch_up(id);
+    };
+    middle(&mut story);
+    assert_eq!(story.typed(id), "one");
+    assert_eq!(story.screen.cx.read_from_clipboard().unwrap().text().unwrap(), "before");
+    story.screen.cx.simulate_click(from, Modifiers::none());
+    middle(&mut story);
+    assert_eq!(story.typed(id), "oneone", "a click leaves it as it is");
+    let end = story.cell(1, 3);
+    story.drag(from, end);
+    story.catch_up(id);
+    middle(&mut story);
+    assert!(story.sees("question:Paste 2 lines into bash?"));
+    story.screen.click("button:Cancel").fields();
+    story.count(id, 1..=100);
+    story.until("the last row", |story| story.heard().1.last().is_some_and(|last| last == "row 100"));
+    let other = ClipboardItem::new_string("of another program".into());
+    story.screen.cx.update(|_, cx| cx.write_to_primary(other.clone()));
+    let area = story.screen.cx.debug_bounds("terminal").unwrap();
+    story.screen.cx.simulate_click(point(area.right() - px(7.0), area.top()), Modifiers::none());
+    story.catch_up(id);
+    let selected = story.screen.cx.update(|_, cx| cx.read_from_primary());
+    assert_eq!(selected, Some(other), "the scrollbar selects nothing");
+}

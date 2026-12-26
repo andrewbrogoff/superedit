@@ -3,9 +3,9 @@
 
 mod screen;
 
-pub use screen::{Colours, Cursor, CursorShape, Picture, Run, Screen, Style, TermMode, possible};
+pub use screen::{Colours, Cursor, CursorShape, Picture, Place, Run, Screen, Scroll, Style, TermMode, possible};
 
-use futures::channel::mpsc as signal;
+use futures::channel::{mpsc as signal, oneshot};
 use protocol::{Outbox, TerminalAction, TerminalSize, ToBackend};
 use std::mem::replace;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -42,6 +42,8 @@ enum Order {
     Look,
     /// Asks for the mode after all output so far.
     Mode(Sender<TermMode>),
+    /// The user scrolls or selects.
+    Do(Box<dyn FnOnce(&mut Screen) + Send>),
 }
 
 /// How long a paste may keep the window waiting. After that it is refused.
@@ -139,6 +141,18 @@ impl Terminal {
         Arc::clone(&shared.picture)
     }
 
+    /// Has the thread scroll or select something. The next picture shows it.
+    pub fn change(&self, change: impl FnOnce(&mut Screen) + Send + 'static) {
+        self.order(Order::Do(Box::new(change)));
+    }
+
+    /// The thread sends the selected text, or `None` if nothing is selected.
+    pub fn selected_text(&self) -> oneshot::Receiver<Option<String>> {
+        let (send, text) = oneshot::channel();
+        self.change(|screen| drop(send.send(screen.selected_text())));
+        text
+    }
+
     fn order(&self, order: Order) {
         // The thread lives as long as this does.
         let _ = self.orders.send(order);
@@ -186,6 +200,7 @@ impl Worker {
                 }
                 Order::Finish => screen.finish(),
                 Order::Look => {}
+                Order::Do(change) => change(&mut screen),
                 Order::Mode(answer) => {
                     screen.end_update();
                     let mode = screen.mode();

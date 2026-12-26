@@ -1,12 +1,12 @@
 //! The panel with the terminals. The backend is not real, but the thread that works out what a terminal shows is, so some tests wait for it.
 
 use crate::fake::{FOLDER, Fake, Repo, path};
-use crate::picture::{Glyph, ICON, Picture};
+use crate::picture::{Glyph, ICON, Picture, all_themes, contrast};
 use crate::screen::{Screen, empty_folder, on_this_system};
 use crate::themes::Window;
 use gpui::{
-    Bounds, ClipboardItem, EntityInputHandler, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels, Point, Rgba,
-    point, px, size,
+    Bounds, ClipboardItem, EntityInputHandler, Keystroke, Modifiers, MouseButton, MouseDownEvent, OperatingSystem,
+    Pixels, Point, Rgba, ScrollDelta, ScrollEvent, point, px, size,
 };
 use protocol::{ChangeKind, Event, Failure, FileStatus, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::collections::HashMap;
@@ -1170,6 +1170,70 @@ fn a_prompt_can_have_arrows() {
         let is_whole = |corner: &Point<Pixels>| corner.x == (corner.x * 2.0).round() / 2.0;
         assert!(is_edge || at_base.all(is_whole), "{arrow:?} {:?}", shown.corners);
         assert_eq!(number(shown.letter(ICON).colour.unwrap()), panel, "as a black background would be");
+    }
+}
+
+#[test]
+fn the_scrollbar_and_the_way_back_can_be_seen_in_every_theme() {
+    for choice in all_themes() {
+        let mut drawn = Drawn::new();
+        drawn.window.with_app(|cx| ui::choose(choice, cx));
+        drawn.window.fake.send(Event::TerminalOutput { id: drawn.id, bytes: "\r\n".repeat(99).into() });
+        drawn.print("Ø");
+        // Between the text and the edge of the window, which is 1200 pixels wide.
+        let is_bar = |(place, _): &&(Bounds<Pixels>, _)| place.left() >= px(1190.0) && place.right() <= px(1196.0);
+        let ends = |picture: &Picture| {
+            let bar = || picture.places.iter().filter(is_bar).map(|(place, _)| place);
+            (bar().map(|place| place.top()).min().unwrap(), bar().map(|place| place.bottom()).max().unwrap())
+        };
+        let picture = drawn.window.picture();
+        let (top, bottom) = ends(&picture);
+        assert!(bottom - top >= px(23.9), "it is large enough to be grabbed");
+        let sign = picture.glyphs.iter().find(|glyph| glyph.character == 'Ø').unwrap();
+        let (_, bar) = picture.places.iter().find(is_bar).expect("there are older rows");
+        assert!(contrast(*bar, sign.behind) >= 3.0, "{choice:?}");
+        let delta = ScrollDelta::Lines(point(0.0, 3.0));
+        drawn.window.send(ScrollEvent { position: sign.place, delta, ..ScrollEvent::default() });
+        let start = Instant::now();
+        loop {
+            drawn.window.settle();
+            let picture = drawn.window.picture();
+            let letters: String =
+                picture.glyphs.iter().filter(|glyph| !glyph.is_code).map(|glyph| glyph.character).collect();
+            if letters.contains("Latest") {
+                assert!(ends(&picture).0 < top, "the bar goes up");
+                break;
+            }
+            assert!(start.elapsed() < PATIENCE, "there is no button in the font of the window: {letters}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// Whatever colours the program has chosen.
+#[test]
+fn what_is_selected_can_be_read_in_every_theme() {
+    for choice in all_themes() {
+        let mut drawn = Drawn::new();
+        drawn.window.with_app(|cx| ui::choose(choice, cx));
+        drawn.print("\x1b[31;44mØ\x1b[0mÆ");
+        let signs = |drawn: &mut Drawn| {
+            drawn.window.settle();
+            let glyphs = drawn.window.picture().glyphs.into_iter();
+            glyphs.filter(|glyph| "ØÆ".contains(glyph.character)).collect::<Vec<_>>()
+        };
+        let before = signs(&mut drawn);
+        let position = before[0].place + point(px(2.0), px(2.0));
+        drawn.window.send(MouseDownEvent { position, click_count: 3, ..MouseDownEvent::default() });
+        let start = Instant::now();
+        while signs(&mut drawn)[1].behind == before[1].behind {
+            assert!(start.elapsed() < PATIENCE, "the selection was never painted");
+            thread::sleep(Duration::from_millis(5));
+        }
+        for sign in signs(&mut drawn) {
+            let contrasts = (contrast(sign.colour.unwrap(), sign.behind), contrast(before[1].behind, sign.behind));
+            assert!(contrasts.0 >= 4.5 && contrasts.1 > 1.3, "{contrasts:?} for {sign:?} in {choice:?}");
+        }
     }
 }
 

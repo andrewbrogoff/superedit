@@ -5,22 +5,23 @@
 
 mod drawing;
 mod ending;
+mod mouse;
 mod pasting;
 mod typing;
 
 use crate::backend::Asked;
 use crate::button::{button, choosable, sign_button};
 use crate::document::explain;
-use crate::font::code_font;
+use crate::font::{code_font, window_font};
 use crate::icon::{PLUS, icon};
 use crate::keys::{self, CloseTerminal, HidePanel, NewTerminal, NextTab, PreviousTab, TerminalPanel as ShowPanel};
-use crate::terminal::{Colours, End, Terminal};
+use crate::terminal::{Colours, End, Scroll, Terminal};
 use crate::theme::{terminal_colours, theme};
 use crate::workspace::Workspace;
 use futures::StreamExt;
 use gpui::{
-    Action, App, Bounds, Context, Div, FocusHandle, FontWeight, Global, Pixels, Role, ScrollHandle, Stateful, Task,
-    Window, div, prelude::*, px, rgb,
+    Action, App, Bounds, Context, Div, FocusHandle, FontWeight, Global, MouseButton, Pixels, Role, ScrollHandle,
+    Stateful, Task, Window, div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::path::Path;
@@ -56,6 +57,11 @@ pub(crate) struct TerminalPanel {
     in_view: (usize, Pixels, Vec<String>),
     /// How much fits into the panel, or did when it was last drawn. A new terminal starts with this.
     size: TerminalSize,
+    /// Where the cells are, and what the mouse does there.
+    grid: drawing::Grid,
+    drag: Option<mouse::Drag>,
+    /// The part of a row that the wheel has turned, but that is too little to scroll.
+    unscrolled: f32,
     /// Those that the terminals know.
     colours: Option<Colours>,
     /// What an input method has not committed yet. It belongs to the keyboard, so it stays when another tab comes to the front.
@@ -127,6 +133,9 @@ impl TerminalPanel {
             scroll: ScrollHandle::new(),
             in_view: Default::default(),
             size: TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 22 },
+            grid: Default::default(),
+            drag: None,
+            unscrolled: 0.0,
             colours: None,
             composing: String::new(),
             input_place: Default::default(),
@@ -174,6 +183,7 @@ impl Workspace {
     fn show_terminal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_place_below(window, cx);
         self.terminals.active = index;
+        self.terminals.drag = None;
         self.terminals.is_shown = true;
         // Nobody took its pictures while it was hidden, so the one that waits is old. Once it is taken, a new one is made, and is there when the window is drawn.
         self.terminals.tabs[index].terminal.picture();
@@ -338,14 +348,25 @@ impl Workspace {
             note(why).border_t_1().border_color(rgb(theme(cx).border)).child(start)
         });
         let picture = tab.terminal.picture();
+        let is_back = picture.back > 0;
+        let latest = is_back.then(|| {
+            let latest = button("latest", "Latest", cx).on_click(
+                cx.listener(|workspace, _, _, _| workspace.change_front(|screen| screen.scroll(Scroll::Bottom))),
+            );
+            // A press on it is none on the text below it.
+            div().occlude().absolute().right(px(18.0)).bottom_2().font(window_font(cx)).child(latest)
+        });
         let screen = div()
             .id("terminal")
             .debug_selector(|| "terminal".into())
             .role(Role::Terminal)
-            .aria_label(format!("Terminal, {}", tab.name))
+            .aria_label(format!("Terminal, {}{}", tab.name, if is_back { ", scrolled back" } else { "" }))
             .when(window.is_a11y_active(), |screen| screen.aria_value(drawing::text_of(&picture)))
             .track_focus(&self.terminals.focus)
             .on_key_down(cx.listener(Self::press_in_terminal))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press_mouse_in_terminal))
+            .on_scroll(cx.listener(Self::turn_wheel_in_terminal))
+            .cursor_text()
             .relative()
             .flex_1()
             .min_h_0()
@@ -354,7 +375,10 @@ impl Workspace {
             .text_size(px(13.0))
             .line_height(drawing::ROW)
             .child(self.draw_terminal(tab, picture, window, cx))
-            .children(starting);
+            .children(starting)
+            .children(latest);
+        #[cfg(target_os = "linux")]
+        let screen = screen.on_mouse_down(MouseButton::Middle, cx.listener(Self::paste_selected));
         let content = div().flex_1().min_h_0().flex().flex_col().child(screen).children(over);
         let labels = self.terminals.tabs.iter().map(Tab::label).collect();
         let in_view = (self.terminals.active, window.viewport_size().width, labels);
@@ -368,6 +392,7 @@ impl Workspace {
             // Or a click beside the tabs would take the keyboard from the shell, and give it to nobody.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .key_context(keys::TERMINAL)
+            .on_action(cx.listener(Self::copy_from_terminal))
             .on_action(cx.listener(Self::paste_from_clipboard))
             .on_action(cx.listener(|workspace, _: &HidePanel, window, cx| workspace.hide_terminals(window, cx)))
             .on_action(cx.listener(|workspace, _: &NextTab, window, cx| workspace.turn_terminals(1, window, cx)))
