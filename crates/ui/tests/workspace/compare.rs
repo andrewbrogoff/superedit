@@ -633,20 +633,16 @@ fn a_very_large_difference_still_has_the_buttons_for_everything() {
 
 /// A few lines that are often the same, with every kind of ending. The last one can be without.
 fn text() -> impl Strategy<Value = String> {
-    let line = (prop::sample::select(vec!["", "a", "b", "é", "a\rb"]), prop::sample::select(vec!["\n", "\r\n"]));
+    let line = (prop::sample::select(vec!["", "a", "b", "é", "a\rb"]), prop::sample::select(vec!["\n", "\r\n", "\r"]));
     (prop::collection::vec(line, 0..6), prop::sample::select(vec!["", "a", "b\r"])).prop_map(|(lines, last)| {
         let lines: String = lines.into_iter().map(|(line, ending)| format!("{line}{ending}")).collect();
         lines + last
     })
 }
 
-/// The lines of a text, as the view names them.
+/// The lines of a text, as the view names them. They are those of the editor, so the view can lead to one.
 fn lines(text: &str) -> Vec<String> {
-    let shown = |line: &str| {
-        let line = line.strip_suffix('\n').unwrap_or(line);
-        line.strip_suffix('\r').unwrap_or(line).replace('\r', " ")
-    };
-    text.split_inclusive('\n').map(shown).collect()
+    text.replace("\r\n", "\n").replace('\r', "\n").split_terminator('\n').map(String::from).collect()
 }
 
 /// Without the shown changes, both texts must be the same, and every shown line must be where the view says it is.

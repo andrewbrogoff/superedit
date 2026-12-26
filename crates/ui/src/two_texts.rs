@@ -178,9 +178,12 @@ fn content(path: String, theirs: Result<String, String>, mine: &str) -> (Content
     if edits.is_empty() {
         return (Content::words(title, "The file on disk and your text are the same.".into(), vec![]), vec![]);
     }
+    // For `rows`, only LF ends a line, as for Git.
+    let end = |line: &str| if line.ends_with('\r') { "\n" } else { "" };
+    let by_lines: String = lines(mine).flat_map(|line| [line, end(line)]).collect();
     let content = Content {
         title,
-        rows: rows(&hunks, &path, Some(mine)),
+        rows: rows(&hunks, &path, Some(&by_lines)),
         instead: too_much(),
         change_button: Some("Take theirs"),
         whole_buttons: vec![USE_THEIRS, SAVE_MINE],
@@ -193,7 +196,7 @@ fn content(path: String, theirs: Result<String, String>, mine: &str) -> (Content
 ///
 /// As with those from Git, one unchanged line is enough to make two changes. There are no hunks if more than [`MOST_SHOWN_LINES`] differ.
 fn compare(old: &str, new: &str) -> (Vec<Hunk>, Vec<Edit>) {
-    let [old_lines, new_lines] = [old, new].map(|text| text.split_inclusive('\n').collect::<Vec<_>>());
+    let [old_lines, new_lines] = [old, new].map(|text| lines(text).collect::<Vec<_>>());
     let deadline = Some(Instant::now() + PATIENCE);
     let steps = capture_diff_slices_deadline(Algorithm::Myers, &old_lines, &new_lines, deadline);
     let same = steps.iter().filter(|step| step.tag() == DiffTag::Equal);
@@ -240,6 +243,16 @@ fn compare(old: &str, new: &str) -> (Vec<Hunk>, Vec<Edit>) {
 }
 
 fn hunk_line(kind: LineKind, line: &str) -> HunkLine {
-    let text = line.strip_suffix('\n');
-    HunkLine { kind, text: text.unwrap_or(line).into(), ends: text.is_some() }
+    HunkLine { kind, text: line.strip_suffix('\n').unwrap_or(line).into(), ends: line.ends_with(['\n', '\r']) }
+}
+
+/// The lines with their endings, which are those of a [`text::Buffer`]: LF, CRLF, or a CR alone.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let length = |place: usize| place + if rest[place..].starts_with("\r\n") { 2 } else { 1 };
+        let line;
+        (line, rest) = rest.split_at(rest.find(['\n', '\r']).map_or(rest.len(), length));
+        (!line.is_empty()).then_some(line)
+    })
 }
