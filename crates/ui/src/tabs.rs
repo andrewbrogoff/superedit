@@ -14,8 +14,8 @@ use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{
-    App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyContext, Pixels, Render, Role,
-    Stateful, Window, div, prelude::*, px, rgb,
+    App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyContext, ModifiersChangedEvent,
+    Pixels, Render, Role, ScrollEvent, Stateful, Window, div, prelude::*, px, rgb,
 };
 use protocol::Step;
 use std::mem;
@@ -107,7 +107,21 @@ impl Render for Workspace {
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
             .capture_key_down(|_, _, cx| cx.propagate())
             .on_modifiers_changed(keys::end_alt_code)
-            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| workspace.user_acted()))
+            .on_modifiers_changed(cx.listener(|workspace, event: &ModifiersChangedEvent, _, _| {
+                if event.modifiers.modified() {
+                    workspace.presses = workspace.presses.saturating_add(1);
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| {
+                workspace.presses = 0;
+                workspace.user_acted();
+            }))
+            .on_scroll(cx.listener(|workspace, event: &ScrollEvent, _, _| {
+                // One that still turns by itself is not used.
+                if event.modifiers.modified() {
+                    workspace.presses = 0;
+                }
+            }))
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::close_active))
@@ -125,6 +139,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::go_to_line))
+            .on_action(cx.listener(Self::shift_twice))
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::stop_debugging))

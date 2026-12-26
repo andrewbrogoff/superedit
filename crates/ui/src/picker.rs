@@ -32,17 +32,31 @@ pub(crate) enum Picked {
     Left,
 }
 
+/// What the next list does to the choice.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    /// The chosen line stays chosen. If it is gone, no line is, because nobody has asked for another one.
+    Keeps,
+    /// The text has changed, so the first line is chosen.
+    Begins,
+    /// The same, and the user has pressed Enter already.
+    Takes,
+}
+
 pub(crate) struct Picker {
     name: &'static str,
     pub field: Entity<Editor>,
     /// Stands in the field while it is empty.
     hint: String,
     rows: Vec<Row>,
-    chosen: usize,
+    chosen: Option<usize>,
+    next: Next,
     /// Why the list is as it is.
     news: Option<String>,
     scroll: UniformListScrollHandle,
 }
+
+const LINE_ENDINGS: [char; 2] = ['\n', '\r'];
 
 impl EventEmitter<Picked> for Picker {}
 
@@ -50,41 +64,78 @@ impl Picker {
     /// `name` is for screen readers.
     pub fn new(name: &'static str, hint: String, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| Editor::new(Document::field(""), None, cx));
-        cx.subscribe(&field, |_, field, _: &Edited, cx| field_changed(&field, cx)).detach();
-        Self { name, field, hint, rows: Vec::new(), chosen: 0, news: None, scroll: UniformListScrollHandle::new() }
+        cx.subscribe(&field, |picker, _, _: &Edited, cx| picker.field_changed(cx)).detach();
+        let scroll = UniformListScrollHandle::new();
+        Self { name, field, hint, rows: Vec::new(), chosen: None, next: Next::Begins, news: None, scroll }
     }
 
     pub fn text(&self, cx: &App) -> String {
         self.field.read(cx).document.text()
     }
 
-    /// Which line is chosen, unless there is none.
-    pub fn chosen(&self) -> Option<usize> {
-        (self.chosen < self.rows.len()).then_some(self.chosen)
+    /// Which line the user takes. If that is not known before the next list, and `one_comes` is set, they take the first line of that one.
+    pub fn take(&mut self, one_comes: bool) -> Option<usize> {
+        let is_known = self.next == Next::Keeps && !self.rows.is_empty();
+        self.next = if one_comes && !is_known { Next::Takes } else { Next::Keeps };
+        self.chosen.filter(|_| self.next == Next::Keeps)
     }
 
-    /// Shows other lines. The chosen one stays chosen if `keeps_choice` is set and it is still there. Otherwise it is the first.
-    pub fn show(&mut self, rows: Vec<Row>, news: Option<String>, keeps_choice: bool, cx: &mut Context<Self>) {
-        let old = self.rows.get(self.chosen).filter(|_| keeps_choice);
-        let chosen = old.and_then(|old| rows.iter().position(|row| row == old));
+    /// Shows other lines, and returns whether the user has pressed Enter before they were there.
+    pub fn show(&mut self, rows: Vec<Row>, news: Option<String>, cx: &mut Context<Self>) -> bool {
+        let chosen = if self.next == Next::Keeps && !self.rows.is_empty() {
+            self.chosen.and_then(|old| rows.iter().position(|row| *row == self.rows[old]))
+        } else {
+            (!rows.is_empty()).then_some(0)
+        };
         (self.rows, self.news) = (rows, news);
-        self.choose(chosen.unwrap_or(0), cx);
+        self.choose(chosen, cx);
+        let takes = self.next == Next::Takes;
+        if !takes {
+            self.next = Next::Keeps;
+        }
+        takes
     }
 
-    fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.chosen = index.min(self.rows.len().saturating_sub(1));
-        self.scroll.scroll_to_item(self.chosen, ScrollStrategy::Nearest);
+    /// The user goes to another line.
+    fn go(&mut self, to: impl FnOnce(usize) -> usize, cx: &mut Context<Self>) {
+        if let Some(last) = self.rows.len().checked_sub(1) {
+            self.next = Next::Keeps;
+            self.choose(Some(self.chosen.map_or(0, to).min(last)), cx);
+        }
+    }
+
+    fn choose(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.chosen = index;
+        if let Some(index) = index {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        }
         cx.notify();
+    }
+
+    fn field_changed(&mut self, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        if !text.contains(LINE_ENDINGS) {
+            self.next = Next::Begins;
+            return cx.emit(Picked::Typed);
+        }
+        // A copied text can have a line ending behind it, but the field shows a single line. This edit comes here again.
+        let insert = text.split(LINE_ENDINGS).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ");
+        let all = Edit { range: 0..text.len(), insert };
+        self.field.update(cx, |field, cx| {
+            let change = field.document.edit(|buffer| buffer.replace(vec![all], Group::Join).ok());
+            field.changed(change.expect("the text gets no longer"), cx);
+        });
     }
 
     fn render_row(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let drawn = self.rows[index].clone();
         let id = line_id(index, format_args!("{}/{}", drawn.detail, drawn.label));
-        list_row(id, &drawn.label, &drawn.detail, index == self.chosen, cx).on_click(cx.listener(
+        list_row(id, &drawn.label, &drawn.detail, self.chosen == Some(index), cx).on_click(cx.listener(
             move |picker, _, _, cx| {
                 // Another list can have come since the last drawing.
                 if picker.rows.get(index) == Some(&drawn) {
-                    picker.chosen = index;
+                    picker.next = Next::Keeps;
+                    picker.choose(Some(index), cx);
                     cx.emit(Picked::Taken);
                 }
             },
@@ -92,25 +143,12 @@ impl Picker {
     }
 }
 
-fn field_changed(field: &Entity<Editor>, cx: &mut Context<Picker>) {
-    let text = field.read(cx).document.text();
-    if !text.contains(['\n', '\r']) {
-        return cx.emit(Picked::Typed);
-    }
-    // A copied text can have a line ending behind it, but the field shows a single line. This edit comes here again.
-    let insert = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let all = Edit { range: 0..text.len(), insert };
-    field.update(cx, |field, cx| {
-        let change = field.document.edit(|buffer| buffer.replace(vec![all], Group::Join).ok());
-        field.changed(change.expect("the text gets no longer"), cx);
-    });
-}
-
 impl Render for Picker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let faint = rgb(theme(cx).faint_text);
         let field = div().relative().h(px(22.0)).child(self.field.clone());
-        let hint = div().absolute().top_0().left_1().text_color(faint).child(self.hint.clone());
+        let hint = div().debug_selector(|| format!("hint:{}", self.hint));
+        let hint = hint.absolute().top_0().left_1().text_color(faint).child(self.hint.clone());
         let is_empty = self.field.read(cx).document.len() == 0;
         let rows = cx.processor(|picker, range: Range<usize>, _, cx| {
             range.map(|index| picker.render_row(index, cx)).collect::<Vec<_>>()
@@ -131,8 +169,8 @@ impl Render for Picker {
             .occlude() // What is behind it gets no clicks.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()) // The keyboard stays in the field.
             .key_context(keys::PICKER)
-            .on_action(cx.listener(|picker, _: &SelectAbove, _, cx| picker.choose(picker.chosen.saturating_sub(1), cx)))
-            .on_action(cx.listener(|picker, _: &SelectBelow, _, cx| picker.choose(picker.chosen + 1, cx)))
+            .on_action(cx.listener(|picker, _: &SelectAbove, _, cx| picker.go(|chosen| chosen.saturating_sub(1), cx)))
+            .on_action(cx.listener(|picker, _: &SelectBelow, _, cx| picker.go(|chosen| chosen + 1, cx)))
             .on_action(cx.listener(|_, _: &OpenSelected, _, cx| cx.emit(Picked::Taken)))
             .on_action(cx.listener(|_, _: &LeavePanel, _, cx| cx.emit(Picked::Left)))
             .w(px(560.0))

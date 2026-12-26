@@ -37,7 +37,7 @@ actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLin
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
 actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, DebugPanel]);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
-actions!(moving, [GoToFile, GoToLine]);
+actions!(moving, [GoToFile, GoToLine, ShiftTwice]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
@@ -297,7 +297,7 @@ fn bind_workspace_keys(cx: &mut App) {
         // KDE keeps Ctrl+F2 for itself.
         bind_in(WORKSPACE, "ctrl-2", StopDebugging, cx);
     }
-    bind_in(WORKSPACE, "shift shift", GoToFile, cx);
+    bind_in(WORKSPACE, "shift shift", ShiftTwice, cx);
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);

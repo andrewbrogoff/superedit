@@ -1,7 +1,8 @@
 //! Going to a file by a part of its path, and to a line by its number.
 
-use crate::fake::{Fake, path};
+use crate::fake::{Fake, Repo, path};
 use crate::screen::{Screen, empty_folder};
+use gpui::Modifiers;
 use proptest::prelude::*;
 use protocol::{Failure, Response};
 
@@ -34,6 +35,14 @@ fn go(name: &str, fake: &Fake, screen: &mut Screen) {
     fake.work(screen);
 }
 
+/// Presses keys one after another. The other threads get no time in between.
+fn press_at_once(keys: &[&'static str], screen: &mut Screen) {
+    for key in keys {
+        let key = gpui::Keystroke::parse(key).unwrap();
+        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+    }
+}
+
 #[test]
 fn the_best_file_comes_first() {
     for (typed, best_first) in [
@@ -45,6 +54,13 @@ fn the_best_file_comes_first() {
         ("m", &["main_xm.rs", "xm.rs"]),
         ("tree", &["tree_b.rs", "tree_ab_c.rs"]),
         ("mn", &["a/mn", "b/mn"]),
+        // The start of the name counts more than any other word, and the whole name the most.
+        ("readme", &["docs/of/the/whole/project/README.md", "ChatMessageToolCallBlockReadMedia.svelte"]),
+        ("events", &["crates/core/src/events.rs", "analyze_events.rs"]),
+        ("events.rs", &["crates/core/src/events.rs", "core/tests/analyze_events.rs"]),
+        ("utils.ts", &["web/source/shared/Utils.ts", "utils.tsx"]),
+        ("shared/utils.ts", &["web/source/shared/utils.ts", "shared/utils.tsx"]),
+        ("tils.ts", &["a/utils.tsx", "web/utils.ts"]),
         // A path, on every system.
         ("ui/ma", &["ui/main.rs", "quit/mma.rs"]),
         ("UI\\MA", &["ui/main.rs"]),
@@ -56,6 +72,7 @@ fn the_best_file_comes_first() {
         ("ui/main.rs: in f\n", &[]),
         ("main.rs:\n", &["ui/main.rs"]),
         ("ui main", &["ui/main.rs"]),
+        ("ui main.rs", &["source/ui/main.rs", "quite/main.rs"]),
     ] {
         let mut names = best_first.to_vec();
         names.extend(["zzz"]);
@@ -91,39 +108,46 @@ fn exactly_the_files_with_the_typed_letters_in_their_order_are_listed() {
 
 #[test]
 fn an_empty_box_lists_the_last_files_and_enter_switches_between_two() {
-    let names = ["a", "b", "src/c"];
+    let names = ["a", "b", "src/cd"];
     let (fake, mut screen) = open(&names);
     screen.press("escape");
     for name in names {
         go(name, &fake, &mut screen);
     }
-    for front in ["b", "c", "b"] {
+    for front in ["b", "cd", "b"] {
         screen.press("ctrl-e enter");
         assert!(screen.sees(&format!("front:{front}")) && !screen.sees("picker"));
     }
     screen.press("ctrl-e");
-    assert_eq!(listed(&names, &mut screen), ["src/c", "a"]);
+    assert_eq!(listed(&names, &mut screen), ["src/cd", "a"]);
     screen.press("up down enter");
     assert!(screen.sees("front:a"));
     // They also win if others fit as well.
     screen.press("ctrl-tab ctrl-tab ctrl-f4 ctrl-e").type_text("c");
-    fake.write("c", Some(""));
+    fake.write("cx", Some(""));
     fake.work(&mut screen);
-    assert_eq!(listed(&["c", "src/c"], &mut screen), ["src/c", "c"]);
-    assert!(screen.press("down down").sees("chosen:c:"), "a file is there twice");
+    assert_eq!(listed(&["cx", "src/cd"], &mut screen), ["src/cd", "cx"]);
+    assert!(screen.press("down down").sees("chosen:cx:"), "a file is there twice");
     // One that is gone is not offered again.
-    fake.write("src/c", None);
+    fake.write("src/cd", None);
     screen.press("escape");
-    go("src/c", &fake, &mut screen);
+    go("src/cd", &fake, &mut screen);
     screen.press("ctrl-e");
     assert_eq!(listed(&names, &mut screen), ["a"]);
 }
 
 #[test]
 fn the_line_behind_a_file_is_gone_to() {
-    for (place, caret) in
-        [(":2", "2:1"), (":3:4", "3:4"), (":2:99", "2:4"), (":0:0", "1:1"), (":99999999999999999999:2", "3:2")]
-    {
+    for (place, caret) in [
+        (":2", "2:1"),
+        (":3:4", "3:4"),
+        (":2:3 - error TS2322: no", "2:3"),
+        (":2:3)", "2:3"),
+        (":2: 3 errors", "2:1"),
+        (":2:99", "2:4"),
+        (":0:0", "1:1"),
+        (":99999999999999999999:2", "3:2"),
+    ] {
         let (fake, mut screen) = open(&["a"]);
         screen.type_text(&format!("a{place}")).press("enter");
         fake.work(&mut screen);
@@ -150,10 +174,7 @@ fn a_line_is_gone_to_and_the_way_back_is_kept() {
 #[test]
 fn enter_waits_for_the_search_and_a_click_takes_a_line() {
     let (fake, mut screen) = open(&["a", "b", "ba"]);
-    // The other threads get no time between the two keys.
-    for key in ["b", "enter"] {
-        screen.cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
-    }
+    press_at_once(&["b", "enter"], &mut screen);
     fake.work(&mut screen);
     assert!(screen.sees("front:b"));
     screen.press("ctrl-e").type_text("a").click("chosen:a:");
@@ -163,11 +184,134 @@ fn enter_waits_for_the_search_and_a_click_takes_a_line() {
     screen.press("ctrl-e").type_text("a").press_and_click("backspace", "chosen:a:");
     assert!(screen.sees("front:a") && screen.sees("chosen:b:"));
     // Whoever types on does not want the first file any more.
-    for key in ["b", "enter", "a"] {
-        screen.cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
-    }
+    press_at_once(&["b", "enter", "a"], &mut screen);
     fake.work(&mut screen);
     assert!(screen.sees("front:a") && screen.sees("picker"));
+}
+
+#[test]
+fn what_is_chosen_during_a_search_is_what_opens() {
+    let names = ["alpha", "alphabet", "al/xph"];
+    for keys in [&["h", "down", "enter"][..], &["h", "down"]] {
+        let (fake, mut screen) = open(&names);
+        screen.type_text("alp");
+        press_at_once(keys, &mut screen);
+        fake.work(&mut screen);
+        if keys.len() == 2 {
+            assert!(screen.sees("chosen:alphabet:"));
+            screen.press("enter");
+            fake.work(&mut screen);
+        }
+        assert!(screen.sees("front:alphabet"), "{keys:?}");
+    }
+    let (fake, mut screen) = open(&names);
+    screen.type_text("alp").press_and_click("h", "choice:alphabet:");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:alphabet"));
+
+    // It does not fit any more, and nobody has chosen another one.
+    let (fake, mut screen) = open(&names);
+    screen.type_text("alp");
+    assert_eq!(listed(&names, &mut screen), names);
+    press_at_once(&["h", "down", "down", "a"], &mut screen);
+    press_at_once(&["down", "down"], &mut screen);
+    fake.work(&mut screen);
+    assert_eq!(listed(&names, &mut screen), names[..2]);
+    screen.press("enter");
+    fake.work(&mut screen);
+    assert!(screen.sees("picker") && !screen.sees("chosen:alpha:"));
+    screen.press("down enter");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:alpha"));
+}
+
+#[test]
+fn enter_waits_for_the_first_list() {
+    let names = ["alpha", "alphabet"];
+    let begin = || {
+        let fake = Fake::with_files(&names.map(|name| (name, "")));
+        fake.state().walks = Some(Vec::new());
+        let mut screen = fake.open(&empty_folder("go to"));
+        let id = fake.state().walks.as_ref().unwrap()[0];
+        screen.press("ctrl-e");
+        (fake, screen, id)
+    };
+    for at_once in [false, true] {
+        let (fake, mut screen, id) = begin();
+        if at_once {
+            screen.type_text("alph");
+            press_at_once(&["a", "enter"], &mut screen);
+            fake.work(&mut screen);
+        } else {
+            screen.type_text("alpha").press("enter");
+        }
+        assert!(screen.sees("picker") && screen.sees("news:Still reading the folder…"));
+        fake.list(id, &names, COMPLETE, &mut screen);
+        fake.work(&mut screen);
+        assert!(screen.sees("front:alpha") && !screen.sees("picker"));
+    }
+    // Whoever types on does not want that file any more.
+    let (fake, mut screen, id) = begin();
+    screen.type_text("alph").press("enter").type_text("a");
+    fake.list(id, &names, COMPLETE, &mut screen);
+    fake.work(&mut screen);
+    assert!(screen.sees("picker") && screen.sees("chosen:alpha:"));
+    // An Enter for which there was no file does not count later.
+    screen.type_text("x").press("enter");
+    let next = fake.state().walks.as_ref().unwrap()[1];
+    fake.list(next, &["alphax"], COMPLETE, &mut screen);
+    assert!(screen.sees("picker") && screen.sees("chosen:alphax:"));
+}
+
+/// Then the files that were open are all there is.
+#[test]
+fn enter_waits_no_longer_if_the_first_list_does_not_come() {
+    let fake = Fake::with_files(&[("a", ""), ("b", "")]);
+    fake.state().walks = Some(Vec::new());
+    let mut screen = fake.open(&empty_folder("go to"));
+    for name in ["tree:a", "tree:b"] {
+        screen.double_click(name);
+        fake.work(&mut screen);
+    }
+    screen.press("ctrl-e");
+    press_at_once(&["a", "enter"], &mut screen);
+    screen.cx.run_until_parked();
+    assert!(screen.sees("front:b") && screen.sees("chosen:a:"));
+    for _ in 0..2 {
+        let last = *fake.state().walks.as_ref().unwrap().last().unwrap();
+        fake.list(last, &[], Err(Failure::Failed("asleep".into())), &mut screen);
+        fake.work(&mut screen);
+    }
+    assert!(screen.sees("front:a") && !screen.sees("picker"));
+}
+
+#[test]
+fn a_path_that_is_exactly_there_comes_first() {
+    let names = ["src/main.rs", "sub/src/main.rs", "src/my  app.rs", "src/myapp.rs"];
+    let (fake, mut screen) = open(&names);
+    screen.press("escape");
+    go("sub/src/main.rs", &fake, &mut screen);
+    go("src/myapp.rs", &fake, &mut screen);
+    go("src/main.rs:1", &fake, &mut screen);
+    go("sub/src/main.rs", &fake, &mut screen);
+    go("src/myapp.rs", &fake, &mut screen);
+    for (pasted, chosen) in [
+        ("--> src/main.rs:1:3", "main.rs"),
+        (" --> ./src/main.rs:1:3\n", "main.rs"),
+        ("src/my  app.rs:1:2\r\n", "my  app.rs"),
+        ("src\\my  app.rs", "my  app.rs"),
+        ("src/myapp.rs", "myapp.rs"),
+        // Words before it do not count.
+        ("thread 'main' panicked at src/main.rs:1:3:", "main.rs"),
+        ("at ./src/my  app.rs:1:3", "my  app.rs"),
+        (&format!("  at {}:1:3", path("src/main.rs")), "main.rs"),
+    ] {
+        screen.cx.write_to_clipboard(gpui::ClipboardItem::new_string(pasted.into()));
+        screen.press("ctrl-e ctrl-v");
+        fake.work(&mut screen);
+        assert!(screen.sees(&format!("chosen:{chosen}:src")), "{pasted:?}");
+        screen.press("escape");
+    }
 }
 
 #[test]
@@ -215,6 +359,106 @@ fn the_keyboard_goes_back_to_where_it_was() {
     assert!(!screen.sees("tree") && !screen.sees("picker"));
     screen.press("ctrl-e").click("front:a").type_text("!");
     assert!(!screen.sees("picker") && screen.text().contains('!'));
+}
+
+#[test]
+fn the_document_gets_the_keyboard_after_going_somewhere() {
+    let fake = Fake::with_files(&[("a", "one\ntwo")]);
+    fake.state().repo = Some(Repo::default());
+    let mut screen = fake.open(&empty_folder("go to"));
+    fake.settle(&mut screen);
+    go("a", &fake, &mut screen);
+    screen.press("ctrl-k").type_text("fix").press("ctrl-g escape").type_text("!");
+    assert!(screen.sees("commit message:fix!"));
+    screen.press("ctrl-g").type_text("2").press("enter").type_text("?");
+    assert!(screen.sees("commit message:fix!"));
+    screen.shows("one\n?two");
+    screen.press("ctrl-k");
+    go("a:1", &fake, &mut screen);
+    screen.type_text("!").shows("!one\n?two");
+    assert!(screen.sees("commit message:fix!"));
+}
+
+fn hold(keys: Modifiers, screen: &mut Screen) {
+    screen.cx.simulate_modifiers_change(keys);
+}
+
+fn press_shift(screen: &mut Screen) {
+    hold(Modifiers::shift(), screen);
+    hold(Modifiers::none(), screen);
+}
+
+/// Whoever writes capitals easily presses it twice.
+#[test]
+fn shift_leaves_the_open_box_alone() {
+    let (_, mut screen) = open(&["ab"]);
+    screen.type_text("x");
+    press_shift(&mut screen);
+    press_shift(&mut screen);
+    assert!(screen.sees("picker") && !screen.sees("hint:A part of the path"));
+    screen.press("escape");
+    press_shift(&mut screen);
+    press_shift(&mut screen);
+    assert!(screen.sees("hint:A part of the path"));
+}
+
+/// Two clicks with Shift select twice, and two turns of the wheel go sideways in long lines.
+#[test]
+fn shift_held_for_the_mouse_does_not_open_the_box() {
+    let (fake, mut screen) = open(&["a"]);
+    screen.type_text("a").press("enter");
+    fake.work(&mut screen);
+    let position = screen.place("text").unwrap();
+    let click = |screen: &mut Screen, held| screen.cx.simulate_click(position, held);
+    let turn = |screen: &mut Screen, held| {
+        let delta = gpui::ScrollDelta::Lines(gpui::point(1.0, 0.0));
+        screen.cx.simulate_event(gpui::ScrollEvent { position, delta, modifiers: held, ..Default::default() });
+    };
+    for use_mouse in [&click as &dyn Fn(&mut Screen, Modifiers), &turn] {
+        for last_is_used in [true, false] {
+            hold(Modifiers::shift(), &mut screen);
+            use_mouse(&mut screen, Modifiers::shift());
+            hold(Modifiers::none(), &mut screen);
+            hold(Modifiers::shift(), &mut screen);
+            if last_is_used {
+                use_mouse(&mut screen, Modifiers::shift());
+            }
+            hold(Modifiers::none(), &mut screen);
+            assert!(!screen.sees("picker"));
+            screen.wait(2000);
+        }
+        // What was done before with the mouse does not matter.
+        use_mouse(&mut screen, Modifiers::none());
+        press_shift(&mut screen);
+        press_shift(&mut screen);
+        assert!(screen.sees("picker"));
+        screen.press("escape").wait(2000);
+    }
+    // A wheel that still turns by itself does not matter either.
+    press_shift(&mut screen);
+    turn(&mut screen, Modifiers::none());
+    press_shift(&mut screen);
+    assert!(screen.sees("picker"));
+}
+
+#[test]
+fn a_line_alone_is_one_of_the_file_in_front() {
+    let (fake, mut screen) = open(&["a", "b"]);
+    screen.press("escape");
+    go("a", &fake, &mut screen);
+    go("b", &fake, &mut screen);
+    go(":3", &fake, &mut screen);
+    assert!(screen.sees("front:b") && screen.sees("caret:3:1"));
+}
+
+#[test]
+fn the_box_for_a_line_says_how_many_there_are() {
+    for (lines, hint) in [(1, "1 to 1"), (999, "1 to 999"), (1000, "1 to 1,000"), (12_034, "1 to 12,034")] {
+        let fake = Fake::with_files(&[("a", &"\n".repeat(lines - 1))]);
+        let mut screen = fake.open(&empty_folder("go to"));
+        go("a", &fake, &mut screen);
+        assert!(screen.press("ctrl-g").sees(&format!("hint:{hint}")), "{hint}");
+    }
 }
 
 #[test]
@@ -276,4 +520,33 @@ fn a_new_list_replaces_the_old_one_when_it_is_complete() {
     fake.end(&mut screen);
     screen.press("escape ctrl-e");
     assert!(screen.sees("news:The files cannot be listed, because the backend ended."));
+}
+
+#[test]
+fn an_open_box_says_that_no_list_comes() {
+    let fake = Fake::with_files(&[("a", "")]);
+    fake.state().walks = Some(Vec::new());
+    let mut screen = fake.open(&empty_folder("go to"));
+    screen.press("ctrl-e").type_text("a");
+    assert!(screen.sees("news:Still reading the folder…"));
+    fake.state().cannot_start = true;
+    fake.end(&mut screen);
+    assert!(screen.sees("news:The files cannot be listed, because the backend ended."));
+}
+
+#[test]
+fn the_next_backend_is_asked_for_the_list_that_did_not_come() {
+    let fake = Fake::with_files(&[("a", "")]);
+    fake.state().walks = Some(Vec::new());
+    let mut screen = fake.open(&empty_folder("go to"));
+    screen.press("ctrl-e").type_text("a").press("enter");
+    let old = fake.state().walks.as_ref().unwrap().len();
+    fake.end(&mut screen);
+    fake.work(&mut screen);
+    assert!(screen.sees("news:Still reading the folder…"));
+    let walks = fake.state().walks.clone().unwrap();
+    assert_eq!(walks.len(), old + 1);
+    fake.list(walks[old], &["a"], COMPLETE, &mut screen);
+    fake.work(&mut screen);
+    assert!(screen.sees("front:a"));
 }

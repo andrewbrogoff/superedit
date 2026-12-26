@@ -107,6 +107,8 @@ pub struct Workspace {
     pub(crate) renamed: Vec<EntityId>,
     /// All documents that the last rename changed.
     pub(crate) last_rename: Vec<LastRename>,
+    /// How often Shift or a key like it was pressed since the mouse was last used, see [`Workspace::shift_twice`].
+    pub(crate) presses: u8,
     pub(crate) files: Files,
     /// The box for going to a file or a line.
     pub(crate) picking: Option<Picking>,
@@ -211,6 +213,7 @@ impl Workspace {
             closed_while_renaming: Vec::new(),
             renamed: Vec::new(),
             last_rename: Vec::new(),
+            presses: 0,
             files: Files::default(),
             picking: None,
             messages: Vec::new(),

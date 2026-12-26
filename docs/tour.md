@@ -224,7 +224,9 @@ small window lists them. Each edit moves the places on the way back along with t
    Going to a line uses the same box without a list.
 4. With each letter, `search_files` has [`best`](../crates/ui/src/fit.rs) find the files that fit, on another thread. A newer search ends the one before.
    Without a letter, the list has the files that were in front lately, which `note_front` collects before each drawing.
-5. Enter calls `take_picked`. If the search is still running, that happens when it ends. It notes the way back and calls `open_file`.
+   If a place such as `:12:5` is typed too, there can be words before the path. `typed_paths` gives `best` all the ends that can be the path.
+5. Enter calls `take_picked`, which notes the way back and calls `open_file`. If the search is still running or the first list is not there yet, the
+   `Picker` remembers the Enter, and `show` says when the file is known. A line that the user chose meanwhile stays chosen, or none is if it is gone.
    After a click elsewhere, `close_old_picker` closes the box before the next drawing.
 
 ## Renaming something

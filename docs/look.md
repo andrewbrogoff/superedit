@@ -104,10 +104,13 @@ Rules for all of it:
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
 - "Go to a file" opens a box at the top of the window. A file fits if its path has the typed letters in that order. It comes first if they follow each
-  other, start words or are in its name. The list has at most 100 files. An empty box lists the last files, so Ctrl+E and Enter switch between two.
-  A line of a compiler such as `src/main.rs:12:5` can be pasted there, and leads to that place. `\` counts as `/`.
+  other, start words or are in its name. A path that is typed as it is comes before all others. The list has at most 100 files.
+  An empty box lists the last files, so Ctrl+E and Enter switch between two. If Enter comes before the list does, the box waits for it.
+  A line of a compiler such as `panicked at src/main.rs:12:5` can be pasted there, and leads to that place. `:12` alone means the file in front.
+  `\` counts as `/`. Shift twice does not count if the mouse was used with it, and does nothing in the open box.
   Up and Down choose, Enter or Tab opens, and Escape or a click elsewhere closes the box. `Go back` leads back from the file or the line.
-  Known limit: an accent that is a character of its own in the name of a file is not found by a letter that has it, and the other way round.
+  Known limits: an accent that is a character of its own in the name of a file is not found by a letter that has it, and the other way round.
+  Other worktrees of a repository are left out. So a folder that has only a bare repository and its worktrees lists no source files.
 - F7 means "step into" everywhere else. Only where changes are shown, and nobody steps through a program, does it go to the next one. The two signs above the
   changes do the same.
 - Shift+Escape in the commit message hides the panel, as in its list. Escape only goes back to the text.
@@ -164,7 +167,7 @@ Rules for all of it:
   Otherwise the keys keep their normal meaning. Its bindings are added last, because the last one wins.
   Known limits: the first Up or Down must come within a second after the first press is let go, because GPUI waits no longer.
   Ctrl+click and then Ctrl+Up within a second adds a caret too. So does pressing Ctrl, going to another window and back, and then Ctrl+Up,
-  all within a second. Two Shift+clicks within a second open the list of files.
+  all within a second.
 - On a Mac, a shifted sign arrives as that sign: Cmd+Shift+] is `cmd-}`. The tests press what the system really sends.
 - Known limits of other keyboards: where a digit needs Shift, as on a French one, Alt+1, Ctrl+4 and Cmd+1 need it too.
   A German Mac has no key for Cmd+Shift+] and Cmd+Shift+[, but Ctrl+Tab and Ctrl+Shift+Tab work there.

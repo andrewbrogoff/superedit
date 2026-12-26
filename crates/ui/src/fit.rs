@@ -9,14 +9,28 @@ use std::sync::Arc;
 /// The list shows no more. Whoever does not find a file among so many types one more letter.
 const MOST: usize = 100;
 
-/// What a letter is worth that directly follows the one before it, that starts a word, and that is in the name of the file.
+/// What a letter is worth that directly follows the one before it, that starts a word, that is in the name of the file, and that starts
+/// this name.
 const RUN: i32 = 5;
 const WORD: i32 = 4;
 const NAME: i32 = 3;
+const START: i32 = 5;
 
-/// The best of all paths, the best one first. If two are equally good, one that was open lately comes first, and then the shorter one.
-pub(crate) fn best(letters: &str, recent: &[String], listed: &[Arc<Vec<String>>]) -> Vec<String> {
-    let letters: Vec<char> = letters.chars().map(plain).collect();
+/// The best of all paths, the best one first. That is the typed one itself, if it is there. Then come those whose whole name was typed.
+/// For the others, blanks do not count. If two are equally good, one that was open lately comes first, and then the shorter one.
+///
+/// A program can have written more before a path. So `typed` has the whole text and then its shorter ends, and the first one that is there
+/// counts, or else the whole text.
+pub(crate) fn best(typed: &[String], recent: &[String], listed: &[Arc<Vec<String>>]) -> Vec<String> {
+    let all = || recent.iter().chain(listed.iter().flat_map(|part| part.iter()));
+    let is_there = |typed: &&String| {
+        let whole: Vec<char> = typed.chars().map(plain).collect();
+        all().any(|path| ends_with(path, &whole))
+    };
+    let typed = typed.iter().find(is_there).unwrap_or(&typed[0]);
+    let letters: Vec<char> = typed.chars().filter(|letter| !letter.is_whitespace()).map(plain).collect();
+    let typed = typed.replace('\\', "/");
+    let whole: Vec<char> = typed.chars().map(plain).collect();
     let mut points = Points::default();
     let seen: HashSet<&String> = recent.iter().collect();
     let recent = recent.iter().enumerate();
@@ -24,14 +38,23 @@ pub(crate) fn best(letters: &str, recent: &[String], listed: &[Arc<Vec<String>>]
         listed.iter().flat_map(|part| part.iter()).filter(|path| !seen.contains(path)).map(|path| (usize::MAX, path));
     let mut found: Vec<_> = recent
         .chain(others)
-        .filter_map(|(age, path)| Some((Reverse(points.of(path, &letters)?), age, path.len(), path)))
+        .filter_map(|(age, path)| {
+            let points = points.of(path, &letters)?;
+            Some((*path != typed, !ends_with(path, &whole), Reverse(points), age, path.len(), path))
+        })
         .collect();
     if found.len() > MOST {
         found.select_nth_unstable(MOST);
         found.truncate(MOST);
     }
     found.sort_unstable();
-    found.into_iter().map(|(_, _, _, path)| path.clone()).collect()
+    found.into_iter().map(|(.., path)| path.clone()).collect()
+}
+
+/// Whether these letters are the name of the file, or that and some of the folders before it.
+fn ends_with(path: &str, letters: &[char]) -> bool {
+    let mut path = path.chars().rev().map(plain);
+    letters.iter().rev().all(|letter| path.next() == Some(*letter)) && path.next().is_none_or(|letter| letter == '/')
 }
 
 /// Letters count as the same if only their case differs, and so do the two signs between folders.
@@ -53,7 +76,11 @@ struct Points {
 }
 
 impl Points {
-    /// How well a path fits, or `None` if it does not.
+    /// How well a path fits, or `None` if it does not. It gets the most points that any way to find the letters in it gives.
+    ///
+    /// For `gtf`, `go_to_file` has 29. All three letters are in the name and start a word, which gives 1 + `NAME` + `WORD` = 8 for each, and
+    /// the `g` gets `START` too. `xgxtxf` has 12, because its letters are only in the name. `gtf` itself has 13 + 9 + 9 = 31: the last two
+    /// start no word, but get `RUN`.
     fn of(&mut self, path: &str, letters: &[char]) -> Option<i32> {
         let Self { anywhere, newest } = self;
         anywhere.clear();
@@ -71,6 +98,7 @@ impl Points {
                 }
                 let starts_word = !before.is_alphanumeric() || before.is_lowercase() && letter.is_uppercase();
                 let own = 1 + if starts_word { WORD } else { 0 } + if index >= name { NAME } else { 0 };
+                let own = own + if index == name { START } else { 0 };
                 let (points, end) = newest[count];
                 let run = if end == index { points + RUN } else { 0 };
                 let points = own + run.max(anywhere[count]);
