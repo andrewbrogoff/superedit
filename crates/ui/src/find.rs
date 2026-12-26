@@ -113,10 +113,6 @@ impl Find {
             replacing: None,
         }
     }
-
-    pub fn is_shown_in_printout(&self) -> bool {
-        self.is_shown && self.in_printout
-    }
 }
 
 /// Makes a field in which everything is selected.
@@ -164,9 +160,9 @@ fn search(
     }
     let news = news.filter(|_| goal.is_some());
     let goal = goal.map(|goal| {
-        let start = text[..goal.start].rfind(['\n', '\r']).map_or(0, |place| place + 1);
+        let before = text[..goal.start].rsplit(['\n', '\r']).next().unwrap_or_default();
         let end = text[goal.end..].find(['\n', '\r']).map_or(text.len(), |place| goal.end + place);
-        (goal, start..end)
+        (goal.clone(), goal.start - before.len()..end)
     });
     Ok(Found { marks, has_more, goal, news })
 }
