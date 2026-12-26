@@ -7,6 +7,7 @@ use libfuzzer_sys::arbitrary::{self, Arbitrary};
 use libfuzzer_sys::fuzz_target;
 use protocol::TerminalSize;
 
+#[allow(dead_code, reason = "the thread of the terminal uses the rest")]
 #[path = "../../crates/ui/src/terminal/screen.rs"]
 mod screen;
 use screen::{Picture, Screen};
@@ -22,6 +23,8 @@ pub enum CellColour {
 #[derive(Arbitrary, Debug)]
 enum Step<'a> {
     Print(&'a [u8]),
+    /// A control sequence, which random bytes hardly ever are.
+    Control(u16, u8, u8),
     Resize(u16, u16, u16, u16),
     EndUpdate,
 }
@@ -61,20 +64,27 @@ fuzz_target!(|input: ([u16; 4], Vec<Step>)| {
     let new = || Screen::new(size(columns, rows, width, height), [0x123456; 259]);
     let (mut whole, mut cut) = (new(), new());
     for step in steps.iter().take(20) {
+        let mut print = |bytes: &[u8]| {
+            whole.print(bytes);
+            bytes.chunks(3).for_each(|piece| cut.print(piece));
+        };
         match *step {
-            Step::Print(bytes) => {
-                whole.print(bytes);
-                bytes.chunks(3).for_each(|piece| cut.print(piece));
+            Step::Print(bytes) => print(bytes),
+            Step::Control(one, two, letter) => {
+                print(format!("\x1b[{one};{two}{}", char::from(b'@' + letter % 64)).as_bytes());
             }
             Step::Resize(columns, rows, width, height) => {
-                [&mut whole, &mut cut].map(|screen| screen.resize(size(columns, rows, width, height)));
+                whole.resize(size(columns, rows, width, height));
+                cut.resize(size(columns, rows, width, height));
             }
             Step::EndUpdate => {
-                [&mut whole, &mut cut].map(Screen::end_update);
+                whole.end_update();
+                cut.end_update();
             }
         }
         assert_eq!(check(&mut whole), check(&mut cut));
     }
-    [&mut whole, &mut cut].map(Screen::finish);
+    whole.finish();
+    cut.finish();
     assert_eq!(check(&mut whole), check(&mut cut));
 });

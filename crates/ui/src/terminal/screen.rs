@@ -6,8 +6,8 @@
 use crate::CellColour;
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::Line;
-use alacritty_terminal::term::{Config, Osc52, RenderableCursor, Term, cell::Cell, cell::Flags, test::TermSize};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::{Config, Term, TermMode, cell::Flags, test::TermSize};
 pub use alacritty_terminal::vte::ansi::CursorShape;
 use alacritty_terminal::vte::ansi::{
     Attr, CharsetIndex, ClearMode, Color, CursorStyle, Handler, LineClearMode, Mode, PrivateMode, Processor, Rgb,
@@ -158,7 +158,7 @@ fn history(size: TerminalSize) -> usize {
 }
 
 fn config(history: usize) -> Config {
-    Config { scrolling_history: history, osc52: Osc52::Disabled, ..Config::default() }
+    Config { scrolling_history: history, ..Config::default() }
 }
 
 fn cells(size: TerminalSize) -> TermSize {
@@ -247,12 +247,15 @@ impl Screen {
 
     /// Describes the visible rows.
     pub fn picture(&self) -> Picture {
-        let RenderableCursor { shape, point } = self.grid.term.renderable_content().cursor;
-        let cursor = Cursor { row: point.line.0 as usize, column: point.column.0, shape };
+        let term = &self.grid.term;
+        // `renderable_content` would do this too, but it crashes if half a wide character is left in the first column.
+        let Point { line, column: Column(column) } = term.grid().cursor.point;
+        let column = if self.grid.is_second_half(line, column) { column - 1 } else { column };
+        let cursor = Cursor { row: line.0 as usize, column, shape: term.cursor_style().shape };
         Picture {
             columns: self.grid.size.columns.into(),
             rows: (0..i32::from(self.grid.size.rows)).map(|row| self.grid.row(Line(row))).collect(),
-            cursor: (shape != CursorShape::Hidden).then_some(cursor),
+            cursor: term.mode().contains(TermMode::SHOW_CURSOR).then_some(cursor),
             title: self.grid.said.0.borrow().title.clone(),
         }
     }
@@ -285,8 +288,9 @@ impl Screen {
             match &mut self.held {
                 Held::Nothing => {
                     let end = text.iter().position(|byte| *byte == ESCAPE);
-                    kept.extend(&text[..end.unwrap_or(text.len())]);
-                    text = end.map_or(&[], |end| &text[end + 1..]);
+                    let (plain, rest) = text.split_at(end.unwrap_or(text.len()));
+                    kept.extend(plain);
+                    text = rest;
                     if end.is_some() {
                         self.held = Held::Escape;
                     }
@@ -360,20 +364,25 @@ impl Limited {
         }
     }
 
+    /// Whether the wide character in the cell before fills this one too.
+    fn is_second_half(&self, line: Line, column: usize) -> bool {
+        let row = &self.term.grid()[line][..];
+        let has = |column: Option<usize>, flag| {
+            column.and_then(|column| row.get(column)).is_some_and(|cell| cell.flags.contains(flag))
+        };
+        has(column.checked_sub(1), Flags::WIDE_CHAR) && has(Some(column), Flags::WIDE_CHAR_SPACER)
+    }
+
     fn row(&self, line: Line) -> Vec<Run> {
         let mut runs: Vec<Run> = Vec::new();
         // The column after the last run, if a character there can join it.
         let mut next = None;
         let cells = &self.term.grid()[line][..];
-        let is_wide = |column: usize| {
-            let has = |column, flag| cells.get(column).is_some_and(|cell: &Cell| cell.flags.contains(flag));
-            has(column, Flags::WIDE_CHAR) && has(column + 1, Flags::WIDE_CHAR_SPACER)
-        };
         for (column, cell) in cells.iter().enumerate() {
-            if column > 0 && is_wide(column - 1) {
+            if self.is_second_half(line, column) {
                 continue;
             }
-            let is_wide = is_wide(column);
+            let is_wide = self.is_second_half(line, column + 1);
             let style = Style {
                 letters: self.colour(cell.fg),
                 behind: self.colour(cell.bg),

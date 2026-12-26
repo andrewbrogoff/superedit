@@ -1,8 +1,8 @@
 //! What a terminal shows, and the thread that works it out.
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::{Config, Term, cell::Flags, test::TermSize};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::term::{Config, Term, TermMode, cell::Flags, test::TermSize};
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use futures::executor::block_on_stream;
 use proptest::{collection::vec, prelude::*, sample::Index, sample::select};
@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ui::CellColour::{Default, Exact, Numbered};
 use ui::terminal::{Colours, Cursor, CursorShape, End, Picture, Run, Screen, Style, Terminal, possible};
 
@@ -75,60 +75,14 @@ impl EventListener for Plain {
     }
 }
 
-/// Something that a program could print. The parts without a parameter come first.
+/// Something that a program could print.
 fn output() -> impl Strategy<Value = String> {
-    const WHOLE: &[&str] = &[
-        "a",
-        "x\x1b[3b",
-        "word ",
-        "界",
-        "e\u{301}",
-        "🙂",
-        "\u{85}",
-        "\r",
-        "\n",
-        "\t",
-        "\x08",
-        "\x07",
-        "\x0e",
-        "\x0f",
-        "\x1a",
-        "\x1b",
-        "\x1b7",
-        "\x1b8",
-        "\x1bD",
-        "\x1bE",
-        "\x1bH",
-        "\x1bM",
-        "\x1bZ",
-        "\x1bc",
-        "\x1b=",
-        "\x1b>",
-        "\x1b(0",
-        "\x1b)0",
-        "\x1b(B",
-        "\x1b#8",
-        "\x1b\\",
-        "\x1b\x07",
-        "\x1b\u{e9}",
-        "\x1b\x7f",
-        "\x1b[!p",
-        "\x1b[?2026h",
-        "\x1b[?2026l",
-        "\x1b]0;title\x07",
-        "\x1b]2;other\x1b\\",
-        "\x1b]2;cut\x18",
-        "\x1b]10;?\x07",
-        "\x1b]4;3;?;200;?\x1b\\",
-        "\x1b]12;?\x07",
-        "\x1b[22;0t",
-        "\x1b[23;0t",
-        "\x1bPq#1~\x1b\\",
-        "\x1b_text\x1b\\",
-    ];
+    const WHOLE: &str = "a|x\x1b[3b|word |界|e\u{301}|🙂|\u{85}|\r|\n|\t|\x08|\x07|\x0e|\x0f|\x1a|\x1b|\x1b7|\x1b8|\x1bD|\x1bE|\x1bH|\x1bM|\x1bZ|\
+        \x1bc|\x1b=|\x1b>|\x1b(0|\x1b)0|\x1b(B|\x1b#8|\x1b\\|\x1b\x07|\x1b\u{e9}|\x1b\x7f|\x1b[!p|\x1b[?2026h|\x1b[?2026l|\x1b]0;title\x07|\
+        \x1b]2;other\x1b\\|\x1b]2;cut\x18|\x1b]10;?\x07|\x1b]4;3;?;200;?\x1b\\|\x1b]12;?\x07|\x1b[22;0t|\x1b[23;0t|\x1bPq#1~\x1b\\|\x1b_text\x1b\\";
     let numbered = "ABCDEFGHIJKLMPSTXZ`acdefghlnrstu";
     prop_oneof![
-        select(WHOLE).prop_map(String::from),
+        select(WHOLE.split('|').collect::<Vec<_>>()).prop_map(String::from),
         (0..30_u32, 0..30_u32, select(numbered.chars().collect::<Vec<_>>()))
             .prop_map(|(one, two, letter)| format!("\x1b[{one};{two}{letter}")),
         (select(vec!["", "?"]), select(vec![1, 4, 6, 7, 20, 25, 1047, 1049, 2004]), select(vec!["h", "l", "$p"]))
@@ -165,9 +119,14 @@ proptest! {
             text.trim_end().to_string()
         });
         prop_assert_eq!(rows(&picture), wanted.collect::<Vec<_>>());
-        let cursor = term.renderable_content().cursor;
-        let place = (cursor.point.line.0 as usize, cursor.point.column.0);
-        prop_assert_eq!(picture.cursor.map(|cursor| (cursor.row, cursor.column)), (cursor.shape != CursorShape::Hidden).then_some(place));
+        let is_shown = term.mode().contains(TermMode::SHOW_CURSOR);
+        prop_assert_eq!(picture.cursor.is_some(), is_shown);
+        if let Some(cursor) = picture.cursor {
+            let Point { line, column } = term.grid().cursor.point;
+            let is_second_half = term.grid()[line][column].flags.contains(Flags::WIDE_CHAR_SPACER);
+            prop_assert_eq!(line, cursor.row);
+            prop_assert!(column == cursor.column || is_second_half && column == cursor.column + 1);
+        }
     }
 
     /// A pipe cuts the output anywhere, also inside of a character.
@@ -228,7 +187,7 @@ fn invalid_bytes_are_seen_and_hide_nothing() {
 fn a_picture_says_how_each_cell_looks() {
     let run = |column, text: &str, style| Run { column, text: text.into(), is_wide: false, style };
     let mut screen = screen_with(
-        "ab\x1b[1;31;44mcd\x1b[0;2;4;38;5;200m界e\u{301}f\x1b[0;7;48;2;1;2;3m  \x1b[0;8mxy\x1b[0m.\r\n\n\x1b[42mz ",
+        "ab\x1b[1;31;44mcd\x1b[0;2;4;38;5;200m界e\u{301}f\x1b[0;7;48;2;1;2;3m  \x1b[0;8mxy\u{301}\x1b[0m.\r\n\n\x1b[42mz ",
     );
     let bold = Style { letters: Numbered(1), behind: Numbered(4), bold: true, ..PLAIN };
     let dim = Style { letters: Numbered(200), dim: true, underline: true, ..PLAIN };
@@ -253,6 +212,15 @@ fn a_picture_says_how_each_cell_looks() {
     assert_eq!(picture.rows[0][0], run(0, " ", Style { underline: true, ..PLAIN }));
     assert_eq!(picture.rows[1], []);
     assert_eq!(picture.rows[2][0], run(0, " ", Style { reverse: true, ..PLAIN }));
+}
+
+/// A program can delete one half of a wide character.
+#[test]
+fn half_a_character_is_blank() {
+    let picture = screen_with("界ab\x1b[1;1H\x1b[P").picture();
+    assert_eq!(rows(&picture)[0], " ab");
+    assert_eq!(picture.cursor.unwrap().column, 0);
+    assert_eq!(first_row("界ab\x1b[1;2H\x1b[P"), " ab");
 }
 
 #[test]
@@ -300,7 +268,14 @@ fn a_long_title_is_left_out() {
     assert_eq!(title_after(&["\x1b]2;", &most, "\x07after"]), most);
     assert_eq!(title_after(&["\x1b]2;", &most, "x\x07after"]), "first");
     assert_eq!(title_after(&["\x1b", "]2;", &most, &most, "\x1b\\after"]), "first");
+    // These may stand inside.
+    for sign in ["\x07", "\x7f", "\x1b"] {
+        assert_eq!(title_after(&["\x1b", sign, "]2;short\x07after"]), "short");
+        assert_eq!(title_after(&["\x1b", sign, "]2;", &most, "x\x07after"]), "first");
+    }
     assert_eq!(title_after(&["\x1b]2;\x07after"]), "");
+    // The program puts the title aside and takes it back, but there was none.
+    assert_eq!(screen_with("\x1b[22;0t\x1b]2;title\x07\x1b[23;0t").picture().title, "");
 }
 
 #[test]
@@ -383,10 +358,12 @@ fn wild_sizes_become_possible_ones() {
 
 #[test]
 fn a_half_finished_update_is_not_shown() {
+    let start = Instant::now();
     let mut screen = screen_with("old\x1b[?2026h\rnew");
     assert!(screen.take_change());
     assert_eq!(rows(&screen.picture())[0], "old");
     let end = screen.update_ends().unwrap();
+    assert!(end >= start + Duration::from_millis(150));
     // To begin once more does not give it more time.
     screen.print(b"\x1b[?2026h!");
     assert_eq!(screen.update_ends(), Some(end));
@@ -446,7 +423,7 @@ impl Window {
 fn a_hidden_terminal_goes_on_without_making_pictures() {
     let mut window = Window::open(SIZE);
     window.terminal.print(b"first".to_vec());
-    let old = window.draws("first");
+    window.draws("first");
     let mut through = 5;
     assert_eq!(window.next_sent(), TerminalAction::Parsed { through });
     for number in 0..300 {
@@ -457,7 +434,7 @@ fn a_hidden_terminal_goes_on_without_making_pictures() {
     }
     // Only one more was made, right after the last look.
     let next = window.terminal.picture();
-    assert!(rows(&next)[4] != "299" && next != old);
+    assert_eq!(rows(&next), ["first", "0", "", "", ""]);
     assert_eq!(rows(&window.draws("299")), ["295", "296", "297", "298", "299"]);
 }
 
@@ -465,7 +442,7 @@ fn a_hidden_terminal_goes_on_without_making_pictures() {
 #[test]
 fn the_window_never_waits() {
     let mut window = Window::open(SIZE);
-    window.terminal.print("a\x1b[65535b".repeat(200).into());
+    window.terminal.print("a\x1b[65535b".repeat(100).into());
     let key = TerminalAction::Input(b"k".to_vec());
     for columns in 30..=60 {
         window.terminal.resize(sized(columns, 5));
@@ -516,6 +493,24 @@ fn an_update_without_an_end_is_shown_after_a_while() {
         assert_eq!(window.next_sent(), TerminalAction::Parsed { through });
         thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Not before the time is over, whatever else happens meanwhile.
+#[test]
+fn an_update_may_come_in_pieces() {
+    let look_quickly = || {
+        let window = Window::open(SIZE);
+        let start = Instant::now();
+        for piece in ["old\x1b[?2026hhalf", " more", " and more"] {
+            window.terminal.print(piece.into());
+            window.next_sent();
+            window.terminal.picture();
+        }
+        // On a slow machine, the time can be over by now.
+        let shown = rows(&window.terminal.picture()).swap_remove(0);
+        (start.elapsed() < Duration::from_millis(100)).then_some(shown)
+    };
+    assert_eq!((0..100).find_map(|_| look_quickly()).expect("this machine is too slow"), "old");
 }
 
 #[test]

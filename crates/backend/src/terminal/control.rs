@@ -287,16 +287,21 @@ impl Control {
             return Err(Error::other(""));
         }
         for action in self.actions.try_iter() {
+            let is_from_the_user = matches!(action, TerminalAction::Input(_));
             match action {
-                TerminalAction::Input(bytes) if self.input.len() + bytes.len() > MOST_TERMINAL_INPUT => {
-                    let _ = self.send.send(ToUi::Event(Event::InputRefused { id: self.id }));
+                TerminalAction::Input(bytes) | TerminalAction::Answer(bytes)
+                    if self.input.len() + bytes.len() > MOST_TERMINAL_INPUT =>
+                {
+                    if is_from_the_user {
+                        let _ = self.send.send(ToUi::Event(Event::InputRefused { id: self.id }));
+                    }
                 }
-                TerminalAction::Input(bytes) => {
-                    terminal.before_a_key();
+                TerminalAction::Input(bytes) | TerminalAction::Answer(bytes) => {
+                    if is_from_the_user {
+                        terminal.before_a_key();
+                    }
                     self.input.extend(bytes);
                 }
-                TerminalAction::Answer(bytes) if self.input.len() + bytes.len() > MOST_TERMINAL_INPUT => {}
-                TerminalAction::Answer(bytes) => self.input.extend(bytes),
                 TerminalAction::Resize(size) => terminal.resize(cells(size))?,
                 TerminalAction::Parsed { through } if !self.flow.confirm(through) => {
                     return Err(Error::other("the window confirmed output that it did not get"));
