@@ -19,29 +19,68 @@ const ARGUMENTS: [&str; 5] = ["", "two words", "a\tb", "a \"quote\"", "a path\\"
 
 pub fn run() -> ExitCode {
     match env::args().nth(1).as_deref() {
+        Some("--terminal-host") if env::var_os("SUPEREDIT_TEST_WAITING_HOST").is_some() => {
+            // Simulate a host stuck in CreateProcessW after receiving its launch request.
+            protocol::frame::read_frame::<serde_json::Value>(&mut io::stdin()).unwrap().unwrap();
+            fs::File::create_new(env::var_os("SUPEREDIT_TEST_WAITING_HOST").unwrap()).unwrap();
+            thread::park();
+        }
+        Some("--slow") => {
+            let root = env::current_dir().unwrap();
+            let cancel = || root.join("waiting").exists();
+            let now = Instant::now();
+            let mut host = 0;
+            let result = start(
+                &root,
+                &root,
+                Launch::Program(program("--tree")),
+                HashMap::new(),
+                SIZE,
+                |id| {
+                    host = id;
+                    Ok(())
+                },
+                &cancel,
+            );
+            assert_eq!(result.err().unwrap().to_string(), "the terminal start was cancelled");
+            assert!(now.elapsed() < Duration::from_secs(5));
+            gone(&[host]);
+        }
+        Some("--flood") => {
+            io::copy(&mut io::repeat(b'x'), &mut io::stdout()).unwrap();
+        }
         Some("--terminal-host") => return terminal::host(),
         Some("--burst") => {
             assert_eq!(env::args().skip(2).collect::<Vec<_>>(), ARGUMENTS);
             assert_eq!(env::var("TERM").unwrap(), "xterm-256color");
             assert_eq!(env::var("COLORTERM").unwrap(), "truecolor");
-            assert_eq!(env::var("PATH").unwrap(), "chosen");
+            assert!(env::vars().any(|(name, value)| name == "Path" && value == "chosen"));
             assert!(env::var_os("TEMP").is_none());
             assert!(Path::new("here").exists());
             println!("READY");
             assert_eq!(io::stdin().lines().next().unwrap().unwrap(), "go");
-            for line in 0..16384 {
-                println!("{line:064}");
+            let block = format!("{:063}\n", 0).repeat(1024);
+            for _ in 0..64 {
+                io::stdout().write_all(block.as_bytes()).unwrap();
             }
             println!("TAIL3141");
             return ExitCode::from(7);
         }
         Some("--wait") => thread::park(),
-        Some("--tail") => println!("after exit"),
-        Some("--replace") => {
-            io::stdin().lines().next().unwrap().unwrap();
-            let shell = Command::new(env::current_dir().unwrap().join("bash.exe")).arg("--wait").spawn().unwrap();
-            fs::write("replacement", shell.id().to_string()).unwrap();
+        Some("--tail") => {
+            Command::new(env::current_exe().unwrap()).arg("--late").spawn().unwrap();
             std::process::exit(0);
+        }
+        Some("--late") => {
+            while !Path::new("print").exists() {
+                thread::sleep(Duration::from_millis(5));
+            }
+            println!("after exit");
+        }
+        Some("--build") => {
+            for _ in 0..100 {
+                assert!(Command::new("cmd").args(["/d", "/c", "exit"]).status().unwrap().success());
+            }
         }
         Some("--tree") => {
             let mut child = Command::new(env::current_exe().unwrap()).arg("--wait").spawn().unwrap();
@@ -60,9 +99,11 @@ pub fn run() -> ExitCode {
             thread::spawn(move || {
                 let root = empty_folder("terminal ü");
                 failed_start(&root);
+                changed_folder(&root);
+                saving_on_stop(&root);
+                busy(&root);
                 paused(&root);
                 drain(&root);
-                replacement(&root);
                 shell_and_sibling(&root);
                 for backend_dies in [true, false] {
                     crash(&root, backend_dies);
@@ -80,12 +121,12 @@ fn program(role: &str) -> ToolCommand {
 }
 
 fn open(root: &Path, role: &str) -> Terminal {
-    start(root, root, Launch::Program(program(role)), HashMap::new(), SIZE, |_| Ok(())).unwrap()
+    start(root, root, Launch::Program(program(role)), HashMap::new(), SIZE, |_| Ok(()), &|| false).unwrap()
 }
 
 fn failed_start(root: &Path) {
     let attempt = |command, folder: &Path, size, register: fn(u32) -> io::Result<()>| {
-        start(root, folder, Launch::Program(command), HashMap::new(), size, register)
+        start(root, folder, Launch::Program(command), HashMap::new(), size, register, &|| false)
     };
     let never = |_| panic!("should have failed before registration");
     assert!(attempt(program("--tree"), root.parent().unwrap(), SIZE, never).is_err());
@@ -98,13 +139,32 @@ fn failed_start(root: &Path) {
     assert!(attempt(program("a\0b"), root, SIZE, never).is_err());
     let bad = ToolCommand { program: text_of(&root.join("missing.exe")), args: vec![] };
     assert!(attempt(bad, root, SIZE, |_| Ok(())).is_err());
-    let cancelled = start(root, root, Launch::Program(program("--tree")), HashMap::new(), SIZE, |id| {
-        assert!(alive(id));
-        assert!(fs::rename(root, root.with_file_name("renamed")).is_err());
-        Err(Error::other("cancelled"))
-    });
+    let cancelled = start(
+        root,
+        root,
+        Launch::Program(program("--tree")),
+        HashMap::new(),
+        SIZE,
+        |id| {
+            assert!(alive(id));
+            assert!(fs::rename(root, root.with_file_name("renamed")).is_err());
+            Err(Error::other("cancelled"))
+        },
+        &|| false,
+    );
     assert_eq!(cancelled.err().unwrap().to_string(), "cancelled");
     assert!(!root.join("ids").exists());
+    let result = start(root, root, Launch::Program(program("--tree")), HashMap::new(), SIZE, |_| Ok(()), &|| true);
+    assert_eq!(result.err().unwrap().to_string(), "the terminal start was cancelled");
+    let slow = Command::new(env::current_exe().unwrap())
+        .arg("--slow")
+        .current_dir(root)
+        .env("SUPEREDIT_TEST_WAITING_HOST", root.join("waiting"))
+        .status()
+        .unwrap();
+    assert!(slow.success());
+    let changes = HashMap::from([("Path".into(), None), ("PATH".into(), Some("other".into()))]);
+    assert!(start(root, root, Launch::Program(program("--tree")), changes, SIZE, never, &|| false).is_err());
     let closed =
         Command::new(env::current_exe().unwrap()).arg("--terminal-host").stdin(Stdio::null()).status().unwrap();
     assert!(!closed.success());
@@ -112,10 +172,18 @@ fn failed_start(root: &Path) {
 
 fn paused(root: &Path) {
     let mut host = 0;
-    let mut terminal = start(root, root, Launch::Program(program("--tail")), HashMap::new(), SIZE, |id| {
-        host = id;
-        Ok(())
-    })
+    let mut terminal = start(
+        root,
+        root,
+        Launch::Program(program("--tail")),
+        HashMap::new(),
+        SIZE,
+        |id| {
+            host = id;
+            Ok(())
+        },
+        &|| false,
+    )
     .unwrap();
     assert!(terminal.wait(None, &mut [], &[], None).unwrap().exit.unwrap().success());
     assert!(!terminal.is_drained());
@@ -130,8 +198,17 @@ fn paused(root: &Path) {
     assert_eq!(terminal.wait(None, &mut [], &[], Some(Duration::from_secs(1))).unwrap().read, None);
     assert!(idle.elapsed() >= Duration::from_millis(990));
     assert!(cpu() - before < 500_000, "over 50 ms of CPU at rest");
-    let resumed = Instant::now();
+    // Start the quiet clock. A child that outlives the leader must restart it with the last line.
     let mut data = Vec::new();
+    loop {
+        let mut bytes = [0; 256];
+        let Some(count) = terminal.wait(None, &mut bytes, &[], Some(Duration::from_millis(100))).unwrap().read else {
+            break;
+        };
+        assert_ne!(count, 0);
+    }
+    let resumed = Instant::now();
+    fs::write(root.join("print"), "").unwrap();
     loop {
         let mut bytes = [0; 11];
         let count = terminal.wait(None, &mut bytes, &[], None).unwrap().read.unwrap();
@@ -158,7 +235,8 @@ fn drain(root: &Path) {
         ("TEMP".into(), None),
         ("term".into(), Some("wrong".into())),
     ]);
-    let mut terminal = start(root, &directory, Launch::Program(command), changes, SIZE, |_| Ok(())).unwrap();
+    let mut terminal = start(root, &directory, Launch::Program(command), changes, SIZE, |_| Ok(()), &|| false).unwrap();
+    assert_eq!(terminal.programs().unwrap(), ["a program ü.exe"]);
     let mut data = Vec::new();
     let mut buffer = [0; 32768];
     let mut input = &b"go\r"[..];
@@ -174,26 +252,13 @@ fn drain(root: &Path) {
             data.extend_from_slice(&buffer[..count]);
         }
         if let Some(status) = activity.exit {
-            assert!(exit.replace(Instant::now()).is_none());
-            assert_eq!(status.code(), Some(7));
+            assert!(exit.replace(status.code()).is_none());
+            terminal.stop(|_, _| unreachable!()).unwrap();
         }
     }
-    assert!(exit.unwrap().elapsed() >= Duration::from_millis(240));
-    assert!(data.len() >= 1024 * 1024);
+    assert_eq!(exit, Some(Some(7)));
+    assert!(data.len() >= 4 * 1024 * 1024);
     assert!(data.windows(8).any(|word| word == b"TAIL3141"));
-}
-
-fn replacement(root: &Path) {
-    fs::copy(env::current_exe().unwrap(), root.join("bash.exe")).unwrap();
-    let mut terminal =
-        start(root, root, Launch::Shell(program("--replace")), HashMap::new(), SIZE, |_| Ok(())).unwrap();
-    assert_eq!(terminal.wait(None, &mut [], b"\r", None).unwrap().written, 1);
-    assert!(terminal.wait(None, &mut [], &[], None).unwrap().exit.unwrap().success());
-    let shell = fs::read_to_string(root.join("replacement")).unwrap().parse().unwrap();
-    assert!(alive(shell));
-    assert!(terminal.programs().unwrap().is_empty());
-    drop(terminal);
-    gone(&[shell]);
 }
 
 fn alive(id: u32) -> bool {
@@ -244,10 +309,18 @@ fn shell_and_sibling(root: &Path) {
     let tool = program("--tree").program;
     let changes = HashMap::from([("TOOL".into(), Some(tool.clone()))]);
     let mut host = 0;
-    let mut terminal = start(root, root, Launch::Shell(shell), changes, SIZE, |id| {
-        host = id;
-        Ok(())
-    })
+    let mut terminal = start(
+        root,
+        root,
+        Launch::Shell(shell),
+        changes,
+        SIZE,
+        |id| {
+            host = id;
+            Ok(())
+        },
+        &|| false,
+    )
     .unwrap();
     let (wake, control) = flume::bounded(1);
     let mut sibling = open(root, "--wait");
@@ -308,4 +381,92 @@ fn crash(root: &Path, backend_dies: bool) {
     }
     gone(&ids);
     backend.wait().unwrap();
+}
+
+fn changed_folder(root: &Path) {
+    let first = root.join("first");
+    let second = root.join("second");
+    let link = root.join("approved");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let point_to = |target: &Path| {
+        let status = Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(target).status().unwrap();
+        assert!(status.success());
+    };
+    // The approved path now leads elsewhere, even when it is also the requested working folder.
+    fs::create_dir(&link).unwrap();
+    fs::remove_dir(&link).unwrap();
+    point_to(&first);
+    let launch = || Launch::Program(program("--tree"));
+    let replaced = start(&link, &link, launch(), HashMap::new(), SIZE, |_| panic!("replaced"), &|| false);
+    assert_eq!(replaced.err().unwrap().to_string(), "the open folder was moved or replaced. Open it again");
+    let changed = start(
+        root,
+        &link,
+        launch(),
+        HashMap::new(),
+        SIZE,
+        |_| {
+            fs::remove_dir(&link)?;
+            point_to(&second);
+            Ok(())
+        },
+        &|| false,
+    );
+    assert_eq!(changed.err().unwrap().to_string(), "the terminal folder changed while starting");
+    fs::remove_dir(&link).unwrap();
+    let long = root.join("a".repeat(130)).join("b".repeat(130));
+    fs::create_dir_all(&long).unwrap();
+    let result = start(root, &long, launch(), HashMap::new(), SIZE, |_| Ok(()), &|| false);
+    assert!(result.err().unwrap().to_string().contains("too long"));
+}
+
+fn saving_on_stop(root: &Path) {
+    let script = "process.on('SIGHUP',()=>{require('fs').writeFileSync('saved','yes');process.exit()});\
+                  setInterval(()=>{},1000);console.log('READY')";
+    let node = backend::find_tool("node", &["-e", script]).unwrap();
+    let mut terminal = start(root, root, Launch::Program(node), HashMap::new(), SIZE, |_| Ok(()), &|| false).unwrap();
+    let mut data = Vec::new();
+    while !String::from_utf8_lossy(&data).contains("READY") {
+        let mut bytes = [0; 512];
+        let activity = terminal.wait(None, &mut bytes, &[], None).unwrap();
+        assert!(activity.exit.is_none());
+        data.extend_from_slice(&bytes[..activity.read.unwrap()]);
+    }
+    terminal.stop(|_, _| unreachable!()).unwrap();
+    assert_eq!(fs::read_to_string(root.join("saved")).unwrap(), "yes");
+}
+
+fn busy(root: &Path) {
+    let mut build = open(root, "--build");
+    while alive(build.leader()) {
+        build.programs().unwrap();
+        thread::yield_now();
+    }
+
+    assert!(build.wait(None, &mut [], &[], None).unwrap().exit.unwrap().success());
+    let mut flood = open(root, "--flood");
+    let paste = [b'a'; 32768];
+    let mut accepted = 0;
+    while accepted < 4 << 20 {
+        let written = flood.wait(None, &mut [], &paste, Some(Duration::from_millis(500))).unwrap().written;
+        if written == 0 {
+            break;
+        }
+        accepted += written;
+    }
+    assert!(accepted > 0);
+    for i in 0..900 {
+        flood.resize(WindowSize { num_cols: 80 + i % 50, ..SIZE }).unwrap();
+    }
+    let limit = Instant::now() + Duration::from_secs(5);
+    loop {
+        let activity = flood.wait(None, &mut [0; 8192], &paste, Some(Duration::from_millis(500))).unwrap();
+        assert!(Instant::now() < limit);
+        if matches!(activity.read, Some(1..)) {
+            break;
+        }
+    }
+    flood.stop(|_, _| unreachable!()).unwrap();
+    gone(&[flood.leader()]);
 }

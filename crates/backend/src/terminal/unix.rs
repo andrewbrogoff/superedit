@@ -1,7 +1,6 @@
 //! Wait for terminal traffic, worker commands and program exit together. Exit and end of output can come
 //! in either order. Keep the leader unreaped until the owner has finished with the session number.
 
-use super::launch::SHELLS;
 use super::{READY, Session, WindowSize, end_sessions, wait_until_ready};
 use alacritty_terminal::tty::{self, ToWinsize};
 use rustix::event::{PollFd, PollFlags, poll};
@@ -13,6 +12,10 @@ use std::io::{self, Error, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::thread;
+
+/// The settings of a shell can start another one in its place, for example bash can start fish. That is still a shell without work.
+const SHELLS: [&str; 14] =
+    ["ash", "bash", "csh", "dash", "elvish", "fish", "ksh", "mksh", "nu", "pwsh", "sh", "tcsh", "xonsh", "zsh"];
 
 /// A nonblocking pseudo terminal. Drop after both exit and end of output, or to abandon the session.
 pub struct Terminal {

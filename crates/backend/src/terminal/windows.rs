@@ -9,26 +9,27 @@ pub use launch::Launch;
 use alacritty_terminal::event::OnResize;
 use alacritty_terminal::tty::{self, ChildEvent, EventedPty, EventedReadWrite};
 use flume::{Receiver, Selector};
-use launch::SHELLS;
 use polling::{Event, Events, PollMode, Poller};
 use protocol::ToolCommand;
 use protocol::frame::{read_frame, write_frame};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{self, Error, Read, Write};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, ExitCode, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 use win32job::{ExtendedLimitInfo, Job};
 use winsafe::{GetSystemDirectory, HPROCESS, co};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+const STILL_ACTIVE: u32 = 259;
 const CHUNK: usize = 32 * 1024;
 
 /// Windows PowerShell ships with the system. Neither PATH nor the project chooses the executable.
@@ -68,10 +69,18 @@ enum Request {
 
 #[derive(Serialize, Deserialize)]
 enum Reply {
-    Started(Result<u32, String>),
     Output(Vec<u8>),
     Written(usize),
     Exit(u32),
+}
+
+// Windows can spell the same drive as a UNC path or use a short file name. Look for
+// redirections in the approved path itself, including junctions in its parents.
+fn check_place(root: &Path) -> io::Result<()> {
+    if root.is_absolute() && root.ancestors().all(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir())) {
+        return Ok(());
+    }
+    Err(Error::other("the open folder was moved or replaced. Open it again"))
 }
 
 /// Assign the waiting host before the final check of trust. Only the private pipe can release it.
@@ -82,6 +91,7 @@ pub fn start(
     changes: HashMap<String, Option<String>>,
     size: WindowSize,
     register: impl FnOnce(u32) -> io::Result<()>,
+    cancelled: &dyn Fn() -> bool,
 ) -> io::Result<Terminal> {
     let size = dimensions(size)?;
     let (command, shell) = match launch {
@@ -95,16 +105,28 @@ pub fn start(
     if args.iter().any(|arg| arg.contains('\0')) {
         return Err(Error::other("a terminal argument contains a null character"));
     }
-    let project = root.canonicalize()?;
-    let directory = folder.canonicalize()?;
-    if !directory.starts_with(&project) {
-        return Err(Error::other("the terminal folder is outside the project"));
+    if folder.as_os_str().encode_wide().count() >= 260 {
+        return Err(Error::other("the folder path is too long for Windows shells"));
     }
     // Without FILE_SHARE_DELETE neither directory can be replaced until CreateProcessW has returned.
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     let mut hold = OpenOptions::new();
-    hold.read(true).share_mode(1 | 2).custom_flags(0x02000000); // FILE_FLAG_BACKUP_SEMANTICS opens a directory.
-    let _root = hold.open(&project)?;
-    let _folder = hold.open(&directory)?;
+    hold.read(true).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    // Pin before checking so the approved folder cannot be swapped for a junction in between.
+    let opened = hold.open(root);
+    check_place(root)?;
+    let _root = opened?;
+    let working = if folder == root {
+        None
+    } else {
+        let directory = folder.canonicalize()?;
+        if !directory.starts_with(root.canonicalize()?) {
+            return Err(Error::other("the terminal folder is outside the project"));
+        }
+        Some((hold.open(&directory)?, directory))
+    };
 
     let executable = env::current_exe()?;
     let mut host = Command::new(&executable);
@@ -116,46 +138,87 @@ pub fn start(
 
     // Alacritty can add variables but cannot remove them. Never give the host a project's DLL search path.
     let mut variables = HashMap::new();
+    let mut names = HashSet::new();
     for (name, value) in changes {
         if name.is_empty() || name.contains(['=', '\0']) || value.as_ref().is_some_and(|v| v.contains('\0')) {
             return Err(Error::other("invalid terminal environment"));
         }
+        let key = name.to_uppercase();
+        if matches!(key.as_str(), "TERM" | "COLORTERM") {
+            continue;
+        }
+        if !names.insert(key) {
+            return Err(Error::other("the terminal environment sets a variable twice"));
+        }
         if let Some(value) = value {
-            variables.insert(name.to_ascii_uppercase(), value);
+            variables.insert(name, value);
         } else {
             host.env_remove(name);
         }
     }
     variables.insert("TERM".into(), "xterm-256color".into());
     variables.insert("COLORTERM".into(), "truecolor".into());
-    let start = Start { folder: dunce::simplified(&directory).into(), program, args, changes: variables, size };
+    let start = Start { folder: folder.into(), program, args, changes: variables, size };
 
     let job = Job::create_with_limit_info(ExtendedLimitInfo::new().limit_kill_on_job_close())?;
-    let mut child = host.spawn()?;
+    let child = host.spawn()?;
     job.assign_process(child.as_raw_handle() as isize)?;
     register(child.id())?;
-    if root.canonicalize()? != project || folder.canonicalize()? != directory {
+    // Holding a junction's target does not pin the junction itself.
+    if let Some((_, directory)) = &working
+        && folder.canonicalize()? != *directory
+    {
         return Err(Error::other("the terminal folder changed while starting"));
     }
+    connect(job, child, start, shell, cancelled)
+}
+
+fn connect(
+    job: Job,
+    mut child: std::process::Child,
+    start: Start,
+    shell: bool,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<Terminal> {
     let mut pipe = child.stdin.take().unwrap();
-    write_frame(&mut pipe, &start)?;
     let mut output = child.stdout.take().unwrap();
     let (send, replies) = flume::bounded(3);
+    let (ready, started) = mpsc::channel();
+    if cancelled() {
+        return Err(Error::other("the terminal start was cancelled"));
+    }
+    // Even writing the request can block when a host is slow to load.
     thread::spawn(move || {
+        let result = write_frame(&mut pipe, &start).and_then(|()| read_frame::<Result<u32, String>>(&mut output));
+        if ready.send((pipe, result)).is_err() {
+            return;
+        }
         while let Ok(Some(reply)) = read_frame(&mut output) {
             if send.send(reply).is_err() {
                 break;
             }
         }
     });
-    let Ok(Reply::Started(result)) = replies.recv_timeout(Duration::from_secs(10)) else {
-        return Err(Error::other("the terminal host did not start"));
+    let end = Instant::now() + Duration::from_secs(10);
+    let (pipe, result) = loop {
+        let reply = started.recv_timeout(Duration::from_millis(10));
+        if cancelled() {
+            return Err(Error::other("the terminal start was cancelled"));
+        }
+        match reply {
+            Ok(started) => break started,
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < end => (),
+            Err(_) => return Err(Error::other("the terminal host did not start")),
+        }
     };
+    let leader = result?.ok_or_else(|| Error::other("lost the terminal host"))?.map_err(Error::other)?;
     Ok(Terminal {
         job: Some(job),
         host: child.id(),
-        leader: result.map_err(Error::other)?,
-        pipe,
+        leader,
+        pipe: Some(pipe),
+        resize: None,
+        exited: false,
         replies,
         prompt: (!shell).then(HashMap::new),
         reading: false,
@@ -170,7 +233,9 @@ pub struct Terminal {
     job: Option<Job>,
     host: u32,
     leader: u32,
-    pipe: ChildStdin,
+    pipe: Option<ChildStdin>,
+    resize: Option<[u16; 2]>,
+    exited: bool,
     replies: Receiver<Reply>,
     prompt: Option<HashMap<u32, u64>>,
     reading: bool,
@@ -198,9 +263,17 @@ impl Terminal {
         self.leader
     }
 
-    /// End just this tab, even if the host is stuck writing or resizing.
-    /// Closing a job is immediate. On natural exit, drain the host before calling this.
+    /// After natural exit the worker still needs the host to drain output. Drop ends any remaining jobs.
     pub fn stop(&mut self, _pause: impl FnMut(&mut Self, Duration)) -> io::Result<Vec<String>> {
+        if self.exited && !self.drained {
+            return Ok(vec![]);
+        }
+        // EOF ends the host. Windows then gives console programs a chance to save on hangup.
+        self.pipe.take();
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end && self.members().is_ok_and(|ids| !ids.is_empty()) {
+            thread::sleep(Duration::from_millis(10));
+        }
         self.job = None;
         Ok(vec![])
     }
@@ -210,9 +283,14 @@ impl Terminal {
         self.drained || self.job.is_none()
     }
 
-    /// Send the new cell counts to ConPTY.
-    pub fn resize(&self, size: WindowSize) -> io::Result<()> {
-        write_frame(&mut &self.pipe, &Request::Resize(dimensions(size)?))
+    /// Resizing can itself fill the output pipe. Keep only the last size while reads are paused.
+    pub fn resize(&mut self, size: WindowSize) -> io::Result<()> {
+        self.resize = Some(dimensions(size)?);
+        Ok(())
+    }
+
+    fn request(&mut self, request: Request) -> io::Result<()> {
+        write_frame(self.pipe.as_mut().ok_or(io::ErrorKind::BrokenPipe)?, &request)
     }
 
     /// An empty output buffer pauses reads. Keep offering the same input until it is accepted.
@@ -224,17 +302,23 @@ impl Terminal {
         limit: Option<Duration>,
     ) -> io::Result<Activity> {
         let mut activity = Activity::default();
-        if !input.is_empty() && !self.writing {
+        let writing = !input.is_empty() && !self.writing && !self.exited;
+        if (!output.is_empty() || writing)
+            && let Some(size) = self.resize.take()
+        {
+            self.request(Request::Resize(size))?;
+        }
+        if writing {
             if self.prompt.is_none() {
                 // A failed look must never hide programs started by this key or a later one.
                 let ids = self.members().unwrap_or_default();
                 self.prompt = Some(ids.into_iter().filter_map(|id| Some((id, creation(id)?))).collect());
             }
-            write_frame(&mut self.pipe, &Request::Write(input[..input.len().min(CHUNK)].to_vec()))?;
+            self.request(Request::Write(input[..input.len().min(CHUNK)].to_vec()))?;
             self.writing = true;
         }
         if !output.is_empty() && !self.reading && self.pending.is_empty() {
-            write_frame(&mut self.pipe, &Request::Read(output.len().min(CHUNK)))?;
+            self.request(Request::Read(output.len().min(CHUNK)))?;
             self.reading = true;
         }
         if output.is_empty() || self.pending.is_empty() {
@@ -264,7 +348,10 @@ impl Terminal {
                     }
                     self.pending = bytes.into();
                 }
-                Some(Ok(Reply::Exit(code))) => activity.exit = Some(ExitStatus::from_raw(code)),
+                Some(Ok(Reply::Exit(code))) => {
+                    self.exited = true;
+                    activity.exit = Some(ExitStatus::from_raw(code));
+                }
                 _ => return Err(Error::other("lost the terminal host")),
             }
         }
@@ -284,7 +371,6 @@ impl Terminal {
     pub fn programs(&self) -> io::Result<Vec<String>> {
         let Some(prompt) = &self.prompt else { return Ok(vec![]) };
         let ids = self.members()?;
-        let replaced = prompt.contains_key(&self.leader) && !ids.contains(&self.leader);
         let mut names = Vec::new();
         for id in ids {
             if id == self.host {
@@ -299,13 +385,18 @@ impl Terminal {
             if prompt.get(&id) == Some(&start) {
                 continue;
             }
-            let path = process.QueryFullProcessImageName(co::PROCESS_NAME::WIN32).map_err(Error::other)?;
+            let path = match process.QueryFullProcessImageName(co::PROCESS_NAME::WIN32) {
+                Ok(path) => path,
+                // A program can finish between asking for the list and asking for its name.
+                Err(_) if process.GetExitCodeProcess().is_ok_and(|code| code != STILL_ACTIVE) => continue,
+                Err(co::ERROR::INSUFFICIENT_BUFFER) => {
+                    names.push(format!("process {id}"));
+                    continue;
+                }
+                Err(error) => return Err(Error::other(error)),
+            };
             let name = path.rsplit('\\').next().unwrap();
-            let lower = name.to_ascii_lowercase();
-            let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
-            if matches!(stem, "conhost" | "openconsole")
-                || (replaced && (SHELLS.contains(&stem) || matches!(stem, "cmd" | "powershell")))
-            {
+            if name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("OpenConsole.exe") {
                 continue;
             }
             names.push(name.to_owned());
@@ -337,7 +428,7 @@ pub fn host() -> ExitCode {
         Ok((device, id.get()))
     });
     let started = result.as_ref().map(|(_, id)| *id).map_err(ToString::to_string);
-    if write_frame(&mut io::stdout(), &Reply::Started(started)).is_err() {
+    if write_frame(&mut io::stdout(), &started).is_err() {
         return ExitCode::FAILURE;
     }
     match result.and_then(|(device, _)| serve(device)) {
@@ -381,16 +472,16 @@ fn serve(mut device: tty::Pty) -> io::Result<()> {
     let mut output = [0; CHUNK];
     let mut exited = false;
     let mut quiet = None;
-    let mut pending = Pending::default();
+    let mut open = Pending::default();
     loop {
-        let next = std::mem::take(&mut *requests.lock().unwrap());
-        if next.read != 0 {
-            pending.read = next.read;
+        let asked = std::mem::take(&mut *requests.lock().unwrap());
+        if asked.read != 0 {
+            open.read = asked.read;
         }
-        if !next.input.is_empty() {
-            pending.input = next.input;
+        if !asked.input.is_empty() {
+            open.input = asked.input;
         }
-        if let Some(size) = next.resize {
+        if let Some(size) = asked.resize {
             device.on_resize(window(size));
         }
         if !exited && let Some(ChildEvent::Exited(status)) = device.next_child_event() {
@@ -398,20 +489,20 @@ fn serve(mut device: tty::Pty) -> io::Result<()> {
             write_frame(&mut io::stdout(), &Reply::Exit(code as u32))?;
             exited = true;
         }
-        if !exited && !pending.input.is_empty() {
-            let written = device.writer().write(&pending.input)?;
+        if !exited && !open.input.is_empty() {
+            let written = device.writer().write(&open.input)?;
             if written == 0 {
                 device.writer().register(&poll, Event::writable(3), PollMode::Oneshot);
             } else {
-                pending.input.clear();
+                open.input.clear();
                 write_frame(&mut io::stdout(), &Reply::Written(written))?;
             }
         }
-        if pending.read != 0 {
-            let count = device.reader().read(&mut output[..pending.read])?;
+        if open.read != 0 {
+            let count = device.reader().read(&mut output[..open.read])?;
             if count != 0 {
                 write_frame(&mut io::stdout(), &Reply::Output(output[..count].to_vec()))?;
-                pending.read = 0;
+                open.read = 0;
                 quiet = None;
             } else if exited {
                 // Zero can just mean "try later". Count quiet time only while a read is wanted.

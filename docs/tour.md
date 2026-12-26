@@ -505,15 +505,20 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
 
 1. [`start`](../crates/backend/src/terminal/windows.rs) starts [superedit](../crates/app/src/main.rs) as
    `--terminal-host` in the installation folder. The host waits on a private pipe. The backend puts it in a new
-   Windows job inside its own job. Only then, after the last check, does it send the launch message.
-2. The host starts Windows PowerShell from the system directory or runs the requested program directly.
-   The checked working folder and project settings go to the program. Alacritty quotes its arguments.
+   Windows job inside its own job. Stop can cancel the start up to the last check before sending the launch
+   message and while the backend waits for the answer.
+2. A junction in place of the approved folder or one of its parents cancels the start. The backend holds the
+   folders open and passes the original working path to the host, so a mapped drive keeps its letter.
+   The host starts Windows PowerShell from the system directory or runs the requested program directly.
+   Only that program gets the project settings. Alacritty quotes its arguments.
 3. `Terminal::wait` can request one read and one write at a time. A thread wakes the host for these requests and
    for changes of size. The host sleeps between these, console activity and exit. A zero read can mean more is coming,
    so after exit the host waits for 250 ms of quiet. Time with reads paused does not count.
 4. `programs` checks only this job. The first input records the prompt's helpers by number and start time.
-   Stop or backend death closes the only handle to the job, ending the host and its descendants.
-   If the interface dies, Windows ends the outer job too.
+   A program that has already ended can lose its name during the check and is left out.
+5. On Stop the host leaves first, so console programs get up to a second to save before the backend closes
+   the job. After a normal exit the worker keeps the job while it reads the last output. If the backend dies,
+   Windows closes the job immediately. If the interface dies, Windows ends the outer job too.
 
 ## Saving a file
 

@@ -27,7 +27,6 @@ nix.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
-dunce = "1"
 flume = { version = "0.12", default-features = false, features = ["select"] }
 polling = "3"
 serde.workspace = true
