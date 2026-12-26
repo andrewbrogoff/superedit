@@ -406,12 +406,15 @@ impl Highlighter {
         let mut found = Vec::new();
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(part.clone());
-        let text_of = |node: Node| iter::once(start_of(buffer, node.byte_range()));
-        let mut captures = cursor.captures(&grammar.query, tree.root_node(), text_of);
-        while let Some((matched, index)) = captures.next() {
-            let capture = matched.captures()[*index];
-            if let Some(meaning) = grammar.meanings[capture.index as usize] {
-                found.push((capture.node.byte_range(), matched.pattern_index, meaning));
+        for (node, depth) in searched(tree, &part) {
+            cursor.set_max_start_depth(depth);
+            let text_of = |node: Node| iter::once(start_of(buffer, node.byte_range()));
+            let mut captures = cursor.captures(&grammar.query, node, text_of);
+            while let Some((matched, index)) = captures.next() {
+                let capture = matched.captures()[*index];
+                if let Some(meaning) = grammar.meanings[capture.index as usize] {
+                    found.push((capture.node.byte_range(), matched.pattern_index, meaning));
+                }
             }
         }
 
@@ -422,6 +425,45 @@ impl Highlighter {
         }
         syntax
     }
+}
+
+/// So many of the nodes around a word are searched. One of them can give the word its colour, such as a long comment.
+const AROUND: usize = 100;
+
+/// Finds the nodes in which a part of the document must be searched for colours, and how far down in each a rule may begin to match.
+///
+/// A plain search goes through all children of a node, and through all nodes around the part. After a mistake, one node can have 100,000s
+/// of children, or as many nodes can be inside of each other. So a node that is larger than the part is only looked at itself, and what is
+/// inside of it is searched one by one, where it is in the part.
+fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, Option<u32>)> {
+    let has_all = |node: Node| node.start_byte() <= part.start && part.end <= node.end_byte();
+    let mut found = Vec::new();
+    let mut cursor = tree.walk();
+    let mut depth = 0;
+    'nodes: loop {
+        let node = cursor.node();
+        if part.start <= node.end_byte() && node.start_byte() <= part.end {
+            // The quick way to the first child can fail. Then there is a plain search.
+            let is_opened =
+                node.byte_range().len() > part.len() && cursor.goto_first_child_for_byte(part.start).is_some();
+            found.push((depth, node, is_opened.then_some(0)));
+            if is_opened {
+                depth += 1;
+                continue;
+            }
+        }
+        while !cursor.goto_next_sibling() || part.end <= cursor.node().start_byte() {
+            // Behind a node with all of the part in it, there is nothing more of it. The way up can be long.
+            if !cursor.goto_parent() || has_all(cursor.node()) {
+                break 'nodes;
+            }
+            depth -= 1;
+        }
+    }
+    // Leaves out a node if each of the next ones is inside of the one before.
+    let is_far = |index: usize| found.get(index + AROUND).is_some_and(|(depth, ..)| *depth == found[index].0 + AROUND);
+    let near = found.iter().enumerate().filter(|(index, _)| !is_far(*index));
+    near.map(|(_, (_, node, start))| (*node, *start)).collect()
 }
 
 /// Finds the nodes of a kind that reach into a part of the document or up to it, without those inside of others, from top to bottom.

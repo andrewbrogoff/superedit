@@ -153,6 +153,21 @@ fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
     }
 }
 
+/// Only what is in view may take time, also if the tree of the code is very wide or very deep.
+#[test]
+#[ignore = "needs a release build"]
+fn colours_are_found_in_time_in_every_tree() {
+    let documents = [
+        ("comments", "// a\n".repeat(1_000_000), Language::Rust),
+        // Without a semicolon, each line is a call of what the one before it returns.
+        ("calls in each other", format!("a(\n{}", "a(b)\n".repeat(20_000)), Language::Rust),
+    ];
+    for (name, text, language) in documents {
+        let time = measure(name, &text, text.len() / 2, Some(language), &["pagedown", "pageup", "end"], 60, 20);
+        assert!(time < FRAME, "{name}");
+    }
+}
+
 /// What the editor adds by itself needs the tree of the code, and must not be felt.
 #[test]
 #[ignore = "needs a release build"]

@@ -272,6 +272,46 @@ proptest! {
         screen.cx.run_until_parked();
         prop_assert_eq!(screen.syntax(), open(&screen.text(), language).syntax(), "{}", screen.text());
     }
+
+    /// Only the lines in view are looked at. In broken code, what is around them must still count.
+    #[test]
+    fn the_colours_of_a_line_do_not_depend_on_what_else_is_asked_for(
+        sample in 0..SAMPLES.len(),
+        cuts in prop::collection::vec((any::<prop::sample::Index>(), 1..30_usize), 1..30),
+    ) {
+        let (language, text) = SAMPLES[sample];
+        let signs: Vec<_> = text.chars().collect();
+        let pieces = cuts.iter().map(|(start, length)| signs[start.index(signs.len())..].iter().take(*length));
+        each_line_has_its_colours(&pieces.flatten().collect::<String>(), language);
+    }
+}
+
+/// Asks for one line after the other, and compares that with asking for all of them at once.
+fn each_line_has_its_colours(text: &str, language: Language) {
+    let screen = open(text, language);
+    let (text, all) = (screen.text(), screen.syntax());
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let part = start..start + line.len();
+        start = part.end;
+        let alone = screen.cx.read(|cx| screen.editor.read(cx).syntax(part.clone()));
+        assert_eq!(alone, all[part], "{line:?} in {text}");
+    }
+}
+
+/// Without the end of the bracket, each line is a call of what the one before it returns.
+#[test]
+fn hundreds_of_calls_in_each_other_have_their_colours() {
+    each_line_has_its_colours(&format!("x = (\n{}", "a(1)\n".repeat(300)), Language::Python);
+}
+
+/// The rest of the document is then a part of the mistake.
+#[test]
+fn words_keep_their_colours_behind_a_mistake() {
+    let screen = open(&format!("fn a() {{ b.crow); }}\n{RUST}"), Language::Rust);
+    for (word, syntax) in [("// note", Syntax::Comment), ("area", Syntax::Function), ("Shape", Syntax::Type)] {
+        assert_eq!(screen.syntax_of(word), syntax, "{word}");
+    }
 }
 
 /// The contrast that the accessibility guidelines ask for.
