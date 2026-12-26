@@ -48,10 +48,11 @@ const LEFT_BEHIND: [&str; 4] = ["index.lock", "config.lock", "HEAD.lock", "refs/
 /// The history of one opened folder.
 #[derive(Debug)]
 pub struct History {
-    /// Our repository, with the opened folder as its files.
-    repo: Repo,
-    /// The opened folder and the state folder without links, to notice when one is inside the other.
-    real_root: PathBuf,
+    /// The folder as the user has opened it, for the paths that the interface knows.
+    opened: Repo,
+    /// The same folder without links. All work on the disk goes there, because a link can lead to another project by now.
+    real: Repo,
+    /// The state folder without links, to notice when it is inside the opened one.
     real_state: PathBuf,
     /// Where Git keeps the copies.
     store: PathBuf,
@@ -76,12 +77,12 @@ impl History {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.recursive(true).create(&all).map_err(failed)?;
-        let real_root = fs::canonicalize(folder).map_err(failed)?;
+        let real_root = real_path(folder)?;
         let name = format!("{:016x}", Stamp::of(real_root.as_os_str().as_encoded_bytes()));
         let history = Self {
-            repo: Repo { root: folder.into() },
-            real_root,
-            real_state: fs::canonicalize(state).map_err(failed)?,
+            opened: Repo { root: folder.into() },
+            real: Repo { root: real_root },
+            real_state: real_path(state)?,
             store: all.join(name),
         };
         let _lock = history.lock()?;
@@ -97,17 +98,23 @@ impl History {
     /// Left out are files that Git ignores, that are larger than [`MAX_BYTES`] or whose name is not valid Unicode, and repositories
     /// inside the folder. A file that cannot be read at the moment stays as it was.
     pub fn record(&self) -> Result<(), Failure> {
+        if real_path(&self.opened.root)? != self.real.root {
+            return Err(failed(format!(
+                "{} leads to another folder by now. Open it again",
+                self.opened.root.display()
+            )));
+        }
         let _lock = self.lock()?;
         let allowed = self.allowed()?;
         let known = names(&self.git(&["ls-files", "-z"], b"")?);
         // Before Git reads any file: what is ignored by now may hold a secret.
-        self.update(&["--force-remove"], known.difference(&allowed))?;
+        self.update(&["--force-remove"], known.difference(&allowed).filter(|name| !self.is_out_of_sight(name)))?;
         // Unlike `ls-files`, this also notes that a file was only touched, and does not read it again next time.
         let changed = names(&self.git(&["diff", "--name-only", "-z"], b"")?);
         let is_news = |name: &&String| !known.contains(*name) || changed.contains(*name);
         // Git would stop at the first one that it cannot read. It does not follow a link.
         let is_readable = |name: &&String| {
-            let path = self.repo.root.join(name);
+            let path = self.real.root.join(name);
             path.is_symlink() || File::open(path).is_ok()
         };
         self.update(&["--add", "--remove"], allowed.iter().filter(is_news).filter(is_readable))?;
@@ -128,8 +135,9 @@ impl History {
         let mut seen = HashSet::new();
         files.retain(|file| {
             // It may only be ignored by now. If a folder has its name, the file is gone all the same.
-            let is_folder = fs::symlink_metadata(&file.path).is_ok_and(|found| found.is_dir());
-            let is_nowhere = matches!(self.repo.is_there(Path::new(&file.path)), Ok(false));
+            let path = self.real.root.join(self.name(&file.path));
+            let is_folder = fs::symlink_metadata(&path).is_ok_and(|found| found.is_dir());
+            let is_nowhere = matches!(self.real.is_there(&path), Ok(false));
             (is_folder || is_nowhere) && seen.insert(file.path.clone())
         });
         Ok(files)
@@ -153,7 +161,7 @@ impl History {
 
     /// The names of the files that may be recorded.
     fn allowed(&self) -> Result<HashSet<String>, Failure> {
-        let root = &self.repo.root;
+        let root = &self.real.root;
         let mut command = git(root);
         if Repo::find(root)?.is_none() {
             // Then our repository lists them, by the user's own rules. It must not list what it knows already, because that can be
@@ -163,7 +171,9 @@ impl History {
         // The project's settings can name a program for `fsmonitor`, which would run each time.
         command.args(["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
         let mut allowed = names(&output(command, b"")?);
-        let mut is_behind_link = HashMap::new();
+        // Git can still list what is behind a link by now, or in a repository of its own. It does not know what that one ignores.
+        let is_foreign = |folder: &Path| folder.is_symlink() || fs::symlink_metadata(folder.join(".git")).is_ok();
+        let mut is_elsewhere = HashMap::new();
         allowed.retain(|name| {
             let path = root.join(name);
             let is_file = match fs::symlink_metadata(&path) {
@@ -172,11 +182,20 @@ impl History {
             };
             // Asked once for each folder, because there can be very many files.
             let folder = path.parent().map(Path::to_path_buf);
+            let mut folders = path.ancestors().skip(1).take_while(|folder| folder != root);
             is_file
-                && !self.real_root.join(name).starts_with(&self.real_state)
-                && !*is_behind_link.entry(folder).or_insert_with(|| self.repo.link_above(&path).is_some())
+                && !path.starts_with(&self.real_state)
+                && !*is_elsewhere.entry(folder).or_insert_with(|| folders.any(is_foreign))
         });
         Ok(allowed)
+    }
+
+    /// Whether a file can be missing in the list only because Git may not look into a folder at the moment.
+    fn is_out_of_sight(&self, name: &str) -> bool {
+        let path = self.real.root.join(name);
+        let mut folders = path.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.real.root));
+        self.real.link_above(&path).is_none()
+            && folders.any(|folder| fs::read_dir(folder).is_err_and(|error| !is_gone(&error)))
     }
 
     /// Changes what the next recording holds.
@@ -216,7 +235,7 @@ impl History {
                 let (hash, seconds) = recording.split_once(' ').unwrap_or_default();
                 (at, time) = (hash.into(), seconds.parse().unwrap_or_default());
             } else if let Some(name) = fields.next() {
-                versions.push(Version { at: at.clone(), time, path: self.repo.full_path(name) });
+                versions.push(Version { at: at.clone(), time, path: self.opened.full_path(name) });
             }
         }
         Ok(versions)
@@ -224,18 +243,20 @@ impl History {
 
     /// The name of a file in Git, from its full path.
     fn name(&self, path: &str) -> String {
-        self.repo.inside(path).to_string().replace(MAIN_SEPARATOR, "/")
+        self.opened.inside(path).to_string().replace(MAIN_SEPARATOR, "/")
     }
 
     /// Runs Git on our repository.
     fn git(&self, arguments: &[&str], input: &[u8]) -> Result<Vec<u8>, Failure> {
-        let mut command = git(&self.repo.root);
+        let mut command = git(&self.real.root);
         // Some of the user's variables change settings, and others the content of files.
         for (name, _) in env::vars_os().filter(|(name, _)| name.as_encoded_bytes().starts_with(b"GIT_")) {
             command.env_remove(name);
         }
         self.lead(&mut command)
             .envs([("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")])
+            // `LEFT_BEHIND` names the files of this format.
+            .env("GIT_DEFAULT_REF_FORMAT", "files")
             // Without a name and an address, Git makes no commit.
             .envs([("GIT_AUTHOR_NAME", "superedit"), ("GIT_AUTHOR_EMAIL", "superedit@localhost")])
             .envs([("GIT_COMMITTER_NAME", "superedit"), ("GIT_COMMITTER_EMAIL", "superedit@localhost")])
@@ -248,6 +269,18 @@ impl History {
     fn lead<'command>(&self, command: &'command mut Command) -> &'command mut Command {
         command.env("GIT_DIR", &self.store).env("GIT_WORK_TREE", ".")
     }
+}
+
+/// The path of something without links.
+fn real_path(path: &Path) -> Result<PathBuf, Failure> {
+    let real = fs::canonicalize(path).map_err(failed)?;
+    // The answer is like `\\?\C:\work` or `\\?\UNC\server\work`, and not every program can start there.
+    if cfg!(windows)
+        && let Some(text) = real.to_str()
+    {
+        return Ok(text.replacen(r"\\?\UNC\", r"\\", 1).trim_start_matches(r"\\?\").into());
+    }
+    Ok(real)
 }
 
 /// The names in a listing of Git, without those that are not Unicode.

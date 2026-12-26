@@ -306,6 +306,96 @@ fn what_is_behind_a_link_is_not_recorded() {
     });
 }
 
+/// The outer repository follows files in there, and so it lists all others too. It does not know what the inner one ignores.
+#[test]
+fn a_repository_that_begins_in_a_followed_folder_is_left_out() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("inner/readme", "followed\n");
+        sandbox.commit("inner-with-a-file/deep/readme", "followed\n");
+        sandbox.commit("page", "page\n");
+        sandbox.git(&["init", "--quiet", "inner"]);
+        sandbox.write("inner/.git/info/exclude", "local.txt\n");
+        // Worktrees and submodules have a file named `.git`, which says where their repository is.
+        sandbox.git(&["init", "--quiet", "--separate-git-dir=../separate", "inner-with-a-file"]);
+        sandbox.write("../separate/info/exclude", "local.txt\n");
+        sandbox.write("inner/local.txt", "a secret\n");
+        sandbox.write("inner-with-a-file/deep/local.txt", "a secret\n");
+        sandbox.record();
+        assert_eq!(sandbox.recorded(), ["page"]);
+        assert!(!sandbox.everything().contains("secret"));
+    });
+}
+
+/// Some people keep a link `current` that leads to the project they work on.
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_to_another_project_by_now_does_not_mix_the_two() {
+    use std::os::unix::fs::symlink;
+    isolated("", &[], |sandbox| {
+        let current = sandbox.home.join("current");
+        symlink("work", &current).unwrap();
+        let sandbox = Sandbox { root: current.clone(), opened: current.clone(), ..sandbox };
+        sandbox.write("a", "of the first\n");
+        let history = sandbox.history();
+        history.record().unwrap();
+        assert_eq!(sandbox.contents("a"), [b"of the first\n"]);
+        sandbox.write("gone", "gone\n");
+        history.record().unwrap();
+        fs::remove_file(current.join("gone")).unwrap();
+        history.record().unwrap();
+        fs::create_dir(sandbox.home.join("other")).unwrap();
+        fs::write(sandbox.home.join("other/b"), "of the second\n").unwrap();
+        fs::remove_file(&current).unwrap();
+        symlink("other", &current).unwrap();
+        assert!(matches!(history.record(), Err(Failure::Failed(reason)) if reason.contains("another folder")));
+        assert!(!sandbox.everything().contains("second"));
+        let deleted: Vec<_> = history.deleted().unwrap().into_iter().map(|file| file.path).collect();
+        assert_eq!(deleted, [sandbox.path("gone")], "`a` is still in the first project");
+        sandbox.record();
+        assert_eq!((sandbox.contents("a").len(), sandbox.contents("b").len()), (0, 1));
+    });
+}
+
+/// Git leaves out what is in such a folder, and says nothing about it in its answer.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_closed_for_a_moment_loses_nothing() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    isolated("", &[], |sandbox| {
+        let root = sandbox.home.join("plain-folder");
+        let sandbox = Sandbox { root: root.clone(), opened: root.clone(), ..sandbox };
+        let set_rights = |path: &Path, rights| fs::set_permissions(path, fs::Permissions::from_mode(rights)).unwrap();
+        sandbox.write("temp/deep/file", "content\n");
+        sandbox.write("gone", "gone\n");
+        sandbox.record();
+        fs::remove_file(root.join("gone")).unwrap();
+        // With the right 1 alone, a folder can be entered, but nobody learns what is in it.
+        for (folder, rights) in [("temp", 0), ("temp", 0o100), ("temp/deep", 0), ("", 0o100)] {
+            set_rights(&root.join(folder), rights);
+            let result = sandbox.history().record();
+            // Before anything can fail, or the next run could not delete the folder.
+            set_rights(&root.join(folder), 0o700);
+            assert_eq!(
+                (result, &sandbox.recorded()[..]),
+                (Ok(()), &["temp/deep/file".into()][..]),
+                "{folder} {rights}"
+            );
+            sandbox.record();
+            assert_eq!(sandbox.contents("temp/deep/file"), [b"content\n"]);
+        }
+        assert_eq!(sandbox.deleted(), [sandbox.path("gone")]);
+        // What is behind a link is gone all the same.
+        let closed = sandbox.home.join("closed");
+        fs::create_dir_all(&closed).unwrap();
+        fs::remove_dir_all(root.join("temp")).unwrap();
+        symlink(&closed, root.join("temp")).unwrap();
+        set_rights(&closed, 0);
+        let result = sandbox.history().record();
+        set_rights(&closed, 0o700);
+        assert_eq!((result, sandbox.recorded()), (Ok(()), vec!["temp".into()]));
+    });
+}
+
 /// Someone may open their home folder, or look into the state folder itself.
 #[test]
 fn our_own_state_folder_is_never_recorded() {
@@ -398,16 +488,19 @@ fn two_windows_record_at_the_same_time() {
     });
 }
 
-/// Reads a folder as the history should have it: names with `/`, and of a link where it leads.
-fn collect(folder: &Path, prefix: &str, files: &mut BTreeMap<String, Vec<u8>>) {
+/// Files by their names with `/`: whether it is a link, and its content. Of a link, that is where it leads.
+type Files = BTreeMap<String, (bool, Vec<u8>)>;
+
+/// Reads a folder as the history should have it.
+fn collect(folder: &Path, prefix: &str, files: &mut Files) {
     for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
         let (path, name) = (entry.path(), format!("{prefix}{}", entry.file_name().to_str().unwrap()));
         if path.is_symlink() {
-            files.insert(name, fs::read_link(path).unwrap().into_os_string().into_encoded_bytes());
+            files.insert(name, (true, fs::read_link(path).unwrap().into_os_string().into_encoded_bytes()));
         } else if path.is_dir() {
             collect(&path, &format!("{name}/"), files);
         } else {
-            files.insert(name, fs::read(path).unwrap());
+            files.insert(name, (false, fs::read(path).unwrap()));
         }
     }
 }
@@ -498,8 +591,9 @@ fn every_recorded_state_comes_back() {
             }
             let mut deleted = BTreeMap::new();
             for name in states.iter().flat_map(BTreeMap::keys).collect::<std::collections::BTreeSet<_>>() {
+                // A file that becomes a link is a change, even if it holds the same bytes.
                 let changes = states.windows(2).filter(|pair| pair[0].get(name) != pair[1].get(name));
-                let mut versions: Vec<_> = changes.filter_map(|pair| pair[1].get(name).cloned()).collect();
+                let mut versions: Vec<_> = changes.filter_map(|pair| Some(pair[1].get(name)?.1.clone())).collect();
                 versions.reverse();
                 prop_assert_eq!(&sandbox.contents_in(&history, name), &versions, "{:?}", name);
                 if !states[states.len() - 1].contains_key(name) {
