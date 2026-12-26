@@ -549,7 +549,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
    never waits for a slow window.
 3. The window says with `Parsed` how far it has got. [`Flow`](../crates/backend/src/terminal/flow.rs) counts what it has not confirmed. At 256 KiB or 16 messages the
    worker stops reading, and the program has to wait. Nothing is lost. Input, a new size and Stop still work.
-4. When the shell ends, the worker stops writing input. On Windows it reads the remaining output before closing the job.
+4. What still waits in the backend when it sees the end of the shell is never written. On Windows the worker reads the remaining output before closing the job.
    On Unix it reads while ending the session, since a program that saves its work may need to print. After Stop that output is discarded.
    On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
 5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a Unix session of its own still holds the terminal open, the output ends once it

@@ -8,6 +8,8 @@ use protocol::{content_length, frame};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 use std::{env, fs, thread};
 
 fn main() {
@@ -20,6 +22,7 @@ fn main() {
     let arguments: Vec<_> = arguments.collect();
     let explicit = name == "rustup" && arguments == ["run", "stable", "rust-analyzer"];
     match name {
+        "rustup" if arguments == ["helper"] => return thread::sleep(Duration::from_secs(20)),
         "rustup" if !explicit && !Path::new("hang").exists() => {
             assert_eq!(env::var("RUSTUP_AUTO_INSTALL").unwrap(), "0");
             let channel = fs::read_to_string("rust-toolchain")
@@ -42,6 +45,13 @@ fn main() {
                 println!("{}", "a".repeat(65536));
                 std::process::exit(1);
             }
+            if channel == "helper" {
+                // It keeps the error output open, so nobody can know whether all of it is there.
+                let mut helper = Command::new(env::current_exe().unwrap());
+                helper.arg("helper").stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+                eprintln!("error: a helper goes on");
+                std::process::exit(1);
+            }
             if channel == "gone" {
                 eprintln!("error: override toolchain 'gone' is not installed");
                 std::process::exit(1);
@@ -59,7 +69,8 @@ fn main() {
             eprintln!("error: Unknown binary 'rust-analyzer' in official toolchain 'stable'.");
             std::process::exit(1);
         }
-        "zig" | "zig-custom" => {
+        // Windows runs `zig.custom.exe`, and only `.exe` is taken off there.
+        "zig" | "zig.custom" => {
             assert_eq!(arguments, ["version"]);
             println!("0.17.1");
             return;

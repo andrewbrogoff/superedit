@@ -284,11 +284,13 @@ fn news_of_every_kind_of_repository() {
     fs::write(&pointer, "gitdir: ../other/.git").unwrap();
     assert!(settle(&mut interface, &apart, "with another store"));
     elsewhere.git(&other, &["commit", "--quiet", "--allow-empty", "--message=there"]);
-    assert!(settle(&mut interface, &apart, "after a commit there"));
+    // Windows tells the news of each watched folder apart, so what happens in the store can come after what is written here later.
+    interface.wait_for(|event| *event == Event::GitChanged);
+    settle(&mut interface, &apart, "after a commit there");
 
     // Without its folder it is no repository any more.
     fs::remove_dir_all(other.join(".git")).unwrap();
-    assert!(settle(&mut interface, &apart, "without a store"));
+    interface.wait_for(|event| *event == Event::GitChanged);
     end(child, interface);
     fs::remove_dir_all(elsewhere.0).unwrap();
 }
