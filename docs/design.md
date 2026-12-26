@@ -50,6 +50,7 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 ## 3. Processes and text safety
 
 One binary. `superedit` runs the interface and starts `superedit --backend`, talking over stdin and stdout.
+`superedit mcp` is a process of its own for one AI agent, without a window. It speaks the Model Context Protocol, version 2025-11-25, over stdin and stdout.
 
 **The interface process owns every buffer, its undo history and its selections. The backend never holds the only copy of anything.**
 

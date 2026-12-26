@@ -58,6 +58,7 @@ pub use font::load_fonts;
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
 pub use theme::{Choice, Mode, ThemeName, choose, set_appearance};
+pub use trust::{is_trusted, real_folder};
 pub use workspace::Workspace;
 
 use futures::channel::mpsc::Receiver;

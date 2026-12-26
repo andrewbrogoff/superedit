@@ -74,6 +74,20 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 [`cleanup`](../crates/app/src/cleanup.rs) says what can still escape.
 
+## Answering an agent
+
+A program that runs an AI agent, such as T3 Code, can start `superedit mcp` in the folder that the agent works in. This opens no window and starts
+no backend. So far it has one tool, `folder`, which names that folder. It shows whether superedit was started in the right place.
+
+1. `main` calls [`serve_agent`](../crates/app/src/mcp.rs). `real_folder` in [`trust`](../crates/ui/src/trust.rs) follows links to the real folder,
+   as the window does. From then on no message can choose another one.
+2. `read_messages` takes one line after the other from the standard input. `receive` answers at once what needs no tool, and puts the calls of a tool into
+   a queue. If that is full, the call is refused.
+3. `answer_calls`, on a thread of its own, takes the calls in their order. For each one it asks `is_trusted`, which reads the answers that the user gave in the
+   window. Without trust, the agent hears only what the user can do about it.
+4. If the agent cancels a call, `receive` takes it out of `waiting`, and it gets no answer.
+5. When the input ends, the calls that still wait are answered, and the program ends.
+
 ## Pressing a shortcut
 
 1. GPUI looks the key up in the tables of [`keys`](../crates/ui/src/keys.rs), which differ between a Mac and the other systems. It finds an action,
