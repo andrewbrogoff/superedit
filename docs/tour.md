@@ -654,7 +654,7 @@ This part is in the window's process.
 7. `Terminal::finish` notes whether the shell has exited or the backend is gone. The last picture stays, and it still follows the size and the theme.
 8. A signal has the window draw again. `draw_terminal` in [`drawing`](../crates/ui/src/terminal_panel/drawing.rs) paints first what is behind the
    characters, then the characters, and the cursor last. Plain text is drawn a run at a time. Any other character is drawn alone in its own cell, since another font may have other widths.
-   `paint_shape` draws lines, blocks and the arrows of some prompts itself. While drawing, `fit_terminal` sees how many cells fit and tells `Terminal::resize`.
+   `paint_shape` draws lines, blocks and the arrows of some prompts itself. `LINES` says for each sign what line goes to each side. While drawing, `fit_terminal` sees how many cells fit and tells `Terminal::resize`.
 9. `show_terminal` takes the old picture of a terminal that was hidden before the window is drawn, so nobody sees it.
 
 ## Saving a file

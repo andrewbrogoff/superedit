@@ -769,6 +769,124 @@ fn lines_meet_those_in_the_next_cell() {
     }
 }
 
+/// The signs that go up, down, left and right, by their names in Unicode: with a light, a heavy and a double line.
+const SIDES: [[&str; 3]; 4] = [
+    ["│└┕┘┙├┝┟┢┤┥┧┪┴┵┶┷┼┽┾┿╁╅╆╈╘╛╞╡╧╪╵╽", "┃┖┗┚┛┞┠┡┣┦┨┩┫┸┹┺┻╀╂╃╄╇╉╊╋╹╿", "║╙╚╜╝╟╠╢╣╨╩╫╬"],
+    ["│┌┍┐┑├┝┞┡┤┥┦┩┬┭┮┯┼┽┾┿╀╃╄╇╒╕╞╡╤╪╷╿", "┃┎┏┒┓┟┠┢┣┧┨┪┫┰┱┲┳╁╂╅╆╈╉╊╋╻╽", "║╓╔╖╗╟╠╢╣╥╦╫╬"],
+    ["─┐┒┘┚┤┦┧┨┬┮┰┲┴┶┸┺┼┾╀╁╂╄╆╊╖╜╢╥╨╫╴╼", "━┑┓┙┛┥┩┪┫┭┯┱┳┵┷┹┻┽┿╃╅╇╈╉╋╸╾", "═╕╗╛╝╡╣╤╦╧╩╪╬"],
+    ["─┌┎└┖├┞┟┠┬┭┰┱┴┵┸┹┼┽╀╁╂╃╅╉╓╙╟╥╨╫╶╾", "━┍┏┕┗┝┡┢┣┮┯┲┳┶┷┺┻┾┿╄╆╇╈╊╋╺╼", "═╒╔╘╚╞╠╤╦╧╩╪╬"],
+];
+
+/// Every line reaches the side of its cell in the same places as the next sign goes on from there.
+#[test]
+fn lines_of_every_kind_go_on_in_the_next_cell() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    let round_or_not_whole = "┄┅┆┇┈┉┊┋╌╍╎╏╭╮╯╰╱╲╳";
+    for sign in ('─'..='╿').filter(|sign| !round_or_not_whole.contains(*sign)) {
+        let shown = drawn.print(&format!("\x1b[?25l\r\n {sign}"));
+        assert_eq!(shown.letters(), [], "no font draws {sign}");
+        let (lines, cell) = (shown.boxes_in(colour), cells(1, 1, 1));
+        for (side, kinds) in SIDES.iter().enumerate() {
+            // In half pixels from the middle, which is what this screen has.
+            let is_painted = |across: i32| {
+                let across = px(across as f32 / 2.0 + 0.25);
+                let place = match side {
+                    0 => point(cell.center().x + across, cell.top() + px(0.6)),
+                    1 => point(cell.center().x + across, cell.bottom() - px(0.6)),
+                    2 => point(cell.left() + px(0.6), cell.center().y + across),
+                    _ => point(cell.right() - px(0.6), cell.center().y + across),
+                };
+                lines.iter().any(|line| line.contains(&place))
+            };
+            let across: Vec<_> = (-6..6).filter(|across| is_painted(*across)).collect();
+            let first = across.first().copied().unwrap_or(0);
+            let places: Vec<_> = across.iter().map(|place| place - first).collect();
+            let expected: &[i32] = match kinds.iter().position(|kind| kind.contains(sign)) {
+                None => &[],
+                Some(0) => &[0, 1],
+                Some(1) => &[0, 1, 2, 3],
+                _ => &[0, 1, 4, 5],
+            };
+            assert_eq!(places, expected, "{sign} at side {side}");
+        }
+    }
+}
+
+/// The nine squares in the middle of a cell, each as large as a light line is thick. Two double lines leave their own middle free.
+#[test]
+fn double_lines_meet_in_the_middle() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    for (sign, middle) in [
+        ('╔', ["###", "#  ", "# #"]),
+        ('╝', ["# #", "  #", "###"]),
+        ('╠', ["# #", "#  ", "# #"]),
+        ('╦', ["###", "   ", "# #"]),
+        ('╬', ["# #", "   ", "# #"]),
+        ('╒', [" ##", " # ", " ##"]),
+        ('╜', ["# #", "###", "   "]),
+        ('╡', ["## ", " # ", "## "]),
+        ('╤', ["###", "   ", "###"]),
+        ('╥', ["   ", "###", "# #"]),
+        ('╟', ["# #", "# #", "# #"]),
+        ('╪', ["###", " # ", "###"]),
+        ('╫', ["# #", "###", "# #"]),
+        ('╆', [" # ", "###", "###"]),
+    ] {
+        let shown = drawn.print(&format!("\x1b[?25l\r\n {sign}"));
+        let lines = shown.boxes_in(colour);
+        // The middle of a cell can be half a pixel beside the middle of the line.
+        let places = middle.map(|row| row.chars().map(|square| square == '#').collect::<Vec<_>>());
+        let is_so = |x: f32, y: f32| {
+            places.iter().zip([-1.0, 0.0, 1.0]).all(|(row, down)| {
+                row.iter().zip([-1.0, 0.0, 1.0]).all(|(filled, right)| {
+                    let place = cells(1, 1, 1).center() + point(px(right + x), px(down + y));
+                    lines.iter().any(|line| line.contains(&place)) == *filled
+                })
+            })
+        };
+        assert!(
+            [-0.25, 0.0, 0.25].into_iter().any(|x| [-0.25, 0.0, 0.25].into_iter().any(|y| is_so(x, y))),
+            "{sign}: {lines:?}"
+        );
+    }
+}
+
+/// The square where two lines form a corner is filled, also for thick ones.
+#[test]
+fn corners_are_whole() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    for sign in "┌┏╔┘┛╝".chars() {
+        let lines = drawn.print(&format!("\x1b[?25l\r\n {sign}")).boxes_in(colour);
+        let whole = lines.iter().copied().reduce(|one, other| one.union(&other)).unwrap();
+        let inside = point(px(0.1), px(0.1));
+        let corner = if "┌┏╔".contains(sign) { whole.origin + inside } else { whole.bottom_right() - inside };
+        assert!(lines.iter().any(|line| line.contains(&corner)), "{sign}: {lines:?}");
+    }
+}
+
+/// The gaps are as wide where two cells meet as inside one.
+#[test]
+fn a_line_of_dashes_goes_on_in_the_next_cell() {
+    let mut drawn = Drawn::new();
+    let (colour, _) = drawn.colours(Default, Default);
+    for (sign, count) in "╌╍┄┅┈┉╎╏┆┇┊┋".chars().zip([2, 2, 3, 3, 4, 4].into_iter().cycle()) {
+        let is_level = "╌╍┄┅┈┉".contains(sign);
+        let shown = drawn.print(&format!("\x1b[?25l{sign}{}{sign}", if is_level { "" } else { "\x1b[2;1H" }));
+        assert_eq!(shown.letters(), [], "no font draws {sign}");
+        let dashes = shown.boxes_in(colour);
+        assert_eq!(dashes.len(), 2 * count, "{sign}");
+        let whole = if is_level { CELL.width } else { CELL.height };
+        for (number, dash) in dashes.iter().enumerate() {
+            let centre = if is_level { dash.center().x } else { dash.center().y };
+            let expected = whole * ((number as f32 + 0.5) / count as f32);
+            assert!((centre - expected).abs() < px(0.6), "{sign}: {dashes:?}");
+        }
+    }
+}
+
 #[test]
 fn round_corners_go_to_two_sides() {
     let mut drawn = Drawn::new();
@@ -782,6 +900,17 @@ fn round_corners_go_to_two_sides() {
         assert!(has(x, 0.5) && has(0.5, y), "{corner} {:?}", shown.corners);
         assert!(!has(1.0 - x, 0.5) && !has(0.5, 1.0 - y), "{corner} {:?}", shown.corners);
         assert_eq!(shown.letters(), []);
+    }
+    for (diagonal, ends) in [('╱', [[0.0, 1.0], [1.0, 0.0]]), ('╲', [[0.0, 0.0], [1.0, 1.0]])] {
+        for sign in [diagonal, '╳'] {
+            let shown = drawn.print(&format!("\x1b[?25l\r\n {sign}"));
+            for [x, y] in ends {
+                let end = cells(1, 1, 1).origin + point(CELL.width * x, CELL.height * y);
+                let is_near = |corner: &Point<Pixels>| (corner.x - end.x).abs() + (corner.y - end.y).abs() < px(1.5);
+                assert!(shown.corners.iter().any(is_near), "{sign} {:?}", shown.corners);
+            }
+            assert_eq!(shown.letters(), []);
+        }
     }
 }
 
