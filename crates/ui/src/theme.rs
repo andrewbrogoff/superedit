@@ -369,8 +369,8 @@ pub fn cell_colours(letters: CellColour, behind: CellColour, dim: bool, reverse:
         !is_exact(letters) || matches!(behind, CellColour::Numbered(..16)) || reverse && behind == CellColour::Default;
 
     // On black, programs want to show all their colours. On the grey that letters in black get, none of them could be read.
-    let behind = if behind == CellColour::Numbered(0) { theme.panel } else { colour(behind, theme.background) };
-    let (mut letters, mut behind) = (colour(letters, theme.text), behind);
+    let mut behind = if behind == CellColour::Numbered(0) { theme.panel } else { colour(behind, theme.background) };
+    let mut letters = colour(letters, theme.text);
     if reverse {
         (letters, behind) = (behind, letters);
     }
