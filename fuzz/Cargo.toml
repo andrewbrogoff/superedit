@@ -62,6 +62,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "place"
+path = "fuzz_targets/place.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "printed"
 path = "fuzz_targets/printed.rs"
 test = false

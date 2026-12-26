@@ -195,7 +195,7 @@ impl Editor {
 
     /// The Python of that environment.
     pub fn python(&self) -> PathBuf {
-        self.folder.join(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" })
+        self.folder.join(if cfg!(windows) { r".venv\Scripts\python.exe" } else { ".venv/bin/python" })
     }
 
     /// Waits until the interface hears that a server ended by itself.
