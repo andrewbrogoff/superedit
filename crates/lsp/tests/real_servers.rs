@@ -167,7 +167,7 @@ impl Editor {
 }
 
 fn start(name: &str, command: &ToolCommand, folder: &Folder, send: &SyncSender<ToUi>) -> Client {
-    Client::start(name, command, folder.root(), &vec![], send.clone())
+    Client::start(name, command, folder.root(), &vec![], None, send.clone())
         .unwrap_or_else(|failure| panic!("{failure:?}. ci/install-language-servers.sh installs the servers."))
 }
 

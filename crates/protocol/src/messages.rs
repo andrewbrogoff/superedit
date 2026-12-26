@@ -33,13 +33,40 @@ pub enum ToBackend {
     },
 }
 
-/// A command that needs no answer of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A command that needs no answer of its own. One that makes no sense, such as a size of zero, ends its terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminalAction {
-    /// The interface can now clean up if the backend dies.
+    /// The interface can now clean up if the backend dies. Until then only `Stop` counts.
     Registered,
-    /// Cancel a start or end the whole session.
+    /// One key, one paste or one answer to a question of the program. The program gets all input in the order in which it was sent.
+    /// Nobody takes any before `TerminalStarted` or after the end of the shell.
+    /// At most [`MOST_TERMINAL_INPUT`] bytes, or it may not even fit into a message.
+    Input(Vec<u8>),
+    /// The window shows this many cells now.
+    Resize(TerminalSize),
+    /// The interface has worked through its output up to here. Without this, the output soon pauses, and with it the program.
+    Parsed {
+        /// How many bytes of output that is, counted from the start of the terminal.
+        through: u64,
+    },
+    /// Cancel a start or end the whole session. What its programs still print is thrown away.
     Stop,
+}
+
+/// How much input may wait for a program that does not read, in bytes. More is refused, and never cut.
+pub const MOST_TERMINAL_INPUT: usize = 1 << 20;
+
+/// How large a terminal is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSize {
+    /// Cells in a row.
+    pub columns: u16,
+    /// Rows on the screen.
+    pub rows: u16,
+    /// The width of a cell in pixels, for programs that draw pictures.
+    pub cell_width: u16,
+    /// The height of a cell in pixels.
+    pub cell_height: u16,
 }
 
 /// A message from the backend to the interface.
@@ -114,6 +141,13 @@ pub enum Request {
     /// Stop the last [`GitRequest::Commit`], which can wait for a hook that hangs. Answered with `Done`, also if it is over already. The
     /// commit gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`, goes on.
     StopCommit,
+    /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
+    /// now on. Another `OpenFolder` ends it, also while it starts. The project's tools are asked first, and a tool that hangs gets three
+    /// seconds. Until the answer there is nothing to show but that the terminal is starting, and a way to send `Stop`.
+    StartTerminal {
+        /// How large it is at first.
+        size: TerminalSize,
+    },
     /// Which programs would closing these terminals end?
     Running {
         /// The start request numbers.
@@ -203,6 +237,11 @@ pub enum Response {
         stamp: Option<Stamp>,
         /// The changes, from top to bottom.
         changes: Vec<LineChange>,
+    },
+    /// The shell takes input. Its output comes after this.
+    TerminalStarted {
+        /// The path of the shell.
+        shell: String,
     },
     /// Programs besides the shell and its prompt helpers.
     Running {
@@ -295,10 +334,26 @@ pub enum Event {
         /// The starter's process number, also that of its session.
         leader: u32,
     },
-    /// Cleanup of one terminal has finished.
+    /// What the programs in a terminal have printed. Nothing is left out between two of these.
+    TerminalOutput {
+        /// The start request number.
+        id: u64,
+        /// Not always whole characters.
+        bytes: Vec<u8>,
+    },
+    /// An [`TerminalAction::Input`] did not fit beside what the program has not read yet. The program got nothing of it.
+    InputRefused {
+        /// The start request number.
+        id: u64,
+    },
+    /// Cleanup of one terminal has finished. It comes once, after the last output, and always if there was a `TerminalSession`.
+    /// A start that fails is over with its answer: this comes after that, or not at all if the backend refused at once.
     TerminalEnded {
         /// The start request number.
         id: u64,
+        /// The exit code of the shell. `None` if it was stopped, never ran or was ended by a signal. Only after Stop, another
+        /// `OpenFolder` or a loss of trust can `reason` be empty then.
+        code: Option<i32>,
         /// Empty on success. Otherwise the error or the names of programs left running.
         reason: String,
     },

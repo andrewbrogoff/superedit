@@ -202,9 +202,13 @@ impl Session {
     }
 
     /// Runs until [`Input::Stop`]. If the server fails, every later question is answered with the reason.
-    pub fn run(mut self, folder_address: &str) {
+    pub fn run(mut self, folder_address: &str, options: Option<Value>) {
         self.show_state(ToolState::Starting);
-        self.call("initialize", hello(folder_address), Purpose::Initialize);
+        let mut message = hello(folder_address);
+        if let Some(options) = options {
+            message["initializationOptions"] = options;
+        }
+        self.call("initialize", message, Purpose::Initialize);
         loop {
             let outcome = match self.next_input() {
                 Some(Input::Stop) => return self.stop(),
