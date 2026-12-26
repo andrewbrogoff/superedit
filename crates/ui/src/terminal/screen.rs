@@ -452,6 +452,12 @@ impl Handler for Limited {
         self.said.answer(&format!("\x1b[4;{};{}t", rows * cell_height, columns * cell_width));
     }
 
+    fn delete_chars(&mut self, count: usize) {
+        // alacritty_terminal 0.26.0 also clears what stands before the cursor, if it is to delete more than the rest of the row.
+        let rest = self.term.columns() - self.term.grid().cursor.point.column.0;
+        self.term.delete_chars(count.min(rest));
+    }
+
     fn reset_state(&mut self) {
         self.term.reset_state();
         // `Term` forgets the title, but tells nobody.
@@ -469,7 +475,7 @@ impl Handler for Limited {
         backspace(), carriage_return(), linefeed(), newline(), reverse_index(), bell(), substitute(),
         scroll_up(rows: usize), scroll_down(rows: usize), set_scrolling_region(top: usize, bottom: Option<usize>),
         insert_blank(count: usize), insert_blank_lines(rows: usize), delete_lines(rows: usize),
-        erase_chars(count: usize), delete_chars(count: usize), clear_line(mode: LineClearMode), clear_screen(mode: ClearMode),
+        erase_chars(count: usize), clear_line(mode: LineClearMode), clear_screen(mode: ClearMode),
         terminal_attribute(attribute: Attr), set_color(number: usize, colour: Rgb), reset_color(number: usize),
         set_active_charset(index: CharsetIndex), configure_charset(index: CharsetIndex, charset: StandardCharset),
         set_mode(mode: Mode), unset_mode(mode: Mode), report_mode(mode: Mode),

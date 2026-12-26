@@ -95,7 +95,8 @@ impl Terminal {
         self.order(Order::Look);
     }
 
-    /// The newest picture. Call this only to draw it, because the next one is made after that, once something has changed.
+    /// The picture that was made last. Only taking it has the next one made, if something has changed. So take that of a hidden terminal
+    /// once before it is drawn again, because it is from the time when it was hidden.
     pub fn picture(&self) -> Arc<Picture> {
         let mut shared = lock(&self.shared);
         if !shared.is_taken {
