@@ -68,8 +68,11 @@ pub fn for_terminal(folder: &Path) -> (Variables, Option<OsString>, Option<Strin
     let path = variables.iter().position(|(name, _)| *name == "PATH").map(|at| variables.remove(at).1);
     let mut folders: Vec<_> = path.as_ref().or(inherited.as_ref()).into_iter().flat_map(env::split_paths).collect();
     let mut chosen = folders.len() - inherited.iter().flat_map(env::split_paths).count();
-    // Behind the project's Python, which can be in the folder of this Zig too, and before the rest. One with a `:` cannot be on PATH.
-    if let Some(zig) = zig::for_terminal().filter(|zig| env::join_paths([zig]).is_ok()) {
+    // Behind the project's Python, which can be in the folder of this Zig too, and before the rest. One with a `:` cannot be on PATH,
+    // and one that is chosen already is not named twice.
+    if let Some(zig) =
+        zig::for_terminal().filter(|zig| env::join_paths([zig]).is_ok() && !folders[..chosen].contains(zig))
+    {
         folders.insert(chosen, zig);
         chosen += 1;
     }

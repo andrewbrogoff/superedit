@@ -16,15 +16,23 @@ use std::{env, fs, process, thread};
 /// Names the folders for the lines below, which remove it again. fish splits a variable at each `:` if its name ends in PATH.
 const FIRST: &str = "SUPEREDIT_FIRST_PATH";
 
+/// Names the project's Python environment. The settings may have chosen another one, and `VIRTUAL_ENV` must name the one whose
+/// Python is found first: `uv pip install` writes into the environment that it names.
+const ENVIRONMENT: &str = "SUPEREDIT_VIRTUAL_ENV";
+
 /// Where zsh finds the user's settings, while `ZDOTDIR` leads it to ours.
 const USERS_ZDOTDIR: &str = "SUPEREDIT_ZDOTDIR";
 
 /// bash reads this in place of `~/.bashrc`. The function is read before the user's settings, so their aliases cannot change it.
 /// Its variables have names that nobody else uses: the settings can forbid any change to a name, also inside a function.
+/// The inner loop leaves `superedit_first` non-empty exactly when the folder is one of ours. It compares with `[`, because `case`
+/// takes large and small letters as the same after `shopt -s nocasematch` in the settings.
+/// PATH is set when our names are gone, because the function ends there if the settings forbid a change to PATH.
 const BASH: &str = r#"# superedit starts bash with this file. It reads your own settings as bash does, and then puts the tools of the
 # open project first on PATH again.
 __superedit_path() {
-  local superedit_old=${PATH-}: superedit_new= superedit_one superedit_first
+  local superedit_old=${PATH-}: superedit_new=$SUPEREDIT_FIRST_PATH superedit_one superedit_first
+  local superedit_environment=${SUPEREDIT_VIRTUAL_ENV-}
   while [ -n "$superedit_old" ]; do
     superedit_one=${superedit_old%%:*} superedit_old=${superedit_old#*:} superedit_first=$SUPEREDIT_FIRST_PATH:
     while [ -n "$superedit_first" ] && [ "$superedit_one" != "${superedit_first%%:*}" ]; do
@@ -32,9 +40,10 @@ __superedit_path() {
     done
     [ -n "$superedit_first" ] || superedit_new=$superedit_new:$superedit_one
   done
-  PATH=$SUPEREDIT_FIRST_PATH$superedit_new
-  unset SUPEREDIT_FIRST_PATH
+  unset SUPEREDIT_FIRST_PATH SUPEREDIT_VIRTUAL_ENV
   unset -f __superedit_path
+  PATH=$superedit_new
+  [ -z "$superedit_environment" ] || export VIRTUAL_ENV=$superedit_environment
 }
 "#;
 /// bash has read the file of the system by now, if it was built with one.
@@ -50,6 +59,7 @@ fi
 
 /// zsh reads this in place of the user's `.zshenv`, and all later files where it always did. `sched` runs its command once, just
 /// before the first prompt. The user's settings cannot empty its list as they can empty the list of prompt functions.
+/// zsh guards `PATH` and `path` apart, though they are one list. What the settings forbid for one is not done through the other.
 const ZSH: &str = r#"# superedit starts zsh with this file. It gives ZDOTDIR back and reads your own .zshenv, and zsh reads the rest of
 # your settings itself. Before the first prompt, the tools of the open project are put first on PATH again.
 if (( ${+SUPEREDIT_ZDOTDIR} )); then
@@ -60,11 +70,14 @@ else
 fi
 __superedit_path() {
   emulate -L zsh
+  local superedit_environment=${SUPEREDIT_VIRTUAL_ENV-}
   local -a superedit_first
   superedit_first=("${(@s.:.)SUPEREDIT_FIRST_PATH}")
-  path=("${(@)superedit_first}" "${(@)path:|superedit_first}")
-  unset SUPEREDIT_FIRST_PATH
+  unset SUPEREDIT_FIRST_PATH SUPEREDIT_VIRTUAL_ENV
   unfunction __superedit_path
+  [[ ${(t)PATH}${(t)path} == *readonly* ]] && return
+  path=("${(@)superedit_first}" "${(@)path:|superedit_first}")
+  [[ -z $superedit_environment ]] || export VIRTUAL_ENV=$superedit_environment
 }
 sched +0 __superedit_path
 if [[ -e ${ZDOTDIR-$HOME}/.zshenv ]]; then
@@ -74,14 +87,19 @@ fi
 
 /// fish runs this after the user's settings.
 const FISH: &str = "begin; set -l rest; for one in $PATH; contains -- $one $SUPEREDIT_FIRST_PATH; or set -a rest $one; end; \
-                    set -gx PATH $SUPEREDIT_FIRST_PATH $rest; set -e SUPEREDIT_FIRST_PATH; end";
+                    set -gx PATH $SUPEREDIT_FIRST_PATH $rest; set -e SUPEREDIT_FIRST_PATH; \
+                    test -n \"$SUPEREDIT_VIRTUAL_ENV\"; and set -gx VIRTUAL_ENV $SUPEREDIT_VIRTUAL_ENV; set -e SUPEREDIT_VIRTUAL_ENV; end";
 
 /// Changes how a shell is started, so that the folders in `first` are at the start of PATH again once the user's settings have run,
-/// each of them once. `first` is joined like PATH. On an error nothing is changed.
+/// each of them once, and `VIRTUAL_ENV` is again what `changes` gives it. `first` is joined like PATH. On an error nothing is changed.
+///
+/// zsh reads the files in `before_ours` before ours. If one of them names `ZDOTDIR`, it may choose the folder of the user's settings
+/// from what it finds there. Our folder there would hide all those settings, so zsh then starts as it always did.
 pub fn keep_first(
     shell: &mut ToolCommand,
     changes: &mut HashMap<String, Option<String>>,
     first: String,
+    before_ours: &[&str],
 ) -> io::Result<()> {
     match shell.program.rsplit('/').next() {
         Some("bash") => {
@@ -92,6 +110,11 @@ pub fn keep_first(
             shell.args = vec!["--rcfile".into(), file];
         }
         Some("zsh") => {
+            let names_it =
+                |file: &&str| fs::read(file).is_ok_and(|text| String::from_utf8_lossy(&text).contains("ZDOTDIR"));
+            if before_ours.iter().any(names_it) {
+                return Ok(());
+            }
             let users = env::var_os("ZDOTDIR").map(OsString::into_string).transpose();
             let users = users.map_err(|_| Error::other("ZDOTDIR is not UTF-8"))?;
             let folder = own_folder()?;
@@ -103,6 +126,8 @@ pub fn keep_first(
         _ => return Ok(()),
     }
     changes.insert(FIRST.into(), Some(first));
+    let environment = changes.get("VIRTUAL_ENV").cloned().flatten();
+    changes.extend(environment.map(|place| (ENVIRONMENT.into(), Some(place))));
     Ok(())
 }
 

@@ -193,7 +193,7 @@ impl Control {
         let mut changes = changes.collect();
         if let Some(first) = first.and_then(|first| first.into_string().ok()) {
             // If no file of ours can be made, the shell starts all the same, and its settings decide the order as they always did.
-            let _ = keep_first(&mut shell, &mut changes, first);
+            let _ = keep_first(&mut shell, &mut changes, first, &["/etc/zshenv", "/etc/zsh/zshenv"]);
         }
         let cancelled = self.cancelled();
         let register = |leader| self.register(leader);

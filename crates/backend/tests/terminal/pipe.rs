@@ -90,6 +90,20 @@ struct Window {
     shells: HashMap<u64, Shell>,
 }
 
+/// This program in another role. It gets nothing of the developer, so no shell of a test reads their settings or writes their history.
+/// Only the place for the coverage of that process goes along.
+fn this_program(role: &str, home: &Path, name: &str) -> Command {
+    let mut program = Command::new(env::current_exe().unwrap());
+    let coverage = env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file));
+    program
+        .arg(role)
+        .env_clear()
+        .envs(coverage)
+        .env("HOME", home)
+        .env("XDG_RUNTIME_DIR", empty_folder(&format!("{name}.run")));
+    program
+}
+
 impl Window {
     fn open(name: &str) -> Self {
         let shell = empty_folder(name).canonicalize().unwrap().with_extension("shell");
@@ -101,15 +115,9 @@ impl Window {
     fn with_shell(name: &str, shell: &Path, zdotdir: Option<&str>) -> Self {
         let folder = empty_folder(name).canonicalize().unwrap();
         let home = empty_folder(&format!("{name}.home")).canonicalize().unwrap();
-        let mut backend = Command::new(env::current_exe().unwrap())
-            .arg("--backend")
+        let mut backend = this_program("--backend", &home, name)
             .env("SHELL", shell)
-            .env("HOME", &home)
             .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
-            .env("XDG_RUNTIME_DIR", empty_folder(&format!("{name}.run")))
-            .env_remove("VIRTUAL_ENV")
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .env_remove("ZDOTDIR")
             .envs(zdotdir.map(|folder| ("ZDOTDIR", home.join(folder))))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -547,23 +555,30 @@ fn environment() {
     install(&window.home("bin/rustup"), "#!/bin/sh\necho mine\n");
     fs::create_dir(window.home(".config")).unwrap();
     fs::create_dir(window.home(".config/superedit")).unwrap();
-    fs::write(window.home(".config/superedit/tools.json"), format!("{{\"zig\": [\"{}\"]}}", zig.display())).unwrap();
+    let tools = window.home(".config/superedit/tools.json");
+    fs::write(&tools, format!("{{\"zig\": [\"{}\"]}}", zig.display())).unwrap();
+    let rest = format!("{}:/usr/bin:/bin", window.home("bin").display());
     let mut show = || {
         let id = window.start(
-            "echo \"<${RUSTUP_TOOLCHAIN-none}><$VIRTUAL_ENV><$SUPEREDIT_FIRST_PATH>\"; command -v python; command -v zig; exit 0",
+            "echo \"<${RUSTUP_TOOLCHAIN-none}><$VIRTUAL_ENV><$SUPEREDIT_FIRST_PATH>\"; command -v python; command -v zig; \
+             echo \"$PATH\"; exit 0",
         );
         assert_eq!(window.finish(id), ended(0));
         let shell = &window.shells[&id];
         (String::from_utf8(shell.output.clone()).unwrap().replace("\r\n", "\n"), shell.left_out.clone())
     };
     // It is broken without its settings, and the user needs a terminal to repair it.
+    let (venv, bin, own) = (text_of(&place), text_of(&place.join("bin")), text_of(zig.parent().unwrap()));
     let (shown, left_out) = show();
-    assert_eq!(shown, format!("<none><><>\n{}\n{}\n", zig.with_file_name("python").display(), zig.display()));
-    assert!(left_out.unwrap().starts_with(&format!("The Python environment {} is broken", place.display())));
+    assert_eq!(shown, format!("<none><><>\n{own}/python\n{own}/zig\n{own}:{rest}\n"));
+    assert!(left_out.unwrap().starts_with(&format!("The Python environment {venv} is broken")));
     fs::write(place.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
     // This shell is none that we know. It gets the folders as before and nothing more.
-    let shown = format!("<none><{}><>\n{}\n{}\n", place.display(), python.display(), zig.display());
-    assert_eq!(show(), (shown, None));
+    assert_eq!(show(), (format!("<none><{venv}><>\n{bin}/python\n{own}/zig\n{bin}:{own}:{rest}\n"), None));
+    // The user's Zig can lie in the folder of the project's Python. That folder stands first once.
+    install(&place.join("bin/zig"), "");
+    fs::write(&tools, format!("{{\"zig\": [\"{bin}/zig\"]}}")).unwrap();
+    assert_eq!(show(), (format!("<none><{venv}><>\n{bin}/python\n{bin}/zig\n{bin}:{rest}\n"), None));
     assert_eq!(names_in(&window.folder.with_extension("run")), [""; 0]);
     window.close();
 }
@@ -573,26 +588,28 @@ fn installed(shell: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?).map(|folder| folder.join(shell)).find(|file| file.is_file())
 }
 
-/// What a test types: where Python is found, an alias and two variables of the user, the folders, and how many variables of ours are left.
-const LINE: &str = "command -v python > out; hi >> out; echo \"<$MINE><$ZDOTDIR>\" >> out; printenv PATH >> out; \
-                    env | grep -c -e SUPEREDIT_FIRST -e SUPEREDIT_Z >> out; exit 7";
+/// What a test types: whether our function is left, where Python is found, an alias and three variables of the user, the folders, and how
+/// many variables are left of ours and of cargo, which runs the tests and stands for all that the developer has.
+const LINE: &str = "type __superedit_path > /dev/null 2>&1 && echo left >> out; command -v python >> out; hi >> out; \
+                    echo \"<$MINE><$ZDOTDIR><$VIRTUAL_ENV>\" >> out; printenv PATH >> out; \
+                    env | grep -c -e ^SUPEREDIT -e ^CARGO >> out; exit 7";
 
-/// The user's own settings put another Python first, as pyenv and conda do. The terminal finds the project's all the same, and the
-/// settings are read once, from the place where the shell always looked.
+/// The user's own settings put another Python first and name its environment, as an activation does. The terminal finds the project's
+/// all the same, and the settings are read once, from the place where the shell always looked.
 fn own_settings() {
     let profile = if cfg!(target_os = "macos") { ".bash_profile" } else { ".bashrc" };
     let fish = ".config/fish/config.fish";
     for (shell, zdotdir, file, add, broken) in [
-        ("bash", None, profile, "PATH=~/wrong:$PATH", "fi"),
-        ("zsh", None, ".zshrc", "PATH=~/wrong:$PATH", "fi"),
+        ("bash", None, profile, "PATH=~/wrong:$PATH; export VIRTUAL_ENV=~/wrong", "fi"),
+        ("zsh", None, ".zshrc", "PATH=~/wrong:$PATH; export VIRTUAL_ENV=~/wrong", "fi"),
         (
             "zsh",
             Some("dots"),
             "dots/.zshrc",
-            "PATH=~/wrong:$PATH; precmd_functions=(); setopt ksh_arrays no_unset",
+            "PATH=~/wrong:$PATH; export VIRTUAL_ENV=~/wrong; precmd_functions=(); setopt ksh_arrays no_unset",
             "fi",
         ),
-        ("fish", None, fish, "set -gx PATH ~/wrong $PATH", "no-such-program"),
+        ("fish", None, fish, "set -gx PATH ~/wrong $PATH; set -gx VIRTUAL_ENV ~/wrong", "no-such-program"),
     ] {
         let Some(program) = installed(shell) else {
             assert_ne!(shell, "bash");
@@ -605,6 +622,11 @@ fn own_settings() {
         install(&wrong, "");
         fs::write(place.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
         let usual = format!("{add}\nalias hi='echo hello'\nexport MINE=mine\necho read >> ~/count\n");
+        // zsh reads this file of the user first. Our file stands in its place and has to read it.
+        let first_file = if shell == "zsh" { "first\n" } else { "" };
+        if shell == "zsh" {
+            install(&settings.with_file_name(".zshenv"), "echo first >> ~/count\n");
+        }
         let found = |window: &mut Window, text: Option<&str>| {
             let _ = fs::remove_file(window.folder.join("out"));
             let _ = fs::remove_file(&settings);
@@ -616,7 +638,8 @@ fn own_settings() {
         };
         let users = zdotdir.map_or(String::new(), |folder| window.home(folder).display().to_string());
         let folders = format!("{}:{}:", python.parent().unwrap().display(), wrong.parent().unwrap().display());
-        let start = format!("{}\nhello\n<mine><{users}>\n{folders}", python.display());
+        let (others, others_python) = (text_of(wrong.parent().unwrap()), wrong.display());
+        let start = format!("{}\nhello\n<mine><{users}><{}>\n{folders}", python.display(), place.display());
         // The second file fails in its last line, with all the rest read.
         for text in [usual.clone(), format!("{usual}{broken}\n")] {
             let (end, out) = found(&mut window, Some(&text));
@@ -625,10 +648,16 @@ fn own_settings() {
             // Once for the program and once among the folders.
             assert_eq!(out.matches(&text_of(python.parent().unwrap())).count(), 2, "{shell}: {out}");
         }
-        assert_eq!(fs::read_to_string(window.home("count")).unwrap(), "read\nread\n", "{shell}");
+        let count = fs::read_to_string(window.home("count")).unwrap();
+        assert_eq!(count, format!("{first_file}read\n{first_file}read\n"), "{shell}");
         // Settings that end the shell end it here too. Some versions of fish go on after that line.
         if shell != "fish" {
             assert_eq!(found(&mut window, Some("exit 3\n")), (ended(3), String::new()), "{shell}");
+            // A PATH that the settings forbid to change stays as it is, and nothing of ours stays behind.
+            let (end, out) = found(&mut window, Some(&format!("{usual}readonly PATH\n")));
+            assert_eq!(end, ended(7), "{shell}");
+            let start = format!("{others_python}\nhello\n<mine><{users}><{others}>\n");
+            assert!(out.starts_with(&start) && out.ends_with("\n0\n"), "{shell}: {out}");
         }
         assert!(found(&mut window, None).1.starts_with(&format!("{}\n", python.display())), "{shell}");
 
@@ -647,8 +676,16 @@ fn own_settings() {
                 fs::set_permissions(&run, Permissions::from_mode(mode)).unwrap();
                 let (end, out) = found(&mut window, Some(&usual));
                 assert_eq!(end, ended(7));
-                assert!(out.starts_with(&format!("{}\nhello\n<mine><>\n", wrong.display())), "{mode:o}: {out}");
+                assert!(out.starts_with(&format!("{others_python}\nhello\n<mine><><{others}>\n")), "{mode:o}: {out}");
             }
+            // A link is not our folder, even one to a folder that is ours alone: another user could have made the link.
+            let own = window.home("own");
+            fs::remove_dir(&run).unwrap();
+            fs::create_dir(&own).unwrap();
+            fs::set_permissions(&own, Permissions::from_mode(0o700)).unwrap();
+            symlink(&own, &run).unwrap();
+            assert!(found(&mut window, Some(&usual)).1.starts_with(&format!("{others_python}\n")));
+            assert_eq!(names_in(&own), [""; 0]);
         }
         window.close();
     }
@@ -661,6 +698,7 @@ fn login_shells() {
     for program in [root.join("first/python"), home.join("wrong/python")] {
         install(&program, "");
     }
+    fs::write(root.join("names-it"), ": ${ZDOTDIR:=~/dots}\n").unwrap();
     // bash reads the first of its three files that is there, and not what a shell without a login reads.
     for (file, text) in [
         (".bash_profile", "PATH=~/wrong:$PATH; MINE=profile\n"),
@@ -671,39 +709,57 @@ fn login_shells() {
     ] {
         fs::write(home.join(file), text).unwrap();
     }
-    for shell in ["bash", "zsh"] {
+    for (shell, has_only_last) in [("bash", false), ("zsh", false), ("bash", true)] {
+        if has_only_last {
+            fs::remove_file(home.join(".bash_login")).unwrap();
+            fs::rename(home.join(".bash_profile"), home.join(".profile")).unwrap();
+        }
         let Some(program) = installed(shell) else { continue };
-        let _ = fs::remove_file(root.join("out"));
-        let mut child = Command::new(env::current_exe().unwrap());
-        child
-            .arg("--login")
-            .arg(program)
-            .arg(&root)
-            .env("HOME", &home)
-            .env("XDG_RUNTIME_DIR", empty_folder("login.run"));
-        assert!(child.env_remove("ZDOTDIR").status().unwrap().success(), "{shell}");
-        let out = fs::read_to_string(root.join("out")).unwrap();
-        assert_eq!(out, format!("{}\nprofile\n", root.join("first/python").display()), "{shell}");
+        let mut child = this_program("--login", &home, "login");
+        assert!(child.arg(program).arg(&root).status().unwrap().success(), "{shell}");
+        let [real, ours] = ["real", "ours"].map(|out| fs::read_to_string(root.join(out)).unwrap());
+        let (reals_python, real) = real.split_once('\n').unwrap();
+        assert_eq!(reals_python, text_of(&home.join("wrong/python")), "{shell}");
+        // The shell without our part saw the same variables and folders. So ours has read all that a login reads, the system's files too.
+        assert_eq!(ours, format!("{}\n{real}", root.join("first/python").display()), "{shell}");
+        assert!(real.starts_with("profile\n") && !real.contains("\nCARGO"), "{shell}: {real}");
     }
 }
 
 /// The part of `login_shells` that runs in the other process.
 pub fn login(program: &str, root: &Path) {
-    let mut shell = ToolCommand { program: program.into(), args: vec!["-l".into()] };
     let first = text_of(&root.join("first"));
-    let mut changes = HashMap::from([("PATH".into(), Some(format!("{first}:/usr/bin:/bin")))]);
-    terminal::keep_first(&mut shell, &mut changes, first).unwrap();
-    let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
-    let mut terminal = terminal::start(root, root, Launch::Shell(shell), changes, size, |_| Ok(()), &|| false).unwrap();
-    let mut input = &b"command -v python > out; echo $MINE >> out; exit 7\n"[..];
-    loop {
-        let activity = terminal.wait(None, &mut [0; MOST_IN_PIECE], input, None).unwrap();
-        input = &input[activity.written..];
-        if let Some(exit) = activity.exit {
-            assert_eq!(exit.exit_status(), Some(7));
-            break;
+    // The shell as it is, and then with our part. Both show Python, a variable of the user, and all variables and folders in one order.
+    // A variable that names the terminal is left out, because each shell has a terminal of its own.
+    for out in ["real", "ours"] {
+        let mut shell = ToolCommand { program: program.into(), args: vec!["-l".into()] };
+        let mut changes = HashMap::from([("PATH".into(), Some(format!("{first}:/usr/bin:/bin")))]);
+        if out == "ours" {
+            // A file without the name that would stop us.
+            terminal::keep_first(&mut shell, &mut changes, first.clone(), &[&format!("{first}/python")]).unwrap();
+        }
+        let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
+        let mut terminal =
+            terminal::start(root, root, Launch::Shell(shell), changes, size, |_| Ok(()), &|| false).unwrap();
+        let line = format!(
+            "command -v python > {out}; echo $MINE >> {out}; \
+             {{ env; echo \"$PATH\" | tr : '\\n'; }} | grep -v -e ^_= -e ^PATH= -e =/dev/ | sort -u >> {out}; exit 7\n"
+        );
+        let mut input = line.as_bytes();
+        loop {
+            let activity = terminal.wait(None, &mut [0; MOST_IN_PIECE], input, None).unwrap();
+            input = &input[activity.written..];
+            if let Some(exit) = activity.exit {
+                assert_eq!(exit.exit_status(), Some(7));
+                break;
+            }
         }
     }
+    // The system's file for zsh can choose the folder of the user's settings. Ours must not stand there then, so nothing changes.
+    let (mut shell, mut changes) = (ToolCommand { program: "/bin/zsh".into(), args: Vec::new() }, HashMap::new());
+    terminal::keep_first(&mut shell, &mut changes, first, &["/no/such/file", &text_of(&root.join("names-it"))])
+        .unwrap();
+    assert_eq!((shell.args, changes), (Vec::new(), HashMap::new()));
 }
 
 /// Without tools of its own, a project changes nothing in how the shell starts.
