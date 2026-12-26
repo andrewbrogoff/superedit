@@ -150,6 +150,7 @@ Rules for all of it:
 | Changes, Tests, Debug, Problems, Terminal | Alt+0, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
 | New terminal, while the terminal has the focus | Ctrl+Shift+T | Ctrl+Shift+T | terminal |
 | Close the terminal, while it has the focus | Ctrl+Shift+W | Cmd+W | terminal |
+| Paste into the terminal | Ctrl+Shift+V or Shift+Insert | Cmd+V | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
@@ -186,9 +187,17 @@ Rules for all of it:
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
 
 - A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
-  Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
+  of pasting, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
   On a Mac, no program gets a key with Cmd, so Cmd+S and Cmd+E are still about the document.
-  Known limits: Alt with a key, paste, the mouse and scrolling back do nothing there yet, and text that an input method has not committed is not shown.
+  Keys send what xterm sends, with Shift, Ctrl and Alt too. On a Mac, Option types its usual characters, and Option+Left and Option+Right go by a word.
+  What an input method has not committed yet stands at the cursor, with a line below it. A click sends it as it is.
+- What is pasted into a terminal goes to the program as text: line breaks become Enter, and other control characters, such as Escape, are left out. If the program can tell a paste from typing,
+  as bash and zsh can, nothing runs before Enter. Otherwise a text with a line break is shown first, in "Paste 3 lines into bash?", with Cancel chosen.
+  The lines are in the font of the code there. While an input method composes, such a text is refused, because the question would take the keyboard from it.
+  More than a megabyte is refused as a whole, and so is any text if a busy terminal does not say within 0.2 seconds what the program has asked for. Without a running shell, a line says that nothing was pasted.
+- Known limits of the terminal: the mouse and scrolling back do nothing there yet. The keys of the number pad send what the same keys elsewhere do. If a program asks for others, xterm sends
+  those while NumLock is off, but superedit does not know whether it is.
+  Ctrl with a sign that needs Option on a Mac sends nothing, and neither does Ctrl with a dead key, such as `^` on a German keyboard on Linux, or with the first letter after one: Ctrl+C then works the second time.
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
   the box for a new name, a file or a line is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it

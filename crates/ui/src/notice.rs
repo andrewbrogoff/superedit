@@ -6,7 +6,7 @@
 
 use crate::button::button;
 use crate::document::{Conflict, explain, name_of};
-use crate::font::window_font;
+use crate::font::{code_font, window_font};
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::rename::files;
 use crate::theme::theme;
@@ -236,7 +236,15 @@ impl Render for Question {
         });
         let answers = div().flex().flex_wrap().justify_end().gap_2().pt_2().children(answers.collect::<Vec<_>>());
         let detail = self.detail.clone().map(|detail| {
-            div().debug_selector(|| format!("detail:{detail}")).text_color(rgb(theme.faint_text)).child(detail)
+            let (words, code) = detail.split_once("\n\n").unwrap_or((&detail, ""));
+            // In the font of the code, `l`, `1` and the quotes cannot be mistaken for each other.
+            let code = (!code.is_empty())
+                .then(|| div().pt_2().font(code_font()).text_color(rgb(theme.text)).child(code.to_owned()));
+            div()
+                .text_color(rgb(theme.faint_text))
+                .child(words.to_owned())
+                .children(code)
+                .debug_selector(|| format!("detail:{detail}"))
         });
         // They can have a very long path or name, and the answers below them must stay in the window.
         let words = div()

@@ -49,6 +49,7 @@ mod speed;
 mod starting;
 mod state_files;
 mod status;
+mod terminal_input;
 mod terminals;
 mod test_results;
 mod test_run;

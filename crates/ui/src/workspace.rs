@@ -1123,6 +1123,7 @@ fn what_is_lost(is_saving: bool) -> &'static str {
 impl Workspace {
     /// Shows a question above everything else. `then` gets the position of the chosen answer, or a position that no answer has if the
     /// user chose none. If another question takes its place, `then` is never called, because the user has not decided anything.
+    /// What stands after an empty line in `detail` is shown letter by letter, such as commands.
     pub(crate) fn ask_user(
         &mut self,
         question: &str,
