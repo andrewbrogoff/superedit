@@ -77,10 +77,11 @@ jobs:
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" python3 ci/picture.py packages/*.AppImage appimage.png
           # Nothing of the AppImage may reach the terminal of the user.
-          sleep 10 | packages/*.AppImage mcp . &
-          sleep 5
-          tr '\0' '\n' < "/proc/$(pgrep -nx superedit)/environ" > environ.txt
-          grep -q ^PATH= environ.txt
+          coproc agent { exec packages/*.AppImage mcp .; }
+          echo '{"jsonrpc":"2.0","id":1,"method":"ping"}' >&"${agent[1]}"
+          read -r answer <&"${agent[0]}"
+          tr '\0' '\n' < "/proc/$agent_PID/environ" > environ.txt
+          grep '"result"' <<< "$answer" && grep -q ^PATH= environ.txt
           if grep -E '^(APPDIR|APPIMAGE|ARGV0|OWD)=' environ.txt; then exit 1; fi
       # It runs with the settings of the computer and not with those of a test, so it only gets these two.
       - name: Try the Flatpak

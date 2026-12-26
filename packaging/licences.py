@@ -2,7 +2,9 @@
 
 Usage: python3 packaging/licences.py LICENCES.txt
 Ready-made tools put the usual words of a licence where they do not recognise a file, without the names of the authors.
-It fails if a library has a licence that is not in ACCEPTED.
+It fails if a library has a licence that is not in ACCEPTED, or if only the MIT licence allows it and its text is missing. That licence
+asks for the names of the authors. `notices` has the texts that stand in the repository of a library and not in what it publishes. Each
+file is named after the repository.
 """
 
 import json
@@ -17,6 +19,7 @@ ACCEPTED = {
     "ISC", "MIT", "MIT-0", "MPL-2.0", "Unicode-3.0", "Unlicense", "Zlib",
 }  # fmt: skip
 SYSTEMS = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
+NOTICES = pathlib.Path(__file__).parent / "notices"
 LICENCE_FILE = re.compile(r"(un)?licen[cs]e|copying|copyright|notice|authors", re.IGNORECASE)
 
 
@@ -54,6 +57,7 @@ def main():
     for system in SYSTEMS:
         found |= libraries(system)
     refused = []
+    silent = []
     users = {}  # Many libraries bring the same text, which is written down once.
     for package in sorted(found.values(), key=lambda package: (package["name"], package["version"])):
         if package["source"] is None:
@@ -64,11 +68,19 @@ def main():
         files = [file for file in sorted(folder.iterdir()) if LICENCE_FILE.match(file.name) and file.is_file()]
         if package["license_file"] and (folder / package["license_file"]).resolve() not in [file.resolve() for file in files]:
             files.append(folder / package["license_file"])
+        repository = (package["repository"] or "").removesuffix(".git").rstrip("/")
+        notice = NOTICES / f"{repository.split('/')[-1]}.txt"
+        if not files and notice.is_file():
+            files = [notice]
+        if not files and package["license"] == "MIT":
+            silent.append(package["name"])
         texts = [file.read_text(errors="replace").strip() for file in files]
         for text in texts or [f"It brings no text of its own. Its authors: {', '.join(package['authors']) or 'not named'}"]:
-            users.setdefault(text, []).append(f"{package['name']} {package['version']} ({package['license']}) {package['repository'] or ''}")
+            users.setdefault(text, []).append(f"{package['name']} {package['version']} ({package['license']}) {repository}")
     if refused:
         sys.exit("Look at these licences first: " + "; ".join(refused))
+    if silent:
+        sys.exit(f"Put the licences of these into {NOTICES}: " + ", ".join(silent))
     with open(sys.argv[1], "w", encoding="utf-8") as output:
         output.write("superedit is made with the libraries below. Each text stands under the names of those that bring it.\n")
         for text, names in users.items():
