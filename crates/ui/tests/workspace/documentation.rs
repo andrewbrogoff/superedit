@@ -10,6 +10,7 @@ use text::Point;
 
 const TEXT: &str = "one two(three)\n\nfour";
 const FIRST: &str = "message at its place:first";
+const ASKING: &str = "note:Asking ty…";
 
 /// A window with `a.py` in front. There is also `b.py`.
 struct Page {
@@ -368,10 +369,36 @@ fn an_answer_for_the_mouse_never_replaces_what_a_key_has_opened() {
     assert!(page.screen.sees("chosen:ones:") && page.documentation().is_none());
 }
 
+/// The window of the mouse would go as soon as that moves, and nobody who has pressed a key expects that.
+#[test]
+fn a_key_takes_over_from_the_mouse() {
+    let mut page = Page::open(TEXT);
+    page.report(0, (0, 3), "first");
+    page.rest_on(0, 1);
+    page.screen.press("ctrl-q");
+    page.answer("for the mouse");
+    assert!(page.screen.sees(FIRST) && page.documentation().is_none());
+    page.answer("for the key");
+    page.move_to(page.place(1, 5));
+    assert_eq!(page.documentation().as_deref(), Some("for the key"));
+    // The caret is in the first name, and the mouse there or on another one.
+    for column in [1, 5] {
+        page.screen.press("escape");
+        page.rest_on(0, column);
+        page.answer("for the mouse");
+        assert_eq!(page.documentation().as_deref(), Some("for the mouse"));
+        page.screen.press("ctrl-q");
+        assert!(page.documentation().is_none());
+        assert!(page.screen.wait(500).sees(ASKING));
+        page.answer("for the key");
+        page.move_to(page.place(1, 5));
+        assert_eq!(page.documentation().as_deref(), Some("for the key"));
+    }
+}
+
 /// The mouse often rests somewhere by chance, so it says nothing.
 #[test]
 fn a_key_says_soon_that_the_answer_is_on_its_way() {
-    const ASKING: &str = "note:Asking ty…";
     let mut page = Page::open(TEXT);
     page.report(0, (0, 3), "first");
     page.screen.press("ctrl-q").wait(499);
