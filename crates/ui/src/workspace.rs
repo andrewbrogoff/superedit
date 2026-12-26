@@ -347,7 +347,7 @@ impl Workspace {
     /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits, see
     /// [`Self::is_waiting`].
     pub(crate) fn open_file(&mut self, path: String, place: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
-        self.place.note_opened(&path);
+        self.place.stop_waiting_for(&path);
         self.wanted = Some((path.clone(), place));
         let Some(index) = self.position(&path, cx) else {
             // A second answer could come after the user has closed the tab again, and bring it back.

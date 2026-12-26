@@ -25,6 +25,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::mem;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 const FOLDERS: &str = "folders.json";
@@ -65,18 +66,21 @@ struct Tab {
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 enum Panel {
-    #[default]
-    Files,
     Changes,
     Hidden,
+    /// Also for a panel that only a newer version has. Otherwise that would cost all folders.
+    #[default]
+    #[serde(other)]
+    Files,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 enum LowerPanel {
-    #[default]
-    Hidden,
     Problems,
     Debug,
+    #[default]
+    #[serde(other)]
+    Hidden,
 }
 
 /// What `window.json` holds.
@@ -87,6 +91,8 @@ struct Frame {
     bounds: Option<Bounds<Pixels>>,
     /// The screen that `bounds` is on.
     screen: Option<String>,
+    /// How large that was, as in [`Monitor::visible`].
+    screen_size: Size<Pixels>,
     is_maximized: bool,
     panel_width: Pixels,
     lower_height: Pixels,
@@ -95,7 +101,14 @@ struct Frame {
 impl Default for Frame {
     fn default() -> Self {
         let (panel_width, lower_height) = (FIRST_WIDTH, FIRST_HEIGHT);
-        Self { bounds: None, screen: None, is_maximized: false, panel_width, lower_height }
+        Self {
+            bounds: None,
+            screen: None,
+            screen_size: Size::default(),
+            is_maximized: false,
+            panel_width,
+            lower_height,
+        }
     }
 }
 
@@ -126,18 +139,18 @@ pub(crate) struct Place {
     is_writing: bool,
     /// Where the window is now. The sizes of the panels in it are those from the start.
     frame: Frame,
-    /// The open folder as the last window left it. That stays so until all tabs are back.
-    left: Option<Folder>,
-    /// Whether all tabs are back. Before that, those that are open are not what the user wants to find the next time.
-    is_back: bool,
-    /// The files that the user has opened before that.
-    opened: Vec<String>,
+    /// The files of the tabs that the last window left, in their order. `None` if nothing of this folder is to be kept, as in `--smoke`.
+    order: Option<Vec<String>>,
+    /// Those of the tabs that are not back yet. Until then they are kept as they were.
+    waiting: Vec<Tab>,
+    /// Whether it is known if the last start went well. No tab comes back before that.
+    is_marked: bool,
     /// The locked file that says "opening". Only the thread that writes uses it.
     mark: Arc<Mutex<Option<File>>>,
     /// Where the window was when it was last looked at.
     seen: Bounds<Pixels>,
-    /// Whether the system has put the window where it wants it.
-    is_settled: bool,
+    /// Whether nobody has looked yet.
+    is_new: bool,
     /// Whether the user was told that nothing can be written.
     has_failed: bool,
     /// The folder that was open last, until it is known whether it is still there.
@@ -151,22 +164,25 @@ impl Place {
             written: Kept { folder: None, frame: frame.clone() },
             is_writing: false,
             frame,
-            left: None,
-            is_back: false,
-            opened: Vec::new(),
+            order: None,
+            waiting: Vec::new(),
+            is_marked: false,
             mark: Arc::default(),
-            seen: window.bounds(),
-            is_settled: false,
+            seen: Bounds::new(window.bounds().origin, window.viewport_size()),
+            is_new: true,
             has_failed: false,
             looking_for: None,
         }
     }
 
-    /// Notes that the user has opened a file. If they close it again, it must not come back.
-    pub fn note_opened(&mut self, path: &str) {
-        if !self.is_back {
-            self.opened.push(path.into());
-        }
+    /// The user has opened this file, so it needs not come back. If they close it again, it must not.
+    pub fn stop_waiting_for(&mut self, path: &str) {
+        self.waiting.retain(|tab| tab.path != path);
+    }
+
+    /// Which one a tab was the last time.
+    fn rank(&self, path: &str) -> Option<usize> {
+        self.order.as_ref()?.iter().position(|known| known == path)
     }
 
     /// The width of the panel at the side and the height of the one below, as the user left them.
@@ -183,17 +199,22 @@ pub struct Monitor {
     pub name: Option<String>,
     /// The part that no taskbar covers.
     pub visible: Bounds<Pixels>,
+    /// Whether the program can choose a place on it. Wayland does that by itself. There, GPUI also takes a scale of 125% for 200%, so the
+    /// screen can be larger than `visible`.
+    pub has_places: bool,
 }
 
 impl Monitor {
-    fn of(display: &dyn PlatformDisplay) -> Self {
-        Self { id: display.id(), name: name_of(display), visible: display.visible_bounds() }
-    }
-
-    /// All screens, the main one first. Wayland names no main one and places windows by itself, so there are none then.
+    /// All screens, the main one first. Only Wayland names no main one.
     pub(crate) fn all(cx: &App) -> Vec<Self> {
-        let Some(main) = cx.primary_display() else { return Vec::new() };
-        [main].into_iter().chain(cx.displays()).map(|display| Self::of(&*display)).collect()
+        let main = cx.primary_display();
+        let has_places = main.is_some();
+        let displays = main.into_iter().chain(cx.displays());
+        let monitor = |display: Rc<dyn PlatformDisplay>| {
+            let (id, name, visible) = (display.id(), name_of(&*display), display.visible_bounds());
+            Self { id, name, visible, has_places }
+        };
+        displays.map(monitor).collect()
     }
 }
 
@@ -203,14 +224,18 @@ fn name_of(display: &dyn PlatformDisplay) -> Option<String> {
 
 /// What the system must know before it opens the window: where the last one was, or else the middle of the main screen, which is the first.
 pub fn window_options(monitors: &[Monitor], state_dir: &Path) -> WindowOptions {
-    let Frame { bounds, screen, is_maximized, .. } = Frame::read(state_dir);
+    let Frame { bounds, screen, screen_size, is_maximized, .. } = Frame::read(state_dir);
     let own = monitors.iter().find(|monitor| monitor.name == screen);
     let monitor = own.or(monitors.first());
     let bounds = match (bounds, monitor) {
-        (Some(bounds), Some(monitor)) => moved_into(monitor.visible, bounds),
-        (Some(bounds), None) => bounds,
-        (None, Some(monitor)) => first_place(monitor.visible),
-        (None, None) => Bounds::new(Point::default(), DEFAULT_WINDOW_SIZE),
+        (Some(bounds), Some(monitor)) if monitor.has_places => moved_into(monitor.visible, bounds),
+        // On the same screen it fits as it did. How large another one is, is not known better than this.
+        (Some(Bounds { origin, size }), Some(monitor)) if own.is_none() || monitor.visible.size != screen_size => {
+            Bounds::new(origin, size.min(&monitor.visible.size))
+        }
+        (Some(bounds), _) => bounds,
+        (None, Some(monitor)) if monitor.has_places => first_place(monitor.visible),
+        (None, _) => Bounds::new(Point::default(), DEFAULT_WINDOW_SIZE),
     };
     let window_bounds = if is_maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
     WindowOptions {
@@ -264,8 +289,7 @@ fn mark(state_dir: &Path, folder: &str) -> io::Result<(Option<File>, bool)> {
         return Ok((None, false));
     }
     let was_left = mark.metadata()?.len() > 0;
-    mark.write_all(b"opening")?;
-    mark.sync_all()?;
+    mark.write_all(b"opening")?; // This only has to outlive the program, so nobody waits until it is on the disk.
     Ok((Some(mark), was_left))
 }
 
@@ -273,7 +297,7 @@ fn mark(state_dir: &Path, folder: &str) -> io::Result<(Option<File>, bool)> {
 impl Workspace {
     /// Whether all tabs of the last time are open again, except for those that cannot be.
     pub fn is_back(&self) -> bool {
-        self.place.is_back
+        self.place.is_marked && self.place.waiting.is_empty()
     }
 
     /// Opens the folder that was opened last. If there is none any more, the user is asked for one.
@@ -308,111 +332,98 @@ impl Workspace {
 
     /// Brings back the panels and the tabs of the folder that was just opened. Unsaved texts are there already.
     pub(crate) fn bring_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.tree.root.clone();
-        let kept = folders(&self.state_dir).into_iter().find(|folder| folder.path == path);
-        if let Some(kept) = &kept {
-            self.tree.is_shown = kept.panel == Panel::Files;
-            self.changes.is_shown = kept.panel == Panel::Changes;
-            self.problems.is_shown = kept.lower_panel == LowerPanel::Problems;
-            self.debug_panel.is_shown = kept.lower_panel == LowerPanel::Debug;
+        let folder = self.tree.root.clone();
+        let left = folders(&self.state_dir).into_iter().find(|left| left.path == folder);
+        self.place.order = Some(Vec::new());
+        if let Some(left) = left {
+            self.wait_for_tabs(left, window, cx);
         }
-        let left = kept.unwrap_or_else(|| Folder { path: path.clone(), ..Folder::default() });
-        self.place.left = Some(left.clone());
-        let Folder { tabs, front, .. } = left;
-        let order: Vec<_> = tabs.iter().map(|tab| tab.path.clone()).collect();
-        // The one in front is read first.
-        let (mut tabs, others): (Vec<_>, Vec<_>) = tabs.into_iter().partition(|tab| Some(&tab.path) == front.as_ref());
-        tabs.extend(others);
-        self.files.recent = tabs.iter().map(|tab| tab.path.clone()).collect();
-        if let Some(front) = tabs.first().filter(|tab| Some(&tab.path) == front.as_ref()) {
-            match self.position(&front.path, cx) {
-                Some(index) => self.activate(index, window, cx),
-                None => self.wanted = Some((front.path.clone(), None)),
-            }
-        }
-        self.focus_document(window, cx); // The tree has the keyboard, and may be hidden now.
 
         let place = self.place.mark.clone();
         let marked = self.state_writer.run(move |state_dir| {
-            let (mark, was_left) = mark(state_dir, &path)?;
+            let (mark, was_left) = mark(state_dir, &folder)?;
             *place.lock().unwrap() = mark;
             Ok(was_left)
         });
-        tabs.retain(|tab| !self.go_back_to(tab, cx));
-        self.arrange_tabs(&order, cx);
-        let mut tabs: Vec<_> = tabs.into_iter().map(|tab| (self.read_again(&tab, cx), tab)).collect();
-        cx.spawn_in(window, async move |workspace, cx| {
+        cx.spawn(async move |workspace, cx| {
             let marked = marked.await;
-            let was_left = matches!(marked, Ok(Ok(true)));
-            if let Ok(Err(error)) = marked {
-                workspace.update(cx, |workspace, cx| workspace.tell_not_kept(&error, cx))?;
-            }
-            if was_left && !tabs.is_empty() {
-                tabs.clear();
-                workspace.update(cx, Self::tell_of_crash)?;
-            }
-            let mut tabs = tabs.into_iter().peekable();
-            while let Some((answer, tab)) = tabs.next() {
-                let answer = answer.await;
-                let next = tabs.peek().map(|(_, tab)| tab.path.clone());
-                workspace.update_in(cx, |workspace, window, cx| {
-                    workspace.tab_came(&tab, answer, next, &order, window, cx);
-                })?;
-            }
-            workspace.update(cx, |workspace, _| workspace.place.is_back = true)
+            workspace.update(cx, |workspace, cx| workspace.folder_was_marked(marked, cx))
         })
         .detach();
     }
 
-    fn tell_of_crash(&mut self, cx: &mut Context<Self>) {
-        let key = keys::shortcut(&GoToFile, cx);
-        self.tell(
-            format!(
-                "The last time, superedit ended while it opened this folder. A tab may be the reason, so all of them are \
-                closed. {key} lists them."
-            ),
-            cx,
-        );
+    /// Shows the panels that the last window left open, and notes which tabs must be read again.
+    fn wait_for_tabs(&mut self, left: Folder, window: &mut Window, cx: &mut Context<Self>) {
+        self.tree.is_shown = left.panel == Panel::Files;
+        self.changes.is_shown = left.panel == Panel::Changes;
+        self.problems.is_shown = left.lower_panel == LowerPanel::Problems;
+        self.debug_panel.is_shown = left.lower_panel == LowerPanel::Debug;
+
+        let order: Vec<_> = left.tabs.iter().map(|tab| tab.path.clone()).collect();
+        self.files.recent = order.clone();
+        self.files.recent.sort_by_key(|path| Some(path) != left.front.as_ref());
+        self.place.order = Some(order);
+        match left.front.map(|front| (self.position(&front, cx), front)) {
+            Some((Some(index), _)) => self.activate(index, window, cx),
+            Some((None, front)) => self.wanted = Some((front, None)),
+            None => {}
+        }
+        self.place.waiting = left.tabs.into_iter().filter(|tab| !self.go_back_to(tab, cx)).collect();
+        self.arrange_tabs(cx);
     }
 
-    fn read_again(&mut self, tab: &Tab, cx: &mut Context<Self>) -> oneshot::Receiver<Result<Response, Failure>> {
-        let (send, receive) = oneshot::channel();
-        self.ask(Request::ReadFile { path: tab.path.clone() }, Asked::Once(send), cx);
-        receive
+    fn folder_was_marked(&mut self, marked: Result<io::Result<bool>, Canceled>, cx: &mut Context<Self>) {
+        self.place.is_marked = true;
+        match marked {
+            Ok(Ok(true)) if !self.place.waiting.is_empty() => {
+                self.place.waiting.clear();
+                let key = keys::shortcut(&GoToFile, cx);
+                let message = "The last time, superedit ended while it opened this folder. A tab may be the reason, so all of \
+                    them are closed.";
+                self.tell(format!("{message} {key} lists them."), cx);
+            }
+            Ok(Err(error)) => self.tell_not_kept(&error, cx),
+            _ => {}
+        }
+        self.read_tabs(cx);
     }
 
-    fn tab_came(
+    /// Asks for all files whose tabs are not back yet, the one in front first. A new backend is asked again.
+    pub(crate) fn read_tabs(&mut self, cx: &mut Context<Self>) {
+        if !self.place.is_marked {
+            return;
+        }
+        let mut paths: Vec<_> = self.place.waiting.iter().map(|tab| tab.path.clone()).collect();
+        paths.sort_by_key(|path| self.wanted.as_ref().is_none_or(|(wanted, _)| wanted != path));
+        for path in paths {
+            self.ask(Request::ReadFile { path: path.clone() }, Asked::Tab { path }, cx);
+        }
+    }
+
+    pub(crate) fn tab_came(
         &mut self,
-        tab: &Tab,
-        answer: Result<Result<Response, Failure>, Canceled>,
-        next: Option<String>,
-        order: &[String],
+        path: &str,
+        result: Result<Response, Failure>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (text, stamp, is_whole) = match answer {
-            Ok(Ok(Response::File { text, stamp })) => (text, stamp, true),
-            Ok(Ok(Response::Start { text, stamp })) => (text, stamp, false),
+        let Some(index) = self.place.waiting.iter().position(|tab| tab.path == path) else { return };
+        let tab = self.place.waiting.remove(index);
+        let (text, stamp, is_whole) = match result {
+            Ok(Response::File { text, stamp }) => (text, stamp, true),
+            Ok(Response::Start { text, stamp }) => (text, stamp, false),
             // Nobody has to hear of that, because agents delete files all day.
-            Ok(_) => {
+            _ => {
                 let was_front = self.wanted.take_if(|(wanted, _)| *wanted == tab.path).is_some();
                 if was_front && self.editors.is_empty() {
-                    self.wanted = next.map(|next| (next, None));
+                    self.wanted = self.place.waiting.first().map(|next| (next.path.clone(), None));
                 }
                 return self.forget_recent(&tab.path);
             }
-            Err(Canceled) => {
-                let key = keys::shortcut(&GoToFile, cx);
-                let message = "Not all tabs of the last time were opened, because the backend ended.";
-                return self.tell(format!("{message} {key} lists them."), cx);
-            }
         };
-        if self.place.opened.contains(&tab.path) || self.position(&tab.path, cx).is_some() {
-            return; // The user may have moved the caret, or closed it again.
-        }
         self.show_file(tab.path.clone(), &text, stamp, is_whole, window, cx);
-        self.go_back_to(tab, cx);
-        self.arrange_tabs(order, cx);
+        self.go_back_to(&tab, cx);
+        self.arrange_tabs(cx);
     }
 
     /// Puts the caret and the view of a tab where they were. Returns whether there is such a tab.
@@ -426,13 +437,10 @@ impl Workspace {
         true
     }
 
-    /// Puts the tabs in the order of these paths. All others, such as unsaved texts without a file, come before them.
-    fn arrange_tabs(&mut self, order: &[String], cx: &mut Context<Self>) {
+    /// Puts the tabs in the order of the last time. All others, such as unsaved texts without a file, come before them.
+    fn arrange_tabs(&mut self, cx: &mut Context<Self>) {
         let front = self.editor().cloned();
-        self.editors.sort_by_key(|editor| {
-            let path = editor.read(cx).document.path()?;
-            order.iter().position(|known| known == path)
-        });
+        self.editors.sort_by_key(|editor| self.place.rank(editor.read(cx).document.path()?));
         if let Some(front) = front.and_then(|front| self.editors.iter().position(|editor| *editor == front)) {
             self.active = front;
         }
@@ -444,8 +452,7 @@ impl Workspace {
 impl Workspace {
     /// Writes what has changed since the last time. This is called every two seconds.
     pub(crate) fn keep_place(&mut self, window: &Window, cx: &mut Context<Self>) {
-        // By now it was drawn, and that went well.
-        if self.place.is_writing || !self.place.is_back || !self.is_complete(cx) {
+        if self.place.is_writing || !self.is_back() {
             return;
         }
         self.note_window(window, cx);
@@ -476,12 +483,14 @@ impl Workspace {
         if window.is_maximized() {
             return;
         }
-        let now = window.bounds();
+        // On macOS, the size of the bounds counts the title bar, but that of a new window does not.
+        let now = Bounds::new(window.bounds().origin, window.viewport_size());
         let before = mem::replace(&mut place.seen, now);
-        let was_settled = mem::replace(&mut place.is_settled, true);
-        if now != before && (was_settled || !is_by_title_bar(before, now)) {
+        if was_moved(before, now, mem::replace(&mut place.is_new, false)) {
+            let display = window.display(cx);
             place.frame.bounds = Some(now);
-            place.frame.screen = window.display(cx).and_then(|display| name_of(&*display));
+            place.frame.screen = display.as_ref().and_then(|display| name_of(&**display));
+            place.frame.screen_size = display.map(|display| display.visible_bounds().size).unwrap_or_default();
         }
     }
 
@@ -490,7 +499,7 @@ impl Workspace {
         let written = &self.place.written;
         let (panel_width, lower_height) = (self.tree.width, self.lower_height);
         let kept = Kept {
-            folder: if self.place.is_back { Some(self.folder_now(cx)) } else { self.place.left.clone() },
+            folder: self.folder_now(cx),
             frame: Frame { panel_width, lower_height, ..self.place.frame.clone() },
         };
         if kept == *written {
@@ -514,8 +523,9 @@ impl Workspace {
         Some((kept, result))
     }
 
-    /// The open folder as the next start should find it.
-    fn folder_now(&self, cx: &App) -> Folder {
+    /// The open folder as the next start should find it. Tabs that are not back yet are among it.
+    fn folder_now(&self, cx: &App) -> Option<Folder> {
+        self.place.order.as_ref()?;
         let panel = match (self.tree.is_shown, self.changes.is_shown) {
             (true, _) => Panel::Files,
             (_, true) => Panel::Changes,
@@ -526,9 +536,17 @@ impl Workspace {
             (_, true) => LowerPanel::Debug,
             _ => LowerPanel::Hidden,
         };
-        let tabs = self.editors.iter().filter_map(|editor| tab_of(editor.read(cx))).take(MOST_TABS).collect();
-        let front = self.editor().and_then(|editor| editor.read(cx).document.path()).map(String::from);
-        Folder { path: self.tree.root.clone(), tabs, front, panel, lower_panel }
+        let Place { waiting, .. } = &self.place;
+        let mut tabs: Vec<_> = self.editors.iter().filter_map(|editor| tab_of(editor.read(cx))).collect();
+        if !waiting.is_empty() {
+            tabs.extend(waiting.iter().cloned());
+            tabs.sort_by_key(|tab| self.place.rank(&tab.path));
+        }
+        tabs.truncate(MOST_TABS);
+        let front = self.editor().and_then(|editor| editor.read(cx).document.path());
+        let next = self.wanted.as_ref().filter(|(wanted, _)| waiting.iter().any(|tab| tab.path == *wanted));
+        let front = next.map(|(next, _)| next.as_str()).or(front).map(String::from);
+        Some(Folder { path: self.tree.root.clone(), tabs, front, panel, lower_panel })
     }
 
     /// Tells the user that a write has failed, but only once. The next one comes two seconds later.
@@ -542,10 +560,13 @@ impl Workspace {
     }
 }
 
-/// On X11, the system moves a new window by the size of its title bar. If that counted, the window would go down with each start.
-fn is_by_title_bar(before: Bounds<Pixels>, now: Bounds<Pixels>) -> bool {
-    let moved = now.origin - before.origin;
-    now.size == before.size && [moved.x, moved.y].iter().all(|by| (px(0.0)..=BORDER * 2.0).contains(by))
+/// Whether the user has moved a window or changed its size since it was looked at. On X11, the system moves a new one by the size of its
+/// title bar. If that counted, the window would go down with each start.
+pub fn was_moved(before: Bounds<Pixels>, now: Bounds<Pixels>, is_new: bool) -> bool {
+    let by = now.origin - before.origin;
+    let is_by_title_bar =
+        now.size == before.size && [by.x, by.y].iter().all(|by| (px(0.0)..=BORDER * 2.0).contains(by));
+    now != before && !(is_new && is_by_title_bar)
 }
 
 fn tab_of(editor: &Editor) -> Option<Tab> {

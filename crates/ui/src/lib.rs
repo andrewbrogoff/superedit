@@ -66,7 +66,7 @@ pub use editor::Editor;
 pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
-pub use place::{LEAST_SIZE, Monitor, window_options};
+pub use place::{LEAST_SIZE, Monitor, was_moved, window_options};
 pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance};
 pub use trust::{is_trusted, real_folder};
 pub use workspace::Workspace;

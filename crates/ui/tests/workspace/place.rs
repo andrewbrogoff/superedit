@@ -1,6 +1,6 @@
 //! What a window finds again that the one before it has left: the folder, the tabs, the panels and its own size and place.
 
-use crate::fake::{FOLDER, Fake, path};
+use crate::fake::{FOLDER, Fake, LARGE, NOT_TEXT, path};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::{leave, marks, wait_for_file};
 use gpui::{
@@ -11,8 +11,9 @@ use proptest::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
+use std::time::Duration;
 use std::{mem, thread};
-use ui::{Monitor, window_options};
+use ui::{Monitor, was_moved, window_options};
 
 const FOLDERS: &str = "folders.json";
 const WINDOW: &str = "window.json";
@@ -176,13 +177,15 @@ fn unsaved_texts_come_first_and_then_the_tabs_in_their_order() {
 }
 
 #[test]
-fn a_file_that_is_gone_is_left_out_without_a_word() {
+fn a_file_that_is_gone_or_no_text_is_left_out_without_a_word_and_a_large_one_comes_back() {
     let state_dir = empty_folder("place");
     let fake = files();
     leave(open(&fake, &["a", "b", "c"], &state_dir), &state_dir);
+    fake.write("a", Some(&LARGE.repeat(2)));
+    fake.write("b", Some(NOT_TEXT));
     fake.write("c", None);
     let mut screen = fake.open(&state_dir);
-    assert_eq!(tabs(&screen), ["a", "b"]);
+    assert_eq!(screen.texts(), [LARGE]);
     assert!(!screen.sees("button:Dismiss"));
     assert!(!screen.press("ctrl-e").sees("chosen:c:"));
 }
@@ -264,7 +267,40 @@ fn a_second_window_that_opens_the_folder_meanwhile_is_no_crash() {
     let first = fake.open(&state_dir);
     let mut second = other.open(&state_dir);
     assert!(tabs(&second) == ["a", "b"] && !second.sees("button:Dismiss"));
-    assert_eq!(tabs(&first), ["a", "b"]);
+    second.wait(2000);
+    for screen in [first, second] {
+        assert_eq!(tabs(&screen), ["a", "b"]);
+        leave(screen, &state_dir);
+    }
+    assert_eq!(tabs(&fake.open(&state_dir)), ["a", "b"]);
+}
+
+/// Nothing is open that could take the keyboard.
+#[test]
+fn a_window_without_tabs_and_panels_still_hears_the_keys() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    let mut screen = open(&fake, &[], &state_dir);
+    screen.press("alt-1");
+    assert!(!screen.sees("panel"));
+    leave(screen, &state_dir);
+    let mut screen = fake.open(&state_dir);
+    screen.check_keyboard();
+    assert!(!screen.sees("panel") && screen.press("alt-1").sees("panel"));
+}
+
+#[test]
+fn a_panel_of_a_newer_version_costs_nothing_else() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
+    let file = state_dir.join(FOLDERS);
+    let text = fs::read_to_string(&file).unwrap();
+    let newer = text.replace("\"Files\"", "\"Tests\"").replace("\"Hidden\"", "\"Coverage\"");
+    assert!(newer.contains("Tests") && newer.contains("Coverage"));
+    fs::write(&file, newer).unwrap();
+    let mut screen = fake.open(&state_dir);
+    assert!(tabs(&screen) == ["a", "b"] && screen.sees("panel") && !screen.sees("lower panel"));
 }
 
 /// There was no tab that could be the reason.
@@ -299,6 +335,10 @@ fn no_tab_comes_back_before_the_disk_knows_of_it() {
     leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
     let (mut screen, other_window) = open_behind_another_write(&fake, &state_dir);
     assert!(screen.sees("tree:a") && screen.texts().is_empty());
+    // Not from a second backend either.
+    fake.end(&mut screen);
+    fake.work(&mut screen);
+    assert!(fake.state().starts > 1 && screen.texts().is_empty());
     other_window.unlock().unwrap();
     fake.bring_back(&mut screen);
     assert!(screen.sees("front:b"));
@@ -311,14 +351,28 @@ fn a_window_that_closes_before_the_tabs_are_back_does_not_forget_them() {
     let fake = files();
     leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
-    assert!(fake.take_messages() && fake.do_file_work() && fake.tell(true));
-    screen.wait(2000);
-    assert!(screen.sees("tree:a") && screen.texts().is_empty());
+    wait_for_writes(&mut screen, &state_dir);
+    screen.wait(4000);
     wait_for_writes(&mut screen, &state_dir);
     assert!(marks(&state_dir).iter().all(|mark| fs::metadata(mark).unwrap().len() > 0), "this start can still fail");
     leave(screen, &state_dir);
     let mut screen = fake.open(&state_dir);
     assert!(tabs(&screen) == ["a", "b"] && !screen.sees("button:Dismiss"));
+}
+
+/// Opened by mistake, and closed again at once.
+#[test]
+fn the_tab_that_was_in_front_still_is_after_a_window_that_closed_before_it_was_back() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    leave(open(&fake, &["a"], &state_dir), &state_dir);
+    let screen = Screen::open(fake.connect(), &state_dir, FOLDER);
+    let [mark] = &marks(&state_dir)[..] else { panic!("there is one folder") };
+    while fs::metadata(mark).unwrap().len() == 0 {
+        thread::sleep(Duration::from_millis(5)); // Windows lets nobody read a locked file.
+    }
+    leave(screen, &state_dir);
+    assert!(fake.open(&state_dir).type_text("typed").text().starts_with("typed"));
 }
 
 #[test]
@@ -382,18 +436,29 @@ fn if_the_file_in_front_is_gone_the_next_tab_gets_the_keyboard() {
     leave(screen, &state_dir);
     fake.write("b", None);
     let mut screen = fake.open(&state_dir);
-    assert_eq!(screen.type_text("!").text(), "new!");
+    assert_eq!(screen.type_text("!").text(), "!new");
 }
 
+/// The first backend ends before it has read them, and there is no other one for a while.
 #[test]
-fn if_the_backend_ends_the_window_says_that_tabs_are_missing() {
+fn if_the_backend_ends_the_tabs_come_from_the_next_one_and_are_not_forgotten() {
     let state_dir = empty_folder("place");
     let fake = files();
-    leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
-    let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
-    fake.end(&mut screen);
-    screen.wait_until_sees("button:Dismiss", true);
-    assert!(screen.press("ctrl-e").sees("chosen:b:"));
+    leave(open(&fake, &["a", "b", "c"], &state_dir), &state_dir);
+    let end_while_opening = || {
+        let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
+        wait_for_writes(&mut screen, &state_dir);
+        fake.state().cannot_start = true;
+        fake.end(&mut screen);
+        fake.state().cannot_start = false;
+        assert!(screen.wait(4000).texts().is_empty());
+        screen
+    };
+    leave(end_while_opening(), &state_dir);
+    let mut screen = end_while_opening();
+    screen.click("button:Restart");
+    fake.bring_back(&mut screen);
+    assert_eq!(tabs(&screen), ["a", "b", "c"]);
 }
 
 /// Another program can leave anything there, and so can a full disk.
@@ -435,6 +500,7 @@ fn what_could_not_be_written_is_written_when_there_is_room_again() {
     let state_dir = empty_folder("place");
     let fake = files();
     leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
+    let mut names = vec!["a", "b"];
     for (file, waits) in [("c", 0), ("sub/a", 2000)] {
         let mut screen = fake.open(&state_dir);
         let obstacle = state_dir.join(format!("{FOLDERS}.new"));
@@ -446,7 +512,8 @@ fn what_could_not_be_written_is_written_when_there_is_room_again() {
         screen.wait(waits);
         leave(screen, &state_dir);
         let mut screen = fake.open(&state_dir);
-        assert!(tabs(&screen).contains(&file.into()) && !screen.sees("button:Dismiss"));
+        names.push(file);
+        assert!(tabs(&screen) == names && !screen.sees("button:Dismiss"));
         leave(screen, &state_dir);
     }
 }
@@ -611,7 +678,7 @@ fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
 }
 
 fn monitor(id: u64, name: &str, visible: Bounds<Pixels>) -> Monitor {
-    Monitor { id: DisplayId::new(id), name: Some(name.into()), visible }
+    Monitor { id: DisplayId::new(id), name: Some(name.into()), visible, has_places: true }
 }
 
 /// Where the next window opens, if it is not maximized.
@@ -668,8 +735,41 @@ fn the_window_opens_where_the_last_one_was_and_on_its_screen() {
         assert_eq!(next_place(&monitors, &state_dir), place);
         assert_eq!(window_options(&monitors, &state_dir).display_id, Some(DisplayId::new(2)));
     }
-    // Wayland names no screens, and finds a place for this size by itself.
-    assert_eq!(next_place(&[], &state_dir), place);
+    assert_eq!(next_place(&[], &state_dir), place, "nobody knows a screen");
+}
+
+/// Wayland finds a place by itself, but not a size. With a scale of 125%, GPUI says that a screen is smaller than it is.
+#[test]
+fn on_wayland_a_window_gets_smaller_only_on_another_screen() {
+    let state_dir = empty_folder("place");
+    let wayland = |name: &str, width, height| {
+        let screen = Monitor { has_places: false, ..monitor(1, name, bounds(0.0, 0.0, width, height)) };
+        next_place(&[screen], &state_dir).size
+    };
+    assert_eq!(wayland("one", 800.0, 600.0), DEFAULT_WINDOW_SIZE);
+    let (place, own) = leave_window(&state_dir, size(px(3000.0), px(1900.0)));
+    let (width, height) = (1920.0, 1080.0); // The screen of all windows in the tests.
+    assert_eq!(wayland(&own, width, height), place.size);
+    assert_eq!(wayland(&own, 1280.0, 720.0), size(px(1280.0), px(720.0)));
+    assert_eq!(wayland("other", width, height), size(px(width), px(height)));
+    assert_eq!(wayland("other", 4000.0, 3000.0), place.size);
+}
+
+/// The system moves a new window by its title bar and borders. Anything else is the user.
+#[test]
+fn a_new_window_that_the_system_moves_by_its_title_bar_was_not_moved_by_the_user() {
+    let before = bounds(300.0, 200.0, 900.0, 700.0);
+    let by = |x: f32, y: f32| bounds(300.0 + x, 200.0 + y, 900.0, 700.0);
+    for (now, if_new, if_seen_before) in [
+        (before, false, false),
+        (by(2.0, 37.0), false, true),
+        (by(64.0, 64.0), false, true),
+        (by(65.0, 0.0), true, true),
+        (by(0.0, -1.0), true, true),
+        (bounds(302.0, 237.0, 901.0, 700.0), true, true),
+    ] {
+        assert_eq!((was_moved(before, now, true), was_moved(before, now, false)), (if_new, if_seen_before), "{now:?}");
+    }
 }
 
 /// Written by hand, because no window has such a size.

@@ -76,6 +76,10 @@ pub(crate) enum Asked {
     Open {
         path: String,
     },
+    /// The file of a tab that was open the last time.
+    Tab {
+        path: String,
+    },
     /// The file of an open document, because it may have changed.
     Look {
         id: EntityId,
@@ -169,6 +173,7 @@ impl Workspace {
         // Before it answers `OpenFolder`, it goes through the whole project. That can take seconds, and the tree must not wait.
         self.list_folders(cx);
         self.list_files(cx);
+        self.read_tabs(cx);
         cx.notify();
     }
 
@@ -225,6 +230,7 @@ impl Workspace {
             | Asked::List { .. }
             | Asked::Save(_)
             | Asked::Closed { .. }
+            | Asked::Tab { .. }
             | Asked::Once(_) => {}
         }
     }
@@ -266,6 +272,7 @@ impl Workspace {
                 self.look_at_everything(cx);
             }
             Asked::List { path } => self.folder_was_listed(path, result, cx),
+            Asked::Tab { path } => self.tab_came(&path, result, window, cx),
             Asked::Open { path } => match result {
                 Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, true, window, cx),
                 Ok(Response::Start { text, stamp }) => self.show_file(path, &text, stamp, false, window, cx),
