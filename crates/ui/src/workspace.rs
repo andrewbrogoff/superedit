@@ -16,7 +16,7 @@ use crate::completion::Wishes;
 use crate::debug_panel::DebugPanel;
 use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
-use crate::editor::{Edited, Editor, Typed};
+use crate::editor::{Edited, Editor, Refused, Typed};
 use crate::git::Git;
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
@@ -150,10 +150,10 @@ impl Workspace {
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
-        // Not everything that Git may answer differently is told by the backend, such as a commit in a submodule.
+        // Not every change is told by the backend, such as one on a disk in the network, or a commit in a submodule.
         cx.observe_window_activation(window, |workspace, window, cx| {
-            if window.is_window_active() {
-                workspace.git_changed(cx);
+            if window.is_window_active() && workspace.store.is_some() {
+                workspace.look_at_everything(cx);
             }
         })
         .detach();
@@ -280,10 +280,13 @@ impl Workspace {
     }
 
     pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let question = "Do you trust the files in this folder?";
-        let detail = "Language servers, Git and debuggers can run code from it. \
-            If you do not trust it, they stay off. You can still read, edit and save files.";
-        self.ask_user(question, detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
+        let question = "Do you trust this folder?";
+        let detail = format!(
+            "If you do, language servers, Git and debuggers can run code from it. \
+            Otherwise they stay off, and you can still read, edit and save files.\n\n{}",
+            self.tree.root
+        );
+        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
             let trusted = match answer {
                 0 => false,
                 1 => true,
@@ -344,12 +347,13 @@ impl Workspace {
         path: String,
         text: &str,
         stamp: Stamp,
+        is_whole: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // A new document that was saved there has a tab already.
         if self.position(&path, cx).is_none() {
-            self.add_file(path.clone(), text, stamp, window, cx);
+            self.add_file(path.clone(), text, stamp, is_whole, window, cx);
             self.sync_now(cx);
         }
         if let Some((_, place)) = self.wanted.take_if(|(wanted, _)| *wanted == path) {
@@ -357,17 +361,18 @@ impl Workspace {
         }
     }
 
-    /// Adds a tab for a file that was just read, behind the others.
+    /// Adds a tab for a file that was just read, behind the others. If `is_whole` is false, `text` is only its start.
     pub(crate) fn add_file(
         &mut self,
         path: String,
         text: &str,
         stamp: Stamp,
+        is_whole: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Editor> {
         let store = self.store.clone().expect("files are read only in an open folder");
-        let editor = self.add_behind(Document::opened(path, text, stamp, store), None, window, cx);
+        let editor = self.add_behind(Document::opened(path, text, stamp, is_whole, store), None, window, cx);
         // News of a change since then may have come before the tab was there.
         self.look(&editor, cx);
         editor
@@ -423,6 +428,14 @@ impl Workspace {
         .detach();
         cx.subscribe_in(&editor, window, |workspace, editor, typed: &Typed, window, cx| {
             workspace.typed(editor, *typed, window, cx);
+        })
+        .detach();
+        cx.subscribe(&editor, |workspace, editor, _: &Refused, cx| {
+            let reason =
+                editor.read(cx).document.read_only().map(|reason| format!("This cannot be changed: {reason}."));
+            if let Some((spot, reason)) = workspace.spot(cx).zip(reason) {
+                workspace.note(spot, reason, cx);
+            }
         })
         .detach();
         cx.subscribe(&editor, |workspace, editor, _: &BreakpointsChanged, cx| workspace.send_breakpoints(&editor, cx))
@@ -497,7 +510,8 @@ impl Workspace {
         });
     }
 
-    /// Sends each text that the backend does not have yet. Requests that depend on a text must come after this.
+    /// Sends each text that the backend does not have yet. Requests that depend on a text must come after this. The start of a large file is
+    /// not sent: where it is cut off, language servers would find problems that the file does not have.
     pub(crate) fn sync_now(&mut self, cx: &mut Context<Self>) {
         let Some(outbox) = &self.backend.outbox else { return };
         for editor in &self.editors {
@@ -505,6 +519,7 @@ impl Workspace {
                 let document = &mut editor.document;
                 let version = document.version();
                 if let Some(path) = document.path()
+                    && document.read_only().is_none()
                     && document.synced != Some(version)
                 {
                     outbox.push(ToBackend::Sync(Snapshot { path: path.into(), version, text: document.text() }));
@@ -693,38 +708,41 @@ impl Workspace {
     ) {
         let question = editor.read(cx).document.describe(&conflict);
         let editor = editor.clone();
-        let (detail, theirs) = match &conflict {
+        // While the window is closing, this can appear at any moment. So the harmless answer comes first.
+        let (detail, answers) = match &conflict {
             Conflict::Changed(_) => (
                 "Yours replaces the file. Theirs replaces your text here, and Undo brings it back.".into(),
-                "Use theirs",
+                &["Cancel", "Use theirs", "Save mine"][..],
             ),
-            Conflict::Unreadable(reason) => {
-                (format!("It may be gone. If you close the tab, its text is lost. {reason}"), "Close the tab")
-            }
+            Conflict::Unreadable(Failure::Failed(reason)) => (
+                format!("It may be gone. If you close the tab, its text is lost. {reason}"),
+                &["Cancel", "Close the tab", "Save mine"][..],
+            ),
+            // The file is there, and a save would be refused.
+            Conflict::Unreadable(failure) => (
+                format!(
+                    "Your text cannot be saved there, because {}. To keep your text, copy it into a new file. \
+                    If you close the tab, it is lost.",
+                    explain(failure.clone())
+                ),
+                &["Cancel", "Close the tab"][..],
+            ),
         };
-        self.ask_user(
-            &question,
-            &detail,
-            // While the window is closing, this can appear at any moment. So the harmless answer comes first.
-            &["Cancel", theirs, "Save mine"],
-            window,
-            cx,
-            move |workspace, answer, window, cx| {
-                if answer == 2 {
-                    editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
-                    return workspace.save(&editor, window, cx);
+        self.ask_user(&question, &detail, answers, window, cx, move |workspace, answer, window, cx| {
+            if answer == 2 {
+                editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
+                return workspace.save(&editor, window, cx);
+            }
+            workspace.stop_closing();
+            match (answer, &conflict) {
+                (1, Conflict::Changed(_)) => {
+                    editor.update(cx, |editor, _| editor.document.give_up());
+                    workspace.look(&editor, cx);
                 }
-                workspace.stop_closing();
-                match (answer, &conflict) {
-                    (1, Conflict::Changed(_)) => {
-                        editor.update(cx, |editor, _| editor.document.give_up());
-                        workspace.look(&editor, cx);
-                    }
-                    (1, Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
-                    _ => workspace.forget_place(&editor, cx),
-                }
-            },
-        );
+                (1, Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
+                _ => workspace.forget_place(&editor, cx),
+            }
+        });
     }
 }
 
@@ -845,7 +863,7 @@ impl Workspace {
     }
 
     /// Lets the backend forget a document, if it has a path.
-    fn tell_closed(&self, path: Option<String>) {
+    pub(crate) fn tell_closed(&self, path: Option<String>) {
         if let (Some(path), Some(outbox)) = (path, &self.backend.outbox) {
             outbox.push(ToBackend::Close { path });
         }

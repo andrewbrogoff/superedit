@@ -81,7 +81,7 @@ impl Closed {
         let old = self.text.text();
         self.stamp = stamp;
         if old != text {
-            self.text = Buffer::new(text).expect("the backend refuses larger files");
+            self.text = Buffer::new(text).expect("the backend sends no larger text");
             let edit = Edit { range: 0..old.len(), insert: text.into() };
             let change = Change { before: 0, after: 0, edits: vec![edit], removed: vec![old] };
             Moves::new(&change, &self.text).follow_all(&mut self.breakpoints);

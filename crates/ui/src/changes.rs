@@ -248,7 +248,9 @@ impl Workspace {
                     Ok(Response::File { text, .. }) if is_marked(&text) => {
                         "It still has lines that start with <<<<<<<."
                     }
-                    Err(_) => "superedit cannot read it, so nobody has looked for lines that start with <<<<<<<.",
+                    Err(_) | Ok(Response::Start { .. }) => {
+                        "superedit cannot read all of it, so nobody has looked for lines that start with <<<<<<<."
+                    }
                     Ok(_) => return workspace.move_now(Side::Unstaged, vec![path], true, cx),
                 };
                 let question = format!("Is the conflict in {} solved?", name_of(Some(&path)));

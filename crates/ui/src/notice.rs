@@ -5,7 +5,7 @@
 //! question that may come late is harmless. It gets the keyboard, and maybe a key that was meant for the text.
 
 use crate::button::button;
-use crate::document::{Conflict, name_of};
+use crate::document::{Conflict, explain, name_of};
 use crate::font::window_font;
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::rename::files;
@@ -45,10 +45,15 @@ impl Workspace {
         }
         if let Some(editor) = self.editor() {
             let document = &editor.read(cx).document;
+            if let Some(reason) = document.read_only() {
+                add(format!("{} cannot be changed here: {reason}.", name_of(document.path())), vec![]);
+            }
             if let Some(conflict) = document.conflict() {
                 let text = match conflict {
                     Conflict::Changed(_) => format!("{}. Your text here is not saved.", document.describe(conflict)),
-                    Conflict::Unreadable(reason) => format!("{}: {reason}", document.describe(conflict)),
+                    Conflict::Unreadable(failure) => {
+                        format!("{}: {}", document.describe(conflict), explain(failure.clone()))
+                    }
                 };
                 let (editor, conflict) = (editor.clone(), conflict.clone());
                 let choose = button(("choose", editor.entity_id()), "Choose", cx);
@@ -204,6 +209,16 @@ impl Render for Question {
         let detail = self.detail.clone().map(|detail| {
             div().debug_selector(|| format!("detail:{detail}")).text_color(rgb(theme.faint_text)).child(detail)
         });
+        // They can have a very long path or name, and the answers below them must stay in the window.
+        let words = div()
+            .id("words")
+            .debug_selector(|| "words".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll()
+            .child(div().text_size(px(15.0)).child(self.text.clone()))
+            .children(detail);
         let question = div()
             .id("question")
             .debug_selector(|| format!("question:{}", self.text))
@@ -211,6 +226,7 @@ impl Render for Question {
             .aria_label(self.text.clone())
             .w(px(460.0))
             .max_w_full()
+            .max_h_full()
             .p_4()
             .flex()
             .flex_col()
@@ -219,8 +235,7 @@ impl Render for Question {
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.panel))
-            .child(div().text_size(px(15.0)).child(self.text.clone()))
-            .children(detail)
+            .child(words)
             .child(answers);
         div()
             .absolute()

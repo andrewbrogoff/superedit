@@ -271,7 +271,7 @@ fn a_folder_without_trust_starts_nothing() {
             "button" => screen.click("button:Debug"),
             _ => screen.click("program:main.py"),
         };
-        assert!(screen.sees("question:Do you trust the files in this folder?"), "{how}");
+        assert!(screen.sees("question:Do you trust this folder?"), "{how}");
         screen.click("button:Do not trust");
     }
     screen.press(STOP);

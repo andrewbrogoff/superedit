@@ -130,6 +130,34 @@ fn a_new_edit_drops_what_could_be_redone_but_a_key_without_effect_does_not() {
 }
 
 #[test]
+fn a_file_with_a_zero_would_not_open_again_so_none_gets_in() {
+    let mut buffer = Buffer::new("").unwrap();
+    buffer.insert("a\0\r\nb", Group::New).unwrap();
+    assert_eq!(buffer.text(), "a\nb");
+}
+
+#[test]
+fn forgetting_the_history_changes_nothing_else() {
+    let mut buffer = Buffer::new("a").unwrap();
+    for text in ["b", "c", "d"] {
+        buffer.insert(text, Group::New).unwrap();
+    }
+    buffer.undo();
+    buffer.mark_saved(buffer.state());
+    let before = (buffer.text(), buffer.version(), buffer.state(), buffer.selections().to_vec());
+    buffer.forget_history();
+    assert_eq!((buffer.text(), buffer.version(), buffer.state(), buffer.selections().to_vec()), before);
+    assert!(!buffer.is_dirty() && buffer.state_before() == buffer.state());
+    assert_eq!((buffer.undo(), buffer.redo()), (None, None));
+
+    // Undo leads back to this text, and it is still the saved one.
+    buffer.insert("e", Group::New).unwrap();
+    assert!(buffer.is_dirty() && buffer.state_before() == before.2);
+    buffer.undo();
+    assert!(!buffer.is_dirty() && buffer.text() == before.0);
+}
+
+#[test]
 fn undoing_and_redoing_to_the_saved_text_is_clean() {
     let mut buffer = Buffer::new("").unwrap();
     buffer.insert("a", Group::New).unwrap();

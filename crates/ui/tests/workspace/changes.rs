@@ -215,10 +215,11 @@ fn a_file_that_stopped_being_text_is_not_overwritten() {
     fake.write("src/a.txt", Some(NOT_TEXT));
     fake.work(&mut screen);
     assert!(screen.sees("notice:The file of a.txt cannot be read: only text can be opened"));
-    screen.click("button:Choose").click("button:Save mine");
-    fake.work(&mut screen);
+    screen.click("button:Choose");
+    assert!(!screen.sees("button:Save mine"), "it would be refused");
+    screen.click("button:Close the tab");
+    assert!(screen.texts().is_empty());
     assert_eq!(fake.read("src/a.txt").unwrap(), NOT_TEXT);
-    assert!(screen.sees("not on disk:a.txt"));
 }
 
 /// If a folder is renamed or replaced, only the folder is named, on a Mac even with the stamp of a file in its place.

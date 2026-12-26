@@ -22,6 +22,8 @@ pub struct Buffer {
     columns: BTreeMap<usize, usize>,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// The [`Buffer::state`] of the text before all of these steps.
+    oldest: u64,
     /// Makes the next `insert` or `delete` start a new undo step, even if it asks to join.
     burst_over: bool,
     /// The text on disk, named as in [`Buffer::state`].
@@ -40,6 +42,7 @@ impl Buffer {
             columns: BTreeMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            oldest: 0,
             burst_over: false,
             saved: 0,
         })
@@ -299,9 +302,9 @@ impl Buffer {
 
     /// Replaces every selection with `text`, as typing and pasting do. The only possible error is [`EditError::TooLarge`].
     ///
-    /// Line endings in `text` become those of the document, taken from its first line. So Enter is always `"\n"`.
+    /// `text` is fitted to the document, see [`Buffer::with_line_endings`]. So Enter is always `"\n"`.
     pub fn insert(&mut self, text: &str, group: Group) -> Result<Change, EditError> {
-        // A paste can be far larger than any document. At least half of it is left once its line endings are converted.
+        // A paste can be far larger than any document. At least half of a text is left once its line endings are converted.
         check_size(text.len().div_ceil(2))?;
         let text = self.with_line_endings(text);
         let removed: usize = self.selections.iter().map(|selection| selection.range().len()).sum();
@@ -312,9 +315,10 @@ impl Buffer {
         Ok(self.type_over(edits, group))
     }
 
-    /// Returns `text` with the line endings of the document, which are those of its first line.
+    /// Returns `text` with the line endings of the document, which are those of its first line. Zero characters are left out: no text
+    /// needs them, and a file that has one looks like data and would not be opened again.
     pub fn with_line_endings(&self, text: &str) -> String {
-        text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', &self.line_ending())
+        text.replace('\0', "").replace("\r\n", "\n").replace('\r', "\n").replace('\n', &self.line_ending())
     }
 
     /// Deletes every selection. A plain caret deletes what `motion` would move over: `Left` is the Backspace key.
@@ -381,6 +385,13 @@ impl Buffer {
         }
         self.burst_over = is_due;
         Ok(change)
+    }
+
+    /// Forgets all undo steps, for a text that nobody can edit. The text stays the same one, so its version and state do too.
+    pub fn forget_history(&mut self) {
+        self.oldest = self.state();
+        self.undo.clear();
+        self.redo.clear();
     }
 
     /// Makes edits that put a caret after each of them.
@@ -464,12 +475,12 @@ impl Buffer {
     ///
     /// Unlike the version, it goes back to its earlier value on undo.
     pub fn state(&self) -> u64 {
-        self.undo.last().map_or(0, |step| step.change.after)
+        self.undo.last().map_or(self.oldest, |step| step.change.after)
     }
 
     /// The state to which [`Buffer::undo`] would lead.
     pub fn state_before(&self) -> u64 {
-        self.undo.iter().nth_back(1).map_or(0, |step| step.change.after)
+        self.undo.iter().nth_back(1).map_or(self.oldest, |step| step.change.after)
     }
 }
 

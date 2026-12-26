@@ -5,7 +5,7 @@ use crate::screen::{Screen, empty_folder};
 use gpui::{EntityInputHandler, Modifiers, px, size};
 use protocol::{
     ChangeKind, DebugRequest, Diagnostic, Event, Failure, FileStatus, Frame, LanguageAsk, Response, Severity, Side,
-    Step, Variable,
+    Step, ToBackend, Variable,
 };
 use std::path::Path;
 
@@ -417,6 +417,20 @@ fn choosing_a_function_shows_its_line_and_its_variables() {
     story.screen.press("down down enter");
     assert!(story.sees("front:b.py"));
     story.screen.type_text("x").shows(&TEXT.replace("print", "xprint"));
+}
+
+#[test]
+fn a_function_in_a_very_large_file_shows_its_line_too() {
+    let mut story = Story::new();
+    story.fake.write("b.py", Some("large file\nmore"));
+    story.stop("breakpoint");
+    story.describe(vec![frame(1, "main", Some(("b.py", 0)))], vec![]);
+    assert!(story.sees("front:b.py"));
+    assert_eq!(story.screen.paused_line(), Some(0));
+    story.screen.type_text("x").shows(crate::fake::LARGE);
+    let is_start = |message: &ToBackend| matches!(message, ToBackend::Sync(text) if text.path == path("b.py"));
+    let is_sent = story.fake.state().received.iter().any(is_start);
+    assert!(!is_sent, "language servers would find problems at the cut");
 }
 
 #[test]

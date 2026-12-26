@@ -3,7 +3,7 @@
 mod support;
 
 use proptest::prelude::*;
-use protocol::{Entry, Failure, Request, Response};
+use protocol::{Entry, Failure, Request, Response, Stamp};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -144,20 +144,55 @@ fn the_size_limit_is_the_same_for_reading_and_saving() {
     assert_eq!(interface.save(&file, "small", Some(stamp(&largest))), saved("small"));
 
     fs::write(&file, &too_large).unwrap();
-    assert_eq!(read(&mut interface, &file), Err(Failure::TooLarge));
+    assert!(read(&mut interface, &file) == Ok(Response::Start { text: largest, stamp: stamp(&too_large) }));
     // Its stamp says nothing about what comes after the start, so not even the right one allows to replace it.
     let answer = interface.save(&file, "small", Some(stamp(&too_large)));
     assert!(is_failure_about(&answer, "has grown past the size"), "{answer:?}");
     assert!(fs::read_to_string(&file).unwrap() == too_large);
 }
 
+/// Wherever the limit falls, no character is cut in two, and nothing else is left out.
+#[test]
+fn the_start_of_a_large_file_ends_between_two_characters() {
+    let file = empty_folder("start").join("file.txt");
+    let (mut interface, _end) = Interface::with_backend();
+    for character in ["x", "é", "€", "😀"] {
+        for before in 0..character.len() {
+            let text = "x".repeat(before) + &character.repeat(text::MAX_BYTES / character.len() + 1);
+            fs::write(&file, &text).unwrap();
+            let answer = read(&mut interface, &file);
+            let Ok(Response::Start { text: start, stamp }) = answer else { panic!("{character} {before}") };
+            assert!(text.starts_with(&start), "{character} {before}");
+            assert_eq!(start.len(), before + (text::MAX_BYTES - before) / character.len() * character.len());
+            assert_eq!(stamp, Stamp::of(&text.as_bytes()[..=text::MAX_BYTES]), "as the watcher tells it");
+        }
+    }
+}
+
 #[test]
 fn a_file_that_is_not_text_is_refused_with_a_reason() {
     let folder = empty_folder("not-text");
-    fs::write(folder.join("image"), b"\x89PNG").unwrap();
     let (mut interface, _end) = Interface::with_backend();
-    let answer = read(&mut interface, &folder.join("image"));
-    assert!(is_failure_about(&answer, "UTF-8"), "{answer:?}");
+    let large = |end: &[u8]| [&vec![b'x'; text::MAX_BYTES - end.len()], end, b"more"].concat();
+    let [data, encoding] = ["looks like data", "not text in UTF-8"];
+    let files: [(Vec<u8>, &str); 9] = [
+        (b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".into(), data),
+        // An archive of short texts is valid in UTF-8.
+        (b"name\0\0\0\0text".into(), data),
+        (large(b"\0"), data),
+        (b"\xff\xfea\0b\0".into(), encoding),
+        (b"\xfe\xff\0a\0b".into(), encoding),
+        (b"caf\xe9".into(), encoding), // Latin-1, and also the start of a longer character that never ends.
+        (b"caf\xe9s".into(), encoding),
+        (large(b"caf\xe9s"), encoding),
+        (large(b"\xff"), encoding),
+    ];
+    for (bytes, reason) in files {
+        fs::write(folder.join("file"), &bytes).unwrap();
+        let answer = read(&mut interface, &folder.join("file"));
+        let start = String::from_utf8_lossy(&bytes[..bytes.len().min(20)]).into_owned();
+        assert!(is_failure_about(&answer, reason), "{start:?}");
+    }
     let answer = read(&mut interface, &folder);
     assert!(is_failure_about(&answer, "not a normal file"), "{answer:?}");
     let answer = interface.save(&folder, "text", None);

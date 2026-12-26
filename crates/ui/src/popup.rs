@@ -6,7 +6,7 @@
 use crate::button::{choosable, floating, line_id};
 use crate::completion::Suggestions;
 use crate::definition::Definition;
-use crate::document::explain;
+use crate::document::{Document, explain};
 use crate::editor::Editor;
 use crate::font::code_font;
 use crate::keys::{self, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
@@ -121,9 +121,11 @@ impl Workspace {
         Some(Spot { editor: id, version: editor.document.version(), selection: editor.lead(), acts: self.acts })
     }
 
-    /// Whether a language server can be asked. It cannot if the user does not trust the folder, or if the document has no file yet.
+    /// Whether a language server can be asked. It cannot if the user does not trust the folder, or if the document has no file yet. Nor does
+    /// it know a text that is only the start of a file.
     pub(crate) fn can_ask(&self, cx: &App) -> bool {
-        self.trusted == Some(true) && self.editor().is_some_and(|editor| editor.read(cx).document.path().is_some())
+        let is_known = |document: &Document| document.path().is_some() && document.read_only().is_none();
+        self.trusted == Some(true) && self.editor().is_some_and(|editor| is_known(&editor.read(cx).document))
     }
 
     /// Asks a language server about the caret, or returns `None` if it cannot be asked.
