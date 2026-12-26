@@ -1,7 +1,7 @@
 //! Runs all tests of the project, with the tool that its language has for that. What the tests print is passed on as it comes.
 //!
-//! From pytest, `test_report` also hears what becomes of each test, and for Cargo `cargo_tests` finds it in the output. From Node, only the
-//! exit code is learned. Each of the three has a case in which no test ran and the code is 0, so nobody may take that for success.
+//! Pytest and Node give their results to `test_report`. For Cargo `cargo_tests` reads them from the output.
+//! Each tool can exit with 0 when no test ran.
 
 use crate::cargo_tests;
 use crate::environment::{self, Chosen, Environment, PYTHON};
@@ -41,12 +41,18 @@ impl TestRun {
         let (ToolCommand { program, args }, variables) = find_runner(folder, runner, chosen)?;
         let shown = [slice::from_ref(&program), &args].concat().join(" ");
         let mut command = Command::new(&program);
-        command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
-        let report = (runner == TestRunner::Pytest).then(TestReport::new).transpose();
+        // Node pairs reporters and destinations in order. Leave the user's own pairing alone.
+        let node = runner == TestRunner::Node
+            && !args.iter().any(|arg| arg.contains("--test-reporter"))
+            && !env::var("NODE_OPTIONS").unwrap_or_default().contains("--test-reporter");
+        let report = (runner == TestRunner::Pytest || node).then(|| TestReport::new(runner, &mut command)).transpose();
         let report = report.map_err(|error| {
             Failure::Failed(format!("there is no place for their results in {}: {error}", env::temp_dir().display()))
         })?;
-        if let Some(report) = &report {
+        command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
+        if let Some(report) = &report
+            && runner == TestRunner::Pytest
+        {
             report.load_plugin(&mut command);
         }
         if runner == TestRunner::Cargo {

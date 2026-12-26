@@ -547,10 +547,14 @@ The tests take the place of a debugged program, in the window and in the backend
    its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
    summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
-6. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
+6. Node shares the private folder, results file, limits and reader of pytest. [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) runs
+   `node --test` with the usual reporter and a second one for that file, if Node can tell suites from cases and the user has chosen no reporter.
+   It follows the starts and results in declaration order to put the parents' names before each test. File summaries count real cases, while the
+   final summary also counts a file that ran without tests. Only when both counts agree with the results does the reporter write `End`.
+7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
    `add_test_results` keeps the chosen line where it is on the screen.
    `Debugger::is_testing` says whether the tests or a program were started last. The results stay when a program is debugged after them.
-7. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
+8. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
    changed file, during the run and later. If it is neither as it was at the start nor something that the tools write themselves, the result is out of date.
    `look_at_edit` does the same for each edit, except in a file that was left out, and `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes`
    puts what the user has to know in order, with that reason first.

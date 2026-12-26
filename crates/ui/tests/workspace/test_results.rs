@@ -379,7 +379,7 @@ fn something_has_the_keyboard_when_tests_or_a_program_take_the_place_below() {
     }
 }
 
-/// Node tells nothing about each test, so the list that had the keyboard is gone.
+/// An older Node may give no report, so the list that had the keyboard is gone.
 #[test]
 fn something_has_the_keyboard_when_the_next_tests_have_no_list() {
     let fake = Fake::with_files(&[("test_a.py", ""), ("package.json", "")]);
@@ -392,6 +392,10 @@ fn something_has_the_keyboard_when_the_next_tests_have_no_list() {
     fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
     screen.click("chosen test:All tests").press(RUN).click("button:JavaScript: node --test");
     fake.work(&mut screen);
+    fake.say(Event::DebugStarted { pid: Some(8) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "node --test".into() }), &mut screen);
+    fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
+    assert!(screen.sees("note:Tests are not counted. Look in the output for how many ran."));
     assert!(screen.sees("lower title:Tests") && !screen.sees("chosen test:All tests"));
     screen.check_keyboard();
 }
@@ -592,4 +596,21 @@ proptest! {
         let all = format!("why:Running, {0} of {0}: {1}", tests.len(), sum(&|_| true));
         prop_assert!(tests.is_empty() || screen.sees(&all), "{all}");
     }
+}
+
+#[test]
+fn node_tells_what_ran_and_where_without_promising_a_total() {
+    let fake = Fake::with_files(&[("package.json", "{}"), ("a.test.js", "// line\n\ntest('one')")]);
+    let mut screen = fake.open(&empty_folder("test-results"));
+    runs(&fake, &mut screen);
+    let one = result("a.test.js", "math > one", TestOutcome::Failed, "wrong");
+    tell(&fake, &mut screen, vec![TestNews::Found(1), one]);
+    assert!(screen.sees("why:Running: 1 failed") && screen.sees("test:a.test.js: 1 failed"));
+    tell(&fake, &mut screen, vec![TestNews::End]);
+    fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
+    screen.press("alt-4 down down");
+    assert_eq!(beside(&mut screen), "wrong");
+    screen.click("chosen test:math > one: failed, 12 ms").press("enter");
+    fake.work(&mut screen);
+    assert_eq!(screen.caret(), 9);
 }

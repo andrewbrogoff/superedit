@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 18] = [
+pub const TESTS: [(&str, fn()); 19] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
+    ("node_keeps_the_users_options_and_reporter", node_options),
     ("pytest_tells_what_became_of_each_test", each_outcome),
     ("tools_that_look_at_code_or_places_do_not_trip_over_the_plugin", other_plugins),
     ("more_tests_of_cargo_than_there_is_room_for_are_no_whole_report", too_many_of_cargo),
@@ -118,6 +119,41 @@ fn with_node_and_pytest() {
         assert_eq!(exit, Some(1));
     }
     end(child, interface);
+}
+
+fn node_options() {
+    let home = crate::git::Home::new("node-options", "");
+    let project = home.0.join("project");
+    write(
+        &project,
+        &[
+            ("a.test.cjs", "require('node:test')('one', () => { if (!global.ready) throw Error('no preload'); });"),
+            (
+                "prepare.cjs",
+                "global.ready = true; if (!process.env.NODE_TEST_CONTEXT) require('fs').appendFileSync('starts', 'x');",
+            ),
+        ],
+    );
+    for (settings, options) in [
+        (json!({}), "--require ./prepare.cjs --test-reporter=dot"),
+        (json!({"node":["node", "--test-reporter=dot"]}), "--require ./prepare.cjs"),
+        (json!({}), "--require ./prepare.cjs"),
+    ] {
+        home.set_tools(&settings);
+        let (child, mut interface) = crate::start(home.command().env("NODE_OPTIONS", options));
+        interface.open(&project, true);
+        start(&mut interface, TestRunner::Node);
+        let (output, news, exit) = everything(&mut interface);
+        assert_eq!(exit, Some(0), "{output}");
+        if options.contains("reporter") || settings.get("node").is_some() {
+            assert!(news.is_empty() && output.trim() == ".", "{news:?} {output}");
+        } else {
+            assert!(output.contains("one"), "{output}");
+        }
+        assert_eq!(fs::read_to_string(project.join("starts")).unwrap(), "x");
+        fs::remove_file(project.join("starts")).unwrap();
+        end(child, interface);
+    }
 }
 
 /// Whether Python has this. Not everybody who runs these tests has pytest. The tests with a pretend one show what is asked of it.
