@@ -1,12 +1,12 @@
 //! The bar that finds and replaces text in the document in front, or in what a program has printed.
 //!
-//! A large text takes many frames to search. So that is done on another thread, in a copy of the text. A result counts only for the
-//! text that it was made for, and only the newest search counts. Until the next result is there, the marks move along with the text.
+//! A large text takes many frames to search. So that is done on another thread, in a copy of the text. If the text changes in the
+//! meantime, what was found moves along with it, and then the new text is searched. A program can print all the time, so a search that
+//! ended with each change would never find anything.
 //!
 //! Each step to a match is a search too, because the bar knows only the first [`MOST_MARKED`] matches, and none while it is closed.
 
 use crate::button::{button, sign_button};
-use crate::document::Document;
 use crate::editor::{Edited, Editor, caret, range_of};
 use crate::icon::{ARROW_DOWN, ARROW_UP, icon};
 use crate::keys::{
@@ -19,7 +19,7 @@ use crate::workspace::Workspace;
 use gpui::{
     Action, App, Context, Div, Entity, EntityId, FocusHandle, Stateful, Task, Toggled, Window, div, prelude::*, px, rgb,
 };
-use std::{ops::Range, sync::Arc};
+use std::{mem, ops::Range, sync::Arc};
 use text::{Change, Edit, Group, MAX_BYTES, Pattern, Query, Selection};
 
 /// What there is to say if the text does not have it.
@@ -30,6 +30,9 @@ const MOST_MARKED: usize = 10_000;
 
 /// After more edits at once than this, it is quicker to wait for the next result than to move all marks.
 const MOST_FOLLOWED: usize = 100;
+
+/// Nobody looks for a longer text than this, in bytes. It may just be selected.
+const MOST_LOOKED_FOR: usize = 1000;
 
 pub(crate) struct Find {
     is_shown: bool,
@@ -45,8 +48,8 @@ pub(crate) struct Find {
     /// The editor that was searched last, and the version of its text.
     searched: Option<(EntityId, u64)>,
     search: Option<Search>,
-    /// Where the user wants to go once the search has ended, and what [`Workspace::user_acted`] had counted then.
-    way: Option<(Way, u64)>,
+    /// Where the user began to type what they look for. Each letter can lead to another match, but they all count from here.
+    from: Option<Range<usize>>,
     /// The match that the last step has selected, and the editor and the version of the text it is in.
     selected: Option<(EntityId, u64, Range<usize>)>,
     /// Whether there are more matches than the marked ones, or what is wrong with the query. `None` without a result.
@@ -58,11 +61,16 @@ pub(crate) struct Find {
 
 /// A search that is under way. Without this, the thread stops at the next match.
 struct Search {
+    /// The editor, and what was selected in it.
+    start: (EntityId, Range<usize>),
+    /// The steps that the user wants to make once it has ended, and what [`Workspace::user_acted`] had counted then.
+    ways: Vec<Way>,
+    acts: u64,
     _wanted: Arc<()>,
     _task: Task<()>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Way {
     /// To the selection if that is a match, or to the next one.
     Nearest,
@@ -88,12 +96,12 @@ impl Find {
             replaces: false,
             in_printout: false,
             focus: cx.focus_handle(),
-            field: field("", cx),
-            with: field("", cx),
+            field: field("Find", "", cx),
+            with: field("Replace with", "", cx),
             query: Query::default(),
             searched: None,
             search: None,
-            way: None,
+            from: None,
             selected: None,
             result: None,
             news: None,
@@ -103,9 +111,9 @@ impl Find {
 }
 
 /// Makes a field in which everything is selected.
-fn field(text: &str, cx: &mut Context<Workspace>) -> Entity<Editor> {
+fn field(name: &'static str, text: &str, cx: &mut Context<Workspace>) -> Entity<Editor> {
     let field = cx.new(|cx| {
-        let mut editor = Editor::new(Document::field(text), None, cx);
+        let mut editor = Editor::field(name, text, cx);
         editor.focus = editor.focus.tab_stop(true).tab_index(-1); // Tab goes from one field to the other before the buttons.
         editor.select(vec![Selection { anchor: 0, head: text.len() }]);
         editor
@@ -114,33 +122,38 @@ fn field(text: &str, cx: &mut Context<Workspace>) -> Entity<Editor> {
     field
 }
 
-/// Searches a text. `is_wanted` ends it early.
+/// Searches a text, and goes some steps from a place in it. It ends early if `is_wanted` says no.
 fn search(
     text: &str,
     query: &Query,
-    way: Option<Way>,
+    ways: &[Way],
     from: Range<usize>,
     is_wanted: impl Fn() -> bool,
 ) -> Result<Found, String> {
     let pattern = Pattern::new(query)?;
-    let matches = || pattern.find(text).take_while(|_| is_wanted());
+    let matches = || pattern.find(text, &is_wanted);
     let mut marks: Vec<_> = matches().take(MOST_MARKED + 1).collect();
     let has_more = marks.len() > MOST_MARKED;
     marks.truncate(MOST_MARKED);
     let first = marks.first().cloned();
     let after = |place| matches().find(|found| found.start >= place);
-    let (goal, around, news) = match way {
-        None => (None, None, None),
-        Some(Way::Nearest) => (after(from.start), first, None),
-        Some(Way::Next) => (after(from.end), first, Some("Went on from the start")),
-        Some(Way::Previous) => {
-            let before = matches().take_while(|found| found.end <= from.start).last();
-            let around = if before.is_none() { matches().last() } else { None };
-            (before, around, Some("Went on from the end"))
+    let (mut goal, mut news) = (None, None);
+    for way in ways {
+        let from = goal.unwrap_or(from.clone());
+        (goal, news) = match way {
+            Way::Nearest => (after(from.start), None),
+            Way::Next => (after(from.end), Some("Went on from the start")),
+            Way::Previous => {
+                (matches().take_while(|found| found.end <= from.start).last(), Some("Went on from the end"))
+            }
+        };
+        if goal.is_some() {
+            news = None;
+        } else {
+            goal = if *way == Way::Previous { matches().last() } else { first.clone() };
         }
-    };
-    let is_around = goal.is_none() && around.is_some();
-    Ok(Found { marks, has_more, goal: goal.or(around), news: news.filter(|_| is_around) })
+    }
+    Ok(Found { marks, has_more, news: news.filter(|_| goal.is_some()), goal })
 }
 
 /// Opening and closing.
@@ -158,17 +171,21 @@ impl Workspace {
         let Some(editor) = self.searched_editor(cx) else { return };
         let (id, editor) = (editor.entity_id(), editor.read(cx));
         let place = range_of(&editor.lead());
-        let selected = editor.document.slice(place.clone()).unwrap_or_default();
-        let is_one_line = !selected.is_empty() && !selected.contains(['\n', '\r']);
+        let is_short = !place.is_empty() && place.len() <= MOST_LOOKED_FOR;
+        let selected = is_short.then(|| editor.document.slice(place.clone())).flatten();
+        let selected = selected.filter(|text| !text.contains(['\n', '\r']));
         // The user has not selected a match. It was found with what they have written, and that may be a regular expression.
         let is_match = self.find.selected == Some((id, editor.document.version(), place));
-        if is_one_line && !is_match && !self.find.focus.contains_focused(window, cx) {
-            self.find.query.look_for(&selected);
+        if let Some(text) = selected
+            && !is_match
+            && !self.find.focus.contains_focused(window, cx)
+        {
+            self.find.query.look_for(&text);
         }
         self.find.is_shown = true;
         self.find.replaces = replaces;
         self.find.searched = None; // So the next drawing starts a search.
-        self.find.field = field(&self.find.query.text.clone(), cx);
+        self.find.field = field("Find", &self.find.query.text.clone(), cx);
         window.focus(&self.find.field.read(cx).focus.clone(), cx);
         cx.notify();
     }
@@ -216,7 +233,8 @@ impl Workspace {
 
 /// Searching.
 impl Workspace {
-    /// Searches again if there is another text than before. This is called before each drawing.
+    /// Searches again if there is another text than before, but only once the running search has ended. This is called before each
+    /// drawing.
     pub(crate) fn keep_searching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.find.is_shown {
             return;
@@ -225,47 +243,63 @@ impl Workspace {
             return self.close_find(window, cx);
         }
         let now = self.searched_editor(cx).map(|editor| (editor.entity_id(), editor.read(cx).document.version()));
-        if now != self.find.searched {
-            // The user still wants to go there: a program can print all the time, and another one can write the file.
-            let way = self.find.way.filter(|(_, acts)| *acts == self.acts).map(|(way, _)| way);
-            self.search(way, cx);
+        let is_running = self.find.search.is_some() && now.map(|(id, _)| id) == self.find.searched.map(|(id, _)| id);
+        if now != self.find.searched && !is_running {
+            self.search(Vec::new(), cx);
         }
     }
 
     /// Starts a search that takes the place of the last one.
-    fn search(&mut self, way: Option<Way>, cx: &mut Context<Self>) {
-        let editor = self.searched_editor(cx);
-        let now = editor.as_ref().map(|editor| (editor.entity_id(), editor.read(cx).document.version()));
-        if now.map(|(id, _)| id) != self.find.searched.map(|(id, _)| id) {
+    fn search(&mut self, ways: Vec<Way>, cx: &mut Context<Self>) {
+        self.find.search = None;
+        let before = self.find.searched.take();
+        let Some(editor) = self.searched_editor(cx) else { return };
+        let shown = editor.read(cx);
+        let (id, version, here) = (editor.entity_id(), shown.document.version(), range_of(&shown.lead()));
+        let text = shown.document.text_later();
+        self.find.searched = Some((id, version));
+        if before.is_none_or(|(before, _)| before != id) {
             self.find.result = None;
         }
-        self.find.searched = now;
-        self.find.search = None;
-        self.find.way = way.map(|way| (way, self.acts));
-        let Some((editor, (_, version))) = editor.zip(now) else { return };
-        let shown = editor.read(cx);
-        let (text, from, query) = (shown.document.text_later(), range_of(&shown.lead()), self.find.query.clone());
+        if self.find.query.text.is_empty() {
+            self.find.result = None;
+            return self.unmark(cx);
+        }
+        let is_match = self.find.selected == Some((id, version, here.clone()));
+        let is_typing = ways.first() == Some(&Way::Nearest);
+        let from = self.find.from.take().filter(|_| is_typing && is_match).unwrap_or(here.clone());
+        self.find.from = (ways == [Way::Nearest]).then(|| from.clone());
+        editor.update(cx, |editor, _| editor.found_since = Some(Vec::new()));
+        let (query, steps) = (self.find.query.clone(), ways.clone());
         let wanted = Arc::new(());
         let is_wanted = Arc::downgrade(&wanted);
         let found =
-            cx.background_spawn(async move { search(&text(), &query, way, from, || is_wanted.strong_count() > 0) });
+            cx.background_spawn(async move { search(&text(), &query, &steps, from, || is_wanted.strong_count() > 0) });
         let task = cx.spawn(async move |workspace, cx| {
             let found = found.await;
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.find.search = None;
-                // Otherwise the next drawing starts another search.
-                if editor.read(cx).document.version() == version {
-                    workspace.search_has_ended(&editor, found, cx);
-                }
-            });
+            let _ = workspace.update(cx, |workspace, cx| workspace.search_has_ended(&editor, found, cx));
         });
-        self.find.search = Some(Search { _wanted: wanted, _task: task });
+        let (start, acts) = ((id, here), self.acts);
+        self.find.search = Some(Search { start, ways, acts, _wanted: wanted, _task: task });
     }
 
     fn search_has_ended(&mut self, editor: &Entity<Editor>, found: Result<Found, String>, cx: &mut Context<Self>) {
-        let is_going = self.find.way.take().is_some_and(|(_, acts)| acts == self.acts);
+        let Some(Search { ways, acts, .. }) = self.find.search.take() else { return };
+        cx.notify(); // If the text has changed, or another one is in front, the next drawing starts another search.
+        let is_going = !ways.is_empty() && acts == self.acts;
         let result = found.as_ref().map(|found| found.has_more).map_err(Clone::clone);
-        let Found { marks, goal, news, .. } = found.unwrap_or_default();
+        let Found { mut marks, goal, news, .. } = found.unwrap_or_default();
+        let mut goal = goal.filter(|_| is_going);
+        let since = editor.update(cx, |editor, _| editor.found_since.take());
+        let goes_along = |place: &mut Range<usize>| since.iter().flatten().all(|edits| follow(place, edits));
+        if since.is_none() || goal.as_mut().is_some_and(|goal| !goes_along(goal)) {
+            // The text is quite another one now.
+            if is_going {
+                self.search(ways, cx);
+            }
+            return;
+        }
+        marks.retain_mut(goes_along);
         let news = match &result {
             _ if !is_going => None,
             // The bar says the next two anyway.
@@ -279,7 +313,7 @@ impl Workspace {
             if self.find.is_shown {
                 editor.found = marks;
             }
-            if let Some(goal) = goal.filter(|_| is_going) {
+            if let Some(goal) = goal {
                 self.find.selected = Some((cx.entity_id(), editor.document.version(), goal.clone()));
                 editor.go_to_selection(Selection { anchor: goal.start, head: goal.end }, cx);
             }
@@ -287,7 +321,6 @@ impl Workspace {
         if let Some(news) = news {
             self.say(news, cx);
         }
-        cx.notify();
     }
 
     /// Says something about the last command, in the bar or at the caret.
@@ -303,7 +336,10 @@ impl Workspace {
     fn unmark(&self, cx: &mut Context<Self>) {
         let printout = &self.debug_panel.printout.read(cx).editor;
         for editor in self.editors.iter().chain([&printout.clone()]) {
-            editor.update(cx, |editor, _| editor.found.clear());
+            editor.update(cx, |editor, _| {
+                editor.found.clear();
+                editor.found_since = None;
+            });
         }
     }
 
@@ -322,11 +358,19 @@ impl Workspace {
             return self.open_find(self.find.replaces, window, cx);
         }
         self.find.is_shown |= self.find.in_printout; // There is no other place to say something about the output.
-        match &mut self.find.way {
+        let Some(editor) = self.searched_editor(cx) else { return };
+        let here = (editor.entity_id(), range_of(&editor.read(cx).lead()));
+        let mut ways = Vec::new();
+        if let Some(search) = self.find.search.as_mut().filter(|search| search.start == here) {
             // While the key is held, it would otherwise end each search in a large text before that has found anything.
-            Some((_, acts)) if self.find.search.is_some() => *acts = self.acts,
-            _ => self.search(Some(way), cx),
+            if search.ways.last() == Some(&way) {
+                search.acts = self.acts;
+                return;
+            }
+            ways = mem::take(&mut search.ways);
         }
+        ways.push(way);
+        self.search(ways, cx);
     }
 
     fn field_was_edited(&mut self, field: Entity<Editor>, _: &Edited, cx: &mut Context<Self>) {
@@ -345,14 +389,14 @@ impl Workspace {
         }
         if field == self.find.field {
             self.find.query.text = text;
-            self.search(Some(Way::Nearest), cx);
+            self.search(vec![Way::Nearest], cx);
         }
         cx.notify();
     }
 
     fn turn_switch(&mut self, switch: fn(&mut Query) -> &mut bool, cx: &mut Context<Self>) {
         *switch(&mut self.find.query) ^= true;
-        self.search(Some(Way::Nearest), cx);
+        self.search(vec![Way::Nearest], cx);
         cx.notify();
     }
 }
@@ -366,17 +410,20 @@ impl Workspace {
         let (text, version, selected) = (shown.document.text_later(), shown.document.version(), shown.lead());
         let (query, with) = (self.find.query.clone(), self.find.with.read(cx).document.text());
         let only = (!all).then(|| range_of(&selected));
+        let way_back = self.way_back.iter().filter(|(path, _)| shown.document.path() == Some(path));
+        let mut kept: Vec<_> = way_back.map(|(_, place)| *place).chain(shown.kept_places()).collect();
+        kept.sort_unstable();
         let edits = cx.background_spawn(async move {
             let pattern = Pattern::new(&query).ok()?; // The bar says what is wrong.
-            Some(pattern.replacements(&text(), only.as_ref(), &with, MAX_BYTES))
+            Some(pattern.replacements(&text(), only.as_ref(), &with, MAX_BYTES, &kept))
         });
         self.find.replacing = Some(cx.spawn_in(window, async move |workspace, cx| {
             let edits = edits.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 workspace.find.replacing = None;
-                let Some(edits) = edits else { return };
+                let Some(edits) = edits.filter(|_| workspace.editors.contains(&editor)) else { return };
                 let shown = editor.read(cx);
-                if shown.document.version() != version || !all && shown.lead() != selected {
+                if shown.document.version() != version || shown.lead() != selected {
                     return workspace
                         .say("Nothing was replaced, because the text or the selection has changed".into(), cx);
                 }
@@ -388,6 +435,12 @@ impl Workspace {
                 }
                 // Later, because the edit first tells the workspace that the user has acted.
                 cx.defer_in(window, move |workspace, window, cx| {
+                    if workspace.searched_editor(cx).as_ref() != Some(&editor) {
+                        return; // The user has gone to another tab.
+                    }
+                    if all && count > 0 && workspace.find.focus.contains_focused(window, cx) {
+                        workspace.focus_document(window, cx); // So Undo takes it back, and not what was typed in a field.
+                    }
                     if !all {
                         workspace.go_to_match(Way::Next, window, cx);
                     } else if count > 0 {
@@ -417,8 +470,19 @@ impl Editor {
     pub(crate) fn found_follow(&mut self, change: &Change) {
         if change.edits.len() > MOST_FOLLOWED {
             self.found.clear();
+            self.found_since = None;
         }
         self.found.retain_mut(|found| follow(found, &change.edits));
+        if let Some(since) = &mut self.found_since {
+            since.push(change.edits.clone());
+        }
+    }
+
+    /// Everything in the text that must stay with the words around it.
+    fn kept_places(&self) -> impl Iterator<Item = usize> {
+        let selections = self.document.selections().iter().flat_map(|one| [one.anchor, one.head]);
+        let marks = self.marks.iter().flat_map(|mark| [mark.range.start, mark.range.end]);
+        selections.chain(marks).chain(self.places_of_breakpoints())
     }
 }
 
@@ -432,7 +496,7 @@ impl Workspace {
         }
         let editor = self.searched_editor(cx)?;
         let theme = theme(cx);
-        let first = render_field(&find.field, "Find", window, cx).on_action(
+        let first = render_field(&find.field, window, cx).on_action(
             cx.listener(|workspace, _: &OpenSelected, window, cx| workspace.go_to_match(Way::Next, window, cx)),
         );
         let switches = [
@@ -450,7 +514,7 @@ impl Workspace {
         let says = div().debug_selector(|| format!("find says:{says}")).text_color(rgb(theme.faint_text)).child(says);
         let row = || div().flex().flex_wrap().items_center().gap_1();
         let second = (find.replaces && !in_printout).then(|| {
-            let with = render_field(&find.with, "Replace with", window, cx)
+            let with = render_field(&find.with, window, cx)
                 .on_action(cx.listener(|workspace, _: &OpenSelected, window, cx| workspace.replace(false, window, cx)));
             let one = button("replace", "Replace", cx)
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.replace(false, window, cx)));
@@ -513,7 +577,6 @@ impl Workspace {
         let place = editor.found.binary_search_by_key(&selected.start, |found| found.start);
         let place = place.ok().filter(|index| editor.found[*index] == selected).map(|index| with_commas(index + 1));
         let matches = match (&self.find.result, place) {
-            _ if self.find.query.text.is_empty() => String::new(),
             (None | Some(Err(_)), _) => String::new(),
             (Some(Ok(_)), _) if count == 0 => NOTHING.into(),
             (Some(Ok(true)), Some(place)) => format!("{place} of more than {total}"),
@@ -531,9 +594,10 @@ fn bar_button(name: &'static str, shortcut: &dyn Action, sign: impl IntoElement,
     sign_button(name, name, Some(shortcut), sign, false, cx).size(px(26.0)).rounded_md()
 }
 
-fn render_field(field: &Entity<Editor>, name: &'static str, window: &Window, cx: &App) -> Div {
+fn render_field(field: &Entity<Editor>, window: &Window, cx: &App) -> Div {
     let theme = theme(cx);
     let editor = field.read(cx);
+    let name = editor.name.unwrap_or_default();
     let border = if editor.focus.is_focused(window) { theme.accent } else { theme.border };
     // Not under the caret.
     let hint = div().absolute().top_0().left_2().text_color(rgb(theme.faint_text)).child(name);

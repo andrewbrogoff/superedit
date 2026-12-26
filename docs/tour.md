@@ -177,13 +177,15 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 ## Finding and replacing
 
 1. Ctrl+F calls `open_find` in [`find`](../crates/ui/src/find.rs), which shows the bar. `searched_editor` says what is searched: the document in front, or what a program has printed.
-2. Each edit of the field changes the `Query`, and `search` starts a thread that copies the text and searches it. A newer search takes the place of the last one.
+2. Each edit of the field changes the `Query`, and `search` starts a thread that copies the text and searches it. A search for something else takes the place of the last one.
    In [`search`](../crates/text/src/search.rs), `Pattern` looks at each line by itself.
-3. `search_has_ended` takes the result only if the text is still the same. The first matches become `found` in the `Editor`, and `drawing` gives them a background.
+3. If the text was edited in the meantime, `search_has_ended` moves all that was found along with the edits, which are in `found_since`.
+   The first matches become `found` in the `Editor`, and `drawing` gives them a background.
    If the user has done nothing since, the match that they wanted to go to is selected.
-4. If the text changes, the marks move along at first. The next drawing calls `keep_searching`, which sees that the text is another one and searches again.
+4. If the text changes, the marks move along at first. The next drawing calls `keep_searching`, which sees that the text is another one and searches again, but only once
+   the running search has ended. Otherwise a program that prints all the time would keep every search from ending.
 5. For "Replace all", `Pattern::replacements` makes the edits on the other thread, or says that the text would get too large. They are one step for `Buffer::edit`.
-   With very many matches, those near each other are in one edit.
+   With very many matches, those near each other are in one edit, unless there is a caret, a mark or a breakpoint between them. These are the `kept_places`.
 
 ## Showing the problems in the code
 

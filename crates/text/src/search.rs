@@ -60,15 +60,21 @@ impl Pattern {
     }
 
     /// The places of all matches, from top to bottom. Empty ones, such as those of `x*` between two letters, are left out.
-    pub fn find(&self, text: &str) -> impl Iterator<Item = Range<usize>> {
+    ///
+    /// It asks before each line and after each match whether it `is_wanted`, and ends early if not.
+    pub fn find(&self, text: &str, is_wanted: &impl Fn() -> bool) -> impl Iterator<Item = Range<usize>> {
         let in_line = |(start, line)| self.regex.find_iter(line).map(move |found| moved(found.range(), start));
-        lines(text).flat_map(in_line).filter(|found| !found.is_empty())
+        let lines = lines(text).take_while(|_| is_wanted());
+        lines.flat_map(in_line).take_while(|_| is_wanted()).filter(|found| !found.is_empty())
     }
 
     /// The edits that replace all matches, or `only` the one at this place, and how many matches that are.
     ///
-    /// In a regular expression, `$1` in `with` stands for what the first group has matched, and `$0` for the whole match. Any other
-    /// `$` is just that sign.
+    /// In a regular expression, `$1` in `with` stands for what the first group has matched, and `$0` for the whole match. `\n` is a new
+    /// line, `\t` a tab, `$$` one `$` and `\\` one `\`. Any other of these signs is just that sign.
+    ///
+    /// With very many matches, one edit replaces several of them and what is between them. But it never has one of the `kept` places
+    /// in it, which are sorted: a caret there could not stay with its text.
     ///
     /// Returns `None` if the text would then have more than `most` bytes. That is known before there is any text of that size.
     pub fn replacements(
@@ -77,10 +83,13 @@ impl Pattern {
         only: Option<&Range<usize>>,
         with: &str,
         most: usize,
+        kept: &[usize],
     ) -> Option<(Vec<Edit>, usize)> {
-        let pieces = self.pieces(with);
-        let is_many = only.is_none() && self.find(text).nth(MOST_EDITS).is_some();
+        let pieces = self.pieces(with, line_ending(text));
+        let is_many = only.is_none() && self.find(text, &|| true).nth(MOST_EDITS).is_some();
         let least = if is_many { text.len() / MOST_EDITS } else { 0 };
+        let has_kept =
+            |from, to| kept.get(kept.partition_point(|place| *place < from)).is_some_and(|place| *place <= to);
         let mut edits: Vec<Edit> = Vec::new();
         let (mut count, mut inserted, mut removed) = (0, 0, 0);
         let in_line = |(start, line)| self.regex.captures_iter(line).map(move |found| (start, found));
@@ -97,7 +106,7 @@ impl Pattern {
                 return None;
             }
             match edits.last_mut() {
-                Some(last) if found.start - last.range.start < least => {
+                Some(last) if found.start - last.range.start < least && !has_kept(last.range.start, found.end) => {
                     last.insert.push_str(&text[last.range.end..found.start]);
                     last.insert.extend(filled());
                     last.range.end = found.end;
@@ -108,27 +117,40 @@ impl Pattern {
         (text.len() - removed + inserted <= most).then_some((edits, count))
     }
 
-    fn pieces<'text>(&self, with: &'text str) -> Vec<Piece<'text>> {
+    fn pieces<'text>(&self, with: &'text str, line_ending: &'text str) -> Vec<Piece<'text>> {
         if !self.has_groups {
             return vec![Piece::Text(with)];
         }
-        let mut parts = with.split('$');
-        let mut pieces = vec![Piece::Text(parts.next().unwrap_or_default())];
-        for part in parts {
-            // The longest number that a group has: with one group, `$12` is that group and then a 2.
-            let (mut number, mut group) = (0, None);
-            for (index, digit) in part.bytes().take_while(u8::is_ascii_digit).enumerate() {
-                number = number * 10 + usize::from(digit - b'0');
-                if number >= self.regex.captures_len() {
-                    break;
-                }
-                group = Some((number, index + 1));
-            }
-            let (first, length) =
-                group.map_or((Piece::Text("$"), 0), |(number, length)| (Piece::Group(number), length));
-            pieces.extend([first, Piece::Text(&part[length..])]);
+        let (mut pieces, mut rest) = (Vec::new(), with);
+        while let Some(place) = rest.find(['$', '\\']) {
+            let (before, sign) = rest.split_at(place);
+            let (piece, length) = match sign.as_bytes() {
+                [b'$', b'$', ..] => (Piece::Text("$"), 2),
+                [b'\\', b'\\', ..] => (Piece::Text("\\"), 2),
+                [b'\\', b'n', ..] => (Piece::Text(line_ending), 2),
+                [b'\\', b't', ..] => (Piece::Text("\t"), 2),
+                [b'$', digits @ ..] => self.group(digits).unwrap_or((Piece::Text("$"), 1)),
+                _ => (Piece::Text("\\"), 1),
+            };
+            pieces.extend([Piece::Text(before), piece]);
+            rest = &sign[length..];
         }
+        pieces.push(Piece::Text(rest));
         pieces
+    }
+
+    /// The group whose number is behind a `$`, and the length of both. It is the longest number that a group has: with one group,
+    /// `$12` is that group and then a 2.
+    fn group(&self, digits: &[u8]) -> Option<(Piece<'static>, usize)> {
+        let (mut number, mut group) = (0, None);
+        for (index, digit) in digits.iter().take_while(|digit| digit.is_ascii_digit()).enumerate() {
+            number = number * 10 + usize::from(digit - b'0');
+            if number >= self.regex.captures_len() {
+                break;
+            }
+            group = Some((Piece::Group(number), index + 2));
+        }
+        group
     }
 }
 
@@ -146,6 +168,13 @@ impl<'text> Piece<'text> {
             Self::Group(number) => groups.get(*number).map_or("", |group| group.as_str()),
         }
     }
+}
+
+/// How the first line ends. That is how a [`Buffer`](crate::Buffer) ends new lines too.
+fn line_ending(text: &str) -> &str {
+    let Some(place) = text.find(['\n', '\r']) else { return "\n" };
+    let length = if text[place..].starts_with("\r\n") { 2 } else { 1 };
+    &text[place..place + length]
 }
 
 /// The lines without their endings, each with the place where it starts. Between CR and LF there is an empty one more, in which

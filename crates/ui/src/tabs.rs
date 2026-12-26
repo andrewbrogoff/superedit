@@ -9,6 +9,7 @@ use crate::keys::{
     self, CloseTab, FilesPanel, GoBack, NextButton, NextTab, PreviousButton, PreviousTab, Resume, StepInto, StepOut,
     StepOver,
 };
+use crate::panel::LEAST_TEXT_HEIGHT;
 use crate::staging::Difference;
 use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
@@ -153,10 +154,10 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .overflow_hidden() // In a very low window, what does not fit must not cover the status bar.
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_h_0()
                                     .flex()
                                     .children(self.render_panel(window, cx))
                                     .child(self.render_documents(window, cx)),
@@ -222,7 +223,7 @@ impl Workspace {
                 let back = sign_button("back", "Go back", Some(&GoBack), sign, false, cx).size(px(26.0)).rounded_md();
                 bar.child(back.on_click(cx.listener(|workspace, _, window, cx| workspace.go_back(&GoBack, window, cx))))
             });
-            let place = div().flex_1().min_h_0();
+            let place = div().flex_1().min_h(LEAST_TEXT_HEIGHT);
             let content = match editor {
                 Some(editor) => self.with_popup(place.pt(px(6.0)).child(editor), cx).into_any_element(),
                 None => place.children(difference).into_any_element(),

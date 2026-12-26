@@ -2,10 +2,11 @@
 
 use proptest::prelude::*;
 use regex::{Regex, RegexBuilder};
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use text::{Buffer, Group, MAX_BYTES, Pattern, Point, Query};
+use text::{Buffer, Edit, Group, MAX_BYTES, Pattern, Point, Query, Selection};
 
 fn plain(text: &str) -> Query {
     Query { text: text.into(), case: true, ..Query::default() }
@@ -18,12 +19,12 @@ fn regex(text: &str) -> Query {
 /// What the query finds.
 fn found(query: &Query, text: &str) -> Vec<String> {
     let pattern = Pattern::new(query).unwrap_or_else(|reason| panic!("{reason}"));
-    pattern.find(text).map(|range| text[range].into()).collect()
+    pattern.find(text, &|| true).map(|range| text[range].into()).collect()
 }
 
 /// The text after all matches were replaced, and how many there were.
 fn replaced(query: &Query, text: &str, with: &str) -> (String, usize) {
-    let (edits, count) = Pattern::new(query).unwrap().replacements(text, None, with, MAX_BYTES).unwrap();
+    let (edits, count) = Pattern::new(query).unwrap().replacements(text, None, with, MAX_BYTES, &[]).unwrap();
     let mut buffer = Buffer::new(text).unwrap();
     buffer.edit(edits, Group::New).unwrap();
     (buffer.text(), count)
@@ -56,7 +57,7 @@ proptest! {
         fs::write(folder.join("text"), &text).unwrap();
         let query = Query { text: wanted, case, words, regex: false };
         let pattern = Pattern::new(&query).unwrap();
-        let found = pattern.find(&text).map(|range| text[..range.start].matches('\n').count() + 1);
+        let found = pattern.find(&text, &|| true).map(|range| text[..range.start].matches('\n').count() + 1);
         let mut lines: Vec<_> = found.collect();
         lines.dedup();
         prop_assert_eq!(lines, lines_of_git(&folder, &query));
@@ -67,7 +68,7 @@ proptest! {
     fn each_line_is_searched_and_replaced_by_itself(
         text in "([ab é😀]{0,5}(\n|\r\n|\r)?){1,12}",
         wanted in prop::sample::select(&["a", "a$", "^a", r"b\s", r"\s+", r"(\ba)|(a)", "[^a]+", "(?s).+", r"(a+)(b*)", r"b\b"][..]),
-        with in prop::sample::select(&["", "x", "[$1$2]", "é$0", "$2-$1"][..]),
+        with in prop::sample::select(&["", "x", "[$1$2]", "é$0", "$2-$1", "$$1"][..]),
     ) {
         let query = regex(wanted);
         // The crate itself does not know that a group is missing.
@@ -86,13 +87,13 @@ proptest! {
         }
         after += &text[end..];
         let pattern = Pattern::new(&query).unwrap();
-        prop_assert_eq!(pattern.find(&text).collect::<Vec<_>>(), expected.clone());
+        prop_assert_eq!(pattern.find(&text, &|| true).collect::<Vec<_>>(), expected.clone());
         prop_assert_eq!(replaced(&query, &text, with), (after, expected.len()));
 
         // Each match alone, in the text as it was.
-        let (all, _) = pattern.replacements(&text, None, with, MAX_BYTES).unwrap();
+        let (all, _) = pattern.replacements(&text, None, with, MAX_BYTES, &[]).unwrap();
         for (range, edit) in expected.iter().zip(all) {
-            prop_assert_eq!(pattern.replacements(&text, Some(range), with, MAX_BYTES), Some((vec![edit], 1)));
+            prop_assert_eq!(pattern.replacements(&text, Some(range), with, MAX_BYTES, &[]), Some((vec![edit], 1)));
         }
     }
 }
@@ -125,7 +126,9 @@ fn a_dollar_and_a_number_stand_for_a_group_if_there_is_one() {
         ("$1x", "ax cx"),
         ("$12", "a2 c2"),
         ("$02", "b "),
-        ("$$1", "$a $c"),
+        ("$$1", "$1 $1"),
+        ("$$$1", "$a $c"),
+        (r"$2\t\\n\\$1\x\", "b\t\\n\\a\\x\\ \t\\n\\c\\x\\"),
         ("$3 $x ${1} $", "$3 $x ${1} $ $3 $x ${1} $"),
         ("$99999999999999999999999", "$99999999999999999999999 $99999999999999999999999"),
     ] {
@@ -133,6 +136,30 @@ fn a_dollar_and_a_number_stand_for_a_group_if_there_is_one() {
     }
     assert_eq!(replaced(&plain("a"), "aba", "$1$0"), ("$1$0b$1$0".into(), 2));
     assert_eq!(replaced(&regex(r"(\ba)|(a)"), "ba", "[$1$2]").0, "b[a]");
+}
+
+/// It is the one of the first line, as when Enter is pressed.
+#[test]
+fn a_new_line_is_put_in_with_the_line_ending_of_the_text() {
+    for ending in ["\n", "\r\n", "\r"] {
+        let text = format!("a,b{ending}c");
+        assert_eq!(replaced(&regex(","), &text, r"\n"), (format!("a{ending}b{ending}c"), 1));
+    }
+    assert_eq!(replaced(&regex(","), "a,b", r"\n"), ("a\nb".into(), 1));
+    assert_eq!(replaced(&plain(","), "a,b", r"\n"), (r"a\nb".into(), 1));
+}
+
+/// A text without any match, one with matches that are left out, and one long line.
+#[test]
+fn a_search_ends_as_soon_as_nobody_wants_it() {
+    for (wanted, text) in
+        [("b", "a\n".repeat(100)), ("x*", "a\n".repeat(100)), ("a", "a".repeat(100)), ("x*", "a".repeat(100))]
+    {
+        let asked = Cell::new(0);
+        let is_wanted = || asked.replace(asked.get() + 1) < 10;
+        let count = Pattern::new(&regex(wanted)).unwrap().find(&text, &is_wanted).count();
+        assert!(count < 10 && asked.get() <= 12, "{wanted}: {count} found, asked {} times", asked.get());
+    }
 }
 
 #[test]
@@ -162,7 +189,7 @@ fn very_many_matches_are_replaced_in_few_edits() {
     let pattern = Pattern::new(&plain("a")).unwrap();
     for (count, most) in [(10_000, 10_000), (10_001, 10_001), (300_000, 10_001)] {
         let text = "a b\r\n".repeat(count);
-        let (edits, replaced_count) = pattern.replacements(&text, None, "xyz", MAX_BYTES).unwrap();
+        let (edits, replaced_count) = pattern.replacements(&text, None, "xyz", MAX_BYTES, &[]).unwrap();
         assert_eq!(replaced_count, count);
         assert!(edits.len() <= most && edits.len() > count.min(9000), "{} edits for {count} matches", edits.len());
         assert_eq!(edits[0].insert.starts_with("xyz b"), count > 10_001);
@@ -170,11 +197,38 @@ fn very_many_matches_are_replaced_in_few_edits() {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 20, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Carets go where they would go if each match were replaced alone.
+    #[test]
+    fn a_kept_place_moves_as_if_no_edits_were_joined(
+        mut kept in prop::collection::vec(0..300_000_usize, 1..30),
+        with in prop::sample::select(&["", "x", "one\ntwo"][..]),
+    ) {
+        kept.sort();
+        kept.dedup();
+        let text = "foo, foo b\r\n".repeat(25_000);
+        let carets: Vec<_> = kept.iter().map(|place| Selection { anchor: *place, head: *place }).collect();
+        let after = |edits: Vec<Edit>| {
+            let mut buffer = Buffer::new(&text).unwrap();
+            buffer.set_selections(carets.clone()).unwrap();
+            buffer.edit(edits, Group::New).unwrap();
+            (buffer.selections().to_vec(), buffer.text())
+        };
+        let pattern = Pattern::new(&plain("foo")).unwrap();
+        let alone = pattern.find(&text, &|| true).map(|range| Edit { range, insert: with.into() }).collect();
+        let (joined, _) = pattern.replacements(&text, None, with, MAX_BYTES, &kept).unwrap();
+        prop_assert!(joined.len() <= 10_001 + 3 * kept.len(), "{} edits", joined.len());
+        prop_assert!(after(joined) == after(alone));
+    }
+}
+
 #[test]
 fn a_text_that_would_get_too_large_is_refused() {
     let pattern = Pattern::new(&regex("(a+)")).unwrap();
     let text = "aa b aa";
-    let size = |with, most| pattern.replacements(text, None, with, most).map(|(_, count)| count);
+    let size = |with, most| pattern.replacements(text, None, with, most, &[]).map(|(_, count)| count);
     assert_eq!((size("$1$1", 11), size("$1$1", 10)), (Some(2), None));
     // What is inserted alone fits, but the rest of the text comes on top.
     assert_eq!((size("ccc", 9), size("ccc", 8)), (Some(2), None));

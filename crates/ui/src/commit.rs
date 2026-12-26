@@ -59,7 +59,7 @@ impl Commit {
     pub fn new(message: &str, cx: &mut Context<Workspace>) -> Self {
         let kept = message.into();
         let message = cx.new(|cx| {
-            let mut editor = Editor::new(Document::field(message), None, cx);
+            let mut editor = Editor::field("Message", message, cx);
             editor.focus = editor.focus.tab_stop(true);
             editor.wraps = true;
             editor

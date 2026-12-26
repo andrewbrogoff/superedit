@@ -146,13 +146,16 @@ Rules for all of it:
 - Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
 - Ctrl+F opens a bar above the text, and Ctrl+R the same with a second field for what takes the place of a match. If a part of one line is selected, it is what the
-  user looks for, unless it is the match that was just found. Otherwise the bar still has the last text. Matches are marked while the user types, and the nearest one behind the caret is selected.
+  user looks for, unless it is the match that was just found, or longer than 1,000 bytes. Otherwise the bar still has the last text. Matches are marked while the user types,
+  and the nearest one behind the caret is selected. While the user corrects the text, that counts from where the caret was at first.
 - Enter and F3 go on to the next match, Shift+Enter and Shift+F3 back, and around the end with a note. Tab goes from the first field to the second and then to the buttons.
   Escape closes the bar, in the text too if there is only one caret. After that F3 still goes on, and says at the caret if there is nothing more to find.
-- Enter in the second field replaces the selected match and goes to the next one. If no match is selected, it only goes there. "Replace all" is one step to undo.
+- Enter in the second field replaces the selected match and goes to the next one. If no match is selected, it only goes there. "Replace all" is one step to undo, and gives the
+  keyboard to the document, so Ctrl+Z takes it back.
   If the text would get larger than 8 MiB, nothing is changed.
 - Each line is searched by itself, so a match never goes over the end of a line, and a field has only one line. With a regular expression, `$1` in the second field
-  stands for what the first group has matched, and `$0` for the whole match. Any other `$` is just that sign.
+  stands for what the first group has matched, and `$0` for the whole match. `\n` is a new line, `\t` a tab, `$$` one `$` and `\\` one `\`. Any other of these signs is
+  just that sign.
 - Only the first 10,000 matches are marked and counted. Going from match to match and "Replace all" have no limit.
 - What a program has printed is searched in the same way, if the keyboard is there. It cannot be changed, so it has no second field. The view of changes cannot be searched.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.

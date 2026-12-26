@@ -1,11 +1,12 @@
 //! Finding and replacing, with real keys and clicks. The tests of `text` say what a match is.
 
-use crate::fake::Fake;
+use crate::fake::{Fake, Repo, path};
 use crate::screen::{Screen, empty_folder, on_this_system};
 use gpui::{ClipboardItem, Keystroke, Modifiers, ScrollDelta, ScrollEvent, point, px, size};
 use proptest::prelude::*;
-use protocol::{Event, Response};
+use protocol::{Diagnostic, Event, Location, Response, Severity};
 use std::ops::Range;
+use text::Point;
 
 const WORDS: &str = "one two\none three\nOne\nstone\n";
 
@@ -87,6 +88,56 @@ fn a_held_key_goes_on_although_it_comes_again_before_the_search_has_ended() {
     assert_ne!(selected(&screen), 0..3);
 }
 
+/// All keys come before the first search has ended.
+#[test]
+fn quick_keys_do_what_slow_ones_do() {
+    for (keys, place) in [
+        ("o n e", 8..11),
+        ("o n e enter", 18..21),
+        ("o n e shift-enter", 0..3),
+        ("o n e shift-enter shift-enter", 0..3),
+        ("t shift-enter", 4..5),
+        ("o n e enter shift-enter", 8..11),
+    ] {
+        let (_fake, mut screen) = open(WORDS);
+        screen.press("down ctrl-f").press(keys);
+        assert_eq!(selected(&screen), place, "{keys}");
+    }
+    let (_fake, mut screen) = open(WORDS);
+    screen.press("ctrl-f").type_text("one").press("f3").press("f3 shift-f3");
+    assert_eq!(selected(&screen), 8..11);
+}
+
+#[test]
+fn a_key_counts_for_the_tab_that_is_in_front_by_then() {
+    let (fake, mut screen) = open(WORDS);
+    screen.double_click("tree:b");
+    fake.work(&mut screen);
+    screen.press("ctrl-tab ctrl-f").type_text("one").press("escape").press("f3 ctrl-tab f3");
+    assert_eq!((screen.text().as_str(), selected(&screen)), ("one more\n", 0..3));
+}
+
+#[test]
+fn a_corrected_text_is_looked_for_from_where_the_typing_began() {
+    let (_fake, mut screen) = open("a fa foo fa fa\n");
+    screen.press("right ctrl-f").type_text("foo");
+    assert_eq!(selected(&screen), 5..8);
+    screen.press("backspace backspace").type_text("a");
+    assert_eq!(selected(&screen), 2..4);
+    // After a step, it goes on from there.
+    screen.press("enter").press("backspace");
+    assert_eq!(selected(&screen), 9..10);
+    screen.press("escape ctrl-f").type_text("a");
+    assert_eq!(selected(&screen), 10..11, "the user has begun again");
+    let position = screen.place("text").unwrap() + point(px(100.0), px(0.0));
+    screen.cx.simulate_click(position, Modifiers::none());
+    screen.press("ctrl-home");
+    let field = screen.place("Find:a").unwrap() + point(px(20.0), px(0.0));
+    screen.cx.simulate_click(field, Modifiers::none());
+    screen.press("ctrl-a").type_text("fa");
+    assert_eq!(selected(&screen), 2..4, "the user has gone elsewhere");
+}
+
 #[test]
 fn a_step_is_made_although_another_program_changes_the_text_meanwhile() {
     let (fake, mut screen) = open(WORDS);
@@ -154,6 +205,17 @@ fn a_selection_in_one_line_is_what_the_user_looks_for() {
     assert!(screen.sees("Find:b"), "nobody looks for several lines");
 }
 
+/// With all its signs escaped, a very long one would not even fit into the field.
+#[test]
+fn a_long_selection_is_not_what_the_user_looks_for() {
+    for (length, is_taken) in [(1000, true), (1001, false)] {
+        let (_fake, mut screen) = open(&".".repeat(length));
+        screen.press("ctrl-f alt-x escape ctrl-a ctrl-f");
+        assert_eq!(screen.sees(&format!("Find:{}", r"\.".repeat(length))), is_taken);
+        assert_eq!(screen.sees("Find:"), !is_taken);
+    }
+}
+
 #[test]
 fn switches_say_what_a_match_is() {
     let (_fake, mut screen) = open(WORDS);
@@ -214,6 +276,51 @@ fn everything_is_replaced_in_one_step() {
     screen.press("ctrl-z").shows(&text);
 }
 
+/// So many matches are replaced several at a time. Whatever lies between two of them must not notice.
+#[test]
+fn replacing_very_many_matches_moves_nothing_else() {
+    let (fake, mut screen) = open(&"\tab = cd\n".repeat(20_000));
+    let place = |utf16| Point { line: 31, utf16 };
+    let problem = Diagnostic {
+        start: place(1),
+        end: place(3),
+        severity: Severity::Error,
+        message: "no".into(),
+        source: "ty".into(),
+        code: None,
+    };
+    let event = Event::Diagnostics { tool: "ty".into(), path: path("a.py"), version: None, items: vec![problem] };
+    fake.say(event, &mut screen);
+    screen.press(&"down ".repeat(21)).press("ctrl-f8").press(&"down ".repeat(21)).press("right ctrl-b");
+    let first = Point { line: 0, utf16: 0 };
+    let definition = Location { path: path("a.py"), start: first, end: first };
+    fake.answer(Ok(Response::Locations(vec![definition])), &mut screen);
+    screen.press("ctrl-r alt-x").type_text(r"\t").press("tab").type_text(r"\n        - ");
+    let position = screen.place("text").unwrap() + point(px(100.0), px(0.0));
+    screen.cx.simulate_click(position, Modifiers::none());
+    screen.press("ctrl-home").press(&"down ".repeat(12)).press("right").click("button:Replace all");
+    screen.shows(&"\n        - ab = cd\n".repeat(20_000));
+    let place = |line: usize| line * 19 + 11;
+    assert_eq!((screen.caret(), screen.breakpoints()), (place(12), vec![43]));
+    screen.press("f2");
+    assert_eq!(screen.caret(), place(31), "the problem");
+    screen.press("ctrl-alt-left");
+    assert_eq!(screen.caret(), place(42), "the way back");
+}
+
+/// The user goes on writing in the document, and Undo is for that. With the keyboard, it is the same.
+#[test]
+fn undo_after_replacing_everything_takes_that_back() {
+    let (_fake, mut screen) = open(WORDS);
+    screen.press("ctrl-r").type_text("one").press("tab").type_text("1").click("button:Replace all");
+    screen.shows("1 two\n1 three\n1\nst1\n").press("ctrl-z").shows(WORDS);
+    screen.press("ctrl-r tab tab tab tab tab tab tab tab tab").press_button();
+    screen.shows("1 two\n1 three\n1\nst1\n").press("ctrl-z").shows(WORDS);
+    // Nothing was replaced, so the user goes on in the bar.
+    screen.press("ctrl-f").type_text("no").press("ctrl-r").click("button:Replace all").type_text("t");
+    assert!(screen.sees("Find:t"));
+}
+
 #[test]
 fn a_text_that_would_get_too_large_is_not_changed() {
     let text = "a".repeat(9000);
@@ -234,6 +341,41 @@ fn nothing_happens_any_more_if_the_user_has_gone_on() {
     says(&mut screen, "2 matches. Nothing was replaced, because the text or the selection has changed");
     screen.press("ctrl-home").press_and_click(on_this_system("f3").leak(), "text");
     assert_eq!(selected(&screen), 8..8);
+    screen.shows("cat cat\n");
+    // Another text with the same caret, and the same text with another one.
+    screen.press("ctrl-home");
+    for key in ["delete", "right"] {
+        screen.click_and_press("button:Replace all", key);
+        screen.shows("at cat\n");
+        says(&mut screen, "1 match. Nothing was replaced, because the text or the selection has changed");
+    }
+}
+
+#[test]
+fn a_closed_document_is_not_changed_any_more() {
+    let fake = Fake::with_files(&[("a.py", "cat cat\n")]);
+    let state = empty_folder("find-closed");
+    let mut screen = fake.open(&state);
+    screen.double_click("tree:a.py");
+    fake.work(&mut screen);
+    screen.press("ctrl-r").type_text("cat").press("tab").type_text("dog");
+    screen.press_and_click("enter", "close:a.py");
+    assert!(!screen.sees("tab:a.py"));
+    screen.kill();
+    let mut screen = fake.open(&state);
+    fake.settle(&mut screen);
+    assert!(!screen.sees("tab:a.py"), "there is nothing to get back");
+}
+
+#[test]
+fn the_step_after_a_replacement_is_made_only_in_the_same_document() {
+    let (fake, mut screen) = open("one one\n");
+    screen.double_click("tree:b");
+    fake.work(&mut screen);
+    screen.press("ctrl-tab ctrl-r").type_text("one").press("tab").type_text("1");
+    screen.press_and_click("enter", "tab:b");
+    assert_eq!((screen.text().as_str(), selected(&screen)), ("one more\n", 0..0));
+    screen.press("ctrl-tab").shows("1 one\n");
 }
 
 #[test]
@@ -276,6 +418,24 @@ fn matches_are_marked_as_long_as_the_bar_is_there() {
     assert_eq!(quads(&mut screen), with_case + 1, "`One` is marked too");
     screen.press("escape");
     assert_eq!(quads(&mut screen), before);
+    screen.press("f3");
+    assert_eq!((selected(&screen), quads(&mut screen)), (8..11, before));
+}
+
+/// A program can print all the time, and a user can type.
+#[test]
+fn a_search_ends_although_the_text_changes_again_and_again() {
+    let (_fake, mut screen) = open("x\n");
+    screen.press("ctrl-f").type_text("x");
+    screen.click("text").press("ctrl-home");
+    let mut has_ended = false;
+    for count in 2..40 {
+        let key = Keystroke::parse("x").unwrap();
+        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+        screen.cx.executor().tick(); // Too little for a search from its start to its end.
+        has_ended |= (2..=count).any(|count| screen.sees(&format!("find says:{count} matches")));
+    }
+    assert!(has_ended, "nothing new was found");
 }
 
 /// The bar has room for its buttons in the smallest window.
@@ -289,6 +449,33 @@ fn everything_fits_in_a_narrow_window() {
         assert!(place.right() <= px(480.0), "{name} is at {place:?}");
     }
     screen.click("button:Close search").type_text("x").shows(&format!("x{WORDS}"));
+}
+
+#[test]
+fn the_bar_takes_no_room_from_the_text_while_a_panel_has_some() {
+    let (_fake, mut screen) = open(WORDS);
+    screen.press("alt-6 escape ctrl-r").type_text("(").press("alt-x");
+    for (width, height) in [(1000.0, 700.0), (480.0, 400.0)] {
+        screen.cx.simulate_resize(size(px(width), px(height)));
+        let mut place = |name: &'static str| screen.cx.debug_bounds(name).unwrap();
+        let (text, panel, button) = (place("text"), place("lower panel"), place("button:Replace all"));
+        assert!(button.bottom() <= text.top() && text.bottom() <= panel.top(), "{button:?} {text:?} {panel:?}");
+        assert!(text.size.height >= px(44.0) && panel.bottom() < px(height), "{text:?} {panel:?}");
+    }
+}
+
+#[test]
+fn a_screen_reader_knows_each_field() {
+    let (fake, mut screen) = open(WORDS);
+    let field = |name: &str, text: &str| ["TextInput", name, text].map(String::from);
+    screen.press("ctrl-r").type_text("one").press("tab").type_text("1");
+    assert_eq!(screen.fields(), [field("Find", "one"), field("Replace with", "1")]);
+    screen.press("escape ctrl-home shift-f6");
+    assert_eq!(screen.fields(), [field("New name", "one")]);
+    fake.state().repo = Some(Repo::default());
+    fake.settle(&mut screen);
+    screen.press("escape ctrl-k").type_text("Fix");
+    assert_eq!(screen.fields(), [["MultilineTextInput", "Message", "Fix"].map(String::from)]);
 }
 
 #[test]

@@ -7,6 +7,7 @@ use gpui::{
     OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, TestAppContext, VisualTestContext, Window, point, px,
     size,
 };
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -152,6 +153,31 @@ impl Screen {
             window.defer(cx, move |window, cx| click_at(position, window, cx));
         });
         self.cx.run_until_parked();
+    }
+
+    /// Clicks on something, and presses a key before anything else can happen.
+    #[track_caller]
+    pub fn click_and_press(&mut self, name: &str, key: &str) {
+        let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
+        self.cx.update(|window, cx| {
+            click_at(position, window, cx);
+            window.dispatch_keystroke(key, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// What a screen reader is told about each field: its role, its name and its text.
+    pub fn fields(&mut self) -> Vec<[String; 3]> {
+        self.cx.simulate_accessibility_activation();
+        let tree = self.cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.debug_a11y_tree_json().expect("a screen reader is there")
+        });
+        let tree: Value = serde_json::from_str(&tree).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
+        let nodes = nodes.map(|node| ["role", "label", "value"].map(|key| node[key].as_str().unwrap_or("").to_owned()));
+        nodes.filter(|[role, ..]| role.contains("TextInput")).collect()
     }
 
     /// Clicks a second time before the window is drawn again.
