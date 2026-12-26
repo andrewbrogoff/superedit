@@ -681,9 +681,11 @@ fn own_settings() {
         // An environment of conda has another variable, and a `VIRTUAL_ENV` of the settings would count more than that.
         fs::rename(place.join("pyvenv.cfg"), place.join("not-now")).unwrap();
         fs::create_dir(place.join("conda-meta")).unwrap();
-        install(&settings, &format!("{add}\n{}\n", add.replace("VIRTUAL_ENV", "CONDA_PREFIX")));
+        // fish can also keep a variable for all its later shells, beside that of this one.
+        let kept = if shell == "fish" { "set -Ux VIRTUAL_ENV ~/wrong" } else { "" };
+        install(&settings, &format!("{add}\n{}\n{kept}\n", add.replace("VIRTUAL_ENV", "CONDA_PREFIX")));
         let end =
-            window.type_line("command -v python > out; env | grep -e ^VIRTUAL_ENV= -e ^CONDA_PREFIX= >> out; exit 7");
+            window.type_line("command -v python > out; env | grep -e ^VIRTUAL_ENV=. -e ^CONDA_PREFIX= >> out; exit 7");
         assert_eq!(end, ended(7), "{shell}");
         let out = fs::read_to_string(window.folder.join("out")).unwrap();
         assert_eq!(out, format!("{}\nCONDA_PREFIX={}\n", python.display(), place.display()), "{shell}");

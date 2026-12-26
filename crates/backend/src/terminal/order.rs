@@ -100,10 +100,11 @@ fi
 "#;
 
 /// fish runs this after the user's settings. The last command removes a name that is always there: removing one that is missing fails, and
-/// the first prompt would show that.
+/// the first prompt would show that. A variable with `-U` is kept for all shells. It is hidden here and not removed.
 const FISH: &str = "begin; set -l rest; for one in $PATH; contains -- $one $SUPEREDIT_FIRST_PATH; or set -a rest $one; end; \
                     if test -n \"$SUPEREDIT_VIRTUAL_ENV\"; set -gx VIRTUAL_ENV $SUPEREDIT_VIRTUAL_ENV; \
-                    else if test -n \"$SUPEREDIT_CONDA_PREFIX\"; set -eg VIRTUAL_ENV; set -gx CONDA_PREFIX $SUPEREDIT_CONDA_PREFIX; end; \
+                    else if test -n \"$SUPEREDIT_CONDA_PREFIX\"; set -gx CONDA_PREFIX $SUPEREDIT_CONDA_PREFIX; \
+                    set -eg VIRTUAL_ENV; set -qUx VIRTUAL_ENV; and set -gx VIRTUAL_ENV ''; end; \
                     set -e SUPEREDIT_VIRTUAL_ENV; set -e SUPEREDIT_CONDA_PREFIX; \
                     set -gx PATH $SUPEREDIT_FIRST_PATH $rest; set -e SUPEREDIT_FIRST_PATH; end";
 
