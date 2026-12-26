@@ -14,7 +14,8 @@ use std::os::unix::net::UnixStream;
 use std::thread;
 
 /// The settings of a shell can start another one in its place, for example bash can start fish. That is still a shell without work.
-const SHELLS: [&str; 10] = ["bash", "csh", "dash", "elvish", "fish", "ksh", "nu", "sh", "tcsh", "zsh"];
+const SHELLS: [&str; 14] =
+    ["ash", "bash", "csh", "dash", "elvish", "fish", "ksh", "mksh", "nu", "pwsh", "sh", "tcsh", "xonsh", "zsh"];
 
 /// A nonblocking pseudo terminal. Drop after both exit and end of output, or to abandon the session.
 pub struct Terminal {

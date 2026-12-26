@@ -490,7 +490,8 @@ fn no_list_at_the_first_key(root: &Path) {
     setrlimit(Resource::Nofile, limit).unwrap();
     assert_eq!(key.unwrap().written, 1);
     session.advance(0, &mut &b"\n"[..]);
-    assert_eq!(session.terminal.programs().unwrap(), ["sleep"]);
+    // Until it has started, it can still have the name of the shell.
+    assert_eq!(session.terminal.programs().unwrap().len(), 1);
     assert!(session.terminal.stop().unwrap().is_empty());
 }
 
