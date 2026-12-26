@@ -182,7 +182,6 @@ impl Editor {
             name: None,
         };
         editor.parse(false, cx);
-        cx.on_release(Self::forget_colours).detach();
         editor
     }
 
@@ -265,7 +264,6 @@ impl Editor {
 
     /// Gives a document its new path and the colours that go with it.
     pub(crate) fn set_path(&mut self, path: String, cx: &mut Context<Self>) {
-        self.forget_colours(cx);
         self.highlighter = Language::of(&path).map(Highlighter::new);
         self.parse(false, cx);
         self.document.set_path(path);
@@ -285,13 +283,6 @@ impl Editor {
     /// Whether everything that can have a colour has it.
     pub(crate) fn is_coloured(&self) -> bool {
         self.highlighter.as_ref().is_none_or(|highlighter| highlighter.tree.is_some())
-    }
-
-    /// The thread that may still be reading for them ends when it is done.
-    fn forget_colours(&mut self, _: &mut App) {
-        if let Some(highlighter) = self.highlighter.take() {
-            highlighter.close();
-        }
     }
 
     /// Reads the document for its colours on another thread, unless that is done or already going on.

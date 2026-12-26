@@ -190,6 +190,17 @@ pub(crate) struct Highlighter {
     pub reader: Option<Reader>,
 }
 
+/// When the document is closed or gets another language, its reader takes the last trees apart too.
+impl Drop for Highlighter {
+    fn drop(&mut self) {
+        if let Some(Reader(work)) = self.reader.take() {
+            let trees = (self.tree.take(), std::mem::take(&mut self.unneeded));
+            // This only fails if the reader has crashed. Then a second panic here would end the program at once.
+            let _ = work.send(Box::new(|| drop(trees)));
+        }
+    }
+}
+
 /// How many characters before and as many behind the carets are looked at for one key. Farther away, nobody would see a bracket.
 pub(crate) const NEAR: usize = 20_000;
 
@@ -218,14 +229,6 @@ impl Highlighter {
     /// The reader, or a new one if there is none.
     pub fn some_reader(&mut self) -> &Reader {
         self.reader.get_or_insert_with(Reader::new)
-    }
-
-    /// Must be called when the document is closed.
-    pub fn close(mut self) {
-        self.unneeded.extend(self.tree);
-        if let Some(reader) = self.reader {
-            reader.run(|| drop(self.unneeded));
-        }
     }
 
     /// Whether the tree belongs to the text as it is now.
