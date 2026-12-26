@@ -880,8 +880,7 @@ impl Workspace {
             return self.may_lose_texts(window, cx);
         }
         self.stop_closing();
-        let detail =
-            "If the window closes now, Git and its hooks are stopped after a few seconds, and there may be no commit.";
+        let detail = "If the window closes now, Git and its hooks are stopped, and there may be no commit.";
         let answers = &["Keep the window open", "Close"];
         self.ask_user("A commit is still running", detail, answers, window, cx, |workspace, answer, window, cx| {
             if answer == 1 && workspace.may_lose_texts(window, cx) {

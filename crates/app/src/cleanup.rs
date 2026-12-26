@@ -5,24 +5,27 @@
 //! (`connection.rs`), and the backend, as its last act, if the interface did.
 //!
 //! On Linux and macOS programs form groups, and a whole group can be killed at once. A program belongs to the group of the one that
-//! started it, unless it leaves. So two groups hold everything: the backend's own, and that of the debugged program. debugpy and
-//! lldb-dap give it a group of its own, and js-debug shares one with it. These can escape there:
+//! started it, unless it leaves. So these groups hold everything: the backend's own, that of the debugged program, and that of Git with
+//! its hooks while it makes a commit. debugpy and lldb-dap give the debugged program a group of its own, and js-debug shares one with it.
+//! These can escape there:
 //!
 //! - a program in yet another group, if the tool that started it had to be killed. rust-analyzer does this with Cargo, but
 //!   it ends when it is asked to, and ends Cargo first;
-//! - a program that leaves on purpose to stay, such as the agent that keeps the user's SSH keys;
+//! - a program that leaves on purpose to stay, such as the agent that keeps the user's SSH keys, or what a hook starts with `setsid`;
 //! - a debugged program that its debugger puts into a session of its own, if the debugger does not end it. We take it for a
 //!   stranger;
-//! - in the same way, the debugged program of a backend that someone started by hand, because that has no session of its own;
-//! - what a debugged program has started, if the program ends by itself. That is as in a terminal;
+//! - in the same way, the debugged program or the commit of a backend that someone started by hand, because that has no session of its
+//!   own;
+//! - what a debugged program or a hook has started, if the program or the commit ends by itself. That is as in a terminal;
 //! - a debugged program whose start the interface has not heard of when the backend dies, if its debugger had to be killed. For
-//!   JavaScript that is only the moment in which js-debug itself starts;
+//!   JavaScript that is only the moment in which js-debug itself starts. A hook can escape in the moment in which its commit starts;
 //! - a tool that does not end when asked, if both our processes are killed within the same two seconds. If the user closes the
 //!   window in that time, `finish_cleanup` waits. On macOS closing it ends the process before that.
 //!
 //! On Windows nothing can escape. There everything belongs to one "job", which the system ends together with the interface.
 
 use protocol::{Event, ToUi, frame};
+use std::collections::HashSet;
 use std::io::{self, Stdin, Write};
 use std::process;
 use std::sync::{Arc, Mutex};
@@ -34,8 +37,8 @@ pub type Output = Box<dyn FnMut(&ToUi) -> io::Result<()> + Send>;
 ///
 /// `work` is [`backend::run`]. The tests add programs to it that are hard to end.
 pub fn run_backend(work: impl FnOnce(Stdin, Output) -> io::Result<()>) {
-    let debugged = Debugged::default();
-    let watched = debugged.clone();
+    let groups = Groups::default();
+    let watched = groups.clone();
     let output = move |message: &ToUi| {
         watched.note(message);
         frame::write_frame(&mut io::stdout(), message)
@@ -44,34 +47,42 @@ pub fn run_backend(work: impl FnOnce(Stdin, Output) -> io::Result<()>) {
         // `eprintln` would panic if the terminal is gone too, and then nobody would clean up.
         let _ = writeln!(io::stderr(), "the backend of superedit stopped: {error}");
     }
-    debugged.kill(process::id());
+    groups.kill(process::id());
     // Not simply "my group": if someone started this by hand, that could hold their other programs.
     kill_group(process::id());
 }
 
-/// The group of the program that is being debugged, if there is one.
+/// The groups that are running beside the backend's own.
 #[derive(Clone, Default)]
-pub(crate) struct Debugged(Arc<Mutex<Option<u32>>>);
+pub(crate) struct Groups(Arc<Mutex<Running>>);
 
-impl Debugged {
-    /// Learns from a message on its way to the interface whether a program is being debugged.
+#[derive(Default)]
+struct Running {
+    /// That of the program that is being debugged. The news of its end does not name it.
+    debugged: Option<u32>,
+    others: HashSet<u32>,
+}
+
+impl Groups {
+    /// Learns from a message on its way to the interface which groups there are.
     pub fn note(&self, message: &ToUi) {
-        let group = match message {
-            ToUi::Event(Event::DebugStarted { pid }) => *pid,
+        let ToUi::Event(event) = message else { return };
+        let mut running = self.0.lock().expect(NEVER_POISONED);
+        match event {
+            Event::DebugStarted { pid } => running.debugged = *pid,
             // From now on the number can belong to a stranger.
-            ToUi::Event(Event::DebugEnded { .. }) => None,
-            _ => return,
-        };
-        *self.0.lock().expect(NEVER_POISONED) = group;
+            Event::DebugEnded { .. } => running.debugged = None,
+            Event::GroupStarted { group } => drop(running.others.insert(*group)),
+            Event::GroupEnded { group } => drop(running.others.remove(group)),
+            _ => {}
+        }
     }
 
-    /// Kills the group of the debugged program, if there is one. `backend` is the number of the backend that started it.
+    /// Kills all of them. `backend` is the number of the backend that started them.
     pub fn kill(&self, backend: u32) {
-        if let Some(group) = *self.0.lock().expect(NEVER_POISONED)
-            && !is_stranger(group, backend)
-        {
-            kill_group(group);
-        }
+        let running = self.0.lock().expect(NEVER_POISONED);
+        let groups = running.debugged.iter().chain(&running.others);
+        groups.filter(|group| !is_stranger(**group, backend)).for_each(|group| kill_group(*group));
     }
 }
 
@@ -79,7 +90,7 @@ pub(crate) const NEVER_POISONED: &str = "no code panics while holding this lock"
 
 /// Whether the first program of a group is known to be in another session than the backend, so that we cannot have started it.
 ///
-/// A busy interface may not have heard yet that the debugged program has ended, and then a stranger can have its number. This makes
+/// A busy interface may not have heard yet that a group has ended, and then a stranger can have its number. This makes
 /// it less likely that we kill one. It does not prove that a group is ours: a stranger can be in our session, or gone while the rest
 /// of its group is still there.
 fn is_stranger(group: u32, backend: u32) -> bool {

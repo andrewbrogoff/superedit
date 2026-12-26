@@ -22,10 +22,11 @@ mod watch;
 pub use tools::find_tool;
 
 use language::Language;
-use protocol::{DebugRequest, Failure, Request, Response, ToBackend, ToUi, frame};
+use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
 use std::time::Duration;
@@ -86,6 +87,8 @@ fn write_messages(mut output: impl FnMut(&ToUi) -> io::Result<()>, messages: Rec
 struct Dispatcher {
     files: Worker,
     git: Worker,
+    /// Stops the last commit when set. Each commit has its own, so that a late stop never reaches the next one.
+    stop_commit: Arc<AtomicBool>,
     /// `None` tells the debugger that another folder is opened.
     debug: Sender<Option<(u64, PathBuf, DebugRequest)>>,
     language: Arc<Language>,
@@ -104,6 +107,7 @@ impl Dispatcher {
         Self {
             files: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
+            stop_commit: Arc::default(),
             debug,
             language: Arc::new(Language::start(&send)),
             watch: None,
@@ -134,6 +138,11 @@ impl Dispatcher {
                     Ok(saved)
                 });
             }
+            // The worker for Git is busy with the commit. The trust may be gone since that began.
+            Request::StopCommit => {
+                self.stop_commit.store(true, Relaxed);
+                self.files.run(id, || Ok(Response::Done));
+            }
             Request::Language { .. } | Request::Git(_) | Request::Debug(_) => self.tool_request(id, body),
         }
     }
@@ -149,13 +158,21 @@ impl Dispatcher {
     }
 
     /// Passes on a request that can make a tool run code from the folder, but only if the user trusts the folder.
-    fn tool_request(&self, id: u64, body: Request) {
+    fn tool_request(&mut self, id: u64, body: Request) {
         let Some(folder) = self.trusted_folder.clone() else {
             // The file worker answers, because sending from this thread could wait for the interface.
             return self.files.run(id, || Err(Failure::Untrusted));
         };
         match body {
-            Request::Git(request) => self.git.run(id, move || git::run(&folder, request)),
+            Request::Git(request) => {
+                if matches!(request, GitRequest::Commit { .. }) {
+                    self.stop_commit = Arc::default();
+                }
+                let (stop, send) = (Arc::clone(&self.stop_commit), self.send.clone());
+                // Sending fails only while the backend ends.
+                let tell = move |event| drop(send.send(ToUi::Event(event)));
+                self.git.run(id, move || git::run(&folder, request, &stop, &tell));
+            }
             Request::Debug(request) => self.debug.send(Some((id, folder, request))).expect(WORKER_CRASHED),
             Request::Language { at, ask } => {
                 if let Err(failure) = self.language.ask(id, at, ask) {
@@ -168,6 +185,8 @@ impl Dispatcher {
 
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
     fn stop(self) {
+        // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
+        self.stop_commit.store(true, Relaxed);
         self.language.stop();
     }
 }

@@ -12,8 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+process-wrap = { workspace = true, features = ["job-object", "process-group"] }
 protocol.workspace = true
 text.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 proptest = "1"
