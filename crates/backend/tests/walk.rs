@@ -115,16 +115,19 @@ fn a_walk_ends_at_100_000_files() {
     );
 }
 
-/// macOS allows no paths of this length.
-#[cfg(target_os = "linux")]
+/// Windows allows no such names.
+#[cfg(unix)]
 #[test]
 fn long_paths_come_in_small_messages_up_to_a_limit() {
-    // Each of these characters needs six bytes in a message.
-    let above = format!("{0}/{0}", "\u{1}".repeat(250));
-    let (news, more) = list_many("walk-long", 12_000, |number| format!("{above}/{}/{number}", number / 1000));
-    let sizes = news.into_iter().map(|event| serde_json::to_vec(&protocol::ToUi::Event(event)).unwrap().len());
-    let sizes: Vec<_> = sizes.collect();
-    assert!(sizes.iter().all(|size| *size <= 256 << 10), "{sizes:?}");
-    let total: usize = sizes.iter().sum();
-    assert!(more && (31 << 20..33 << 20).contains(&total), "{total} bytes");
+    // Each of the first characters needs six bytes in a message. With the comma, that makes 1 KiB for each path, so 255 of them fill
+    // the 255 KiB of a message, and 32,768 the 32 MiB of the whole list.
+    let above = "\u{1}".repeat(150);
+    let (news, more) = list_many("walk-long", 33_000, |number| format!("{above}/{:02}/{number:0117}", number / 1000));
+    let sizes = news.iter().map(|event| serde_json::to_vec(&protocol::ToUi::Event(event.clone())).unwrap().len());
+    assert!(sizes.max().unwrap() <= 256 << 10);
+    let paths = |event| if let Event::Paths { paths, .. } = event { paths.len() } else { 0 };
+    let counts: Vec<_> = news.into_iter().map(paths).filter(|count| *count > 0).collect();
+    let (last, full) = counts.split_last().unwrap();
+    assert!(full.iter().all(|count| *count == 255), "{counts:?}");
+    assert_eq!((255 * full.len() + last, more), (32_768, true));
 }
