@@ -61,21 +61,27 @@ fn only_files_that_can_be_opened_are_found() {
 /// A cloned repository can bring such a file as a link, and nobody has said yet that it can be trusted.
 #[cfg(unix)]
 #[test]
-fn rules_that_never_end_are_not_read() {
+fn rules_that_never_end_or_need_too_much_memory_are_not_read() {
     let folder = empty_folder("walk-endless");
     for name in ["pipe", "huge"] {
         fs::create_dir(folder.join(name)).unwrap();
         fs::write(folder.join(name).join("left out"), "").unwrap();
     }
     fs::write(folder.join("file"), "").unwrap();
-    fs::File::create(folder.join("huge/.gitignore")).unwrap().set_len(text::MAX_BYTES as u64 + 1).unwrap();
+    let rules = |count| format!("/left out\n{}", "#".repeat(count - "/left out\n".len()));
+    fs::write(folder.join("huge/.gitignore"), rules((256 << 10) + 1)).unwrap();
+    fs::create_dir(folder.join("long")).unwrap();
+    fs::write(folder.join("long/.gitignore"), rules(256 << 10)).unwrap();
+    fs::write(folder.join("long/left out"), "").unwrap();
     // Reading a pipe that nobody writes to waits for ever.
     let pipe = |path| assert!(process::Command::new("mkfifo").arg(path).status().unwrap().success());
     pipe(folder.join("pipe/.gitignore"));
     let (mut interface, _end) = Interface::with_backend();
-    assert_eq!(interface.list(&folder), (vec!["file".into()], false));
+    assert_eq!(interface.list(&folder), (vec!["file".into(), "long/.gitignore".into()], false));
+    // Without the first rules, those of the folders in it do not count either.
     pipe(folder.join(".gitignore"));
-    assert_eq!(interface.list(&folder), (vec!["file".into()], false));
+    let found = ["file", "long/.gitignore", "long/left out"].map(String::from).to_vec();
+    assert_eq!(interface.list(&folder), (found, false));
 }
 
 /// The open folder is another copy of a repository, and the file that says where the rest is can only be read once somebody writes it.

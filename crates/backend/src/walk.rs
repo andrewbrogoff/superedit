@@ -13,7 +13,6 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Weak};
 use std::thread;
-use text::MAX_BYTES;
 
 /// Nobody finds anything among more, and the interface keeps the whole list in memory.
 const MOST_FILES: usize = 100_000;
@@ -22,6 +21,9 @@ const MOST_BYTES: usize = 32 << 20;
 /// How many bytes of paths go into one message, which has at most 256 KiB. Other answers, such as that of a save, get their turn
 /// between two of them.
 const PART: usize = 255 << 10;
+
+/// The longest file with rules that is read, 256 KiB. The `ignore` crate needs about a thousand times as much memory for short ones.
+const MOST_RULES: u64 = 262_144;
 
 /// Keeps the walk going. Dropping it ends the walk, which then answers `Stale`.
 pub type Handle = Arc<()>;
@@ -103,21 +105,21 @@ fn walker(folder: PathBuf) -> ignore::Walk {
     builder.require_git(is_in_repository).parents(is_in_repository);
     // Names with a dot at the start count, and files named `.ignore` are not Git's.
     builder.hidden(false).ignore(false);
-    let has_rules = !folder.ancestors().any(has_endless_rules);
+    let has_rules = !folder.ancestors().any(has_too_many_rules);
     builder.git_ignore(has_rules).git_exclude(has_rules);
     builder.filter_entry(move |entry| {
         let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
         !is_ignored(&folder, entry.path())
-            && !(is_folder && (is_another_copy(entry.path()) || has_endless_rules(entry.path())))
+            && !(is_folder && (is_another_copy(entry.path()) || has_too_many_rules(entry.path())))
     });
     builder.build()
 }
 
-/// Whether reading the rules of this folder might never end. The `ignore` crate reads whatever is there, and a cloned repository can bring
-/// a `.gitignore` that is a link to `/dev/zero`, or that is many gigabytes long.
-fn has_endless_rules(folder: &Path) -> bool {
+/// Whether the rules of this folder could use up the memory, or reading them might never end. The `ignore` crate reads whatever is there,
+/// and a cloned repository can bring a `.gitignore` that is millions of lines long, or a link to `/dev/zero`.
+fn has_too_many_rules(folder: &Path) -> bool {
     [".gitignore", ".git", ".git/info/exclude"].iter().any(|name| {
-        let ends = |info: &Metadata| info.is_file() && (0..=MAX_BYTES as u64).contains(&info.len());
+        let ends = |info: &Metadata| info.is_file() && (0..=MOST_RULES).contains(&info.len());
         fs::metadata(folder.join(name)).is_ok_and(|info| !info.is_dir() && !ends(&info))
     })
 }
