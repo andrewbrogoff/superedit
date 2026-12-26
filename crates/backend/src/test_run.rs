@@ -1,4 +1,5 @@
-//! Runs all tests of the project, with the tool that its language has for that. What the tests print is passed on as it comes.
+//! Runs the tests of the project, with the tool that its language has for that: all of them, or with pytest also a part. What the tests
+//! print is passed on as it comes.
 //!
 //! Pytest and Node give their results to `test_report`. For Cargo `cargo_tests` reads them from the output.
 //! Each tool can exit with 0 when no test ran.
@@ -8,9 +9,11 @@ use crate::environment::{self, Chosen, Environment, PYTHON};
 use crate::test_report::TestReport;
 use crate::tools::{find_on_path, find_or_explain};
 use git::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
-use protocol::{Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, ToUi, ToolCommand, Variables};
+use protocol::{
+    Event, Failure, TestNews, TestOutcome, TestResult, TestRunner, TestScope, ToUi, ToolCommand, Variables,
+};
 use std::io::{BufReader, Read};
-use std::path::Path;
+use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -21,6 +24,9 @@ use std::{env, slice};
 
 /// How long results are collected before they are passed on. The window is drawn again each time.
 const PAUSE: Duration = Duration::from_millis(60);
+
+/// Our plugin for pytest takes the middle out of longer names. All others fit into a command on every system.
+const LONGEST_NAME: usize = 1000;
 
 /// The tests and all that they have started. Dropping it ends that, and waits until it is told.
 pub struct TestRun {
@@ -35,11 +41,12 @@ impl TestRun {
     pub fn start(
         folder: &Path,
         runner: TestRunner,
+        scope: &TestScope,
         chosen: &Chosen,
         cancelled: &dyn Fn() -> bool,
         send: &SyncSender<ToUi>,
     ) -> Result<(Self, String), Failure> {
-        let (mut tool, variables) = find_runner(folder, runner, chosen)?;
+        let (mut tool, variables) = find_runner(folder, runner, scope, chosen)?;
         let reporter = if runner == TestRunner::Node {
             let reporter = environment::node_reporter(folder, &tool, cancelled, &|event| tell(send, event));
             tool.args.push("--test".into());
@@ -139,7 +146,15 @@ impl Drop for TestRun {
 }
 
 /// The command before any options for Node, and what it gets besides the variables of superedit itself.
-fn find_runner(folder: &Path, runner: TestRunner, chosen: &Chosen) -> Result<(ToolCommand, Variables), Failure> {
+fn find_runner(
+    folder: &Path,
+    runner: TestRunner,
+    scope: &TestScope,
+    chosen: &Chosen,
+) -> Result<(ToolCommand, Variables), Failure> {
+    if runner != TestRunner::Pytest && *scope != TestScope::All {
+        return Err(Failure::Failed("only pytest can run a part of the tests so far".into()));
+    }
     let (mut tool, args, variables): (_, &[&str], _) = match runner {
         TestRunner::Cargo => {
             let hint = "It comes with Rust, see https://rustup.rs";
@@ -159,11 +174,46 @@ fn find_runner(folder: &Path, runner: TestRunner, chosen: &Chosen) -> Result<(To
             let Environment { interpreter, variables, .. } = environment::python(folder, chosen)?;
             // The user's setting for Python is about the debugger, and names a whole command for that.
             let program = interpreter.map_or_else(|| find_on_path(PYTHON), Ok)?;
-            (ToolCommand { program, args: Vec::new() }, &["-m", "pytest"], variables)
+            let args = ["-m", "pytest"].into_iter().map(String::from).chain(selection(folder, scope)?).collect();
+            (ToolCommand { program, args }, &[], variables)
         }
     };
     tool.args.extend(args.iter().map(|arg| String::from(*arg)));
     Ok((tool, variables))
+}
+
+/// How pytest is told to run only a part of the tests, such as `./tests/test_prices.py::test_total`. `None` stands for all of them.
+fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure> {
+    let (path, name) = match scope {
+        TestScope::All => return is_read_well(folder).map(|()| None),
+        TestScope::File(path) => (path, None),
+        TestScope::Named { path, name } => (path, Some(name)),
+    };
+    let is_below = |inside: &&Path| inside.components().all(|part| matches!(part, Component::Normal(_)));
+    let Some(inside) = Path::new(path).strip_prefix(folder).ok().filter(is_below) else {
+        return Err(Failure::Failed(format!("{path} is not in the open folder")));
+    };
+    is_read_well(inside)?;
+    if name.is_some_and(|name| name.chars().count() > LONGEST_NAME) {
+        return Err(Failure::Failed("the name of this test is too long to run it alone. Run its file".into()));
+    }
+    // With the dot, a name that starts with `-` is no option.
+    let mut selection = Path::new(".").join(inside).display().to_string();
+    if let Some(name) = name {
+        selection += "::";
+        selection += name;
+    }
+    Ok(Some(selection))
+}
+
+/// For pytest, a `[` in a path begins the parameters of a test. So instead of the tests in `tests[one]`, some versions run those in `tests`.
+/// Without a path of ours, pytest takes the one of the open folder.
+fn is_read_well(path: &Path) -> Result<(), Failure> {
+    let path = path.display().to_string();
+    if path.contains('[') {
+        return Err(Failure::Failed(format!("pytest cannot read the [ in {path} and could run other tests")));
+    }
+    Ok(())
 }
 
 fn tell(send: &SyncSender<ToUi>, event: Event) {

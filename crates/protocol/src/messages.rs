@@ -789,8 +789,8 @@ pub enum DebugRequest {
     /// Start a program under the debugger. Answered with `Done` once it runs. Refused while another one runs, so to start it again,
     /// send `Stop` first. Nobody has to wait for the answer to that.
     Launch(Launch),
-    /// Run all tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
-    RunTests(TestRunner),
+    /// Run tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
+    RunTests(TestRunner, TestScope),
     /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
     Breakpoints {
         /// The file's path.
@@ -835,6 +835,22 @@ pub enum TestRunner {
     Node,
 }
 
+/// Which tests are to run. A part of them can only be run with pytest so far.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestScope {
+    /// Those that the tool finds in the open folder by itself.
+    All,
+    /// Those of a file, which is its path.
+    File(String),
+    /// What has a name in a file: a class, a test with all its cases, or one of the cases.
+    Named {
+        /// The path of the file.
+        path: String,
+        /// The name as in [`TestResult::name`].
+        name: String,
+    },
+}
+
 /// What a tool tells about the tests that it runs. If it tells nothing, nobody knows how many ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestNews {
@@ -853,7 +869,7 @@ pub enum TestNews {
 pub struct TestResult {
     /// What it belongs to: the path of a file, or a package and its target.
     pub group: String,
-    /// Its name in there. It is empty if this is about the whole group.
+    /// Its name in there. It is empty if this is about the whole group. A name of more than 1000 characters has lost its middle.
     pub name: String,
     /// How it ended.
     pub outcome: TestOutcome,

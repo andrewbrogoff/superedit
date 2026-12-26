@@ -270,7 +270,8 @@ impl Workspace {
         let started = Started { files, at: SystemTime::now() };
         let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| !is_debugged) {
             tests.files = started;
-            DebugRequest::RunTests(tests.runner)
+            tests.changed.clear();
+            DebugRequest::RunTests(tests.runner, tests.scope.clone())
         } else {
             self.debugger.started = started;
             DebugRequest::Launch(Launch {

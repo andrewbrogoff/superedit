@@ -5,6 +5,7 @@ use futures::{SinkExt, channel::mpsc, executor::block_on};
 use gpui::{ScrollDelta, ScrollEvent, point, px};
 use protocol::{Outbox, frame};
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
@@ -431,6 +432,33 @@ fn check_link_after_move(config: &str) {
     story.screen.press("ctrl-f4").click("tree:src").press("shift-f6").type_text("other/moved").press("enter");
     story.sees("tree:moved");
     assert_eq!(story.read("other/moved/link"), "same");
+    story.end();
+}
+
+/// One test from its sign, then another one with all its cases, and from the list only the case that has failed.
+#[test]
+fn a_part_of_the_tests_runs_with_pytest() {
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    if !Command::new(python).args(["-c", "import pytest"]).output().unwrap().status.success() {
+        return; // Not everybody has it.
+    }
+    let folder = empty_folder("python");
+    let code = "import pytest\n\n@pytest.mark.parametrize('count', ['a b', 'c'])\ndef test_total(count):\n    \
+        assert ' ' in count\n\ndef test_other():\n    pass\n";
+    fs::write(folder.join("test_prices.py"), code).unwrap();
+    let mut story = Story::open(folder, empty_folder("state"), "Trust");
+    story.sees("tree:test_prices.py").screen.double_click("tree:test_prices.py");
+    story.sees("button:Run test_other").screen.click("button:Run test_other");
+    story.sees("button:test_other: passed. Run again").sees("tick before all");
+    assert!(story.screen.sees("chosen test:test_other") && story.screen.sees("button:Run test_total"));
+
+    story.screen.press("down down down down ctrl-shift-f10");
+    story.sees("button:test_total: 1 failed, 1 passed. Run again");
+    story.until("the end", |screen| !screen.sees("why:Running, 2 of 2: 1 failed, 1 passed · test_total"));
+    // The failed one comes first in its file.
+    story.screen.press("alt-4 down down ctrl-shift-f10");
+    story.sees("chosen test:test_total[c]").sees("button:test_total: failed. Run again");
+    assert!(story.screen.sees("button:Run test_other"), "only what ran has a result");
     story.end();
 }
 

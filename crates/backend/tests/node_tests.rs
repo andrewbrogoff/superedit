@@ -2,13 +2,13 @@
 
 mod support;
 
-use protocol::{DebugRequest, Event, Request, Response, TestNews, TestOutcome::*, TestResult, TestRunner};
+use protocol::{DebugRequest, Event, Request, Response, TestNews, TestOutcome::*, TestResult, TestRunner, TestScope};
 use std::fs;
 use std::process::Command;
 use support::{Interface, empty_folder, text_of};
 
 fn start(interface: &mut Interface) {
-    let answer = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node))).unwrap();
+    let answer = interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Node, TestScope::All))).unwrap();
     assert!(
         matches!(answer, Response::TestsStarted { command } if command.ends_with("node --test") || command.ends_with("node.exe --test"))
     );

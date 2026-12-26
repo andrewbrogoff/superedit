@@ -53,6 +53,7 @@ mod terminal_input;
 mod terminals;
 mod test_results;
 mod test_run;
+mod test_signs;
 mod themes;
 mod title_bar;
 mod tools;

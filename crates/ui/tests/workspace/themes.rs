@@ -782,6 +782,7 @@ fn a_line_number_looks_like_what_its_line_is() {
             glyphs.retain(|glyph| glyph.place.x > px(220.0) && glyph.place.y > px(BAR + 36.0));
             let text = glyphs.iter().find(|glyph| glyph.character == 'd').unwrap().place;
             glyphs.retain(|glyph| glyph.place.x < text.x && glyph.place.y >= text.y);
+            assert!(text.x - glyphs[0].place.x > px(20.0), "there is room for the marks of changed lines");
             glyphs
         };
         // The debugger has no code for the first one. The program is paused at the second, and the caret is in the first.

@@ -512,7 +512,7 @@ fn outermost<'tree>(tree: &'tree Tree, part: Range<usize>, kind: &str) -> Vec<No
 /// Returns the text of a node, for the rules that look at it, such as "a name in capitals is a constant".
 ///
 /// A node can be as long as the document. A thousand bytes are enough for every rule, and copying more would slow down drawing.
-fn start_of(buffer: &Buffer, node: Range<usize>) -> String {
+pub(crate) fn start_of(buffer: &Buffer, node: Range<usize>) -> String {
     let end = node.end.min(node.start.saturating_add(1000));
     // If that is inside a character, the text is left out: the node is far too long for a rule, or about to be read again.
     buffer.slice(node.start..end).unwrap_or_default()
