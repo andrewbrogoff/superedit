@@ -695,6 +695,8 @@ fn quick_typing_with_a_thousand_carets_comes_out_as_it_was_typed() {
         check(language, "delta = f(", "now(\")\")", " - MAX_REQUEST_TIMEOUT)");
     }
     check(Python, "f(\n    other_argument,\n    ", "now()", ")");
+    // The closing one is there already, as after a deleted name. The braces show that it belongs to nothing else.
+    check(Rust, "{ ", "f(", ") }");
     // The comment ends before the next line, which no caret is in.
     check(Rust, "f(", "g()", " // (a)\n)");
 }
