@@ -281,6 +281,9 @@ impl Session {
                 if document.reported.is_some() {
                     document.reported = Some(snapshot.version);
                     self.change_problems(&address, |_| {});
+                } else if document.checked {
+                    // A push without a version may have arrived between calls. The server need not send it again.
+                    self.unchecked(&address);
                 } else if self.reports_when_asked && !document.asked {
                     self.ask_for_problems(address);
                 }
@@ -514,11 +517,12 @@ impl Session {
             let address = address::to_path(&published.uri, HERE).and_then(|path| address::from_path(&path, HERE));
             if let Some(address) = address {
                 if self.agent {
-                    let Some(document) = self.documents.get(&address) else { return Ok(()) };
+                    let Some(document) = self.documents.get_mut(&address) else { return Ok(()) };
                     // A build may finish long after its text has changed. Only join pushes for this exact version.
                     if published.version != Some(document.number) {
                         if !self.reports_when_asked && published.version.is_none() {
-                            self.unchecked(&address, document);
+                            document.checked = true;
+                            self.unchecked(&address);
                         }
                         return Ok(());
                     }
@@ -849,6 +853,9 @@ impl Session {
             self.refuse(question.id);
         }
         self.clear_problems();
+        if self.agent {
+            reason.push_str("\nAsk again.");
+        }
         self.show_state(ToolState::Stopped { last_error: reason });
     }
 
@@ -895,7 +902,7 @@ impl Session {
             }
             self.change_problems(&address, |problems| problems.asked = found);
         } else if self.agent && !ask_again && !loading {
-            self.unchecked(&address, &self.documents[&address]);
+            self.unchecked(&address);
         }
         if ask_again {
             self.ask_for_problems(address);
@@ -903,7 +910,8 @@ impl Session {
         Ok(())
     }
 
-    fn unchecked(&self, address: &str, document: &Document) {
+    fn unchecked(&self, address: &str) {
+        let document = &self.documents[address];
         let tool = self.server.name().into();
         let (path, version) = (document.path.clone(), document.version);
         let items = self.problems.get(address).map(|problems| problems.sent.clone()).unwrap_or_default();

@@ -351,7 +351,29 @@ fn loading_goes_on_after_the_first_call_and_unversioned_reports_are_unchecked() 
     agent.check(3);
     server.until("textDocument/didOpen");
     drop(server);
-    assert!(agent.next().to_string().contains("stopped"));
+    let answer = agent.next().to_string();
+    assert!(answer.contains("stopped") && answer.contains("Ask again."), "{answer}");
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn a_late_unversioned_report_ends_the_wait_on_retry() {
+    let project = Project::trusted("late-unversioned");
+    let (mut agent, mut server) = Server::start(&project);
+    assert!(agent.next().to_string().contains("Still loading"));
+    let mut document = server.open();
+    document["version"] = Value::Null;
+    server.report(&document, "unconfirmed");
+    // The reply proves that the session saw the report before the retry.
+    server.send(json!({"id":77,"method":"window/workDoneProgress/create","params":{"token":"done"}}));
+    let reply: Value = content_length::read_frame(&mut server.0).unwrap().unwrap();
+    assert_eq!(reply["id"], 77);
+    agent.check(2);
+    let answer = agent.answers.recv_timeout(Duration::from_secs(15)).unwrap().to_string();
+    assert!(
+        answer.contains("unchecked") && !answer.contains("Still loading") && !answer.contains("unconfirmed"),
+        "{answer}"
+    );
     assert!(agent.end().is_empty());
 }
 
