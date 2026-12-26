@@ -17,8 +17,8 @@ use alacritty_terminal::term::{
 };
 pub use alacritty_terminal::vte::ansi::CursorShape;
 use alacritty_terminal::vte::ansi::{
-    Attr, CharsetIndex, ClearMode, Color, CursorStyle, Handler, LineClearMode, Mode, PrivateMode, Processor, Rgb,
-    StandardCharset, TabulationClearMode,
+    Attr, CharsetIndex, ClearMode, Color, CursorStyle, Handler, LineClearMode, Mode, NamedPrivateMode, PrivateMode,
+    Processor, Rgb, StandardCharset, TabulationClearMode,
 };
 use protocol::TerminalSize;
 use std::cell::RefCell;
@@ -40,8 +40,15 @@ const MOST_STRING: usize = 4 << 10;
 /// Bytes of answers to one piece of output. No real program asks for that much at once.
 const MOST_ANSWERS: usize = 64 << 10;
 
-/// Marks the blank cells that a tab has passed after its first one, where nobody can see it.
+/// How many rows above the screen are compared to see whether a selection still has its text.
+const MOST_COMPARED: i32 = 100;
+
+/// Marks the blank cells that a tab has passed after its first one. This is the flag of italics, because superedit draws none. Whoever draws them needs another
+/// mark for these cells.
 const PASSED: Flags = Flags::ITALIC;
+
+/// Each change of it lets all rows scroll again.
+const COLUMN_MODE: PrivateMode = PrivateMode::Named(NamedPrivateMode::ColumnMode);
 
 /// How long a program may keep a half-finished picture from the user.
 const LONGEST_UPDATE: Duration = Duration::from_millis(150);
@@ -306,16 +313,17 @@ impl Screen {
         Some(self.grid.text(range.start, range.end)).filter(|text| !text.is_empty())
     }
 
-    /// alacritty_terminal moves a selection with its text, but would also keep it where another text comes, or a part is gone. Only the rows that the program can
-    /// reach are compared, because there can be very many others.
+    /// alacritty_terminal moves a selection with its text, but would also keep it where another text comes, or a part is gone. Only some of the older rows are
+    /// compared, because there can be very many, and no program changes them.
     fn watch_selection(&mut self, change: impl FnOnce(&mut Self)) {
-        let reached = |range: SelectionRange| range.start.max(Point::new(Line(0), Column(0)));
+        let reached = |range: SelectionRange| range.start.max(Point::new(Line(-MOST_COMPARED), Column(0)));
         let before = self.grid.selection().map(|range| (range, self.grid.text(reached(range), range.end)));
-        let selection = self.grid.term.selection.clone();
+        let (selection, is_second) = (self.grid.term.selection.clone(), self.mode().contains(TermMode::ALT_SCREEN));
         change(self);
         let Some((old, text)) = before else { return };
         // It drops one also if only the width has changed, or what is behind it in its row.
-        if self.grid.term.selection.is_none() && old.start.line >= Line(0) {
+        let is_same_screen = self.mode().contains(TermMode::ALT_SCREEN) == is_second;
+        if self.grid.term.selection.is_none() && is_same_screen && old.start.line >= Line(-MOST_COMPARED) {
             self.grid.term.selection = selection;
         }
         let stays = self.grid.selection().is_some_and(|new| {
@@ -673,6 +681,16 @@ impl Handler for Limited {
         }
     }
 
+    fn set_private_mode(&mut self, mode: PrivateMode) {
+        self.term.set_private_mode(mode);
+        self.keeps_first &= mode != COLUMN_MODE;
+    }
+
+    fn unset_private_mode(&mut self, mode: PrivateMode) {
+        self.term.unset_private_mode(mode);
+        self.keeps_first &= mode != COLUMN_MODE;
+    }
+
     /// alacritty_terminal leaves the sign of a tab only in its first cell. If the width changes, nobody could tell the others from blanks that were printed.
     fn put_tab(&mut self, count: u16) {
         let Point { line, column: Column(first) } = self.term.grid().cursor.point;
@@ -730,7 +748,7 @@ impl Handler for Limited {
         terminal_attribute(attribute: Attr), set_color(number: usize, colour: Rgb), reset_color(number: usize),
         set_active_charset(index: CharsetIndex), configure_charset(index: CharsetIndex, charset: StandardCharset),
         set_mode(mode: Mode), unset_mode(mode: Mode), report_mode(mode: Mode),
-        set_private_mode(mode: PrivateMode), unset_private_mode(mode: PrivateMode), report_private_mode(mode: PrivateMode),
+        report_private_mode(mode: PrivateMode),
         set_keypad_application_mode(), unset_keypad_application_mode(), decaln(),
         identify_terminal(intermediate: Option<char>), device_status(number: usize), text_area_size_chars()
     }

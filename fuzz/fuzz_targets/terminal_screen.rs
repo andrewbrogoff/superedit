@@ -25,6 +25,8 @@ enum Step<'a> {
     Print(&'a [u8]),
     /// A control sequence, which random bytes hardly ever are.
     Control(u16, u8, u8),
+    /// Switches a mode that the screen has, and whether it is on.
+    Mode(u8, bool),
     /// The rows that scroll, from the first to the last, and how many are printed there. Random numbers would hardly ever fit the screen.
     Region(u8, u8, u8),
     Resize(u16, u16, u16, u16),
@@ -81,6 +83,10 @@ fn take(step: &Step, screen: &mut Screen, most: usize) {
         Step::Control(one, two, letter) => {
             let control = format!("\x1b[{one};{two}{}", char::from(b'@' + letter % 64));
             control.as_bytes().chunks(most).for_each(|piece| screen.print(piece));
+        }
+        Step::Mode(number, is_on) => {
+            let mode = [3, 6, 7, 25, 47, 1047, 1049, 2026][usize::from(number % 8)];
+            screen.print(format!("\x1b[?{mode}{}", if is_on { 'h' } else { 'l' }).as_bytes());
         }
         Step::Region(first, last, lines) => {
             let (first, last) = (first % 12, last % 12);

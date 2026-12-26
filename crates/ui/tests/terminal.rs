@@ -94,7 +94,7 @@ fn output() -> impl Strategy<Value = String> {
         (0..30_u32, 0..30_u32, select(numbered.chars().collect::<Vec<_>>()))
             .prop_map(|(one, two, letter)| format!("\x1b[{one};{two}{letter}")),
         (1..6, 1..6).prop_map(|(top, bottom)| format!("\x1b[{top};{bottom}r")),
-        (select(vec!["", "?"]), select(vec![1, 4, 6, 7, 20, 25, 1047, 1049, 2004]), select(vec!["h", "l", "$p"]))
+        (select(vec!["", "?"]), select(vec![1, 3, 4, 6, 7, 20, 25, 1047, 1049, 2004]), select(vec!["h", "l", "$p"]))
             .prop_map(|(mark, mode, change)| format!("\x1b[{mark}{mode}{change}")),
     ]
 }
@@ -727,8 +727,15 @@ fn older_rows_stay_in_view_also_if_only_lower_ones_scroll() {
         assert_eq!(rows(&screen.picture())[0], before, "{output:?}");
         screen.picture().back
     };
-    for output in ["\x1b[2;5r\x1b[5;1H\n", "\x1b[5;20Hab", "\x1b[5;20Ha\t", "\x1bE", "\x1b[2S", "\x1b[4;2r\x1b[5;1H\n"]
-    {
+    for output in [
+        "\x1b[2;5r\x1b[5;1H\n",
+        "\x1b[5;20Hab",
+        "\x1b[5;20Ha\t",
+        "\x1bE",
+        "\x1b[2S",
+        "\x1b[4;2r\x1b[5;1H\n",
+        "\x1b[?25l\x1b[5;1H\n",
+    ] {
         assert_eq!(back(&mut screen, output), 1, "no row becomes an older one after {output:?}");
     }
     screen.resize(TerminalSize { cell_width: 9, ..SIZE });
@@ -737,6 +744,10 @@ fn older_rows_stay_in_view_also_if_only_lower_ones_scroll() {
     assert_eq!(back(&mut screen, "\x1b[6;1H\n"), 2, "another size lets all rows scroll");
     assert_eq!(back(&mut screen, "\x1b[3;1H\x1b[M"), 1);
     assert_eq!(back(&mut screen, "\x1b[H\x1b[M"), 2);
+    for output in ["\x1b[?3h\x1b[6;1H\n", "\x1b[?3l\x1b[6;1H\n"] {
+        screen.print(b"\x1b[2;5r");
+        assert_eq!(back(&mut screen, output), 2, "a program that asks for another width gets all rows");
+    }
     screen.print(b"\x1b[2;5r\x1bc0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6");
     assert_eq!(back(&mut screen, "\n"), 2, "and so does a reset");
 }
@@ -823,6 +834,30 @@ fn a_selection_stays_while_others_are_printed_and_goes_with_its_text() {
     }
     screen.print("\r\n".repeat(1_000_000 / 20).as_bytes());
     assert_eq!(screen.selected_text(), None, "it is forgotten");
+
+    let mut screen = screen_with("one\r\ntwo\r\n3\r\n4\r\n5\r\n6");
+    screen.scroll(Scroll::Top);
+    screen.select(1, at(0, 0));
+    screen.extend_selection(at(1, 3));
+    screen.print(b"\x1b[1;4H!\x1b[K");
+    assert_eq!(screen.selected_text(), Some("one\ntwo".into()), "older and newer rows together");
+    screen.resize(sized(19, 5));
+    assert_eq!(screen.selected_text(), Some("one\ntwo".into()), "with another width, too");
+    screen.resize(sized(2, 5));
+    assert_eq!(screen.selected_text(), None, "the rows are others now");
+
+    // Whether it begins just above the screen, or too far for a look.
+    for rows in [6, 200] {
+        let mut screen = screen_with("0123456789abcdefghij\r\n".to_string() + &"x\r\n".repeat(rows));
+        select_all(&mut screen);
+        screen.resize(sized(10, 5));
+        assert_eq!(screen.selected_text(), None, "the first row is two now, {rows}");
+    }
+
+    let mut screen = screen_with("hello");
+    screen.select(2, at(0, 0));
+    screen.print(b"\x1b[?1049h\x1b[Hhello");
+    assert_eq!(screen.selected_text(), None, "the second screen has another text, even with the same letters");
 
     let mut screen = screen_with("one");
     screen.select(2, at(0, 0));

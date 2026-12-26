@@ -59,7 +59,7 @@ pub(crate) struct TerminalPanel {
     size: TerminalSize,
     /// Where the cells are, and what the mouse does there.
     grid: drawing::Grid,
-    drag: Option<mouse::Drag>,
+    pub drag: Option<mouse::Drag>,
     /// The part of a row that the wheel has turned, but that is too little to scroll.
     unscrolled: f32,
     /// Those that the terminals know.
@@ -184,7 +184,6 @@ impl Workspace {
     fn show_terminal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_place_below(window, cx);
         self.terminals.active = index;
-        self.terminals.drag = None;
         self.terminals.is_shown = true;
         // Nobody took its pictures while it was hidden, so the one that waits is old. Once it is taken, a new one is made, and is there when the window is drawn.
         self.terminals.tabs[index].terminal.picture();

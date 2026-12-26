@@ -15,7 +15,7 @@ use gpui::{
 use std::mem::replace;
 
 /// The left button is down.
-pub(super) struct Drag {
+pub(crate) struct Drag {
     held: Held,
     pointer: Point<Pixels>,
     /// Scrolls while the mouse is beyond the edge, where no events come if it stays still. It ends with the drag.
