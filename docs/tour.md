@@ -179,7 +179,8 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 1. Ctrl+F calls `open_find` in [`find`](../crates/ui/src/find.rs), which shows the bar. `searched_editor` says what is searched: the document in front, or what a program has printed.
 2. Each edit of the field changes the `Query`, and `search` starts a thread that copies the text and searches it. A search for something else takes the place of the last one.
    In [`search`](../crates/text/src/search.rs), `Pattern` looks at each line by itself.
-3. If the text was edited in the meantime, `search_has_ended` moves all that was found along with the edits, which are in `found_since`.
+3. If the text was edited in the meantime, `search_has_ended` moves all that was found along with the edits, which are in `found_since`. If one of them
+   touches the line of the match to go to, it searches again. Steps that the user asked for in the meantime are the next search.
    The first matches become `found` in the `Editor`, and `drawing` gives them a background.
    If the user has done nothing since, the match that they wanted to go to is selected.
 4. If the text changes, the marks move along at first. The next drawing calls `keep_searching`, which sees that the text is another one and searches again, but only once

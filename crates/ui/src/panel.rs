@@ -159,7 +159,7 @@ impl Workspace {
         div()
             .debug_selector(|| "lower panel".into())
             .relative()
-            .h(height_within_limits(self.lower_height, window))
+            .flex_basis(height_within_limits(self.lower_height, window))
             .min_h(LEAST_HEIGHT) // It gets lower if the bar that finds text needs the room.
             .flex()
             .flex_col()

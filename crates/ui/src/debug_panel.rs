@@ -25,6 +25,8 @@ use std::ops::Range;
 
 /// In a window this wide, there is room for the output beside everything else.
 const WIDE: Pixels = px(900.0);
+/// A line of the output, and the space above it.
+const LEAST_OUTPUT: Pixels = px(26.0);
 
 const LINE: Pixels = px(24.0);
 const INDENT: f32 = 14.0;
@@ -206,7 +208,7 @@ impl Workspace {
             self.end_selecting(cx);
         }
         let border = rgb(theme(cx).border);
-        let lists = div().flex_1().min_h_0().flex().when(has_lists, |lists| {
+        let lists = div().flex_1().flex().when(has_lists, |lists| {
             let stack = div()
                 .w(gpui::relative(if is_wide { 0.24 } else { 0.36 }))
                 .min_w(px(140.0))
@@ -216,14 +218,14 @@ impl Workspace {
             let stack = stack.border_color(border).child(self.render_stack(cx));
             lists.child(stack).child(self.render_variables(cx))
         });
-        let printed = div().flex_1().min_h_0().child(self.debug_panel.printout.clone());
+        let printed = div().flex_1().min_h(LEAST_OUTPUT).child(self.debug_panel.printout.clone());
         let printout =
             div().h_full().min_w_0().flex().flex_col().children(self.render_find(true, window, cx)).child(printed);
         let printout = printout.on_action(cx.listener(Self::leave_find));
         let printout =
             if has_lists { printout.w(gpui::relative(0.36)).flex_none().border_l_1() } else { printout.flex_1() };
         let lists = lists.when(has_output, |lists| lists.child(printout.border_color(border)));
-        let content = div().flex_1().min_h_0().flex().flex_col().child(self.render_notes(cx)).child(lists);
+        let content = div().flex_1().flex().flex_col().child(self.render_notes(cx)).child(lists);
         let other = if has_lists { "Show output" } else { "Show variables" };
         let toggle = (is_paused && !is_wide).then(|| {
             button("output or variables", other, cx).on_click(cx.listener(|workspace, _, _, cx| {
@@ -232,7 +234,9 @@ impl Workspace {
             }))
         });
         let title = self.render_debug_title(cx).children(toggle);
+        let is_searched = self.find.is_shown_in_printout();
         self.render_lower_panel(title, content, window, cx)
+            .when(is_searched, |panel| panel.min_h_auto()) // The bar and a line of the output must fit in.
             .key_context(keys::DEBUG)
             .track_focus(&self.debug_panel.focus)
             .on_action(cx.listener(Self::hide_debug_panel))

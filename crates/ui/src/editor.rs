@@ -74,8 +74,9 @@ pub struct Editor {
     pub(crate) marks: Vec<Mark>,
     /// The places with the text that the user looks for, from top to bottom.
     pub(crate) found: Vec<Range<usize>>,
-    /// The edits since the running search has copied the text. `None` without one, or if there were too many.
-    pub(crate) found_since: Option<Vec<Vec<Edit>>>,
+    /// The edits since the running search has copied the text, one after the other: what each took away, and the length of what it put
+    /// there. `None` without a search, or if there were too many.
+    pub(crate) found_since: Option<Vec<(Range<usize>, usize)>>,
     pub(crate) breakpoints: Vec<Breakpoint>,
     pub(crate) earlier: Earlier,
     /// The state of the text that the debugged program was started with, see [`Buffer::state`].

@@ -2,7 +2,7 @@
 
 use crate::fake::{Fake, Repo, path};
 use crate::screen::{Screen, empty_folder, on_this_system};
-use gpui::{ClipboardItem, Keystroke, Modifiers, ScrollDelta, ScrollEvent, point, px, size};
+use gpui::{ClipboardItem, Keystroke, Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
 use proptest::prelude::*;
 use protocol::{Diagnostic, Event, Location, Response, Severity};
 use std::ops::Range;
@@ -88,6 +88,14 @@ fn a_held_key_goes_on_although_it_comes_again_before_the_search_has_ended() {
     assert_ne!(selected(&screen), 0..3);
 }
 
+/// Otherwise the selection would run on for long after the key is let go.
+#[test]
+fn only_ten_steps_wait_for_a_slow_search() {
+    let (_fake, mut screen) = open(&"one ".repeat(20));
+    screen.press("ctrl-f").type_text("one").press(&["f3"; 15].join(" "));
+    assert_eq!(selected(&screen), 44..47);
+}
+
 /// All keys come before the first search has ended.
 #[test]
 fn quick_keys_do_what_slow_ones_do() {
@@ -95,7 +103,8 @@ fn quick_keys_do_what_slow_ones_do() {
         ("o n e", 8..11),
         ("o n e enter", 18..21),
         ("o n e shift-enter", 0..3),
-        ("o n e shift-enter shift-enter", 0..3),
+        ("o n e shift-enter shift-enter", 24..27),
+        ("o n e enter enter enter", 0..3),
         ("t shift-enter", 4..5),
         ("o n e enter shift-enter", 8..11),
     ] {
@@ -106,6 +115,30 @@ fn quick_keys_do_what_slow_ones_do() {
     let (_fake, mut screen) = open(WORDS);
     screen.press("ctrl-f").type_text("one").press("f3").press("f3 shift-f3");
     assert_eq!(selected(&screen), 8..11);
+    screen.click_twice_at_once("button:Next match");
+    assert_eq!(selected(&screen), 24..27);
+}
+
+/// The step was on its way to a match that is none any more.
+#[test]
+fn a_step_never_ends_at_something_else_than_a_match() {
+    for _ in 0..10 {
+        let (fake, mut screen) = open("one one one\n");
+        screen.press("ctrl-f").type_text("one");
+        fake.write("a.py", Some("one oXe one\n"));
+        fake.look_for_changes();
+        while fake.tell(false) {}
+        screen.cx.run_until_parked();
+        fake.take_messages();
+        while fake.do_file_work() {}
+        while fake.tell(true) {}
+        // The new text is on its way now.
+        let key = Keystroke::parse(on_this_system("f3").leak()).unwrap();
+        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+        screen.cx.run_until_parked();
+        assert_eq!((screen.text().as_str(), selected(&screen)), ("one oXe one\n", 8..11));
+        says(&mut screen, "2 of 2");
+    }
 }
 
 #[test]
@@ -316,6 +349,9 @@ fn undo_after_replacing_everything_takes_that_back() {
     screen.shows("1 two\n1 three\n1\nst1\n").press("ctrl-z").shows(WORDS);
     screen.press("ctrl-r tab tab tab tab tab tab tab tab tab").press_button();
     screen.shows("1 two\n1 three\n1\nst1\n").press("ctrl-z").shows(WORDS);
+    // Typing goes on behind the first of them, which was selected, and does not replace it.
+    screen.press("ctrl-home ctrl-r").type_text("one").click("button:Replace all").type_text("x");
+    screen.shows("1x two\n1 three\n1\nst1\n").press("ctrl-z ctrl-z").shows(WORDS);
     // Nothing was replaced, so the user goes on in the bar.
     screen.press("ctrl-f").type_text("no").press("ctrl-r").click("button:Replace all").type_text("t");
     assert!(screen.sees("Find:t"));
@@ -349,6 +385,20 @@ fn nothing_happens_any_more_if_the_user_has_gone_on() {
         screen.shows("at cat\n");
         says(&mut screen, "1 match. Nothing was replaced, because the text or the selection has changed");
     }
+    // One of two carets goes away.
+    screen.press("ctrl-home").type_text("c").press("ctrl-home alt-j alt-j");
+    screen.click_and_press("button:Replace all", "escape");
+    screen.shows("cat cat\n");
+}
+
+/// The user has gone on, so the keyboard stays where they want it.
+#[test]
+fn a_late_replacement_leaves_the_keyboard_to_the_next_search() {
+    let (_fake, mut screen) = open("one one one\n");
+    screen.press("ctrl-r").type_text("one").press("tab").type_text("two");
+    screen.click_and_press("button:Replace all", "ctrl-f");
+    screen.type_text("z").shows("two two two\n");
+    assert!(screen.sees("Find:z"));
 }
 
 #[test]
@@ -438,6 +488,22 @@ fn a_search_ends_although_the_text_changes_again_and_again() {
     assert!(has_ended, "nothing new was found");
 }
 
+/// The mark of the selected match is always right there, also when a search ends that began before the last edit.
+#[test]
+fn marks_move_along_with_the_text_that_is_searched() {
+    let (_fake, mut screen) = open("x one\nx one\n");
+    screen.press("ctrl-f").type_text("one").press("alt-6 escape");
+    says(&mut screen, "1 of 2");
+    let comment = Keystroke::parse(on_this_system("ctrl-/").leak()).unwrap();
+    for ticks in (0..5).cycle().take(40) {
+        screen.cx.update(|window, cx| window.dispatch_keystroke(comment.clone(), cx));
+        for _ in 0..ticks {
+            screen.cx.executor().tick();
+            says(&mut screen, "1 of 2");
+        }
+    }
+}
+
 /// The bar has room for its buttons in the smallest window.
 #[test]
 fn everything_fits_in_a_narrow_window() {
@@ -509,6 +575,34 @@ fn what_a_program_has_printed_is_searched_too() {
     screen.press("alt-5 ctrl-f alt-5");
     assert!(!screen.sees("find"), "the bar goes with the panel");
     screen.check_keyboard();
+}
+
+#[test]
+fn the_output_can_be_read_while_it_is_searched() {
+    for width in [480.0, 900.0] {
+        let (fake, mut screen) = open("a line\n");
+        screen.press("shift-f9");
+        fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+        fake.answer_debugging(Ok(Response::Done), &mut screen);
+        fake.say(Event::Output { text: "line 1\nline 2\n".into() }, &mut screen);
+        screen.wait(100);
+        screen.cx.simulate_resize(size(px(width), px(400.0)));
+        // As low as it gets.
+        let edge = screen.place("edge of the lower panel").unwrap();
+        screen.cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
+        for y in [380.0, 390.0] {
+            screen.cx.simulate_mouse_move(point(edge.x, px(y)), MouseButton::Left, Modifiers::none());
+        }
+        screen.cx.simulate_mouse_up(point(edge.x, px(390.0)), MouseButton::Left, Modifiers::none());
+        assert_eq!(screen.cx.debug_bounds("lower panel").unwrap().size.height, px(80.0));
+        for keys in ["alt-5 ctrl-f l i n e", "shift-enter", "alt-x ("] {
+            screen.press(keys);
+            let (panel, printout) =
+                (screen.cx.debug_bounds("lower panel").unwrap(), screen.cx.debug_bounds("printout").unwrap());
+            assert!(printout.size.height >= px(26.0), "{printout:?} after {keys}");
+            assert!(printout.bottom() <= panel.bottom() && panel.bottom() < px(400.0), "{printout:?} in {panel:?}");
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
