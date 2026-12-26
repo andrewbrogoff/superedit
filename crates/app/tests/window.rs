@@ -138,15 +138,21 @@ fn the_window_has_a_setting_for_its_memory_unless_the_user_limits_that() {
         let mut window = command.stdin(Stdio::null()).spawn().unwrap();
         let parent = window.id().to_string();
         let backend = backend_of(&parent);
-        let variables = |id: &str| fs::read_to_string(format!("/proc/{}/environ", id.trim()));
+        let variables = |id: &str| proc_file(id.trim(), "environ");
         let (of_window, of_backend) = (variables(&parent), variables(&backend));
-        let name = fs::read_to_string(format!("/proc/{parent}/cmdline"));
+        let name = proc_file(&parent, "cmdline");
         window.kill().unwrap();
         window.wait().unwrap();
         assert!(name.unwrap().starts_with(typed.to_str().unwrap()), "{limit}");
         assert_eq!(of_window.unwrap().contains(setting), has_setting, "{limit}");
         assert!(!of_backend.unwrap().contains("GLIBC_TUNABLES"), "{limit}");
     }
+}
+
+/// What the system tells about a program. The user's variables need not be UTF-8.
+#[cfg(target_os = "linux")]
+fn proc_file(id: &str, name: &str) -> std::io::Result<String> {
+    fs::read(format!("/proc/{id}/{name}")).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// An update can delete the file of a program that is just starting. The window must also survive writing to a backend that has died.
@@ -164,8 +170,7 @@ fn a_restart_that_fails_changes_nothing() {
     let mut window = command.stdin(Stdio::null()).spawn().unwrap();
     let id = window.id().to_string();
     let backend = backend_of(&id);
-    let file = |name: &str| fs::read_to_string(format!("/proc/{id}/{name}"));
-    let (variables, status) = (file("environ"), file("status"));
+    let (variables, status) = (proc_file(&id, "environ"), proc_file(&id, "status"));
     window.kill().unwrap();
     window.wait().unwrap();
     assert!(!backend.is_empty() && !variables.unwrap().contains("GLIBC_TUNABLES"));
