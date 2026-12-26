@@ -77,7 +77,7 @@ impl Workspace {
         let is_debugger_shown = self.debug_panel.is_shown && self.output.is_none();
         let debug = stripe_button("debug panel", "Debug panel", &DebugPanel, DEBUG, is_debugger_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.debug_panel(&DebugPanel, window, cx)));
-        let is_terminal_shown = self.are_terminals_seen(window);
+        let is_terminal_shown = self.are_terminals_seen(window, cx);
         let terminal = stripe_button("terminal panel", "Terminal", &TerminalPanel, TERMINAL, is_terminal_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.terminal_panel(&TerminalPanel, window, cx)));
         let below = div().flex().flex_col().gap_1().child(debug).child(problems);

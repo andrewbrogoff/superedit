@@ -7,7 +7,7 @@
 use super::Tab;
 use crate::drawing::plain_line;
 use crate::line::column_width;
-use crate::terminal::{Cursor, CursorShape, Picture, Run, Style};
+use crate::terminal::{Cursor, CursorShape, Picture, Run, Style, possible};
 use crate::theme::{cell_colours, theme};
 use crate::workspace::Workspace;
 use gpui::{
@@ -63,12 +63,13 @@ impl Workspace {
     /// Tells the terminal in front how many whole cells there is room for.
     fn fit_terminal(&mut self, bounds: Bounds<Pixels>, cell: gpui::Size<Pixels>) {
         let count = |room: Pixels, each: Pixels| (room / each) as u16;
-        let size = TerminalSize {
+        // The notice of an ended shell can leave no room for a single row. The backend starts nothing in that.
+        let size = possible(TerminalSize {
             columns: count(bounds.size.width - MARGIN * 2.0, cell.width),
             rows: count(bounds.size.height - UPPER_MARGIN, cell.height),
             cell_width: f32::from(cell.width).round() as u16,
             cell_height: f32::from(cell.height) as u16,
-        };
+        });
         self.terminals.size = size;
         self.terminals.tabs[self.terminals.active].terminal.resize(size);
     }
@@ -109,18 +110,22 @@ impl Grid {
         let of_letters = colour.unwrap_or_else(|| colours(run.style, false, cx).0);
         let weight = if run.style.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
         let style = TextStyleRefinement { font_weight: Some(weight), ..Default::default() };
-        // Another font may have other widths. So all but the plainest text is drawn sign by sign, each in its own cell.
-        let parts = if run.text.is_ascii() { vec![run.text.as_str()] } else { run.text.graphemes(true).collect() };
+        let of_shape = colour.unwrap_or_else(|| colours(run.style, true, cx).0);
         let mut column = run.column;
-        for part in parts {
+        let mut paint = |part: &str| {
             let place = self.cells(row, column, 1);
-            let of_shape = colour.unwrap_or_else(|| colours(run.style, true, cx).0);
             if !part.trim().is_empty() && !paint_shape(part, place, of_shape, window) {
                 window.with_text_style(Some(style.clone()), |window| {
                     plain_line(part, of_letters, window).paint(place.origin, window, cx);
                 });
             }
             column += part.chars().count();
+        };
+        // Another font may have other widths. So all but the plainest text is drawn sign by sign, each in its own cell.
+        if run.text.is_ascii() {
+            paint(&run.text);
+        } else {
+            run.text.graphemes(true).for_each(paint);
         }
         if run.style.underline {
             let place = self.cells(row, run.column, width(run));

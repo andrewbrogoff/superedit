@@ -913,7 +913,7 @@ fn the_keys_that_step_work_in_a_terminal_too() {
     story.screen.press("alt-7");
     story.fake.respond(story.fake.terminals()[0], Ok(Response::TerminalStarted { shell: "/bin/bash".into() }));
     story.screen.cx.run_until_parked();
-    story.screen.press("f3 f8");
+    story.screen.press_exactly("f3 f8");
     assert_eq!(story.asked(), [step(Step::Over)]);
     let told = story.fake.told(story.fake.terminals()[0]);
     let input: Vec<_> = told.into_iter().filter(|action| matches!(action, TerminalAction::Input(_))).collect();

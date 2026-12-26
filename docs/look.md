@@ -49,7 +49,7 @@ From top to bottom:
   whatever is marked. When the view shows something new, nothing is marked any more.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
 - **Problems**, **Debug** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
-  until it is closed or one of the three is opened. It does not take the place of a terminal in which the user types, and is there once they leave it.
+  until it is closed or one of the three is opened. It does not take the place of the terminal while the keyboard is there, and is seen once that leaves.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
   For tests the same panel has the title "Tests", and only "Stop" and the output. Above the output are the command and, once they have ended, the exit code and the time.
