@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Puts a finished program into an AppImage and a Flatpak. The release workflow runs it.
 # Usage: packaging/linux.sh PROGRAM LICENCES.txt FOLDER
-# It needs desktop-file-utils, and flatpak with org.freedesktop.Platform//26.08. It downloads what makes an AppImage.
+# It runs on Debian and Ubuntu, and needs desktop-file-utils, patchelf, and flatpak with org.freedesktop.Platform//26.08. It
+# downloads what makes an AppImage.
 set -euo pipefail
 program=$1 licences=$2 folder=$3
 id=io.github.andrewbrogoff.superedit
@@ -33,7 +34,17 @@ install -D "$program" "$tree/bin/superedit"
 install -Dm644 "$here/$id.desktop" "$tree/share/applications/$id.desktop"
 install -Dm644 "$here/../assets/icon.svg" "$tree/share/icons/hicolor/scalable/apps/$id.svg"
 install -Dm644 -t "$tree/share/licenses/superedit" "$here/../LICENSE" "$here/../crates/ui/fonts/OFL.txt" "$here/../crates/ui/LICENSE-APACHE" "$licences"
-mkdir -p "$folder"
+# A fresh Ubuntu lacks these two libraries, so they come along. All others belong to every desktop.
+libraries=$tree/lib/superedit
+mkdir -p "$folder" "$libraries"
+for library in libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
+  file=$(ldd "$program" | awk -v name="$library" '$1 == name { print $3 }')
+  cp -L "$file" "$libraries/$library"
+  package=$(dpkg-query --search "*/$library" | sed 's/:.*//')
+  cp "/usr/share/doc/$package/copyright" "$tree/share/licenses/superedit/$package.txt"
+done
+# The first library looks for the second in the same place, which only the older kind of path allows.
+patchelf --force-rpath --set-rpath '$ORIGIN/../lib/superedit' "$tree/bin/superedit"
 
 mkdir "$work/AppDir"
 cp -r "$tree" "$work/AppDir/usr"
@@ -48,8 +59,9 @@ flatpak build-init "$work/flatpak" "$id" org.freedesktop.Platform org.freedeskto
 cp -r "$tree/." "$work/flatpak/files"
 install "$here/flatpak-start" "$work/flatpak/files/bin/superedit-start"
 desktop-file-edit --set-key=Exec --set-value="superedit-start %f" "$work/flatpak/files/share/applications/$id.desktop"
-# With the files of the computer in view, it starts in the folder where the user is.
-flatpak build-finish "$work/flatpak" --command=superedit-start --filesystem=host --talk-name=org.freedesktop.Flatpak
+# With the files of the computer in view, it starts in the folder where the user is. `host` does not include /tmp.
+flatpak build-finish "$work/flatpak" --command=superedit-start --filesystem=host --filesystem=/tmp \
+  --talk-name=org.freedesktop.Flatpak
 flatpak build-export "$work/repository" "$work/flatpak"
 flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
   "$work/repository" "$folder/superedit-$architecture.flatpak" "$id"

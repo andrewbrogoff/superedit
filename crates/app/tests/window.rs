@@ -1,4 +1,4 @@
-//! Runs the real program, as a user would.
+//! Runs the real program, as a user would. `SUPEREDIT_PROGRAM` can name another one, such as that of a package.
 
 use journal::{Document, Journals};
 use std::fs::{self, File};
@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 const LIMIT: Duration = Duration::from_secs(60);
 
 fn superedit() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_superedit"));
+    let packaged = std::env::var_os("SUPEREDIT_PROGRAM");
+    let mut command = Command::new(packaged.unwrap_or(env!("CARGO_BIN_EXE_superedit").into()));
     // On Linux, this keeps the tests out of the home folder.
     command.env("XDG_STATE_HOME", env!("CARGO_TARGET_TMPDIR"));
     command
