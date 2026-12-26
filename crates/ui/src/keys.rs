@@ -160,6 +160,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(DIFFERENCES, "down", SelectBelow, cx);
     bind_in(DIFFERENCES, "shift-up", MarkAbove, cx);
     bind_in(DIFFERENCES, "shift-down", MarkBelow, cx);
+    bind_in(DIFFERENCES, "secondary-a", SelectAll, cx);
     bind_in(DIFFERENCES, "secondary-c", Copy, cx);
     bind_in(DIFFERENCES, "pageup", PageAbove, cx);
     bind_in(DIFFERENCES, "pagedown", PageBelow, cx);

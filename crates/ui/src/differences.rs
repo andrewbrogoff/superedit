@@ -16,15 +16,16 @@ use crate::font::{code_font, with_keycaps};
 use crate::icon::{ARROW_DOWN, ARROW_UP, icon};
 use crate::keys::{
     self, Copy, MarkAbove, MarkBelow, NextChange, OpenSelected, PageAbove, PageBelow, PreviousChange, Redo, ScrollLeft,
-    ScrollRight, SelectAbove, SelectBelow, TakeChange, Undo,
+    ScrollRight, SelectAbove, SelectAll, SelectBelow, TakeChange, Undo,
 };
 use crate::line::{Line, Look, TAB_COLUMNS, column_width};
+use crate::mouse::{SCROLL_INTERVAL, beyond};
 use crate::theme::{Theme, theme};
 use gpui::{
     App, Bounds, Canvas, ClickEvent, ClipboardItem, ContentMask, Context, CursorStyle, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, Hitbox, HitboxBehavior, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, Role,
-    ScrollEvent, ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, fill, point, prelude::*, px,
-    rgb, size, uniform_list,
+    FocusHandle, Focusable, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, Render, Role, ScrollEvent, ScrollStrategy, Stateful, Task, UniformListScrollHandle, Window, canvas, div,
+    fill, point, prelude::*, px, rgb, size, uniform_list,
 };
 use protocol::LineKind;
 use std::{ops::Range, rc::Rc};
@@ -73,8 +74,7 @@ pub(crate) enum Wish {
 /// A row, and a byte of its text.
 type Place = (usize, usize);
 
-/// Text that is marked, so that it can be copied. Only the lines of one version are: the old one if the marks begin in an old line, or
-/// else end in one, and the new one otherwise. Unchanged lines are in both.
+/// Text that is marked, so that it can be copied. Only the lines of one version are, and unchanged lines are in both.
 #[derive(Clone, Copy)]
 struct Marked {
     /// Where the mouse button went down, or the row that was chosen when Shift was first held.
@@ -83,6 +83,8 @@ struct Marked {
     head: Place,
     /// The keyboard marks whole rows, the mouse from letter to letter.
     whole_rows: bool,
+    /// Whether the old lines are the marked ones, and not the new ones.
+    old: bool,
 }
 
 impl Marked {
@@ -94,6 +96,23 @@ impl Marked {
     }
 }
 
+/// The left mouse button went down on the lines and is still down. Then the marks follow the mouse.
+struct Drag {
+    pointer: Point<Pixels>,
+    /// Scrolls while the mouse is beyond the edge, where no events come if it stays still. It ends with the drag.
+    _scrolling: Task<()>,
+}
+
+/// A line as it was drawn last. Only this says where its letters are.
+struct Drawn {
+    index: usize,
+    /// Where its code can be seen.
+    area: Bounds<Pixels>,
+    /// Where its first letter is. That is left of the area if the code is scrolled sideways.
+    start: Pixels,
+    line: Rc<Line>,
+}
+
 pub(crate) struct Differences {
     content: Rc<Content>,
     /// What was drawn when a key or a mouse button went down last.
@@ -102,8 +121,9 @@ pub(crate) struct Differences {
     chosen: usize,
     /// What a copy would take, if anything is marked.
     marked: Option<Marked>,
-    /// Whether the mouse button went down on a line and is still down. Then the marks follow the mouse.
-    is_dragging: bool,
+    drag: Option<Drag>,
+    /// The lines that were painted last, from top to bottom.
+    drawn: Vec<Drawn>,
     pub focus: FocusHandle,
     /// Of the sign on its tab that closes it.
     pub close_focus: FocusHandle,
@@ -121,7 +141,8 @@ impl Differences {
             pressed: None,
             chosen: 0,
             marked: None,
-            is_dragging: false,
+            drag: None,
+            drawn: Vec::new(),
             focus: cx.focus_handle().tab_stop(true),
             close_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -182,45 +203,114 @@ impl Differences {
     fn mark_rows_to(&mut self, index: usize, cx: &mut Context<Self>) {
         let anchor = self.marked.map_or((self.chosen, 0), |marked| marked.anchor);
         self.choose(index, cx);
-        self.marked = Some(Marked { anchor, head: (self.chosen, 0), whole_rows: true });
+        self.mark(anchor, (self.chosen, 0), true, cx);
     }
 
-    /// A mouse button went down on a letter. With Shift, the marks reach from where they began to there.
-    fn press(&mut self, place: Place, extends: bool, cx: &mut Context<Self>) {
+    /// Marks all that is shown of one version: the old one if the chosen row is an old line.
+    fn mark_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        let (head, old) = ((self.content.rows.len().saturating_sub(1), 0), self.is_old(self.chosen));
+        self.marked = Some(Marked { anchor: (0, 0), head, whole_rows: true, old });
+        cx.notify();
+    }
+
+    /// The place of the letter that is nearest to the mouse, among the lines that were drawn last.
+    fn place_at(&self, mouse: Point<Pixels>) -> Option<Place> {
+        let first = self.drawn.first()?;
+        let index = first.index as f32 + ((mouse.y - first.area.top()) / ROW).floor();
+        // The title of a change is not among the lines. The line above it is the nearest one then.
+        let drawn = self.drawn.iter().rfind(|drawn| drawn.index as f32 <= index).unwrap_or(first);
+        // Left of the code are the numbers of the line. Letters can be hidden behind them, and nobody means those.
+        Some((drawn.index, drawn.line.nearest(mouse.x.max(drawn.area.left()) - drawn.start)))
+    }
+
+    /// The left mouse button went down on the lines. With Shift, the marks reach from where they began to there.
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The lines that were drawn can be gone by now. Then the place means nothing in those that took their place.
+        let Some(place) = self.place_at(event.position).filter(|_| self.is_as_pressed()) else { return };
         let anchor = match self.marked {
             Some(marked) => marked.anchor,
-            None if extends => (self.chosen, 0),
+            None if event.modifiers.shift => (self.chosen, 0),
             None => place,
         };
-        self.marked = Some(Marked { anchor, head: place, whole_rows: false });
-        self.is_dragging = true;
-        cx.notify();
+        let scrolling = cx.spawn_in(window, async move |view, cx| {
+            loop {
+                cx.background_executor().timer(SCROLL_INTERVAL).await;
+                if view.update_in(cx, |view, window, cx| view.scroll_while_dragging(window, cx)).is_err() {
+                    return; // The view was closed.
+                }
+            }
+        });
+        self.drag = Some(Drag { pointer: event.position, _scrolling: scrolling });
+        self.mark(anchor, place, false, cx);
     }
 
-    /// The mouse has moved to a letter, or its button is not down any more. It may have been released where this window could not see it.
-    fn drag_to(&mut self, place: Option<Place>, cx: &mut Context<Self>) {
-        let (Some(place), Some(marked)) = (place, &mut self.marked) else {
-            self.is_dragging = false;
+    fn mouse_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !event.dragging() {
+            self.drag = None; // The button may have been released where this window could not see it.
+        }
+        self.drag_to(event.position, cx);
+    }
+
+    fn mouse_released(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if event.button == MouseButton::Left {
+            self.drag_to(event.position, cx); // The lines can have scrolled since the mouse moved.
+            self.drag = None;
+        }
+    }
+
+    /// Makes the marks reach to the mouse, if its button went down here.
+    fn drag_to(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        // The drag is over if the content was replaced, because nothing is marked then.
+        let (Some(drag), Some(marked), Some(place)) = (self.drag.take(), self.marked, self.place_at(pointer)) else {
             return;
         };
-        (marked.head, self.chosen) = (place, place.0);
-        cx.notify();
+        self.drag = Some(Drag { pointer, ..drag });
+        self.chosen = place.0;
+        self.mark(marked.anchor, place, false, cx);
     }
 
-    /// Whether the old lines are the marked ones, and not the new ones.
-    fn marks_old(&self, marked: &Marked) -> bool {
-        let side = |(row, _): Place| match self.content.rows.get(row)?.kind {
+    /// Scrolls faster the further the mouse is beyond the edge, as a text does.
+    fn scroll_while_dragging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(drag), Some(drawn)) = (&self.drag, self.drawn.first()) else { return };
+        let base = self.scroll.0.borrow().base_handle.clone();
+        let (pointer, list) = (drag.pointer, base.bounds());
+        let beyond = beyond(pointer, Bounds::from_corners(point(drawn.area.left(), list.top()), list.bottom_right()));
+        if beyond != Point::default() {
+            // The list does not go past its end, but it would go past its start.
+            base.set_offset(point(base.offset().x, (base.offset().y - beyond.y).min(px(0.0))));
+            self.scroll_sideways(beyond.x / column_width(window), cx);
+            self.drag_to(pointer, cx);
+        }
+    }
+
+    /// Whether a row is a line of the old version only. The note below a last line belongs to that line.
+    fn is_old(&self, index: usize) -> bool {
+        self.side(index) == Some(LineKind::Removed)
+    }
+
+    /// The version that alone has a row, if it has changed.
+    fn side(&self, index: usize) -> Option<LineKind> {
+        let rows = &self.content.rows;
+        let line = if rows.get(index)?.kind == RowKind::NoNewline { index - 1 } else { index };
+        match rows[line].kind {
             RowKind::Line(kind) if kind != LineKind::Context => Some(kind),
             _ => None,
-        };
-        side(marked.anchor).or_else(|| side(marked.head)) == Some(LineKind::Removed)
+        }
+    }
+
+    /// Marks from one place to another. These are the old lines if the marks begin in an old line, or else end in one, and the new
+    /// lines otherwise.
+    fn mark(&mut self, anchor: Place, head: Place, whole_rows: bool, cx: &mut Context<Self>) {
+        let old = self.side(anchor.0).or_else(|| self.side(head.0)) == Some(LineKind::Removed);
+        self.marked = Some(Marked { anchor, head, whole_rows, old });
+        cx.notify();
     }
 
     /// The bytes of a row's text that are marked, and whether its line ending is.
     fn marked_in(&self, marked: &Marked, index: usize) -> Option<(Range<usize>, bool)> {
         let (start, end) = marked.range();
         let row = &self.content.rows[index];
-        let other = if self.marks_old(marked) { LineKind::Added } else { LineKind::Removed };
+        let other = if marked.old { LineKind::Added } else { LineKind::Removed };
         let is_marked = (start.0..=end.0).contains(&index) && matches!(row.kind, RowKind::Line(kind) if kind != other);
         let from = if index == start.0 { start.1 } else { 0 };
         let to = if index == end.0 { end.1 } else { row.text.len() };
@@ -232,7 +322,8 @@ impl Differences {
     /// Copies what is marked. If nothing is, that is the chosen line, and a text takes it in as a line of its own, like one of its own.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let marked = self.marked.filter(|marked| marked.whole_rows || marked.anchor != marked.head);
-        let chosen = Marked { anchor: (self.chosen, 0), head: (self.chosen, 0), whole_rows: true };
+        let (place, old) = ((self.chosen, 0), self.is_old(self.chosen));
+        let chosen = Marked { anchor: place, head: place, whole_rows: true, old };
         let all = marked.unwrap_or(chosen);
         let (start, end) = all.range();
         let copied = |index: usize| {
@@ -356,6 +447,7 @@ impl Focusable for Differences {
 
 impl Render for Differences {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn.clear(); // Each line that is painted now says anew where it is.
         let theme = theme(cx);
         let content = self.content.clone();
         let view = div().size_full().flex().flex_col().bg(rgb(theme.background)).child(self.render_head(cx));
@@ -377,7 +469,9 @@ impl Render for Differences {
             .font(code_font())
             .line_height(ROW)
             .on_scroll(cx.listener(Self::scrolled))
-            .child(uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll));
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .child(uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll))
+            .child(follow_mouse(cx.entity()));
         self.listen(view.child(list), cx)
     }
 }
@@ -388,7 +482,7 @@ impl Differences {
         view.debug_selector(|| "differences".into())
             .capture_any_mouse_down(cx.listener(move |view, event: &MouseDownEvent, _, cx| {
                 view.pressed = Some(at_mouse_down.clone());
-                if !event.modifiers.shift {
+                if event.button == MouseButton::Left && !event.modifiers.shift {
                     view.marked = None; // As a click in a text does.
                     cx.notify();
                 }
@@ -402,6 +496,7 @@ impl Differences {
             .on_action(cx.listener(Self::page_below))
             .on_action(cx.listener(Self::mark_above))
             .on_action(cx.listener(Self::mark_below))
+            .on_action(cx.listener(Self::mark_all))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::next_change))
             .on_action(cx.listener(Self::previous_change))
@@ -522,8 +617,26 @@ impl Differences {
     }
 }
 
-/// Draws one line: its two numbers, a sign for what happened to it, and the code with what is marked of it. Only here is it known where
-/// each letter is, so this also tells the view which one the mouse is on.
+/// Hears the mouse wherever it is, because it can be beside the lines or outside of the window while it marks.
+fn follow_mouse(view: Entity<Differences>) -> Canvas<()> {
+    let paint = move |_, (), window: &mut Window, _: &mut App| {
+        let moved = view.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase.bubble() {
+                moved.update(cx, |view, cx| view.mouse_moved(event, cx));
+            }
+        });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+            if phase.bubble() {
+                view.update(cx, |view, cx| view.mouse_released(event, cx));
+            }
+        });
+    };
+    canvas(|_, _, _| (), paint)
+}
+
+/// Draws one line: its two numbers, a sign for what happened to it, and the code with what is marked of it. It tells the view where
+/// the letters are, for the mouse.
 fn lines(
     view: Entity<Differences>,
     content: Rc<Content>,
@@ -531,13 +644,21 @@ fn lines(
     left: f32,
     marked: Option<(Range<usize>, bool)>,
 ) -> Canvas<Hitbox> {
+    // The numbers of the last row are the largest.
+    let largest = content.rows.last().map_or(0, |row| row.old.max(row.new) + 1);
+    let digits = largest.to_string().len() as f32;
+    // Only the code is text to mark, so only there is the pointer the one for text.
+    let code = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
+        let left = bounds.left() + column_width(window) * (2.0 * digits + 5.0);
+        window.insert_hitbox(
+            Bounds::from_corners(point(left, bounds.top()), bounds.bottom_right()),
+            HitboxBehavior::Normal,
+        )
+    };
     let paint = move |bounds: Bounds<Pixels>, hitbox: Hitbox, window: &mut Window, cx: &mut App| {
         let theme = theme(cx);
         let row = &content.rows[index];
         let column = column_width(window);
-        // The numbers of the last row are the largest.
-        let largest = content.rows.last().map_or(0, |row| row.old.max(row.new) + 1);
-        let digits = largest.to_string().len() as f32;
         let (sign, colours) = match row.kind {
             RowKind::Line(LineKind::Added) => ("+", Some((theme.added, theme.added_line, theme.added_word))),
             RowKind::Line(LineKind::Removed) => ("-", Some((theme.removed, theme.removed_line, theme.removed_word))),
@@ -550,13 +671,12 @@ fn lines(
             let right = bounds.left() + column * ((digits + 1.0) * (index as f32 + 1.0));
             number.paint(point(right - number.width(), bounds.top()), window, cx);
         }
-        let start = bounds.left() + column * (2.0 * digits + 3.0);
-        let area = Bounds::from_corners(point(start, bounds.top()), bounds.bottom_right());
+        let area = hitbox.bounds;
+        let coloured = Bounds::from_corners(point(area.left() - column * 2.0, bounds.top()), bounds.bottom_right());
         if let Some((colour, line, _)) = colours {
-            window.paint_quad(fill(area, rgb(line)));
-            plain_line(sign, colour, window).paint(area.origin + point(column / 2.0, px(0.0)), window, cx);
+            window.paint_quad(fill(coloured, rgb(line)));
+            plain_line(sign, colour, window).paint(coloured.origin + point(column / 2.0, px(0.0)), window, cx);
         }
-        let area = Bounds::from_corners(point(start + column * 2.0, bounds.top()), bounds.bottom_right());
         let origin = area.origin - point(column * left, px(0.0));
         let line = Rc::new(Line::new(row.text.clone(), &looks(row, theme), window));
         window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
@@ -575,26 +695,9 @@ fn lines(
             line.paint(origin, window, cx);
         });
         window.set_cursor_style(CursorStyle::IBeam, &hitbox);
-        let place = move |mouse: Point<Pixels>| (index, line.nearest(mouse.x - origin.x));
-        window.on_mouse_event({
-            let (view, place) = (view.clone(), place.clone());
-            move |event: &MouseDownEvent, phase, window, cx| {
-                if phase.bubble() && hitbox.is_hovered(window) {
-                    view.update(cx, |view, cx| view.press(place(event.position), event.modifiers.shift, cx));
-                }
-            }
-        });
-        // The mouse can be left or right of the view while it marks.
-        let is_beside = move |mouse: Point<Pixels>| (bounds.top()..bounds.bottom()).contains(&mouse.y);
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-            let is_meant = !event.dragging() || is_beside(event.position);
-            if phase.bubble() && is_meant && view.read(cx).is_dragging {
-                let place = event.dragging().then(|| place(event.position));
-                view.update(cx, |view, cx| view.drag_to(place, cx));
-            }
-        });
+        view.update(cx, |view, _| view.drawn.push(Drawn { index, area, start: origin.x, line }));
     };
-    canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), paint).absolute().size_full()
+    canvas(code, paint).absolute().size_full()
 }
 
 fn looks(row: &Row, theme: &Theme) -> Vec<Look> {

@@ -783,12 +783,29 @@ fn shift_and_the_arrows_mark_whole_lines_of_one_version() {
     screen.press("shift-up f7");
     assert_eq!(copied(&mut screen), "nothing", "a title is no line");
 
-    // The button and its key are about the chosen row, whatever is marked.
-    screen.press("shift-down shift-down shift-down shift-down space");
+    // The button and its key are about the chosen row, whatever is marked. The marks begin in the first change.
+    screen.press("pageup down down shift-down shift-down shift-down shift-down shift-down shift-down space");
     fake.settle(&mut screen);
     assert_eq!(moves(&fake), [(Side::Unstaged, vec![1])]);
     sees(&mut screen, &["keyboard:Change 1 of 1, line 2"]);
     assert_eq!(copied(&mut screen), "nothing", "the marks went with the content, and a title is no line");
+}
+
+/// On a large change, nobody wants to hold Shift and an arrow for long.
+#[test]
+fn one_key_marks_all_that_is_shown_of_the_version_of_the_chosen_row() {
+    let (_, mut screen) = open(two_hunks());
+    screen.press("ctrl-a");
+    assert_eq!(copied(&mut screen), "one\nTWO\nmore\nthree\nx\nz\n");
+    screen.press("down down ctrl-a");
+    sees(&mut screen, &["keyboard:old line 2: two"]);
+    assert_eq!(copied(&mut screen), "one\ntwo\nthree\nx\ny\nz\n");
+    screen.press("down ctrl-a");
+    assert_eq!(copied(&mut screen), "one\nTWO\nmore\nthree\nx\nz\n");
+    // Without rows, there is nothing to mark or to copy.
+    let (_, mut screen) = open(vec![]);
+    screen.press("ctrl-a shift-down");
+    assert_eq!(copied(&mut screen), "nothing");
 }
 
 /// As a line that is copied from a text without a selection.
@@ -799,6 +816,16 @@ fn without_marks_the_chosen_line_is_copied_and_pasted_as_a_line_of_its_own() {
     screen.press("down down down");
     sees(&mut screen, &["keyboard:The file ends here, without a line ending"]);
     assert_eq!(copied(&mut screen), "nothing");
+    // The note belongs to the old line above it. So marks that reach it stay with the old version, and go on to the new one below.
+    screen.press("ctrl-a");
+    assert_eq!(copied(&mut screen), "one\ntwo");
+    screen.press("up up shift-down");
+    assert_eq!(copied(&mut screen), "one\ntwo");
+    screen.press("shift-down");
+    assert_eq!(copied(&mut screen), "one\ntwo");
+    screen.press("shift-down");
+    assert_eq!(copied(&mut screen), "one\nTWO\n");
+    screen.press("up");
     // The old version has no line ending there, so marks do not have it either.
     screen.press("up shift-up");
     assert_eq!(copied(&mut screen), "one\ntwo");
@@ -932,7 +959,8 @@ fn shift_and_a_click_mark_up_to_there() {
 #[test]
 fn the_mouse_marks_the_letter_that_is_drawn_there_in_a_long_line() {
     use gpui::{ScrollDelta, ScrollEvent, point, px};
-    let long: String = (0..4_000).map(|number| format!("{number} ")).collect();
+    let long: String =
+        "x".chars().chain((0..4_000).flat_map(|number| format!("{number} ").chars().collect::<Vec<_>>())).collect();
     let mut window = open_picture("", vec![hunk(0, 0, &format!("+{long}\n qq\rjj; zzz\r"))]);
     let place = painted(&mut window)[0].1[0].place;
     // A CR in a line is shown as a space, and one at the end not at all.
@@ -945,6 +973,10 @@ fn the_mouse_marks_the_letter_that_is_drawn_there_in_a_long_line() {
     let [four, six] = ["4", "6"].map(|word| ends_of(&mut window, word)[0]);
     drag(&mut window, &[four, six], Modifiers::none());
     assert_eq!(window.copy().as_deref(), Some("4 5 "));
+    // A press on the sign or on the numbers means the first letter that can be seen, not one that is hidden behind them.
+    let sign = painted(&mut window)[0].0.place;
+    drag(&mut window, &[sign, six], Modifiers::none());
+    assert_eq!(window.copy().as_deref(), Some(" 4 5 "));
 
     let delta = ScrollDelta::Pixels(point(px(-500_000.0), px(0.0)));
     window.send(ScrollEvent { position: place, delta, ..Default::default() });
@@ -952,6 +984,10 @@ fn the_mouse_marks_the_letter_that_is_drawn_there_in_a_long_line() {
     let [note, end] = ends_of(&mut window, "…");
     let before = point(note.x - (end.x - note.x) * 4.0, note.y);
     drag(&mut window, &[before, end], Modifiers::none());
+    assert_eq!(window.copy().as_deref(), Some(&long[10_000 - 3..]));
+    // The line goes on with a space, as the note begins with one. That space is not the note's.
+    assert_eq!(&long[10_000..10_001], " ");
+    drag(&mut window, &[before, note], Modifiers::none());
     assert_eq!(window.copy().as_deref(), Some(&long[10_000 - 3..]));
     drag(&mut window, &[end, point(end.x * 2.0 - note.x, end.y)], Modifiers::none());
     assert_eq!(window.copy(), None, "the note is not in the file");
@@ -983,18 +1019,127 @@ fn marks_go_away_when_the_content_is_replaced_during_a_drag() {
     assert_eq!(window.copy().as_deref(), Some("\taway();\n"), "only the chosen line, where the mouse was last");
 }
 
-/// The mouse button went down in another panel, or was let go outside of the window.
+/// Beyond the edge there is no row under the mouse, and a mouse that is held still there sends nothing.
+#[test]
+fn a_drag_past_the_edge_reaches_the_last_line_in_view_and_scrolls_on() {
+    use gpui::{point, px};
+    let lines: Vec<String> = (0..200).map(|number| format!("+line{number};")).collect();
+    let mut window = open_picture("", vec![hunk(0, 0, &lines.join("\n"))]);
+    let plain = window.picture();
+    let in_view = painted(&mut window).len();
+    let start = ends_of(&mut window, "line0")[0];
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    let move_to = |window: &mut Window, y: f32| {
+        window.send(MouseMoveEvent { position: point(px(1_190.0), px(y)), pressed_button: Some(button), modifiers });
+        window.copy().unwrap()
+    };
+    window.send(MouseDownEvent { position: start, button, modifiers, click_count: 1, first_mouse: false });
+    // At once to below the window, over no row at all.
+    let copied = move_to(&mut window, 2_000.0);
+    assert_eq!(marked(&mut window, &plain).len(), in_view);
+    // Of one more line, only the upper edge may be in view.
+    let reached = copied.lines().count();
+    assert!((in_view..=in_view + 1).contains(&reached), "{reached} of {in_view}");
+    window.settle();
+    window.settle();
+    assert_eq!(window.copy().unwrap(), lines.join("\n").replace('+', ""));
+    // And above it.
+    let copied = move_to(&mut window, -2_000.0);
+    // At the end, no title of a change takes the room of a line.
+    let reached = 200 - copied.lines().count();
+    assert!((in_view..=in_view + 1).contains(&reached), "{reached} of {in_view}");
+    window.settle();
+    window.settle();
+    assert_eq!(window.copy().as_deref(), Some("line0;"));
+
+    // Sideways, each step is as many columns as the mouse is beyond the edge. There is one every 30 ms.
+    let long: String = (0..400).map(|number| format!("{number} ")).collect();
+    let mut window = open_picture("", vec![hunk(0, 0, &format!("+{long}"))]);
+    let [zero, one] = ends_of(&mut window, "0 ");
+    let column = (one.x - zero.x) / 2.0;
+    let scrolled = |window: &mut Window| {
+        let text: String = painted(window)[0].1.iter().map(|glyph| glyph.character).take(8).collect();
+        long.find(&text).unwrap()
+    };
+    window.send(MouseDownEvent { position: one, button, modifiers, click_count: 1, first_mouse: false });
+    let position = point(px(1_200.0) + column * 2.0, one.y);
+    window.send(MouseMoveEvent { position, pressed_button: Some(button), modifiers });
+    assert_eq!(scrolled(&mut window), 0);
+    window.settle();
+    let columns = scrolled(&mut window);
+    assert!((2..=21).contains(&columns), "{columns} columns in 300 ms");
+    assert!(window.copy().unwrap().len() > columns, "the marks reach to what has come into view");
+    // The numbers are not code. Over them, the mouse is beyond the edge too.
+    let position = point(zero.x - column * 9.0, one.y);
+    window.send(MouseMoveEvent { position, pressed_button: Some(button), modifiers });
+    window.settle();
+    assert_eq!(scrolled(&mut window), 0);
+    assert_eq!(window.copy().as_deref(), Some("0 "), "from the first letter to where the button went down");
+}
+
+/// As in a text, where the column behind a line stands for its ending.
+#[test]
+fn a_marked_line_ending_can_be_seen() {
+    let mut window = open_picture("", vec![hunk(0, 0, " one\n \n three")]);
+    window.press("down down");
+    let plain = window.picture().boxes;
+    let news = |window: &mut Window| window.picture().boxes.iter().filter(|colour| !plain.contains(colour)).count();
+    assert_eq!(news(&mut window), 0);
+    window.press("shift-down shift-up");
+    assert_eq!(window.copy().as_deref(), Some("\n"));
+    assert_eq!(news(&mut window), 1, "the line is empty, so this is its ending");
+}
+
+/// The wheel can bring other text under the mouse, and then no news of the mouse comes before its button is let go.
+#[test]
+fn letting_go_of_the_button_marks_up_to_there_and_ends_the_drag() {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    let mut window = open_picture("", vec![hunk(0, 0, CODE)]);
+    let [first, old, away, last] = ["first", "old", "away", "last"].map(|word| ends_of(&mut window, word));
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    let press = |window: &mut Window, position| {
+        window.send(MouseDownEvent { position, button, modifiers, click_count: 1, first_mouse: false });
+    };
+    press(&mut window, first[0]);
+    window.send(MouseMoveEvent { position: old[0], pressed_button: Some(button), modifiers });
+    window.send(MouseUpEvent { position: away[1], button, modifiers, click_count: 1 });
+    let copied = "first() {\n\tlet 😀 = old;\n\taway";
+    assert_eq!(window.copy().as_deref(), Some(copied));
+    // The button of another press, in another panel, is down now.
+    window.send(MouseMoveEvent { position: last[1], pressed_button: Some(button), modifiers });
+    window.send(MouseUpEvent { position: last[0], button, modifiers, click_count: 1 });
+    assert_eq!(window.copy().as_deref(), Some(copied));
+
+    let lines: Vec<String> = (0..60).map(|number| format!(" line{number};")).collect();
+    let mut window = open_picture("", vec![hunk(0, 0, &lines.join("\n"))]);
+    let position = ends_of(&mut window, "line3")[0];
+    press(&mut window, position);
+    let delta = ScrollDelta::Pixels(point(px(0.0), px(-44.0)));
+    window.send(ScrollEvent { position, delta, ..Default::default() });
+    window.picture();
+    window.send(MouseUpEvent { position, button, modifiers, click_count: 1 });
+    assert_eq!(window.copy().as_deref(), Some("line3;\nline4;\n"));
+}
+
+/// The mouse button went down in another panel, or was let go outside of the window. And only the left button marks.
 #[test]
 fn only_a_press_in_the_view_makes_the_marks_follow_the_mouse() {
     let mut window = open_picture("", vec![hunk(0, 0, CODE)]);
     let plain = window.picture();
     let [first, away, last] = ["first", "away", "last"].map(|word| ends_of(&mut window, word));
-    let modifiers = Modifiers::none();
-    drag(&mut window, &[first[0], away[0]], modifiers);
+    let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+    window.send(MouseDownEvent { position: first[0], button, modifiers, click_count: 1, first_mouse: false });
+    window.send(MouseMoveEvent { position: away[0], pressed_button: Some(button), modifiers });
     let seen = marked(&mut window, &plain);
     assert_eq!(seen.len(), 2);
-    for pressed_button in [None, Some(MouseButton::Left)] {
+    for pressed_button in [None, Some(button)] {
         window.send(MouseMoveEvent { position: last[1], pressed_button, modifiers });
+        assert_eq!(marked(&mut window, &plain), seen);
+    }
+    for modifiers in [modifiers, Modifiers::shift()] {
+        let (position, button) = (last[1], MouseButton::Right);
+        window.send(MouseDownEvent { position, button, modifiers, click_count: 1, first_mouse: false });
+        window.send(MouseUpEvent { position, button, modifiers, click_count: 1 });
         assert_eq!(marked(&mut window, &plain), seen);
     }
     // The keyboard is in the list of changes. A press in the view brings it there.

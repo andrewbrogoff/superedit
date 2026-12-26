@@ -46,10 +46,13 @@ impl Row {
         let whole = self.whole.as_deref().unwrap_or(&self.text);
         // A CR in the middle is shown as a space. What is shown behind the part that both have stands for the rest of the line.
         let is_same = |(shown, real): &(u8, u8)| shown == real || (*shown, *real) == (b' ', b'\r');
-        let same = self.text.bytes().zip(whole.bytes()).take_while(is_same).count();
+        // A long line is cut at a fixed place, even if it goes on like the note that is shown behind it.
+        let cut = whole.char_indices().nth(DRAWN_CHARACTERS).map_or(whole.len(), |(drawn, _)| drawn);
+        let same = self.text.bytes().zip(whole.bytes()).take(cut).take_while(is_same).count();
         let place = |shown: usize| if shown > same { whole.len() } else { shown };
         let end = if with_ending { whole.len() } else { place(shown.end) };
-        whole[place(shown.start)..end].to_owned() + if with_ending { "\n" } else { "" }
+        // Whatever the part is, this must not fail. A part of other text has no meaning, so nothing stands for it.
+        whole.get(place(shown.start)..end).unwrap_or_default().to_owned() + if with_ending { "\n" } else { "" }
     }
 }
 
