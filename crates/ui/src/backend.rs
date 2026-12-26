@@ -6,6 +6,7 @@
 use crate::Link;
 use crate::debugger::DebugAsk;
 use crate::document::explain;
+use crate::terminal::End;
 use crate::workspace::Workspace;
 use futures::{FutureExt, StreamExt, channel::oneshot};
 use gpui::{Context, EntityId, Task, Window};
@@ -33,7 +34,7 @@ pub(crate) struct Backend {
     /// Takes in what the backend says.
     listening: Task<()>,
     /// The requests that were not answered yet, by their number.
-    asked: HashMap<u64, Asked>,
+    pub(crate) asked: HashMap<u64, Asked>,
     last_id: u64,
     /// When it was started again lately.
     restarts: Vec<Instant>,
@@ -54,9 +55,21 @@ impl Backend {
         }
     }
 
-    /// Whether the answer to a request to open this file is still to come.
-    pub fn is_opening(&self, file: &str) -> bool {
-        self.asked.values().any(|asked| matches!(asked, Asked::Open { path } if path == file))
+    /// A pending read can open a tab before the file worker reaches a rename.
+    pub fn opening_paths(&self) -> impl Iterator<Item = &str> {
+        self.asked.values().filter_map(Asked::opening_path)
+    }
+
+    pub fn is_opening_inside(&self, folder: &str) -> bool {
+        self.opening_paths().any(|path| std::path::Path::new(path).starts_with(folder))
+    }
+
+    /// A tab can be discarded before its last save finishes, or still be waiting for its file to be created.
+    pub fn is_writing_inside(&self, folder: &str) -> bool {
+        self.asked.values().any(|asked| {
+            matches!(asked, Asked::Save { path, .. } | Asked::Create { path, folder: false, .. }
+                if std::path::Path::new(path).starts_with(folder))
+        })
     }
 
     /// Whether a file is still being read that has breakpoints and no tab.
@@ -76,6 +89,10 @@ pub(crate) enum Asked {
     Open {
         path: String,
     },
+    /// The file of a tab that was open the last time.
+    Tab {
+        path: String,
+    },
     /// The file of an open document, because it may have changed.
     Look {
         id: EntityId,
@@ -85,17 +102,75 @@ pub(crate) enum Asked {
     },
     /// All files of the open folder.
     Files,
-    Save(EntityId),
+    /// The tools of a language.
+    Environment,
+    Save {
+        id: EntityId,
+        path: String,
+    },
+    Create {
+        path: String,
+        folder: bool,
+        acts: u64,
+        input: crate::file_commands::Input,
+    },
+    Move,
+    CheckMove,
     /// A file without a tab that has breakpoints, because it may have changed.
     Closed {
         path: String,
     },
     Debug(DebugAsk),
+    Terminal,
     /// Something that a single task waits for.
     Once(oneshot::Sender<Result<Response, Failure>>),
 }
 
+impl Asked {
+    /// Only reads that can supply the text of a new tab. Creating a file asks for such a read afterwards.
+    fn opening_path(&self) -> Option<&str> {
+        match self {
+            Self::Open { path } | Self::Tab { path } | Self::Debug(DebugAsk::Source { path, .. }) => Some(path),
+            Self::OpenFolder
+            | Self::List { .. }
+            | Self::Look { .. }
+            | Self::Files
+            | Self::Environment
+            | Self::Save { .. }
+            | Self::Create { .. }
+            | Self::Move
+            | Self::CheckMove
+            | Self::Closed { .. }
+            | Self::Terminal
+            | Self::Debug(
+                DebugAsk::Launch { .. }
+                | DebugAsk::Breakpoints { .. }
+                | DebugAsk::Step { .. }
+                | DebugAsk::Stack { .. }
+                | DebugAsk::Inside { .. }
+                | DebugAsk::Stop,
+            )
+            | Self::Once(_) => None,
+        }
+    }
+}
+
 impl Workspace {
+    /// A second answer could bring back a tab the user has already closed.
+    pub(crate) fn read_for_tab(&mut self, path: String, cx: &mut Context<Self>) {
+        let opening = self.backend.asked.values_mut().find(|asked| asked.opening_path() == Some(&path));
+        match opening {
+            // Even if the program runs on, the user still gets the tab.
+            Some(Asked::Debug(DebugAsk::Source { also_open, .. })) => *also_open = true,
+            // The user wants it in front now, and wants to hear if it cannot be opened.
+            Some(tab @ Asked::Tab { .. }) => *tab = Asked::Open { path },
+            Some(_) => (),
+            None => {
+                self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
+            }
+        }
+    }
+
     /// Sends a request, and returns its number if there is a backend. Its answer will arrive in [`Workspace::answered`].
     pub(crate) fn ask(&mut self, body: Request, asked: Asked, cx: &mut Context<Self>) -> Option<u64> {
         let Some(outbox) = &self.backend.outbox else {
@@ -156,28 +231,30 @@ impl Workspace {
         self.tell_folder(cx);
         let mut saves = Vec::new();
         for editor in &self.editors {
-            let id = editor.entity_id();
-            editor.update(cx, |editor, _| {
-                editor.document.synced = None;
-                saves.extend(editor.document.saving.as_ref().map(|saving| (saving.request(), Asked::Save(id))));
-            });
+            editor.update(cx, |editor, _| editor.document.synced = None);
+            if let Some(save) = &editor.read(cx).document.saving {
+                saves.push((editor.clone(), save.request()));
+            }
         }
         self.sync_now(cx);
-        for (request, asked) in saves {
-            self.ask(request, asked, cx);
+        for (editor, request) in saves {
+            self.send_save(&editor, request, cx);
         }
+        self.check_move(window, cx);
         // Before it answers `OpenFolder`, it goes through the whole project. That can take seconds, and the tree must not wait.
         self.list_folders(cx);
         self.list_files(cx);
+        self.read_tabs(cx);
         cx.notify();
     }
 
     /// Says which folder is open, and whether tools may run its code.
     pub(crate) fn tell_folder(&mut self, cx: &mut Context<Self>) {
+        self.environments.found.clear();
         // A folder of ours whose name is not Unicode cannot be told. Then there is no local history.
         let history = self.state_dir.to_str().map(String::from);
-        let request =
-            Request::OpenFolder { path: self.tree.root.clone(), trusted: self.trusted == Some(true), history };
+        let (path, chosen) = (self.tree.root.clone(), self.environments.chosen.clone().into_iter().collect());
+        let request = Request::OpenFolder { path, trusted: self.trusted == Some(true), chosen, history };
         self.ask(request, Asked::OpenFolder, cx);
         self.git_changed(cx);
         cx.notify();
@@ -192,6 +269,7 @@ impl Workspace {
             self.has_no_answer(asked, cx);
         }
         self.debugger_is_gone(cx);
+        self.terminals_are_gone();
         self.tools.clear();
         self.forget_problems(cx); // The tools that found them ended too, and the next ones do not know what to take back.
         let now = cx.background_executor().now();
@@ -213,21 +291,30 @@ impl Workspace {
     /// There is no backend to answer. Everything but the opening of a file is asked again when there is one.
     fn has_no_answer(&mut self, asked: Asked, cx: &mut Context<Self>) {
         match asked {
-            Asked::Open { path } => self.tell(format!("{path} was not opened, because the backend ended"), cx),
+            Asked::Open { path } | Asked::Debug(DebugAsk::Source { path, also_open: true, .. }) => {
+                self.tell(format!("{path} was not opened, because the backend ended"), cx)
+            }
             Asked::Look { id, .. } => {
                 if let Some(editor) = self.find(id) {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
+            Asked::Create { path, .. } => {
+                self.tell(format!("The backend ended. Check whether {path} was created."), cx)
+            }
+            Asked::Move | Asked::CheckMove => (), // Checked when the next backend starts.
             Asked::Files => self.no_files_come(),
             Asked::Debug(DebugAsk::Launch { run }) => {
                 self.launch_was_answered(run, Err(Failure::Failed("the backend ended".into())), cx);
             }
             Asked::Debug(_)
+            | Asked::Environment
             | Asked::OpenFolder
             | Asked::List { .. }
-            | Asked::Save(_)
+            | Asked::Save { .. }
             | Asked::Closed { .. }
+            | Asked::Tab { .. }
+            | Asked::Terminal
             | Asked::Once(_) => {}
         }
     }
@@ -239,15 +326,27 @@ impl Workspace {
                     self.answered(id, asked, result, window, cx);
                 }
             }
-            ToUi::Event(Event::FileChanged { path, stamp }) => self.file_changed(&path, stamp, cx),
+            ToUi::Event(Event::FileChanged { path, stamp }) => {
+                self.look_at_tests(&path, stamp, cx);
+                self.file_changed(&path, stamp, cx);
+            }
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
-            ToUi::Event(Event::ChangesMissed) => self.look_at_everything(cx),
+            ToUi::Event(Event::ChangesMissed) => {
+                self.tests_are_outdated("some changes may have been missed.", cx);
+                self.look_at_everything(cx);
+            }
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
             ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {
                 self.problems_were_found(tool, path, version, items, cx);
             }
             ToUi::Event(Event::Paths { id, paths }) => self.files_came(id, paths),
+            ToUi::Event(Event::Moving { id, identity }) => self.moving(id, identity),
             ToUi::Event(Event::GitChanged) => self.git_changed(cx),
+            ToUi::Event(Event::TerminalOutput { id, bytes }) => self.terminal_has_printed(id, bytes),
+            ToUi::Event(Event::InputRefused { id }) => self.input_was_refused(id, cx),
+            ToUi::Event(Event::TerminalEnded { id, code, reason }) => {
+                self.terminal_has_ended(id, End::Exited { code, reason }, cx);
+            }
             ToUi::Event(event) => self.debugger_said(event, cx),
         }
     }
@@ -268,16 +367,27 @@ impl Workspace {
                 // Changes are reported from now on. What happened before may have been missed.
                 self.look_at_everything(cx);
             }
-            Asked::List { path } => self.folder_was_listed(path, result, cx),
-            Asked::Open { path } => match result {
-                Ok(Response::File { text, stamp, .. }) => self.show_file(path, &text, stamp, true, window, cx),
-                Ok(Response::Start { text, stamp }) => self.show_file(path, &text, stamp, false, window, cx),
-                Err(failure) => {
-                    self.forget_recent(&path);
-                    self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx);
+            Asked::Move => self.moved(result, false, window, cx),
+            Asked::CheckMove => self.moved(result, true, window, cx),
+            Asked::Create { path, folder, acts, input } => {
+                match result {
+                    Ok(_) => {
+                        if self.acts == acts {
+                            self.show_entry(&path, cx);
+                            if !folder {
+                                self.open_file(path, None, window, cx);
+                            }
+                        } else if !folder && !self.reserved(&path) && self.position(&path, cx).is_none() {
+                            self.read_for_tab(path, cx);
+                        }
+                    }
+                    Err(error) => self.retry_name(input, acts, error, window, cx),
                 }
-                Ok(_) => {}
-            },
+                self.try_move(cx);
+            }
+            Asked::List { path } => self.folder_was_listed(path, result, window, cx),
+            Asked::Open { path } => self.show_file(path, result, window, cx),
+            Asked::Tab { path } => self.tab_came(&path, result, window, cx),
             Asked::Look { id, path, saves } => {
                 let Some(editor) = self.find(id) else { return };
                 if editor.read(cx).document.path() != Some(&path) {
@@ -314,16 +424,19 @@ impl Workspace {
                 self.go_on_starting(window, cx);
             }
             Asked::Files => self.files_are_complete(id, result, window, cx),
-            Asked::Save(id) => {
+            Asked::Environment => self.environment_came(id, result, window, cx),
+            Asked::Save { id, .. } => {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);
                 }
+                self.try_move(cx);
             }
             Asked::Closed { path } => {
                 self.closed_file_was_read(&path, result, cx);
                 self.go_on_starting(window, cx);
             }
             Asked::Debug(asked) => self.debugger_answered(asked, result, window, cx),
+            Asked::Terminal => self.terminal_was_started(id, result, cx),
             Asked::Once(send) => drop(send.send(result)), // It fails if the task was given up.
         }
     }

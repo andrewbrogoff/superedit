@@ -76,6 +76,8 @@ fn a_screen_reader_hears_the_name_of_every_button() {
             "New file",
             "Problems",
             "Stop",
+            "Terminal",
+            "Tests",
             "Theme: Slate",
             "Trust…",
             "What to debug: Choose a program"
@@ -92,6 +94,11 @@ fn a_screen_reader_hears_whether_the_panel_is_open() {
         let button = hears(&mut screen, "Button").into_iter().find(|aria| aria["label"] == "Files").unwrap();
         assert_eq!(button["toggled"], is_open);
         screen.press("alt-1 alt-1");
+    }
+    for is_open in ["False", "True"] {
+        let button = hears(&mut screen, "Button").into_iter().find(|aria| aria["label"] == "Tests").unwrap();
+        assert_eq!(button["toggled"], is_open);
+        screen.press("alt-4");
     }
 }
 

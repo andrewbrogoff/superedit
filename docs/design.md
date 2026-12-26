@@ -25,7 +25,11 @@ Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most
 A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
 Of a larger file, only the first 8 MiB are shown, and they cannot be changed or saved.
 To show all of it, the text would have to come in parts and only where the user looks, and the search and the line numbers would need the parts that are not there.
-Lines are drawn up to 10,000 characters, then marked as cut off; their text is still complete and editable.
+Of a long line, only the part in view is laid out. Where that part is, the widths of all letters and words before it tell, each measured once: with the
+places of 8 million letters from the text system, one key would take seconds. In the commit message, whose lines are wrapped, and in a diff, a line is drawn
+up to 10,000 characters and then marked as cut off.
+A line of Hebrew or Arabic without a Latin letter, such as JSON, that is longer than 4,096 bytes shows its pieces from left to right, and only the
+words in each from right to left.
 
 ## 2. Measured facts
 
@@ -70,7 +74,8 @@ The backend saves on a thread of its own, one file after the other, so a save ne
 If a save was sent while the file was being read, what was read counts for nothing, and the file is read again.
 After a second without an answer, a line says that saving takes long. A save that failed gives the reason and offers "Retry" and "Save as".
 
-**State folder.** The answers about trust, the theme and the commit messages are small files that all windows share. A thread of its own writes
+**State folder.** The answers about trust, the theme, the commit messages, the folders with their tabs, and the place of the window
+are small files that all windows share. A thread of its own writes
 them, each as a new file that then takes the old one's name. Windows take turns with a lock on a separate file, because the lock on a file that
 is replaced would go away with it. If a disk is slow, only the newest of the commit messages that wait is written.
 
@@ -170,14 +175,24 @@ pub struct Stamp(u64);                               // FNV-1a of the content; d
 impl Stamp { pub fn of(bytes: &[u8]) -> Self; }
 impl Stamp { pub fn of_file(path: &Path, bytes: &[u8]) -> Self; } // behind a link: also of the real place, so a save cannot go elsewhere
 pub struct Snapshot { pub path: String, pub version: u64, pub text: String }
-pub enum ToBackend { Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request } }
+pub enum ToBackend {
+    Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request },
+    Terminal { id: u64, action: TerminalAction },                // id: the number of the StartTerminal
+}
+pub enum TerminalAction { Registered, Input(Vec<u8>), Answer(Vec<u8>), Resize(TerminalSize), Parsed { through: u64 }, Stop }
+pub struct TerminalSize { pub columns: u16, pub rows: u16, pub cell_width: u16, pub cell_height: u16 }
+pub const MOST_TERMINAL_INPUT: usize = 1 << 20;      // more is refused whole
 pub enum Request {
-    OpenFolder { path: String, trusted: bool, history: Option<String> }, // history: the state folder, if local history is to be recorded there
+    OpenFolder { path: String, trusted: bool, chosen: Vec<(String, String)>, history: Option<String> },
+    // chosen: the tools of a language, as in ChooseEnvironment. history: the state folder, if local history is to be recorded there
     ReadDir { path: String }, ReadFile { path: String },
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
+    StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
     StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
+    Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
+    ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
 pub enum LanguageAsk { Complete, Definition, Rename { name: String }, Format { tab: u32, spaces: bool } }
@@ -208,7 +223,10 @@ pub enum Response {
     LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
+    TerminalStarted { shell: String, left_out: Option<String> }, // left_out: why a broken Python environment is not used
+    Running { programs: Vec<(u64, String)> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
+    Environment { used: Result<String, String>, offers: Vec<Offer> }, // used: a word for the bar, or why nothing can be used
     Versions { versions: Vec<Version>, bytes: u64 },             // the newest first. bytes: what the whole history takes
 }
 pub enum Event {
@@ -221,12 +239,16 @@ pub enum Event {
     Tool { name: String, state: ToolState },                     // also after each recording of the "local history"
     DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
     GroupStarted { group: u32 }, GroupEnded { group: u32 },      // a process group beside the backend's own, such as that of a commit
+    TerminalSession { id: u64, leader: u32 },                    // Unix waits for Registered, so both processes can clean up
+    TerminalOutput { id: u64, bytes: Vec<u8> }, InputRefused { id: u64 },
+    TerminalEnded { id: u64, code: Option<i32>, reason: String }, // once, after the last output
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
     Stopped { thread: i64, reason: String }, Output { text: String }, DebugEnded { exit: Option<i32> },
 }
 pub enum Failure { Untrusted, Stale, Conflict, TooLarge, Unsupported(String), Failed(String) }
 
 pub struct Entry { pub name: String, pub is_dir: bool }
+pub struct Offer { pub choice: Option<String>, pub name: String, pub detail: String, pub about: String } // None: found automatically
 pub struct TextEdit { pub start: Point, pub end: Point, pub insert: String }
 pub struct Completion { pub label: String, pub detail: Option<String>, pub edits: Vec<TextEdit> } // includes added imports
 pub struct Location { pub path: String, pub start: Point, pub end: Point }
@@ -434,6 +456,14 @@ One dispatcher thread, one worker for Git, one per tool. At end of input it stop
 One file each for language, Git, debug and history requests.
 Each opened folder that is recorded has a thread of its own for that. The end of the backend does not wait for it.
 Each language server has a thread of its own. One that ended is started again for the next text or question, but not after three in a row that answered and reported nothing.
+Each terminal has a worker that never waits for the window and a thread that sends its output. A Unix socket or a Windows channel wakes the worker.
+Only Unix needs registration before the shell runs. On Windows the backend first puts a private console host in a job of its own.
+At most 256 KiB or 16 output messages may be unconfirmed. Then reads pause until the window sends `Parsed`. Stop still wakes the worker.
+On Windows the host waits for a quarter of a second of quiet after shell exit. If output continues for a second and programs remain,
+the worker closes the console as on Stop, giving them a second to save. It warns that the last output may be missing.
+Neither reading limit counts time waiting for the window.
+On Unix the worker reads while ending the session, then allows up to 1 MiB more in case another session keeps the terminal open.
+Its bytes are a list of numbers in the JSON. Base64 would be shorter, but it is another dependency, and has text that is wrong. On Linux `seq 1 2000000`, 17 MB, takes 0.8 s, and the backend grows by less than 1 MB.
 One program is debugged at a time. A second start is refused, because the user may be looking at the first; `Stop` and then `Launch` start it again.
 Another folder, or the end of the backend, ends the program, also while it is still being started.
 The backend watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`
@@ -455,8 +485,13 @@ Ruff gets nothing, because it neither runs Python nor looks for libraries. If th
 another Python would only fail later, for a reason that is hard to see. Only files are looked at. No program is started to find out.
 A folder with a `:` in its name cannot be on `PATH`, so there a Python that the program starts by name is the one of the user.
 An environment that conda made has no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one, so for that one the variable is `CONDA_PREFIX`.
-ty is started again if `.venv` comes or goes, or if its `pyvenv.cfg` or the real folder of its libraries is another one, also behind a link. ty looks for that folder only when it starts.
+ty is started again if `.venv` comes or goes, or if its `pyvenv.cfg` or the real folder of its libraries is another one, also behind a link. ty looks for that folder only when it starts, and superedit compares when something in the open folder has changed.
 If the same environment is made again so fast that nobody saw it gone, ty hears of the new files, and that is enough. A program that runs keeps what it has.
+What the user chose in the bar comes first, for Python, Rust and Zig: a Python environment by its folder or its `python`, a Rust toolchain by the name that rustup
+knows, a Zig by its path. A path that is not whole counts from the open folder, and `~` is the user's own folder. A chosen `python` is used exactly as named once it says that it is a Python, and
+a Zig that cannot be asked for its version is not handed to ZLS. No program is run to name a Python environment: without one, the server and the debugger each
+find a Python of their own, so the bar says "no environment". The interface keeps the choice by folder and language in `environments.json` of its state folder
+and sends it with the open folder. A choice that cannot be used is never replaced: the server and the program do not start, and the reason says how to choose again.
 
 ### ui (3,000) and app (300)
 
@@ -470,9 +505,20 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options); 
 `ui`: editor element (rendering, input, mouse), highlighting, tabs and tree, problems and completion, Git panel, debug panel
 and document. Views hold no logic that can live in `text`. `app`: arguments, and `connect`, which starts a backend and its two pipe threads.
 
+**A terminal** also has a thread in the window's process. It keeps the rows and makes a picture of them to draw, so the window never waits for it.
+A program can fill only so much memory. A million cells of plain text take 25 MB, and about 160 MB if each has eight accents.
+100 MB of output take about 2 s, and a picture of 200 × 60 cells takes 0.25 ms (2026-12-26).
+
 **Highlighting** is one `ui` module using tree-sitter and each grammar's own query (C++ also uses C's). Every `Change` moves the old
-syntax tree at once, so colours follow the text. One reparse per document runs in the background. If the text changed meanwhile, the result
-is dropped and a new parse starts. A result for a closed tab has nowhere to go. Only visible lines are queried. A crash in a C grammar
+syntax tree at once, so colours follow the text. One reparse per document runs on a thread of its own. If the text changed meanwhile, the result
+is dropped and a new parse starts. After five seconds without a change, a new thread parses all of it once more and the old one ends, because memory
+that a thread has freed stays with it, and a new tree is built in the holes of the old one: 600 letters in 100,000 lines of `x = 1` then need about 200 MB
+instead of 850. The C library of Linux must also give each thread an area of memory of its own. By default it makes as many as there are processors, so some
+reading thread shares one with the window, and the space of its tree stays: 100 to 400 MB after some rests. So on Linux `superedit` starts itself again,
+in the same process, with a setting for more areas. That takes 2 ms. The backend and what it starts do not get the setting.
+Nor may the window free anything that a reading thread allocated: it would keep those few bytes, and with them the space of the tree before them. So that
+thread waits for work at a channel of the standard library, not at one of GPUI, where the sender frees what the waiting thread wrote.
+A result for a closed tab has nowhere to go. Only the nodes in and around the visible lines are queried. A crash in a C grammar
 would end the interface; the journal means that at most the last moment of typing is lost, or what was typed while the disk is stuck.
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
@@ -502,6 +548,8 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
 | Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |
+| Starting a shell in a terminal, and the rows that its programs print | `alacritty_terminal` =0.26.0 without default features (Apache 2.0) |
+| How many cells a character fills | `unicode-width` 0.2, which `alacritty_terminal` uses too, so both agree |
 | Asking for the session of a program | `nix` 0.32, which `process-wrap` uses too. In a container the answer can be 0, and `rustix` cannot return that |
 | Tests only | `proptest` 1 |
 

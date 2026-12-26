@@ -12,6 +12,8 @@ const USAGE: &str = "usage: superedit [folder]
        superedit mcp [folder]
        superedit --smoke
 
+  Without a folder, the one that was open last opens again.
+
   mcp      answer an AI agent that works in this folder; the program that runs the agent starts this
   --smoke  show some code until the standard input ends (for automated tests)";
 
@@ -22,6 +24,8 @@ fn main() -> ExitCode {
         [only] if only == "--smoke" => (None, true),
         #[cfg(unix)]
         [role, rest @ ..] if role == "--terminal-child" => return backend::terminal::child(rest),
+        #[cfg(windows)]
+        [role] if role == "--terminal-host" => return backend::terminal::host(),
         // Only for our own use: this is how the interface starts its backend.
         [only] if only == "--backend" => {
             run_backend(backend::run);
@@ -38,6 +42,8 @@ fn main() -> ExitCode {
         Ok(options) => {
             #[cfg(windows)]
             show_first_panic();
+            #[cfg(target_os = "linux")]
+            superedit::restart_with_memory_setting();
             ui::run(connect, options);
             finish_cleanup();
             ExitCode::SUCCESS

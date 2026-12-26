@@ -38,9 +38,11 @@ fn without_a_folder_there_is_no_icon() {
 
 #[test]
 fn the_plus_makes_a_new_file_and_gives_it_the_keyboard() {
-    let (_, mut screen) = open(1000.0);
-    screen.click("button:New file").type_text("1").shows("1");
-    assert!(screen.sees("front:Untitled") && screen.sees("behind:a"));
+    let (fake, mut screen) = open(1000.0);
+    screen.click("button:New file").type_text("b").press("enter");
+    fake.work(&mut screen);
+    assert!(screen.type_text("1").shows("1").sees("front:b") && screen.sees("behind:a"));
+    assert_eq!(fake.read("b").unwrap(), "");
 }
 
 /// Drags the edge from where it is now to a place, and moves the mouse on after letting it go. Returns how wide the panel is then.

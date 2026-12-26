@@ -49,3 +49,32 @@ pub type Variables = Vec<(&'static str, OsString)>;
 fn invalid(reason: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
+
+/// A name to make in the tree, relative to the open folder. Both processes check this before using it.
+/// The backend must also keep links on disk from leading out of the folder.
+pub fn tree_path<'a>(root: &std::path::Path, path: &'a std::path::Path) -> io::Result<&'a std::path::Path> {
+    use std::path::Component;
+    let outside = || io::Error::other("choose a name inside the open folder");
+    let relative = path.strip_prefix(root).map_err(|_| outside())?;
+    relative.file_name().ok_or_else(outside)?;
+    for part in relative.components() {
+        let Component::Normal(name) = part else { return Err(outside()) };
+        let name = name.to_str().ok_or_else(outside)?;
+        if name.contains('\0') || cfg!(windows) && !windows_name(name) {
+            return Err(io::Error::other(format!("this system does not allow the name {name:?}")));
+        }
+    }
+    Ok(relative)
+}
+
+/// Whether a single name avoids Windows device names and forbidden characters.
+pub fn windows_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap().trim_end().to_ascii_uppercase();
+    let device = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    !(matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || device.is_some_and(|number| {
+            matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        })
+        || name.ends_with(['.', ' '])
+        || name.contains(|c: char| c < ' ' || r#"<>:"/\|?*"#.contains(c)))
+}

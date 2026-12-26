@@ -33,13 +33,43 @@ pub enum ToBackend {
     },
 }
 
-/// A command that needs no answer of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A command that needs no answer of its own. One that makes no sense, such as a size of zero, ends its terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminalAction {
-    /// The interface can now clean up if the backend dies.
+    /// The interface can now clean up if the backend dies. Until then only `Stop` and `Resize` count.
     Registered,
-    /// Cancel a start or end the whole session.
+    /// One key or one paste. The program gets this and each `Answer` in the order in which they were sent.
+    /// Nobody takes any before `TerminalStarted` or after the end of the shell.
+    /// At most [`MOST_TERMINAL_INPUT`] bytes, or it may not even fit into a message.
+    Input(Vec<u8>),
+    /// What the terminal itself says when a program asks, such as where the cursor is. The user did nothing, so this is not their first
+    /// key, and nobody hears about it if it does not fit.
+    Answer(Vec<u8>),
+    /// The window shows this many cells now. The shell gets the newest size even if it was still starting.
+    Resize(TerminalSize),
+    /// The interface has worked through its output up to here. Without this, the output soon pauses, and with it the program.
+    Parsed {
+        /// How many bytes of output that is, counted from the start of the terminal.
+        through: u64,
+    },
+    /// Cancel a start or end the whole session. What its programs still print is thrown away.
     Stop,
+}
+
+/// How much input may wait for a program that does not read, in bytes. More is refused, and never cut.
+pub const MOST_TERMINAL_INPUT: usize = 1_048_576;
+
+/// How large a terminal is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSize {
+    /// Cells in a row.
+    pub columns: u16,
+    /// Rows on the screen.
+    pub rows: u16,
+    /// The width of a cell in pixels, for programs that draw pictures.
+    pub cell_width: u16,
+    /// The height of a cell in pixels.
+    pub cell_height: u16,
 }
 
 /// A message from the backend to the interface.
@@ -77,9 +107,32 @@ pub enum Request {
         path: String,
         /// Whether the user trusts it. Until they do, no tool that could run the folder's code is started.
         trusted: bool,
+        /// The tools that the user chose for it, each with its language, as in [`Request::ChooseEnvironment`].
+        chosen: Vec<(String, String)>,
         /// superedit's state folder, to record the local history in there if the user trusts the folder. `None` if nothing is to be
         /// recorded, which is for windows only: a backend that works for an AI agent must not do it.
         history: Option<String>,
+    },
+    /// Create a file or folder and missing folders above it. Never replace anything.
+    Create {
+        /// The new path.
+        path: String,
+        /// Make a folder instead of an empty file.
+        folder: bool,
+    },
+    /// Rename a file or folder. Never replace anything or repeat after a disconnect.
+    Move {
+        /// The old path.
+        from: String,
+        /// The new path.
+        to: String,
+        /// Files open or opening below the source, whose links must not redirect a later save.
+        open: Vec<String>,
+    },
+    /// Identify a file or folder after an interrupted rename.
+    Identity {
+        /// The proposed new path.
+        path: String,
     },
     /// List one folder. Answered with `Entries`.
     ReadDir {
@@ -117,6 +170,12 @@ pub enum Request {
     /// Stop the last [`GitRequest::Commit`], which can wait for a hook that hangs. Answered with `Done`, also if it is over already. The
     /// commit gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`, goes on.
     StopCommit,
+    /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
+    /// now on. Another `OpenFolder` ends it, also while it starts.
+    StartTerminal {
+        /// How large it is at first.
+        size: TerminalSize,
+    },
     /// Which programs would closing these terminals end?
     Running {
         /// The start request numbers.
@@ -124,6 +183,19 @@ pub enum Request {
     },
     /// Do something with the debugger.
     Debug(DebugRequest),
+    /// Which tools does a language use in the open folder, and which others are there? Answered with `Environment`.
+    Environment {
+        /// `Python`, `Rust` or `Zig`.
+        language: String,
+    },
+    /// Use other tools for a language from now on. Its language server starts again with them, and so does the next program that is
+    /// debugged. Answered with `Done`. Whether they can be used shows in the next answer to [`Request::Environment`].
+    ChooseEnvironment {
+        /// The language.
+        language: String,
+        /// An [`Offer::choice`], or what the user typed. `None` lets superedit find the tools again.
+        choice: Option<String>,
+    },
     /// Look into the local history of the open folder. `Unsupported` if none is recorded.
     History(HistoryRequest),
 }
@@ -133,6 +205,8 @@ pub enum Request {
 pub enum Response {
     /// It worked, and there is nothing to report.
     Done,
+    /// The volume and file number, independent of the name and contents.
+    Identity(String),
     /// What a folder contains.
     Entries(Vec<Entry>),
     /// All paths were sent.
@@ -212,10 +286,24 @@ pub enum Response {
         /// The changes, from top to bottom.
         changes: Vec<LineChange>,
     },
+    /// The shell takes input. Its output comes after this.
+    TerminalStarted {
+        /// The path of the shell.
+        shell: String,
+        /// Why the project's Python environment is not used in this terminal, if it is broken.
+        left_out: Option<String>,
+    },
     /// Programs besides the shell and its prompt helpers.
     Running {
         /// Terminal number and program name, without arguments.
         programs: Vec<(u64, String)>,
+    },
+    /// The tools of one language.
+    Environment {
+        /// What is used now, in a word for the bar, such as `.venv` or `1.95.0`. If nothing can be used, the reason, for the user.
+        used: Result<String, String>,
+        /// What can be chosen. Finding the tools automatically comes first.
+        offers: Vec<Offer>,
     },
     /// The functions being run, innermost first.
     Frames(Vec<Frame>),
@@ -228,11 +316,23 @@ pub enum Response {
         /// How many bytes the history of the open folder takes on the disk.
         bytes: u64,
     },
+    /// The tests are running.
+    TestsStarted {
+        /// The command, for the user to read. What superedit adds to it to hear of each test is left out, because that works only here.
+        command: String,
+    },
 }
 
 /// Something that happened in the backend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
+    /// The backend is about to rename this file or folder.
+    Moving {
+        /// The number of the move request.
+        id: u64,
+        /// What an identity request should find afterwards.
+        identity: String,
+    },
     /// A file inside the folder changed on disk.
     FileChanged {
         /// The file's path.
@@ -285,12 +385,12 @@ pub enum Event {
         /// What it is doing now.
         state: ToolState,
     },
-    /// The debugged program is running, or js-debug is, which starts it next. Starts and ends always take turns.
+    /// The debugged program or the tests are running, or js-debug is, which starts the program next. Starts and ends always take turns.
     ///
     /// `Breakpoints` of the new program can come before this.
     DebugStarted {
-        /// The number of its process group, needed to end it if the backend dies. For JavaScript this is js-debug's. `None` when the
-        /// debugger does not say.
+        /// The number of its process group, needed to end it if the backend dies. For a JavaScript program this is js-debug's. `None`
+        /// when the debugger does not say.
         pid: Option<u32>,
     },
     /// Programs were started in a process group of their own, such as Git with the hooks of a commit. If the backend dies, that must be
@@ -311,10 +411,26 @@ pub enum Event {
         /// The starter's process number, also that of its session.
         leader: u32,
     },
-    /// Cleanup of one terminal has finished.
+    /// What the programs in a terminal have printed. Nothing is left out between two of these.
+    TerminalOutput {
+        /// The start request number.
+        id: u64,
+        /// Not always whole characters.
+        bytes: Vec<u8>,
+    },
+    /// An [`TerminalAction::Input`] did not fit beside what the program has not read yet. The program got nothing of it.
+    InputRefused {
+        /// The start request number.
+        id: u64,
+    },
+    /// Cleanup of one terminal has finished. It comes once, after the last output, and always if there was a `TerminalSession`.
+    /// A start that fails is over with its answer: this comes after that, or not at all if the backend refused at once.
     TerminalEnded {
         /// The start request number.
         id: u64,
+        /// The exit code of the shell. `None` if it was stopped, never ran or was ended by a signal. Only after Stop, another
+        /// `OpenFolder` or a loss of trust can `reason` be empty then.
+        code: Option<i32>,
         /// Empty on success. Otherwise the error or the names of programs left running.
         reason: String,
     },
@@ -333,17 +449,19 @@ pub enum Event {
         /// as `KeyError: 'a'`.
         reason: String,
     },
-    /// The debugged program printed something.
+    /// The debugged program or the tests printed something.
     Output {
         /// What it printed.
         text: String,
     },
-    /// The debugged program ended.
+    /// What became of some tests, in the order in which they ended.
+    Tests(Vec<TestNews>),
+    /// The debugged program or the tests ended.
     ///
     /// This and other news of an old program can still come after the answer to `OpenFolder` or `Stop`, but all of it comes before
     /// the next `DebugStarted`. A program is the window's own from the `Done` to its `Launch` until the next `DebugEnded`.
     DebugEnded {
-        /// Its exit code, if the debugger said.
+        /// Its exit code, if that is known. Tests that were stopped have none.
         exit: Option<i32>,
     },
 }
@@ -393,6 +511,19 @@ pub enum ToolState {
         /// The last thing it said was wrong.
         last_error: String,
     },
+}
+
+/// Tools of a language that the user can choose for the open folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    /// What to send to choose it. `None` means that superedit finds the tools.
+    pub choice: Option<String>,
+    /// Its name, such as `.venv`.
+    pub name: String,
+    /// Its version, and whether it is the choice that counts now.
+    pub detail: String,
+    /// Its whole path and why it would be found, or why it cannot be used.
+    pub about: String,
 }
 
 // Language servers
@@ -660,12 +791,14 @@ pub enum LineKind {
 
 // Debugger
 
-/// Something to do with the debugger.
+/// Something to do with the debugger, or with the tests. Only one of the two runs at a time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DebugRequest {
     /// Start a program under the debugger. Answered with `Done` once it runs. Refused while another one runs, so to start it again,
     /// send `Stop` first. Nobody has to wait for the answer to that.
     Launch(Launch),
+    /// Run all tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
+    RunTests(TestRunner),
     /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
     Breakpoints {
         /// The file's path.
@@ -695,8 +828,70 @@ pub enum DebugRequest {
         /// The [`Variable::reference`].
         reference: i64,
     },
-    /// End the program and the debugger. Answered with `Done`.
+    /// End the program and the debugger, or the tests. Answered with `Done`.
     Stop,
+}
+
+/// What finds and runs the tests of a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestRunner {
+    /// `cargo test`, for Rust.
+    Cargo,
+    /// `python -m pytest`, in the Python environment of the folder.
+    Pytest,
+    /// `node --test`, for JavaScript.
+    Node,
+}
+
+/// What a tool tells about the tests that it runs. If it tells nothing, nobody knows how many ran.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestNews {
+    /// So many tests will run. If this comes several times, the numbers add up. With Cargo, each comes only together with its results.
+    Found(u32),
+    /// One of them is over.
+    Result(TestResult),
+    /// There are too many results. Others can be in the output, and nothing comes after this.
+    NoRoom,
+    /// The tool has told everything. Without this, the report was cut off, and the run is no success.
+    End,
+}
+
+/// What became of one test.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestResult {
+    /// What it belongs to: the path of a file, or a package and its target.
+    pub group: String,
+    /// Its name in there. It is empty if this is about the whole group.
+    pub name: String,
+    /// How it ended.
+    pub outcome: TestOutcome,
+    /// How long it took.
+    pub microseconds: u64,
+    /// What went wrong, together with what the test has printed, or why it was skipped. Mostly empty.
+    pub message: String,
+    /// The path and the line of the test, if they are known.
+    pub place: Option<(String, u32)>,
+}
+
+/// How a test ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestOutcome {
+    /// It is right.
+    Passed,
+    /// It did not run.
+    Skipped,
+    /// It went wrong, and its author knows that.
+    ExpectedFailure,
+    /// It is wrong.
+    Failed,
+    /// What it needs could not be prepared, so it did not run.
+    SetupFailed,
+    /// It is right, but cleaning up after it went wrong.
+    CleanupFailed,
+    /// The tool cannot read the file, so nobody knows which tests are in it.
+    Unreadable,
+    /// It ran, but its output does not say which tests there were.
+    NotCounted,
 }
 
 /// The program to debug.

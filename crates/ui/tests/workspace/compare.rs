@@ -280,6 +280,23 @@ fn other_documents_do_not_touch_it() {
     sees(&mut screen, &["front:a.rs (on disk)", "row:their line 2: TWO"]);
 }
 
+/// Two unsaved documents, and the buttons are only about the one that is compared.
+#[test]
+fn saving_or_giving_up_a_text_leaves_the_other_documents_alone() {
+    for (button, first) in [("Use all of theirs", THEIRS), ("Save mine", MINE)] {
+        let (fake, mut screen) = compare(THEIRS, MINE);
+        screen.double_click("tree:b.rs");
+        fake.work(&mut screen);
+        screen.type_text("1").click("tab:a.rs (on disk)").click(&format!("button:{button}"));
+        fake.work(&mut screen);
+        assert_eq!([fake.read("a.rs").unwrap(), fake.read("b.rs").unwrap()], [first, "b"]);
+        fake.write("b.rs", Some("newer"));
+        fake.work(&mut screen);
+        assert_eq!(screen.texts(), [first, "1b"]);
+        sees(&mut screen, &["changed on disk:b.rs"]);
+    }
+}
+
 #[test]
 fn it_closes_with_its_document() {
     let (_, mut screen) = compare(THEIRS, MINE);
@@ -338,7 +355,7 @@ fn a_new_document_is_compared_as_long_as_it_wants_that_place() {
     let fake = Fake::with_files(&[]);
     let mut screen = fake.open(&empty_folder("compare"));
     fake.write("b.txt", Some("theirs"));
-    screen.press("alt-insert").type_text("new").press("ctrl-s");
+    screen.press("shift-escape alt-insert").type_text("new").press("ctrl-s");
     screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
     fake.work(&mut screen);
     screen.click("button:Compare");

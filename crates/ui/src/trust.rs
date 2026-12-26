@@ -28,7 +28,7 @@ pub fn is_trusted(state_dir: &Path, folder: &Path) -> bool {
 
 /// What the user said about a folder, or `None` if they were not asked yet.
 pub(crate) fn remembered(state_dir: &Path, folder: &str) -> Option<bool> {
-    state_file::read::<BTreeMap<String, bool>>(state_dir, FILE).remove(folder)
+    state_file::read::<BTreeMap<String, bool>>(state_dir, FILE).unwrap_or_default().remove(folder)
 }
 
 pub(crate) fn remember(state_dir: &Path, folder: &str, trusted: bool) -> io::Result<()> {

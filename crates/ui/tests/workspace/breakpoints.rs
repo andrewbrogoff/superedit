@@ -160,6 +160,8 @@ fn of_two_equal_lines_the_deleted_one_loses_its_breakpoint() {
         // What is left of the line stands somewhere else.
         ("a\nabc", 1, "end shift-down delete", &[0]),
         ("  go()\n  go()\nend", 0, "right right shift-down delete", &[0]),
+        // The line above it was typed over, and its first letter too.
+        ("one\ntwo\nthree", 2, "down shift-down shift-right x", &[]),
     ];
     for (text, line, keys, expected) in steps {
         let (_fake, mut screen) = open(text);
@@ -217,7 +219,7 @@ fn a_new_document_can_have_them_and_keeps_them_when_it_gets_a_place() {
     click_number(&mut screen, 1);
     screen.press("ctrl-f4");
     fake.work(&mut screen);
-    screen.press("alt-insert").type_text("x\ny");
+    screen.press("shift-escape alt-insert alt-1 escape").type_text("x\ny");
     screen.press("ctrl-f8 ctrl-s");
     let place = crate::fake::path("a.py");
     screen.cx.simulate_new_path_selection(move |_| Some(place.into()));
@@ -240,7 +242,7 @@ fn a_file_whose_text_is_not_replaced_keeps_them() {
         click_number(&mut screen, 1);
         screen.press("ctrl-f4");
         fake.work(&mut screen);
-        screen.press("alt-insert").type_text("x").press("ctrl-s");
+        screen.press("shift-escape alt-insert alt-1 escape").type_text("x").press("ctrl-s");
         screen.cx.simulate_new_path_selection(|_| Some(crate::fake::path("a.py").into()));
         fake.work(&mut screen);
         if answer == "Discard" {

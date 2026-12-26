@@ -6,7 +6,7 @@ use crate::starting::REFUSED;
 use gpui::{EntityInputHandler, Modifiers, px, size};
 use protocol::{
     ChangeKind, DebugRequest, Diagnostic, Event, Failure, FileStatus, Frame, LanguageAsk, Response, Severity, Side,
-    Step, ToBackend, Variable,
+    Step, TerminalAction, ToBackend, Variable,
 };
 use std::path::Path;
 
@@ -652,6 +652,31 @@ fn a_stop_does_not_interrupt_somebody_who_types() {
     assert!(story.sees("front:a.py") && story.sees("behind:b.py"), "the user went on before the file was read");
 }
 
+/// An input method writes without a key.
+#[test]
+fn a_stop_does_not_interrupt_an_input_method_in_a_terminal() {
+    for is_chosen in [false, true] {
+        let mut story = Story::new();
+        story.screen.press("alt-7");
+        story.fake.respond(
+            story.fake.terminals()[0],
+            Ok(Response::TerminalStarted { shell: "/bin/bash".into(), left_out: None }),
+        );
+        story.stop("breakpoint");
+        story.answer(Response::Frames(vec![frame(1, "main", Some(("b.py", 4)))]));
+        story.fake.take_messages();
+        let workspace = story.screen.workspace.clone();
+        story.screen.cx.update(|window, cx| {
+            workspace.update(cx, |system, cx| match is_chosen {
+                true => system.replace_text_in_range(None, "你", window, cx),
+                false => system.replace_and_mark_text_in_range(None, "nǐ", None, window, cx),
+            });
+        });
+        story.fake.work(&mut story.screen);
+        assert!(story.sees("front:a.py") && story.sees("behind:b.py"), "{is_chosen}");
+    }
+}
+
 /// Every edit counts, not only letters. But a file that another program writes does not.
 #[test]
 fn a_stop_does_not_interrupt_an_edit_of_any_kind() {
@@ -906,6 +931,23 @@ fn the_panel_has_an_icon_and_a_shortcut_and_shares_its_place() {
     assert!(!screen.sees("lower panel"));
 }
 
+/// Everything else that is pressed there goes to the shell.
+#[test]
+fn the_keys_that_step_work_in_a_terminal_too() {
+    let mut story = Story::stopped();
+    story.screen.press("alt-7");
+    story.fake.respond(
+        story.fake.terminals()[0],
+        Ok(Response::TerminalStarted { shell: "/bin/bash".into(), left_out: None }),
+    );
+    story.screen.cx.run_until_parked();
+    story.screen.press_exactly("f3 f8");
+    assert_eq!(story.asked(), [step(Step::Over)]);
+    let told = story.fake.told(story.fake.terminals()[0]);
+    let input: Vec<_> = told.into_iter().filter(|action| matches!(action, TerminalAction::Input(_))).collect();
+    assert_eq!(input, [TerminalAction::Input(b"\x1bOR".to_vec())]);
+}
+
 #[test]
 fn when_the_program_ends_nothing_looks_paused() {
     let mut story = Story::stopped();
@@ -922,7 +964,7 @@ fn when_the_program_ends_nothing_looks_paused() {
 
     let mut story = Story::stopped();
     story.screen.press("ctrl-f2");
-    assert!(story.sees("program is:Stopped"));
+    assert!(story.sees("program is:Stopping…"));
     story.is_not_paused();
     assert_eq!(story.asked(), [DebugRequest::Stop]);
 
@@ -1062,4 +1104,57 @@ fn f7_steps_only_while_a_program_is_paused() {
     story.say(Event::DebugEnded { exit: Some(0) });
     story.screen.press("shift-f7 shift-f7 f7");
     assert!(story.sees("keyboard:Change 2 of 2, line 41") && story.asked().is_empty());
+}
+
+#[test]
+fn moving_a_folder_checks_source_the_debugger_is_still_opening() {
+    let mut story = Story::new();
+    story.fake.write("src/link.py", Some("same"));
+    story.fake.write("other/config.py", Some("same"));
+    story.say(Event::DirChanged { path: FOLDER.into() });
+    story.fake.work(&mut story.screen);
+    story.stop("breakpoint");
+    story.answer(Response::Frames(vec![frame(1, "main", Some(("src/link.py", 0)))]));
+    story.screen.click("tree:src").press("shift-f6").type_text("other/moved").press("enter");
+    story.fake.take_messages();
+    assert!(story.fake.do_file_work() && story.fake.tell(true));
+    story.screen.cx.run_until_parked();
+    story.screen.click("tab:link.py").type_text("my ").press("ctrl-s");
+    assert!(story.fake.saves().is_empty());
+    // Only the file worker sees that link.py is a link. It needs its name to refuse the move.
+    assert!(story.fake.state().received.iter().any(|message| {
+        matches!(message, ToBackend::Request { body: protocol::Request::Move { open, .. }, .. } if open == &[path("src/link.py")])
+    }));
+    story.fake.work(&mut story.screen);
+    assert_eq!(story.fake.read("src/link.py").as_deref(), Some("my same"));
+    assert_eq!(story.fake.read("other/config.py").as_deref(), Some("same"));
+}
+
+#[test]
+fn a_pending_source_read_can_also_open_the_tab_for_the_user() {
+    for ended in [true, false] {
+        let mut story = Story::new();
+        story.stop("breakpoint");
+        story.answer(Response::Frames(vec![frame(1, "main", Some(("b.py", 4)))]));
+        story.screen.double_click("tree:b.py");
+        if ended {
+            story.say(Event::DebugEnded { exit: None });
+        }
+        story.fake.take_messages();
+        assert!(story.fake.do_file_work() && !story.fake.do_file_work() && story.fake.tell(true));
+        story.screen.cx.run_until_parked();
+        assert!(story.sees("front:b.py"));
+        assert_eq!(story.screen.caret(), 0);
+    }
+}
+
+#[test]
+fn the_debugger_skips_both_names_while_a_file_moves() {
+    for name in ["b.py", "moved.py"] {
+        let mut story = Story::new();
+        story.screen.click("tree:b.py").press("shift-f6").type_text("moved").press("enter");
+        story.stop("breakpoint");
+        story.answer(Response::Frames(vec![frame(1, "main", Some((name, 0)))]));
+        assert_eq!(story.asked(), [DebugRequest::Scopes { frame: 1 }], "{name}");
+    }
 }

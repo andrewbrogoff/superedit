@@ -17,22 +17,25 @@ use crate::debug_panel::DebugPanel;
 use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Refused, Typed};
+use crate::environments::Environments;
 use crate::find::Find;
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
 use crate::history::History;
-use crate::keys::{CloseTab, NewFile, Save};
+use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
 use crate::notice::show_questions;
 use crate::output::Output;
-use crate::panel::FIRST_HEIGHT;
 use crate::paused::Paused;
+use crate::place::Place;
 use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::rename::LastRename;
 use crate::staging::Difference;
 use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
+use crate::terminal_panel::{Ending, TerminalPanel};
+use crate::test_panel::TestPanel;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
@@ -43,13 +46,13 @@ use gpui::{
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::time::{Duration, Instant};
-use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc};
+use std::{collections::BTreeMap, io, mem, path::Path, path::PathBuf, rc::Rc};
 use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
 const SYNC_DELAY: Duration = Duration::from_millis(50);
 
-/// How often to look whether a journal has failed. Then it is started again, which writes the whole text.
+/// How often to look whether a journal has failed, and what has changed that the next start should bring back.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// After this time, the user is told that a save takes long.
@@ -65,7 +68,8 @@ pub struct Workspace {
     /// Has the keyboard while there is neither a document nor a panel, so that all shortcuts of the window still work.
     pub(crate) focus: FocusHandle,
     pub(crate) state_dir: PathBuf,
-    state_writer: StateWriter,
+    pub(crate) state_writer: StateWriter,
+    pub(crate) place: Place,
     /// `None` until a folder is open. Without one there are no documents.
     pub(crate) store: Option<Rc<Store>>,
     /// Whether the user trusts the open folder, or `None` if they have not said it.
@@ -83,6 +87,8 @@ pub struct Workspace {
     pub(crate) debugger: Debugger,
     pub(crate) paused: Paused,
     pub(crate) debug_panel: DebugPanel,
+    pub(crate) test_panel: TestPanel,
+    pub(crate) terminals: TerminalPanel,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
     /// One for each open document, in the order of the tabs.
@@ -114,8 +120,9 @@ pub struct Workspace {
     /// How often Shift or a key like it was pressed since the mouse was last used, see [`Workspace::shift_twice`].
     pub(crate) presses: u8,
     pub(crate) files: Files,
-    /// The box for going to a file or a line.
+    /// The box for going to a file or a line, or for choosing tools.
     pub(crate) picking: Option<Picking>,
+    pub(crate) environments: Environments,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     pub(crate) tools: Tools,
@@ -124,7 +131,7 @@ pub struct Workspace {
     /// The tabs to close as soon as they are saved.
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
-    quitting: bool,
+    pub(crate) quitting: bool,
 }
 
 /// Where to go in a document. Whoever names the place may know another text, so it may not be there.
@@ -166,7 +173,7 @@ impl Workspace {
             let _ = workspace.update(cx, |workspace, _| workspace.user_acted());
         })
         .detach();
-        choose(state_file::read(&state_dir, theme::FILE), cx);
+        choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
@@ -177,6 +184,8 @@ impl Workspace {
             }
         })
         .detach();
+        let place = Place::new(&state_dir, window);
+        let (panel_width, lower_height) = place.panel_sizes();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("superedit"); // Until a folder is open.
@@ -190,9 +199,10 @@ impl Workspace {
             focus,
             state_writer: StateWriter::new(state_dir.clone()),
             state_dir,
+            place,
             store: None,
             trusted: None,
-            tree: Tree::new(cx),
+            tree: Tree::new(panel_width, cx),
             problems: Problems::new(cx),
             git: Git::default(),
             changes: Changes::new(cx),
@@ -203,7 +213,9 @@ impl Workspace {
             debugger: Debugger::new(),
             paused: Paused::new(),
             debug_panel: DebugPanel::new(cx),
-            lower_height: FIRST_HEIGHT,
+            test_panel: TestPanel::new(cx),
+            terminals: TerminalPanel::new(cx),
+            lower_height,
             editors: Vec::new(),
             active: 0,
             difference: None,
@@ -222,6 +234,7 @@ impl Workspace {
             presses: 0,
             files: Files::default(),
             picking: None,
+            environments: Environments::default(),
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
@@ -249,15 +262,19 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens a folder, given by its absolute path, together with the unsaved text that an earlier window left there.
+    /// Opens a folder, given by its absolute path, as an earlier window left it, also with the text that was not saved there.
     pub fn open_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.show_folder(folder, window, cx);
-        if self.store.is_some() && self.trusted.is_none() {
+        if self.store.is_none() {
+            return;
+        }
+        self.bring_back(window, cx);
+        if self.trusted.is_none() {
             self.ask_for_trust(window, cx);
         }
     }
 
-    /// Opens a folder without asking whether the user trusts it.
+    /// Opens a folder with nothing but unsaved text, and without asking whether the user trusts it.
     pub(crate) fn show_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
@@ -270,9 +287,10 @@ impl Workspace {
         window.set_window_title(&self.window_title());
         self.show_tree(window, cx);
         self.recover(store, window, cx);
-        self.watch_journals(cx);
+        self.keep_looking(window, cx);
 
         self.trusted = trust::remembered(&self.state_dir, &folder);
+        self.recall_environments(cx);
         self.start_backend(window, cx);
     }
 
@@ -308,12 +326,13 @@ impl Workspace {
     pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = "Do you trust this folder?";
         let detail = format!(
-            "If you do, language servers, Git and debuggers can run code from it. \
+            "If you do, terminals, language servers, Git, debuggers and tests can run code from it. \
             superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
             Otherwise all this is off, and you can still read, edit and save files.\n\n{}",
             self.tree.root
         );
-        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
+        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, window, cx| {
+            let wants_terminal = mem::take(&mut workspace.terminals.is_wanted);
             let trusted = match answer {
                 0 => false,
                 1 => true,
@@ -324,6 +343,9 @@ impl Workspace {
             workspace.keep(lost, move |state_dir| trust::remember(state_dir, &folder, trusted), cx);
             workspace.trusted = Some(trusted);
             workspace.tell_folder(cx);
+            if trusted && wants_terminal {
+                workspace.new_terminal(&NewTerminal, window, cx);
+            }
         });
     }
 
@@ -343,13 +365,13 @@ impl Workspace {
     /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits, see
     /// [`Self::is_waiting`].
     pub(crate) fn open_file(&mut self, path: String, place: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reserved(&path) || self.is_moving(&path) && self.position(&path, cx).is_none() {
+            return self.tell("Wait for the rename to finish.".into(), cx);
+        }
+        self.place.stop_waiting_for(&path);
         self.wanted = Some((path.clone(), place));
         let Some(index) = self.position(&path, cx) else {
-            // A second answer could come after the user has closed the tab again, and bring it back.
-            if !self.backend.is_opening(&path) {
-                self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
-            }
-            return;
+            return self.read_for_tab(path, cx);
         };
         // It may still wait for a save to end before it closes, but the user wants it again.
         let id = self.editors[index].entity_id();
@@ -364,15 +386,22 @@ impl Workspace {
     pub(crate) fn show_file(
         &mut self,
         path: String,
-        text: &str,
-        stamp: Stamp,
-        is_whole: bool,
+        result: Result<Response, Failure>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (text, stamp, is_whole) = match result {
+            Ok(Response::File { text, stamp, .. }) => (text, stamp, true),
+            Ok(Response::Start { text, stamp }) => (text, stamp, false),
+            Err(failure) => {
+                self.forget_recent(&path);
+                return self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx);
+            }
+            Ok(_) => return,
+        };
         // A new document that was saved there has a tab already.
         if self.position(&path, cx).is_none() {
-            self.add_file(path.clone(), text, stamp, is_whole, window, cx);
+            self.add_file(path.clone(), &text, stamp, is_whole, window, cx);
             self.sync_now(cx);
         }
         if let Some((_, place)) = self.wanted.take_if(|(wanted, _)| *wanted == path) {
@@ -435,6 +464,7 @@ impl Workspace {
         cx.subscribe(&editor, |workspace, editor, Edited(change), cx| {
             workspace.keep_way_back(editor.read(cx), &change.edits);
             workspace.look_for_return(&editor, cx);
+            workspace.look_at_edit(&editor, cx);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
@@ -566,10 +596,14 @@ impl Workspace {
     }
 
     /// Looks at the journals from now on, until the window is closed. A thread of its own writes them, so this is how the user hears
-    /// of what went wrong.
-    fn watch_journals(&self, cx: &mut Context<Self>) {
-        cx.spawn(async move |workspace, cx| {
-            while workspace.update(cx, |workspace, cx| workspace.look_at_journals(cx)).is_ok() {
+    /// of what went wrong. What the next start should bring back is kept at the same times.
+    fn keep_looking(&self, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |workspace, cx| {
+            let look = |workspace: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                workspace.look_at_journals(cx);
+                workspace.keep_place(window, cx);
+            };
+            while workspace.update_in(cx, look).is_ok() {
                 cx.background_executor().timer(LOOK_INTERVAL).await;
             }
         })
@@ -583,6 +617,7 @@ impl Workspace {
         if let Some(outbox) = self.backend.outbox.take() {
             outbox.close();
         }
+        drop(self.hand_over_place(true, cx)); // There is no window left to tell the user of an error.
         let end = Instant::now() + LAST_WRITES;
         let patience = || end.saturating_duration_since(Instant::now());
         if let Some(store) = &self.store {
@@ -635,8 +670,12 @@ impl Workspace {
         }
     }
 
-    fn send_save(&mut self, editor: &Entity<Editor>, request: Request, cx: &mut Context<Self>) {
-        self.ask(request, Asked::Save(editor.entity_id()), cx);
+    pub(crate) fn send_save(&mut self, editor: &Entity<Editor>, request: Request, cx: &mut Context<Self>) {
+        let path = editor.read(cx).document.path().expect("only documents with a path are saved");
+        if self.is_moving(path) {
+            return;
+        }
+        self.ask(request, Asked::Save { id: editor.entity_id(), path: path.into() }, cx);
         cx.notify(); // What was said about the last save is over.
         cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(LONG_SAVE).await;
@@ -713,7 +752,7 @@ impl Workspace {
         if editor.read(cx).document.saving.is_some() {
             return; // Its answer must not be taken for one about another place.
         }
-        if editor.update(cx, |editor, _| std::mem::replace(&mut editor.document.choosing_place, true)) {
+        if editor.update(cx, |editor, _| mem::replace(&mut editor.document.choosing_place, true)) {
             return; // The answer to the dialog that is open will do.
         }
         cx.notify(); // The line about a failed save says that the dialog is open.
@@ -745,12 +784,17 @@ impl Workspace {
                 }
                 match path {
                     Some(path) if editor.read(cx).document.path() == Some(&path) => workspace.save(&editor, window, cx),
+                    Some(path) if workspace.reserved(&path) || workspace.is_moving(&path) => {
+                        workspace.stop_closing();
+                        workspace.tell("Wait for the rename to finish.".into(), cx);
+                    }
                     Some(path) if workspace.position(&path, cx).is_some() => {
                         workspace.stop_closing();
                         workspace.tell(format!("{path} is already open in another tab"), cx);
                     }
                     Some(path) => {
                         workspace.forget_place(&editor, window, cx);
+                        workspace.place.stop_waiting_for(&path);
                         editor.update(cx, |editor, cx| editor.set_path(path, cx));
                         workspace.save(&editor, window, cx);
                     }
@@ -836,6 +880,7 @@ impl Workspace {
     /// Something happened to a file, or to the folder that holds it.
     pub(crate) fn file_changed(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
         self.git_changed(cx);
+        self.environment_file_changed(path, cx);
         self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
         self.look_at_closed(path, cx);
         for editor in self.editors.clone() {
@@ -852,7 +897,9 @@ impl Workspace {
     pub(crate) fn look(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let must_wait = editor.update(cx, |editor, _| {
             let document = &mut editor.document;
-            document.outdated = document.saving.is_some() || document.reading;
+            document.outdated = document.saving.is_some()
+                || document.reading
+                || document.path().is_some_and(|path| self.is_moving(path));
             document.outdated
         });
         let path = editor.read(cx).document.path().map(String::from);
@@ -946,7 +993,7 @@ impl Workspace {
     }
 
     /// Must be called before a document closes or loses its place. The backend forgets the file, and nothing is left to compare it with.
-    fn leave_file(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn leave_file(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let path = editor.read(cx).document.path().map(String::from);
         if path.as_ref().is_some_and(|path| self.is_compared(path)) {
             self.close_difference(window, cx);
@@ -968,22 +1015,25 @@ impl Workspace {
 
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.note_window(window, cx);
         if self.commit.started.is_none() {
-            return self.may_lose_texts(window, cx);
+            return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
         }
         self.stop_closing();
         let detail = "If the window closes now, Git and its hooks are stopped, and there may be no commit.";
         let answers = &["Keep the window open", "Close"];
         self.ask_user("A commit is still running", detail, answers, window, cx, |workspace, answer, window, cx| {
-            if answer == 1 && workspace.may_lose_texts(window, cx) {
-                window.remove_window();
+            match answer {
+                1 => workspace.end(Ending::Window, window, cx),
+                _ => workspace.stop_closing(), // The user may have closed the window again meanwhile.
             }
         });
         false
     }
 
-    /// The same, when nothing else is in the way than texts that are not saved.
-    fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The same, when nothing else is in the way than texts that are not saved. This question is the last one. So nobody can lose a text that
+    /// changes while something else is asked.
+    pub(crate) fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = self.unsaved(cx);
         if unsaved.is_empty() {
             return true;
@@ -999,19 +1049,31 @@ impl Workspace {
             _ => format!("Save the changes in {} files?", unsaved.len()),
         };
         let detail = what_is_lost(unsaved.iter().any(|editor| editor.read(cx).document.saving.is_some()));
-        self.ask_user(&question, detail, SAVE_OR_DISCARD, window, cx, |workspace, answer, window, cx| match answer {
-            0 => {
-                workspace.quitting = true;
-                workspace.save_and_quit(window, cx);
-            }
-            1 => {
-                for editor in workspace.unsaved(cx) {
-                    editor.update(cx, |editor, _| editor.document.discard());
+        self.ask_user(
+            &question,
+            detail,
+            SAVE_OR_DISCARD,
+            window,
+            cx,
+            move |workspace, answer, window, cx| match answer {
+                0 => {
+                    workspace.quitting = true;
+                    workspace.save_and_quit(window, cx);
                 }
-                window.remove_window();
-            }
-            _ => workspace.stop_closing(),
-        });
+                1 if workspace.unsaved(cx).iter().all(|editor| unsaved.contains(editor)) => {
+                    for editor in unsaved {
+                        editor.update(cx, |editor, _| editor.document.discard());
+                    }
+                    window.remove_window();
+                }
+                // Another text is only here by now, because its file has gone. The question was not about that one.
+                1 => {
+                    workspace.quitting = true;
+                    workspace.may_lose_texts(window, cx);
+                }
+                _ => workspace.stop_closing(),
+            },
+        );
         false
     }
 
@@ -1038,6 +1100,14 @@ impl Workspace {
     pub(crate) fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;
+        self.terminals.check = None;
+    }
+
+    /// What the user types in a terminal can start a program, and the backend may not have seen it when it was asked. So it ends the wish to
+    /// close this terminal, by its tab or with the window, also while the window waits for a save.
+    pub(crate) fn keep_terminal(&mut self, id: u64) {
+        self.quitting = false;
+        self.terminals.check.take_if(|(ending, _)| [Ending::Window, Ending::Tab(id)].contains(ending));
     }
 }
 

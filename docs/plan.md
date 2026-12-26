@@ -53,6 +53,15 @@ We do not build ahead: no crates, message fields, empty columns or general frame
 
 The rows before "Environments" can be built side by side. Environments come before tests. The tools for agents use "Code" and `superedit file:12`.
 The terminal is the largest risk, above all on Windows. So a small trial of it is the first thing we do, and the terminal itself the last.
+Before the window offers a terminal on Windows, two things must work.
+
+- Ctrl+C must interrupt a running program even when superedit was started from Git Bash.
+  At present the terminal can inherit a setting from Bash that makes programs ignore Ctrl+C.
+- Typing `exit` must leave programs with their own windows open. Today it ends the whole Windows job, so even unsaved text in
+  Notepad can be lost without warning. When the shell exits on its own, first try closing the pseudo console to end only the
+  programs attached to it, then turn off the job's kill-on-close limit before releasing it. Decide separately what closing
+  a terminal tab or quitting superedit should do.
+
 Two agents in two copies of one repository, with different versions of the same file, are the test for the tools: each gets answers about its own copy.
 
 ## Phase 2, second half: up to the public release
@@ -94,11 +103,11 @@ All of them hold before the release.
 | From a key to the moment when the system has taken the frame that shows it, in that file | 95% within 50 ms |
 | Saving a small file while another program makes 12,000 files in the folder | 95% within 150 ms |
 | Memory of both processes with three small files | 200 MB |
-| Memory of the window after 600 letters typed into code, and 30 seconds of rest: once in that file, and once in 100,000 lines of `x = 1`, which cost far more on 2026-12-24 | 250 MB, and at most a tenth more after doing it all again |
+| Memory that the window has written for itself (the files of programs it only reads are not counted), after 600 letters typed into code, and 30 seconds of rest: once in that file, and once in 100,000 lines of `x = 1`, which cost far more on 2026-12-24 | 250 MB, and at most a tenth more after doing it all again |
 | Processor time over 10 seconds without any input | Under 1% of one core. On Windows, no more than an empty window of GPUI, which alone takes about 4% on a fast screen |
 | Files found by name among 100,000, once the folder has been walked through | 0.1 s after the key |
 
-They run in a release build on one kind of machine, `ubuntu-26.04`, with drawing in software, and the best of three rounds counts. Memory is what belongs to the process alone, with what was swapped out.
+They run in a release build on one kind of machine, `ubuntu-26.04`, with drawing in software, and the best of three rounds counts. Memory is what a process has written for itself, with what was swapped out.
 For a disk that is stuck, the journal writes into a pipe that nobody reads. Machines in CI are shared, so there a timed test may take twice the limit.
 These are the only tests that a slow machine may fail. Such a failure is run again, and a second one blocks the merge. Windows at rest is measured by hand on a real PC before the release.
 

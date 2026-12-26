@@ -15,13 +15,18 @@ They talk through two pipes, one for each direction. The interface does everythi
 
 1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) checks the folder and
    finds the place for unsaved text. If something is wrong with them, the reason is printed and no window opens. Then `main` calls `ui::run`.
+   On Linux, `restart_with_memory_setting` comes before that: the same process begins once more, with a setting for how memory is shared out.
    On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. That needs Windows 11 24H2
    or newer. After a start from Explorer nobody would see the reason, so `tell_without_window` opens a terminal for it.
-2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. `window_options` puts it
-   in the middle of the main screen, unless the system names none, as on Wayland. Then GPUI chooses the size, and Wayland the place.
+2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. `window_options` in
+   [`place`](../crates/ui/src/place.rs) puts it where the last one was, or at first in the middle of the main screen. Wayland names no main
+   screen and chooses the place by itself.
    If there is no screen or no graphics driver, it prints the reason and ends.
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
-   backend, and asks once whether the user trusts the folder. Without a folder, the user is asked for one.
+   backend, and asks once whether the user trusts the folder. Without a folder, `open_last_folder` takes the one that was open last, and
+   asks for one if that is gone. `bring_back` opens the tabs of the last time, the one in front first. Before the first of them is shown,
+   the folder is marked as "opening" in a small file, which stays locked until all are there in colour. A start that finds this mark without a lock
+   leaves the tabs closed, because one of them may have ended the program.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
    [`bar`](../crates/ui/src/bar.rs) with the folder and the branch, the [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs)
    or the [`changes`](../crates/ui/src/changes.rs), the tabs, the [`Editor`](../crates/ui/src/editor.rs) in front,
@@ -31,12 +36,15 @@ They talk through two pipes, one for each direction. The interface does everythi
    except in full screen.
 5. Closing the window ends the program, but first the user is asked about unsaved text. Then `Workspace::finish` closes the outbox of
    the backend, which asks it to end, and waits up to five seconds until the journals and what the state folder should keep are written.
+   What the next start finds again is among that. While the window is open, `keep_place` hands it over every two
+   seconds. `OnDisk`, on the thread that writes, compares it with what it has written last.
    Last, `finish_cleanup` waits until each backend has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
 ## Opening a file
 
 1. A double click on a file in the [`tree`](../crates/ui/src/tree.rs) calls `open_file`, and so does Enter. A single click only selects it.
-   If the file has a tab, that is shown. Otherwise `Workspace::ask` sends `ReadFile` and notes in `asked` what the request was for.
+   If the file has a tab, that is shown. Otherwise `read_for_tab` uses a pending read or asks for one with `ReadFile`.
+   A read for the debugger can serve both. If the program runs on, the user still gets the tab.
 2. The answer arrives in `receive` in [`backend`](../crates/ui/src/backend.rs), and `answered` finds the note. An answer for a tab that was closed
    meanwhile is dropped here.
 3. `show_file` makes a [`Document`](../crates/ui/src/document.rs) with the text and the stamp of the file, and an `Editor` that shows it.
@@ -48,6 +56,29 @@ They talk through two pipes, one for each direction. The interface does everythi
    `Document::edit` refuses every change, and the `Editor` has the reason shown at the caret, with `say_if_read_only`. Language servers do not get
    this text. If an open file grows that large, its tab becomes such a one, unless it has unsaved text. That is a conflict, and both texts stay as they are.
    When the file is small enough again, its text can be changed again. Undo does not go back past that, see `Buffer::forget_history`.
+
+## Creating and renaming files
+
+1. In Files, [`file_commands`](../crates/ui/src/file_commands.rs) puts a field above the list so scrolling cannot take the keyboard away.
+   Both processes check that the path stays in the project. On Windows they also check for reserved names. The file worker in
+   [`names`](../crates/backend/src/names.rs) refuses to go through a link. It can rename the link itself.
+   A relative link must stay in its folder. Before moving a folder, the worker checks each part of the path below it for every
+   open file and every file still opening. `Asked::opening_path` counts both ordinary reads for a tab and source reads for the debugger.
+   A link can lead out and back through the old folder name, so even one that ends inside
+   stops the move. If any part cannot be checked, the move also stops. Closing the tab lets the link move with the folder.
+   Neither command needs trust.
+2. `try_move` waits for files being created under the old name and for earlier saves, even if their tabs have closed.
+   Further saves wait for the answer. Opening a new tab at either name has to wait too. On success `moved` gives
+   every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
+   Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
+3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
+   backend for that pair at the new path. Only a match moves the tabs. The rename itself is never repeated.
+4. A change of case on a disk that treats both names as one is checked against the listing. On Windows, `FindFirstFile` checks
+   the stored name first because `MoveFileEx` alone can remove the source when the destination is another hard link to it.
+   On Unix disks without exclusive rename, the backend reserves the new name with an empty file or folder with no permissions.
+   If creation fails, the move stops. Otherwise one rename replaces the reservation. A crash in between can leave the empty entry beside the original.
+   The backend checks the reservation before replacing it or cleaning up after a failure. Another program can still change the destination
+   between that check and the call. A writer that can bypass the permissions and open the reservation can lose writes through that handle.
 
 ## Starting the backend
 
@@ -69,7 +100,7 @@ If it is the backend:
 1. The system closes its pipes. Its tools see their input end, and most of them end too.
 2. `read_messages` in [`connection`](../crates/app/src/connection.rs) reaches the end, so the interface's messages end. The interface can start a new backend at once.
    If something keeps it from the end, `Guard` still notices, because it asks the system four times a second whether the backend is alive.
-3. `Guard` kills the group of the debugged program at once, if there is one, and the groups of commits and tool checks. Both processes learn their
+3. `Guard` kills the group of the debugged program or of the tests at once, if there is one, and the groups of commits and tool checks. Both processes learn their
    numbers from the news that passes through them, in `Groups::note`. The same list holds whole terminal sessions, described below. The other tools
    get two seconds. Then `Guard` kills what is left of the backend's own group.
 4. If the user closes the window during that time, `main` waits for it in `finish_cleanup`.
@@ -170,11 +201,13 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 1. GPUI calls `lay_out` in [`drawing`](../crates/ui/src/drawing.rs) with the size of the window. If a caret was moved, it scrolls there first.
 2. For each line in view, `lay_out_line` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
-   [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
+   [`Line`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
+   A line can be as long as the document. So `Widths::measure` in [`long_line`](../crates/ui/src/long_line.rs) cuts it into pieces of about 4,096 bytes and adds
+   up the widths of all letters and words, which says where each piece starts. Only the pieces in view get to `lay_out_line`.
    The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start. It also knows which emoji GPUI cannot draw, and
    `Line::paint` draws a box for those.
    If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
-   its part of the line, and everything after this step looks at rows only.
+   its part of the line, whether that is a wrapped row or some of the pieces, and everything after this step looks at rows only.
 3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, marked matches, selections, text,
    boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
@@ -273,12 +306,16 @@ small window lists them. Each edit moves the places on the way back along with t
 
 ## Colouring code
 
-1. `Editor::parse` copies the text and starts another thread, where the tree-sitter library builds a tree of the code. The interface never waits for it.
+1. `Editor::parse` copies the text and hands it to the document's own thread, its `Reader`, where the tree-sitter library builds a tree of the code.
+   The interface never waits for it. A second thread does, only until the tree is there, so that searches and other work keep all of GPUI's threads.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
+   After a mistake, one node of the tree can hold the whole document. So `searched` picks the nodes in and around these lines, and only they cost time.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once
    that would take too long, so the text has no colours until it is read again.) Then the changed parts are
    read again as in step 1.
 4. If the text or its language changed while the other thread was reading, its tree is thrown away and the newest text is read.
+5. Five seconds after the last change, a new `Reader` reads the document afresh. The old one takes the old trees apart and ends. Only then does the
+   system get their memory back, which can be more than 100 MB.
 
 ## Choosing a theme, dark or light
 
@@ -398,7 +435,7 @@ and the interface hears `GitChanged` and asks again.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
 5. A hook can hang. After a second there is a button "Stop", which sends `StopCommit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_commit`,
-   and `run` sees it. Git has a process group of its own, or on Windows a job, and its hooks belong to that. `end_group` asks all of them to end, as Ctrl+C
+   and `run` sees it. Git is started as a [`Group`](../crates/git/src/group.rs): a process group of its own, or on Windows a job, and its hooks belong to that. `Group::end` asks all of them to end, as Ctrl+C
    does, and kills what is left after five seconds. On Windows it kills them at once. Only a program that a hook has set free, such as with `setsid`, goes on.
    `was_made` then looks whether there is a new last commit with our message, and the window says what it found.
 6. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
@@ -478,8 +515,8 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    [`debug`](../crates/backend/src/debug.rs). `find_adapter` sees by the ending of the name which debug adapter is needed. That is a separate
    program that does the real debugging: debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. If it is not there, the answer
    says how to get it. A Python program has its libraries in an environment, mostly the `.venv` of the open folder, and `python` in
-   [`environment`](../crates/backend/src/environment.rs) finds that, or says that it is broken. ty asks there too.
-   If another program is being debugged, the answer is a refusal.
+   [`environment`](../crates/backend/src/environment.rs) finds that, or says that it is broken. ty and the tests ask there too.
+   If another program is being debugged, or the tests run, the answer is a refusal.
 2. [`Session::launch`](../crates/dap/src/session.rs) starts a thread that owns everything about this program, and returns at once. So `Stop`, or
    another folder, can end a slow start. [`Process`](../crates/dap/src/adapter.rs) starts the adapter and connects to it.
 3. `Debugger::start` introduces us, asks for the launch, sends the breakpoints, says that errors pause the program too, and lets it run. js-debug needs a second
@@ -510,7 +547,7 @@ The section above tells what the backend does. This is the same program, seen fr
    say later that a file has changed since.
 3. `Event::Stopped` arrives, and `has_stopped` in [`paused`](../crates/ui/src/paused.rs) asks one question after the other: the functions that the program is in,
    the text of the first one that has a source file, or after an error of the first one in the open folder, its groups of variables, and what is in the groups that are open. What was open at the last stop is
-   opened again. Each stop has a number, so an answer that comes after the next step changes nothing.
+   opened again. Each stop has a number, so an answer that comes after the next step leaves the debugger alone.
 4. When all of it is there, `show_stop` makes one copy of it, and [`debug_panel`](../crates/ui/src/debug_panel.rs) draws that. Until then the panel goes on
    showing the last stop, for 200 ms at most. Otherwise it would flicker with every step.
    `go_to_paused_line` shows the file in front, unless `is_typing` says that the user is just writing something.
@@ -522,27 +559,95 @@ What the program prints arrives as `Event::Output`. [`Printout`](../crates/ui/sr
 A program can print faster than the window reads. So `start_backend` in [`backend`](../crates/ui/src/backend.rs) rests for a millisecond after four of work,
 and keys and drawing get their turn. The pipe is full meanwhile, and the program waits.
 
+## Running all tests
+
+The tests take the place of a debugged program, in the window and in the backend. So there is one Stop, one output, and one of the two at a time.
+
+1. Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
+   tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
+   `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
+2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
+   the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
+3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
+   It tells `DebugEnded` only after everything else, so nothing about these tests comes later.
+   News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
+4. For pytest, `TestReport` in [`test_report`](../crates/backend/src/test_report.rs) first makes a private folder outside the project, with an empty file and our plugin
+   [`superedit_pytest.py`](../crates/backend/src/superedit_pytest.py). A small `LOADER` runs its text, so that coverage does not take it for a
+   file of the project. `load_plugin` adds `-p superedit_pytest` to the command, and the folder to `PYTHONPATH`. The plugin
+   writes one line of JSON into that file for each test, and a thread reads along, every 60 ms, and sends `Event::Tests`. So nothing that a test prints can pass for a result.
+   All that pytest calls in the plugin goes through `unnoticed`, so a mistake of ours ends the report and not the tests.
+   `End` is the last line. If it is missing, or something in the file is not from the plugin, the window never takes the results for all of them. `NoRoom` says that
+   there were too many.
+5. For Cargo, the thread that passes on the output is `read_cargo`, and [`cargo_tests`](../crates/backend/src/cargo_tests.rs) reads the results out of it. Cargo prints
+   its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
+   summary, they are sent as `Event::Tests`, with a `Found` for just these. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
+   only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
+6. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
+   `add_test_results` keeps the chosen line where it is on the screen.
+   `Debugger::is_testing` says whether the tests or a program were started last. The results stay when a program is debugged after them.
+7. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
+   changed file, during the run and later. If it is neither as it was at the start nor something that the tools write themselves, the result is out of date.
+   `look_at_edit` does the same for each edit, except in a file that was left out, and `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes`
+   puts what the user has to know in order, with that reason first.
+
 ## Inside the backend
 
 1. [`run`](../crates/backend/src/lib.rs) reads one message after the other. The `Dispatcher` gives each to the thread that does that kind
    of work and never waits for it. So the backend always notices when the interface goes away.
-2. Requests to language servers, Git, the debugger and the local history can run code from the opened folder. The dispatcher refuses them until the user trusts it.
-   When another folder is opened, or the same one without trust, the language servers and the debugged program are stopped, and their open
+2. Requests to language servers, Git, the debugger, the tests and the local history can run code from the opened folder. The dispatcher refuses them until the user trusts it.
+   When another folder is opened, or the same one without trust, the language servers and the debugged program or the tests are stopped, and their open
    questions are answered with that reason. Git still finishes what it was asked before. The answer to `OpenFolder` waits for none of this.
 3. All answers go through one queue to the writer thread, which puts them on the pipe.
 4. When the pipe from the interface ends, every thread finishes its work. After three seconds the backend stops waiting for them. Then `run_backend`
    ends what is left.
 
-## Starting a Unix terminal
+## Starting a terminal
 
-The window does not offer a terminal yet. The tests run the backend's [starter](../crates/backend/src/terminal.rs)
-the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child`.
+`terminal_panel` in [`terminal_panel`](../crates/ui/src/terminal_panel.rs) opens the panel. If it has no tab yet, `new_terminal` asks for trust in the folder
+and then for a shell. Nothing else does, so no shell starts by itself. The answer, `TerminalStarted`, gives the tab its name.
+
+`StartTerminal` asks for the user's shell in the open folder. `Dispatcher::tool_request` refuses it without trust. Otherwise
+[`Terminals::start`](../crates/backend/src/terminal/control.rs) gives it a worker, a thread of its own, and the number of the request names the terminal from then on.
+`check_place` makes sure that no link to another folder has taken the place of the one that the user trusts.
+
+`for_terminal` in [`environment`](../crates/backend/src/environment.rs) says what the shell gets: the folders of the project's Python and of the user's own Zig at
+the start of `PATH`. A broken Python environment is left out here, though a language server would refuse it,
+because the user may need this very shell to repair it. `TerminalStarted` says why it was left out.
+The Rust of the project is left to rustup, which looks at its pin at each call. A choice in `RUSTUP_TOOLCHAIN` would also count after a change of the pin.
+
+The user's own settings, such as `.bashrc`, run when the shell starts and often put other folders in front: pyenv and conda do, and so does
+every login shell on a Mac. On Linux and macOS, [`keep_first`](../crates/backend/src/terminal/order.rs) has the shell put the project's folders first again
+after those settings, each of them once. `VIRTUAL_ENV` or conda's `CONDA_PREFIX` names the project's environment again too, if the settings
+chose another one: the Python that is found first and the environment that `uv pip install` writes into must be the same. A prompt that still
+shows the other name is left alone, and so is all else that conda sets. It adds no prompt, hook, alias or history.
+
+- bash starts with `--rcfile` and a file of ours, which reads `~/.bashrc` and then orders the folders. On a Mac the shell of a terminal is a
+  login shell, and a login bash reads no file of ours. So it starts as a plain one, and our file reads `/etc/profile` and the first of
+  `~/.bash_profile`, `~/.bash_login` and `~/.profile`. Three things differ: `shopt login_shell` says `off`, `logout` answers
+  ``not login shell: use `exit'``, and `~/.bash_logout` is not read at the end.
+- zsh finds our `.zshenv` through `ZDOTDIR`. That file gives `ZDOTDIR` back at once and reads the user's `.zshenv`. zsh reads all later files
+  itself, so its history and completion files stay where they were. `sched` orders the folders once, just before the first prompt and
+  after its hooks. So at that prompt our order also wins over a hook such as direnv's, and at the later ones the hook's order does.
+  If `/etc/zshenv` or `/etc/zsh/zshenv` names `ZDOTDIR`, the system may choose the folder of the user's settings from what it finds
+  there, and zsh starts as it always did. A file that one of them reads in turn is not looked at.
+- fish gets the same as a command, with `-C`.
+
+Our files lie in the folder `superedit-` with the user's number, in `XDG_RUNTIME_DIR` or else where temporary files go. Nobody else may be
+able to change that folder, or another user could put commands for the shell there. If it is not so, or a file cannot be written, the shell
+starts without our part. Any other shell, such as nu or tcsh, starts as it always did, and then the user's settings decide the order.
+They also decide it in a shell that is started inside the first one or in its place, and when a tool sets `PATH` before each prompt, as direnv does.
+If the settings make `PATH` or one of the two names read-only, all of them stay as they are. A project without tools of its own changes nothing in how the shell starts.
+
+### On Unix
+
+[superedit](../crates/app/src/main.rs) is also the [starter](../crates/backend/src/terminal.rs), with `--terminal-child`.
 
 1. `start` checks that the folder is inside the project and holds it open. The child enters it, checks its name and
    file number, turns off echo and says it is ready. The worker gives the session number to `register`.
 2. [`Control::register`](../crates/backend/src/terminal/control.rs) sends `TerminalSession`. Both processes check that
    the starter is a child of this backend and leads its own session. They keep its start time and, on Linux, a handle
    to the process. The interface's reading thread sends `Registered` before handing the message to the window.
+   Stop, another folder and less trust set a flag and close the worker's socket. `start` looks at the flag last, so the shell never runs then.
 3. Only after registration may the child go on. It restores the terminal settings and checks the folder again.
    It then becomes the shell or another program, keeping its process number. The arguments stay separate.
 4. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
@@ -550,13 +655,94 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
    Once every program has closed the terminal, that is the end: what one of them prints after opening it again is lost.
    The system keeps the process number reserved until the worker lets go of the terminal. `Running` compares the
    leader's name with the shell that was requested and with other shells, so it notices another program there even
-   before the first key. The first key records the numbers and start times of the prompt's helpers. Later helpers and
+   before the first key. The user's first key records the numbers and start times of the prompt's helpers. Later helpers and
    direct launches count as work.
 5. On Stop or shell exit, [`end_sessions`](../crates/backend/src/terminal/session.rs) finds all jobs in the session,
    even those in other groups. It sends HUP and CONT so a suspended editor can save. After a second it kills what
    remains, looks again for new children and reports any survivors by name. `TerminalEnded` removes the record.
    If either process dies first, the other does this for all recorded sessions together. A program that starts a
    session of its own with `setsid` stays alive.
+
+### On Windows
+
+1. [`start`](../crates/backend/src/terminal/windows.rs) starts [superedit](../crates/app/src/main.rs) as
+   `--terminal-host` in the installation folder. The host waits on a private pipe. The backend puts it in a new
+   Windows job inside its own job. The interface need not register a session. Stop can cancel the start before the launch
+   message goes out and while the backend waits for the answer.
+2. The backend holds the approved folder and any separate working folder open through launch. If a link redirects either
+   path, the message names the real folder to open. A mounted disk keeps its folder and a mapped drive keeps its letter.
+   The host starts Windows PowerShell from the system directory or runs the requested program directly.
+   Only that program gets the project settings. Alacritty quotes its arguments.
+3. `Terminal::wait` can request one read and one write at a time. A thread wakes the host for these requests and
+   for changes of size. During startup the last resize takes effect when the shell is ready. Early keys are ignored.
+   The host sleeps between requests, console activity and exit. A zero read can mean more is coming,
+   so after exit the host waits for 250 ms of quiet. Time with reads paused does not count.
+4. `programs` checks only this job. The first input records the prompt's helpers by number and start time.
+   A program that has already ended can lose its name during the check and is left out.
+5. On Stop the host leaves first, so console programs get up to a second to save before the backend closes
+   the job. If the backend dies, Windows closes the job immediately. If the interface dies, Windows ends the outer job too.
+6. When the shell exits, `Running` still answers while the worker reads the last output. After each second of
+   reading, excluding pauses for the window, it checks for programs in the job. If any remain, it names them and
+   stops as above. Closing the console to let them save also ends reading, so the message warns of possible lost output.
+
+## Typing into a terminal and reading from it
+
+While a program takes the keys, `takes_keys` gives the whole window the name `Terminal` in place of `Workspace`, so [`keys`](../crates/ui/src/keys.rs) finds only the few
+shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and Ctrl with a letter or a sign such as `[`, into what xterm
+sends for them. Text comes from the system through `replace_text_in_range`, as in the editor. Both end in `type_in_terminal`, which sends `Input`.
+
+`Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
+then wait for the next thing. The dispatcher queues commands and wakes the worker through a Unix socket or a Windows channel.
+One wakeup is enough for all waiting commands. Closing the connection cancels the start or wakes a running terminal.
+
+1. `Input` holds the bytes of a key or a paste, and `Answer` what the terminal itself tells a program that asks. They go to the end of one queue, and the program gets them in that order. If it does not read, at most 1 MiB waits.
+   What does not fit is refused as a whole, and for `Input`, `InputRefused` says so. Stop goes before all input that still waits.
+2. `TerminalOutput` holds what the program printed, up to 32 KiB. The bytes cross the pipe as a list of numbers in the JSON. A second thread sends them, so the worker
+   never waits for a slow window.
+3. The window says with `Parsed` how far it has got. [`Flow`](../crates/backend/src/terminal/flow.rs) counts what it has not confirmed. At 256 KiB or 16 messages the
+   worker stops reading, and the program has to wait. Nothing is lost. Input, a new size and Stop still work.
+4. What still waits in the backend when it sees the end of the shell is never written. On Windows the worker reads until quiet unless it has to stop a program as above.
+   On Unix it reads while ending the session, since a program that saves its work may need to print. After Stop that output is discarded.
+   On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
+5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a Unix session of its own still holds the terminal open, the output ends once it
+   has been quiet for a quarter of a second. Time in which the window was behind does not count.
+   Such a program can also print without end. After 1 MiB the rest is left out, and the reason says so. It also names a signal that has ended the shell.
+6. A size or a position that cannot be right ends its own terminal and no other.
+
+## Closing a tab or the window while a program runs in a terminal
+
+1. "×" on a tab calls `end` in [`ending`](../crates/ui/src/terminal_panel/ending.rs) with `Ending::Tab`. When the window should close, `may_close` in
+   [`workspace`](../crates/ui/src/workspace.rs) first asks about a commit that still runs, then `may_end` with `Ending::Window`. `may_lose_texts` comes last, because "Discard" there closes the window at once.
+2. `may_end` lets both close at once if no shell runs there. Otherwise it sends `Running` and waits for two seconds at most. The backend looks for programs in the session of each shell, without
+   those that the prompt had started before the first key.
+3. `ask_to_end` closes if there are none, or if the shells are gone by now, as they are after the end of the backend. Otherwise it asks. `end_now` removes the tab,
+   or asks about the texts before it removes the window. After "End" it does not wait for a save that is under way.
+4. "Cancel" also ends a check that has begun under the question. An edit in the meantime ends the wish to close, as for saves, in `stop_closing`.
+   Input for a terminal does the same in `keep_terminal`, but another tab may still close.
+
+## From the output of a program to a picture of it
+
+This part is in the window's process.
+
+1. Each [`Terminal`](../crates/ui/src/terminal.rs) has a thread. `Terminal::print` hands it the bytes of a `TerminalOutput` and returns at once, so the window
+   never waits, however much is printed. The thread confirms each piece with `Parsed` when it is done with it, also if nobody looks at the terminal.
+2. [`Screen`](../crates/ui/src/terminal/screen.rs) turns the bytes into rows. `decode` keeps the start of an unfinished character for the next piece, and puts a sign
+   in place of each invalid part. `without_long_strings` leaves out titles and the like above 4 KiB. The rest goes to alacritty_terminal, which knows the control sequences.
+3. `Limited` stands between its parser and its rows. A character gets at most eight signs such as accents, and links and the clipboard are left out. Both screens and
+   the history have at most a million cells together. How many rows of history that leaves is worked out again for each size.
+4. If a program asks something, such as where the cursor is or which colour the background has, the thread sends an `Answer` before it confirms the output.
+5. After each piece, `Worker::show` makes a `Picture` of the visible rows, but only if something has changed and the window has taken the last one with
+   `Terminal::picture`. So there is at most one for each time that the window draws, and none while the terminal is hidden. After that, the window first gets
+   an old picture, and a signal once the new one is there. If a program says that it is in the middle of an update, the rows stay as they were, for at most 150 ms.
+6. `Terminal::resize` only notes the size. The thread takes the newest one before it goes on, changes the rows and sends it to the backend.
+   It says each size only once, so the backend keeps one that comes while the shell still starts, in the queue of the worker. `Screen::resize` halves the width at most, again and
+   again, because alacritty_terminal splits all rows before it drops the oldest.
+7. `Terminal::finish` notes whether the shell has exited or the backend is gone. The last picture stays, and it still follows the size and the theme.
+8. A signal has the window draw again. `draw_terminal` in [`drawing`](../crates/ui/src/terminal_panel/drawing.rs) paints first what is behind the
+   characters, then the characters, and the cursor last. Plain text is drawn a run at a time. Any other character is drawn alone in its own cell, since another font may have other widths.
+   `paint_shape` draws lines, blocks and the arrows of some prompts itself. `LINES` says for each sign what line goes to each side. While drawing, `fit_terminal` sees how many cells fit and tells `Terminal::resize`.
+9. `show_terminal` takes the old picture of a terminal that was hidden, so that a new one is made before the window is drawn. On a very busy computer the old one
+   can still show for a moment, until the thread has made the new one.
 
 ## Saving a file
 
@@ -662,6 +848,19 @@ ZLS keeps its own settings for `zig`. If the executable has another name, the fi
 A version warning leaves ZLS available.
 Each check gets three seconds and reports its process group for cleanup. It stops if the folder changes or loses trust.
 One failed start answers all questions that waited for it.
+
+What the user chose for a language comes before all of that. [`environments`](../crates/ui/src/environments.rs) in the interface keeps it
+for each folder in `environments.json` of the state folder, and sends it with every `OpenFolder`, so a backend that was started again never
+starts a server with other tools. The bar asks with `Environment` what the language of the file in front uses. `offers` in `environment`
+answers on a thread of its own: what is used, or why it cannot be, and what else there is. The box is the `Picker` of "Going to a file".
+`take_offer` writes the choice down and sends `ChooseEnvironment`. The `Dispatcher` puts it into `Chosen`, the map that the servers, the
+debugger, the tests' Python and a new terminal read just before they start something, and `Language::chose` starts the server of that language again, also one that had
+failed too often or is still starting: `Inbox::wants_another_start` gives up a start that nobody wants any more. Only the newest
+`Environment` is answered. An older one ends as outdated, because it may not know the newest choice, and the interface asks again.
+The backend looks at the disk only when asked, so the interface asks again when a file changes that decides it, such as
+`rust-toolchain.toml`, `.venv` or the chosen program itself. If what was chosen is gone, the failure says so and how to choose again.
+The debugger's thread cannot ask a chosen Python before a start, which would hold up Stop. So `launch` in
+[`starting`](../crates/ui/src/starting.rs) asks `unusable_python` what the bar knows, starts nothing if that is a reason, and has it asked again.
 
 The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.

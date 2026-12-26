@@ -58,21 +58,46 @@ fn only_files_that_can_be_opened_are_found() {
     assert_eq!(interface.list(&folder), (["inside/file", "link"].map(String::from).to_vec(), false));
 }
 
-/// The rules in `stuck/.gitignore` can only be read once somebody writes them.
+/// A cloned repository can bring such a file as a link, and nobody has said yet that it can be trusted.
+#[cfg(unix)]
+#[test]
+fn rules_that_never_end_or_need_too_much_memory_are_not_read() {
+    let folder = empty_folder("walk-endless");
+    for name in ["pipe", "huge"] {
+        fs::create_dir(folder.join(name)).unwrap();
+        fs::write(folder.join(name).join("left out"), "").unwrap();
+    }
+    fs::write(folder.join("file"), "").unwrap();
+    let rules = |count| format!("/left out\n{}", "#".repeat(count - "/left out\n".len()));
+    fs::write(folder.join("huge/.gitignore"), rules((256 << 10) + 1)).unwrap();
+    fs::create_dir(folder.join("long")).unwrap();
+    fs::write(folder.join("long/.gitignore"), rules(256 << 10)).unwrap();
+    fs::write(folder.join("long/left out"), "").unwrap();
+    // Reading a pipe that nobody writes to waits for ever.
+    let pipe = |path| assert!(process::Command::new("mkfifo").arg(path).status().unwrap().success());
+    pipe(folder.join("pipe/.gitignore"));
+    let (mut interface, _end) = Interface::with_backend();
+    assert_eq!(interface.list(&folder), (vec!["file".into(), "long/.gitignore".into()], false));
+    // Without the first rules, those of the folders in it do not count either.
+    pipe(folder.join(".gitignore"));
+    let found = ["file", "long/.gitignore", "long/left out"].map(String::from).to_vec();
+    assert_eq!(interface.list(&folder), (found, false));
+}
+
+/// The open folder is another copy of a repository, and the file that says where the rest is can only be read once somebody writes it.
 #[cfg(unix)]
 #[test]
 fn a_long_walk_holds_up_no_save_and_a_new_one_ends_it() {
     let folder = empty_folder("walk-stuck");
-    fs::create_dir(folder.join("stuck")).unwrap();
-    fs::write(folder.join("stuck/file"), "").unwrap();
-    let rules = folder.join("stuck/.gitignore");
-    assert!(process::Command::new("mkfifo").arg(&rules).status().unwrap().success());
+    fs::write(folder.join(".git"), format!("gitdir: {}", text_of(&folder))).unwrap();
+    let rest = folder.join("commondir");
+    assert!(process::Command::new("mkfifo").arg(&rest).status().unwrap().success());
     let (mut interface, end) = Interface::with_backend();
     let first = interface.request(Request::ListFiles { path: text_of(&folder) });
     let other = empty_folder("walk-other");
     assert_eq!(interface.save(&other.join("new"), "text", None), support::saved("text"));
     // This returns when the walk begins to read, so it was not over yet.
-    let writer = fs::OpenOptions::new().write(true).open(&rules).unwrap();
+    let writer = fs::OpenOptions::new().write(true).open(&rest).unwrap();
     assert_eq!(interface.list(&other), (vec!["new".into()], false));
     assert!(!interface.is_answered(first));
     drop(writer);
@@ -115,16 +140,19 @@ fn a_walk_ends_at_100_000_files() {
     );
 }
 
-/// macOS allows no paths of this length.
-#[cfg(target_os = "linux")]
+/// Windows allows no such names.
+#[cfg(unix)]
 #[test]
 fn long_paths_come_in_small_messages_up_to_a_limit() {
-    // Each of these characters needs six bytes in a message.
-    let above = format!("{0}/{0}", "\u{1}".repeat(250));
-    let (news, more) = list_many("walk-long", 12_000, |number| format!("{above}/{}/{number}", number / 1000));
-    let sizes = news.into_iter().map(|event| serde_json::to_vec(&protocol::ToUi::Event(event)).unwrap().len());
-    let sizes: Vec<_> = sizes.collect();
-    assert!(sizes.iter().all(|size| *size <= 256 << 10), "{sizes:?}");
-    let total: usize = sizes.iter().sum();
-    assert!(more && (31 << 20..33 << 20).contains(&total), "{total} bytes");
+    // Each of the first characters needs six bytes in a message. With the comma, that makes 1 KiB for each path, so 255 of them fill
+    // the 255 KiB of a message, and 32,768 the 32 MiB of the whole list.
+    let above = "\u{1}".repeat(150);
+    let (news, more) = list_many("walk-long", 33_000, |number| format!("{above}/{:02}/{number:0117}", number / 1000));
+    let sizes = news.iter().map(|event| serde_json::to_vec(&protocol::ToUi::Event(event.clone())).unwrap().len());
+    assert!(sizes.max().unwrap() <= 256 << 10);
+    let paths = |event| if let Event::Paths { paths, .. } = event { paths.len() } else { 0 };
+    let counts: Vec<_> = news.into_iter().map(paths).filter(|count| *count > 0).collect();
+    let (last, full) = counts.split_last().unwrap();
+    assert!(full.iter().all(|count| *count == 255), "{counts:?}");
+    assert_eq!((255 * full.len() + last, more), (32_768, true));
 }

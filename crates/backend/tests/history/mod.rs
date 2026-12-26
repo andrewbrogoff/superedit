@@ -36,7 +36,8 @@ fn state(home: &Home) -> PathBuf {
 }
 
 fn open(interface: &mut Interface, folder: &Path, trusted: bool, state: &Path) {
-    let request = Request::OpenFolder { path: text_of(folder), trusted, history: Some(text_of(state)) };
+    let request =
+        Request::OpenFolder { path: text_of(folder), trusted, chosen: Vec::new(), history: Some(text_of(state)) };
     assert_eq!(interface.ask(request), Ok(Response::Done));
 }
 

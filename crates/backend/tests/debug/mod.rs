@@ -4,11 +4,12 @@
 
 use crate::git::Home;
 use crate::support::{Interface, PATIENCE, empty_folder, text_of};
+use crate::test_run::run_tests;
 use crate::{end, start};
 use proptest::prelude::*;
 use proptest::sample::select;
-use proptest::test_runner::{Config, TestRunner};
-use protocol::{DebugRequest, Event, Failure, Launch, Request, Response, Step};
+use proptest::test_runner::{self, Config};
+use protocol::{DebugRequest, Event, Failure, Launch, Request, Response, Step, TestRunner};
 use serde_json::json;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 /// Starts a backend whose user has these settings, and opens a trusted folder. Each tool in `path` is on `PATH`.
-fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> (Child, Interface, PathBuf) {
+pub fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> (Child, Interface, PathBuf) {
     let home = Home::new(name, "");
     home.set_tools(tools);
     let project = home.0.join("project");
@@ -27,7 +28,7 @@ fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> 
     let mut program = home.command();
     // Many start an editor in the folder of their program. The one who runs the tests may use an environment of their own,
     // and an empty name means none.
-    program.current_dir(&project).env("VIRTUAL_ENV", "");
+    program.current_dir(&project).env("VIRTUAL_ENV", "").env("PYTHONPATH", "of the user");
     if let Some(path) = path {
         program.env("PATH", path);
     }
@@ -47,7 +48,7 @@ pub fn launch(program: &str) -> Request {
     Request::Debug(DebugRequest::Launch(Launch { program: program.into(), args: vec![], cwd, breakpoints: vec![] }))
 }
 
-fn stop() -> Request {
+pub fn stop() -> Request {
     Request::Debug(DebugRequest::Stop)
 }
 
@@ -129,15 +130,16 @@ pub fn any_order() {
         PYTHON: fake(&["configurationDone:die"]),
     });
     let (child, interface, project) = start_backend("any-order", &tools, None);
+    fs::write(project.join("pytest.py"), "").unwrap();
     let interface = std::cell::RefCell::new(interface);
-    let open = Request::OpenFolder { path: text_of(&project), trusted: true, history: None };
+    let open = Request::OpenFolder { path: text_of(&project), trusted: true, chosen: Vec::new(), history: None };
     let step = Request::Debug(DebugRequest::Step { thread: 7, step: Step::Continue });
-    let requests =
-        [launch("program"), launch("program"), launch("a.js"), launch("a.py"), stop(), stack(), step, open.clone()];
+    let programs = ["program", "program", "a.js", "a.py"].map(launch);
+    let requests = [&programs[..], &[run_tests(TestRunner::Pytest), stop(), stack(), step, open.clone()]].concat();
     let strategy = prop::collection::vec((select(requests.to_vec()), any::<bool>()), 0..12);
     // All cases share a backend, so after a failure a shorter example would say nothing.
     let config = Config { cases: 60, max_shrink_iters: 0, failure_persistence: None, ..Config::default() };
-    let mut runner = TestRunner::new(config);
+    let mut runner = test_runner::TestRunner::new(config);
     let result = runner.run(&strategy, |requests| {
         let mut interface = interface.borrow_mut();
         let mut waiting = Vec::new();
@@ -244,7 +246,7 @@ fn real_js_debug() -> serde_json::Value {
     json!({ "js-debug": ["node", js_debug] })
 }
 
-const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 /// Says which environment it runs in, and so does another Python that it starts by name.
 const WHERE: &str = r#"
@@ -275,7 +277,7 @@ pub fn python_environments() {
             }
             is_end(event)
         });
-        output.lines().map(|line| fs::canonicalize(line).unwrap_or_default()).collect::<Vec<_>>()
+        output.lines().map(|line| fs::canonicalize(line).unwrap_or_else(|_| line.into())).collect::<Vec<_>>()
     };
     let environment = |folder: &Path| vec![fs::canonicalize(folder.join(".venv")).unwrap(); 3];
 
@@ -288,6 +290,13 @@ pub fn python_environments() {
     make(&project);
     assert_eq!(run(&mut interface, &project), environment(&project));
     assert_eq!(run(&mut interface, &part), environment(&project));
+    // What the user chose comes before that, from the next start on.
+    let choose =
+        |choice: Option<&Path>| Request::ChooseEnvironment { language: "Python".into(), choice: choice.map(text_of) };
+    assert_eq!(interface.ask(choose(Some(&elsewhere.join(".venv")))), Ok(Response::Done));
+    assert_eq!(run(&mut interface, &project), environment(&elsewhere));
+    assert_eq!(interface.ask(choose(None)), Ok(Response::Done));
+    assert_eq!(run(&mut interface, &project), environment(&project));
 
     // As after an update that took the old Python away. The first is what remains on Windows.
     let broken = project.join(".venv");
@@ -350,12 +359,26 @@ pub fn python_environments() {
     let (child, mut interface) = start(home.command().env("VIRTUAL_ENV", elsewhere.join(".venv")));
     interface.open(&project, true);
     assert_eq!(run(&mut interface, &project), environment(&elsewhere));
+    assert_eq!(reasons(&mut interface), ["VIRTUAL_ENV named it when superedit was started", "in the open folder"]);
     // It may be the good environment of another project, so nobody is told to delete anything in this one.
     fs::remove_dir_all(elsewhere.join(".venv")).unwrap();
     let answer = interface.ask(launch(&text_of(&project.join("where.py"))));
     let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
     assert!(reason.contains("started with VIRTUAL_ENV") && !reason.contains("Delete"), "{reason}");
     end(child, interface);
+
+    // Mostly the user has activated the environment of this very folder. It is offered once.
+    let (child, mut interface) = start(home.command().env("VIRTUAL_ENV", project.join(".venv")));
+    interface.open(&project, true);
+    assert_eq!(reasons(&mut interface), ["VIRTUAL_ENV named it when superedit was started"]);
+    end(child, interface);
+}
+
+/// Why each Python environment that can be chosen was found.
+fn reasons(interface: &mut Interface) -> Vec<String> {
+    let answer = interface.ask(Request::Environment { language: "Python".into() });
+    let Ok(Response::Environment { offers, .. }) = answer else { panic!("{answer:?}") };
+    offers[1..].iter().map(|offer| offer.about.rsplit(" · ").next().unwrap().to_owned()).collect()
 }
 
 /// js-debug does not say which process it started, so when it is gone, nobody could end that by its number. Its program ignores
@@ -454,12 +477,8 @@ pub fn accept(listener: &TcpListener) -> TcpStream {
 
 /// Waits until the program at the other end is gone. Windows reports a killed program as an error instead of the end.
 pub fn expect_end(mut program: TcpStream) {
-    let mut bytes = [0; 64];
-    loop {
-        match program.read(&mut bytes) {
-            Ok(0) => return,
-            Ok(_) => {}
-            Err(error) => return assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
-        }
+    // Unlike `read`, this goes on after an interruption.
+    if let Err(error) = program.read_to_end(&mut Vec::new()) {
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
     }
 }

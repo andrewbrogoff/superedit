@@ -6,11 +6,14 @@
 //! cargo test --release -p ui --test editor -- speed --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! What the graphics card does afterwards is not measured. Neither is the other thread that reads the code for its colours.
+//! What the graphics card does afterwards is not measured. The other thread that reads the code for its colours is measured only when a
+//! file is opened.
 //! On Linux, only the time counts in which the thread was working, so that other programs do not matter. Elsewhere it is the clock.
 
 use crate::screen::document;
 use gpui::{AnyWindowHandle, Focusable, HeadlessAppContext, Keystroke, px, size};
+#[cfg(target_os = "linux")]
+use gpui::{AppContext, AsyncApp, Entity};
 use std::{
     fs,
     sync::Arc,
@@ -28,6 +31,35 @@ fn time_at_work() -> Option<Duration> {
     thread::yield_now(); // The system counts up to here. Otherwise it does so once in a millisecond.
     let times = fs::read_to_string("/proc/thread-self/schedstat").ok()?;
     Some(Duration::from_nanos(times.split(' ').next()?.parse().ok()?))
+}
+
+/// Returns how long this thread was working, and how long it took by the clock.
+fn time_of(work: impl FnOnce()) -> [Duration; 2] {
+    let (start, before) = (Instant::now(), time_at_work());
+    work();
+    let by_clock = start.elapsed();
+    [time_at_work().zip(before).map_or(by_clock, |(now, before)| now - before), by_clock]
+}
+
+/// A program with the system's own fonts.
+fn program() -> HeadlessAppContext {
+    let fonts = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
+    cx.update(ui::bind_keys);
+    cx.update(|cx| ui::load_fonts(fonts, cx));
+    cx
+}
+
+/// Shows a text in a window. It has no colours yet.
+fn open(text: &str, carets: &[usize], language: Option<Language>, cx: &mut HeadlessAppContext) -> AnyWindowHandle {
+    let mut buffer = Buffer::new(text).unwrap();
+    buffer.set_selections(carets.iter().map(|caret| Selection { anchor: *caret, head: *caret }).collect()).unwrap();
+    let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
+        let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
+        window.focus(&editor.focus_handle(cx), cx);
+        editor
+    });
+    window.unwrap().into()
 }
 
 /// Presses each key in turn, beginning with the caret at a place in the document, and returns the time that 95% of them did not exceed.
@@ -54,31 +86,22 @@ fn measure_both(
     turns: usize,
     pause: usize,
 ) -> [Duration; 2] {
-    let fonts = gpui_platform::current_platform(true).text_system();
-    let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
-    cx.update(ui::bind_keys);
-    cx.update(|cx| ui::load_fonts(fonts, cx));
-    let mut buffer = Buffer::new(text).unwrap();
-    buffer.set_selections(carets.iter().map(|caret| Selection { anchor: *caret, head: *caret }).collect()).unwrap();
-    let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
-        let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
-        window.focus(&editor.focus_handle(cx), cx);
-        editor
-    });
-    let window: AnyWindowHandle = window.unwrap().into();
+    let mut cx = program();
+    let window = open(text, carets, language, &mut cx);
     cx.run_until_parked();
 
     let (mut times, mut by_clock) = (Vec::new(), Vec::new());
     for turn in 0..turns {
         let key = Keystroke::parse(keys[turn % keys.len()]).unwrap();
-        let (start, before) = (Instant::now(), time_at_work());
-        cx.update_window(window, |_, window, cx| {
-            window.dispatch_keystroke(key, cx);
-            window.draw(cx).clear(cx);
-        })
-        .unwrap();
-        by_clock.push(start.elapsed());
-        times.push(time_at_work().zip(before).map_or(start.elapsed(), |(now, before)| now - before));
+        let [at_work, clock] = time_of(|| {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_keystroke(key, cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        });
+        times.push(at_work);
+        by_clock.push(clock);
         if (turn + 1) % pause == 0 {
             cx.run_until_parked(); // Reads the changed code. In between, the old colours are moved along.
         }
@@ -90,6 +113,23 @@ fn measure_both(
         [middle, most]
     });
     at_work
+}
+
+/// The file is in memory already. Another thread reads the code for its colours, so until those come, the clock counts.
+#[test]
+#[ignore = "needs a release build"]
+fn a_large_python_file_opens_in_time() {
+    let code = [include_str!("../../../../ci/coverage.py"), include_str!("../../../../ci/picture.py")].concat();
+    let text: String = code.lines().cycle().take(100_000).flat_map(|line| [line, "\n"]).collect();
+    let mut cx = program();
+    let mut window = None;
+    let [until_text, _] = time_of(|| window = Some(open(&text, &[0], Some(Language::Python), &mut cx)));
+    let [_, until_colours] = time_of(|| {
+        cx.run_until_parked();
+        cx.update_window(window.unwrap(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    });
+    println!("text after {until_text:.1?}, colours {until_colours:.1?} later");
+    assert!(until_text < Duration::from_millis(250) && until_text + until_colours < Duration::from_secs(1));
 }
 
 /// What a user may do, all over the document.
@@ -151,6 +191,21 @@ fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
     }
 }
 
+/// Only what is in view may take time, also if the tree of the code is very wide or very deep.
+#[test]
+#[ignore = "needs a release build"]
+fn colours_are_found_in_time_in_every_tree() {
+    let documents = [
+        ("comments", "// a\n".repeat(1_000_000), Language::Rust),
+        // Without a semicolon, each line is a call of what the one before it returns.
+        ("calls in each other", format!("a(\n{}", "a(b)\n".repeat(20_000)), Language::Rust),
+    ];
+    for (name, text, language) in documents {
+        let time = measure(name, &text, text.len() / 2, Some(language), &["pagedown", "pageup", "end"], 60, 20);
+        assert!(time < FRAME, "{name}");
+    }
+}
+
 /// What the editor adds by itself needs the tree of the code, and must not be felt.
 #[test]
 #[ignore = "needs a release build"]
@@ -184,4 +239,64 @@ fn typing_in_a_large_document_is_drawn_in_time() {
             assert!(middle < FRAME / 4 && most < FRAME, "{name}");
         }
     }
+}
+
+/// Runs a program without a window, but with all of its real threads. The test window has only one.
+#[cfg(target_os = "linux")]
+fn with_real_threads(work: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
+    gpui_platform::headless().run(|cx| {
+        cx.spawn(async move |cx| {
+            work(cx).await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+/// A document that begins to be read for its colours at once.
+#[cfg(target_os = "linux")]
+fn python(text: &str, cx: &mut AsyncApp) -> Entity<Editor> {
+    let buffer = Buffer::new(text).unwrap();
+    cx.new(|cx| Editor::new(document(buffer), Some(Language::Python), cx))
+}
+
+/// Searches and saves are such work too. There is one thread for each processor.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a release build"]
+fn other_work_does_not_wait_until_documents_are_read() {
+    with_real_threads(async |cx| {
+        let text = "x = 1\n".repeat(50_000);
+        let count = thread::available_parallelism().unwrap().get() + 1;
+        let documents: Vec<_> = (0..count).map(|_| python(&text, cx)).collect();
+        let mut longest = Duration::ZERO;
+        for _ in 0..50 {
+            let start = Instant::now();
+            cx.background_executor().spawn(async {}).await;
+            longest = longest.max(start.elapsed());
+            cx.background_executor().timer(Duration::from_millis(1)).await;
+        }
+        println!("other work beside {} documents: {longest:.1?}", documents.len());
+        assert!(longest < 2 * FRAME);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a release build"]
+fn a_document_closed_before_it_has_colours_holds_nothing_up() {
+    with_real_threads(async |cx| {
+        let editor = python(&"x = 1\n".repeat(100_000), cx);
+        cx.background_executor().timer(Duration::from_millis(1)).await;
+        cx.update(|_| drop(editor));
+        // The tree comes in this time.
+        let (start, mut longest) = (Instant::now(), Duration::ZERO);
+        while start.elapsed() < Duration::from_secs(3) {
+            let before = time_at_work().unwrap();
+            cx.background_executor().timer(Duration::from_millis(1)).await;
+            longest = longest.max(time_at_work().unwrap() - before);
+        }
+        println!("after closing a document: {longest:.1?}");
+        assert!(longest < FRAME);
+    });
 }

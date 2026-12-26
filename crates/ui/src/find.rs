@@ -13,6 +13,7 @@ use crate::keys::{
     self, FindText, KeepOneCaret, LeavePanel, MatchCase, NextMatch, OpenSelected, PreviousMatch, RegularExpression,
     ReplaceText, WholeWords,
 };
+use crate::printout::Printout;
 use crate::problems::follow;
 use crate::theme::theme;
 use crate::workspace::Workspace;
@@ -243,13 +244,14 @@ impl Workspace {
     /// The output is searched if the keyboard is there or in its bar, and otherwise the document.
     fn choose_searched(&mut self, window: &Window, cx: &App) {
         if !self.find.focus.contains_focused(window, cx) {
-            self.find.in_printout = self.debug_panel.printout.read(cx).editor.read(cx).focus.is_focused(window);
+            let is_focused = |shown: &Entity<Printout>| shown.read(cx).editor.read(cx).focus.is_focused(window);
+            self.find.in_printout = self.drawn_printout().is_some_and(is_focused);
         }
     }
 
     fn searched_editor(&self, cx: &App) -> Option<Entity<Editor>> {
         if self.find.in_printout {
-            return Some(self.debug_panel.printout.read(cx).editor.clone());
+            return self.drawn_printout().map(|shown| shown.read(cx).editor.clone());
         }
         self.editor().cloned()
     }
@@ -263,7 +265,7 @@ impl Workspace {
         if !self.find.is_shown {
             return;
         }
-        if self.find.in_printout && (!self.debug_panel.is_shown || self.output.is_some()) {
+        if self.find.in_printout && self.drawn_printout().is_none() {
             return self.close_find(window, cx);
         }
         let now = self.searched_editor(cx).map(|editor| (editor.entity_id(), editor.read(cx).document.version()));
@@ -298,7 +300,7 @@ impl Workspace {
         let wanted = Arc::new(());
         let is_wanted = Arc::downgrade(&wanted);
         let found =
-            cx.background_spawn(async move { search(&text(), &query, &steps, from, || is_wanted.strong_count() > 0) });
+            cx.background_spawn(async move { search(&text(), &query, &steps, from, || is_wanted.upgrade().is_some()) });
         let task = cx.spawn(async move |workspace, cx| {
             let found = found.await;
             let _ = workspace.update(cx, |workspace, cx| workspace.search_has_ended(&editor, found, cx));
@@ -367,8 +369,8 @@ impl Workspace {
     }
 
     fn unmark(&self, cx: &mut Context<Self>) {
-        let printout = &self.debug_panel.printout.read(cx).editor;
-        for editor in self.editors.iter().chain([&printout.clone()]) {
+        let printouts = self.printouts().map(|printout| printout.read(cx).editor.clone());
+        for editor in self.editors.iter().chain(&printouts) {
             editor.update(cx, |editor, _| {
                 editor.found.clear();
                 editor.found_since = None;
@@ -645,7 +647,8 @@ fn render_field(field: &Entity<Editor>, window: &Window, cx: &App) -> Div {
     let name = editor.name.unwrap_or_default();
     let border = if editor.focus.is_focused(window) { theme.accent } else { theme.border };
     // Not under the caret.
-    let hint = div().absolute().top_0().left_2().text_color(rgb(theme.faint_text)).child(name);
+    let hint = div().debug_selector(|| format!("hint:{name}")).absolute().top_0().left_2();
+    let hint = hint.text_color(rgb(theme.faint_text)).child(name);
     div()
         .debug_selector(|| format!("{name}:{}", editor.document.text()))
         .relative()

@@ -1,6 +1,7 @@
 //! The program that is being debugged: what it does at the moment, and what the backend says about it.
 //!
-//! `starting` starts and stops it, and `breakpoints` knows where it is to stop.
+//! `starting` starts and stops it, and `breakpoints` knows where it is to stop. The tests of the project can take the place of the program,
+//! see `test_run`.
 //!
 //! The backend can still talk about the program before this one, because it takes a while to end it. Such news must not change
 //! anything. So two numbers are kept. `run` rises whenever the user starts or stops something, and an answer that belongs to an older run is
@@ -9,6 +10,7 @@
 use crate::backend::Asked;
 use crate::document::explain;
 use crate::editor::Editor;
+use crate::test_run::TestRun;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Task, Window};
 use protocol::{DebugRequest, Event, Failure, Request, Response, Stamp};
@@ -24,8 +26,14 @@ pub(crate) struct Debugger {
     pub started: Started,
     /// The program that was started last.
     pub last: Option<String>,
+    /// The tests that were started last. Their results stay while a program is debugged.
+    pub tests: Option<TestRun>,
+    /// Whether they were started after that program. Then `state` is about them.
+    pub is_testing: bool,
     /// The built program that the user chose for this folder.
     pub built: Option<String>,
+    /// Why the last start did not happen, as the window says it.
+    pub failure: Option<String>,
     /// The files whose breakpoints were sent since the start and not answered yet, or not taken. What is said about those is about an
     /// older list.
     sent_breakpoints: HashMap<String, Sent>,
@@ -39,6 +47,11 @@ pub(crate) struct Started {
 }
 
 impl Started {
+    /// Before anything was started.
+    pub fn nothing() -> Self {
+        Self { files: HashMap::new(), at: SystemTime::UNIX_EPOCH }
+    }
+
     /// Whether a file held this. `None` if nobody knows.
     pub fn is_same(&self, path: &str, stamp: Option<Stamp>) -> Option<bool> {
         self.files.get(path).map(|then| then.is_some() && *then == stamp)
@@ -72,7 +85,7 @@ pub(crate) enum State {
 
 /// What a request to the debugger was for.
 pub(crate) enum DebugAsk {
-    /// Starting the program of this run.
+    /// Starting the program or the tests of this run.
     Launch {
         run: u64,
     },
@@ -91,6 +104,8 @@ pub(crate) enum DebugAsk {
     },
     /// The file of a function on the stack, see `source_was_read`.
     Source {
+        path: String,
+        also_open: bool,
         number: u64,
         frame: usize,
         by_user: bool,
@@ -110,21 +125,49 @@ impl Debugger {
             state: State::Over(String::new()),
             run: 0,
             unanswered_stops: 0,
-            started: Started { files: HashMap::new(), at: SystemTime::UNIX_EPOCH },
+            started: Started::nothing(),
             last: None,
+            tests: None,
+            is_testing: false,
             built: None,
+            failure: None,
             sent_breakpoints: HashMap::new(),
         }
     }
 
-    /// What it does, in a few words.
-    pub fn doing(&self) -> &str {
+    /// What the program does, or the tests if they were started last, in a few words.
+    pub fn doing(&self) -> String {
+        if !self.is_testing {
+            return self.doing_now().into();
+        }
+        // There is little room, so this must not be at the end.
+        let is_outdated = self.tests.as_ref().is_some_and(TestRun::is_outdated);
+        format!("Tests{}: {}", if is_outdated { ", out of date" } else { "" }, self.tests_doing())
+    }
+
+    fn doing_now(&self) -> &str {
         match &self.state {
+            State::Over(_) if self.unanswered_stops > 0 => "Stopping…",
             State::Over(how) => how,
             State::Saving | State::Checking(_) | State::Starting => "Starting…",
             State::Running => "Running",
             State::Paused { .. } => "Paused",
         }
+    }
+
+    /// What the tests do, or how they ended.
+    pub fn tests_doing(&self) -> String {
+        let Some(tests) = &self.tests else { return String::new() };
+        match &self.state {
+            State::Running if self.is_testing => tests.progress("Running"),
+            _ if self.is_testing => self.doing_now().into(),
+            _ => tests.how.clone(),
+        }
+    }
+
+    /// The tests, if they were started last.
+    pub fn current_tests(&self) -> Option<&TestRun> {
+        self.tests.as_ref().filter(|_| self.is_testing)
     }
 
     pub fn is_active(&self) -> bool {
@@ -135,9 +178,14 @@ impl Debugger {
         matches!(self.state, State::Paused { .. })
     }
 
-    /// Whether the backend knows of the program.
+    /// Whether the backend knows of the program or the tests.
     pub fn was_sent(&self) -> bool {
         self.is_active() && !matches!(self.state, State::Saving | State::Checking(_))
+    }
+
+    /// Whether there is a debugger that knows of the program. Tests run without one.
+    pub fn has_debugger(&self) -> bool {
+        self.was_sent() && !self.is_testing
     }
 }
 
@@ -172,8 +220,12 @@ impl Workspace {
                 }
             }
             DebugAsk::Stack { number } if self.is_about_this_stop(number) => self.stack_was_told(result, window, cx),
-            DebugAsk::Source { number, frame, by_user, acts } if self.is_about_this_stop(number) => {
-                self.source_was_read((frame, by_user, acts), result, window, cx);
+            DebugAsk::Source { path, also_open, number, frame, by_user, acts } => {
+                if self.is_about_this_stop(number) {
+                    self.source_was_read(path, (frame, by_user || also_open, acts), result, window, cx);
+                } else if also_open {
+                    self.show_file(path, result, window, cx);
+                }
             }
             DebugAsk::Inside { number, place } if self.is_about_this_stop(number) => {
                 self.inside_was_told(&place, result, cx);
@@ -185,12 +237,17 @@ impl Workspace {
     }
 
     pub(crate) fn launch_was_answered(&mut self, run: u64, result: Result<Response, Failure>, cx: &mut Context<Self>) {
-        if let Err(failure) = result
-            && run == self.debugger.run
-        {
-            let program = self.debugger.last.as_deref().map_or(String::new(), |path| self.path_inside(path));
-            self.tell(format!("{program} was not started: {}", explain(failure)), cx);
-            self.program_is_over("Not started", cx);
+        if run != self.debugger.run {
+            return;
+        }
+        match result {
+            Err(failure) => self.not_started(&format!(": {}", explain(failure)), cx),
+            Ok(response) => {
+                if let (Response::TestsStarted { command }, Some(tests)) = (response, &mut self.debugger.tests) {
+                    tests.command = Some(command);
+                }
+                self.forget_failure();
+            }
         }
     }
 
@@ -214,7 +271,7 @@ impl Workspace {
             return;
         }
         match event {
-            Event::Breakpoints { path, lines } if self.debugger.was_sent() => {
+            Event::Breakpoints { path, lines } if self.debugger.has_debugger() => {
                 match self.debugger.sent_breakpoints.get_mut(&path) {
                     Some(sent) => sent.placed = Some(lines),
                     None => self.breakpoints_were_placed(&path, &lines, cx),
@@ -222,6 +279,7 @@ impl Workspace {
             }
             Event::DebugStarted { .. } if matches!(self.debugger.state, State::Starting) => {
                 self.debugger.state = State::Running;
+                self.debugger.tests.iter_mut().for_each(|tests| tests.started = cx.background_executor().now());
             }
             _ if !matches!(self.debugger.state, State::Running | State::Paused { .. }) => {} // This is about an older program.
             Event::Stopped { thread, reason } => {
@@ -230,10 +288,14 @@ impl Workspace {
             }
             Event::Output { text } => {
                 // Nothing else changes, and there can be very many of these.
-                return self.debug_panel.printout.update(cx, |printout, cx| printout.print(&text, cx));
+                return self.current_output().update(cx, |printout, cx| printout.print(&text, cx));
             }
+            Event::Tests(news) => self.add_test_results(news),
             Event::DebugEnded { exit } => {
-                let how = exit.map_or("Ended".into(), |code| format!("Ended with exit code {code}"));
+                let how = match &mut self.debugger.tests {
+                    Some(tests) if self.debugger.is_testing => tests.end(exit, cx.background_executor().now()),
+                    _ => exit.map_or("Ended".into(), |code| format!("Ended with exit code {code}")),
+                };
                 self.program_is_over(&how, cx);
             }
             _ => {}
@@ -244,6 +306,9 @@ impl Workspace {
     /// Must be called whenever there is no program any more, for whichever reason. Nothing on the screen may look as if there was one.
     pub(crate) fn program_is_over(&mut self, how: &str, cx: &mut Context<Self>) {
         self.debugger.state = State::Over(how.into());
+        if let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) {
+            tests.how = how.into();
+        }
         self.debugger.sent_breakpoints.clear();
         self.forget_placed_breakpoints(cx);
         self.paused.end();
@@ -253,8 +318,13 @@ impl Workspace {
 
     /// The backend is gone. Nothing that was asked will be answered.
     pub(crate) fn debugger_is_gone(&mut self, cx: &mut Context<Self>) {
-        if self.debugger.is_active() {
-            self.program_is_over("The backend ended, and the program with it", cx);
+        let (is_active, is_testing) = (self.debugger.is_active(), self.debugger.is_testing);
+        if !(is_active && is_testing) {
+            self.tests_are_outdated("some changes may have been missed.", cx);
+        }
+        if is_active {
+            let what = if is_testing { "the tests" } else { "the program" };
+            self.program_is_over(&format!("The backend ended, and {what} with it"), cx);
         }
         self.debugger.unanswered_stops = 0;
     }
@@ -269,7 +339,7 @@ impl Workspace {
     }
 
     pub(crate) fn send_lines(&mut self, path: String, lines: Vec<u32>, cx: &mut Context<Self>) {
-        if self.debugger.was_sent() {
+        if self.debugger.has_debugger() {
             let run = self.debugger.run;
             let request = DebugRequest::Breakpoints { path: path.clone(), lines };
             self.ask_debugger(request, DebugAsk::Breakpoints { run, path }, cx);

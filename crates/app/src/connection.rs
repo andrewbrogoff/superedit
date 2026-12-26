@@ -5,6 +5,8 @@
 //! - one guards the backend and cleans up after it. `cleanup.rs` explains what there is to clean up.
 
 use crate::cleanup::{Groups, NEVER_POISONED};
+#[cfg(target_os = "linux")]
+use crate::startup::MEMORY_SETTING;
 use futures::channel::mpsc::{Sender, channel};
 use futures::{SinkExt, executor::block_on};
 use process_wrap::std::{ChildWrapper, CommandWrap};
@@ -89,6 +91,11 @@ fn start_backend() -> io::Result<Box<dyn ChildWrapper>> {
         // The command line in lists of programs.
         #[cfg(target_os = "linux")]
         std::os::unix::process::CommandExt::arg0(command, "superedit");
+        // That is for the window. The user's tools and terminals get their variables from the backend.
+        #[cfg(target_os = "linux")]
+        if env::var(MEMORY_SETTING.0).is_ok_and(|value| value == MEMORY_SETTING.1) {
+            command.env_remove(MEMORY_SETTING.0);
+        }
     });
     // A session is a group that is also cut off from us. A Git hook cannot ask a question in our terminal, where nobody would
     // see it. And if we die while a debugger is frozen, the system does not end the whole group before the backend has cleaned up.
@@ -195,7 +202,9 @@ impl Guard {
             use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
             let backend = Pid::from_child(self.backend.try_inner_child().expect("a program was started"));
             let look_only = [WaitIdOptions::EXITED, WaitIdOptions::NOHANG, WaitIdOptions::NOWAIT];
-            waitid(WaitId::Pid(backend), look_only.into_iter().collect())
+            // macOS also reports a program that was only stopped, though we ask for its end.
+            let status = waitid(WaitId::Pid(backend), look_only.into_iter().collect());
+            status.map(|status| status.filter(|status| !status.stopped()))
         };
         // The inner one is the backend alone, without the other programs in its job.
         #[cfg(windows)]

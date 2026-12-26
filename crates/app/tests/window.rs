@@ -66,9 +66,9 @@ fn a_real_window_shows_code_in_colour_and_closing_it_ends_the_program() {
 }
 
 /// The unsaved text belongs to the folder that the program is started with, and its last line makes no sense. So we can see from
-/// outside that it was found: superedit then keeps a copy for the user.
+/// outside that it was found: superedit then keeps a copy for the user. The second start is without a folder.
 #[test]
-fn a_real_window_opens_its_folder_and_finds_the_text_that_a_crash_left_there() {
+fn a_real_window_opens_its_folder_and_finds_the_text_that_a_crash_left_there_twice() {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crash");
     let _ = fs::remove_dir_all(&home);
     let project = home.join("project");
@@ -76,34 +76,112 @@ fn a_real_window_opens_its_folder_and_finds_the_text_that_a_crash_left_there() {
     let below = if cfg!(target_os = "macos") { "Library/Application Support" } else { "" };
     let state = home.join(below).join("superedit");
     let project = project.canonicalize().unwrap();
-    let folder = project.to_str().unwrap().into();
-    let document = Document::<()> { folder, path: None, stamp: None, text: "unsaved".into() };
-    let journals = Journals::new(&state);
-    drop(journals.create(document));
-    assert!(journals.finish(LIMIT));
     let entries = |folder: &Path| fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
     let journals = state.join("journals");
-    let journal = entries(&journals).into_iter().find(|path| path.is_dir()).unwrap();
-    let text = entries(&journal).into_iter().find(|path| !path.ends_with("lock")).unwrap();
-    File::options().append(true).open(text).unwrap().write_all(b"nonsense\n").unwrap();
+    for arguments in [&[project.as_path()][..], &[]] {
+        let _ = fs::remove_dir_all(&journals);
+        let folder = project.to_str().unwrap().into();
+        let document = Document::<()> { folder, path: None, stamp: None, text: "unsaved".into() };
+        let before = Journals::new(&state);
+        drop(before.create(document));
+        assert!(before.finish(LIMIT));
+        let journal = entries(&journals).into_iter().find(|path| path.is_dir()).unwrap();
+        let text = entries(&journal).into_iter().find(|path| !path.ends_with("lock")).unwrap();
+        File::options().append(true).open(text).unwrap().write_all(b"nonsense\n").unwrap();
 
-    let mut command = superedit();
-    command.arg(&project).stdin(Stdio::null());
-    for variable in ["HOME", "XDG_STATE_HOME", "LOCALAPPDATA"] {
-        command.env(variable, &home);
+        let mut command = superedit();
+        command.args(arguments).stdin(Stdio::null());
+        for variable in ["HOME", "XDG_STATE_HOME", "LOCALAPPDATA"] {
+            command.env(variable, &home);
+        }
+        let mut child = command.spawn().unwrap();
+        let start = Instant::now();
+        let is_found =
+            || entries(&journals).iter().any(|path| path.extension().is_some()) && state.join("folders.json").exists();
+        while !is_found() && child.try_wait().unwrap().is_none() && start.elapsed() < LIMIT {
+            thread::sleep(Duration::from_millis(20));
+        }
+        // Showing the text comes after finding it, and must not end the program.
+        thread::sleep(Duration::from_millis(500));
+        let end = child.try_wait().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(is_found() && end.is_none(), "the text was not found, or the window closed: {end:?}");
     }
-    let mut child = command.spawn().unwrap();
+}
+
+/// Waits until a window has started its backend, and returns the number of that.
+#[cfg(target_os = "linux")]
+fn backend_of(window: &str) -> String {
     let start = Instant::now();
-    let is_found = || entries(&journals).iter().any(|path| path.extension().is_some());
-    while !is_found() && child.try_wait().unwrap().is_none() && start.elapsed() < LIMIT {
+    let mut backend = String::new();
+    while backend.is_empty() && start.elapsed() < LIMIT {
         thread::sleep(Duration::from_millis(20));
+        let found = Command::new("pgrep").args(["--parent", window, "--full", "--", "--backend"]).output().unwrap();
+        backend = String::from_utf8(found.stdout).unwrap();
     }
-    // Showing the text comes after finding it, and must not end the program.
-    thread::sleep(Duration::from_millis(500));
-    let end = child.try_wait().unwrap();
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(is_found() && end.is_none(), "the text was not found, or the window closed: {end:?}");
+    backend
+}
+
+/// With the setting, the window gives the memory of old syntax trees back. The user's tools must not get it from the backend. It also needs
+/// more addresses, so a user who limits those or the areas of memory keeps what they chose.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_window_has_a_setting_for_its_memory_unless_the_user_limits_that() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("memory");
+    fs::create_dir_all(&home).unwrap();
+    let typed = home.join("typed");
+    let _ = fs::remove_file(&typed);
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_superedit"), &typed).unwrap();
+    let setting = "GLIBC_TUNABLES=glibc.malloc.arena_max=";
+    for (limit, has_setting) in [("", true), ("ulimit -v 100000000;", false), ("export MALLOC_ARENA_MAX=2;", false)] {
+        let mut command = Command::new("sh");
+        command.args(["-c", &format!("{limit} exec \"$0\" \"$1\"")]).args([&typed, &home]);
+        command.env_remove("GLIBC_TUNABLES").env_remove("MALLOC_ARENA_MAX");
+        command.env("HOME", &home).env("XDG_STATE_HOME", &home);
+        let mut window = command.stdin(Stdio::null()).spawn().unwrap();
+        let parent = window.id().to_string();
+        let backend = backend_of(&parent);
+        let variables = |id: &str| proc_file(id.trim(), "environ");
+        let (of_window, of_backend) = (variables(&parent), variables(&backend));
+        let name = proc_file(&parent, "cmdline");
+        window.kill().unwrap();
+        window.wait().unwrap();
+        assert!(name.unwrap().starts_with(typed.to_str().unwrap()), "{limit}");
+        assert_eq!(of_window.unwrap().contains(setting), has_setting, "{limit}");
+        assert!(!of_backend.unwrap().contains("GLIBC_TUNABLES"), "{limit}");
+    }
+}
+
+/// What the system tells about a program. The user's variables need not be UTF-8.
+#[cfg(target_os = "linux")]
+fn proc_file(id: &str, name: &str) -> std::io::Result<String> {
+    fs::read(format!("/proc/{id}/{name}")).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// An update can delete the file of a program that is just starting. The window must also survive writing to a backend that has died.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restart_that_fails_changes_nothing() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-restart");
+    fs::create_dir_all(&home).unwrap();
+    let program = home.join("deleted-program");
+    let _ = fs::remove_file(&program);
+    fs::hard_link(env!("CARGO_BIN_EXE_superedit"), &program).unwrap();
+    let mut command = Command::new("sh");
+    command.args(["-c", "exec 3<\"$0\"; rm \"$0\"; exec /proc/self/fd/3 \"$1\""]).args([&program, &home]);
+    command.env_remove("GLIBC_TUNABLES").env_remove("MALLOC_ARENA_MAX").env("HOME", &home).env("XDG_STATE_HOME", &home);
+    let mut window = command.stdin(Stdio::null()).spawn().unwrap();
+    let id = window.id().to_string();
+    let backend = backend_of(&id);
+    let (variables, status) = (proc_file(&id, "environ"), proc_file(&id, "status"));
+    window.kill().unwrap();
+    window.wait().unwrap();
+    assert!(!backend.is_empty() && !variables.unwrap().contains("GLIBC_TUNABLES"));
+    let status = status.unwrap();
+    let ignored = status.lines().find_map(|line| line.strip_prefix("SigIgn:")).unwrap();
+    const BROKEN_PIPE: u32 = 13;
+    assert!(u64::from_str_radix(ignored.trim(), 16).unwrap() & 1 << (BROKEN_PIPE - 1) != 0, "{ignored}");
 }
 
 #[test]
@@ -169,10 +247,10 @@ fn no_terminal_opens_when_the_program_that_starts_superedit_has_none() {
     assert_eq!(String::from_utf8(consoles.stdout).unwrap().trim(), "0");
 }
 
-#[cfg(unix)]
 #[test]
 fn the_terminal_starter_refuses_a_missing_request_without_opening_a_window() {
-    let output = run(superedit().arg("--terminal-child"));
+    let role = if cfg!(windows) { "--terminal-host" } else { "--terminal-child" };
+    let output = run(superedit().arg(role).stdin(Stdio::null()));
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());

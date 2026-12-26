@@ -11,15 +11,16 @@ use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
     ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, HistoryRequest, Hunk, HunkLine,
-    LanguageAsk, LineChange, LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, ToBackend, ToUi,
-    Version,
+    LanguageAsk, LineChange, LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, TerminalAction,
+    ToBackend, ToUi, Version,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{MAIN_SEPARATOR_STR, Path};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::{io, mem};
+use std::time::{Duration, Instant};
+use std::{io, mem, thread};
 use ui::Link;
 
 pub const FOLDER: &str = if cfg!(windows) { "C:\\project" } else { "/project" };
@@ -41,6 +42,7 @@ pub struct Fake(Rc<RefCell<State>>);
 pub struct State {
     /// The text of each file, by its path.
     pub disk: BTreeMap<String, String>,
+    pub moved: Option<String>,
     /// The running backend.
     running: Option<Running>,
     /// How often the interface started a backend.
@@ -73,6 +75,10 @@ pub struct State {
     pub history_bytes: u64,
     /// The paths of the files that a link leads to by now.
     pub links: BTreeSet<String>,
+    /// What runs in the terminals beside the shells.
+    pub programs: Vec<(u64, String)>,
+    /// Lets the question for these programs wait for ever.
+    pub is_stuck: bool,
 }
 
 #[derive(Clone, Default)]
@@ -139,14 +145,28 @@ impl Fake {
         self.0.borrow_mut()
     }
 
-    /// Opens a window that uses this backend, and says that the folder is trusted.
+    /// Opens a window that uses this backend, and says that the folder is trusted. All tabs of the last time are there again.
     pub fn open(&self, state_dir: &Path) -> Screen {
         let mut screen = Screen::open(self.connect(), state_dir, FOLDER);
         if screen.sees("button:Trust") {
             screen.click("button:Trust");
         }
         self.work(&mut screen);
+        if state_dir.join("folders.json").exists() {
+            self.bring_back(&mut screen);
+        }
         screen
+    }
+
+    /// Does everything there is to do, until all tabs of the last time are there again. Before that, a thread writes to the real disk.
+    pub fn bring_back(&self, screen: &mut Screen) {
+        let start = Instant::now();
+        self.work(screen);
+        while !screen.cx.read(|cx| screen.workspace.read(cx).is_back(cx)) {
+            assert!(start.elapsed().as_secs() < 60, "the tabs never came back");
+            thread::sleep(Duration::from_millis(1));
+            self.work(screen);
+        }
     }
 
     pub fn connect(&self) -> impl Fn() -> io::Result<Link> + 'static {
@@ -202,7 +222,7 @@ impl Fake {
     pub fn take_messages(&self) -> bool {
         const LAST: ToBackend = ToBackend::Close { path: String::new() };
         let mut state = self.state();
-        let State { running: Some(running), disk, walks, .. } = &mut *state else { return false };
+        let State { running: Some(running), disk, walks, programs, is_stuck, .. } = &mut *state else { return false };
         // `next` waits if there is nothing, so this makes sure that there is something.
         running.outbox.push(LAST);
         let mut received = Vec::new();
@@ -226,6 +246,16 @@ impl Fake {
                     running.git_work.push_back((*id, request.clone()));
                 } else if let Request::History(request) = body {
                     running.history_work.push_back((*id, request.clone()));
+                } else if matches!(
+                    body,
+                    Request::Environment { .. } | Request::ChooseEnvironment { .. } | Request::StartTerminal { .. }
+                ) {
+                    // The test answers, see `respond`.
+                } else if let Request::Running { terminals } = body {
+                    let programs = programs.iter().filter(|(terminal, _)| terminals.contains(terminal)).cloned();
+                    let result = Ok(Response::Running { programs: programs.collect() });
+                    let answer = ToUi::Response { id: *id, result };
+                    running.from_watcher.extend((!*is_stuck).then_some(answer));
                 } else if *body == Request::StopCommit {
                     let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
@@ -246,6 +276,24 @@ impl Fake {
             return false;
         };
         let (path, result) = match request {
+            Request::Create { path, .. } if !state.disk.contains_key(&path) => {
+                state.change(path.clone(), Some(String::new()));
+                (path, Ok(Response::Done))
+            }
+            Request::Move { from, to, .. } if state.disk.contains_key(&from) && !state.disk.contains_key(&to) => {
+                let moving = Event::Moving { id, identity: "original".into() };
+                state.running.as_mut().unwrap().from_files.push_back((from.clone(), ToUi::Event(moving)));
+                let text = state.disk[&from].clone();
+                state.change(from, None);
+                state.change(to.clone(), Some(text));
+                state.moved = Some(to.clone());
+                (to, Ok(Response::Done))
+            }
+            Request::Identity { path } => {
+                let identity = if Some(&path) == state.moved.as_ref() { "original" } else { "other" };
+                (path, Ok(Response::Identity(identity.into())))
+            }
+            Request::Create { path, .. } | Request::Move { to: path, .. } => (path, Err(Failure::Conflict)),
             Request::ReadDir { path } => (path.clone(), list(&state.disk, &path)),
             Request::ReadFile { path } => (path.clone(), state.read(&path)),
             Request::Save { snapshot, expected } => (snapshot.path.clone(), state.save(snapshot, expected)),
@@ -479,6 +527,33 @@ impl Fake {
     pub fn send_from_debugger(&self, result: Result<Response, Failure>) {
         self.take_messages();
         let id = self.state().running.as_mut().unwrap().debugging.pop_front().expect("nothing was asked").0;
+        self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
+    }
+
+    /// The numbers of all terminals that were asked for, in order.
+    pub fn terminals(&self) -> Vec<u64> {
+        self.take_messages();
+        let start = |message: &ToBackend| match message {
+            ToBackend::Request { id, body: Request::StartTerminal { .. } } => Some(*id),
+            _ => None,
+        };
+        self.state().received.iter().filter_map(start).collect()
+    }
+
+    /// What a terminal was told, except how much of its output has been read.
+    pub fn told(&self, terminal: u64) -> Vec<TerminalAction> {
+        self.take_messages();
+        let told = |message: &ToBackend| match message {
+            ToBackend::Terminal { action: TerminalAction::Parsed { .. }, .. } => None,
+            ToBackend::Terminal { id, action } if *id == terminal => Some(action.clone()),
+            _ => None,
+        };
+        self.state().received.iter().filter_map(told).collect()
+    }
+
+    /// Answers a request by its number.
+    #[track_caller]
+    pub fn respond(&self, id: u64, result: Result<Response, Failure>) {
         self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
     }
 

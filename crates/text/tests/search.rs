@@ -195,6 +195,9 @@ fn very_many_matches_are_replaced_in_few_edits() {
         assert_eq!(edits[0].insert.starts_with("xyz b"), count > 10_001);
         assert_eq!(replaced(&plain("a"), &text, "xyz").0, "xyz b\r\n".repeat(count));
     }
+    // A long text alone is no reason to join two of them.
+    let text = format!("a a{}", " ".repeat(100_000));
+    assert_eq!(pattern.replacements(&text, None, "xyz", MAX_BYTES, &[]).unwrap().0.len(), 2);
 }
 
 proptest! {
@@ -233,4 +236,6 @@ fn a_text_that_would_get_too_large_is_refused() {
     // What is inserted alone fits, but the rest of the text comes on top.
     assert_eq!((size("ccc", 9), size("ccc", 8)), (Some(2), None));
     assert_eq!(size("", 3), Some(2));
+    // Nothing of the old text is left.
+    assert_eq!(pattern.replacements("a", None, "ccc", 3, &[]).map(|(_, count)| count), Some(1));
 }

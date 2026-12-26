@@ -1,6 +1,7 @@
 //! The tabs above the document, and how the parts of the window are put together.
 
 use crate::button::{button, choosable, sign_button};
+use crate::debug_panel::end_selecting;
 use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
 use crate::font::{window_font, with_keycaps};
@@ -89,17 +90,19 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.close_old_popup(window, cx);
+        self.tree.input.take_if(|input| !input.field.read(cx).focus.is_focused(window));
         self.close_old_picker(window, cx);
         self.note_front(cx);
+        self.note_environment(cx);
         self.keep_searching(window, cx);
         self.keep_history_fresh(cx);
-        if !self.debug_panel.is_shown || self.output.is_some() {
-            self.end_selecting(cx);
-        }
+        let drawn = self.drawn_printout();
+        self.printouts().into_iter().filter(|one| Some(*one) != drawn).for_each(|one| end_selecting(one, cx));
         let has_content = self.editor().is_some() || self.difference_in_front().is_some();
         let theme = theme(cx);
         let mut context = KeyContext::default();
-        context.add(keys::WORKSPACE);
+        let are_terminals_seen = self.are_terminals_seen(window, cx);
+        context.add(if self.terminals.takes_keys(window) { keys::TERMINAL } else { keys::WORKSPACE });
         if self.looks_paused() {
             context.add(keys::PAUSED);
         }
@@ -113,7 +116,12 @@ impl Render for Workspace {
             .text_size(px(13.0))
             .key_context(context)
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
-            .capture_key_down(|_, _, cx| cx.propagate())
+            .capture_key_down(cx.listener(|workspace, _, _, cx| {
+                if workspace.tree.menu.take().is_some() {
+                    cx.notify();
+                }
+                cx.propagate();
+            }))
             .on_modifiers_changed(keys::end_alt_code)
             .on_modifiers_changed(cx.listener(|workspace, event: &ModifiersChangedEvent, _, _| {
                 if event.modifiers.modified() {
@@ -132,6 +140,10 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
+            .on_action(cx.listener(|workspace, _: &keys::CopyPath, window, cx| workspace.copy_path(false, window, cx)))
+            .on_action(
+                cx.listener(|workspace, _: &keys::CopyRelativePath, window, cx| workspace.copy_path(true, window, cx)),
+            )
             .on_action(cx.listener(Self::close_active))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
@@ -139,6 +151,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::changes_panel))
             .on_action(cx.listener(Self::history_panel))
             .on_action(cx.listener(Self::problems_panel))
+            .on_action(cx.listener(Self::terminal_panel))
+            .on_action(cx.listener(Self::new_terminal))
             .on_action(cx.listener(Self::write_message))
             .on_action(cx.listener(Self::next_problem))
             .on_action(cx.listener(Self::previous_problem))
@@ -149,6 +163,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::shift_twice))
+            .on_action(cx.listener(Self::choose_tools))
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::reformat))
             .on_action(cx.listener(Self::find_text))
@@ -158,7 +173,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::close_find_from_text))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::stop_debugging))
+            .on_action(cx.listener(Self::run_all_tests))
             .on_action(cx.listener(Self::debug_panel))
+            .on_action(cx.listener(Self::test_panel))
             .on_action(cx.listener(|workspace, _: &Resume, _, cx| workspace.step(Step::Continue, cx)))
             .on_action(cx.listener(|workspace, _: &StepOver, _, cx| workspace.step(Step::Over, cx)))
             .on_action(cx.listener(|workspace, _: &StepInto, _, cx| workspace.step(Step::Into, cx)))
@@ -174,7 +191,7 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(self.store.is_some(), |row| row.child(self.render_stripe(cx)))
+                    .when(self.store.is_some(), |row| row.child(self.render_stripe(window, cx)))
                     .child(
                         div()
                             .flex_1()
@@ -189,18 +206,28 @@ impl Render for Workspace {
                                     .children(self.render_panel(window, cx))
                                     .child(self.render_documents(window, cx)),
                             )
-                            .children(self.output.as_ref().map(|output| self.render_output(output, window, cx)))
+                            .children(
+                                self.output
+                                    .as_ref()
+                                    .filter(|_| !are_terminals_seen)
+                                    .map(|output| self.render_output(output, window, cx)),
+                            )
+                            .when(are_terminals_seen, |column| column.child(self.render_terminals(window, cx)))
                             .when(self.problems.is_shown && self.output.is_none(), |column| {
                                 column.child(self.render_problems(window, cx))
                             })
                             .when(self.debug_panel.is_shown && self.output.is_none(), |column| {
                                 column.child(self.render_debug_panel(window, cx))
+                            })
+                            .when(self.test_panel.is_shown && self.output.is_none(), |column| {
+                                column.child(self.render_test_panel(window, cx))
                             }),
                     ),
             )
             .child(self.render_notices(cx))
             .child(self.render_status(cx))
             .children(self.picking.as_ref().map(|open| open.view.clone()))
+            .children(self.file_menu(cx))
             .children(resize_edges(window))
     }
 }
@@ -260,6 +287,7 @@ impl Workspace {
         }
         let is_open = self.store.is_some();
         let hint = match (is_open, self.tree.is_shown) {
+            (false, _) if let Some(folder) = &self.place.looking_for => format!("Opening {folder}…"),
             (false, _) => "Open a folder to see its files.".into(),
             (true, true) => "Choose a file on the left.".into(),
             (true, false) => format!("Press {} to see the files.", keys::shortcut(&FilesPanel, cx)),

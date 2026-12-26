@@ -22,7 +22,7 @@ fn edit_two() -> (Fake, Screen, PathBuf) {
 
 /// Waits until there are so many journals. A thread of its own writes and deletes them.
 #[track_caller]
-fn has_journals(state_dir: &Path, count: usize) -> bool {
+pub fn has_journals(state_dir: &Path, count: usize) -> bool {
     let folders =
         || fs::read_dir(state_dir.join("journals")).unwrap().filter(|entry| entry.as_ref().unwrap().path().is_dir());
     let start = Instant::now();
@@ -152,7 +152,7 @@ fn the_question_says_whether_a_save_is_still_under_way() {
 fn a_window_without_unsaved_text_just_closes() {
     let fake = Fake::with_files(&[]);
     let mut screen = fake.open(&empty_folder("closing"));
-    screen.press("alt-insert");
+    screen.press("shift-escape alt-insert");
     assert!(screen.cx.simulate_close());
 }
 
@@ -200,7 +200,7 @@ fn saving_everything_closes_the_window() {
 fn the_place_of_a_new_document_is_asked_for_once_while_the_window_closes() {
     let fake = Fake::with_files(&[("b", "b")]);
     let mut screen = fake.open(&empty_folder("closing"));
-    screen.press("alt-insert").type_text("new").double_click("tree:b");
+    screen.press("shift-escape alt-insert alt-1 escape").type_text("new").double_click("tree:b");
     fake.work(&mut screen);
     screen.type_text("1").press("ctrl-s");
     assert!(!screen.cx.simulate_close());

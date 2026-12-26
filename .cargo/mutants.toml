@@ -10,6 +10,8 @@ exclude_re = [
     # The program in `app` tests that the window opens, and `--smoke`, which says when everything can be seen. If it says so
     # too early, that only shows in the picture that CI takes, which a person looks at.
     'crates/ui/src/lib\.rs.*(replace run with|in run$|show_code)',
+    # Only `run` asks for the real screens. What is done with them is tested with screens that are made up.
+    'replace Monitor::all',
     # Two of these are only for Windows, and the breaks are tried on Linux. The third prints, which `app` tests.
     'show_first_panic|show_if_there_is_no_terminal|tell_without_window',
     'Editor::is_coloured',
@@ -18,17 +20,38 @@ exclude_re = [
     'Workspace::is_complete',
     # Then more of the text than needed is read for a key. That takes longer, but nothing goes wrong.
     'replace && with \|\| in Highlighter::read_near_carets$',
-    # That only differs when the clock shows exactly the limit.
+    # These only differ when the clock shows exactly the limit.
     'replace > with >= in wait_until$',
+    'replace < with <= in Guard::run$',
+    # Then the terminals are ended at once from here too, and not only if the backend is frozen. What happens to them is the same.
+    'replace >= with < in Guard::run$',
     # On Linux, where the breaks are tried, this is always so.
     'replace Watch::is_watched_already -> bool with false$',
+    # These find the same colours more slowly, which shows only in the timed tests, or never end. What must hold is in `has_all`.
+    'replace (&& with \|\||> with (==|<|>=)) in searched$',
+    # Then plain characters and short words are measured like all others, which is only slower too.
+    "(delete match arm (' '|\\.\\.= LONGEST_WORD)|replace match guard .* with false).* in Widths::(end_of|width_of)$",
+    # Then the window's thread takes the last trees apart. That takes longer, but nothing goes wrong.
+    '<impl Drop for Highlighter>::drop',
     # There are two, and only the one for macOS can be broken like this. The breaks are tried on Linux.
     'terminal/unix\.rs.*replace watch ->',
     # Linux does not compile these either.
     'terminal/(process|session)\.rs.* ps( |$)',
     'replace == with != in Session::record$',
+    'terminal/session\.rs:\d+:51: replace == with != in inspect$',
+    'delete ! in <impl Drop for Terminal>::drop$',
+    # Then a terminal that has ended is looked at once more at the end. It is seen to be no longer ours, so nothing else happens.
+    'delete match arm Event::TerminalEnded',
+    # Then each look also opens handles that it does not need.
+    'terminal/session\.rs:\d+:42: replace \|\| with && in inspect$',
+    # This matters only if every look at the running programs fails, which a test cannot bring about on Linux.
+    'replace - with \+ in end_sessions$',
+    'now >= end with (true|false) in end_sessions$',
+    'terminal/session\.rs:\d+:31: replace >= with < in end_sessions$',
+    # Only a program of another user survives `KILL`, and a test cannot start one.
+    'match guard left\.is_empty\(\) with true in Groups::end_terminals$',
     # The test windows of GPUI cannot make the dialog for a new file fail.
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
-    # Nor can they be moved or maximised.
+    # Nor can they be moved or maximised. So nothing checks that `note_window` keeps whether the window is maximised.
     'delete match arm 2 in Workspace::render_title_bar$',
 ]
