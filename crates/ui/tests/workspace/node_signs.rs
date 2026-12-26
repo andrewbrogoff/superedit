@@ -188,8 +188,11 @@ fn a_sign_shows_what_became_of_a_test_of_node() {
         let [first, second] = [(5, "prices > total"), (6, "prices > from a helper")];
         vec![ran(first.0, first.1, Passed), ran(second.0, second.1, Passed)]
     };
+    let skipped = vec![ran(5, "prices > total", Skipped)];
+    assert_eq!(run_here(&fake, &mut screen, skipped), named("prices"));
+    assert!(screen.sees("line before prices") && screen.sees("warning before all"));
     assert_eq!(run_here(&fake, &mut screen, results()), named("prices"));
-    assert!(screen.sees("button:prices: 2 passed. Run again"));
+    assert!(screen.sees("button:prices: 2 passed. Run again") && screen.sees("tick before all"));
     assert!(screen.sees("button:Run prices > past's") && screen.sees("button:Run total"));
 
     // Its name begins like that of a suite, but it has a place of its own.
@@ -200,6 +203,11 @@ fn a_sign_shows_what_became_of_a_test_of_node() {
         screen.sees("button:prices [1] > a::b: failed. Run again") && screen.sees("button:total: failed. Run again")
     );
     assert!(screen.sees("button:Run prices"));
+
+    // A test can be left out after one in it has passed.
+    let results = vec![ran(1, "total > inside of a test", Passed), ran(1, "total", Skipped)];
+    assert_eq!(run_here(&fake, &mut screen, results), file());
+    assert!(screen.sees("line before total"));
 }
 
 /// Node chooses by the name alone, so it can miss what was meant and still find something.
@@ -228,6 +236,21 @@ fn only_what_was_meant_makes_a_run_of_node_good() {
             "1 passed, 1 skipped, exit code 0",
             [false, true],
         ),
+        // A test can be left out after one in it has passed.
+        (
+            vec![ran(1, "total > check", Passed), ran(1, "total", Skipped)],
+            "warning",
+            "1 passed, 1 skipped, exit code 0",
+            [false; 2],
+        ),
+        // Nobody knows which of two with one name was meant.
+        (
+            vec![ran(1, "total", Skipped), ran(2, "total", Passed)],
+            "warning",
+            "1 passed, 1 skipped, exit code 0",
+            [false; 2],
+        ),
+        (vec![ran(1, "total > check", Skipped), ran(1, "total", Passed)], "tick", "1 passed, 1 skipped", [false; 2]),
         // A broken suite is always told, and is no test with the same name.
         (
             vec![ran(1, "total", Passed), ran(4, "prices", SetupFailed)],
@@ -396,6 +419,7 @@ test('t' + 1, () => {}); test('t' + 2, () => {});
     assert!(!screen.sees("picker"));
 
     // What is not known is not hidden behind a good result, and a failure shows at once.
+    assert!(screen.sees("triangle before total, tax, a.test.js"));
     screen.click("button:total, tax: passed, a.test.js. Choose one to run");
     let why = "choice:a.test.js:the whole file, because only a run can tell the name of the test";
     screen.click(why);
@@ -437,6 +461,29 @@ fn the_panel_runs_a_part_of_the_tests_of_node_again() {
         assert_eq!(asked(&fake, &mut screen), scope);
         ends(&fake, &mut screen, results());
         screen.press("escape");
+    }
+}
+
+/// Node takes every file in a folder `test` for one with tests.
+#[test]
+fn a_helper_is_not_run_again_alone() {
+    use TestOutcome::*;
+    let fake = Fake::with_files(&[("package.json", "{}")]);
+    let mut screen = fake.open(&empty_folder("node-signs"));
+    let of_helper = |name, outcome| result("test/helper.js", name, outcome, "");
+    let empty = || result("empty.js", "", NoTests, "");
+    let results = || vec![ran(1, "total", Passed), of_helper("", NoTests), of_helper("check", Passed), empty()];
+    screen.press("shift-f10");
+    assert_eq!(asked(&fake, &mut screen), TestScope::All);
+    for (row, name, scope) in [
+        ("test:check: passed, 12 ms", "All tests", TestScope::All),
+        ("test:test/helper.js: 1 passed, 1 file without tests", "All tests", TestScope::All),
+        ("test:empty.js: no tests reported", "empty.js", TestScope::File(path("empty.js"))),
+        ("test:total: passed, 12 ms", "total", named("total")),
+    ] {
+        ends(&fake, &mut screen, results());
+        screen.click(row).click(&format!("button:Run again: {name}"));
+        assert_eq!(asked(&fake, &mut screen), scope, "{row}");
     }
 }
 

@@ -227,15 +227,15 @@ impl Workspace {
     fn chosen_tests(&self) -> Option<TestScope> {
         let tests = self.debugger.tests.as_ref()?;
         let Some(results) = results_of(&self.debugger) else { return Some(tests.scope.clone()) };
-        let (path, name) = match self.test_panel.chosen {
-            Row::Group(group) => (&results.group(group).name, ""),
-            Row::Failed(group, _) | Row::Other(group, _) => {
-                let group = results.group(group);
-                (&group.name, group.outermost(results.test(self.test_panel.chosen)?))
-            }
+        let group = match self.test_panel.chosen {
             Row::All => return Some(tests.scope.clone()),
+            Row::Group(group) | Row::Failed(group, _) | Row::Other(group, _) => results.group(group),
         };
-        let path = (tests.runner != TestRunner::Cargo).then(|| path.clone())?;
+        if group.is_helper() {
+            return Some(tests.scope.clone()); // Nobody knows which file has called it, and alone it has no tests.
+        }
+        let name = results.test(self.test_panel.chosen).map_or("", |test| group.outermost(test));
+        let path = (tests.runner != TestRunner::Cargo).then(|| group.name.clone())?;
         Some(if name.is_empty() { TestScope::File(path) } else { TestScope::Named { path, name: name.into() } })
     }
 

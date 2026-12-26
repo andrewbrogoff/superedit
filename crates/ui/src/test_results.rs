@@ -101,6 +101,8 @@ struct Named {
     counts: Counts,
     /// Where those are that have exactly this name. If there is one, there are no cases. One from another file is behind every line.
     own: Lines,
+    /// How they ended. With several, one that has not passed counts.
+    exact: Option<TestOutcome>,
     /// Where all of them are that stand in this file.
     lines: Lines,
 }
@@ -109,8 +111,14 @@ impl Group {
     /// The outermost test around this one, or else itself. Node cannot run one alone that is inside of another test and not of a suite.
     pub fn outermost<'test>(&self, test: &'test TestResult) -> &'test str {
         // Only a test has a result of its own, or a suite that has failed as a whole.
-        let is_test = |outer: &&str| self.by_name.get(*outer).is_some_and(|named| named.own.is_some());
+        let is_test = |outer: &&str| self.by_name.get(*outer).is_some_and(|named| named.exact.is_some());
         test.around.iter().filter_map(|end| test.name.get(..*end as usize)).find(is_test).unwrap_or(&test.name)
+    }
+
+    /// Whether this is only a helper of other files: Node found no test in it, but some that it has made for them.
+    pub fn is_helper(&self) -> bool {
+        let empty = self.counts[TestOutcome::NoTests as usize];
+        empty > 0 && self.failed.len() + self.others.len() > empty
     }
 
     pub fn sum(&self) -> String {
@@ -138,6 +146,7 @@ impl Group {
                 |lines: Lines, line| lines.map_or((line, line), |(first, last)| (first.min(line), last.max(line)));
             if name == result.name {
                 named.own = Some(with(named.own, line.unwrap_or(u32::MAX)));
+                named.exact = named.exact.filter(|exact| *exact != TestOutcome::Passed).or(Some(result.outcome));
             }
             named.lines = line.map(|line| with(named.lines, line)).or(named.lines);
         }
@@ -241,21 +250,32 @@ impl TestResults {
         is_here: impl Fn(Lines, Lines) -> bool,
         had_all_to_run: bool,
     ) -> Option<(TestOutcome, String)> {
-        let named = self.groups[*self.places.get(file)?].by_name.get(name)?;
-        let Named { counts, own, lines } = named;
+        let named = self.named(file, name)?;
+        let Named { counts, own, exact, lines } = named;
         if !is_here(*lines, *own) {
             return None;
         }
         let worst = OUTCOMES.into_iter().find(|outcome| counts[*outcome as usize] > 0)?;
-        let is_known = is_failure(worst) || own.is_some() || had_all_to_run && self.is_whole();
+        // A test can be left out after one in it has passed.
+        let worst = exact.filter(|_| !is_failure(worst)).unwrap_or(worst);
+        let is_known = is_failure(worst) || exact.is_some() || had_all_to_run && self.is_whole();
         let words = if counts.iter().sum::<usize>() == 1 { in_words(worst).into() } else { sum(counts) };
         is_known.then_some((worst, words))
     }
 
+    fn named(&self, file: &str, name: &str) -> Option<&Named> {
+        self.groups[*self.places.get(file)?].by_name.get(name)
+    }
+
     /// How the tests ended that have this name in the code of a file, or are in the class or suite with this name.
     pub fn counts_of(&self, file: &str, name: &str) -> Counts {
-        let named = self.places.get(file).and_then(|group| self.groups[*group].by_name.get(name));
-        named.map_or(Counts::default(), |named| named.counts)
+        self.named(file, name).map_or(Counts::default(), |named| named.counts)
+    }
+
+    /// Whether the test with this name in a file has passed itself, or for a suite, one in it.
+    pub fn has_one_passed(&self, file: &str, name: &str) -> bool {
+        let passed = |named: &Named| named.counts[TestOutcome::Passed as usize] > 0;
+        self.named(file, name).is_some_and(|named| named.exact.map_or(passed(named), |own| own == TestOutcome::Passed))
     }
 
     /// Whether tests of Node ran besides these. A file or a suite that is broken itself is told whatever was asked for.

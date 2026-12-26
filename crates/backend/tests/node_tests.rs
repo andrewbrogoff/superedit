@@ -565,6 +565,48 @@ exports.leave = code => new Promise(() => {
     interface.end(end);
 }
 
+/// By default, Node starts every file in a folder `test`, also those that only help the others.
+#[test]
+fn a_helper_that_node_starts_too_keeps_no_test_of_another_file() {
+    if !supported() {
+        return;
+    }
+    let folder = empty_folder("node-started-helpers");
+    fs::create_dir(folder.join("test")).unwrap();
+    for (name, code) in [
+        (
+            "basket.test.js",
+            "require('node:test').describe('basket', () => {
+                require('node:test').it('adds', () => {});
+                require('./shared.js').behaves(() => ['oops']);
+            });",
+        ),
+        ("helper.cjs", "exports.check = (name, body) => require('node:test')(name, body);"),
+        (
+            "shared.js",
+            "exports.behaves = make => require('node:test')('is empty', () => { if (make().length) throw Error(); });",
+        ),
+        ("total.test.js", "require('./helper.cjs').check('total', () => {}); require('node:test')('tax', () => {});"),
+    ] {
+        fs::write(folder.join("test").join(name), code).unwrap();
+    }
+    let (mut interface, end) = Interface::with_backend();
+    interface.open(&folder, true);
+    let (results, _) = run(&mut interface, 1);
+    let told: Vec<_> = results.iter().map(|result| (result.group.clone(), &*result.name, result.outcome)).collect();
+    let expected = [
+        ("basket.test.js", "basket > adds", Passed),
+        ("basket.test.js", "basket > is empty", Failed),
+        ("helper.cjs", "", NoTests),
+        ("shared.js", "", NoTests),
+        // This one works only because the helper is over by now.
+        ("total.test.js", "total", Passed),
+        ("total.test.js", "tax", Passed),
+    ];
+    assert_eq!(told, expected.map(|(file, name, outcome)| (text_of(&folder.join("test").join(file)), name, outcome)));
+    interface.end(end);
+}
+
 /// Node starts the link, but its tests say where the file really is.
 #[cfg(unix)]
 #[test]

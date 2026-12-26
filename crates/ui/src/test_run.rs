@@ -114,13 +114,11 @@ impl TestRun {
     pub fn has_passed(&self) -> bool {
         let results = &self.results;
         let is_good = self.exit == Some(0) && results.is_whole() && !results.has_failures();
-        let passed = match &self.scope {
-            TestScope::Named { path, name } if self.runner == TestRunner::Node => {
-                results.counts_of(path, name)[TestOutcome::Passed as usize]
-            }
-            _ => results.count_with(TestOutcome::Passed),
+        let has_passed = match &self.scope {
+            TestScope::Named { path, name } if self.runner == TestRunner::Node => results.has_one_passed(path, name),
+            _ => results.count_with(TestOutcome::Passed) > 0,
         };
-        is_good && passed > 0
+        is_good && has_passed
     }
 
     /// What to say if tests ran that were not asked for. Node takes all that have the name, also in a suite with another one around it.
