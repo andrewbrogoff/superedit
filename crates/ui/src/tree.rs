@@ -4,7 +4,7 @@
 //! size opens at once.
 
 use crate::backend::Asked;
-use crate::button::{choosable, line_id};
+use crate::button::{DoubleClick, choosable, line_id};
 use crate::document::{explain, name_of};
 use crate::font::with_keycaps;
 use crate::icon::{ARROW_DOWN, ARROW_RIGHT, icon};
@@ -15,8 +15,8 @@ use crate::panel::FIRST_WIDTH;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    ClickEvent, Context, FocusHandle, Pixels, Role, ScrollStrategy, Stateful, UniformListScrollHandle, Window, div,
-    prelude::*, px, rgb, transparent_black, uniform_list,
+    ClickEvent, Context, FocusHandle, MouseButton, Pixels, Role, ScrollStrategy, Stateful, UniformListScrollHandle,
+    Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
 };
 use protocol::{Entry, Failure, Request, Response};
 use std::{collections::BTreeMap, path::Path};
@@ -37,6 +37,7 @@ pub(crate) struct Tree {
     rows: Vec<Row>,
     /// The path of the line that the keyboard works on.
     chosen: Option<String>,
+    double_click: DoubleClick,
     pub focus: FocusHandle,
     scroll: UniformListScrollHandle,
 }
@@ -57,6 +58,7 @@ impl Tree {
             open: BTreeMap::new(),
             rows: Vec::new(),
             chosen: None,
+            double_click: DoubleClick::default(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
         }
@@ -272,7 +274,7 @@ impl Workspace {
         let is_open = self.tree.open.contains_key(path);
         let is_chosen = self.tree.chosen.as_ref() == Some(path);
         let has_keyboard = is_chosen && self.tree.focus.is_focused(window);
-        let (clicked, turned) = (path.clone(), path.clone());
+        let (pressed, clicked, turned) = (path.clone(), path.clone(), path.clone());
         let arrow = div().id("arrow").debug_selector(|| format!("arrow:{name}"));
         let arrow = arrow.w(px(18.0)).h_full().flex_none().flex().items_center();
         let arrow = arrow.when(*is_dir, |arrow| {
@@ -310,15 +312,16 @@ impl Workspace {
                     .truncate()
                     .child(with_keycaps(name.clone())),
             )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workspace, event, _, _| workspace.tree.double_click.press(&pressed, event)),
+            )
             .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                 window.focus(&workspace.tree.focus, cx);
                 // The list can have changed since it was drawn.
                 let Some(index) = workspace.tree.index_of(&clicked) else { return };
-                // Between two quick clicks, another line can come under the mouse.
-                let was_chosen = workspace.tree.chosen.as_ref() == Some(&clicked);
                 workspace.tree.choose(index);
-                // The system counts on, so the fourth of some quick clicks ends a second double click.
-                if was_chosen && event.click_count().is_multiple_of(2) {
+                if workspace.tree.double_click.is_over(&clicked, event) {
                     workspace.use_row(index, window, cx);
                 }
                 cx.notify();

@@ -8,8 +8,8 @@ use crate::font::window_font;
 use crate::keys;
 use crate::theme::theme;
 use gpui::{
-    Action, AnyView, App, Context, Div, ElementId, MouseButton, Render, Role, SharedString, Stateful, Window, div,
-    prelude::*, px, rgb, transparent_black,
+    Action, AnyView, App, ClickEvent, Context, Div, ElementId, MouseButton, MouseDownEvent, Render, Role, SharedString,
+    Stateful, Window, div, prelude::*, px, rgb, transparent_black,
 };
 use std::fmt::Display;
 
@@ -31,6 +31,25 @@ pub(crate) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, c
 /// id. So it says what the line shows, and not only where it is. Otherwise the click would do something to a line that nobody chose.
 pub(crate) fn line_id(index: usize, shows: impl Display) -> ElementId {
     ElementId::Name(format!("{index} {shows}").into())
+}
+
+/// What the first press of a double click hit. Until the second one, another line can come under the mouse, and nobody chose that one.
+#[derive(Default)]
+pub(crate) struct DoubleClick(String);
+
+impl DoubleClick {
+    /// Must be called when the button goes down on a line. `line` says what it shows.
+    pub fn press(&mut self, line: &str, event: &MouseDownEvent) {
+        // The system counts on, so the third of some quick clicks begins a second double click.
+        if !event.click_count.is_multiple_of(2) {
+            self.0 = line.into();
+        }
+    }
+
+    /// Whether a click on a line is the second one there.
+    pub fn is_over(&self, line: &str, event: &ClickEvent) -> bool {
+        event.click_count().is_multiple_of(2) && self.0 == line
+    }
 }
 
 /// Gives something its background: one colour if it is chosen, else another one under the mouse. That one says what a click would

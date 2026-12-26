@@ -136,11 +136,12 @@ fn a_click_that_began_on_another_line_does_nothing() {
 #[test]
 fn a_double_click_opens_only_what_both_clicks_hit() {
     for is_down in [false, true] {
-        let fake = Fake::with_files(&[("a.txt", "a"), ("c.txt", "c")]);
+        let fake = Fake::with_files(&[("b.txt", "b"), ("c.txt", "c")]);
         let mut screen = fake.open(&empty_folder("tree"));
+        screen.click("tree:b.txt"); // That it is chosen already must not count as a first click.
         let place = screen.place("tree:c.txt").unwrap();
         let add = |screen: &mut Screen| {
-            fake.write("b.txt", Some("b"));
+            fake.write("a.txt", Some("a"));
             fake.work(screen);
         };
         if is_down {

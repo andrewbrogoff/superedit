@@ -6,7 +6,7 @@
 //! Staging a file from here means the file as it is now, because the list shows only its name. The view of differences shows the
 //! content, so its buttons stage what was seen there, see `staging`.
 
-use crate::button::{button, choosable, sign_button, tooltip};
+use crate::button::{DoubleClick, button, choosable, sign_button, tooltip};
 use crate::document::{explain, name_of};
 use crate::font::with_keycaps;
 use crate::git::{Status, kind_on};
@@ -16,8 +16,8 @@ use crate::staging::moved;
 use crate::theme::{Theme, theme};
 use crate::workspace::Workspace;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, Role, ScrollStrategy, Stateful,
-    UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, MouseButton, Role, ScrollStrategy,
+    Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
 };
 use protocol::{ChangeKind, Failure, GitRequest, Request, Response, Side, Stamp};
 use std::{cell::Cell, ops::Range, path::Path};
@@ -33,6 +33,7 @@ pub(crate) struct Changes {
     version: Version,
     /// The one that was drawn when a key or a mouse button went down last.
     pressed: Version,
+    double_click: DoubleClick,
     /// Whether the chosen line is at another place since it was brought into view.
     has_moved: Cell<bool>,
 }
@@ -79,6 +80,7 @@ impl Changes {
             scroll: UniformListScrollHandle::new(),
             version: Version::default(),
             pressed: Version::default(),
+            double_click: DoubleClick::default(),
             has_moved: Cell::new(false),
         }
     }
@@ -379,6 +381,7 @@ impl Workspace {
             }
         };
         let is_empty = matches!(content, Content::Title(0));
+        let pressed = name.clone();
         // GPUI takes a press and a release for a click if both hit the same id. The name says which file it is, and the place does not.
         choosable(div().id(ElementId::Name(name.clone().into())), is_chosen, cx)
             .debug_selector(|| if has_keyboard { format!("keyboard:{name}") } else { name.clone() })
@@ -399,10 +402,14 @@ impl Workspace {
             .when(has_keyboard, |row| row.border_color(rgb(theme.accent)))
             .children(parts)
             .when(!is_empty, |row| row.child(self.render_stage_button(index, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workspace, event, _, _| workspace.changes.double_click.press(&pressed, event)),
+            )
             .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                 window.focus(&workspace.changes.focus, cx);
                 workspace.changes.choose(index);
-                if event.click_count().is_multiple_of(2) {
+                if workspace.changes.double_click.is_over(&name, event) {
                     workspace.open_change(&OpenSelected, window, cx);
                 }
                 cx.notify();
