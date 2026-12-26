@@ -482,10 +482,9 @@ fn documentation(language: &Language) {
             other => panic!("{other:?}"),
         }
     };
-    // The signature is code. clangd puts a `\` before the stars, so that they are shown as they are.
     let text = say("foo");
-    assert!(text.contains("```") && text.contains("foo()"), "{text}");
-    assert!(text.replace('\\', "").contains("Counts the *sheep*."), "{text}");
+    assert!(text.contains("foo()") && text.contains("Counts the *sheep*."), "{text}");
+    assert!(!text.contains("```") && !text.contains("---"), "{text}");
     assert_eq!(say("\n"), "");
 }
 

@@ -16,6 +16,7 @@ use crate::completion::Wishes;
 use crate::debug_panel::DebugPanel;
 use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
+use crate::documentation::Asking;
 use crate::editor::{Edited, Editor, Refused, Typed};
 use crate::environments::Environments;
 use crate::find::Find;
@@ -103,8 +104,9 @@ pub struct Workspace {
     pub(crate) tabs_in_view: TabsInView,
     /// The small window at the caret.
     pub(crate) popup: Option<Popup>,
-    /// Waits until the mouse has rested for a while. `None` if it has, or if it may not ask.
-    pub(crate) mouse_rest: Option<Task<()>>,
+    pub(crate) asking: Asking,
+    /// Whether the mouse is over this window. The tests have no real mouse, so they say it themselves.
+    pub mouse_is_here: fn(&Window) -> bool,
     pub(crate) find: Find,
     pub(crate) wishes: Wishes,
     /// The files and places from which the user went to a definition. The last one is the newest.
@@ -223,7 +225,8 @@ impl Workspace {
             tabs_scroll: ScrollHandle::new(),
             tabs_in_view: TabsInView::default(),
             popup: None,
-            mouse_rest: None,
+            asking: Asking::default(),
+            mouse_is_here: Window::is_window_hovered,
             find: Find::new(cx),
             wishes: Wishes::default(),
             way_back: Vec::new(),

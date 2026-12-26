@@ -267,14 +267,47 @@ fn documentation_is_read_in_every_form() {
         (json!({ "kind": "markdown", "value": "\n**a**\n\nb\n" }), "**a**\n\nb"),
         (json!({ "kind": "plaintext", "value": "a" }), "a"),
         (json!("a"), "a"),
-        (code.clone(), "```c\nint a\n```"),
-        (json!([code, "b", { "value": "c" }]), "```c\nint a\n```\n\nb\n\nc"),
+        (code.clone(), "int a"),
+        (json!([code, "b", { "value": "\\*c" }, { "language": "c", "value": "a\\*" }]), "int a\n\nb\n\n*c\n\na\\*"),
+        (json!({ "kind": "plaintext", "value": "a\\*b\n---\n```c\n&lt; \n```" }), "a\\*b\n\n&lt;"),
         (json!([]), ""),
         (json!(" \n"), ""),
     ] {
         assert_eq!(documentation(json!({ "contents": contents })), expected);
     }
     assert_eq!(documentation(Value::Null), "");
+}
+
+/// Each of these comes from a real server, or is a case of its own of the same kind.
+#[test]
+fn documentation_has_no_markup_that_only_a_program_needs() {
+    for (markdown, expected) in [
+        ("```python\nfloat\n```", "float"),
+        (
+            "```python\n    def a(\n```\n---\nCounts &lt;b&gt; &amp;amp; a\\_b.  \n  \n&nbsp;&nbsp;c  ",
+            "    def a(\n\nCounts <b> &amp; a_b.\n\n  c",
+        ),
+        (
+            "### function `a`\n\n---\n→ `int`\n\nThe \\*sheep\\*.\n\n---\n```cpp\nint a()\n```",
+            "### function `a`\n\n→ `int`\n\nThe *sheep*.\n\nint a()",
+        ),
+        ("```zig\na\n```\n```zig\nb\n```\nc", "a\n\nb\n\nc"),
+        ("a\r\n\r\n\r\n--\n-----\n | --- |", "a\n\n--\n\n | --- |"),
+        // Code stays as it is.
+        ("```\n\\* &lt;\n\n\n---\n~~~\n``\n```text\n`````  \n\\*", "\\* &lt;\n\n\n---\n~~~\n``\n```text\n\n*"),
+        ("~~~~ a`b\n~~~\n````\n~~~~", "~~~\n````"),
+        ("`\\* &lt;` \\* ``a ` \\*`` &gt;", "`\\* &lt;` * ``a ` \\*`` >"),
+        ("```a``` \\*", "```a``` *"),
+        ("an <code>Option\\<[String](file:///a%20b.rs#1,2)\\></code>", "an Option<String>"),
+        ("[a](file:///a) [b](https://b) `[c](file:///c)` [d](file:", "a [b](https://b) `[c](file:///c)` [d](file:"),
+        // These stand for nothing.
+        ("C:\\new \\é &a \\", "C:\\new \\é &a \\"),
+        ("\\`a\\* \\\\*", "`a* \\*"),
+        ("```\nnever ends \\*", "never ends \\*"),
+    ] {
+        let contents = json!({ "kind": "markdown", "value": markdown });
+        assert_eq!(documentation(json!({ "contents": contents })), expected, "{markdown}");
+    }
 }
 
 #[test]

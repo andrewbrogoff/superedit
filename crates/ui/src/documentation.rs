@@ -8,7 +8,6 @@ use crate::commit::ROW;
 use crate::document::{Document, explain};
 use crate::editor::{Editor, range_of};
 use crate::font::code_font;
-use crate::highlight::Language;
 use crate::keys::{Copy, ShowDocumentation};
 use crate::line::{TAB_COLUMNS, column_width};
 use crate::popup::{Content, Popup, Spot};
@@ -16,14 +15,20 @@ use crate::problems::messages;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use crate::wrap::Wrap;
+use futures::future::{Either, select};
 use gpui::{
-    AnyElement, App, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Size, Window, div, prelude::*, px, rgb, size,
+    AnyElement, App, AsyncWindowContext, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Size, Task, Window, div,
+    prelude::*, px, rgb, size,
 };
-use protocol::{Diagnostic, LanguageAsk, Response};
+use protocol::{Diagnostic, LanguageAsk, Response, language_servers};
 use std::{ops::Range, rc::Rc, time::Duration};
+use unicode_width::UnicodeWidthStr;
 
 /// So long the mouse must rest before it asks.
 const REST: Duration = Duration::from_millis(500);
+
+/// So long a key waits for the answer before the window says that it is on its way.
+const SHORT: Duration = Duration::from_millis(500);
 
 /// The largest width of the window, and what its edges take of its width and of its height.
 const WIDTH: Pixels = px(560.0);
@@ -31,30 +36,38 @@ const EDGES: Pixels = px(18.0);
 const EDGES_ABOVE_AND_BELOW: Pixels = px(10.0);
 
 /// What the small window says about a place.
-#[derive(Clone)]
 pub(crate) struct Known {
     pub problems: Vec<Rc<Diagnostic>>,
-    /// The documentation, or why there is none. `None` if it was not asked for, or as long as no answer is there.
+    /// The documentation, or why it is not there. `None` if it was not asked for, or if there is nothing to say about that.
     pub documentation: Option<Result<Entity<Editor>, String>>,
     /// Whether the mouse has asked, and not a key. Then the window does not need the keyboard to be in the text.
     pub by_mouse: bool,
+}
+
+/// What is still to come. The newest of each kind is the only one that counts, and dropping it gives it up.
+#[derive(Default)]
+pub(crate) struct Asking {
+    /// Waits until the mouse has rested long enough.
+    pub mouse_rest: Option<Task<()>>,
+    /// The question of the mouse, with where the user was and the start of the name that it is about.
+    by_mouse: Option<(Spot, usize, Task<()>)>,
+    by_key: Option<Task<()>>,
 }
 
 /// Asking.
 impl Workspace {
     pub(crate) fn show_documentation(&mut self, _: &ShowDocumentation, window: &mut Window, cx: &mut Context<Self>) {
         let Some(spot) = self.spot(cx).filter(|spot| self.is_at(*spot, window, cx)) else { return };
-        let Some(editor) = self.editor().map(|editor| editor.read(cx)) else { return };
-        let caret = spot.selection.head;
-        let (at, problems) = (editor.name_at(caret).start, editor.problems_at(caret));
-        self.ask_about(spot, at, Known { problems, documentation: None, by_mouse: false }, window, cx);
+        let Some(editor) = self.editor() else { return };
+        let at = editor.read(cx).name_at(spot.selection.head).start;
+        self.asking.by_key = self.ask_about(spot, at, None, window, cx);
     }
 
     /// Must be called when the mouse moves, unless it is over something that lies above the window, such as the small window itself.
     pub(crate) fn mouse_moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let acts = self.acts;
         let place = event.position;
-        self.mouse_rest = event.pressed_button.is_none().then(|| {
+        self.asking.mouse_rest = event.pressed_button.is_none().then(|| {
             cx.spawn_in(window, async move |workspace, cx| {
                 cx.background_executor().timer(REST).await;
                 let _ = workspace.update_in(cx, |workspace, window, cx| {
@@ -68,6 +81,9 @@ impl Workspace {
     }
 
     fn mouse_rests(&mut self, place: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tree.menu.is_some() || self.picking.is_some() {
+            return; // The user chooses something.
+        }
         // One that a key has opened is none of its business. And a selection can end outside of the window, and is still to be copied.
         let is_kept = |popup: &Popup| match &popup.content {
             Content::Known(known) => !known.by_mouse || known.selected(cx).is_some(),
@@ -82,73 +98,121 @@ impl Workspace {
             self.popup = None;
             return cx.notify();
         };
+        let at = name.start;
         let is_shown = |popup: &Popup| {
-            popup.at == name.start && matches!(&popup.content, Content::Known(known) if known.problems == problems)
+            popup.at == at && matches!(&popup.content, Content::Known(known) if known.problems == problems)
         };
-        if !self.popup.as_ref().is_some_and(is_shown) {
-            let known = Known { problems, documentation: None, by_mouse: true };
-            self.ask_about(spot, name.start, known, window, cx);
+        let is_asked = matches!(&self.asking.by_mouse, Some((asked, about, _)) if (*asked, *about) == (spot, at));
+        if !self.popup.as_ref().map_or(is_asked, is_shown) {
+            let task = self.ask_about(spot, at, Some(place), window, cx);
+            self.asking.by_mouse = task.map(|task| (spot, at, task));
         }
     }
 
-    /// Shows what is wrong at a place, and what the language server says about it as soon as that has come.
-    fn ask_about(&mut self, spot: Spot, at: usize, known: Known, window: &mut Window, cx: &mut Context<Self>) {
-        self.popup = (!known.problems.is_empty()).then(|| Popup::new(spot, at, Content::Known(known.clone())));
-        cx.notify();
+    /// Shows what is wrong at a place, and what the language server says about it as soon as that has come. If the mouse asks, `mouse` is
+    /// where it is.
+    fn ask_about(
+        &mut self,
+        spot: Spot,
+        at: usize,
+        mouse: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<()>> {
+        // Whoever presses the key again keeps what is there until the new answer comes.
+        let is_whole = |known: &Known| !known.by_mouse && known.documentation.is_some();
+        let is_kept = match &mut self.popup {
+            Some(Popup { at: shown, spot: before, content: Content::Known(known), .. })
+                if mouse.is_none() && *shown == at && is_whole(known) =>
+            {
+                *before = spot;
+                true
+            }
+            _ => false,
+        };
+        if !is_kept {
+            self.show_known(spot, at, mouse, None, window, cx);
+        }
+        let path = self.editor()?.read(cx).document.path().unwrap_or_default();
+        let tool = language_servers(path).first().copied().unwrap_or("the backend");
         let Some(answer) = self.ask_language_at(at, LanguageAsk::Hover, cx) else {
             let reason = self.why_not_asked(cx);
-            return self.documentation_came(spot, at, known, Err(reason), cx);
+            self.show_known(spot, at, mouse, Some(Err(reason)), window, cx);
+            return None;
         };
-        cx.spawn_in(window, async move |workspace, cx| {
-            let documentation = match answer.await {
+        Some(cx.spawn_in(window, async move |workspace, cx| {
+            let show = |said, cx: &mut AsyncWindowContext| {
+                workspace.update_in(cx, |workspace, window, cx| {
+                    let is_wanted = match mouse {
+                        Some(_) => workspace.mouse_waits(at, window, cx),
+                        None => workspace.is_waiting(spot, window, cx),
+                    };
+                    if is_wanted {
+                        workspace.show_known(spot, at, mouse, Some(said), window, cx);
+                    }
+                })
+            };
+            let answer = match select(Box::pin(answer), cx.background_executor().timer(SHORT)).await {
+                Either::Left((answer, _)) => answer,
+                Either::Right((_, answer)) => {
+                    if !is_kept {
+                        let _ = show(Err(format!("Asking {tool}…")), cx);
+                    }
+                    answer.await
+                }
+            };
+            let said = match answer {
                 Ok(Response::Documentation(text)) if !text.is_empty() => Ok(text),
                 Ok(_) => Err("Nothing is known about this.".into()),
                 Err(failure) => Err(explain(failure)),
             };
-            let _ = workspace.update_in(cx, |workspace, window, cx| {
-                let is_wanted = if known.by_mouse {
-                    workspace.mouse_waits(spot, at, window, cx)
-                } else {
-                    workspace.is_waiting(spot, window, cx)
-                };
-                if is_wanted {
-                    workspace.documentation_came(spot, at, known, documentation, cx);
-                }
-            });
-        })
-        .detach();
+            let _ = show(said, cx);
+            if mouse.is_some() {
+                let _ = workspace.update(cx, |workspace, _| workspace.asking.by_mouse = None);
+            }
+        }))
     }
 
-    /// Whether the user has done nothing since the mouse has asked about the name at `at`, and it is still there or in the window about it.
-    fn mouse_waits(&self, spot: Spot, at: usize, window: &Window, cx: &App) -> bool {
-        let is_there = match &self.popup {
-            Some(Popup { at: shown, content: Content::Known(known), .. }) if *shown == at => {
-                known.documentation.is_none()
-            }
-            _ => {
+    /// Whether an answer for the mouse about the name at `at` can be shown. If the user has done something since, `close_old_popup` closes
+    /// the window before it is drawn.
+    fn mouse_waits(&self, at: usize, window: &Window, cx: &App) -> bool {
+        match &self.popup {
+            // The window with the problems there. The mouse may be in it by now.
+            Some(Popup { at: shown, content: Content::Known(known), .. }) => known.by_mouse && *shown == at,
+            // A key has opened something in the meantime.
+            Some(_) => false,
+            None => {
                 let editor = self.editor().map(|editor| editor.read(cx));
                 let found = editor.and_then(|editor| editor.under_mouse(window.mouse_position(), window));
                 found.is_some_and(|(name, _)| name.start == at)
             }
-        };
-        self.spot(cx) == Some(spot) && is_there
+        }
     }
 
-    /// Shows the documentation, or why there is none. The mouse says nothing then, because it often rests somewhere by chance.
-    fn documentation_came(
+    /// Shows what is wrong at a place by now, and the documentation or why there is none. The mouse gets no reasons, because it often
+    /// rests somewhere by chance.
+    fn show_known(
         &mut self,
         spot: Spot,
         at: usize,
-        mut known: Known,
-        documentation: Result<String, String>,
+        mouse: Option<Point<Pixels>>,
+        said: Option<Result<String, String>>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
-        known.documentation = Some(match documentation {
-            Ok(text) => Ok(cx.new(|cx| Editor::documentation(&text, cx))),
-            Err(reason) if known.by_mouse || self.tools.is_told(&reason) => return,
-            Err(reason) => Err(reason),
-        });
-        self.popup = Some(Popup::new(spot, at, Content::Known(known)));
+        let Some(editor) = self.editor().map(|editor| editor.read(cx)) else { return };
+        let problems = match mouse {
+            Some(place) => editor.under_mouse(place, window).map_or(vec![], |(_, problems)| problems),
+            None => editor.problems_at(spot.selection.head),
+        };
+        let documentation = match said {
+            Some(Ok(text)) => Some(Ok(cx.new(|cx| Editor::documentation(&text, cx)))),
+            Some(Err(reason)) if mouse.is_none() && !self.tools.is_told(&reason) => Some(Err(reason)),
+            _ => None,
+        };
+        let is_empty = problems.is_empty() && documentation.is_none();
+        let known = Known { problems, documentation, by_mouse: mouse.is_some() };
+        self.popup = (!is_empty).then(|| Popup::new(spot, at, Content::Known(known)));
         cx.notify();
     }
 
@@ -166,9 +230,9 @@ impl Workspace {
 
 /// Using the window.
 impl Workspace {
-    /// Must be called when anything is scrolled but the small window itself.
+    /// Must be called when anything is scrolled but the small window itself. What is still to come would open over another text.
     pub(crate) fn scrolled(&mut self, cx: &mut Context<Self>) {
-        self.mouse_rest = None;
+        self.asking = Asking::default();
         if self.popup.take_if(|popup| matches!(popup.content, Content::Known(_))).is_some() {
             cx.notify();
         }
@@ -186,9 +250,9 @@ impl Workspace {
 }
 
 impl Editor {
-    /// Shows a text in Markdown that the user can only read.
+    /// Shows a text that the user can only read.
     fn documentation(text: &str, cx: &mut Context<Self>) -> Self {
-        let mut editor = Self::new(Document::field(text), Some(Language::Markdown), cx);
+        let mut editor = Self::new(Document::field(text), None, cx);
         editor.name = Some("Documentation");
         editor.follows_end = Some(false);
         editor.wraps = true;
@@ -199,8 +263,8 @@ impl Editor {
     fn size_for(&mut self, room: Size<Pixels>, window: &mut Window, cx: &App) -> Size<Pixels> {
         let mut look = div().font(code_font()).text_size(px(13.0));
         window.with_text_style(Some(look.text_style().clone()), |window| {
-            // No letter is wider than its bytes, except for a tab. One column more, because a caret needs room too.
-            let columns = |line: &str| line.len() + line.matches('\t').count() * TAB_COLUMNS as usize + 1;
+            // One column more, because a caret needs room too.
+            let columns = |line: &str| line.width() + line.matches('\t').count() * TAB_COLUMNS as usize + 1;
             let columns = self.document.text().lines().map(columns).max().unwrap_or(0);
             let width = (column_width(window) * columns as f32).min(room.width);
             self.screen.wrap = Some(Wrap::new(width, window, cx));
@@ -230,7 +294,7 @@ impl Editor {
 
 impl Known {
     /// The documentation, if something is selected in it.
-    fn selected(&self, cx: &App) -> Option<&Entity<Editor>> {
+    pub fn selected(&self, cx: &App) -> Option<&Entity<Editor>> {
         let editor = self.documentation.as_ref()?.as_ref().ok()?;
         (!range_of(&editor.read(cx).lead()).is_empty()).then_some(editor)
     }

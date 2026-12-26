@@ -254,7 +254,7 @@ pub enum Response {
     /// The edits that reformat the document, from top to bottom. There are none if the server has nothing to change, or if it cannot
     /// read the code: most do not say which.
     Edits(Vec<TextEdit>),
-    /// What a language server says about a name, mostly as Markdown. It is empty if the server knows nothing.
+    /// What a language server says about a name, without the marks that only a program needs. It is empty if the server knows nothing.
     Documentation(String),
     /// The edits that rename something.
     Rename {

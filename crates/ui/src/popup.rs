@@ -200,7 +200,10 @@ impl Workspace {
                 is_there && field.read(cx).focus.is_focused(window)
             }
             // The keyboard can be anywhere, and any key closes it.
-            Content::Known(known) if known.by_mouse => self.spot(cx) == Some(popup.spot),
+            Content::Known(known) if known.by_mouse => {
+                let is_used = known.selected(cx).is_some() || (self.mouse_is_here)(window);
+                self.spot(cx) == Some(popup.spot) && is_used
+            }
             _ => self.is_at(popup.spot, window, cx),
         };
         if !is_there {
@@ -265,7 +268,7 @@ impl Workspace {
             .debug_selector(|| "popup".into())
             .occlude() // The text behind it gets no clicks.
             .capture_any_mouse_down(|_, window, _| window.prevent_default()) // The keyboard stays where it is.
-            .on_mouse_move(cx.listener(|workspace, _, _, _| workspace.mouse_rest = None))
+            .on_mouse_move(cx.listener(|workspace, _, _, _| workspace.asking.mouse_rest = None))
             .max_w(WIDTH.min(window.viewport_size().width))
             .shadow_md();
         if let Content::Note(text) = &popup.content {
@@ -349,13 +352,16 @@ fn popup_canvas(cx: &mut Context<Workspace>) -> Canvas<()> {
                 return None;
             };
             let below = place.y + line_height;
-            let room = place.y.max(window.viewport_size().height - below);
-            Some((place, below, workspace.render_popup(popup, room, window, cx)))
+            let room_below = window.viewport_size().height - below;
+            let room = place.y.max(room_below);
+            // Documentation can still come. The window must not jump to the other side then.
+            let side = matches!(popup.content, Content::Known(_)).then_some(room_below >= place.y);
+            Some((place, below, side, workspace.render_popup(popup, room, window, cx)))
         });
-        let Some((place, below, mut popup)) = made else { return };
+        let Some((place, below, side, mut popup)) = made else { return };
         let needed = popup.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
         let window_size = window.viewport_size();
-        let is_below = below + needed.height <= window_size.height;
+        let is_below = side.unwrap_or(below + needed.height <= window_size.height);
         let y = if is_below { below } else { place.y - needed.height };
         let x = place.x.min(window_size.width - needed.width).max(px(0.0));
         window.defer_draw(popup, point(x, y), 1, None);

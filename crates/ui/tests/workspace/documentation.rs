@@ -2,9 +2,10 @@
 
 use crate::fake::{FOLDER, Fake, LARGE, path};
 use crate::screen::{Screen, empty_folder};
+use crate::terminals::started;
 use gpui::{Bounds, Modifiers, MouseButton, OperatingSystem, Pixels, ScrollDelta, ScrollEvent, point, px};
 use proptest::prelude::*;
-use protocol::{Diagnostic, Event, Failure, LanguageAsk, Response, Severity};
+use protocol::{Completion, Diagnostic, Event, Failure, LanguageAsk, Response, Severity, TextEdit, ToolState};
 use text::Point;
 
 const TEXT: &str = "one two(three)\n\nfour";
@@ -282,16 +283,170 @@ fn the_mouse_can_go_into_the_window() {
     assert!(page.documentation().is_some() && page.questions().is_empty());
 }
 
-/// The mouse moves a little while the answer is on its way, and the user has begun to read when the second one comes.
+/// But something that is selected there is still to be copied.
 #[test]
-fn the_same_documentation_does_not_open_twice() {
+fn the_window_goes_when_the_mouse_leaves_the_program() {
+    for (by_mouse, selects, stays) in [(true, false, false), (true, true, true), (false, false, true)] {
+        let mut page = Page::open(TEXT);
+        if by_mouse {
+            page.rest_on(0, 1);
+        } else {
+            page.screen.press("ctrl-q");
+        }
+        page.answer("one");
+        if selects {
+            let start = page.bounds("documentation").origin + point(px(1.0), px(11.0));
+            page.screen.click_again(start, 1).click_again(start, 2);
+        }
+        page.screen.workspace.update(&mut page.screen.cx, |workspace, cx| {
+            workspace.mouse_is_here = |_| false;
+            cx.notify();
+        });
+        assert_eq!(page.screen.sees("popup"), stays, "by mouse: {by_mouse}, selects: {selects}");
+    }
+}
+
+#[test]
+fn a_resting_mouse_opens_nothing_beside_a_menu() {
+    let mut page = Page::open(TEXT);
+    page.screen.press("ctrl-g");
+    assert!(page.screen.sees("picker"));
+    page.rest_on(0, 1);
+    assert!(page.questions().is_empty());
+    page.screen.press("escape");
+    page.rest_on(0, 5);
+    assert_eq!(page.questions(), [(0, 4)]);
+
+    let file = page.bounds("tree:b.py").center();
+    page.screen.cx.simulate_mouse_down(file, MouseButton::Right, Modifiers::none());
+    page.screen.cx.simulate_mouse_up(file, MouseButton::Right, Modifiers::none());
+    assert!(page.screen.sees("command:New file"));
+    page.rest_on(2, 1);
+    assert_eq!(page.questions(), [(0, 4)]);
+}
+
+/// The places on the screen are those of the text before, which is longer.
+#[test]
+fn the_mouse_asks_nothing_about_a_text_that_is_not_drawn_yet() {
+    let mut page = Page::open(TEXT);
+    page.move_to(page.place(2, 1));
+    page.screen.cx.cx.skip_drawing();
+    page.fake.write("a.py", Some("new"));
+    page.fake.work(&mut page.screen);
+    page.screen.wait(600);
+    assert!(page.questions().is_empty());
+}
+
+/// The mouse moves a little while the answer is on its way.
+#[test]
+fn the_mouse_asks_once_about_the_same_name() {
     let mut page = Page::open(TEXT);
     page.rest_on(0, 1);
     page.rest_on(0, 2);
-    assert_eq!(page.questions(), [(0, 0), (0, 0)]);
+    assert_eq!(page.questions(), [(0, 0)]);
     page.answer("one");
-    page.answer("another");
     assert_eq!(page.documentation().as_deref(), Some("one"));
+    // After a key the answer would be dropped, so it asks again.
+    page.rest_on(0, 5);
+    page.screen.press("right");
+    page.rest_on(0, 6);
+    assert_eq!(page.questions(), [(0, 4), (0, 4)]);
+}
+
+/// The list is still to come when the mouse asks, and no key says that the user has gone on.
+#[test]
+fn an_answer_for_the_mouse_never_replaces_what_a_key_has_opened() {
+    let mut page = Page::open(TEXT);
+    page.screen.press("ctrl-space");
+    page.rest_on(0, 5);
+    assert_eq!(page.fake.questions().len(), 2);
+    let start = Point { line: 0, utf16: 0 };
+    let edits = vec![TextEdit { start, end: Point { utf16: 3, ..start }, insert: "ones".into() }];
+    let list = Response::Completions(vec![Completion { label: "ones".into(), detail: None, edits }]);
+    page.fake.answer(Ok(list), &mut page.screen);
+    page.answer("two");
+    assert!(page.screen.sees("chosen:ones:") && page.documentation().is_none());
+}
+
+/// The mouse often rests somewhere by chance, so it says nothing.
+#[test]
+fn a_key_says_soon_that_the_answer_is_on_its_way() {
+    const ASKING: &str = "note:Asking ty…";
+    let mut page = Page::open(TEXT);
+    page.report(0, (0, 3), "first");
+    page.screen.press("ctrl-q").wait(499);
+    assert!(page.screen.sees(FIRST) && !page.screen.sees(ASKING));
+    assert!(page.screen.wait(1).sees(ASKING) && page.screen.sees(FIRST));
+    page.answer("one");
+    assert!(!page.screen.sees(ASKING) && page.documentation().as_deref() == Some("one"));
+
+    // A reason that stands at the bottom of the window already is not said again.
+    let state = ToolState::Missing { hint: "install it".into() };
+    page.fake.say(Event::Tool { name: "ty".into(), state }, &mut page.screen);
+    page.screen.press("right right right right right ctrl-q").wait(500);
+    assert!(page.screen.sees(ASKING));
+    page.fake.answer(Err(Failure::Unsupported("install it".into())), &mut page.screen);
+    assert!(!page.screen.sees("popup"));
+
+    // The key again leaves the window as it is until something new comes.
+    page.screen.press("ctrl-q");
+    page.answer("two");
+    page.screen.press("ctrl-q");
+    assert_eq!(page.documentation().as_deref(), Some("two"));
+    page.screen.wait(600);
+    assert_eq!(page.documentation().as_deref(), Some("two"));
+    page.answer("three");
+    assert_eq!(page.documentation().as_deref(), Some("three"));
+
+    page.screen.press("escape ctrl-q escape").wait(500);
+    assert!(!page.screen.sees("popup"), "the user has gone on");
+    page.rest_on(0, 5);
+    assert_eq!(page.questions().len(), 2);
+    assert!(!page.screen.wait(600).sees("popup"));
+}
+
+/// What was wrong can be solved while the answer is on its way.
+#[test]
+fn the_documentation_comes_with_the_newest_problems() {
+    for by_mouse in [false, true] {
+        let mut page = Page::open(TEXT);
+        page.report(0, (0, 3), "first");
+        if by_mouse {
+            page.rest_on(0, 1);
+        } else {
+            page.screen.press("ctrl-q");
+        }
+        page.report(0, (0, 3), "second");
+        page.answer("one");
+        assert!(page.screen.sees("message at its place:second") && !page.screen.sees(FIRST));
+        assert!(page.documentation().is_some());
+    }
+}
+
+/// The window opens on the side where there is room for the documentation too, so nothing jumps while the user reads.
+#[test]
+fn the_window_stays_on_its_side_when_the_documentation_comes() {
+    let long = "line\n".repeat(200);
+    let mut page = Page::open(&"name\n".repeat(30));
+    let mut sides = vec![];
+    for line in 0..(page.area.size.height / px(22.0)) as u32 {
+        page.report(line, (0, 4), "first");
+        for text in ["short", &long] {
+            page.rest_on(line, 1);
+            let name = page.place(line, 1).y;
+            let before = page.bounds("popup");
+            sides.push(before.top() > name);
+            page.answer(text);
+            let window = page.bounds("popup");
+            let is_still =
+                if before.top() > name { before.top() == window.top() } else { before.bottom() == window.bottom() };
+            assert!(is_still, "{line}: {before:?} {window:?}");
+            assert_eq!(window.top() > name, sides[sides.len() - 1], "{line}");
+            assert!(window.top() >= px(0.0) && window.bottom() <= px(600.0), "{line}");
+            page.screen.press("escape");
+        }
+    }
+    assert!(sides.is_sorted_by(|before, after| before >= after) && sides[0] && !sides[sides.len() - 1], "{sides:?}");
 }
 
 /// Whoever asked with a key does not lose the answer because the mouse lies somewhere.
@@ -308,10 +463,11 @@ fn the_mouse_leaves_the_window_of_a_key_alone() {
 #[test]
 fn a_late_answer_is_dropped() {
     type GoOn = fn(&mut Page);
-    let after: [(&str, GoOn); 5] = [
+    let after: [(&str, GoOn); 6] = [
         ("a step", |page| _ = page.screen.press("right")),
         ("a step and back", |page| _ = page.screen.press("right left")),
         ("escape", |page| _ = page.screen.press("escape")),
+        ("scrolling", |page| page.scroll(page.place(0, 1), 1.0)),
         ("another tab", |page| {
             page.screen.double_click("tree:b.py");
             page.fake.work(&mut page.screen);
@@ -390,14 +546,35 @@ fn a_part_of_the_documentation_can_be_copied() {
     }
 }
 
+/// The mouse can open the window and select in it while the keyboard is in a panel.
+#[test]
+fn a_part_can_be_copied_wherever_the_keyboard_is() {
+    for keys in ["alt-1", "alt-6", "ctrl-f", "alt-7"] {
+        let mut page = Page::open(TEXT);
+        page.screen.press(keys);
+        if let [id] = page.fake.terminals()[..] {
+            page.fake.respond(id, started());
+            page.screen.cx.run_until_parked();
+        }
+        page.area = page.bounds("text"); // The bar that finds text is above it.
+        page.rest_on(0, 1);
+        page.answer("copy this");
+        let start = page.bounds("documentation").origin + point(px(1.0), px(11.0));
+        page.screen.click_again(start, 1).click_again(start, 2).press("ctrl-c");
+        let copied = page.screen.cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("copy"), "{keys}");
+        assert!(page.documentation().is_some(), "{keys}");
+    }
+}
+
 #[test]
 fn it_can_be_scrolled_and_goes_when_the_text_is() {
     let text = (0..100).map(|line| format!("line {line}\n")).collect::<String>();
     let mut page = Page::open(&format!("{TEXT}{}", "\n".repeat(50))); // So the line numbers have one more digit.
     for by_mouse in [false, true] {
-        page.screen.press("ctrl-home");
+        page.screen.press("ctrl-home down down");
         if by_mouse {
-            page.rest_on(0, 2);
+            page.rest_on(2, 2);
         } else {
             page.screen.press("ctrl-q");
         }
@@ -434,6 +611,12 @@ fn a_long_text_leaves_half_of_the_window_free() {
     page.screen.press("ctrl-q");
     page.answer(&"word ".repeat(150));
     let wrapped = page.bounds("documentation").size;
+    page.screen.press("ctrl-q");
+    page.answer(&"é".repeat(32));
+    assert!(page.bounds("documentation").size.width < px(7.8 * 34.0), "it is no wider than other letters");
+    page.screen.press("ctrl-q");
+    page.answer(&"日".repeat(32));
+    assert_eq!(page.bounds("documentation").size.height, px(22.0), "these are wider");
     page.screen.press("ctrl-q");
     page.answer("\t\t\t\tword");
     assert_eq!(page.bounds("documentation").size.height, px(22.0), "a tab is wider than a letter");

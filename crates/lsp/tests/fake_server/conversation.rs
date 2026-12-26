@@ -56,6 +56,25 @@ fn each_language_is_named_the_way_its_server_expects() {
     }
 }
 
+/// Each writes documentation in the form in which it can be read best without a program.
+#[test]
+fn each_server_is_asked_for_its_best_documentation() {
+    let folder = Folder::with(&[]);
+    let without_links = json!({ "hover": { "links": { "enable": false } } });
+    for (server, form, options) in [
+        ("ty", "plaintext", Value::Null),
+        ("clangd", "plaintext", Value::Null),
+        ("zls", "plaintext", Value::Null),
+        ("tsc", "markdown", Value::Null),
+        ("rust-analyzer", "markdown", without_links),
+    ] {
+        let mut fake = Fake::silent(server, &folder, "");
+        let hello = &fake.expect("initialize")["params"];
+        assert_eq!(hello["capabilities"]["textDocument"]["hover"]["contentFormat"], json!([form]), "{server}");
+        assert_eq!(hello["initializationOptions"], options, "{server}");
+    }
+}
+
 #[test]
 fn what_happens_before_the_server_is_ready_is_not_lost() {
     let folder = Folder::with(&[("made.py", "")]);
@@ -73,9 +92,6 @@ fn what_happens_before_the_server_is_ready_is_not_lost() {
         hello["params"]["rootUri"],
         lsp::address::from_path(folder.root().to_str().unwrap(), lsp::address::HERE).unwrap()
     );
-    // Without this, some servers send documentation without any code blocks.
-    let hover = &hello["params"]["capabilities"]["textDocument"]["hover"];
-    assert_eq!(hover["contentFormat"], json!(["markdown", "plaintext"]));
     fake.reply(&hello, json!({ "capabilities": {} }));
     fake.expect("initialized");
     // The server may have read the folder before that file was made.

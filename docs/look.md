@@ -137,7 +137,11 @@ Rules for all of it:
   front. Keys that change text do nothing there and say why at the caret.
 - What is known about a name is in one small window, for Ctrl+Q and for a mouse that rests on the name for half a second: first what is wrong there, then what the
   language server says. The keyboard stays in the text. The window can be scrolled, selected and copied, and goes away on Escape, on typing and when the text is scrolled.
-  The Markdown of the server keeps its marks, such as `**`. A link is text like the rest. If there is nothing to say, Ctrl+Q says so in one line, and the mouse says nothing.
+  One that the mouse has opened also goes when the mouse leaves the program, unless something is selected in it. The window opens where there is more room for the documentation,
+  so it stays on that side when the answer comes. After half a second without one, Ctrl+Q shows "Asking ty…".
+  Only the mouse scrolls it, because Up, Down, Page Up and Page Down stay with the text.
+  Marks such as `**` stay as the server writes them, but not the lines around code, nor signs like `&lt;` for `<`. A link is text like the rest. If there is nothing
+  to say, Ctrl+Q says so in one line, and the mouse says nothing.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
 
 ## Shortcuts

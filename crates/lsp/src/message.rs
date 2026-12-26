@@ -92,12 +92,15 @@ pub(crate) enum Contents {
 #[derive(Deserialize)]
 #[serde(untagged)]
 pub(crate) enum Content {
-    /// Code, in the older way.
+    /// Code, in the older way. Only the name of the language tells it from the next one.
     Code {
-        language: String,
+        #[serde(rename = "language")]
+        _language: String,
         value: String,
     },
     Text {
+        /// Missing in the older way, which is always Markdown.
+        kind: Option<String>,
         value: String,
     },
     Plain(String),

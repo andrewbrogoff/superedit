@@ -263,12 +263,13 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 
 1. Ctrl+Q calls `show_documentation` in [`documentation`](../crates/ui/src/documentation.rs). Each move of the mouse calls `mouse_moved`, which starts to wait anew. After half a
    second without another move, a key or a click, `mouse_rests` looks up in what was drawn last which name and which problems are below it.
-2. Both call `ask_about`. It shows the problems at once and asks the language server about the name, with the question `Hover`.
-3. [`answer::read`](../crates/lsp/src/answer.rs) makes one text of the several forms that the answer can have. While the server still loads the project, no answer means that it does not know yet.
-4. `documentation_came` puts the text into an [`Editor`](../crates/ui/src/editor.rs) that takes no letters, inside the small window. An answer for a key counts as long as `is_waiting` says so. One for the mouse
-   counts if the user has done nothing since, and the mouse is still on the name or in the window. If there is no documentation, only a key gets a line that says why.
-5. The text below keeps the keyboard. So `copy_documentation` gets Ctrl+C before the text does, and takes it if something is selected in the window.
-   `close_old_popup` closes the window after any other key, and `scrolled` when something else is scrolled.
+2. Both call `ask_about`. It shows the problems at once and asks the language server about the name, with the question `Hover`. `Asking` holds what is still to come.
+3. [`answer::read`](../crates/lsp/src/answer.rs) makes one text of the several forms that the answer can have. Two of the servers send Markdown, which `needs_markdown` names, and
+   the others plain text. `without_markup` takes away what only a program needs. While the server still loads the project, no answer means that it does not know yet.
+4. `show_known` takes the problems anew and puts the text into an [`Editor`](../crates/ui/src/editor.rs) that takes no letters, inside the small window. An answer for a key counts as long as `is_waiting` says so. One for the mouse
+   counts if the user has done nothing since, and the mouse is still on the name or in its own window. If there is no documentation, only a key gets a line that says why.
+5. The text below keeps the keyboard. So `copy_documentation` gets Ctrl+C first, wherever the keyboard is, and takes it if something is selected in the window.
+   `close_old_popup` closes the window after any other key. `scrolled` closes it when something else is scrolled, and drops what is still to come.
 
 ## Completing a name
 

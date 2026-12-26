@@ -41,6 +41,7 @@ impl Screen {
         let window =
             cx.open_window(size(px(2000.0), px(600.0)), |window, cx| Workspace::new(connect, state_dir, window, cx));
         let workspace = window.root(&mut cx).unwrap();
+        workspace.update(&mut cx, |workspace, _| workspace.mouse_is_here = |_| true);
         let screen = Self { cx: VisualTestContext::from_window(window.into(), &cx), workspace };
         screen.cx.run_until_parked();
         screen

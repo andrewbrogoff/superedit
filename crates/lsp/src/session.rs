@@ -207,8 +207,8 @@ impl Session {
     /// Runs until [`Input::Stop`]. If the server fails, every later question is answered with the reason.
     pub fn run(mut self, folder_address: &str, options: Option<Value>) {
         self.show_state(ToolState::Starting);
-        let mut message = hello(folder_address);
-        if let Some(options) = options {
+        let mut message = hello(self.server, folder_address);
+        if let Some(options) = options.or(self.server.options()) {
             message["initializationOptions"] = options;
         }
         self.call("initialize", message, Purpose::Initialize);
@@ -1088,7 +1088,8 @@ impl Question {
 }
 
 /// The first message. It says who we are and what we understand, which decides what the server will send us.
-fn hello(folder_address: &str) -> Value {
+fn hello(server: Server, folder_address: &str) -> Value {
+    let documentation = if server.needs_markdown() { "markdown" } else { "plaintext" };
     json!({
         "processId": std::process::id(),
         "rootUri": folder_address,
@@ -1106,7 +1107,7 @@ fn hello(folder_address: &str) -> Value {
             "textDocument": {
                 "publishDiagnostics": {},
                 "diagnostic": {},
-                "hover": { "contentFormat": ["markdown", "plaintext"] },
+                "hover": { "contentFormat": [documentation] },
             },
             // rust-analyzer reports on its loading only with this.
             "experimental": { "serverStatusNotification": true },

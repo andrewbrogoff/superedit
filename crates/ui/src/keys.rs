@@ -342,6 +342,8 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(context, &format!("{held}-7"), TerminalPanel, cx);
         bind_in(context, "ctrl-tab", NextTab, cx);
         bind_in(context, "ctrl-shift-tab", PreviousTab, cx);
+        // Only for a selection in the small window. Without one, the key goes on, also to the program in a terminal.
+        bind_in(context, "secondary-c", Copy, cx);
     }
     bind_in(TERMINAL, "ctrl-shift-t", NewTerminal, cx);
     // This comes after Cmd+W for the document, so it wins inside the panel.

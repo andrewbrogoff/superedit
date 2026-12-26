@@ -57,6 +57,7 @@ impl Window {
         let window = studio.cx.open_window(WINDOW, |window, cx| {
             gpui::AppContext::new(cx, |cx| {
                 let mut workspace = Workspace::new(connect, state_dir, window, cx);
+                workspace.mouse_is_here = |_| true;
                 workspace.open_folder(Path::new(FOLDER), window, cx);
                 workspace
             })
