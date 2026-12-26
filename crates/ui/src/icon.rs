@@ -32,6 +32,16 @@ pub(crate) const TESTS: Icon = &[
     &[(11.0, 8.0), (14.0, 8.0)],
     &[(9.0, 12.5), (14.0, 12.5)],
 ];
+/// What became of some tests, as a list.
+pub(crate) const RESULTS: Icon = &[
+    &[(2.0, 4.5), (3.5, 6.0), (6.5, 2.8)],
+    &[(9.0, 4.5), (14.0, 4.5)],
+    &[(2.5, 9.5), (6.0, 13.0)],
+    &[(6.0, 9.5), (2.5, 13.0)],
+    &[(9.0, 11.3), (14.0, 11.3)],
+];
+pub(crate) const CHECK: Icon = &[&[(3.0, 8.5), (6.5, 12.0), (13.0, 4.5)]];
+pub(crate) const CROSS: Icon = &[&[(4.0, 4.0), (12.0, 12.0)], &[(12.0, 4.0), (4.0, 12.0)]];
 pub(crate) const STOP: Icon = &[&[(8.0, 3.5), (12.5, 3.5), (12.5, 12.5), (3.5, 12.5), (3.5, 3.5), (8.0, 3.5)]];
 /// A bar and a triangle.
 pub(crate) const RESUME: Icon =

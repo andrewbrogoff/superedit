@@ -26,8 +26,10 @@ pub(crate) struct Debugger {
     pub started: Started,
     /// The program that was started last.
     pub last: Option<String>,
-    /// The tests, if they were started after that.
+    /// The tests that were started last. Their results stay while a program is debugged.
     pub tests: Option<TestRun>,
+    /// Whether they were started after that program. Then `state` is about them.
+    pub is_testing: bool,
     /// The built program that the user chose for this folder.
     pub built: Option<String>,
     /// Why the last start did not happen, as the window says it.
@@ -45,6 +47,11 @@ pub(crate) struct Started {
 }
 
 impl Started {
+    /// Before anything was started.
+    pub fn nothing() -> Self {
+        Self { files: HashMap::new(), at: SystemTime::UNIX_EPOCH }
+    }
+
     /// Whether a file held this. `None` if nobody knows.
     pub fn is_same(&self, path: &str, stamp: Option<Stamp>) -> Option<bool> {
         self.files.get(path).map(|then| then.is_some() && *then == stamp)
@@ -116,26 +123,48 @@ impl Debugger {
             state: State::Over(String::new()),
             run: 0,
             unanswered_stops: 0,
-            started: Started { files: HashMap::new(), at: SystemTime::UNIX_EPOCH },
+            started: Started::nothing(),
             last: None,
             tests: None,
+            is_testing: false,
             built: None,
             failure: None,
             sent_breakpoints: HashMap::new(),
         }
     }
 
-    /// What it does, in a few words.
+    /// What the program does, or the tests if they were started last, in a few words.
     pub fn doing(&self) -> String {
-        let doing = match &self.state {
+        if self.is_testing {
+            return self.tests_doing();
+        }
+        self.doing_now().into()
+    }
+
+    fn doing_now(&self) -> &str {
+        match &self.state {
             State::Over(_) if self.unanswered_stops > 0 => "Stopping…",
             State::Over(how) => how,
             State::Saving | State::Checking(_) | State::Starting => "Starting…",
             State::Running => "Running",
             State::Paused { .. } => "Paused",
+        }
+    }
+
+    /// What the tests do, or how they ended.
+    pub fn tests_doing(&self) -> String {
+        let Some(tests) = &self.tests else { return String::new() };
+        let doing = match &self.state {
+            State::Running if self.is_testing => tests.progress(),
+            _ if self.is_testing => self.doing_now().into(),
+            _ => tests.how.clone(),
         };
-        let is_outdated = self.tests.as_ref().is_some_and(TestRun::is_outdated);
-        if is_outdated { format!("{doing}, out of date") } else { doing.into() }
+        if tests.is_outdated() { format!("{doing}, out of date") } else { doing }
+    }
+
+    /// The tests, if they were started last.
+    pub fn current_tests(&self) -> Option<&TestRun> {
+        self.tests.as_ref().filter(|_| self.is_testing)
     }
 
     pub fn is_active(&self) -> bool {
@@ -153,7 +182,7 @@ impl Debugger {
 
     /// Whether there is a debugger that knows of the program. Tests run without one.
     pub fn has_debugger(&self) -> bool {
-        self.was_sent() && self.tests.is_none()
+        self.was_sent() && !self.is_testing
     }
 }
 
@@ -243,7 +272,9 @@ impl Workspace {
             }
             Event::DebugStarted { .. } if matches!(self.debugger.state, State::Starting) => {
                 self.debugger.state = State::Running;
-                self.debugger.tests.iter_mut().for_each(|tests| tests.started = cx.background_executor().now());
+                if let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) {
+                    tests.started = cx.background_executor().now();
+                }
             }
             _ if !matches!(self.debugger.state, State::Running | State::Paused { .. }) => {} // This is about an older program.
             Event::Stopped { thread, reason } => {
@@ -252,12 +283,17 @@ impl Workspace {
             }
             Event::Output { text } => {
                 // Nothing else changes, and there can be very many of these.
-                return self.debug_panel.printout.update(cx, |printout, cx| printout.print(&text, cx));
+                return self.current_output().update(cx, |printout, cx| printout.print(&text, cx));
+            }
+            Event::Tests(news) => {
+                if let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) {
+                    news.into_iter().for_each(|news| tests.results.add(news));
+                }
             }
             Event::DebugEnded { exit } => {
                 let how = match &mut self.debugger.tests {
-                    Some(tests) => tests.end(exit, cx.background_executor().now()),
-                    None => exit.map_or("Ended".into(), |code| format!("Ended with exit code {code}")),
+                    Some(tests) if self.debugger.is_testing => tests.end(exit, cx.background_executor().now()),
+                    _ => exit.map_or("Ended".into(), |code| format!("Ended with exit code {code}")),
                 };
                 self.program_is_over(&how, cx);
             }
@@ -269,6 +305,9 @@ impl Workspace {
     /// Must be called whenever there is no program any more, for whichever reason. Nothing on the screen may look as if there was one.
     pub(crate) fn program_is_over(&mut self, how: &str, cx: &mut Context<Self>) {
         self.debugger.state = State::Over(how.into());
+        if let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) {
+            tests.how = how.into();
+        }
         self.debugger.sent_breakpoints.clear();
         self.forget_placed_breakpoints(cx);
         self.paused.end();
@@ -279,7 +318,7 @@ impl Workspace {
     /// The backend is gone. Nothing that was asked will be answered.
     pub(crate) fn debugger_is_gone(&mut self, cx: &mut Context<Self>) {
         if self.debugger.is_active() {
-            let what = if self.debugger.tests.is_some() { "the tests" } else { "the program" };
+            let what = if self.debugger.is_testing { "the tests" } else { "the program" };
             self.program_is_over(&format!("The backend ended, and {what} with it"), cx);
         } else {
             self.tests_are_outdated("some changes may have been missed.", cx);

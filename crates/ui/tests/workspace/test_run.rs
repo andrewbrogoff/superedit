@@ -46,7 +46,7 @@ fn the_files_at_the_top_of_the_folder_say_which_tool_runs_the_tests() {
         ("test_all.py", PYTEST),
     ] {
         let (fake, mut screen) = open(&["notes.txt", file]);
-        screen.click("button:Run all tests");
+        screen.press("alt-4").click("button:Run all tests");
         assert_eq!(fake.debugging(), [request], "{file}");
     }
 }
@@ -84,7 +84,7 @@ fn if_no_tool_fits_the_user_can_still_pick_any() {
 fn the_result_is_the_command_the_exit_code_and_the_time_but_never_that_all_passed() {
     let (fake, mut screen) = open(&["Cargo.toml"]);
     let text = |screen: &mut Screen| {
-        screen.wait(100).press("alt-5 ctrl-a ctrl-c");
+        screen.wait(100).press("alt-4 ctrl-a ctrl-c");
         let text = screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
         screen.press("escape");
         text
@@ -481,7 +481,7 @@ fn a_change_of_the_lock_file_by_somebody_else_counts() {
 fn a_start_that_does_not_happen_leaves_no_old_output() {
     let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
     let output = |screen: &mut Screen| {
-        screen.wait(100).press("alt-5 ctrl-a ctrl-c");
+        screen.wait(100).press("alt-4 ctrl-a ctrl-c");
         let text = screen.cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
         screen.press("escape");
         text

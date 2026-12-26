@@ -10,7 +10,8 @@ use gpui::{
     point, px, rgb, size,
 };
 use protocol::{
-    ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Frame, Response, Severity, Side, TextEdit, Variable,
+    ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Frame, Response, Severity, Side, TestNews,
+    TestOutcome, TestResult, TextEdit, Variable,
 };
 use std::fs;
 use std::path::Path;
@@ -309,6 +310,28 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     window.is_easy_to_read(&["Stopped because of an error", "ValueError: it is wrong", "launcher", "a.py:2", "same"]);
     window.press("alt-5 tab down enter");
     window.is_easy_to_read(&["Locals"]);
+
+    window.press("ctrl-f2");
+    window.debugger_says(Response::Done);
+    window.press("shift-f10");
+    window.fake.send(Event::DebugStarted { pid: None });
+    window.debugger_says(Response::TestsStarted { command: "python -m pytest".into() });
+    let test = |name: &str, outcome| {
+        let (group, name, message) = ("a.py".into(), name.into(), "assert 1 == 2".into());
+        TestNews::Result(TestResult { group, name, outcome, microseconds: 0, message, place: None })
+    };
+    let (good, bad) = (test("test_good", TestOutcome::Passed), test("test_bad", TestOutcome::SetupFailed));
+    window.fake.send(Event::Tests(vec![TestNews::Found(2), good, bad]));
+    window.press("alt-4 down down");
+    window.settle();
+    window.is_easy_to_read(&[
+        "2 of 2",
+        "All tests",
+        "1 of 2 failed",
+        "failed in setup, 0 ms",
+        "passed, 0 ms",
+        "assert 1",
+    ]);
 }
 
 /// Three dots stand for the folders that have no room.
@@ -780,12 +803,12 @@ fn icons_are_painted_on_their_buttons() {
     let buttons = [
         "button:Files",
         "button:Changes",
+        "button:Tests",
         "button:Debug panel",
         "button:Problems",
         "arrow:src",
         "button:New file",
         "button:Debug",
-        "button:Run all tests",
         "button:Stop",
     ];
     assert_eq!(icons.len(), buttons.len());

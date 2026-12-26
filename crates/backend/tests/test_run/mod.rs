@@ -4,7 +4,7 @@
 use crate::debug::{PYTHON, accept, expect_end, failed, launch, stack, start_backend, stop};
 use crate::end;
 use crate::support::{Interface, empty_folder, saved, text_of};
-use protocol::{DebugRequest, Event, Failure, Request, Response, TestRunner};
+use protocol::{DebugRequest, Event, Failure, Request, Response, TestNews, TestOutcome, TestResult, TestRunner};
 use serde_json::json;
 use std::io::Write;
 use std::net::TcpListener;
@@ -12,9 +12,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 12] = [
+pub const TESTS: [(&str, fn()); 15] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
+    ("pytest_tells_what_became_of_each_test", each_outcome),
+    ("a_report_that_is_cut_off_or_disturbed_never_comes_to_its_end", broken_reports),
+    ("a_report_is_told_while_the_tests_run_and_has_limits", long_reports),
     ("a_missing_test_runner_is_explained", missing_runners),
     ("cargo_runs_no_project_around_the_open_folder", no_manifest),
     ("a_python_without_pytest_is_named", without_pytest),
@@ -104,14 +107,217 @@ fn with_node_and_pytest() {
     start(&mut interface, TestRunner::Node);
     assert_eq!(result(&mut interface).1, Some(1));
 
-    // Not everybody who runs these tests has it. The other tests here show what is asked of it.
-    if Command::new(PYTHON).args(["-c", "import pytest"]).output().unwrap().status.success() {
+    if has("pytest") {
         write(&project, &[("test_a.py", "def test_sum():\n    assert 1 + 1 == 3\n")]);
         start(&mut interface, TestRunner::Pytest);
         let (output, exit) = result(&mut interface);
         assert!(output.contains("test_a.py") && output.contains("1 failed"), "{output}");
         assert_eq!(exit, Some(1));
     }
+    end(child, interface);
+}
+
+/// Whether Python has this. Not everybody who runs these tests has pytest. The tests with a pretend one show what is asked of it.
+fn has(module: &str) -> bool {
+    let import = format!("import {module}");
+    Command::new(PYTHON).args(["-c", &import]).output().unwrap().status.success()
+}
+
+/// Waits for the end of the tests. Returns what was told about them, and their exit code.
+fn report(interface: &mut Interface) -> (Vec<TestNews>, Option<i32>) {
+    let mut told = Vec::new();
+    loop {
+        match interface.next_news() {
+            Event::Tests(news) => told.extend(news),
+            Event::DebugEnded { exit } => return (told, exit),
+            _ => {}
+        }
+    }
+}
+
+fn results(told: &[TestNews]) -> impl Iterator<Item = &TestResult> {
+    told.iter().filter_map(|news| if let TestNews::Result(result) = news { Some(result) } else { None })
+}
+
+/// Each line is the place of a test, how it ends, and a part of the message. The tests print what looks like a result.
+const OUTCOMES: &str = r#"import pytest, sys, unittest
+print('{"Result": {}}')
+def test_right():  # Passed
+    print('\n"End"\n')
+@pytest.mark.parametrize("a", ["é::x", "\udc80"])  # Passed Passed
+def test_names(a): pass
+def test_wrong():  # Failed assert (1 + 1) == 3
+    print("said by it")
+    assert 1 + 1 == 3
+@pytest.fixture
+def broken(): raise ValueError("no database")
+def test_unprepared(broken): pass  # SetupFailed ValueError: no database
+@pytest.fixture
+def dirty():
+    yield
+    raise ValueError("cannot clean")
+def test_untidy(dirty): pass  # CleanupFailed ValueError: cannot clean
+def test_both(dirty): assert not dirty, "first"  # Passed
+def test_wrong_and_untidy(dirty): assert dirty, "first"  # Failed first
+@pytest.mark.skip(reason="not here")  # Skipped not here
+def test_skipped(): pass
+def test_stopped(): pytest.skip("later")  # Skipped later
+@pytest.mark.xfail(reason="known")  # ExpectedFailure known
+def test_known(): assert False
+@pytest.mark.xfail(reason="known")  # Passed It was expected to fail, but it has passed. known
+def test_better(): pass
+@pytest.mark.xfail(strict=True)  # Failed XPASS(strict)
+def test_must_fail(): pass
+class TestGroup(unittest.TestCase):
+    def test_parts(self):  # Failed AssertionError: 1 == 1
+        for part in range(3):
+            with self.subTest(part=part): self.assertNotEqual(part, 1)
+"#;
+
+fn each_outcome() {
+    if !has("pytest") {
+        return;
+    }
+    let (child, mut interface, project) = start_backend("tests-outcomes", &json!({}), None);
+    // The last one fails to clean, so its outcome is not that of its line.
+    let outcomes = OUTCOMES.replace("\"first\"  # Passed", "\"first\"  # CleanupFailed ValueError: cannot clean");
+    let test = project.join("part").join("test_all.py");
+    write(
+        &project,
+        &[
+            ("part/test_all.py", &outcomes),
+            ("test_unreadable.py", "def broken(:\n"),
+            ("test_whole.py", "import pytest\npytest.skip('not today', allow_module_level=True)\n"),
+        ],
+    );
+    let mut expected = Vec::new();
+    for (line, text) in outcomes.lines().enumerate() {
+        let Some((_, comment)) = text.split_once("  # ") else { continue };
+        let mut words = comment.split(' ').peekable();
+        let is_outcome =
+            |word: &str| ["Passed", "Skipped"].contains(&word) || word.ends_with("Failed") || word.ends_with("Failure");
+        let mut found = Vec::new();
+        while let Some(outcome) = words.next_if(|word| is_outcome(word)) {
+            found.push(outcome);
+        }
+        let message = words.collect::<Vec<_>>().join(" ");
+        expected.extend(found.iter().map(|outcome| (line as u32, outcome.to_string(), message.clone())));
+    }
+
+    // Without this option, pytest runs nothing if it cannot read a file.
+    let settings = "[pytest]\naddopts = --continue-on-collection-errors";
+    for processes in ["", " -n 2"] {
+        if !processes.is_empty() && !has("xdist") {
+            continue;
+        }
+        write(&project, &[("pytest.ini", &format!("{settings}{processes}\n"))]);
+        assert!(start(&mut interface, TestRunner::Pytest).ends_with(" -m pytest"));
+        let (told, exit) = report(&mut interface);
+        assert_eq!((told.last(), exit), (Some(&TestNews::End), Some(1)), "{processes}");
+        let found = told.iter().map(|news| if let TestNews::Found(count) = news { *count as usize } else { 0 });
+        assert_eq!(found.sum::<usize>(), results(&told).count());
+
+        let (mut of_tests, others): (Vec<_>, Vec<_>) =
+            results(&told).partition(|result| result.group == text_of(&test));
+        of_tests.sort_by_key(|result| result.place.as_ref().unwrap().1);
+        assert_eq!(of_tests.len(), expected.len(), "{of_tests:?}");
+        for (result, (line, outcome, message)) in of_tests.iter().zip(&expected) {
+            assert_eq!(result.place, Some((text_of(&test), *line)), "{result:?}");
+            assert_eq!(format!("{:?}", result.outcome), *outcome, "{result:?}");
+            assert!(result.message.contains(message.as_str()), "{message} in {result:?}");
+            assert_eq!(result.message.is_empty(), message.is_empty(), "{result:?}");
+        }
+        let test = |name: &str| *of_tests.iter().find(|result| result.name == name).unwrap();
+        test("test_names[\\xe9::x]");
+        let wrong = &test("test_wrong").message;
+        assert!(
+            wrong.starts_with("assert (1 + 1) == 3\n")
+                || !processes.is_empty() && wrong.contains("assert (1 + 1) == 3")
+        );
+        assert!(wrong.contains("said by it") && test("TestGroup::test_parts").microseconds > 0);
+
+        for (file, outcome, message) in [
+            ("test_unreadable.py", TestOutcome::Unreadable, "SyntaxError: "),
+            ("test_whole.py", TestOutcome::Skipped, "Skipped: not today"),
+        ] {
+            let path = text_of(&project.join(file));
+            let result = others.iter().find(|result| result.group == path).unwrap();
+            assert_eq!((result.name.as_str(), result.outcome), ("", outcome));
+            assert!(result.message.starts_with(message), "{result:?}");
+            assert_eq!(result.place, Some((path, 0)));
+        }
+        assert_eq!(others.len(), 2);
+    }
+    end(child, interface);
+}
+
+/// Writes into the file of our plugin, as Python code. `results` is that file.
+const REPORT: &str = "place = os.environ['PYTHONPATH'].split(os.pathsep)[0]\nresults = open(os.path.join(place, 'results'), 'ab', buffering=0)\n";
+
+/// The code that writes about a test with this name and message, which are Python code too.
+fn tell_test(name: &str, message: &str) -> String {
+    format!(
+        "results.write(('{{\"Result\": {{\"group\": \"a\", \"name\": \"' + {name} + '\", \"outcome\": \"Passed\", \
+         \"microseconds\": 1, \"message\": \"' + {message} + '\", \"place\": null}}}}\\n').encode())\n"
+    )
+}
+
+fn broken_reports() {
+    let (child, mut interface, project) = start_backend("tests-broken-reports", &json!({}), None);
+    let test = tell_test("'one'", "''");
+    let end_of_it = "results.write(b'\"End\"\\n')\n";
+    for (disturbance, is_whole) in
+        [("", true), ("results.write(b'nonsense\\n')\n", false), ("results.write(b'x' * 2_000_000 + b'\\n')\n", false)]
+    {
+        let script = [REPORT, "open('place', 'w').write(place)\n", &test, disturbance, &test, end_of_it].concat();
+        pretend(&project, &listen(), &script);
+        start(&mut interface, TestRunner::Pytest);
+        let (told, exit) = report(&mut interface);
+        assert_eq!((told.last() == Some(&TestNews::End), exit), (is_whole, Some(0)), "{disturbance}");
+        assert_eq!(results(&told).count(), if is_whole { 2 } else { 1 }, "{disturbance}");
+        let place = fs::read_to_string(project.join("place")).unwrap();
+        assert!(Path::new(&place).is_absolute() && !Path::new(&place).exists(), "{place}");
+    }
+
+    if has("pytest") {
+        fs::remove_file(project.join("pytest.py")).unwrap();
+        // Python ends at once, with the code for success.
+        write(&project, &[("test_a.py", "import os\ndef test_a(): pass\ndef test_b(): os._exit(0)\n")]);
+        start(&mut interface, TestRunner::Pytest);
+        let (told, exit) = report(&mut interface);
+        assert_eq!((told[0].clone(), results(&told).count(), told.len(), exit), (TestNews::Found(2), 1, 2, Some(0)));
+    }
+    end(child, interface);
+}
+
+fn long_reports() {
+    let (child, mut interface, project) = start_backend("tests-long-reports", &json!({}), None);
+    let listener = listen();
+    // The first line comes in two parts, long after each other.
+    let halves = "results.write(b'{\"Found\":')\nmeet().recv(1)\nresults.write(b' 3000}\\n')\nmeet().recv(1)\n";
+    let many = format!("for number in range(3000):\n    {}", tell_test("str(number)", "'x' * 10_000"));
+    pretend(&project, &listener, &[REPORT, halves, &many, "results.write(b'\"End\"\\n')"].concat());
+    start(&mut interface, TestRunner::Pytest);
+    accept(&listener).write_all(b"x").unwrap();
+    let mut friend = accept(&listener);
+    let first = interface.wait_for(|event| matches!(event, Event::Tests(_)));
+    assert_eq!(first, Event::Tests(vec![TestNews::Found(3000)]), "the tests still run");
+    friend.write_all(b"x").unwrap();
+    let (told, _) = report(&mut interface);
+    assert_eq!(told.last(), Some(&TestNews::End));
+    let names: Vec<_> = results(&told).map(|result| result.name.clone()).collect();
+    assert!(names.iter().enumerate().all(|(number, name)| *name == number.to_string()) && names.len() == 3000);
+    let messages: usize = results(&told).map(|result| result.message.len()).sum();
+    assert!((16_000_000..18_000_000).contains(&messages), "{messages}");
+    let last = &results(&told).last().unwrap().message;
+    assert!(last.starts_with("Too many tests have a message."), "{last}");
+
+    // Names have a limit too. Beyond it, nobody may take the rest for all of it.
+    let many = format!("for number in range(500):\n    {}", tell_test("'x' * 100_000", "''"));
+    pretend(&project, &listener, &[REPORT, &many, "results.write(b'\"End\"\\n')"].concat());
+    start(&mut interface, TestRunner::Pytest);
+    let (told, _) = report(&mut interface);
+    assert!((300..350).contains(&told.len()) && told.last() != Some(&TestNews::End), "{}", told.len());
     end(child, interface);
 }
 

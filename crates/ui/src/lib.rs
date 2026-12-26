@@ -49,6 +49,8 @@ mod starting;
 mod state_file;
 mod status;
 mod tabs;
+mod test_panel;
+mod test_results;
 mod test_run;
 mod theme;
 mod title_bar;

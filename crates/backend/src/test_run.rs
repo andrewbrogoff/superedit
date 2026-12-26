@@ -1,20 +1,25 @@
 //! Runs all tests of the project, with the tool that its language has for that. What the tests print is passed on as it comes.
 //!
-//! The exit code is all that is learned from it here. Each of the three tools has a case in which no test ran and the code is 0, so nobody
-//! may take that for success.
+//! From pytest, `test_report.rs` also hears what becomes of each test. From the other two, only the exit code is learned. Each of the three
+//! has a case in which no test ran and the code is 0, so nobody may take that for success.
 
 use crate::environment::{self, Environment, PYTHON};
+use crate::test_report::TestReport;
 use crate::tools::{find_on_path, find_or_explain};
 use git::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
 use protocol::{Event, Failure, TestRunner, ToUi, ToolCommand, Variables};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use std::{env, slice};
+
+/// How long results are collected before they are passed on. The window is drawn again each time.
+const PAUSE: Duration = Duration::from_millis(60);
 
 /// The tests and all that they have started. Dropping it ends that, and waits until it is told.
 pub struct TestRun {
@@ -24,12 +29,20 @@ pub struct TestRun {
 }
 
 impl TestRun {
-    /// Starts the tests, and returns the command too, for the user to read. Tells that they have started, what they print, and their end.
+    /// Starts the tests, and returns the command too, for the user to read. Tells that they have started, what they print, what becomes of
+    /// each if that is known, and their end.
     pub fn start(folder: &Path, runner: TestRunner, send: &SyncSender<ToUi>) -> Result<(Self, String), Failure> {
         let (ToolCommand { program, args }, variables) = find_runner(folder, runner)?;
         let shown = [slice::from_ref(&program), &args].concat().join(" ");
         let mut command = Command::new(&program);
         command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
+        let report = (runner == TestRunner::Pytest).then(TestReport::new).transpose();
+        let report = report.map_err(|error| {
+            Failure::Failed(format!("there is no place for their results in {}: {error}", env::temp_dir().display()))
+        })?;
+        if let Some(report) = &report {
+            report.load_plugin(&mut command);
+        }
         let (group, output) = Group::start(command)
             .map_err(|error| Failure::Failed(format!("{program} could not be started: {error}")))?;
         tell(send, Event::DebugStarted { pid: Some(group.id()) });
@@ -41,7 +54,13 @@ impl TestRun {
         let thread = thread::spawn(move || {
             let (output_send, output_is_over) = (send.clone(), Arc::clone(&is_over));
             let reader = thread::spawn(move || pass_on(output, &output_send, &output_is_over));
+            let (is_running, end) = mpsc::channel();
+            let report_send = send.clone();
+            let results = report.map(|report| thread::spawn(move || follow(report, &report_send, &end)));
             let exit = wait_for_end(group, &is_stopped);
+            drop(is_running);
+            // It fails only if the thread has panicked. Then the end of the report is missing, and the window says so.
+            let _ = results.map(JoinHandle::join);
             // A program that has left the group can hold the output open for ever.
             let start = wait_until(LAST_WORDS, || reader.is_finished()).then(|| reader.join());
             if let (Some(python), Some(Ok(start))) = (python, start)
@@ -120,6 +139,24 @@ fn wait_for_end(mut group: Group, is_stopped: &AtomicBool) -> Option<i32> {
     }
     group.end();
     None
+}
+
+/// Sends what becomes of the tests, until they have ended and nothing more is written.
+fn follow(mut report: TestReport, send: &SyncSender<ToUi>, end: &Receiver<()>) {
+    loop {
+        // Before reading, or what was written in between would be missed.
+        let is_over = end.recv_timeout(PAUSE) == Err(RecvTimeoutError::Disconnected);
+        loop {
+            let news = report.news();
+            if news.is_empty() {
+                break;
+            }
+            tell(send, Event::Tests(news));
+        }
+        if is_over {
+            return;
+        }
+    }
 }
 
 /// Sends what is printed until the end of it, and nothing after the end was told. Returns the first piece.

@@ -316,6 +316,7 @@ fn on_mac(key: &str) -> String {
         "ctrl-f4" => "cmd-w".into(),
         "alt-insert" => "cmd-n".into(),
         "alt-1" => "cmd-1".into(),
+        "alt-4" => "cmd-4".into(),
         "alt-5" => "cmd-5".into(),
         "alt-6" => "cmd-6".into(),
         "alt-0" => "cmd-0".into(),

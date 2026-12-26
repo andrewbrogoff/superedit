@@ -21,6 +21,7 @@ mod language;
 mod save;
 #[cfg(unix)]
 pub mod terminal;
+mod test_report;
 mod test_run;
 mod tools;
 mod walk;

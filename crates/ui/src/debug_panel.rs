@@ -13,23 +13,22 @@ use crate::keys::{
 };
 use crate::paused::Row;
 use crate::printout::Printout;
-use crate::test_run::TestRun;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    Action, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, Pixels, Render, Role,
-    ScrollStrategy, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black,
+    Action, App, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, Pixels, Render,
+    Role, ScrollStrategy, Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black,
     uniform_list,
 };
 use protocol::Step;
 use std::ops::Range;
 
 /// In a window this wide, there is room for the output beside everything else.
-const WIDE: Pixels = px(900.0);
+pub(crate) const WIDE: Pixels = px(900.0);
 /// A line of the output, and the space above it.
 const LEAST_OUTPUT: Pixels = px(26.0);
 
-const LINE: Pixels = px(24.0);
+pub(crate) const LINE: Pixels = px(24.0);
 const INDENT: f32 = 14.0;
 
 /// A row shows this many characters of a value. If there are more than `SHORT`, the mouse shows the rest, up to `MOST_IN_HINT`.
@@ -51,14 +50,19 @@ pub(crate) struct DebugPanel {
 }
 
 pub(crate) struct List {
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     pub scroll: UniformListScrollHandle,
+}
+
+impl List {
+    pub fn new(cx: &App) -> Self {
+        Self { focus: cx.focus_handle().tab_stop(true), scroll: UniformListScrollHandle::new() }
+    }
 }
 
 impl DebugPanel {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
-        let list = || List { focus: cx.focus_handle().tab_stop(true), scroll: UniformListScrollHandle::new() };
-        let (stack, variables) = (list(), list());
+        let (stack, variables) = (List::new(cx), List::new(cx));
         Self {
             is_shown: false,
             focus: cx.focus_handle(),
@@ -85,17 +89,27 @@ impl Workspace {
         }
     }
 
-    /// Must be called when the output is not drawn. It then does not see that the mouse button is released.
-    pub(crate) fn end_selecting(&self, cx: &mut Context<Self>) {
-        let editor = self.debug_panel.printout.read(cx).editor.clone();
-        editor.update(cx, |editor, _| editor.drag = None);
+    /// The output that is on the screen, if there is one.
+    pub(crate) fn drawn_printout(&self) -> Option<&Entity<Printout>> {
+        if self.output.is_some() {
+            return None;
+        }
+        let debugger = self.debug_panel.is_shown.then_some(&self.debug_panel.printout);
+        debugger.or(self.test_panel.is_shown.then(|| self.test_panel.shown_printout()))
     }
 
-    /// There is one place below the text.
+    pub(crate) fn printouts(&self) -> [&Entity<Printout>; 3] {
+        [&self.debug_panel.printout, &self.test_panel.output, &self.test_panel.message]
+    }
+
+    /// Where the news of what was started last goes to.
+    pub(crate) fn current_output(&self) -> &Entity<Printout> {
+        if self.debugger.is_testing { &self.test_panel.output } else { &self.debug_panel.printout }
+    }
+
     pub(crate) fn show_debug_panel(&mut self, cx: &mut Context<Self>) {
+        self.clear_place_below();
         self.debug_panel.is_shown = true;
-        self.problems.is_shown = false;
-        self.output = None;
         cx.notify();
     }
 
@@ -206,7 +220,7 @@ impl Workspace {
         let has_output = is_wide || !has_lists;
         self.keep_keyboard(has_lists, has_output, window, cx);
         if !has_output {
-            self.end_selecting(cx);
+            end_selecting(&self.debug_panel.printout, cx);
         }
         let border = rgb(theme(cx).border);
         let lists = div().flex_1().flex().when(has_lists, |lists| {
@@ -219,15 +233,11 @@ impl Workspace {
             let stack = stack.border_color(border).child(self.render_stack(cx));
             lists.child(stack).child(self.render_variables(cx))
         });
-        let printed = div().flex_1().min_h(LEAST_OUTPUT).child(self.debug_panel.printout.clone());
-        let bar = self.render_find(true, window, cx);
-        let is_searched = bar.is_some();
-        let printout = div().h_full().min_w_0().flex().flex_col().children(bar).child(printed);
-        let printout = printout.on_action(cx.listener(Self::leave_find));
+        let (printout, is_searched) = self.render_printout(&self.debug_panel.printout, window, cx);
         let printout =
             if has_lists { printout.w(gpui::relative(0.36)).flex_none().border_l_1() } else { printout.flex_1() };
         let lists = lists.when(has_output, |lists| lists.child(printout.border_color(border)));
-        let content = div().flex_1().flex().flex_col().child(self.render_notes(cx)).child(lists);
+        let content = div().flex_1().flex().flex_col().child(render_notes(self.debug_notes(cx))).child(lists);
         let other = if has_lists { "Show output" } else { "Show variables" };
         let toggle = (is_paused && !is_wide).then(|| {
             button("output or variables", other, cx).on_click(cx.listener(|workspace, _, _, cx| {
@@ -244,25 +254,37 @@ impl Workspace {
             .on_action(cx.listener(Self::leave_debug_panel))
     }
 
+    /// What a program has printed, below the bar that finds something in it. Returns whether that bar is there.
+    pub(crate) fn render_printout(
+        &self,
+        printout: &Entity<Printout>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, bool) {
+        let printed = div().flex_1().min_h(LEAST_OUTPUT).child(printout.clone());
+        let bar = self.render_find(true, window, cx);
+        let is_searched = bar.is_some();
+        let printout = div().h_full().min_w_0().flex().flex_col().children(bar).child(printed);
+        (printout.on_action(cx.listener(Self::leave_find)), is_searched)
+    }
+
     fn render_debug_title(&self, cx: &mut Context<Self>) -> Div {
         let why = &self.paused.shown.why;
-        let why = if why.is_empty() { self.debugger.doing() } else { why.clone() };
+        let why = match why.is_empty() {
+            true if self.debugger.is_testing => String::new(), // Nobody knows any more what the last program did.
+            true => self.debugger.doing(),
+            false => why.clone(),
+        };
         let why = div().debug_selector(|| format!("why:{why}")).min_w_0().truncate().child(why);
-        // Tests run without a debugger, so nothing can be stepped through.
-        let has_steps = self.debugger.tests.is_none();
-        let title = if has_steps { "Debug" } else { "Tests" };
-        let title = div().debug_selector(|| format!("lower title:{title}")).child(title);
+        let title = div().debug_selector(|| "lower title:Debug".into()).child("Debug");
         let title = title.font_weight(FontWeight::SEMIBOLD);
-        let steps = has_steps.then(|| {
-            [
-                self.step_button("resume", "Resume", &Resume, RESUME, Step::Continue, cx),
-                self.step_button("over", "Step over", &StepOver, STEP_OVER, Step::Over, cx),
-                self.step_button("into", "Step into", &StepInto, STEP_INTO, Step::Into, cx),
-                self.step_button("out", "Step out", &StepOut, STEP_OUT, Step::Out, cx),
-            ]
-        });
-        let buttons =
-            div().flex_none().flex().children(steps.into_iter().flatten()).child(self.stop_button("stop in panel", cx));
+        let steps = [
+            self.step_button("resume", "Resume", &Resume, RESUME, Step::Continue, cx),
+            self.step_button("over", "Step over", &StepOver, STEP_OVER, Step::Over, cx),
+            self.step_button("into", "Step into", &StepInto, STEP_INTO, Step::Into, cx),
+            self.step_button("out", "Step out", &StepOut, STEP_OUT, Step::Out, cx),
+        ];
+        let buttons = div().flex_none().flex().children(steps).child(self.stop_button("stop in panel", cx));
         div().min_w_0().flex().items_center().gap_3().child(title).child(buttons).child(why)
     }
 
@@ -283,10 +305,9 @@ impl Workspace {
             .on_click(cx.listener(move |workspace, _, _, cx| workspace.step(step, cx)))
     }
 
-    /// What the user has to know about the stop or the tests, each in a line of its own. An error can be long.
-    fn render_notes(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// What the user has to know about the stop.
+    fn debug_notes(&self, cx: &App) -> Vec<String> {
         let mut notes = self.paused.shown.notes.clone();
-        notes.extend(self.debugger.tests.iter().flat_map(TestRun::notes));
         let is_other = |editor: &&Entity<Editor>| {
             let editor = editor.read(cx);
             editor.is_code() && editor.has_changed_since_start()
@@ -296,16 +317,7 @@ impl Workspace {
         if !changed.is_empty() {
             notes.push(format!("Changed since the start, so lines may be wrong: {}", changed.join(", ")));
         }
-        let note = |note: String| div().debug_selector(|| format!("note:{note}")).pb_1().child(note);
-        div()
-            .id("notes")
-            .debug_selector(|| "notes".into())
-            .flex_none()
-            // Three notes, and one of them can take two rows.
-            .max_h(px(100.0))
-            .overflow_y_scroll()
-            .px(px(18.0))
-            .children(notes.into_iter().map(note))
+        notes
     }
 
     fn render_stack(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -333,7 +345,7 @@ impl Workspace {
             .on_action(cx.listener(Self::copy_variable))
     }
 
-    fn render_list(
+    pub(crate) fn render_list(
         &self,
         id: &'static str,
         name: &'static str,
@@ -436,8 +448,27 @@ impl Workspace {
     }
 }
 
-/// What the lines of both lists have in common.
-fn line(id: ElementId, is_chosen: bool, has_keyboard: bool, cx: &gpui::App) -> Stateful<Div> {
+/// Must be called for each output that is not drawn. It then does not see that the mouse button is released.
+pub(crate) fn end_selecting(printout: &Entity<Printout>, cx: &mut App) {
+    printout.read(cx).editor.clone().update(cx, |editor, _| editor.drag = None);
+}
+
+/// Each note gets a line of its own. An error can be long.
+pub(crate) fn render_notes(notes: Vec<String>) -> Stateful<Div> {
+    let note = |note: String| div().debug_selector(|| format!("note:{note}")).pb_1().child(note);
+    div()
+        .id("notes")
+        .debug_selector(|| "notes".into())
+        .flex_none()
+        // Three notes, and one of them can take two rows.
+        .max_h(px(100.0))
+        .overflow_y_scroll()
+        .px(px(18.0))
+        .children(notes.into_iter().map(note))
+}
+
+/// What the lines of all these lists have in common.
+pub(crate) fn line(id: ElementId, is_chosen: bool, has_keyboard: bool, cx: &gpui::App) -> Stateful<Div> {
     choosable(div().id(id), is_chosen, cx)
         .w_full()
         .h(LINE)

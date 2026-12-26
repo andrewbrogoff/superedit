@@ -74,8 +74,8 @@ fn a_screen_reader_hears_the_name_of_every_button() {
             "Mode: System",
             "New file",
             "Problems",
-            "Run all tests",
             "Stop",
+            "Tests",
             "Theme: Slate",
             "Trust…",
             "What to debug: Choose a program"

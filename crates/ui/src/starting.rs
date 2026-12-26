@@ -10,8 +10,8 @@ use crate::document::{Document, name_of};
 use crate::editor::{Editor, LastEdit};
 use crate::font::with_keycaps;
 use crate::highlight::Language;
-use crate::icon::{START, STOP, TESTS, icon};
-use crate::keys::{RunAllTests, StartDebugging, StopDebugging};
+use crate::icon::{START, STOP, icon};
+use crate::keys::{StartDebugging, StopDebugging};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{Context, Div, Entity, PathPromptOptions, Pixels, Window, div, prelude::*, px, rgb};
@@ -123,7 +123,7 @@ impl Workspace {
     fn start(&mut self, program: String, window: &mut Window, cx: &mut Context<Self>) {
         let choose = move |workspace: &mut Self| {
             workspace.debugger.last = Some(program);
-            workspace.debugger.tests = None;
+            workspace.debugger.is_testing = false;
         };
         self.start_chosen(choose, window, cx);
     }
@@ -139,7 +139,7 @@ impl Workspace {
             choose(self);
             return self.save_and_start(window, cx);
         }
-        let question = match (&self.debugger.tests, &self.debugger.last) {
+        let question = match (self.debugger.current_tests(), &self.debugger.last) {
             (None, Some(program)) => format!("{} is still being debugged.", self.path_inside(program)),
             _ => "The tests are still running.".into(),
         };
@@ -156,7 +156,7 @@ impl Workspace {
 
     fn save_and_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Even if nothing starts, or what the last one printed would look like the output of this one.
-        self.debug_panel.printout.update(cx, |printout, cx| printout.clear(cx));
+        self.current_output().update(cx, |printout, cx| printout.clear(cx));
         if self.backend.outbox.is_none() {
             return self.not_started(": the backend ended", cx);
         }
@@ -179,7 +179,7 @@ impl Workspace {
 
     /// Whether the user wants to run the tests without some of the unsaved texts.
     fn leaves_out_some(&self) -> bool {
-        self.debugger.tests.as_ref().is_some_and(|tests| !tests.left_out.is_empty())
+        self.debugger.current_tests().is_some_and(|tests| !tests.left_out.is_empty())
     }
 
     /// Must be called after each save, and after each file that was read. Goes on once all are done.
@@ -203,7 +203,7 @@ impl Workspace {
             return;
         }
         let program = self.debugger.last.clone().unwrap_or_default();
-        let is_built = self.debugger.tests.is_none() && !is_script(&program);
+        let is_built = !self.debugger.is_testing && !is_script(&program);
         let source = self.front_path(cx).filter(|path| is_built && is_source_of_built(path));
         let Some(source) = source else { return self.launch(cx) };
         let paths = (program.clone(), source.clone());
@@ -238,8 +238,12 @@ impl Workspace {
     /// Asks the backend to start the program or the tests.
     fn launch(&mut self, cx: &mut Context<Self>) {
         self.debugger.state = State::Starting;
-        self.show_debug_panel(cx);
-        let is_debugged = self.debugger.tests.is_none();
+        let is_debugged = !self.debugger.is_testing;
+        if is_debugged {
+            self.show_debug_panel(cx)
+        } else {
+            self.show_test_panel(cx)
+        }
         let mut files = HashMap::new();
         for editor in &self.editors {
             editor.update(cx, |editor, _| {
@@ -250,15 +254,18 @@ impl Workspace {
             });
         }
         files.extend(self.closed_breakpoints.iter().map(|(path, closed)| (path.clone(), closed.stamp)));
-        self.debugger.started = Started { files, at: SystemTime::now() };
-        let request = match &self.debugger.tests {
-            Some(tests) => DebugRequest::RunTests(tests.runner),
-            None => DebugRequest::Launch(Launch {
+        let started = Started { files, at: SystemTime::now() };
+        let request = if let Some(tests) = self.debugger.tests.as_mut().filter(|_| !is_debugged) {
+            tests.files = started;
+            DebugRequest::RunTests(tests.runner)
+        } else {
+            self.debugger.started = started;
+            DebugRequest::Launch(Launch {
                 program: self.debugger.last.clone().unwrap_or_default(),
                 args: Vec::new(),
                 cwd: self.tree.root.clone(),
                 breakpoints: self.all_breakpoints(cx),
-            }),
+            })
         };
         self.ask_debugger(request, DebugAsk::Launch { run: self.debugger.run }, cx);
         self.look_at_new_tests(cx);
@@ -314,7 +321,7 @@ impl Workspace {
     }
 
     pub(crate) fn not_started(&mut self, why: &str, cx: &mut Context<Self>) {
-        let what = match (&self.debugger.tests, &self.debugger.last) {
+        let what = match (self.debugger.current_tests(), &self.debugger.last) {
             (None, Some(program)) => format!("{} was", self.path_inside(program)),
             _ => "The tests were".into(),
         };
@@ -364,17 +371,12 @@ impl Workspace {
             .size(px(24.0))
             .rounded_md()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.start_debugging(&StartDebugging, window, cx)));
-        let run_tests = icon(TESTS, ICON, theme.accent);
-        let run_tests = sign_button("tests", "Run all tests", Some(&RunAllTests), run_tests, false, cx)
-            .size(px(24.0))
-            .rounded_md()
-            .on_click(cx.listener(|workspace, _, window, cx| workspace.run_all_tests(&RunAllTests, window, cx)));
         // For the short time of a step, this would only flicker.
         let doing = if self.looks_paused() { "Paused".into() } else { self.debugger.doing() };
-        let doing = if self.debugger.tests.is_some() { format!("Tests: {doing}") } else { doing };
+        let doing = if self.debugger.is_testing { format!("Tests: {doing}") } else { doing };
         let doing = div().debug_selector(|| format!("program is:{doing}")).min_w_0().truncate().child(doing);
         // If there is little room, this gives way before the name of the program. But the names give way to the result of tests.
-        let is_result = self.debugger.tests.is_some();
+        let is_result = self.debugger.is_testing;
         let doing = doing.flex_shrink(if is_result { LAST } else { 100.0 });
         let row = div()
             .flex_auto()
@@ -388,7 +390,6 @@ impl Workspace {
             .child(doing)
             .child(choose)
             .child(start)
-            .child(run_tests)
             .child(self.stop_button("stop", cx))
     }
 
