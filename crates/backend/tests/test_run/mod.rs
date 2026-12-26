@@ -209,10 +209,12 @@ fn node_options() {
         if !help.contains(flag.split('=').next().unwrap()) {
             continue;
         }
+        let mut command = vec!["node", flag];
         if flag.contains("isolation") {
             write(&project, &[("helper.test.cjs", "console.log('helper')")]);
+            command.extend(["--experimental-test-coverage", "--test-coverage-lines=90"]);
         }
-        home.set_tools(&json!({"node": ["node", flag]}));
+        home.set_tools(&json!({"node": command}));
         let (child, mut interface) = crate::start(home.command().env_remove("NODE_OPTIONS"));
         interface.open(&project, true);
         start(&mut interface, TestRunner::Node);

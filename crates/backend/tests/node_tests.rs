@@ -261,7 +261,9 @@ fn silent_files_are_named_and_an_interrupted_case_blocks_confirmation() {
         });
         t('bad', () => { throw Error(); });
     }"#;
-    fs::write(&file, code).unwrap();
+    // Node names the module when the test begins and the importing file when the worker exits.
+    fs::write(folder.join("cases.cjs"), code).unwrap();
+    fs::write(&file, "require('./cases.cjs')").unwrap();
     let (results, _, complete) = collect(&mut interface, 0);
     assert!(results.iter().any(|case| case.name == "good"));
     assert!(!complete);

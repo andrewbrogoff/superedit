@@ -39,7 +39,7 @@ module.exports = async function* report(source) {
     const flags = [process.env.NODE_OPTIONS, ...process.execArgv].join(' ').replaceAll('_', '-');
     const shared = /(?:^|\s)--(?:experimental-)?test-isolation[= ]none(?:\s|$)/.test(flags);
     const names = [];
-    const begun = new Set();
+    let unfinished = 0;
     const messages = new Map();
     let room = 1 << 20;
     let passed = 0, failed = 0, skipped = 0, todo = 0;
@@ -66,13 +66,17 @@ module.exports = async function* report(source) {
         if (!['test:dequeue', 'test:start', 'test:pass', 'test:fail'].includes(type)) return;
         const file = data.nesting === 0 && resolve(data.name) === group &&
             (!data.file || data.line === 1 && data.column === 1 || data.details?.error?.failureType === 'hookFailed');
-        if (!file && (type === 'test:dequeue' || type === 'test:start')) begun.add(group);
         if (type === 'test:start') {
             names.length = data.nesting;
             names.push(shorten(data.name, 1000));
             return;
         }
-        if (type === 'test:dequeue') return;
+        // A test can start in an imported module. The file pass Node invents on exit names the importer.
+        if (type === 'test:dequeue') {
+            if (!file) unfinished++;
+            return;
+        }
+        if (!file) unfinished--;
         const { error, duration_ms } = data.details;
         const suite = data.details.type === 'suite';
         if (suite && (!error || error.failureType === 'subtestsFailed')) return;
@@ -81,8 +85,7 @@ module.exports = async function* report(source) {
         let outcome;
         let message = explanation(error);
         if (file && type === 'test:pass') {
-            // A file pass cannot stand in for a case that began but never finished.
-            if (!begun.has(group)) filePasses++;
+            filePasses++;
             outcome = 'NoTests';
             message = 'No test was reported. The file may have none, or it ended early.';
         } else if (file) {
@@ -134,6 +137,7 @@ module.exports = async function* report(source) {
     }
 
     if (stopped || !total?.counts) return; // An incomplete report can never confirm a run.
+    if (unfinished > 0) return; // Node can count a whole file as passed despite an interrupted case.
     const counts = total.counts;
     const reported = passed + failed + skipped + todo;
     // With no workers there are no file summaries. Only the final summary can confirm these cases.
