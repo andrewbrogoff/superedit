@@ -164,17 +164,8 @@ fn colours(style: Style, is_shape: bool, cx: &App) -> (u32, u32) {
 
 /// The rows as plain text, for a screen reader.
 pub(super) fn text_of(picture: &Picture) -> String {
-    let mut text = String::new();
-    for runs in &picture.rows {
-        let mut end = 0;
-        for run in runs {
-            text += &" ".repeat(run.column - end);
-            text += &run.text;
-            end = run.column + width(run);
-        }
-        text.push('\n');
-    }
-    text.trim_end().into()
+    let rows = picture.rows.iter().map(|runs| runs.iter().map(|run| run.text.as_str()).collect::<String>());
+    rows.collect::<Vec<_>>().join("\n").trim_end().into()
 }
 
 /// How many cells a run fills.

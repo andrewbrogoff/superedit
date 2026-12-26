@@ -795,6 +795,7 @@ fn icons_are_painted_on_their_buttons() {
         "button:Changes",
         "button:Debug panel",
         "button:Problems",
+        "button:Terminal",
         "arrow:src",
         "button:New file",
         "button:Debug",

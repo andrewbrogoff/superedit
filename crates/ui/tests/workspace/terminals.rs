@@ -443,9 +443,10 @@ fn a_screen_reader_hears_the_name_and_the_text() {
     let (mut story, _) = Story::with_shell();
     story.screen.click("button:New terminal");
     let id = story.answer(started());
+    story.screen.fields(); // From now on, a screen reader is there.
     story.say(Event::TerminalOutput { id, bytes: "$ ls\r\n名前  \x1b[31mred\x1b[9Cend\x1b[0m".into() });
     let expected = ["Terminal", "Terminal, bash 2", "$ ls\n名前  red         end"].map(String::from);
-    story.until("the text", |story| story.screen.fields().contains(&expected));
+    story.until("the window draws the text by itself", |story| story.screen.drawn_fields().contains(&expected));
 }
 
 /// While it is hidden, one picture waits that soon is old. Nobody may see that one, neither in a panel that opens nor in a tab.
@@ -535,7 +536,7 @@ impl Cells {
     fn new(picture: &Picture, start: Point<Pixels>) -> Self {
         let room = Bounds::new(point(px(0.0), px(0.0)), size(px(2000.0), CELL.height * 4.0));
         let is_inside = |place: Point<Pixels>| room.contains(&(place + point(px(0.1), px(0.1))));
-        let glyphs = picture.glyphs.iter().cloned().map(|glyph| Glyph { place: glyph.place - start, ..glyph });
+        let glyphs = picture.glyphs.iter().map(|glyph| Glyph { place: glyph.place - start, ..glyph.clone() });
         let boxes = picture.places.iter().map(|(place, colour)| (*place - start, number(*colour), colour.a));
         let corners = picture.corners.iter().map(|corner| *corner - start);
         Self {
