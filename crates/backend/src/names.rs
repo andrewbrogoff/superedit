@@ -9,13 +9,22 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
     let root = root.ok_or_else(|| Failure::Failed("Open a folder first".into()))?;
     let place = |path: &str, create| Place::new(root, Path::new(path), create).map_err(|error| failed(path, error));
     match request {
-        Request::Create { path, folder } => place(&path, true)?.create(folder).map_err(|error| failed(&path, error))?,
+        Request::Create { path, folder } => {
+            place(&path, true)?.create(folder).map_err(|error| failed(&path, error))?;
+        }
         Request::Move { from, to } => {
             let old = place(&from, false)?;
             if from != to && Path::new(&to).starts_with(&from) {
                 return Err(Failure::Failed(format!("{from} cannot be moved into itself")));
             }
             let new = place(&to, false)?;
+            if Path::new(&from).parent() != Path::new(&to).parent()
+                && old.is_relative_link().map_err(|error| failed(&from, error))?
+            {
+                return Err(Failure::Failed(format!(
+                    "{from} is a relative link. Moving it to another folder could make it point to another file."
+                )));
+            }
             moving(old.identity().map_err(|error| failed(&from, error))?);
             old.rename(&new).map_err(|error| failed(&to, error))?;
         }
@@ -62,14 +71,18 @@ impl Place {
         Ok(Self { parent, name: relative.file_name().unwrap().into() })
     }
 
-    fn create(&self, folder: bool) -> io::Result<()> {
+    fn create(&self, folder: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
         if folder {
             fs::mkdirat(&self.parent, &self.name, Mode::from_raw_mode(0o777))?;
-        } else {
-            let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
-            fs::openat(&self.parent, &self.name, flags, Mode::from_raw_mode(0o666))?;
+            return Ok(None);
         }
-        Ok(())
+        let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
+        Ok(Some(fs::openat(&self.parent, &self.name, flags, Mode::from_raw_mode(0o666))?))
+    }
+
+    fn is_relative_link(&self) -> io::Result<bool> {
+        Ok(fs::FileType::from_raw_mode(self.stat()?.st_mode).is_symlink()
+            && !fs::readlinkat(&self.parent, &self.name, Vec::new())?.as_bytes().starts_with(b"/"))
     }
 
     fn stat(&self) -> rustix::io::Result<fs::Stat> {
@@ -118,26 +131,31 @@ impl Place {
         Ok(())
     }
 
-    // Some network disks have no exclusive rename. A link creates a second name without replacing anything.
+    // Some network disks have no exclusive rename. Reserve the name first, then move the source in one operation.
     fn rename_without_exclusive(&self, new: &Self) -> io::Result<()> {
-        match new.stat() {
-            Ok(_) => return self.change_case(new),
-            Err(rustix::io::Errno::NOENT) => (),
-            Err(error) => return Err(error.into()),
+        let folder = fs::FileType::from_raw_mode(self.stat()?.st_mode).is_dir();
+        // Close it before the rename. SSHFS may rename an open file even to remove it.
+        let reserved = match new.create(folder) {
+            Ok(Some(file)) => fs::fstat(file)?,
+            Ok(None) => new.stat()?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return self.change_case(new),
+            Err(error) => return Err(error),
+        };
+        let untouched = || {
+            new.stat().is_ok_and(|now| {
+                (now.st_dev, now.st_ino) == (reserved.st_dev, reserved.st_ino) && (folder || now.st_size == 0)
+            })
+        };
+        if !untouched() {
+            return Err(rustix::io::Errno::EXIST.into());
         }
-        let old = self.stat()?;
-        if fs::FileType::from_raw_mode(old.st_mode).is_dir() {
-            // A concurrent creator could lose an empty folder. A file or a nonempty folder cannot be replaced.
-            return Ok(fs::renameat(&self.parent, &self.name, &new.parent, &new.name)?);
+        if fs::renameat(&self.parent, &self.name, &new.parent, &new.name).is_err() {
+            if untouched() {
+                let flags = if folder { AtFlags::REMOVEDIR } else { AtFlags::empty() };
+                fs::unlinkat(&new.parent, &new.name, flags)?;
+            }
+            return Err(io::Error::other("This disk cannot rename a file without the risk of replacing another one."));
         }
-        fs::linkat(&self.parent, &self.name, &new.parent, &new.name, AtFlags::empty()).map_err(|_| {
-            io::Error::other("This disk cannot rename a file without the risk of replacing another one.")
-        })?;
-        let now = self.stat()?;
-        if (now.st_dev, now.st_ino) != (old.st_dev, old.st_ino) {
-            return Err(io::Error::other("the original file changed while it was being renamed"));
-        }
-        fs::unlinkat(&self.parent, &self.name, AtFlags::empty())?;
         Ok(())
     }
 }
@@ -196,6 +214,11 @@ impl Place {
 
     fn create(&self, folder: bool) -> io::Result<()> {
         if folder { std::fs::create_dir(&self.path) } else { std::fs::File::create_new(&self.path).map(drop) }
+    }
+
+    fn is_relative_link(&self) -> io::Result<bool> {
+        let path = Path::new(&self.path);
+        Ok(path.symlink_metadata()?.is_symlink() && path.read_link()?.is_relative())
     }
 
     fn identity(&self) -> io::Result<String> {

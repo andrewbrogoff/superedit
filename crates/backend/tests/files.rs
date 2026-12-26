@@ -637,3 +637,47 @@ fn naming_on_unix_allows_its_own_names() {
     assert_eq!(backend.ask(Request::Create { path: from.clone(), folder: false }), Ok(Response::Done));
     assert_eq!(backend.ask(Request::Move { from, to }), Ok(Response::Done));
 }
+
+/// Also run with the parent of this project on SSHFS with hard links disabled.
+#[test]
+fn renaming_does_not_need_hard_links_or_replace_an_existing_name() {
+    let root = empty_folder("rename disk/project");
+    let (mut backend, end) = Interface::with_backend();
+    backend.open(&root, false);
+    let name = |name: &str| text_of(&root.join(name));
+    let rename = |from: &str, to: &str| Request::Move { from: name(from), to: name(to) };
+    fs::create_dir(name("source")).unwrap();
+    fs::create_dir(name("taken")).unwrap();
+    fs::write(name("source/file"), "text").unwrap();
+    fs::write(name("file"), "other").unwrap();
+    assert!(backend.ask(rename("source", "taken")).is_err());
+    assert!(backend.ask(rename("source/file", "file")).is_err());
+    assert_eq!(backend.ask(rename("source", "folder")), Ok(Response::Done));
+    assert_eq!(backend.ask(rename("folder/file", "moved")), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(name("moved")).unwrap(), "text");
+    assert_eq!(fs::read_to_string(name("file")).unwrap(), "other");
+    assert_eq!(names_in(&root), ["file", "folder", "moved", "taken"]);
+    assert!(names_in(&root.join("folder")).is_empty());
+    backend.end(end);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_link_can_change_its_name_but_not_its_folder() {
+    let root = empty_folder("relative link");
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    let name = |name: &str| text_of(&root.join(name));
+    let rename = |from: &str, to: &str| Request::Move { from: name(from), to: name(to) };
+    fs::create_dir(name("sub")).unwrap();
+    fs::write(name("target"), "one").unwrap();
+    fs::write(name("sub/target"), "two").unwrap();
+    std::os::unix::fs::symlink("target", name("link")).unwrap();
+    assert_eq!(backend.ask(rename("link", "same")), Ok(Response::Done));
+    assert!(is_failure_about(&backend.ask(rename("same", "sub/link")), "relative link"));
+    assert_eq!(fs::read_to_string(name("same")).unwrap(), "one");
+    assert!(!Path::new(&name("sub/link")).exists());
+    std::os::unix::fs::symlink(name("target"), name("absolute")).unwrap();
+    assert_eq!(backend.ask(rename("absolute", "sub/absolute")), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(name("sub/absolute")).unwrap(), "one");
+}
