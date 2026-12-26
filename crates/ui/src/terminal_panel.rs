@@ -429,6 +429,8 @@ impl Workspace {
             .text_color(rgb(if is_active { theme.text } else { theme.faint_text }))
             .child(label)
             .child(close)
+            // It shows what is chosen with the left button. Another one would only leave the keyboard on it.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 if let Some(index) = workspace.terminals.tabs.iter().position(|tab| tab.id == id) {
                     workspace.show_terminal(index, window, cx);

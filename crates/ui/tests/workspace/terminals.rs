@@ -461,15 +461,17 @@ fn the_keys_of_the_panels_work_in_a_terminal_and_the_panels_share_a_place() {
     assert_eq!(story.typed(id), "x");
 }
 
+fn click_with(button: MouseButton, screen: &mut Screen, name: &str) {
+    let place = screen.place(name).unwrap();
+    screen.cx.simulate_mouse_down(place, button, Modifiers::none());
+    screen.cx.simulate_mouse_up(place, button, Modifiers::none());
+}
+
 #[test]
 fn a_click_beside_the_tabs_leaves_the_keyboard_where_it_is() {
     let (mut story, id) = Story::with_shell();
     for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
-        let click = |screen: &mut Screen, name: &str| {
-            let place = screen.place(name).unwrap();
-            screen.cx.simulate_mouse_down(place, button, Modifiers::none());
-            screen.cx.simulate_mouse_up(place, button, Modifiers::none());
-        };
+        let click = |screen: &mut Screen, name: &str| click_with(button, screen, name);
         click(&mut story.screen, &format!("terminal folder:{FOLDER}"));
         story.screen.type_text("1").click("tab:a");
         click(&mut story.screen, &format!("terminal folder:{FOLDER}"));
@@ -478,6 +480,19 @@ fn a_click_beside_the_tabs_leaves_the_keyboard_where_it_is() {
         story.screen.type_text("3");
     }
     assert_eq!((story.typed(id), story.screen.text()), ("131313".into(), format!("222{TEXT}")));
+}
+
+/// Otherwise Enter would press the × on which the keyboard was left, and end what runs in the terminal.
+#[test]
+fn only_the_left_mouse_button_uses_a_tab_and_what_is_beside_it() {
+    for name in ["terminal front:bash", "button:Close bash", "button:New terminal"] {
+        for button in [MouseButton::Right, MouseButton::Middle] {
+            let (mut story, id) = Story::with_shell();
+            click_with(button, &mut story.screen, name);
+            story.screen.type_text("ls").press("enter");
+            assert_eq!((story.typed(id).as_str(), story.fake.terminals().len()), ("ls\r", 1), "{name} {button:?}");
+        }
+    }
 }
 
 /// On a Mac, Cmd never belongs to a program, so there the shortcut of the documents can close a terminal too.
