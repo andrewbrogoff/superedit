@@ -63,7 +63,7 @@ What the owner noted comes first. Then, unless those notes say otherwise:
 | --- | --- |
 | Git | Push, pull without a merge, branches, staging single lines, undoing one change from the margin or a whole file, changing the last commit |
 | Debugger | Arguments for the program, evaluating an expression, also the value of a variable under the mouse, running without the debugger, running to the caret, pausing, a list of all breakpoints, attaching to a program, which keeps running when superedit or its backend ends |
-| Language | Quick fixes, also those of Ruff, hints for parameters, completion and checks for HTML and CSS, the colours of scripts and styles in a page. Indentation from `.editorconfig` |
+| Language | Types in plain JavaScript are checked in every project. Today TypeScript finds nothing wrong with `Math.flor(1)` unless a `jsconfig.json` with `checkJs` asks for it. Quick fixes, also those of Ruff, hints for parameters, completion and checks for HTML and CSS, the colours of scripts and styles in a page. Indentation from `.editorconfig` |
 | Window | A start screen with the recent folders, "Open", "Clone" and "New", from which nothing in a folder runs. One list of the programs that superedit has started and the addresses it has contacted. A list of all commands, which also fills the menu on macOS. A scrollbar with marks for problems and changes. Split panes, and one small page of settings once there are enough to need it |
 | Access | Everything by keyboard. A screen reader reads the line of the caret, the tree, the tabs and the questions, tried on Linux and Windows. Nobody on the project has a Mac, so there it stays untried |
 | Release | The final name, at the latest now. Installers, an icon, a short guide for users with the known limits, a page that says which tools are missing and how to get them. Tools that work in the user's terminal are also found when macOS starts superedit from the Finder or the Dock. GitHub's attestations prove which code each file was built from. At the first start, superedit asks whether it may look for new versions and tell the user. An update is tested with unsaved text |
@@ -118,10 +118,12 @@ Each phase gets its own design, agreed by the council, before anything of it is 
 
 | Phase | What it brings | Done when | First |
 | --- | --- | --- | --- |
-| 3 Shows its evidence | One list of findings from all checkers, sanitizers and Miri. Whether tests notice mistakes that are planted in the changed code. A place to review the work of an agent, and to undo a whole session of one. `superedit check` for CI | For one real change, the window and the command say the same: what ran, what failed, what is out of date and what nobody checked | "Check my changes" for Rust, with `cargo mutants` on our own repository |
+| 3 Shows its evidence | One list of findings from all checkers, sanitizers and Miri. Where Python and JavaScript code has no known type, so that nothing was checked there. Whether tests notice mistakes that are planted in the changed code. A place to review the work of an agent, and to undo a whole session of one. `superedit check` for CI | For one real change, the window and the command say the same: what ran, what failed, what is out of date and what nobody checked | "Check my changes" for Rust, with `cargo mutants` on our own repository |
 | 4 Safe by default | What in a folder wants to run, scanning for known holes, leaked keys and bad packages, secrets in the system's keychain, limits for agents | The limits are enforced by the operating system and tested on all three | Whether that can be done on each system |
-| 5 Understands everything | The index across languages: Python to JavaScript types, HTML, CSS and scripts. Web requests, fuzzing, debugging backwards | Renaming a field in Python changes the JavaScript that reads it | The [prototype](spec.md) with FastAPI. If it finds no real mistakes, or reports too many that are none, the idea gets smaller |
+| 5 Finds deeper bugs | Fuzzing from the window: a tool feeds a function random input until something breaks. Debugging backwards. Web requests: send one, change it, send it again. Simple links between class names and IDs in HTML, CSS and JavaScript, to go from one to the other, at first without automatic renaming | The user picks "Fuzz this" on a function in Rust and in C++ in which a mistake was planted. The mistake becomes a finding with the smallest input that causes it. One click makes that input a normal test, which fails. After the fix, the test passes and fuzzing again finds nothing | "Fuzz this" for Rust, on the parsers in our own repository |
 | 6 Goes deep | A backend in an isolated machine, programs without source, proofs written by AI and checked by a small program | A hostile program is opened without being run, and debugged only inside the isolated machine. A proof always shows the promise it covers | Kani on one function of ours |
+
+Nothing is type checked or linked across languages, except for those class names and IDs. Types matter inside each language, above all where the language does not ask for them.
 
 What the design of phase 3 starts from:
 
@@ -130,6 +132,9 @@ What the design of phase 3 starts from:
 - The owner wants a mark on each function, and the council proposes marks on changed code only. The design decides, with the owner.
 - Planting mistakes runs broken code, which can delete the wrong thing. So it runs only when the user asks, until phase 4 can limit it.
 - Not every tool exists on every system. "Cannot be checked here" is an answer too.
+
+What the design of phase 5 starts from: fuzzing runs the user's code with strange input, so it begins only when the user asks, and within the limits of phase 4.
+A run without a crash is no proof, so the window says how long it ran and how much of the code it reached. Not every language has a fuzzer on every system, and then the window says so.
 
 Without a place so far: shortcuts of the user's own, encodings other than UTF-8, the rest of a file over 8 MiB, folding, Git history and blame,
 conditional breakpoints, a definition shown in place, pieces of many files on one page, the threads of T3 Code in the window. Each phase looks at this list again.
