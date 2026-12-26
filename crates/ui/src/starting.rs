@@ -23,8 +23,12 @@ use std::time::SystemTime;
 
 const ICON: Pixels = px(16.0);
 
-/// For what gets narrower only when nothing beside it can any more.
-const LAST: f32 = 0.000_001;
+/// For what gets narrower long before everything beside it. Very small numbers for the rest would not do: if all of them together are
+/// below one, not all that is too wide goes away.
+pub(crate) const FIRST: f32 = 1_000_000.0;
+
+/// The names beside it stay readable in a window of usual size.
+const WIDEST_RESULT: Pixels = px(360.0);
 
 /// The state of a text that no document ever has, see [`text::Buffer::state`].
 const NEVER: u64 = u64::MAX;
@@ -345,7 +349,9 @@ impl Workspace {
         if self.debugger.is_active() {
             let was_sent = self.debugger.was_sent();
             self.debugger.run += 1;
-            self.program_is_over("Stopped", cx);
+            let sum = self.debugger.current_tests().map(|tests| tests.results.sum()).unwrap_or_default();
+            let how = if sum.is_empty() { "Stopped".into() } else { format!("Stopped: {sum}") };
+            self.program_is_over(&how, cx);
             if was_sent {
                 self.ask_debugger(DebugRequest::Stop, DebugAsk::Stop, cx);
             }
@@ -365,7 +371,7 @@ impl Workspace {
             .h(px(24.0))
             .px_2()
             .min_w_0()
-            .flex_shrink(1.0)
+            .flex_shrink(if self.debugger.is_testing { FIRST } else { 1.0 })
             .rounded_md()
             .on_click(cx.listener(|workspace, _, window, cx| workspace.ask_for_program(window, cx)));
         let start = sign_button("debug", "Debug", Some(&StartDebugging), icon(START, ICON, theme.accent), false, cx)
@@ -374,19 +380,14 @@ impl Workspace {
             .on_click(cx.listener(|workspace, _, window, cx| workspace.start_debugging(&StartDebugging, window, cx)));
         // For the short time of a step, this would only flicker.
         let doing = if self.looks_paused() { "Paused".into() } else { self.debugger.doing() };
-        let doing = if self.debugger.is_testing { format!("Tests: {doing}") } else { doing };
         let doing = div().debug_selector(|| format!("program is:{doing}")).min_w_0().truncate().child(doing);
         // If there is little room, this gives way before the name of the program. But the names give way to the result of tests.
-        let is_result = self.debugger.is_testing;
-        let doing = doing.flex_shrink(if is_result { LAST } else { 100.0 });
-        let row = div()
-            .flex_auto()
-            .when(is_result, |row| row.flex_shrink(LAST))
-            .min_w(px(120.0))
-            .flex()
-            .justify_end()
-            .items_center()
-            .gap_1();
+        let doing = if self.debugger.is_testing {
+            doing.flex_shrink(1.0).max_w(WIDEST_RESULT)
+        } else {
+            doing.flex_shrink(FIRST)
+        };
+        let row = div().flex_auto().min_w(px(120.0)).flex().justify_end().items_center().gap_1();
         row.text_color(rgb(theme.faint_text))
             .child(doing)
             .child(choose)

@@ -65,18 +65,18 @@ fn beside(screen: &mut Screen) -> String {
 fn the_list_fills_while_the_tests_run() {
     let (fake, mut screen) = open();
     screen.press("alt-4");
-    assert!(screen.sees("note:No tests have run yet."));
+    assert!(screen.sees("note:No tests have run yet. Shift+F10 runs all of them."));
     screen.press(RUN);
     assert_eq!(fake.debugging().len(), 1);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
-    assert!(screen.sees("why:Running") && screen.sees("chosen test:All tests: "));
+    assert!(screen.sees("why:Running") && screen.sees("chosen test:All tests"));
     tell(&fake, &mut screen, vec![TestNews::Found(4)]);
     assert!(screen.sees("why:Running, 0 of 4"));
     tell(&fake, &mut screen, vec![passed("test_one"), failed("test_two", "no")]);
     assert!(screen.sees("why:Running, 2 of 4: 1 failed, 1 passed"));
     assert!(screen.sees("program is:Tests: Running, 2 of 4: 1 failed, 1 passed"));
-    assert!(screen.sees("chosen test:All tests: 1 failed, 1 passed") && screen.sees("test:test_a.py: 1 of 2 failed"));
+    assert!(screen.sees("chosen test:All tests") && screen.sees("test:test_a.py: 1 failed, 1 passed"));
     assert!(screen.sees("test:test_two: failed, 12 ms") && screen.sees("test:test_one: passed, 12 ms"));
     assert!(screen.sees("cross before all"), "nobody has to wait for the end to know that");
     screen.press("down down");
@@ -92,15 +92,15 @@ fn the_list_fills_while_the_tests_run() {
         place: None,
     };
     tell(&fake, &mut screen, vec![TestNews::Result(whole)]);
-    assert!(screen.sees("test:package (lib): 1 of 1 failed"));
+    assert!(screen.sees("test:package (lib): 1 could not be read"));
     assert!(screen.sees("test:All of it: could not be read, 1.5 s"));
     screen.click("test:All of it: could not be read, 1.5 s").press("enter up enter");
     fake.work(&mut screen);
-    assert!(screen.sees("chosen test:package (lib): 1 of 1 failed") && screen.texts().is_empty());
+    assert!(screen.sees("chosen test:package (lib): 1 could not be read") && screen.texts().is_empty());
 
     // The next run starts with nothing.
     screen.press(RUN).click("button:Stop and start again");
-    assert!(screen.sees("chosen test:All tests: ") && !screen.sees("test:test_a.py: 1 of 2 failed"));
+    assert!(screen.sees("chosen test:All tests") && !screen.sees("test:test_a.py: 1 failed, 1 passed"));
 }
 
 /// Only a whole report, exit code 0 and a test that has passed make a success.
@@ -159,8 +159,8 @@ fn a_stopped_run_keeps_what_it_has_told_and_has_not_passed() {
     screen.click("button:Stop");
     tell(&fake, &mut screen, vec![failed("late", "")]);
     fake.answer_debugging(Ok(Response::Done), &mut screen);
-    assert!(screen.sees("why:Stopped") && screen.sees("warning before all") && !screen.sees(NOT_ALL));
-    assert!(screen.sees("chosen test:All tests: 1 passed"));
+    assert!(screen.sees("why:Stopped: 1 passed") && screen.sees("warning before all") && !screen.sees(NOT_ALL));
+    assert!(screen.sees("chosen test:All tests") && screen.sees("test:test_a.py: 1 passed"));
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn a_test_shows_what_it_says_and_leads_to_its_place() {
     screen.press("escape ctrl-home").double_click("test:test_bad: failed, 12 ms");
     assert_eq!((screen.caret(), screen.sees("chosen test:test_bad: failed, 12 ms")), (10, true));
     screen.press("alt-4 up up up");
-    assert!(screen.sees("chosen test:All tests: 1 failed, 1 passed"));
+    assert!(screen.sees("chosen test:All tests"));
     screen.press("shift-escape");
     assert!(!screen.sees("lower title:Tests"));
     screen.check_keyboard();
@@ -212,22 +212,23 @@ fn a_file_opens_from_its_line_and_the_first_line_shows_the_whole_output() {
     screen.press("down enter");
     fake.work(&mut screen);
     assert_eq!(screen.text(), "one\n");
-    assert!(screen.sees("chosen test:test_b.py: 1"), "without a failure, only their number is there");
+    assert!(screen.sees("chosen test:test_b.py: 1 skipped"));
     screen.click("test:test: skipped, 12 ms");
     assert_eq!(beside(&mut screen), "not here");
-    screen.click("test:All tests: 1 skipped");
+    screen.click("test:All tests");
     assert_eq!(beside(&mut screen), "all of it\n");
 }
 
 #[test]
 fn the_chosen_test_stays_in_view() {
     let (fake, mut screen) = open();
-    let news = (0..40).map(|number| passed(&format!("test_{number}"))).collect();
+    let mut news = vec![TestNews::Found(40)];
+    news.extend((0..40).map(|number| passed(&format!("test_{number}"))));
     run_all(&fake, &mut screen, news, Some(0));
     screen.press("alt-4").press(&["down"; 32].join(" "));
     assert!(screen.sees("chosen test:test_30: passed, 12 ms"));
     screen.press(&["up"; 32].join(" "));
-    assert!(screen.sees("chosen test:All tests: 40 passed"));
+    assert!(screen.sees("chosen test:All tests"));
 }
 
 /// A user debugs the program that the tests are about, and comes back.
@@ -308,11 +309,45 @@ fn something_has_the_keyboard_when_the_next_tests_have_no_list() {
     fake.work(&mut screen);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
+    tell(&fake, &mut screen, vec![TestNews::Found(1), passed("test")]);
     fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
-    screen.click("chosen test:All tests: ").press(RUN).click("button:Rust: cargo test");
+    screen.click("chosen test:All tests").press(RUN).click("button:Rust: cargo test");
     fake.work(&mut screen);
-    assert!(screen.sees("lower title:Tests") && !screen.sees("chosen test:All tests: "));
+    assert!(screen.sees("lower title:Tests") && !screen.sees("chosen test:All tests"));
     screen.check_keyboard();
+}
+
+/// This is what happens if pytest is missing. The output says it, and gets all of the room.
+#[test]
+fn tests_that_end_without_a_word_have_no_list() {
+    let (fake, mut screen) = open();
+    screen.press("alt-4").press(RUN);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
+    fake.say(Event::Output { text: "pytest is missing".into() }, &mut screen);
+    assert!(screen.sees("chosen test:All tests") && screen.sees("note:python -m pytest"));
+    fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
+    assert!(!screen.sees("chosen test:All tests") && screen.sees("note:python -m pytest"));
+    screen.wait(100).press("ctrl-a ctrl-c");
+    let copied = screen.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("pytest is missing"), "the output has the keyboard");
+}
+
+/// The first words are the most important ones, and the buttons must stay.
+#[test]
+fn a_long_result_pushes_nothing_out_of_the_bar() {
+    let (fake, mut screen) = open();
+    let mut news = vec![TestNews::Found(8)];
+    news.extend(OUTCOMES.map(|outcome| result("test_a.py", "test", outcome, "")));
+    run_all(&fake, &mut screen, news, Some(1));
+    screen.press("alt-4 alt-4"); // The panel has a button with the same name.
+    for width in [ui::LEAST_SIZE.width, px(520.0), px(1000.0)] {
+        screen.cx.simulate_resize(size(width, px(400.0)));
+        let stop = screen.cx.debug_bounds("button:Stop").unwrap();
+        assert!(stop.right() < width, "{stop:?} in {width}");
+    }
+    let program = screen.cx.debug_bounds("program:Choose a program").unwrap();
+    assert!(program.size.width > px(50.0) && screen.cx.debug_bounds("folder:project").unwrap().size.width > px(20.0));
 }
 
 #[test]
@@ -320,7 +355,9 @@ fn a_narrow_window_shows_the_list_and_what_the_test_says() {
     let (fake, mut screen) = open();
     let name = "test_with_a_name_that_is_far_too_long_for_a_window_like_this";
     run_all(&fake, &mut screen, vec![TestNews::Found(1), failed(name, "no"), TestNews::End], Some(1));
+    assert!(screen.sees("state:failed, 12 ms"));
     screen.cx.simulate_resize(size(px(480.0), px(400.0)));
+    assert!(!screen.sees("state:failed, 12 ms"), "the name needs the room, and the cross is still there");
     let row = format!("test:{name}: failed, 12 ms").leak();
     let (row, printout) = (screen.cx.debug_bounds(row).unwrap(), screen.cx.debug_bounds("printout").unwrap());
     assert!(row.right() <= printout.left() && printout.right() <= px(480.0), "{row:?} {printout:?}");
@@ -386,9 +423,16 @@ proptest! {
             prop_assert!(row.top() > last, "test_{number} of {tests:?}");
             last = row.top();
         }
-        let counts = (0..OUTCOMES.len()).map(|outcome| (outcome, tests.iter().filter(|(_, other)| *other == outcome).count()));
-        let sum: Vec<_> = counts.filter(|(_, count)| *count > 0).map(|(outcome, count)| format!("{count} {}", words[outcome])).collect();
-        let sum = format!("chosen test:All tests: {}", sum.join(", "));
-        prop_assert!(screen.sees(&sum), "{sum}");
+        let sum = |here: &dyn Fn(usize) -> bool| {
+            let count = |outcome| tests.iter().filter(|(file, other)| here(*file) && *other == outcome).count();
+            let counts = words.iter().enumerate().map(|(outcome, words)| (count(outcome), words));
+            counts.filter(|(count, _)| *count > 0).map(|(count, words)| format!("{count} {words}")).collect::<Vec<_>>().join(", ")
+        };
+        for (file, _) in &tests {
+            let row = format!("test:file_{file}: {}", sum(&|other| other == *file));
+            prop_assert!(screen.sees(&row), "{row}");
+        }
+        let all = format!("why:Running, {0} of {0}: {1}", tests.len(), sum(&|_| true));
+        prop_assert!(tests.is_empty() || screen.sees(&all), "{all}");
     }
 }

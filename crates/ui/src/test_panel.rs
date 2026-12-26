@@ -4,7 +4,7 @@
 //! `test_run` starts the tests, and `test_results` sorts what is told about them.
 
 use crate::button::{DoubleClick, line_id, sign_button};
-use crate::debug_panel::{LINE, List, line, render_notes};
+use crate::debug_panel::{LINE, List, line, note, render_notes};
 use crate::debugger::Debugger;
 use crate::font::with_keycaps;
 use crate::icon::{CHECK, CROSS, Icon, MINUS, TESTS, WARNING, icon};
@@ -31,7 +31,12 @@ const SIZE: Pixels = px(14.0);
 /// Its name, its shape and its colour.
 type Sign = (&'static str, Icon, u32);
 
-const NO_MESSAGE: &str = "There is no message here. \u{201c}All tests\u{201d} above shows the whole output.";
+/// In a window that is not this wide, the names need all of the list, and the signs must do.
+const WIDE: Pixels = px(700.0);
+
+const FADED: f32 = 0.7;
+
+const NO_MESSAGE: &str = "There is no message here.\n\u{201c}All tests\u{201d} shows the whole output.";
 
 pub(crate) struct TestPanel {
     pub is_shown: bool,
@@ -90,8 +95,10 @@ fn render_sign((name, lines, colour): Sign, before: &str) -> Div {
 }
 
 fn results_of(debugger: &Debugger) -> Option<&TestResults> {
-    // Only pytest tells anything yet.
-    debugger.tests.as_ref().filter(|tests| tests.runner == TestRunner::Pytest).map(|tests| &tests.results)
+    // Only pytest tells anything yet. If it is over without a word, such as when it is missing, the output needs the room.
+    let can_tell = |tests: &&TestRun| tests.how.is_empty() || tests.results.are_told();
+    let tests = debugger.tests.as_ref().filter(|tests| tests.runner == TestRunner::Pytest);
+    tests.filter(can_tell).map(|tests| &tests.results)
 }
 
 /// Showing it, and going through it with the keyboard.
@@ -188,17 +195,25 @@ impl Workspace {
 impl Workspace {
     pub(crate) fn render_test_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = results_of(&self.debugger).map(TestResults::row_count);
+        if count.is_none() && self.test_panel.list.focus.is_focused(window) {
+            self.focus_tests(window, cx); // The list has just gone.
+        }
         let is_outdated = self.debugger.tests.as_ref().is_some_and(TestRun::is_outdated);
         let list = count.map(|count| {
             let list = self.render_tests(count, cx).flex_none().w(relative(0.45));
-            list.border_r_1().border_color(rgb(theme(cx).border)).when(is_outdated, |list| list.opacity(0.5))
+            list.border_r_1().border_color(rgb(theme(cx).border)).when(is_outdated, |list| list.opacity(FADED))
         });
         let (printout, is_searched) = self.render_printout(self.test_panel.shown_printout(), window, cx);
         let notes = match &self.debugger.tests {
             Some(tests) => tests.notes(),
-            None => vec!["No tests have run yet.".into()],
+            None => vec!["No tests have run yet. Shift+F10 runs all of them.".into()],
         };
-        let content = div().flex_1().min_h_0().flex().children(list).child(printout.flex_1());
+        // The command belongs to the whole output. There, it takes no room from the list.
+        let command = self.debugger.tests.as_ref().and_then(|tests| tests.command.clone());
+        let command = command.filter(|_| self.test_panel.chosen == Row::All);
+        let output = div().flex_1().min_w_0().h_full().flex().flex_col();
+        let output = output.children(command.map(|command| note(command).flex_none().px(px(18.0))));
+        let content = div().flex_1().min_h_0().flex().children(list).child(output.child(printout.flex_1().min_h_0()));
         let content = div().flex_1().min_h_0().flex().flex_col().child(render_notes(notes)).child(content);
         self.render_lower_panel(self.render_test_title(is_outdated, cx), content, window, cx)
             .when(is_searched, |panel| panel.min_h_auto())
@@ -219,8 +234,11 @@ impl Workspace {
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.run_all_tests(&RunAllTests, window, cx)));
         let buttons = div().flex_none().flex().child(run).child(self.stop_button("stop tests", cx));
         let sign = self.debugger.tests.as_ref().and_then(|tests| sign_of_all(tests, theme));
-        let why = self.debugger.tests_doing();
-        let sign = sign.map(|sign| render_sign(sign, "all").when(is_outdated, |sign| sign.opacity(0.5)));
+        let mut why = self.debugger.tests_doing();
+        if is_outdated {
+            why += ", out of date";
+        }
+        let sign = sign.map(|sign| render_sign(sign, "all").when(is_outdated, |sign| sign.opacity(FADED)));
         let why = div().debug_selector(|| format!("why:{why}")).min_w_0().truncate().child(why);
         let why = div().min_w_0().flex().items_center().gap_2().children(sign).child(why);
         div().min_w_0().flex().items_center().gap_3().child(title).child(buttons).child(why)
@@ -249,24 +267,26 @@ impl Workspace {
     ) -> Stateful<Div> {
         let theme = theme(cx);
         let (name, state, sign) = match row {
-            Row::All => ("All tests".into(), results.sum(), None),
+            Row::All => ("All tests".into(), String::new(), None), // The title of the panel says it.
             Row::Group(group) => {
                 let group = results.group(group);
-                let (failed, all) = (group.failed.len(), group.failed.len() + group.others.len());
-                let state = if failed > 0 { format!("{failed} of {all} failed") } else { all.to_string() };
-                (self.path_inside(&group.name), state, None)
+                (self.path_inside(&group.name), group.sum(), None)
             }
             Row::Failed(..) | Row::Other(..) => {
                 let TestResult { name, outcome, microseconds, .. } = results.test(row).expect("this row has a test");
                 let name = if name.is_empty() { "All of it" } else { name };
-                let time = time_in_words(Duration::from_micros(*microseconds));
-                (name.into(), format!("{}, {time}", in_words(*outcome)), Some(sign_of(*outcome, theme)))
+                let time = Duration::from_micros(*microseconds);
+                // Less says nothing, also about a test that did not run.
+                let time = (time >= Duration::from_millis(1)).then(|| format!(", {}", time_in_words(time)));
+                let state = in_words(*outcome).to_owned() + &time.unwrap_or_default();
+                (name.into(), state, Some(sign_of(*outcome, theme)))
             }
         };
         let is_failure = results.test(row).is_some_and(|test| is_failure(test.outcome));
         let is_chosen = row == self.test_panel.chosen;
         let has_keyboard = is_chosen && self.test_panel.list.focus.is_focused(window);
-        let label = format!("{name}: {state}");
+        let label = if state.is_empty() { name.clone() } else { format!("{name}: {state}") };
+        let has_room = window.viewport_size().width >= WIDE;
         let sign = sign.map(|sign| render_sign(sign, &label));
         let (pressed, clicked) = (label.clone(), label.clone());
         line(line_id(index, &label), is_chosen, has_keyboard, cx)
@@ -275,17 +295,16 @@ impl Workspace {
             .aria_label(label)
             .aria_selected(is_chosen)
             .gap_2()
-            .when(sign.is_some(), |row| row.pl(px(14.0)))
+            .px(px(9.0)) // Below the title and the notes.
+            .when(sign.is_some(), |row| row.pl(px(19.0)))
             .children(sign)
-            .child(div().min_w_0().flex_1().truncate().child(with_keycaps(name)))
-            .child(
-                div()
-                    .flex_none()
-                    .max_w(relative(0.6))
-                    .truncate()
-                    .text_color(rgb(if is_failure { theme.error } else { theme.faint_text }))
-                    .child(state),
-            )
+            // Names differ at their end: the method, its parameters, or the file.
+            .child(div().min_w_0().flex_1().truncate().text_ellipsis_start().child(with_keycaps(name)))
+            .children(has_room.then(|| {
+                let colour = rgb(if is_failure { theme.error } else { theme.faint_text });
+                let place = div().debug_selector(|| format!("state:{state}")).flex_none().max_w(relative(0.6));
+                place.truncate().text_color(colour).child(state)
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workspace, event, _, _| workspace.test_panel.double_click.press(&pressed, event)),

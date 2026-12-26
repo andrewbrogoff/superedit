@@ -29,10 +29,10 @@ def explain(report):
     """What went wrong, the most important line first, and then what was printed."""
     said = report.longreprtext
     crash = getattr(report.longrepr, "reprcrash", None)
-    # A file that cannot be read has only the text, in which the last of these lines names the mistake.
-    marked = [line[1:].strip() for line in said.splitlines() if line.startswith("E ")]
-    first = crash.message if crash else "".join(marked[-1:])
-    parts = [first + "\n", said] if first else [said]
+    # A file that cannot be read has only the text. The last of these lines names the mistake, and those before it the place.
+    marked = [line[4:] for line in said.splitlines() if line.startswith("E ")]
+    first = [crash.message] if crash else marked[-1:] + marked[:-1]
+    parts = ["\n".join(first) + "\n", said] if first else [said]
     parts += ["\n---- %s ----\n%s" % section for section in report.sections]
     return "\n".join(parts)
 

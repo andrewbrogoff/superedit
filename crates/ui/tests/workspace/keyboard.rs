@@ -73,7 +73,7 @@ const PLACES: [&str; 34] = [
     "button:Debug panel",
     "button:Tests",
     "button:Run all tests",
-    "test:test_a: failed, 0 ms",
+    "test:test_a: failed",
     "button:Step into",
     "button:Resume",
     "stack",

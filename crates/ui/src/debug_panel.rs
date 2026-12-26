@@ -455,7 +455,6 @@ pub(crate) fn end_selecting(printout: &Entity<Printout>, cx: &mut App) {
 
 /// Each note gets a line of its own. An error can be long.
 pub(crate) fn render_notes(notes: Vec<String>) -> Stateful<Div> {
-    let note = |note: String| div().debug_selector(|| format!("note:{note}")).pb_1().child(note);
     div()
         .id("notes")
         .debug_selector(|| "notes".into())
@@ -465,6 +464,10 @@ pub(crate) fn render_notes(notes: Vec<String>) -> Stateful<Div> {
         .overflow_y_scroll()
         .px(px(18.0))
         .children(notes.into_iter().map(note))
+}
+
+pub(crate) fn note(note: String) -> Div {
+    div().debug_selector(|| format!("note:{note}")).pb_1().child(note)
 }
 
 /// What the lines of all these lists have in common.

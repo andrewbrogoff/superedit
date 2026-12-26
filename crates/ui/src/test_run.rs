@@ -108,14 +108,16 @@ impl TestRun {
 
     /// What the user has to know about the result. There is little room, so the most important one comes first.
     pub fn notes(&self) -> Vec<String> {
-        let Some(command) = &self.command else { return Vec::new() };
+        if self.command.is_none() {
+            return Vec::new();
+        }
         let outdated = self.outdated.as_ref().map(|why| format!("Out of date: {why}"));
         let left_out = (!self.left_out.is_empty())
             .then(|| format!("Tested without what is not saved in {}.", self.left_out.join(", ")));
         let uncounted = "Tests are not counted. Look in the output for how many ran.";
         let uncounted = (self.exit == Some(0) && !self.results.are_told()).then(|| uncounted.into());
         let cut_off = self.is_cut_off.then(|| "These are not all results. The output may say why.".into());
-        [outdated, cut_off, Some(command.clone()), left_out, uncounted].into_iter().flatten().collect()
+        [outdated, cut_off, left_out, uncounted].into_iter().flatten().collect()
     }
 
     /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended. It remembers that Cargo has made

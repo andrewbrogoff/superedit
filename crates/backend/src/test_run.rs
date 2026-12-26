@@ -67,7 +67,7 @@ impl TestRun {
                 && lacks_pytest(&start)
             {
                 let text = format!(
-                    "\npytest is missing in the Python that was used, {python}.\n\
+                    "\npytest is missing in the Python that was used:\n{python}\n\
                      Install pytest there, or in a Python environment\n\
                      with the name .venv in the open folder.\n"
                 );

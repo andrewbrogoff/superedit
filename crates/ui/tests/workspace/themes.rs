@@ -228,9 +228,12 @@ impl Window {
         self.debugger_says(Response::TestsStarted { command: "python -m pytest".into() });
         let test = |name: &str, outcome| {
             let (group, name, message) = ("a.py".into(), name.into(), "assert 1 == 2".into());
-            TestNews::Result(TestResult { group, name, outcome, microseconds: 0, message, place: None })
+            TestNews::Result(TestResult { group, name, outcome, microseconds: 2_000, message, place: None })
         };
-        let (good, bad) = (test("test_good", TestOutcome::Passed), test("test_bad", TestOutcome::SetupFailed));
+        let (good, bad) = (
+            test(&("test_good_".repeat(20) + "[last]"), TestOutcome::Passed),
+            test("test_bad", TestOutcome::SetupFailed),
+        );
         self.fake.send(Event::Tests(vec![TestNews::Found(2), good, bad]));
         self.press("alt-4 down down");
         self.settle();
@@ -332,9 +335,10 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     window.is_easy_to_read(&[
         "2 of 2",
         "All tests",
-        "1 of 2 failed",
-        "failed in setup, 0 ms",
-        "passed, 0 ms",
+        "1 failed in setup, 1 passed",
+        "failed in setup, 2 ms",
+        "passed, 2 ms",
+        "[last]",
         "assert 1",
     ]);
 }

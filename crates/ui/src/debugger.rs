@@ -135,10 +135,12 @@ impl Debugger {
 
     /// What the program does, or the tests if they were started last, in a few words.
     pub fn doing(&self) -> String {
-        if self.is_testing {
-            return self.tests_doing();
+        if !self.is_testing {
+            return self.doing_now().into();
         }
-        self.doing_now().into()
+        // There is little room, so this must not be at the end.
+        let is_outdated = self.tests.as_ref().is_some_and(TestRun::is_outdated);
+        format!("Tests{}: {}", if is_outdated { ", out of date" } else { "" }, self.tests_doing())
     }
 
     fn doing_now(&self) -> &str {
@@ -154,12 +156,11 @@ impl Debugger {
     /// What the tests do, or how they ended.
     pub fn tests_doing(&self) -> String {
         let Some(tests) = &self.tests else { return String::new() };
-        let doing = match &self.state {
+        match &self.state {
             State::Running if self.is_testing => tests.progress(),
             _ if self.is_testing => self.doing_now().into(),
             _ => tests.how.clone(),
-        };
-        if tests.is_outdated() { format!("{doing}, out of date") } else { doing }
+        }
     }
 
     /// The tests, if they were started last.

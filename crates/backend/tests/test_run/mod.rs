@@ -239,14 +239,15 @@ fn each_outcome() {
         );
         assert!(wrong.contains("said by it") && test("TestGroup::test_parts").microseconds > 0);
 
-        for (file, outcome, message) in [
-            ("test_unreadable.py", TestOutcome::Unreadable, "SyntaxError: "),
-            ("test_whole.py", TestOutcome::Skipped, "Skipped: not today"),
+        for (file, outcome, message, second) in [
+            ("test_unreadable.py", TestOutcome::Unreadable, "SyntaxError: ", "test_unreadable.py\", line 1"),
+            ("test_whole.py", TestOutcome::Skipped, "Skipped: not today", ""),
         ] {
             let path = text_of(&project.join(file));
             let result = others.iter().find(|result| result.group == path).unwrap();
             assert_eq!((result.name.as_str(), result.outcome), ("", outcome));
             assert!(result.message.starts_with(message), "{result:?}");
+            assert!(result.message.lines().nth(1).unwrap_or_default().contains(second), "{result:?}");
             assert_eq!(result.place, Some((path, 0)));
         }
         assert_eq!(others.len(), 2);
@@ -361,7 +362,7 @@ fn without_pytest() {
     let interpreter = command.strip_suffix(" -m pytest").unwrap();
     assert!(Path::new(interpreter).starts_with(project.join(".venv")), "{command}");
     let (output, exit) = result(&mut interface);
-    let explanation = format!("pytest is missing in the Python that was used, {interpreter}.\nInstall pytest there");
+    let explanation = format!("pytest is missing in the Python that was used:\n{interpreter}\nInstall pytest there");
     assert!(output.contains(&explanation), "{output}");
     assert_eq!(exit, Some(1));
 

@@ -37,6 +37,16 @@ pub(crate) fn is_failure(outcome: TestOutcome) -> bool {
     matches!(outcome, Failed | SetupFailed | CleanupFailed | Unreadable)
 }
 
+/// How many tests ended in each way.
+type Counts = [usize; OUTCOMES.len()];
+
+/// Such as "2 failed, 17 passed". It is empty if no test is over.
+fn sum(counts: &Counts) -> String {
+    let counts = OUTCOMES.map(|outcome| (counts[outcome as usize], in_words(outcome)));
+    let counts = counts.iter().filter(|(count, _)| *count > 0).map(|(count, words)| format!("{count} {words}"));
+    counts.collect::<Vec<_>>().join(", ")
+}
+
 #[derive(Default)]
 pub(crate) struct TestResults {
     groups: Vec<Group>,
@@ -44,8 +54,7 @@ pub(crate) struct TestResults {
     places: HashMap<String, usize>,
     /// The groups with a failure, in the order in which they got their first one.
     bad: Vec<usize>,
-    /// How many tests ended in each way.
-    counts: [usize; OUTCOMES.len()],
+    counts: Counts,
     /// How many tests there are to run.
     found: usize,
     /// Whether the tool has told everything.
@@ -53,10 +62,18 @@ pub(crate) struct TestResults {
 }
 
 /// The tests of a file, or of a target of a package.
+#[derive(Default)]
 pub(crate) struct Group {
+    counts: Counts,
     pub name: String,
     pub failed: Vec<TestResult>,
     pub others: Vec<TestResult>,
+}
+
+impl Group {
+    pub fn sum(&self) -> String {
+        sum(&self.counts)
+    }
 }
 
 /// A line of the list.
@@ -80,10 +97,11 @@ impl TestResults {
                 let next = self.groups.len();
                 let index = *self.places.entry(result.group.clone()).or_insert(next);
                 if index == next {
-                    self.groups.push(Group { name: result.group.clone(), failed: Vec::new(), others: Vec::new() });
+                    self.groups.push(Group { name: result.group.clone(), ..Group::default() });
                 }
                 self.counts[result.outcome as usize] += 1;
-                let Group { failed, others, .. } = &mut self.groups[index];
+                let Group { counts, failed, others, .. } = &mut self.groups[index];
+                counts[result.outcome as usize] += 1;
                 if !is_failure(result.outcome) {
                     return others.push(result);
                 }
@@ -126,11 +144,8 @@ impl TestResults {
         self.counts[TestOutcome::Passed as usize] > 0
     }
 
-    /// Such as "2 failed, 17 passed". It is empty if no test is over.
     pub fn sum(&self) -> String {
-        let counts = OUTCOMES.map(|outcome| (self.counts[outcome as usize], in_words(outcome)));
-        let counts = counts.iter().filter(|(count, _)| *count > 0).map(|(count, words)| format!("{count} {words}"));
-        counts.collect::<Vec<_>>().join(", ")
+        sum(&self.counts)
     }
 
     /// The groups with a failure come first, and in each the failed tests.
