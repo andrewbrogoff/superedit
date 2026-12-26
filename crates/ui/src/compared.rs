@@ -118,7 +118,8 @@ fn colour(rows: &mut [Row], language: Language, file: Option<&str>) -> Option<()
         new += line;
     }
     let read = |text: String| {
-        let highlighter = Highlighter { language, tree: Some(language.parse(&text, None)) };
+        let mut highlighter = Highlighter::new(language);
+        highlighter.tree = language.parse(|offset| text.as_bytes().get(offset..).unwrap_or_default(), None);
         Some(highlighter.syntax(&Buffer::new(&text).ok()?, 0..text.len()))
     };
     let (old, new) = (read(old)?, read(new)?);

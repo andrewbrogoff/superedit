@@ -100,6 +100,79 @@ fn the_arrow_opens_and_closes_a_folder_with_one_click() {
     screen.shows("b");
 }
 
+/// While the button is down, another program adds a file, and another line is under the mouse.
+#[test]
+fn a_click_that_began_on_another_line_does_nothing() {
+    let fake = Fake::with_files(&[("b/inside", ""), ("c.txt", "c")]);
+    let mut screen = fake.open(&empty_folder("tree"));
+    for name in ["tree:c.txt", "tree:b", "arrow:b"] {
+        let folder = format!("a{}", name.len());
+        screen.click_during(name, |screen| {
+            for file in ["/inside", ".txt"] {
+                fake.write(&format!("{folder}{file}"), Some(""));
+            }
+            fake.work(screen);
+            assert!(screen.sees(&format!("tree:{folder}")));
+        });
+        fake.work(&mut screen);
+        for other in [&folder, "b", "c.txt"] {
+            assert!(!screen.sees(&format!("keyboard:{other}")), "{other} after a click on {name}");
+        }
+        assert!(!screen.sees("tree:inside"));
+        for file in ["/inside", ".txt"] {
+            fake.write(&format!("{folder}{file}"), None);
+        }
+        fake.work(&mut screen);
+        assert!(!screen.sees(&format!("tree:{folder}")));
+    }
+    screen.click_during("tree:c.txt", |screen| {
+        fake.write("d.txt", Some(""));
+        fake.work(screen);
+    });
+    assert!(screen.sees("tree:d.txt") && screen.sees("keyboard:c.txt"), "what changes elsewhere does not matter");
+}
+
+/// Another program adds a file between the two clicks, or while the button is down for the first one.
+#[test]
+fn a_double_click_opens_only_what_both_clicks_hit() {
+    for is_down in [false, true] {
+        let fake = Fake::with_files(&[("b.txt", "b"), ("c.txt", "c")]);
+        let mut screen = fake.open(&empty_folder("tree"));
+        screen.click("tree:b.txt"); // That it is chosen already must not count as a first click.
+        let place = screen.place("tree:c.txt").unwrap();
+        let add = |screen: &mut Screen| {
+            fake.write("a.txt", Some("a"));
+            fake.work(screen);
+        };
+        if is_down {
+            screen.click_during("tree:c.txt", add);
+        } else {
+            screen.click("tree:c.txt");
+            add(&mut screen);
+        }
+        screen.click_again(place, 2);
+        fake.work(&mut screen);
+        assert!(screen.sees("keyboard:b.txt") && !screen.sees("front:b.txt"), "is down: {is_down}");
+        screen.click_again(place, 3).click_again(place, 4);
+        fake.work(&mut screen);
+        assert!(screen.sees("front:b.txt"));
+    }
+}
+
+/// The key closes the folder, and the click comes before the window is drawn again.
+#[test]
+fn a_click_chooses_the_line_that_the_user_saw() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = fake.open(&empty_folder("tree"));
+    let clicks = [("tree:a.txt", "keyboard:a.txt"), ("tree:lib.rs", "keyboard:src"), ("arrow:parts", "keyboard:src")];
+    for (clicked, chosen) in clicks {
+        screen.click("arrow:src");
+        fake.work(&mut screen);
+        screen.press_and_click("left", clicked);
+        assert!(screen.sees(chosen) && !screen.sees("tree:lib.rs"), "{clicked}");
+    }
+}
+
 /// To watch a large project can take seconds.
 #[test]
 fn the_tree_does_not_wait_until_changes_are_noticed() {

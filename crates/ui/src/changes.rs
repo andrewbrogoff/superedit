@@ -6,8 +6,9 @@
 //! Staging a file from here means the file as it is now, because the list shows only its name. The view of differences shows the
 //! content, so its buttons stage what was seen there, see `staging`.
 
-use crate::button::{button, choosable, sign_button, tooltip};
+use crate::button::{DoubleClick, button, choosable, sign_button, tooltip};
 use crate::document::{explain, name_of};
+use crate::font::with_keycaps;
 use crate::git::{Status, kind_on};
 use crate::icon::{MINUS, PLUS, icon};
 use crate::keys::{self, ChangesPanel, HidePanel, LeavePanel, OpenSelected, SelectAbove, SelectBelow, StageSelected};
@@ -15,8 +16,8 @@ use crate::staging::moved;
 use crate::theme::{Theme, theme};
 use crate::workspace::Workspace;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, Role, ScrollStrategy, Stateful,
-    UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, MouseButton, Role, ScrollStrategy,
+    Stateful, UniformListScrollHandle, Window, div, prelude::*, px, rgb, transparent_black, uniform_list,
 };
 use protocol::{ChangeKind, Failure, GitRequest, Request, Response, Side, Stamp};
 use std::{cell::Cell, ops::Range, path::Path};
@@ -32,6 +33,7 @@ pub(crate) struct Changes {
     version: Version,
     /// The one that was drawn when a key or a mouse button went down last.
     pressed: Version,
+    double_click: DoubleClick,
     /// Whether the chosen line is at another place since it was brought into view.
     has_moved: Cell<bool>,
 }
@@ -78,6 +80,7 @@ impl Changes {
             scroll: UniformListScrollHandle::new(),
             version: Version::default(),
             pressed: Version::default(),
+            double_click: DoubleClick::default(),
             has_moved: Cell::new(false),
         }
     }
@@ -352,7 +355,7 @@ impl Workspace {
         let is_chosen = self.changes.chosen == Some(index);
         let has_keyboard = is_chosen && self.changes.focus.is_focused(window);
         let group = if *side == Side::Staged { "Staged" } else { "Changes" };
-        let faint = |text: String| div().text_color(rgb(theme.faint_text)).child(text);
+        let faint = |text| div().text_color(rgb(theme.faint_text)).child(with_keycaps(text));
         let (name, label, parts) = match content {
             Content::Title(count) => {
                 let title = div().flex_none().font_weight(FontWeight::SEMIBOLD).child(group);
@@ -366,7 +369,8 @@ impl Workspace {
                 let (letter, word, colour) = letter(*kind, theme);
                 let names = (format!("change:{group}:{inside}:{letter}"), format!("{inside}, {word}, {group}"));
                 // The folder makes room before the name does.
-                let place = div().flex_1().min_w_0().flex().gap_2().child(div().min_w_0().truncate().child(name));
+                let place =
+                    div().flex_1().min_w_0().flex().gap_2().child(div().min_w_0().truncate().child(with_keycaps(name)));
                 let place = place.child(faint(folder).flex_1().min_w_0().truncate());
                 let place = place.id("place").tooltip(move |_, cx| tooltip(inside.clone(), cx));
                 let parts = vec![
@@ -377,6 +381,7 @@ impl Workspace {
             }
         };
         let is_empty = matches!(content, Content::Title(0));
+        let pressed = name.clone();
         // GPUI takes a press and a release for a click if both hit the same id. The name says which file it is, and the place does not.
         choosable(div().id(ElementId::Name(name.clone().into())), is_chosen, cx)
             .debug_selector(|| if has_keyboard { format!("keyboard:{name}") } else { name.clone() })
@@ -397,10 +402,14 @@ impl Workspace {
             .when(has_keyboard, |row| row.border_color(rgb(theme.accent)))
             .children(parts)
             .when(!is_empty, |row| row.child(self.render_stage_button(index, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |workspace, event, _, _| workspace.changes.double_click.press(&pressed, event)),
+            )
             .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                 window.focus(&workspace.changes.focus, cx);
                 workspace.changes.choose(index);
-                if event.click_count().is_multiple_of(2) {
+                if workspace.changes.double_click.is_over(&name, event) {
                     workspace.open_change(&OpenSelected, window, cx);
                 }
                 cx.notify();

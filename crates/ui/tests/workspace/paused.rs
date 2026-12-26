@@ -194,6 +194,66 @@ fn after_a_step_all_of_the_new_stop_appears_at_once() {
     assert_eq!(story.screen.paused_line(), Some(2));
 }
 
+/// The user makes a step and presses the mouse button at once. When they release it, the program has stopped elsewhere.
+#[test]
+fn a_click_that_began_on_another_line_does_nothing() {
+    for (clicked, is_still_there) in
+        [("function:main:b.py:5", false), ("variable:list=[1, 2]", false), ("variable:Globals=", true)]
+    {
+        let mut story = Story::stopped();
+        story.screen.press("f7");
+        story.answer(Response::Done);
+        let Story { fake, screen } = &mut story;
+        screen.click_during(clicked, |screen| {
+            fake.say(Event::Stopped { thread: 1, reason: "step".into() }, screen);
+            let mut frames = two_frames();
+            frames.insert(0, frame(9, "inner", Some(("a.py", 0))));
+            fake.answer_debugging(Ok(Response::Frames(frames)), screen);
+            fake.work(screen);
+            let groups = vec![variable("Locals", "", 100), variable("Globals", "", 101)];
+            fake.answer_debugging(Ok(Response::Variables(groups)), screen);
+            let inside = vec![variable("other", "{}", 8), variable("more", "{}", 9)];
+            fake.answer_debugging(Ok(Response::Variables(inside)), screen);
+            assert!(screen.sees("chosen function:inner:a.py:1") && screen.sees("variable:more={}"));
+        });
+        let asked = if is_still_there { vec![DebugRequest::Variables { reference: 101 }] } else { vec![] };
+        assert_eq!(story.asked(), asked, "{clicked}");
+        assert!(story.sees("chosen function:inner:a.py:1"));
+    }
+}
+
+/// The key closes a variable, and the click comes before the window is drawn again.
+#[test]
+fn a_click_opens_the_variable_that_the_user_saw() {
+    let mut story = Story::stopped();
+    story.screen.click("variable:list=[1, 2]");
+    story.answer(Response::Variables(vec![variable("0", "1", 0), variable("1", "2", 0)]));
+    story.screen.press_and_click("left", "variable:Globals=");
+    assert!(!story.sees("variable:0=1"));
+    assert_eq!(story.asked(), [DebugRequest::Variables { reference: 101 }]);
+}
+
+/// The program pauses in a file with a conflict of its own while the button is down.
+#[test]
+fn a_click_on_the_conflict_of_another_file_asks_nothing() {
+    let mut story = Story::new();
+    story.screen.double_click("tree:b.py");
+    story.fake.work(&mut story.screen);
+    for name in ["tab:b.py", "tab:a.py"] {
+        story.screen.click(name).type_text("#");
+    }
+    story.fake.write("a.py", Some("theirs"));
+    story.fake.write("b.py", Some("theirs"));
+    story.fake.work(&mut story.screen);
+    story.screen.wait(5000).click_during("button:Choose", |screen| {
+        story.fake.say(Event::Stopped { thread: 1, reason: "breakpoint".into() }, screen);
+        let frames = vec![frame(1, "main", Some(("b.py", 4)))];
+        story.fake.answer_debugging(Ok(Response::Frames(frames)), screen);
+        assert!(screen.sees("front:b.py") && screen.sees("button:Choose"));
+    });
+    assert!(!story.sees("button:Save mine"));
+}
+
 #[test]
 fn a_slow_answer_after_a_step_does_not_keep_the_old_stop_on_the_screen() {
     let mut story = Story::stopped();

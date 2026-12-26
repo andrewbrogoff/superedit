@@ -7,7 +7,8 @@
 //! [`Point`] is the other way to name a place, used when talking to language servers.
 //!
 //! Start at [`Buffer`], which is an open document. It is built from three files of small functions: `selection` keeps selections
-//! apart, `motion` finds where the caret goes, and `history` makes changes and takes them back. `lines` adds commands on whole lines.
+//! apart, `motion` finds where the caret goes, and `history` makes changes and takes them back. `lines` adds commands on whole lines,
+//! and `typing` what comes with a typed bracket.
 //!
 //! [`Printed`] stands apart: it makes plain text of what a program prints.
 
@@ -17,10 +18,12 @@ mod lines;
 mod motion;
 mod printed;
 mod selection;
+mod typing;
 
 pub use buffer::Buffer;
-pub use lines::CommentSigns;
+pub use lines::{CommentSigns, LineBreak};
 pub use printed::Printed;
+pub use typing::{Companion, Typed};
 
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -118,7 +121,7 @@ pub enum Motion {
     /// To the end of this word or the next one. A run of symbols counts as a word.
     /// It stops at the end of the line; from there, it goes to the start of the line below.
     WordRight,
-    /// To the start of the line.
+    /// To the first letter of the line. From there, and from the blanks before it, to the start of the line.
     LineStart,
     /// To the end of the line.
     LineEnd,

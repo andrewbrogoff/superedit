@@ -50,6 +50,7 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 ## 3. Processes and text safety
 
 One binary. `superedit` runs the interface and starts `superedit --backend`, talking over stdin and stdout.
+`superedit mcp` is a process of its own for one AI agent, without a window. It speaks the Model Context Protocol, version 2025-11-25, over stdin and stdout.
 
 **The interface process owns every buffer, its undo history and its selections. The backend never holds the only copy of anything.**
 
@@ -522,7 +523,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 | CodeRabbit | Every PR | Finished on the latest commit, each finding fixed or answered |
 | Council | Every PR | 9.5 or higher from each member, and no fault that a user could meet is open |
 
-Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), LSP and DAP replies (every range is valid
+Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), lines (cut in the same places as by the standard library), LSP and DAP replies (every range is valid
 or refused, and no problem is lost because of the name of its rule), Git diffs (a parsed diff prints back the same raw bytes), journals (recovery gives a text that existed), file addresses (round trip), and editing
 sequences (same result as a plain `String`, and undo returns to the start). The interface is tested through GPUI's own test window with real
 keystrokes and mouse events, and the assembled program by scripts that start it.

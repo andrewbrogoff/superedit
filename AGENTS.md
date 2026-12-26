@@ -16,7 +16,7 @@ and [docs/plan.md](docs/plan.md) says what comes in which phase and which promis
 | `backend` | The second process: reads, saves and watches files, and passes work to outside tools. It never holds the only copy of anything | `text`, `protocol`, `git`, `lsp`, `dap` |
 | `lsp` | Runs one language server: tells it about the open documents, asks it questions and checks its answers | `text`, `protocol` |
 | `ui` | The window and everything in it. It owns the user's text | `text`, `journal`, `protocol` |
-| `app` | The `superedit` program: startup, the second process, and cleaning up after both | `ui`, `backend`, `protocol` |
+| `app` | The `superedit` program: startup, the second process, cleaning up after both, and the answers to AI agents | `ui`, `backend`, `protocol` |
 
 ## Setup
 
@@ -67,4 +67,5 @@ If you change how `text` makes edits, undoes them or merges selections, or how `
 - Change one crate at a time where possible, and update `docs/tour.md` when a path through the code changes.
 - Say in plain words what changed, why, and where to start reading.
 - Check a review finding by running or tracing it before acting on it. Fix it, or answer with the reason it is declined. This includes CodeRabbit's.
-- Merge once every check passes and CodeRabbit has finished with the latest commit.
+- Merge once every check passes and CodeRabbit has finished with the latest commit. It reviews when a comment says `@coderabbitai review`. Ask when nothing else is left
+  to do, because it allows only a few reviews in an hour. Pull requests that are ready can be merged together: a branch that joins them needs one review.

@@ -3,7 +3,7 @@
 use crate::button::{button, choosable, sign_button};
 use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
-use crate::font::window_font;
+use crate::font::{window_font, with_keycaps};
 use crate::icon::{BACK, icon};
 use crate::keys::{
     self, CloseTab, FilesPanel, GoBack, NextButton, NextTab, PreviousButton, PreviousTab, Resume, StepInto, StepOut,
@@ -284,7 +284,7 @@ impl Workspace {
                     .debug_selector(|| format!("{}:{title}", if is_active { "front" } else { "behind" }))
                     .max_w(px(240.0))
                     .truncate()
-                    .child(title.clone()),
+                    .child(with_keycaps(title.clone())),
             )
             .when(!mark.is_empty(), |tab| {
                 let part = div().debug_selector(|| format!("{mark}:{title}")).child(*mark);

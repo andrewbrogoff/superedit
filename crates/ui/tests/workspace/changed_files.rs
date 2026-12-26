@@ -164,6 +164,18 @@ fn a_click_that_began_on_another_file_does_nothing() {
     sees(&mut screen, &["group:Staged:1", "change:Changes:d:M"]);
 }
 
+#[test]
+fn a_double_click_opens_only_what_both_clicks_hit() {
+    let (fake, mut screen) = open(vec![file("b", None, Some(Modified))]);
+    let place = screen.place("change:Changes:b:M").unwrap();
+    screen.click_again(place, 1);
+    fake.change_repo(&mut screen, |repo| repo.files.insert(0, file("a", None, Some(Modified))));
+    screen.click_again(place, 2);
+    assert!(screen.sees("keyboard:change:Changes:a:M") && !screen.sees("tab:a (changes)"));
+    screen.click_again(place, 3).click_again(place, 4);
+    assert!(screen.sees("tab:a (changes)"));
+}
+
 /// An agent starts a merge, and the user clicks before the list shows it.
 #[test]
 fn a_file_that_came_into_conflict_unseen_is_not_staged() {

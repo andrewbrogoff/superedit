@@ -8,6 +8,7 @@ use crate::button::sign_button;
 use crate::debugger::{DebugAsk, Started, State};
 use crate::document::name_of;
 use crate::editor::{Editor, LastEdit};
+use crate::font::with_keycaps;
 use crate::highlight::Language;
 use crate::icon::{START, STOP, icon};
 use crate::keys::{StartDebugging, StopDebugging};
@@ -295,7 +296,8 @@ impl Workspace {
         let theme = theme(cx);
         let program = self.next_program(cx).or_else(|| self.debugger.built.clone());
         let name = program.as_deref().map_or("Choose a program", |path| name_of(Some(path))).to_owned();
-        let label = div().debug_selector(|| format!("program:{name}")).max_w(px(200.0)).truncate().child(name.clone());
+        let label = div().debug_selector(|| format!("program:{name}")).max_w(px(200.0)).truncate();
+        let label = label.child(with_keycaps(name.clone()));
         let choose = sign_button("program", format!("What to debug: {name}"), None, label, false, cx)
             .h(px(24.0))
             .px_2()

@@ -74,6 +74,20 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 [`cleanup`](../crates/app/src/cleanup.rs) says what can still escape.
 
+## Answering an agent
+
+A program that runs an AI agent, such as T3 Code, can start `superedit mcp` in the folder that the agent works in. This opens no window and starts
+no backend. So far it has one tool, `folder`, which names that folder. It shows whether superedit was started in the right place.
+
+1. `main` calls [`serve_agent`](../crates/app/src/mcp.rs). `real_folder` in [`trust`](../crates/ui/src/trust.rs) follows links to the real folder,
+   as the window does. From then on no message can choose another one.
+2. `read_messages` takes one line after the other from the standard input, with [`read_line`](../crates/protocol/src/line.rs). `receive` answers at once what needs no tool, and puts the calls of a tool into
+   a queue, `Calls`. If that is full, the call is refused.
+3. `answer_calls`, on the main thread, takes the calls in their order. For each one it asks `is_trusted`, which reads the answers that the user gave in the
+   window. Without trust, the agent hears only what the user can do about it.
+4. If the agent cancels a call, `receive` takes it out of the queue, and it gets no answer.
+5. When the input ends, the calls that still wait are answered, and the program ends. It also ends as soon as an answer cannot be written.
+
 ## Pressing a shortcut
 
 1. GPUI looks the key up in the tables of [`keys`](../crates/ui/src/keys.rs), which differ between a Mac and the other systems. It finds an action,
@@ -93,8 +107,10 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 1. The system gives the typed text to `replace_text_in_range` in [`input`](../crates/ui/src/input.rs). Keys that type nothing, such as arrows,
    take another way: [`keys`](../crates/ui/src/keys.rs) lists what each one does.
-2. `Editor::type_text` calls `Buffer::insert`. It says whether this belongs to the same undo step as the last edit, because only
-   the interface knows how much time passed. From here on, the text is the business of [`Buffer`](../crates/text/src/buffer.rs).
+2. `Editor::type_sign` in [`typing`](../crates/ui/src/typing.rs) looks whether it is a bracket or a quote. If so, it reads the code near the caret
+   again, decides what comes with the sign, and calls `Buffer::type_sign`. All other text goes on to `Editor::type_text`, which calls
+   `Buffer::insert`. It says whether this belongs to the same undo step as the last edit, because only the interface knows how much time passed. From
+   here on, the text is the business of [`Buffer`](../crates/text/src/buffer.rs).
 3. `insert` makes one `Edit` for each caret. Enter becomes the line ending that the document already uses. If the document would grow past
    8 MiB, the edit is refused before the typed text is copied for each caret.
 4. `commit` notes the text that will be replaced, and [`follow`](../crates/text/src/selection.rs) works out where each caret goes.
@@ -114,7 +130,18 @@ An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crat
 Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs). Where long lines are wrapped, it is `move_selections_in_rows` instead: the interface
 tells it where the rows of a line start, because `text` knows no widths.
 
-Enter, Tab and the commands on lines take the same way, only with other edits. The next section follows one of them.
+Another thread reads the code again after each edit. If the next bracket or quote comes before it is done, `type_sign` first lets
+`Highlighter::read_near_carets` in [`highlight`](../crates/ui/src/highlight.rs) read the lines that changed near the caret, up to the caret's own. If
+the first or the last of them begins or ends in a string, a comment or between tags, all of that is read too, from its start to its end. If that
+is more than 20,000 bytes, only the lines are read, and only if the caret is in code. For everything else, the old tree still answers, moved along
+with the edits. A [`Walk`](../crates/ui/src/walk.rs) goes through these trees and
+says what is code. `Highlighter::typed` decides for each caret what the sign does: it brings what closes it, steps over the same sign, or moves to the
+indentation of the line with its opening one. There is no memory of what was closed before, so all of that follows from the text and its tree.
+`Buffer::type_sign`, in the [file of the same name](../crates/text/src/typing.rs) in the `text` crate, makes the edits. Enter works in the same way:
+`line_break` says whether the new line goes deeper, and `Buffer::insert_line_break` does it. So does Backspace: `closing_behind` says what goes
+together with the deleted sign, and `Buffer::backspace` does it.
+
+Tab and the commands on lines take the same way too, only with other edits. The next section follows one of them.
 
 With a dead key or an input method, the system calls `replace_and_mark_text_in_range` instead. The text goes into the document at once, but it is
 underlined, and the next call replaces it. All of that is one undo step, and `Buffer::cancel` takes it back if the user gives up.
@@ -122,8 +149,9 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 ## Commenting some lines
 
 1. Ctrl+/ leads to `comment_lines` in [`commands`](../crates/ui/src/commands.rs). It asks the [`Highlighter`](../crates/ui/src/highlight.rs) how a comment
-   looks in these lines, because only the interface knows the language. For HTML and CSS, `comment_signs` also looks whether a line is inside a longer comment, and
-   `embedded_code` finds the scripts and styles of a page in the tree. If all lines agree on the signs, it goes on.
+   looks in these lines, because only the interface knows the language. Some files without colours are in the list `WITH_HASH`. For HTML and CSS,
+   `comment_signs` also looks whether a line is inside a longer comment, and `embedded_code` finds the scripts and styles of a page in the tree.
+   If all lines agree on the signs, it goes on.
 2. `Buffer::toggle_comments` in [`lines`](../crates/text/src/lines.rs) does the rest. `chosen_lines` finds the lines, each only once. If all of them are comments,
    it makes edits that take the signs away, and otherwise edits that put them there.
 3. All of them go to `Buffer::edit` at once, as one step to undo. From there it goes on as for a typed character.
@@ -137,10 +165,12 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 2. For each line in view, `lay_out_line` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
-   The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start.
+   The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start. It also knows which emoji GPUI cannot draw, and
+   `Line::paint` draws a box for those.
    If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
    its part of the line, and everything after this step looks at rows only.
-3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text, and then the carets.
+3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text,
+   boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
 

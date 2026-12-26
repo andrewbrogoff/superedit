@@ -55,6 +55,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "line"
+path = "fuzz_targets/line.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "printed"
 path = "fuzz_targets/printed.rs"
 test = false
