@@ -280,13 +280,13 @@ impl Workspace {
     }
 
     pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let question = format!("Do you trust the folder {}?", name_of(Some(&self.tree.root)));
+        let question = "Do you trust this folder?";
         let detail = format!(
-            "{}\n\nIf you do, language servers, Git and debuggers can run code from this folder. \
-            Otherwise they stay off, and you can still read, edit and save files.",
+            "If you do, language servers, Git and debuggers can run code from it. \
+            Otherwise they stay off, and you can still read, edit and save files.\n\n{}",
             self.tree.root
         );
-        self.ask_user(&question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
+        self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
             let trusted = match answer {
                 0 => false,
                 1 => true,
@@ -708,38 +708,41 @@ impl Workspace {
     ) {
         let question = editor.read(cx).document.describe(&conflict);
         let editor = editor.clone();
-        let (detail, theirs) = match &conflict {
+        // While the window is closing, this can appear at any moment. So the harmless answer comes first.
+        let (detail, answers) = match &conflict {
             Conflict::Changed(_) => (
                 "Yours replaces the file. Theirs replaces your text here, and Undo brings it back.".into(),
-                "Use theirs",
+                &["Cancel", "Use theirs", "Save mine"][..],
             ),
-            Conflict::Unreadable(reason) => {
-                (format!("It may be gone. If you close the tab, its text is lost. {reason}"), "Close the tab")
-            }
+            Conflict::Unreadable(Failure::Failed(reason)) => (
+                format!("It may be gone. If you close the tab, its text is lost. {reason}"),
+                &["Cancel", "Close the tab", "Save mine"][..],
+            ),
+            // The file is there, and a save would be refused.
+            Conflict::Unreadable(failure) => (
+                format!(
+                    "Your text cannot be saved there, because {}. To keep your text, copy it into a new file. \
+                    If you close the tab, it is lost.",
+                    explain(failure.clone())
+                ),
+                &["Cancel", "Close the tab"][..],
+            ),
         };
-        self.ask_user(
-            &question,
-            &detail,
-            // While the window is closing, this can appear at any moment. So the harmless answer comes first.
-            &["Cancel", theirs, "Save mine"],
-            window,
-            cx,
-            move |workspace, answer, window, cx| {
-                if answer == 2 {
-                    editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
-                    return workspace.save(&editor, window, cx);
+        self.ask_user(&question, &detail, answers, window, cx, move |workspace, answer, window, cx| {
+            if answer == 2 {
+                editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
+                return workspace.save(&editor, window, cx);
+            }
+            workspace.stop_closing();
+            match (answer, &conflict) {
+                (1, Conflict::Changed(_)) => {
+                    editor.update(cx, |editor, _| editor.document.give_up());
+                    workspace.look(&editor, cx);
                 }
-                workspace.stop_closing();
-                match (answer, &conflict) {
-                    (1, Conflict::Changed(_)) => {
-                        editor.update(cx, |editor, _| editor.document.give_up());
-                        workspace.look(&editor, cx);
-                    }
-                    (1, Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
-                    _ => workspace.forget_place(&editor, cx),
-                }
-            },
-        );
+                (1, Conflict::Unreadable(_)) => workspace.close(&editor, window, cx),
+                _ => workspace.forget_place(&editor, cx),
+            }
+        });
     }
 }
 

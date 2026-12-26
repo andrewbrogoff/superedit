@@ -244,7 +244,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_whole = matches!(result, Ok(Response::File { .. }));
         match asked {
             Asked::OpenFolder => {
                 if let Err(failure) = result {
@@ -255,9 +254,8 @@ impl Workspace {
             }
             Asked::List { path } => self.folder_was_listed(path, result, cx),
             Asked::Open { path } => match result {
-                Ok(Response::File { text, stamp } | Response::Start { text, stamp }) => {
-                    self.show_file(path, &text, stamp, is_whole, window, cx);
-                }
+                Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, true, window, cx),
+                Ok(Response::Start { text, stamp }) => self.show_file(path, &text, stamp, false, window, cx),
                 Err(failure) => self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx),
                 Ok(_) => {}
             },

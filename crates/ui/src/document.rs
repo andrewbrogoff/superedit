@@ -51,8 +51,7 @@ pub struct Document {
     conflict: Option<Conflict>,
     /// The version of the text that the user wants to be replaced by what is in the file.
     given_up: Option<u64>,
-    /// Why the text cannot be changed or saved, for the user. Once there is a reason, the tab must be closed and opened again: Undo could
-    /// otherwise bring back a text that is only the start of the file.
+    /// Why the text cannot be changed or saved, for the user.
     read_only: Option<String>,
     /// Whether the dialog is open in which the user chooses a place for it.
     pub(crate) choosing_place: bool,
@@ -74,8 +73,8 @@ pub struct Document {
 pub(crate) enum Conflict {
     /// Another program wrote the file, which now has this stamp.
     Changed(Stamp),
-    /// The file cannot be read any more, most often because it was deleted. This is the reason.
-    Unreadable(String),
+    /// The file cannot be read any more, most often because it was deleted.
+    Unreadable(Failure),
 }
 
 /// A save on its way. It is kept so that a new backend can be sent exactly the same one.
@@ -352,19 +351,24 @@ impl Document {
     /// Takes in what the file holds now. If no unsaved text is lost by it, the document follows the file, and the change is returned.
     /// If `is_whole` is false, `text` is only the start of the file.
     pub(crate) fn file_was_read(&mut self, text: &str, stamp: Stamp, is_whole: bool) -> Option<Change> {
-        if !is_whole && self.buffer.is_dirty() {
+        if self.base == Some(stamp) && !self.is_unsaved() {
+            return None; // Nothing is new, and the carets keep the column that they aim for.
+        }
+        if !is_whole && self.is_unsaved() {
             // Neither text can take the place of the other: this one is not whole, and a save would cut the file.
             self.file_is_unreadable(Failure::TooLarge);
             return None;
         }
-        if !is_whole {
-            self.read_only = Some(ONLY_THE_START.into());
-        } else if self.read_only.is_some() {
-            self.read_only = Some("it was too large before. Close the tab and open the file again to change it".into());
-        }
+        let was_read_only = self.read_only.is_some();
+        self.read_only = (!is_whole).then(|| ONLY_THE_START.into());
         let is_given_up = self.given_up.take() == Some(self.buffer.version());
         if is_given_up || !self.buffer.is_dirty() || self.buffer.text() == text {
             let change = follow_file(&mut self.buffer, text);
+            if was_read_only || !is_whole {
+                // Undo must never bring back a text that is only the start of a file. And of a growing log, each start would stay in
+                // memory.
+                self.buffer.forget_history();
+            }
             self.is_new = false;
             self.base = Some(stamp);
             self.conflict = None;
@@ -389,7 +393,7 @@ impl Document {
             self.conflict = None; // It is a new document, so there should be no file.
             return;
         }
-        self.conflict = Some(Conflict::Unreadable(explain(failure)));
+        self.conflict = Some(Conflict::Unreadable(failure));
         // The text may have been safe in the file until now.
         if self.journal.is_none() {
             self.restart_journal();

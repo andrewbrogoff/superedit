@@ -47,7 +47,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 5. Of a file larger than 8 MiB, `read_file` sends the first 8 MiB as `Start`. Then the `Document` has a reason in `read_only`, which a line at the bottom shows.
    `Document::edit` refuses every change, and the `Editor` has the reason shown at the caret, with `say_if_read_only`. Language servers do not get
    this text. If an open file grows that large, its tab becomes such a one, unless it has unsaved text. That is a conflict, and both texts stay as they are.
-   Such a tab stays read-only, also when the file gets smaller, until it is closed and opened again.
+   When the file is small enough again, its text can be changed again. Undo does not go back past that, see `Buffer::forget_history`.
 
 ## Starting the backend
 
@@ -390,7 +390,7 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
    when the interface repeats a save because the backend died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
-   A file that has grown too large to open is an error, because its stamp covers only the start.
+   A file that has grown too large is an error, because its stamp covers only the start.
 4. Otherwise it writes the text to a temporary file beside the real one, with the same group and permissions.
 5. It looks at the file once more, as in steps 2 and 3. Then the temporary file takes the real one's name in one step. Whoever looks sees the old file or the
    new one, never a mix.

@@ -122,6 +122,9 @@ impl Workspace {
         match result {
             Ok(Response::Entries(mut entries)) => {
                 entries.retain(|entry| !is_temporary(&entry.name));
+                if known.as_ref() == Some(&entries) {
+                    return; // Every open folder is listed again whenever the window gets the keyboard.
+                }
                 *known = Some(entries);
             }
             Err(failure) => {

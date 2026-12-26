@@ -392,7 +392,7 @@ impl Fake {
 impl State {
     fn read(&self, path: &str) -> Result<Response, Failure> {
         match self.disk.get(path) {
-            Some(text) if text.starts_with(LARGE) => Ok(Response::Start { text: LARGE.into(), stamp: stamp(text) }),
+            Some(text) if is_large(text) => Ok(Response::Start { text: LARGE.into(), stamp: stamp(text) }),
             Some(text) if text == NOT_TEXT => Err(Failure::Unsupported("only text can be opened".into())),
             Some(text) => Ok(Response::File { text: text.clone(), stamp: stamp(text) }),
             None => Err(Failure::Failed(format!("{path}: no such file"))),
@@ -405,7 +405,7 @@ impl State {
             return Err(failure.clone());
         }
         let old = self.disk.get(&path).cloned();
-        if old.as_ref().is_some_and(|old| old.starts_with(LARGE)) {
+        if old.as_deref().is_some_and(is_large) {
             return Err(Failure::Failed("the file has grown past the size".into()));
         }
         let saved = Ok(Response::Saved { version, stamp: stamp(&text) });
@@ -545,8 +545,12 @@ impl Repo {
 /// The content of a file that the backend refuses to open.
 pub const NOT_TEXT: &str = "not text";
 
-/// A file that starts with this is too large, and only this much of it is read.
+/// This has exactly the size of the largest document. If a file has more behind it, only this much of it is read.
 pub const LARGE: &str = "large file\n";
+
+fn is_large(text: &str) -> bool {
+    text.starts_with(LARGE) && text != LARGE
+}
 
 /// Folders first, then files, each by name. A folder without files does not exist, except the open one.
 fn list(disk: &BTreeMap<String, String>, folder: &str) -> Result<Response, Failure> {

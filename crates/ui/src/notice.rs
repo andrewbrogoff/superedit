@@ -5,7 +5,7 @@
 //! question that may come late is harmless. It gets the keyboard, and maybe a key that was meant for the text.
 
 use crate::button::button;
-use crate::document::{Conflict, name_of};
+use crate::document::{Conflict, explain, name_of};
 use crate::font::window_font;
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::rename::files;
@@ -51,7 +51,9 @@ impl Workspace {
             if let Some(conflict) = document.conflict() {
                 let text = match conflict {
                     Conflict::Changed(_) => format!("{}. Your text here is not saved.", document.describe(conflict)),
-                    Conflict::Unreadable(reason) => format!("{}: {reason}", document.describe(conflict)),
+                    Conflict::Unreadable(failure) => {
+                        format!("{}: {}", document.describe(conflict), explain(failure.clone()))
+                    }
                 };
                 let (editor, conflict) = (editor.clone(), conflict.clone());
                 let choose = button("choose", "Choose", cx).on_click(cx.listener(move |workspace, _, window, cx| {
@@ -165,10 +167,18 @@ impl Render for Question {
         });
         let answers = div().flex().flex_wrap().justify_end().gap_2().pt_2().children(answers.collect::<Vec<_>>());
         let detail = self.detail.clone().map(|detail| {
-            // It can name a very long path, and the answers below it must stay in the window.
-            let detail = div().id("detail").debug_selector(|| format!("detail:{detail}")).child(detail);
-            detail.overflow_y_scroll().text_color(rgb(theme.faint_text))
+            div().debug_selector(|| format!("detail:{detail}")).text_color(rgb(theme.faint_text)).child(detail)
         });
+        // They can have a very long path or name, and the answers below them must stay in the window.
+        let words = div()
+            .id("words")
+            .debug_selector(|| "words".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll()
+            .child(div().text_size(px(15.0)).child(self.text.clone()))
+            .children(detail);
         let question = div()
             .id("question")
             .debug_selector(|| format!("question:{}", self.text))
@@ -185,8 +195,7 @@ impl Render for Question {
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.panel))
-            .child(div().text_size(px(15.0)).child(self.text.clone()))
-            .children(detail)
+            .child(words)
             .child(answers);
         div()
             .absolute()

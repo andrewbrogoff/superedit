@@ -2,12 +2,11 @@
 
 use crate::fake::{Fake, LARGE, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::EntityInputHandler;
+use gpui::{ClipboardItem, EntityInputHandler};
 use protocol::{ChangeKind, Event, Request, ToBackend};
 use std::collections::BTreeSet;
 
 const TOO_LARGE: &str = "it is larger than 8 MiB, and only the first 8 MiB are shown";
-const SMALLER: &str = "it was too large before. Close the tab and open the file again to change it";
 
 /// Opens a file of this name with a caret at its start.
 fn open(name: &str, text: &str) -> (Fake, Screen) {
@@ -72,14 +71,14 @@ fn keys_that_change_text_only_say_why_they_do_not() {
     assert!(fake.questions().is_empty(), "no language server knows this text");
     assert!(told(&fake).iter().all(|message| !matches!(message, ToBackend::Sync(_))));
     screen.press("alt-6");
-    assert!(screen.sees("no problems:This file is too large, so nothing checks it."));
+    assert!(screen.sees("no problems:This text can only be read, so nothing checks it."));
     screen.press("escape ctrl-s ctrl-f4");
     assert!(screen.texts().is_empty(), "there is nothing to ask about");
     assert!(fake.saves().is_empty());
 }
 
 #[test]
-fn a_file_that_grows_too_large_can_only_be_read_from_then_on() {
+fn a_file_that_grows_too_large_can_only_be_read_until_it_is_smaller_again() {
     let (fake, mut screen) = open("a.rs", "small");
     screen.wait(60);
     assert!(matches!(&told(&fake)[..], [ToBackend::Sync(_)]));
@@ -91,12 +90,62 @@ fn a_file_that_grows_too_large_can_only_be_read_from_then_on() {
     // Undo must not bring back the start of the file as if it were a text of the user.
     fake.write("a.rs", Some("small again"));
     fake.settle(&mut screen);
-    assert!(screen.shows("small again").sees(&line("a.rs", SMALLER)));
-    screen.press("ctrl-z");
-    assert!(screen.shows("small again").sees(&note(SMALLER)));
-    screen.press("ctrl-f4").double_click("tree:a.rs");
-    fake.work(&mut screen);
-    screen.type_text("1").shows("1small again");
+    assert!(!screen.shows("small again").sees(&line("a.rs", TOO_LARGE)));
+    screen.press("ctrl-z").shows("small again").type_text("1").shows("1small again").press("ctrl-s");
+    fake.settle(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), "1small again");
+    screen.press("ctrl-z ctrl-z").shows("small again");
+}
+
+/// A log is read again and again. Nobody can undo there, and each of its earlier starts could have 8 MiB.
+#[test]
+fn a_large_file_keeps_no_earlier_text_in_memory() {
+    let (fake, mut screen) = open("a.log", "large");
+    screen.press("right right");
+    fake.write("a.log", Some(&format!("{LARGE}more")));
+    fake.settle(&mut screen);
+    assert_eq!(screen.shows(LARGE).caret(), 2);
+    let [before, now] = [text::Buffer::state_before, text::Buffer::state]
+        .map(|read| screen.cx.read(|cx| read(screen.workspace.read(cx).editor().unwrap().read(cx).buffer())));
+    assert_eq!(before, now, "there is no step to undo");
+}
+
+#[test]
+fn an_unchanged_file_leaves_the_caret_its_column() {
+    let (fake, mut screen) = open("a.txt", "12345\n\n12345");
+    screen.press("end down");
+    come_back_to_the_window(&fake, &mut screen);
+    screen.press("down").type_text("x").shows("12345\n\n12345x");
+}
+
+/// The tab has the only copy of the text, although nobody has edited it.
+#[test]
+fn a_text_whose_file_was_deleted_is_kept_when_a_large_file_takes_its_place() {
+    let (fake, mut screen) = open("a.txt", "small");
+    fake.write("a.txt", None);
+    fake.settle(&mut screen);
+    fake.write("a.txt", Some(&format!("{LARGE}more")));
+    fake.settle(&mut screen);
+    assert!(screen.shows("small").sees("button:Choose"));
+}
+
+#[test]
+fn zero_characters_are_left_out_because_the_file_could_not_be_opened_again() {
+    let (fake, mut screen) = open("a.txt", "");
+    screen.cx.write_to_clipboard(ClipboardItem::new_string("a\0b".into()));
+    screen.press("ctrl-v");
+    let editor = screen.cx.read(|cx| screen.workspace.read(cx).editor().unwrap().clone());
+    screen.cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "\0´", None, window, cx);
+            editor.unmark_text(window, cx);
+            editor.replace_and_mark_text_in_range(None, "´", None, window, cx);
+            editor.replace_text_in_range(None, "\0é", window, cx);
+        });
+    });
+    screen.press("ctrl-s");
+    fake.settle(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "ab´é");
 }
 
 /// A save would cut the file, and the start of the file would replace what the user typed.
@@ -109,9 +158,11 @@ fn unsaved_text_and_a_file_that_has_grown_are_both_kept() {
     fake.settle(&mut screen);
     let reason = "the file is larger than 8 MiB, which is the most superedit can change";
     assert!(screen.shows("1small").sees(&format!("notice:The file of a.txt cannot be read: {reason}")));
-    screen.click("button:Choose").click("button:Save mine");
-    fake.settle(&mut screen);
-    screen.type_text("2").shows("12small");
+    screen.click("button:Choose");
+    let detail = "detail:Your text cannot be saved there, because the file is larger than 8 MiB, which is the most superedit can change. \
+        To keep your text, copy it into a new file. If you close the tab, it is lost.";
+    assert!(screen.sees(detail) && !screen.sees("button:Save mine"), "a save would be refused");
+    screen.click("button:Cancel").type_text("2").shows("12small");
     assert_eq!(fake.read("a.txt").unwrap(), large);
 }
 
@@ -143,7 +194,7 @@ fn a_large_file_that_is_gone_leaves_nothing_to_decide() {
 
 #[test]
 fn a_large_file_in_conflict_is_staged_only_after_a_question() {
-    let fake = Fake::with_files(&[("a", LARGE)]);
+    let fake = Fake::with_files(&[("a", &format!("{LARGE}more"))]);
     let conflict = crate::changed_files::file("a", None, Some(ChangeKind::Conflicted));
     fake.state().repo.get_or_insert_default().files = vec![conflict];
     let mut screen = fake.open(&empty_folder("read only"));

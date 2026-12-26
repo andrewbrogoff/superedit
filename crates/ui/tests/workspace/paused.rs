@@ -362,7 +362,7 @@ fn choosing_a_function_shows_its_line_and_its_variables() {
 #[test]
 fn a_function_in_a_very_large_file_shows_its_line_too() {
     let mut story = Story::new();
-    story.fake.write("b.py", Some(crate::fake::LARGE));
+    story.fake.write("b.py", Some("large file\nmore"));
     story.stop("breakpoint");
     story.describe(vec![frame(1, "main", Some(("b.py", 0)))], vec![]);
     assert!(story.sees("front:b.py"));

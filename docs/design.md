@@ -22,7 +22,8 @@ terminal, searching the contents of a project, colour themes made by the user, c
 line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
-A file with a zero byte counts as data and is not opened, as in Git. Of a larger file, only the first 8 MiB are shown, and they cannot be changed or saved.
+A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
+Of a larger file, only the first 8 MiB are shown, and they cannot be changed or saved.
 To show all of it, the text would have to come in parts and only where the user looks, and the search and the line numbers would need the parts that are not there.
 Lines are drawn up to 10,000 characters, then marked as cut off; their text is still complete and editable.
 

@@ -80,7 +80,7 @@ fn look(target: &Path, text: &[u8], expected: Option<Stamp>) -> io::Result<Optio
     }
     // Its stamp covers only the start, so a change further back would be lost.
     if disk.as_ref().is_some_and(|disk| disk.len() > MAX_BYTES) {
-        return Err(io::Error::other("the file has grown past the size superedit can open"));
+        return Err(io::Error::other("the file has grown past the size superedit can change"));
     }
     Ok((disk.as_deref().map(Stamp::of) != expected).then_some(false))
 }
