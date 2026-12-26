@@ -75,6 +75,34 @@ pub(crate) enum Locations {
     Many(Vec<Location>),
 }
 
+/// What a server says about a name.
+#[derive(Deserialize)]
+pub(crate) struct Hover {
+    pub contents: Contents,
+}
+
+/// Today's servers send one text. Before that, the protocol had a list too.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Contents {
+    One(Content),
+    Many(Vec<Content>),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Content {
+    /// Code, in the older way.
+    Code {
+        language: String,
+        value: String,
+    },
+    Text {
+        value: String,
+    },
+    Plain(String),
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Edit {

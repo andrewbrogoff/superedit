@@ -216,6 +216,7 @@ fn a_backwards_or_unreadable_answer_breaks_the_protocol() {
         (LanguageAsk::Complete, json!([{ "name": "label is missing" }])),
         (LanguageAsk::Rename { name: "new".into() }, json!({ "changes": [] })),
         (FORMAT, json!([{ "newText": "range is missing" }])),
+        (LanguageAsk::Hover, json!({ "contents": 1 })),
     ] {
         let refused = read_with(&ask, point(0, 0), answer.clone(), "abc", OPEN);
         assert!(matches!(refused, Err(Refusal::Broken(_))), "{answer} gave {refused:?}");
@@ -250,6 +251,40 @@ fn a_file_may_be_listed_in_parts_but_not_under_two_addresses() {
     let same_file = address().replace("a.py", "%61.py");
     let twice = json!({ "documentChanges": [part(address(), 0), part(same_file, 0)] });
     assert!(matches!(rename_with(twice, "abc", OPEN), Err(Refusal::Broken(_))));
+}
+
+fn documentation(answer: Value) -> String {
+    let answer = read_with(&LanguageAsk::Hover, point(0, 0), answer, "abc", OPEN);
+    let Ok(Response::Documentation(text)) = answer else { panic!("{answer:?}") };
+    text
+}
+
+/// The protocol has had several ways to send it, and some servers still use the older ones.
+#[test]
+fn documentation_is_read_in_every_form() {
+    let code = json!({ "language": "c", "value": "int a" });
+    for (contents, expected) in [
+        (json!({ "kind": "markdown", "value": "\n**a**\n\nb\n" }), "**a**\n\nb"),
+        (json!({ "kind": "plaintext", "value": "a" }), "a"),
+        (json!("a"), "a"),
+        (code.clone(), "```c\nint a\n```"),
+        (json!([code, "b", { "value": "c" }]), "```c\nint a\n```\n\nb\n\nc"),
+        (json!([]), ""),
+        (json!(" \n"), ""),
+    ] {
+        assert_eq!(documentation(json!({ "contents": contents })), expected);
+    }
+    assert_eq!(documentation(Value::Null), "");
+}
+
+#[test]
+fn documentation_has_an_end() {
+    const MOST: usize = 65_536;
+    let whole = "é".repeat(MOST / 2);
+    assert_eq!(documentation(json!({ "contents": whole })), whole);
+    // The limit is in the middle of the last letter that fits.
+    let cut = documentation(json!({ "contents": format!("a{whole}") }));
+    assert_eq!(cut, format!("a{}\n… cut off", "é".repeat(MOST / 2 - 1)));
 }
 
 #[test]

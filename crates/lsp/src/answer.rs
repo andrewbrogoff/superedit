@@ -4,13 +4,17 @@
 //! This module does no work of its own on files: the caller hands it the text of each file the answer names.
 
 use crate::address::{HERE, to_path};
-use crate::message::{self, CompletionItem, Completions, DocumentChange, Edit, Locations, TextDocument, WorkspaceEdit};
+use crate::message::{self, CompletionItem, Completions, Content, Contents, DocumentChange, Edit, Hover};
+use crate::message::{Locations, TextDocument, WorkspaceEdit};
 use protocol::{Base, Completion, Diagnostic, Failure, FileEdits, LanguageAsk, Location, Place, Response, TextEdit};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use text::Point;
 use unicode_ident::is_xid_continue;
+
+/// More bytes of a documentation are not passed on. Nobody reads that much in a small window.
+const MOST_DOCUMENTATION: usize = 64 * 1024;
 
 /// The text of a file that an answer names.
 pub struct Source {
@@ -51,6 +55,7 @@ pub fn read(
         LanguageAsk::Definition => locations(answer, find),
         LanguageAsk::Rename { .. } => rename(answer, find),
         LanguageAsk::Format { .. } => format(answer, &find(&at.path)?),
+        LanguageAsk::Hover => documentation(answer),
     }
 }
 
@@ -189,6 +194,25 @@ fn format(answer: Value, source: &Source) -> Result<Response, Refusal> {
         }
     }
     Ok(Response::Edits(edits))
+}
+
+fn documentation(answer: Value) -> Result<Response, Refusal> {
+    let contents = match parse(answer)? {
+        None => vec![],
+        Some(Hover { contents: Contents::One(content) }) => vec![content],
+        Some(Hover { contents: Contents::Many(contents) }) => contents,
+    };
+    let text = |content| match content {
+        Content::Code { language, value } => format!("```{language}\n{value}\n```"),
+        Content::Text { value } | Content::Plain(value) => value,
+    };
+    let texts: Vec<_> = contents.into_iter().map(text).collect();
+    let mut text = texts.join("\n\n").trim().to_owned();
+    if text.len() > MOST_DOCUMENTATION {
+        text.truncate(text.floor_char_boundary(MOST_DOCUMENTATION));
+        text.push_str("\n… cut off");
+    }
+    Ok(Response::Documentation(text))
 }
 
 fn failed(reason: String) -> Refusal {

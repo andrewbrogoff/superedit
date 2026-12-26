@@ -73,6 +73,9 @@ fn what_happens_before_the_server_is_ready_is_not_lost() {
         hello["params"]["rootUri"],
         lsp::address::from_path(folder.root().to_str().unwrap(), lsp::address::HERE).unwrap()
     );
+    // Without this, some servers send documentation without any code blocks.
+    let hover = &hello["params"]["capabilities"]["textDocument"]["hover"];
+    assert_eq!(hover["contentFormat"], json!(["markdown", "plaintext"]));
     fake.reply(&hello, json!({ "capabilities": {} }));
     fake.expect("initialized");
     // The server may have read the folder before that file was made.
@@ -120,6 +123,12 @@ fn questions_name_the_place_and_get_the_answer() {
     fake.reply(&question, json!([edit(1, 0, 3), edit(0, 0, 1)]));
     let Ok(Response::Edits(edits)) = fake.answer_to(4) else { panic!("there should be edits") };
     assert_eq!(edits.iter().map(|edit| (edit.start.line, edit.end.utf16)).collect::<Vec<_>>(), [(0, 1), (1, 3)]);
+
+    fake.ask(5, &path, (1, 2), LanguageAsk::Hover);
+    let question = fake.expect("textDocument/hover");
+    assert_eq!(question["params"], place);
+    fake.reply(&question, json!({ "contents": "about it" }));
+    assert_eq!(fake.answer_to(5), Ok(Response::Documentation("about it".into())));
 }
 
 #[test]
