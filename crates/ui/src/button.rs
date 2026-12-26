@@ -61,7 +61,7 @@ pub(crate) fn choosable(element: Stateful<Div>, is_chosen: bool, cx: &App) -> St
 
 /// A button with only a sign on it. If the mouse rests there, its name appears, with the shortcut that does the same.
 pub(crate) fn sign_button(
-    id: &'static str,
+    id: impl Into<ElementId>,
     name: impl Into<SharedString>,
     shortcut: Option<&dyn Action>,
     sign: impl IntoElement,

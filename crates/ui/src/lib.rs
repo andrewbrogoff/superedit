@@ -56,6 +56,7 @@ pub mod terminal;
 mod test_panel;
 mod test_results;
 mod test_run;
+mod test_signs;
 mod theme;
 mod title_bar;
 mod tools;

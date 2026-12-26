@@ -38,7 +38,7 @@ pub(crate) const QUESTION: &str = "Question";
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
-actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, DebugPanel, TestPanel]);
+actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, RunTest, DebugPanel, TestPanel]);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
@@ -308,6 +308,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-l", GoToLine, cx);
         bind_in(WORKSPACE, "cmd-,", ChooseTools, cx);
         bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
+        bind_in(WORKSPACE, "ctrl-shift-r", RunTest, cx);
         bind_in(WORKSPACE, "cmd-g", NextMatch, cx);
         bind_in(WORKSPACE, "cmd-shift-g", PreviousMatch, cx);
     } else {
@@ -328,6 +329,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-g", GoToLine, cx);
         bind_in(WORKSPACE, "ctrl-alt-s", ChooseTools, cx);
         bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
+        bind_in(WORKSPACE, "ctrl-shift-f10", RunTest, cx);
         bind_in(WORKSPACE, "f3", NextMatch, cx);
         bind_in(WORKSPACE, "shift-f3", PreviousMatch, cx);
     }

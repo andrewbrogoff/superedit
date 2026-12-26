@@ -37,7 +37,7 @@ pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, chosen: &Ch
             running = None;
             continue;
         };
-        let is_start = matches!(request, DebugRequest::Launch(_) | DebugRequest::RunTests(_));
+        let is_start = matches!(request, DebugRequest::Launch(_) | DebugRequest::RunTests(..));
         if is_start && running.as_ref().is_some_and(Running::has_ended) {
             // This waits until the end of the old one is told. Then the start of the new one cannot overtake it.
             running = None;
@@ -53,12 +53,11 @@ pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, chosen: &Ch
                 continue;
             }
             (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
-            (DebugRequest::RunTests(runner), None) => {
-                TestRun::start(&folder, runner, chosen, &send).map(|(tests, command)| {
+            (DebugRequest::RunTests(runner, scope), None) => TestRun::start(&folder, runner, &scope, chosen, &send)
+                .map(|(tests, command)| {
                     running = Some(Running::Tests(tests));
                     Response::TestsStarted { command }
-                })
-            }
+                }),
             (DebugRequest::Launch(launch), None) => match find_adapter(&folder, Path::new(&launch.program), chosen) {
                 Ok(adapter) => {
                     running = Some(Running::Program(Session::launch(id, adapter, launch, send.clone())));

@@ -1,5 +1,5 @@
-//! Running all tests of the project. `starting` saves, starts and stops them like a program, and they take the place of one in
-//! `debugger`. Here is what differs: which tool runs them, and what their result says. `test_panel` shows it.
+//! Running the tests of the project, all or a part of them. `starting` saves, starts and stops them like a program, and they take the place
+//! of one in `debugger`. Here is what differs: which tool runs them, and what their result says. `test_panel` shows it.
 //!
 //! Each of the tools has a case in which no test ran and the exit code is 0. So a run has passed only if the tool has told what became of
 //! each test. And the result says nothing any more about a project that has changed since.
@@ -12,8 +12,8 @@ use crate::test_results::TestResults;
 use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Window};
-use protocol::{Stamp, TestRunner};
-use std::collections::BTreeSet;
+use protocol::{Stamp, TestOutcome, TestRunner, TestScope};
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -23,6 +23,9 @@ const RUNNERS: [(TestRunner, &str); 3] = [
     (TestRunner::Pytest, "Python: pytest"),
     (TestRunner::Node, "JavaScript: node --test"),
 ];
+
+pub(crate) const NO_TEST: &str =
+    "There is no test of Python here. The names of files with tests are like test_prices.py. Shift+F10 runs all tests.";
 
 /// What tests and other tools write for themselves in a project of Python. pytest-cov writes the last five.
 const NOT_OURS: [&str; 10] = [
@@ -41,6 +44,9 @@ const NOT_OURS: [&str; 10] = [
 /// The tests that were started last, while they run and after that.
 pub(crate) struct TestRun {
     pub runner: TestRunner,
+    /// What was asked for, and its name for the user.
+    pub scope: TestScope,
+    pub what: String,
     pub started: Instant,
     /// The unsaved files that the user did not want to save for this run.
     pub left_out: Vec<String>,
@@ -58,6 +64,8 @@ pub(crate) struct TestRun {
     outdated: Option<String>,
     /// What was directly in the open folder at the start.
     names: BTreeSet<String>,
+    /// The files of the project whose text is another one than the tests have read, or may be.
+    pub changed: HashSet<String>,
 }
 
 impl TestRun {
@@ -89,6 +97,23 @@ impl TestRun {
     pub fn has_passed(&self) -> bool {
         let results = &self.results;
         self.exit == Some(0) && results.is_whole() && !results.has_failures() && results.has_passed_one()
+    }
+
+    /// What was asked for, to stand behind the result, so that nobody takes a part of the tests for all.
+    pub fn of_what(&self) -> String {
+        if self.scope == TestScope::All { String::new() } else { format!(" · {}", self.what) }
+    }
+
+    /// What became of a test, of all its cases or of a class, for the sign beside it. `None` if that is not known, or its file has changed.
+    pub fn became(&self, test: &TestScope) -> Option<(TestOutcome, String)> {
+        let TestScope::Named { path, name } = test else { return None };
+        let had_all_to_run = match &self.scope {
+            TestScope::All | TestScope::File(_) => true,
+            TestScope::Named { name: asked, .. } => {
+                name.strip_prefix(asked.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+            }
+        };
+        self.results.became(path, name, had_all_to_run).filter(|_| !self.changed.contains(path))
     }
 
     /// How far they are. `what` is what they do, such as "Running".
@@ -177,16 +202,13 @@ fn suits(runner: TestRunner, name: &str) -> bool {
 
 impl Workspace {
     pub(crate) fn run_all_tests(&mut self, _: &RunAllTests, window: &mut Window, cx: &mut Context<Self>) {
-        if self.store.is_none() {
+        if !self.may_run_tests(window, cx) {
             return;
-        }
-        if self.trusted != Some(true) {
-            return self.ask_for_trust(window, cx);
         }
         let mut runners = RUNNERS.to_vec();
         runners.retain(|(runner, _)| self.tree.names().any(|name| suits(*runner, name)));
         if let [(runner, _)] = runners[..] {
-            return self.ask_about_unsaved(runner, window, cx);
+            return self.ask_about_unsaved(runner, TestScope::All, window, cx);
         }
         if runners.is_empty() {
             runners = RUNNERS.to_vec();
@@ -200,41 +222,73 @@ impl Workspace {
         self.ask_user("Which tests do you want to run?", detail, &answers, window, cx, {
             move |workspace, answer, window, cx| {
                 if let Some((runner, _)) = runners.get(answer) {
-                    workspace.ask_about_unsaved(*runner, window, cx);
+                    workspace.ask_about_unsaved(*runner, TestScope::All, window, cx);
                 }
             }
         });
     }
 
+    /// Runs a part of the tests, or the same ones again.
+    pub(crate) fn run_tests(
+        &mut self,
+        runner: TestRunner,
+        scope: TestScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.may_run_tests(window, cx) {
+            self.ask_about_unsaved(runner, scope, window, cx);
+        }
+    }
+
+    /// Without trust, the user is asked for it.
+    fn may_run_tests(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_trusted = self.trusted == Some(true);
+        if self.store.is_some() && !is_trusted {
+            self.ask_for_trust(window, cx);
+        }
+        self.store.is_some() && is_trusted
+    }
+
     /// The tests read the files on disk.
-    fn ask_about_unsaved(&mut self, runner: TestRunner, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_about_unsaved(&mut self, runner: TestRunner, scope: TestScope, window: &mut Window, cx: &mut Context<Self>) {
         let documents = self.editors.iter().map(|editor| &editor.read(cx).document);
         // A new document without a place is no part of the project. What is being saved already will be there.
         let unsaved = documents.filter(|document| document.is_unsaved() && !document.is_being_saved());
         let unsaved: Vec<_> =
             unsaved.filter_map(|document| document.path()).map(|path| self.path_inside(path)).collect();
         let question = match &unsaved[..] {
-            [] => return self.start_tests(runner, Vec::new(), window, cx),
+            [] => return self.start_tests(runner, scope, Vec::new(), window, cx),
             [only] => format!("{} has changes that are not saved.", name_of(Some(only))),
             _ => format!("{} files have changes that are not saved.", unsaved.len()),
         };
         let detail = format!("The tests read the files on disk, without what is not saved in {}.", unsaved.join(", "));
         let answers = ["Save all and run", "Run saved files", "Cancel"];
         self.ask_user(&question, &detail, &answers, window, cx, move |workspace, answer, window, cx| match answer {
-            0 => workspace.start_tests(runner, Vec::new(), window, cx),
-            1 => workspace.start_tests(runner, unsaved, window, cx),
+            0 => workspace.start_tests(runner, scope, Vec::new(), window, cx),
+            1 => workspace.start_tests(runner, scope, unsaved, window, cx),
             _ => {}
         });
     }
 
     /// Saves everything first, unless some files are to be left out.
-    fn start_tests(&mut self, runner: TestRunner, left_out: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_tests(
+        &mut self,
+        runner: TestRunner,
+        scope: TestScope,
+        left_out: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let what = self.name_of_tests(&scope);
         let started = cx.background_executor().now();
         let choose = move |workspace: &mut Self| {
             let names = workspace.tree.names().map(String::from).collect();
             workspace.debugger.is_testing = true;
             workspace.debugger.tests = Some(TestRun {
                 runner,
+                scope,
+                what,
                 started,
                 left_out,
                 command: None,
@@ -245,10 +299,19 @@ impl Workspace {
                 files: Started::nothing(),
                 outdated: None,
                 names,
+                changed: HashSet::new(),
             });
             workspace.forget_chosen_test();
         };
         self.start_chosen(choose, window, cx);
+    }
+
+    pub(crate) fn name_of_tests(&self, scope: &TestScope) -> String {
+        match scope {
+            TestScope::All => "All tests".into(),
+            TestScope::File(path) => self.path_inside(path),
+            TestScope::Named { name, .. } => name.clone(),
+        }
     }
 
     /// Must be called when the backend was asked to start something. The result of tests can be out of date from the start.
@@ -268,9 +331,10 @@ impl Workspace {
     /// Must be called after each edit. The tests never saw the text of a file that was left out, so there only a save counts.
     pub(crate) fn look_at_edit(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let document = &editor.read(cx).document;
-        if let Some(path) = document.path().filter(|_| document.is_unsaved()).map(|path| self.path_inside(path))
-            && !self.debugger.tests.as_ref().is_some_and(|tests| tests.left_out.contains(&path))
-        {
+        let Some(path) = document.path().filter(|_| document.is_unsaved()) else { return };
+        self.debugger.tests.iter_mut().for_each(|tests| _ = tests.changed.insert(path.into()));
+        let path = self.path_inside(path);
+        if !self.debugger.tests.as_ref().is_some_and(|tests| tests.left_out.contains(&path)) {
             self.tests_are_outdated(&format!("{path} has changed since the start."), cx);
         }
     }
@@ -288,6 +352,7 @@ impl Workspace {
             && tests.files.is_same(path, stamp) != Some(true)
             && !tests.may_ignore(Path::new(&inside), stamp, is_over)
         {
+            tests.changed.insert(path.into());
             self.tests_are_outdated(&format!("{inside} has changed since the start."), cx);
         }
     }

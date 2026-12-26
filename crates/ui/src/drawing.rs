@@ -7,6 +7,7 @@ use crate::editor::{Editor, clip, range_of};
 use crate::highlight::Syntax;
 use crate::line::{Line, Look, column_width};
 use crate::problems::Mark;
+use crate::test_signs::SIGN_COLUMNS;
 use crate::theme::{Theme, theme};
 use crate::wrap::Wrap;
 use gpui::{
@@ -48,6 +49,8 @@ pub(crate) struct Screen {
     pub area: Bounds<Pixels>,
     /// The part with the line numbers. A field has none, so there it is less than empty.
     numbers: Bounds<Pixels>,
+    /// How far the lines go in between, where the signs of tests are.
+    pub test_signs: Range<Pixels>,
     pub line_height: Pixels,
     /// The version of the text that was drawn.
     version: u64,
@@ -62,7 +65,7 @@ pub(crate) struct Screen {
 pub(crate) struct Row {
     /// Of the line.
     pub number: u32,
-    is_first: bool,
+    pub is_first: bool,
     /// Whether the line has another row after this one.
     goes_on: bool,
     /// The offset of its first byte.
@@ -167,7 +170,8 @@ impl Editor {
         let column = column_width(window);
         let line_count = self.document.line_count();
         let columns = if self.document.is_field() { 0 } else { line_count.to_string().len() + GUTTER_COLUMNS };
-        let gutter = column * columns as f32;
+        let signs = column * if self.has_test_signs() { SIGN_COLUMNS } else { 0 } as f32;
+        let gutter = column * columns as f32 + signs;
         let area = Bounds::from_corners(point(bounds.left() + gutter, bounds.top()), bounds.bottom_right());
         let lines_in_view = f64::from(area.size.height / line_height);
         let lead = self.lead().head;
@@ -209,10 +213,12 @@ impl Editor {
         // One column more than the text, so that a caret at the end is in view too.
         let width_of = |row: &Row| row.line.width() + column * (row.mark().chars().count() + 1) as f32;
         let widest = rows.iter().map(width_of).max().unwrap_or_default();
-        let numbers = Bounds::from_corners(bounds.origin, point(area.left() - column, bounds.bottom()));
+        let test_signs = area.left() - column - signs..area.left() - column;
+        let numbers = Bounds::from_corners(bounds.origin, point(test_signs.start, bounds.bottom()));
         self.screen = Screen {
             area,
             numbers,
+            test_signs,
             line_height,
             version: self.document.version(),
             rows,
@@ -317,7 +323,7 @@ impl Editor {
                 window.paint_quad(fill(Bounds::new(point(bounds.left(), row.top), whole_width), rgb(colour)));
             }
         }
-        let right = self.screen.area.left() - column_width(window) * 2.0;
+        let right = self.screen.test_signs.start - column_width(window);
         let (breakpoints, refused) = (self.breakpoints(), self.refused_breakpoints());
         for row in self.screen.rows.iter().filter(|row| row.is_first) {
             let has_breakpoint = breakpoints.contains(&row.number);

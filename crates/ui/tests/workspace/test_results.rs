@@ -9,7 +9,7 @@ use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult}
 const RUN: &str = "shift-f10";
 const NOT_ALL: &str = "note:These are not all results. The output may say why.";
 
-fn open() -> (Fake, Screen) {
+pub fn open() -> (Fake, Screen) {
     let fake = Fake::with_files(&[("test_a.py", "import a\n\ndef test_a(): pass\n"), ("test_b.py", "one\n")]);
     let screen = fake.open(&empty_folder("test-results"));
     (fake, screen)
@@ -23,7 +23,7 @@ fn runs(fake: &Fake, screen: &mut Screen) {
 }
 
 /// A test in the third line of its file that took 12 ms.
-fn result(file: &str, name: &str, outcome: TestOutcome, message: &str) -> TestNews {
+pub fn result(file: &str, name: &str, outcome: TestOutcome, message: &str) -> TestNews {
     let (group, place) = (path(file), Some((path(file), 2)));
     TestNews::Result(TestResult {
         group,
@@ -35,15 +35,15 @@ fn result(file: &str, name: &str, outcome: TestOutcome, message: &str) -> TestNe
     })
 }
 
-fn passed(name: &str) -> TestNews {
+pub fn passed(name: &str) -> TestNews {
     result("test_a.py", name, TestOutcome::Passed, "")
 }
 
-fn failed(name: &str, message: &str) -> TestNews {
+pub fn failed(name: &str, message: &str) -> TestNews {
     result("test_a.py", name, TestOutcome::Failed, message)
 }
 
-fn tell(fake: &Fake, screen: &mut Screen, news: Vec<TestNews>) {
+pub fn tell(fake: &Fake, screen: &mut Screen, news: Vec<TestNews>) {
     fake.say(Event::Tests(news), screen);
 }
 

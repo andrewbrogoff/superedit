@@ -337,6 +337,47 @@ fn twenty_thousand_results_do_not_slow_a_key_down() {
     assert!(fake.state().received.iter().any(is_open), "the keys have gone to the list");
 }
 
+/// Each line of the file is a test with two cases.
+#[test]
+#[ignore = "needs a quiet computer and a release build"]
+fn the_signs_of_ten_thousand_tests_do_not_slow_scrolling_down() {
+    let of_kind = |name: &str| (0..10_000).map(|number| format!("def {name}_{number}(): pass\n")).collect::<String>();
+    let mut without = Duration::ZERO;
+    for name in ["help", "test"] {
+        let fake = Fake::with_files(&[("test_a.py", &of_kind(name))]);
+        let mut opened = open(&fake, &empty_folder("speed"));
+        for key in ["down", "enter", "shift-f10"] {
+            time_of(&[key], &fake, &mut opened);
+        }
+        fake.send(Event::DebugStarted { pid: None });
+        fake.send_from_debugger(Ok(Response::TestsStarted { command: "python -m pytest".into() }));
+        fake.send(Event::Tests(vec![TestNews::Found(20_000)]));
+        for part in 0..40 {
+            let result = |number: usize| {
+                let (file, name) = (path("test_a.py"), format!("test_{}[{}]", number / 2, number % 2));
+                let (outcome, message) = (TestOutcome::Passed, String::new());
+                TestNews::Result(TestResult { group: file, name, outcome, microseconds: 10, message, place: None })
+            };
+            fake.send(Event::Tests((part * 500..(part + 1) * 500).map(result).collect()));
+            opened.0.run_until_parked();
+        }
+        fake.send(Event::Tests(vec![TestNews::End]));
+        fake.send(Event::DebugEnded { exit: Some(0) });
+        opened.0.run_until_parked();
+        // To the end, where the most lines are above the view, and then up.
+        let mut times: Vec<_> =
+            (0..60).map(|step| time_of(&[if step == 0 { "ctrl-end" } else { "pageup" }], &fake, &mut opened)).collect();
+        times.sort();
+        println!("10,000 lines of {name}_: middle {:?}, slowest {:?}", times[30], times[59]);
+        assert!(times[57] < Duration::from_millis(10), "{times:?}");
+        if name == "help" {
+            without = times[30];
+        } else {
+            assert!(times[30] < without + Duration::from_millis(3), "{times:?}");
+        }
+    }
+}
+
 /// As many changes as are shown at all, each with one unchanged line below it.
 #[test]
 #[ignore = "needs a quiet computer and a release build"]

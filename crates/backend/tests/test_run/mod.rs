@@ -4,7 +4,9 @@
 use crate::debug::{PYTHON, accept, expect_end, failed, launch, stack, start_backend, stop};
 use crate::end;
 use crate::support::{Interface, empty_folder, saved, text_of};
-use protocol::{DebugRequest, Event, Failure, Request, Response, TestNews, TestOutcome, TestResult, TestRunner};
+use protocol::{
+    DebugRequest, Event, Failure, Request, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope,
+};
 use serde_json::json;
 use std::io::Write;
 use std::net::TcpListener;
@@ -12,10 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 18] = [
+pub const TESTS: [(&str, fn()); 19] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
     ("pytest_tells_what_became_of_each_test", each_outcome),
+    ("pytest_runs_exactly_what_was_asked_for", parts_of_the_tests),
     ("tools_that_look_at_code_or_places_do_not_trip_over_the_plugin", other_plugins),
     ("more_tests_of_cargo_than_there_is_room_for_are_no_whole_report", too_many_of_cargo),
     ("a_test_that_runs_more_than_once_is_told_as_often_as_it_counts", more_than_once),
@@ -34,7 +37,7 @@ pub const TESTS: [(&str, fn()); 18] = [
 ];
 
 pub fn run_tests(runner: TestRunner) -> Request {
-    Request::Debug(DebugRequest::RunTests(runner))
+    Request::Debug(DebugRequest::RunTests(runner, TestScope::All))
 }
 
 /// Starts the tests, and returns the command.
@@ -270,6 +273,73 @@ fn each_outcome() {
         }
         assert_eq!(others.len(), 2);
     }
+    end(child, interface);
+}
+
+/// The settings of pytest are above the open folder, so its own names for the tests start there.
+fn parts_of_the_tests() {
+    if !has("pytest") {
+        return;
+    }
+    let (child, mut interface, around) = start_backend("tests-parts", &json!({}), None);
+    let project = around.join("open");
+    // The name of the last one has just the 1000 characters that are allowed.
+    let names =
+        "    @pytest.mark.parametrize('name', ['[a b]::\"\u{e9}\\'', '-k %PATH%', pytest.param('', id='x' * 978)])\n";
+    let first = format!(
+        "import pytest\ndef test_a(): pass\ndef test_a_too(): assert False\nclass TestMany:\n{names}    \
+         def test_names(self, name): pass\n    def test_b(self): pass\n@pytest.mark.parametrize('long', [1], ids=['y' * 5000])\n\
+         def test_long(long): pass\n"
+    );
+    let first_file = project.join("-parts of \u{e9}").join("test_first.py");
+    fs::create_dir_all(first_file.parent().unwrap()).unwrap();
+    fs::write(&first_file, first).unwrap();
+    write(&project, &[("test_second.py", "def test_a(): pass\n")]);
+    write(&around, &[("pytest.ini", "[pytest]\n"), ("test_above.py", "def test_a(): pass\n")]);
+    interface.open(&project, true);
+    start(&mut interface, TestRunner::Pytest);
+    let all: Vec<_> = results(&report(&mut interface).0).cloned().collect();
+    assert_eq!(all.len(), 8, "{all:?}");
+
+    let run = |interface: &mut Interface, scope| {
+        interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Pytest, scope)))
+    };
+    let mut check = |scope: TestScope, expected: Vec<&TestResult>| {
+        match run(&mut interface, scope.clone()) {
+            Ok(Response::TestsStarted { command }) => assert!(command.contains(" -m pytest ./") || cfg!(windows)),
+            other => panic!("{other:?}"),
+        }
+        let (told, exit) = report(&mut interface);
+        let ended = |result: &TestResult| (result.group.clone(), result.name.clone(), result.outcome);
+        let found: Vec<_> = results(&told).map(ended).collect();
+        assert_eq!(found, expected.iter().map(|result| ended(result)).collect::<Vec<_>>(), "{scope:?}");
+        let has_failed = expected.iter().any(|result| result.outcome == TestOutcome::Failed);
+        assert_eq!((told.last(), exit), (Some(&TestNews::End), Some(i32::from(has_failed))), "{scope:?}");
+    };
+    let path = text_of(&first_file);
+    let named = |name: &str| TestScope::Named { path: path.clone(), name: name.into() };
+    let told =
+        |start: &str| all.iter().filter(|one| one.group == path && one.name.starts_with(start)).collect::<Vec<_>>();
+    let cases = told("TestMany::test_names[");
+    cases.iter().for_each(|case| check(named(&case.name), vec![case]));
+    check(named("TestMany::test_names"), cases);
+    check(named("TestMany"), told("TestMany::"));
+    check(named("test_a"), vec![told("test_a")[0]]);
+    check(TestScope::File(path.clone()), told(""));
+    let long = told("test_long")[0];
+
+    // A test that is gone is no success, and nothing else runs in its place.
+    assert!(matches!(run(&mut interface, named("test_gone")), Ok(Response::TestsStarted { .. })));
+    assert_eq!(report(&mut interface), (vec![TestNews::Found(0), TestNews::End], Some(4)));
+
+    let outside = [text_of(&around.join("test_above.py")), format!("{}/../test_above.py", project.display())];
+    let refused = outside.map(|path| (TestScope::File(path), "is not in the open folder"));
+    for (scope, reason) in refused.into_iter().chain([(named(&long.name), "too long to run it alone")]) {
+        let answer = run(&mut interface, scope);
+        assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains(reason)), "{answer:?}");
+    }
+    let of_cargo = Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, TestScope::File(path.clone())));
+    assert_eq!(interface.ask(of_cargo), failed("only pytest can run a part of the tests so far"));
     end(child, interface);
 }
 

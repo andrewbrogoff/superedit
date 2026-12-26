@@ -6,12 +6,13 @@ use crate::document::{explain, name_of};
 use crate::editor::Editor;
 use crate::keys::{self, LeavePanel, OpenSelected, shortcut};
 use crate::popup::list_row;
+use crate::test_signs::may_have_tests;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
     ClipboardItem, Context, Div, Entity, Focusable, MouseButton, Stateful, Window, anchored, div, prelude::*, px, rgb,
 };
-use protocol::{Failure, Request, Response};
+use protocol::{Failure, Request, Response, TestRunner, TestScope};
 use std::path::{Component, Path};
 use text::Selection;
 
@@ -34,14 +35,17 @@ pub(crate) struct Moving {
 impl Workspace {
     pub(crate) fn file_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (position, target) = self.tree.menu.clone()?;
-        let choices = [
+        let mut choices = vec![
             ("New file", shortcut(&keys::NewFile, cx)),
             ("New folder", "End with /".into()),
             ("Rename", shortcut(&keys::Rename, cx)),
             ("Copy path", shortcut(&keys::CopyPath, cx)),
             ("Copy relative path", shortcut(&keys::CopyRelativePath, cx)),
         ];
-        let rows = choices.map(|(label, key)| {
+        if may_have_tests(&target) {
+            choices.push(("Run its tests", String::new()));
+        }
+        let rows = choices.into_iter().map(|(label, key)| {
             let target = target.clone();
             list_row(label.into(), label, &key, false, cx).debug_selector(|| format!("command:{label}")).on_click(
                 cx.listener(move |workspace, _, window, cx| {
@@ -54,6 +58,9 @@ impl Workspace {
                         "New file" => workspace.new_entry(window, cx),
                         "New folder" => workspace.ask_name(None, true, window, cx),
                         "Rename" => workspace.rename_entry(window, cx),
+                        "Run its tests" => {
+                            workspace.run_tests(TestRunner::Pytest, TestScope::File(target.clone()), window, cx);
+                        }
                         _ => workspace.copy_path(label == "Copy relative path", window, cx),
                     }
                 }),

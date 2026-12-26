@@ -70,11 +70,34 @@ pub(crate) struct Group {
     pub name: String,
     pub failed: Vec<TestResult>,
     pub others: Vec<TestResult>,
+    /// The same tests by their names in the code: all cases of a test together, and all tests of a class.
+    by_name: HashMap<String, Named>,
+}
+
+#[derive(Default)]
+struct Named {
+    counts: Counts,
+    /// Whether a result has exactly this name. Then there are no cases.
+    is_single: bool,
 }
 
 impl Group {
     pub fn sum(&self) -> String {
         sum(&self.counts)
+    }
+
+    /// Takes in a result for each name in the code that it belongs to, such as `TestA::test_b` and `TestA` for `TestA::test_b[1]`.
+    fn add_by_name(&mut self, result: &TestResult) {
+        let mut names = result.name.split('[').next();
+        while let Some(name) = names.filter(|name| !name.is_empty()) {
+            if !self.by_name.contains_key(name) {
+                self.by_name.insert(name.into(), Named::default());
+            }
+            let named = self.by_name.get_mut(name).expect("it was just added");
+            named.counts[result.outcome as usize] += 1;
+            named.is_single |= name == result.name;
+            names = name.rsplit_once("::").map(|(class, _)| class);
+        }
     }
 }
 
@@ -103,6 +126,7 @@ impl TestResults {
                     self.groups.push(Group { name: result.group.clone(), ..Group::default() });
                 }
                 self.counts[result.outcome as usize] += 1;
+                self.groups[index].add_by_name(&result);
                 let Group { counts, failed, others, .. } = &mut self.groups[index];
                 counts[result.outcome as usize] += 1;
                 if !is_failure(result.outcome) {
@@ -162,6 +186,16 @@ impl TestResults {
             iter::once(Row::Group(index)).chain(failed).chain(others)
         };
         iter::once(Row::All).chain(self.bad.iter().copied().chain(good).flat_map(of_group))
+    }
+
+    /// What became of all that has this name in the code of a file, and the same in words. `None` as long as that is not known. A failure
+    /// counts at once. But other cases can still fail after a good one, or were not run. `had_all_to_run` says whether they were asked for.
+    pub fn became(&self, file: &str, name: &str, had_all_to_run: bool) -> Option<(TestOutcome, String)> {
+        let Named { counts, is_single } = self.groups[*self.places.get(file)?].by_name.get(name)?;
+        let worst = OUTCOMES.into_iter().find(|outcome| counts[*outcome as usize] > 0)?;
+        let is_known = is_failure(worst) || *is_single || had_all_to_run && self.is_whole();
+        let words = if counts.iter().sum::<usize>() == 1 { in_words(worst).into() } else { sum(counts) };
+        is_known.then_some((worst, words))
     }
 
     pub fn row_count(&self) -> usize {

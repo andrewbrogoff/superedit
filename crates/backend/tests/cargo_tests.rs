@@ -4,7 +4,7 @@ mod support;
 
 use backend::cargo_tests::{Report, read};
 use proptest::prelude::*;
-use protocol::{DebugRequest, Event, Request, TestNews, TestOutcome::*, TestRunner};
+use protocol::{DebugRequest, Event, Request, TestNews, TestOutcome::*, TestRunner, TestScope};
 use std::io::{self, BufReader};
 use std::path::Path;
 use std::process::Command;
@@ -452,7 +452,7 @@ fn cargo_tells_each_target_in_order_and_captures_test_output() {
     interface.open(&folder, true);
     let mut run = |source: &str| {
         fs::write(&last, source).unwrap();
-        interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo))).unwrap();
+        interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, TestScope::All))).unwrap();
         let mut shown = String::new();
         let mut news = Vec::new();
         loop {
@@ -575,7 +575,7 @@ fn custom_harness(stop: bool) -> Vec<TestNews> {
         .unwrap();
     let (mut interface, end) = support::Interface::with_backend();
     interface.open(&folder, true);
-    interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo))).unwrap();
+    interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, TestScope::All))).unwrap();
     let mut news = Vec::new();
     loop {
         match interface.next_news() {
