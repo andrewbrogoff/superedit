@@ -18,7 +18,7 @@ use crate::workspace::Workspace;
 use gpui::{
     AnyElement, App, Bounds, Canvas, Context, Div, Entity, Pixels, Stateful, Window, canvas, div, point, prelude::*,
 };
-use protocol::{TestRunner, TestScope};
+use protocol::{TestOutcome, TestRunner, TestScope};
 use std::ops::Range;
 use text::Buffer;
 
@@ -42,6 +42,15 @@ pub(crate) fn may_have_tests(path: &str) -> bool {
     stem.is_some_and(|stem| {
         stem.starts_with("test_") || stem == "tests" || stem.ends_with("_test") || stem.ends_with("_tests")
     })
+}
+
+/// A test beside which a sign is to be drawn.
+struct Signed {
+    /// The line of its name.
+    line: u32,
+    test: TestScope,
+    became: Option<(TestOutcome, String)>,
+    place: Bounds<Pixels>,
 }
 
 impl Highlighter {
@@ -80,7 +89,9 @@ impl Highlighter {
                     is_test_class
                 }
                 // A test can also be below an `if` or a `try`. Expressions are not looked into, because they can be very large.
-                "module" | "ERROR" | "block" | "decorated_definition" => true,
+                "module" | "ERROR" | "block" => true,
+                // The part can end in a decorator, for example if the caret is there. That belongs to the test too.
+                "decorated_definition" if cursor.goto_last_child() => continue,
                 kind => kind.ends_with("_statement") || kind.ends_with("_clause"),
             };
             if !(has_more && cursor.goto_first_child_for_byte(part.start).is_some()) {
@@ -90,7 +101,7 @@ impl Highlighter {
                     }
                 }
             }
-            if cursor.node().start_byte() > part.end {
+            if cursor.node().start_byte() >= part.end {
                 return found;
             }
         }
@@ -108,19 +119,30 @@ impl Editor {
         known.map_or(Vec::new(), |known| known.likely_tests(&self.document, part))
     }
 
-    /// The tests whose names are in view, each with its line and the place for its sign.
-    fn tests_in_view(&self) -> Vec<(u32, TestScope, Bounds<Pixels>)> {
+    /// Whether what ran in a line can be this test. A file can have several of one name, such as in the branches of an `if`, and only one of
+    /// them ran. A test can also come from elsewhere, for example from the class above that of the test.
+    fn can_be(&self, test: &LikelyTest, line: u32) -> bool {
+        // Until the text is read again after an edit, a place can be inside of a character. That has no line.
+        let line_at = |place| self.document.point(place).map(|point| point.line);
+        let is_inside = (line_at(test.place.start)..=line_at(test.place.end)).contains(&Some(line));
+        is_inside || !self.likely_tests(self.whole_line(line)).iter().any(|other| other.name == test.name)
+    }
+
+    /// The tests whose names are in view.
+    fn tests_in_view(&self, run: Option<&TestRun>) -> Vec<Signed> {
         let Screen { rows, test_signs, line_height, .. } = &self.screen;
         let (Some(path), Some(first), Some(last)) = (self.document.path(), rows.first(), rows.last()) else {
             return Vec::new();
         };
-        let tests = self.likely_tests(first.start..last.start + last.line.len());
+        let tests = self.likely_tests(self.whole_line(first.number).start..self.whole_line(last.number).end);
         let in_view = tests.into_iter().filter_map(|test| {
             let line = self.document.point(test.sign_at)?.line;
             let row = rows.iter().find(|row| row.is_first && row.number == line)?;
             let end = point(test_signs.end, row.top + *line_height);
             let place = Bounds::from_corners(point(test_signs.start, row.top), end);
-            Some((line, TestScope::Named { path: path.into(), name: test.name }, place))
+            let scope = TestScope::Named { path: path.into(), name: test.name.clone() };
+            let became = run.and_then(|run| run.became(&scope, |line| self.can_be(&test, line)));
+            Some(Signed { line, test: scope, became, place })
         });
         in_view.collect()
     }
@@ -129,9 +151,7 @@ impl Editor {
     fn tests_at_caret(&self) -> Option<TestScope> {
         let path = self.document.path().filter(|path| may_have_tests(path))?.to_owned();
         let line = self.whole_line(self.line_of(self.lead().head));
-        // One that starts right after the line is found too.
-        let test = self.likely_tests(line.clone()).into_iter().rfind(|test| test.place.start < line.end);
-        Some(match test {
+        Some(match self.likely_tests(line).pop() {
             Some(LikelyTest { name, .. }) => TestScope::Named { path, name },
             None => TestScope::File(path),
         })
@@ -142,11 +162,11 @@ impl Editor {
 pub(crate) fn test_signs(editor: Entity<Editor>, cx: &mut Context<Workspace>) -> Canvas<AnyElement> {
     let workspace = cx.entity();
     let prepare = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-        let tests = editor.read(cx).tests_in_view();
+        let tests = editor.read(cx).tests_in_view(workspace.read(cx).debugger.tests.as_ref());
         let signs = workspace.update(cx, |workspace, cx| {
-            let sign = |(line, test, mut place): (u32, TestScope, Bounds<Pixels>)| {
-                place.origin -= bounds.origin;
-                workspace.render_test_sign(line, test, place, cx)
+            let sign = |mut test: Signed| {
+                test.place.origin -= bounds.origin;
+                workspace.render_test_sign(test, cx)
             };
             tests.into_iter().map(sign).collect::<Vec<_>>()
         });
@@ -169,15 +189,9 @@ impl Workspace {
         }
     }
 
-    fn render_test_sign(
-        &self,
-        line: u32,
-        test: TestScope,
-        place: Bounds<Pixels>,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    fn render_test_sign(&self, test: Signed, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Signed { line, test, became, place } = test;
         let run = self.debugger.tests.as_ref();
-        let became = run.and_then(|run| run.became(&test));
         let is_faded = became.is_some() && run.is_some_and(TestRun::is_outdated);
         let name = self.name_of_tests(&test);
         let id = line_id(line as usize, &name);

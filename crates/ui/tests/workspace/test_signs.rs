@@ -3,10 +3,10 @@
 use crate::buttons::hears;
 use crate::fake::{Fake, path, stamp};
 use crate::screen::{Screen, empty_folder};
-use crate::test_results::{failed, passed, result, tell};
+use crate::test_results::{result, tell};
 use gpui::{Modifiers, MouseButton, point, px, size};
 use proptest::prelude::*;
-use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestRunner, TestScope};
+use protocol::{DebugRequest, Event, Response, TestNews, TestOutcome, TestResult, TestRunner, TestScope};
 
 const HERE: &str = "ctrl-shift-f10";
 const NO_TEST: &str = "notice:There is no test of Python here. The names of files with tests are like test_prices.py. Shift+F10 runs all tests.";
@@ -61,6 +61,22 @@ fn open(name: &str, text: &str) -> (Fake, Screen) {
     screen.double_click(&format!("tree:{name}"));
     fake.work(&mut screen);
     (fake, screen)
+}
+
+/// The result of a test in a line of `test_a.py`.
+fn ran_at(line: usize, name: &str, outcome: TestOutcome) -> TestNews {
+    let TestNews::Result(told) = result("test_a.py", name, outcome, "") else { unreachable!() };
+    TestNews::Result(TestResult { place: Some((path("test_a.py"), line as u32)), ..told })
+}
+
+/// The result of one of `TESTS`.
+fn ran(name: &str, outcome: TestOutcome) -> TestNews {
+    let function = name.split('[').next().unwrap().rsplit("::").next().unwrap();
+    ran_at(TESTS.lines().position(|line| line.contains(&format!("def {function}("))).unwrap(), name, outcome)
+}
+
+fn passed(name: &str) -> TestNews {
+    ran(name, TestOutcome::Passed)
 }
 
 fn named(name: &str) -> TestScope {
@@ -149,33 +165,60 @@ fn a_click_on_a_sign_runs_its_test_and_does_nothing_else() {
 
 #[test]
 fn the_key_runs_the_smallest_test_around_the_caret() {
-    let (fake, mut screen) = open("test_a.py", TESTS);
-    let file = TestScope::File(path("test_a.py"));
-    let mut line = 0;
-    for (next, expected) in [
-        (0, file.clone()),
+    let file = || TestScope::File(path("test_a.py"));
+    let check = |text: &str, places: Vec<(usize, TestScope)>| {
+        let (fake, mut screen) = open("test_a.py", text);
+        let mut line = 0;
+        for (next, expected) in places {
+            (line..next).for_each(|_| _ = screen.press("down"));
+            line = next;
+            screen.press(HERE);
+            assert_eq!(asked(&fake, &mut screen), expected, "line {next}");
+            screen.press("ctrl-f2");
+            fake.answer_debugging(Ok(Response::Done), &mut screen);
+        }
+        (fake, screen)
+    };
+    // All that is above the name of a test belongs to it.
+    let decorated = "\
+import pytest
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    'count',
+    [1, 2],
+)
+def test_total(count): pass
+class TestBasket:
+    @pytest.mark.slow
+    def test_empty(self): pass
+    size = 1
+@pytest.mark.slow
+def helper(): pass
+";
+    let mut places = vec![(0, file())];
+    places.extend((1..7).map(|line| (line, named("test_total"))));
+    places.push((7, named("TestBasket")));
+    places.extend([8, 9].map(|line| (line, named("TestBasket::test_empty"))));
+    places.extend([(10, named("TestBasket")), (11, file())]);
+    check(decorated, places);
+    let places = vec![
+        (0, file()),
         (2, named("test_total")),
         (4, named("test_total")),
-        (5, file.clone()),
-        (7, file.clone()),
+        (5, file()),
+        (7, file()),
         (9, named("TestBasket")),
         (11, named("TestBasket")),
         (13, named("TestBasket::test_empty")),
         (15, named("TestBasket::TestInner")),
         (16, named("TestBasket::TestInner::test_deep")),
         (18, named("TestBasket")),
-        (19, file.clone()),
-        (24, file.clone()),
+        (19, file()),
+        (24, file()),
         (27, named("test_last")),
-        (28, file),
-    ] {
-        (line..next).for_each(|_| _ = screen.press("down"));
-        line = next;
-        screen.press(HERE);
-        assert_eq!(asked(&fake, &mut screen), expected, "line {next}");
-        screen.press("ctrl-f2");
-        fake.answer_debugging(Ok(Response::Done), &mut screen);
-    }
+        (28, file()),
+    ];
+    let (fake, mut screen) = check(TESTS, places);
 
     // Elsewhere it says so, and only until something runs.
     screen.double_click("tree:other.py");
@@ -215,7 +258,6 @@ fn a_part_of_the_tests_is_started_like_all_of_them() {
 fn a_sign_shows_what_became_of_its_test() {
     use TestOutcome::*;
     let (fake, mut screen) = open("test_a.py", TESTS);
-    let one = |name: &str, outcome| result("test_a.py", name, outcome, "");
     screen.press("shift-f10");
     assert_eq!(asked(&fake, &mut screen), TestScope::All);
     // What is over cannot change any more, but of some cases the next one can still fail.
@@ -224,9 +266,13 @@ fn a_sign_shows_what_became_of_its_test() {
     assert!(screen.sees("tick before TestBasket::test_empty"));
     assert!(screen.sees("button:Run test_total") && screen.sees("triangle before test_total"));
     assert!(screen.sees("button:Run TestBasket") && screen.sees("triangle before TestBasket"));
-    tell(&fake, &mut screen, vec![failed("test_total[a::b]", "no"), one("TestBasket::TestInner::test_deep", Skipped)]);
+    tell(
+        &fake,
+        &mut screen,
+        vec![ran("test_total[a::b]", TestOutcome::Failed), ran("TestBasket::TestInner::test_deep", Skipped)],
+    );
     assert!(screen.sees("button:test_total: 1 failed, 1 passed. Run again") && screen.sees("cross before test_total"));
-    let others = [one("Prices::test_sum", ExpectedFailure), one("test_last[0]", SetupFailed), passed("test_last[1]")];
+    let others = [ran("Prices::test_sum", ExpectedFailure), ran("test_last[0]", SetupFailed), passed("test_last[1]")];
     tell(&fake, &mut screen, others.into_iter().chain([TestNews::End]).collect());
     fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
     for (name, shape, words) in [
@@ -249,6 +295,50 @@ fn a_sign_shows_what_became_of_its_test() {
 }
 
 /// Neither the panel nor a sign may promise more than what ran.
+/// Python only knows the last one of a name in the same place. pytest says in which line it is.
+#[test]
+fn of_tests_with_the_same_name_only_the_one_that_ran_has_a_result() {
+    let text = "\
+if WINDOWS:
+    def test_a(): pass
+else:
+    def test_a(): pass
+class TestB:
+    def test_c(self): pass
+class TestB:
+    def test_c(self): pass
+class TestD(TestB): pass
+class TestE(Elsewhere): pass
+";
+    let (fake, mut screen) = open("test_a.py", text);
+    screen.press("shift-f10");
+    asked(&fake, &mut screen);
+    let TestNews::Result(of_another_file) = result("test_a.py", "TestE::test_f", TestOutcome::Skipped, "") else {
+        unreachable!()
+    };
+    let of_another_file = TestResult { place: Some((path("other.py"), 0)), ..of_another_file };
+    let results = vec![
+        ran_at(1, "test_a", TestOutcome::Passed),
+        ran_at(7, "TestB::test_c", TestOutcome::Failed),
+        ran_at(7, "TestD::test_c", TestOutcome::Passed),
+        TestNews::Result(of_another_file),
+    ];
+    ends(&fake, &mut screen, results);
+    let mut buttons: Vec<_> =
+        ["test_a: passed", "TestB: failed", "TestB::test_c: failed", "TestD: passed", "TestE: skipped"]
+            .iter()
+            .map(|name| (format!("button:{name}. Run again"), true))
+            .collect();
+    buttons.extend(["test_a", "TestB", "TestB::test_c"].map(|name| (format!("button:Run {name}"), false)));
+    let mut lines: Vec<_> = buttons
+        .iter()
+        .map(|(name, has_result)| (screen.place(name).unwrap_or_else(|| panic!("no {name}")).y, *has_result))
+        .collect();
+    lines.sort_by_key(|(y, _)| *y);
+    let has_result: Vec<_> = lines.into_iter().map(|(_, has_result)| has_result).collect();
+    assert_eq!(has_result, [true, false, false, false, true, true, true, true]);
+}
+
 #[test]
 fn one_test_that_has_passed_is_not_taken_for_all() {
     let (fake, mut screen) = open("test_a.py", TESTS);
@@ -308,7 +398,7 @@ fn the_panel_runs_again_what_is_chosen() {
     screen.press(HERE);
     assert_eq!(asked(&fake, &mut screen), TestScope::All, "nothing is there to choose from");
     let unreadable = result("test_b.py", "", TestOutcome::Unreadable, "");
-    ends(&fake, &mut screen, vec![failed("test_total[a b]", "no"), unreadable]);
+    ends(&fake, &mut screen, vec![ran("test_total[a b]", TestOutcome::Failed), unreadable]);
     let all = TestScope::All;
     let second = TestScope::File(path("test_b.py"));
     for (row, name, scope) in [
@@ -319,7 +409,7 @@ fn the_panel_runs_again_what_is_chosen() {
         screen.press("shift-f10");
         assert_eq!(asked(&fake, &mut screen), all);
         let unreadable = result("test_b.py", "", TestOutcome::Unreadable, "");
-        ends(&fake, &mut screen, vec![failed("test_total[a b]", "no"), unreadable]);
+        ends(&fake, &mut screen, vec![ran("test_total[a b]", TestOutcome::Failed), unreadable]);
         assert!(screen.sees("button:Run again: All tests"));
         screen.click(row).click(&format!("button:Run again: {name}"));
         assert_eq!(asked(&fake, &mut screen), scope);
@@ -399,6 +489,16 @@ fn a_result_goes_when_its_file_changes_and_fades_when_another_one_does() {
     screen.press("ctrl-end").type_text("x");
     run(&fake, &mut screen);
     assert!(!has_result(&mut screen) && screen.sees("tick before all"));
+
+    // What is told while other files are saved for the tests comes before their start, so they read it.
+    let (fake, mut screen) = open("test_a.py", TESTS);
+    screen.double_click("tree:other.py");
+    fake.work(&mut screen);
+    screen.type_text("x").press("alt-left").press("shift-f10").click("button:Save all and run");
+    fake.say(Event::FileChanged { path: path("test_a.py"), stamp: Some(stamp(TESTS)) }, &mut screen);
+    asked(&fake, &mut screen);
+    ends(&fake, &mut screen, vec![passed("test_total")]);
+    assert!(has_result(&mut screen));
 
     // A file that is opened later has not changed as far as anybody knows, or it has.
     for has_changed in [false, true] {

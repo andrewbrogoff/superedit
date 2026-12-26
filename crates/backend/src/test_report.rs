@@ -7,10 +7,10 @@ use lsp::address;
 use protocol::{TestNews, TestResult};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::time::SystemTime;
-use std::{env, mem};
+use std::{env, iter, mem};
 
 const PLUGIN: &str = include_str!("superedit_pytest.py");
 
@@ -47,6 +47,8 @@ pub struct TestReport {
     /// How many more bytes are passed on.
     room_for_names: usize,
     room_for_messages: usize,
+    /// The real path of the open folder, and the one by which the user has opened it.
+    paths: Option<[String; 2]>,
     /// It comes last, because Windows deletes no file that is open.
     folder: PrivateFolder,
 }
@@ -61,7 +63,7 @@ impl Drop for PrivateFolder {
 }
 
 impl TestReport {
-    pub fn new(command: &mut Command, node_reporter: Option<&str>) -> io::Result<Self> {
+    pub fn new(open_folder: &Path, command: &mut Command, node_reporter: Option<&str>) -> io::Result<Self> {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let folder = env::temp_dir().join(format!("superedit-tests-{}-{now}", process::id()));
         #[cfg_attr(windows, expect(unused_mut, reason = "on Windows, the folder for such files is private already"))]
@@ -98,6 +100,10 @@ impl TestReport {
             line: Vec::new(),
             room_for_names: MOST_NAMES,
             room_for_messages: MOST_MESSAGES,
+            paths: open_folder
+                .canonicalize()
+                .ok()
+                .map(|real| [real, open_folder.into()].map(|path| path.display().to_string())),
             folder,
         })
     }
@@ -138,8 +144,20 @@ impl TestReport {
         self.line.ends_with(b"\n")
     }
 
+    /// A program only learns the real path of the folder in which it runs. The user and the window know the other one.
+    fn follow_link(&self, path: &mut String) {
+        if let Some([real, opened]) = &self.paths
+            && Path::new(path).starts_with(real)
+        {
+            path.replace_range(..real.len(), opened);
+        }
+    }
+
     fn within_limits(&mut self, mut news: TestNews) -> Option<TestNews> {
         if let TestNews::Result(TestResult { group, name, message, place, .. }) = &mut news {
+            for path in iter::once(&mut *group).chain(place.as_mut().map(|(path, _)| path)) {
+                self.follow_link(path);
+            }
             let place = place.as_ref().map_or(0, |(path, _)| path.len());
             self.room_for_names =
                 self.room_for_names.checked_sub([EACH, group.len(), name.len(), place].iter().sum())?;

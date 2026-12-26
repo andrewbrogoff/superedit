@@ -445,12 +445,41 @@ fn parts_of_the_tests() {
 
     let outside = [text_of(&around.join("test_above.py")), format!("{}/../test_above.py", project.display())];
     let refused = outside.map(|path| (TestScope::File(path), "is not in the open folder"));
-    for (scope, reason) in refused.into_iter().chain([(named(&long.name), "too long to run it alone")]) {
+    let bracket = TestScope::File(text_of(&project.join("tests[one]").join("test_a.py")));
+    let others = [(named(&long.name), "too long to run it alone"), (bracket, "cannot read the [ in tests[one]")];
+    for (scope, reason) in refused.into_iter().chain(others) {
         let answer = run(&mut interface, scope);
         assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains(reason)), "{answer:?}");
     }
     let of_cargo = Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, TestScope::File(path.clone())));
     assert_eq!(interface.ask(of_cargo), failed("only pytest can run a part of the tests so far"));
+
+    // Here pytest would run all tests of the folder before instead. A part has a path that starts behind the bracket.
+    let project = around.join("open[one]");
+    write(&project, &[("test_right.py", "def test_right(): pass\n")]);
+    interface.open(&project, true);
+    let answer = run(&mut interface, TestScope::All);
+    assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("cannot read the [")), "{answer:?}");
+    let right = TestScope::File(text_of(&project.join("test_right.py")));
+    assert!(matches!(run(&mut interface, right), Ok(Response::TestsStarted { .. })));
+    let (told, exit) = report(&mut interface);
+    let names: Vec<_> = results(&told).map(|result| result.name.as_str()).collect();
+    assert_eq!((names, exit), (vec!["test_right"], Some(0)));
+
+    // Python only learns the real path of a folder. The results must have the one by which it was opened, or they cannot be run again.
+    #[cfg(unix)]
+    {
+        let link = around.join("link");
+        std::os::unix::fs::symlink("open", &link).unwrap();
+        interface.open(&link, true);
+        let path = text_of(&link.join("test_second.py"));
+        for scope in [TestScope::File(path.clone()), TestScope::Named { path: path.clone(), name: "test_a".into() }] {
+            assert!(matches!(run(&mut interface, scope), Ok(Response::TestsStarted { .. })));
+            let (told, _) = report(&mut interface);
+            let places: Vec<_> = results(&told).map(|result| (&result.group, result.place.as_ref())).collect();
+            assert_eq!(places, [(&path, Some(&(path.clone(), 0)))]);
+        }
+    }
     end(child, interface);
 }
 

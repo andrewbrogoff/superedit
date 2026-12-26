@@ -88,6 +88,8 @@ struct Named {
     counts: Counts,
     /// Whether a result has exactly this name. Then there are no cases.
     is_single: bool,
+    /// The line of the first of them, if that is in this file.
+    line: Option<u32>,
 }
 
 impl Group {
@@ -100,6 +102,7 @@ impl Group {
 
     /// Takes in a result for each name in the code that it belongs to, such as `TestA::test_b` and `TestA` for `TestA::test_b[1]`.
     fn add_by_name(&mut self, result: &TestResult) {
+        let line = result.place.as_ref().filter(|(path, _)| *path == self.name).map(|(_, line)| *line);
         let mut names = result.name.split('[').next();
         while let Some(name) = names.filter(|name| !name.is_empty()) {
             if !self.by_name.contains_key(name) {
@@ -108,6 +111,7 @@ impl Group {
             let named = self.by_name.get_mut(name).expect("it was just added");
             named.counts[result.outcome as usize] += 1;
             named.is_single |= name == result.name;
+            named.line = named.line.or(line);
             names = name.rsplit_once("::").map(|(class, _)| class);
         }
     }
@@ -202,8 +206,19 @@ impl TestResults {
 
     /// What became of all that has this name in the code of a file, and the same in words. `None` as long as that is not known. A failure
     /// counts at once. But other cases can still fail after a good one, or were not run. `had_all_to_run` says whether they were asked for.
-    pub fn became(&self, file: &str, name: &str, had_all_to_run: bool) -> Option<(TestOutcome, String)> {
-        let Named { counts, is_single } = self.groups[*self.places.get(file)?].by_name.get(name)?;
+    /// `is_here` says whether what ran in a line can be the one that is meant.
+    pub fn became(
+        &self,
+        file: &str,
+        name: &str,
+        is_here: impl Fn(u32) -> bool,
+        had_all_to_run: bool,
+    ) -> Option<(TestOutcome, String)> {
+        let named = self.groups[*self.places.get(file)?].by_name.get(name)?;
+        let Named { counts, is_single, .. } = named;
+        if !named.line.is_none_or(is_here) {
+            return None;
+        }
         let worst = OUTCOMES.into_iter().find(|outcome| counts[*outcome as usize] > 0)?;
         let is_known = is_failure(worst) || *is_single || had_all_to_run && self.is_whole();
         let words = if counts.iter().sum::<usize>() == 1 { in_words(worst).into() } else { sum(counts) };

@@ -104,8 +104,9 @@ impl TestRun {
         if self.scope == TestScope::All { String::new() } else { format!(" · {}", self.what) }
     }
 
-    /// What became of a test, of all its cases or of a class, for the sign beside it. `None` if that is not known, or its file has changed.
-    pub fn became(&self, test: &TestScope) -> Option<(TestOutcome, String)> {
+    /// What became of a test, of all its cases or of a class, for the sign beside it. `is_here` says whether what ran in a line can be this
+    /// one. `None` if that is not known, or its file has changed.
+    pub fn became(&self, test: &TestScope, is_here: impl Fn(u32) -> bool) -> Option<(TestOutcome, String)> {
         let TestScope::Named { path, name } = test else { return None };
         let had_all_to_run = match &self.scope {
             TestScope::All | TestScope::File(_) => true,
@@ -113,7 +114,7 @@ impl TestRun {
                 name.strip_prefix(asked.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
             }
         };
-        self.results.became(path, name, had_all_to_run).filter(|_| !self.changed.contains(path))
+        self.results.became(path, name, is_here, had_all_to_run).filter(|_| !self.changed.contains(path))
     }
 
     /// How far they are. `what` is what they do, such as "Running".

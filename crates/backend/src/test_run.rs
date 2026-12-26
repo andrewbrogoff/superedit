@@ -59,7 +59,7 @@ impl TestRun {
         let mut command = Command::new(&program);
         command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
         let report = (runner == TestRunner::Pytest || reporter.is_some())
-            .then(|| TestReport::new(&mut command, reporter))
+            .then(|| TestReport::new(folder, &mut command, reporter))
             .transpose();
         let report = report.map_err(|error| {
             Failure::Failed(format!("there is no place for their results in {}: {error}", env::temp_dir().display()))
@@ -152,8 +152,7 @@ fn find_runner(
     scope: &TestScope,
     chosen: &Chosen,
 ) -> Result<(ToolCommand, Variables), Failure> {
-    let selection = selection(folder, scope)?;
-    if selection.is_some() && runner != TestRunner::Pytest {
+    if runner != TestRunner::Pytest && *scope != TestScope::All {
         return Err(Failure::Failed("only pytest can run a part of the tests so far".into()));
     }
     let (mut tool, args, variables): (_, &[&str], _) = match runner {
@@ -175,18 +174,18 @@ fn find_runner(
             let Environment { interpreter, variables, .. } = environment::python(folder, chosen)?;
             // The user's setting for Python is about the debugger, and names a whole command for that.
             let program = interpreter.map_or_else(|| find_on_path(PYTHON), Ok)?;
-            (ToolCommand { program, args: Vec::new() }, &["-m", "pytest"], variables)
+            let args = ["-m", "pytest"].into_iter().map(String::from).chain(selection(folder, scope)?).collect();
+            (ToolCommand { program, args }, &[], variables)
         }
     };
     tool.args.extend(args.iter().map(|arg| String::from(*arg)));
-    tool.args.extend(selection);
     Ok((tool, variables))
 }
 
 /// How pytest is told to run only a part of the tests, such as `./tests/test_prices.py::test_total`. `None` stands for all of them.
 fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure> {
     let (path, name) = match scope {
-        TestScope::All => return Ok(None),
+        TestScope::All => return is_read_well(folder).map(|()| None),
         TestScope::File(path) => (path, None),
         TestScope::Named { path, name } => (path, Some(name)),
     };
@@ -194,17 +193,27 @@ fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure
     let Some(inside) = Path::new(path).strip_prefix(folder).ok().filter(is_below) else {
         return Err(Failure::Failed(format!("{path} is not in the open folder")));
     };
+    is_read_well(inside)?;
     if name.is_some_and(|name| name.chars().count() > LONGEST_NAME) {
         return Err(Failure::Failed("the name of this test is too long to run it alone. Run its file".into()));
     }
-    // With the dot, a name that starts with `-` is no option. pytest finds no file if there is a `[` in its path, so that is left out as far
-    // as possible.
+    // With the dot, a name that starts with `-` is no option.
     let mut selection = Path::new(".").join(inside).display().to_string();
     if let Some(name) = name {
         selection += "::";
         selection += name;
     }
     Ok(Some(selection))
+}
+
+/// For pytest, a `[` in a path begins the parameters of a test. So instead of the tests in `tests[one]`, some versions run those in `tests`.
+/// Without a path of ours, pytest takes the one of the open folder.
+fn is_read_well(path: &Path) -> Result<(), Failure> {
+    let path = path.display().to_string();
+    if path.contains('[') {
+        return Err(Failure::Failed(format!("pytest cannot read the [ in {path} and could run other tests")));
+    }
+    Ok(())
 }
 
 fn tell(send: &SyncSender<ToUi>, event: Event) {
