@@ -149,12 +149,18 @@ impl Place {
         if !untouched() {
             return Err(rustix::io::Errno::EXIST.into());
         }
-        if fs::renameat(&self.parent, &self.name, &new.parent, &new.name).is_err() {
+        if let Err(error) = fs::renameat(&self.parent, &self.name, &new.parent, &new.name) {
+            use rustix::io::Errno;
             if untouched() {
                 let flags = if folder { AtFlags::REMOVEDIR } else { AtFlags::empty() };
                 fs::unlinkat(&new.parent, &new.name, flags)?;
             }
-            return Err(io::Error::other("This disk cannot rename a file without the risk of replacing another one."));
+            if matches!(error, Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP | Errno::EXIST) {
+                return Err(io::Error::other(
+                    "This disk cannot rename a file without the risk of replacing another one.",
+                ));
+            }
+            return Err(error.into());
         }
         Ok(())
     }

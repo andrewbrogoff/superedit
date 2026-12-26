@@ -287,6 +287,28 @@ mod unix {
     }
 
     #[test]
+    fn renaming_reports_the_systems_refusal_and_leaves_no_empty_file() {
+        let root = empty_folder("rename disk/permissions");
+        let protected = root.join("protected");
+        fs::create_dir(&protected).unwrap();
+        let (mut backend, end) = Interface::with_backend();
+        backend.open(&root, false);
+        for (from, to) in [("a", "protected/b"), ("protected/a", "b")] {
+            let from = root.join(from);
+            let to = root.join(to);
+            fs::write(&from, "original").unwrap();
+            set_mode(&protected, 0o555);
+            let reason = fs::rename(&from, &to).unwrap_err().to_string();
+            let answer = backend.ask(Request::Move { from: text_of(&from), to: text_of(&to) });
+            set_mode(&protected, 0o755);
+            assert!(is_failure_about(&answer, &reason), "{answer:?}");
+            assert!(!to.exists());
+            assert_eq!(fs::read_to_string(from).unwrap(), "original");
+        }
+        backend.end(end);
+    }
+
+    #[test]
     fn saving_through_links_changes_the_file_and_keeps_the_links() {
         let folder = empty_folder("links");
         fs::create_dir(folder.join("real")).unwrap();
@@ -591,7 +613,7 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
 #[cfg(unix)]
 #[test]
 fn names_cannot_escape_through_links() {
-    let root = empty_folder("links");
+    let root = empty_folder("tree links");
     let outside = empty_folder("outside");
     std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
     let (mut backend, _end) = Interface::with_backend();
