@@ -133,11 +133,12 @@ impl History {
     /// The versions of a file, the newest first. Left out are those in which only the right to run the file has changed.
     ///
     /// `text` is what the user has in the window, if the file is open there. Then the versions are for comparing with it, so those
-    /// that hold the same are left out. So are those in which the file was a link, and all of them if it is one now: the window
-    /// shows the text of the file behind the link, and where a link led is not a text of that file.
+    /// that hold the same are left out. So are those in which the file was a link, and all of them if it is one now, or a folder
+    /// above it is: the window shows the text of the file behind the link, and that file has none of these versions.
     pub fn versions(&self, path: &str, text: Option<&str>) -> Result<Vec<Version>, Failure> {
         self.check_place()?;
-        if text.is_some() && Path::new(path).is_symlink() {
+        let file = self.real.root.join(self.name(path));
+        if text.is_some() && (file.is_symlink() || self.real.link_above(&file).is_some()) {
             return Ok(Vec::new());
         }
         let mut versions = self.log("%H", "--diff-filter=d", &["--", &self.name(path)])?;

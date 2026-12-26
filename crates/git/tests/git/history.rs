@@ -185,6 +185,16 @@ fn where_a_link_led_is_no_version_to_compare_with_a_text() {
         // And then a link once more. Its own earlier texts are not those of the file behind it either.
         link();
         assert_eq!((count(None), count(Some("the text\n"))), (5, 0));
+
+        // A folder that gives way to a link: the file of that name behind the link is another one.
+        sandbox.write("folder/a", "in the folder\n");
+        sandbox.write("elsewhere/a", "unrelated\n");
+        sandbox.record();
+        fs::rename(sandbox.root.join("folder"), sandbox.root.join("moved")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", sandbox.root.join("folder")).unwrap();
+        let inside = sandbox.path("folder/a");
+        assert_eq!(history.versions(&inside, Some("unrelated\n")), Ok(vec![]));
+        assert!(history.why_not(&inside).unwrap().contains("or a link, so nothing in it is recorded here"));
     });
 }
 

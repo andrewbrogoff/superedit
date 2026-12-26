@@ -75,8 +75,8 @@ pub(crate) struct Earlier {
     text: Option<Result<Arc<str>, String>>,
     /// The version of the document that the view compares it with, and for each change the edit that puts it back.
     shown: Option<(u64, Vec<Edit>)>,
-    /// Reads it. It ends with the view.
-    _reading: Task<()>,
+    /// Reads it, and later asks whether its file still has versions to compare. It ends with the view.
+    asking: Task<()>,
     /// Compares it with the newest text.
     comparing: Task<()>,
 }
@@ -153,6 +153,7 @@ impl Workspace {
             return;
         }
         (self.tree.is_shown, self.changes.is_shown, self.history.is_shown) = (false, false, true);
+        self.history.is_outdated = true; // A question that failed may work by now.
         self.history.clock = cx.spawn(async move |workspace, cx| {
             let draw = |workspace: &mut Self, cx: &mut Context<Self>| {
                 cx.notify();
@@ -229,8 +230,9 @@ impl Workspace {
         let is_same_file = path(&front) == path(&history.asked);
         (history.asked, history.is_outdated) = (front.clone(), history.is_asking);
         if !is_same_file {
-            // Nothing of another file stays on the screen.
-            (history.answer, history.chosen, history.is_waiting) = (None, None, false);
+            // Nothing of another file stays on the screen. Its question is still on the way, and the list waits for that.
+            (history.answer, history.chosen) = (None, None);
+            history.is_waiting &= history.is_asking;
         }
         if history.is_asking {
             return;
@@ -299,7 +301,7 @@ impl Workspace {
                 let answer = ask(&workspace, request, cx).await;
                 let _ = workspace.update(cx, |workspace, cx| workspace.version_was_read(answer, cx));
             });
-            let earlier = Earlier { at, text: None, shown: None, _reading: reading, comparing: Task::ready(()) };
+            let earlier = Earlier { at, text: None, shown: None, asking: reading, comparing: Task::ready(()) };
             self.replace_difference(path, Source::History(earlier), "Reading the earlier version…", window, cx);
         }
         self.activate(self.editors.len(), window, cx);
@@ -340,20 +342,30 @@ impl Workspace {
         }
     }
 
-    /// Must be called when the file of a document was read. Nothing can be put back into a text that can only be read, so a view
-    /// that compares it with an earlier version goes, as the one that compares it with the file does.
-    pub(crate) fn leave_earlier_of_read_only(
+    /// Must be called when the file of a document was read. A view that compares its text with an earlier version goes if nothing
+    /// can be put back into the text, because it can only be read, as the view that compares it with the file does. It also goes
+    /// if the file is a link by now, or is behind one: then a save would write the earlier text into another file.
+    pub(crate) fn file_of_earlier_was_read(
         &mut self,
         editor: &Entity<Editor>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let document = &editor.read(cx).document;
-        let is_of_it =
-            |open: &Difference| document.path() == Some(&*open.path) && matches!(open.source, Source::History(_));
-        if document.read_only().is_some() && self.difference.as_ref().is_some_and(is_of_it) {
-            self.close_difference(window, cx);
+        let Some(Difference { path, source: Source::History(earlier), .. }) = &mut self.difference else { return };
+        if document.path() != Some(path) {
+            return;
         }
+        if document.read_only().is_some() {
+            return self.close_difference(window, cx);
+        }
+        // Only the backend sees a link. An empty text is enough to ask, and the answer is a list unless nothing can be compared.
+        let request = HistoryRequest::Versions { path: path.clone(), text: Some(String::new()) };
+        earlier.asking = cx.spawn_in(window, async move |workspace, cx| {
+            if let Err(Failure::Unsupported(_)) = ask(&workspace, request, cx).await {
+                let _ = workspace.update_in(cx, |workspace, window, cx| workspace.close_difference(window, cx));
+            }
+        });
     }
 
     /// Does what the user wants in the view. "Put back" edits the text, for one change or for all, and nothing writes the file.

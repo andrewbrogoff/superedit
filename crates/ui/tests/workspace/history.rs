@@ -361,8 +361,14 @@ fn it_says_that_it_waits_only_after_a_moment() {
     sees_none(&mut screen, &[WAITS]);
     screen.wait(100);
     sees(&mut screen, &[WAITS]);
-    fake.state().history_waits = false;
+    // Another file comes to the front. Its list waits for the same answer.
+    screen.press("alt-1").double_click("tree:b.rs");
     fake.work(&mut screen);
+    screen.press("alt-9");
+    sees(&mut screen, &[WAITS]);
+    screen.press("alt-left");
+    fake.state().history_waits = false;
+    settle(&fake, &mut screen);
     sees(&mut screen, &["version:2 h ago"]);
     sees_none(&mut screen, &[WAITS]);
 }
@@ -385,7 +391,9 @@ fn a_question_that_fails_is_asked_once_more_before_anything_is_said() {
     sees(&mut screen, &["history says:a pack is missing"]);
     sees_none(&mut screen, &["version:2 h ago"]);
     assert_eq!(questions(&fake), 4, "it does not ask for ever");
-    record(&fake, &mut screen);
+    // Showing the panel again asks again.
+    screen.press("alt-9 alt-9");
+    settle(&fake, &mut screen);
     sees(&mut screen, &["version:2 h ago"]);
 }
 
@@ -433,6 +441,28 @@ fn the_list_follows_the_file_in_front_and_shows_nothing_of_another() {
     fake.work(&mut screen);
     sees(&mut screen, &["version:2 h ago"]);
     sees_none(&mut screen, &[NONE_OF_B]);
+}
+
+/// With "Put back all" and a save, the earlier text would go into the file behind the link.
+#[test]
+fn the_comparison_goes_when_its_file_becomes_a_link() {
+    let (fake, mut screen) = open(&KEPT);
+    screen.press("down enter");
+    fake.work(&mut screen);
+    // Another program writes the file, and it stays one of its own.
+    fake.write("a.rs", Some("by another program"));
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs (earlier)"]);
+    // The panel need not be there.
+    screen.press("alt-9 alt-9");
+    sees_none(&mut screen, &["history"]);
+    let link = "This is a link to actual.rs. Open that file to see its earlier versions.";
+    fake.state().history_says.push_back(Err(Failure::Unsupported(link.into())));
+    fake.write("a.rs", Some("the text of actual.rs"));
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs"]);
+    sees_none(&mut screen, &["behind:a.rs (earlier)", "differences"]);
+    screen.check_keyboard();
 }
 
 /// Nobody asks while the panel is hidden.

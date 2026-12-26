@@ -33,7 +33,7 @@ From top to bottom:
   A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
   all documents. There "Put back" takes one change from the version and "Put back all" takes all of them. Both edit the document, so Undo takes them back
   and the file changes only with a save. Without a list, a sentence says why and what to do.
-  A link has no list: the panel names the file that it leads to, which is the one to open.
+  A link has no list: the panel names the file that it leads to, which is the one to open. A comparison closes when its file becomes a link.
   The foot says in one or two lines that the copies are kept on this computer for 30 days, and how much room they take. They take at most 1 GB: then the
   oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
   the mouse rests on it.
