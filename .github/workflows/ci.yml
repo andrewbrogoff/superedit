@@ -140,9 +140,10 @@ jobs:
       # One failed test is enough. Stopping there is an unfinished feature of the test runner, which RUSTC_BOOTSTRAP allows.
       # A hanging test is stopped after twice the time of the first run, not five times. That is enough, because the first run has the tests
       # of all changed crates, and a break faces only those of its own.
+      # Every break is named as soon as it is done, so that the log shows how far a job came whose computer went away.
       - run: |
           xvfb-run -a cargo mutants --in-diff changes.diff --in-place \
-            --shard ${{ matrix.part }}/8 --sharding round-robin --timeout-multiplier 2 \
+            --shard ${{ matrix.part }}/8 --sharding round-robin --timeout-multiplier 2 --caught --unviable \
             -- -- -Z unstable-options --fail-fast || test $? -eq 3
           test ! -s mutants.out/missed.txt
           # A few breaks may hang. If most of them do, the time limit is too short and nothing was tested.
