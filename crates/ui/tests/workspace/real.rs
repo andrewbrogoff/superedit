@@ -479,8 +479,11 @@ fn the_tests_of_cargo_are_listed() {
     let mut story = Story::open(folder.clone(), empty_folder("state"), "Trust");
     story.sees("tree:Cargo.toml").screen.press("shift-f10");
     // The cross is there while the others still run.
-    let running = ["why:Running: 1 failed, 1 passed", "why:Running: 1 failed, 2 passed"];
-    story.until("the end", |screen| screen.sees("cross before all") && !running.iter().any(|how| screen.sees(how)));
+    // News of the files above can come so late that it counts as a change during the run.
+    let running = ["1 failed", "1 failed, 1 passed", "1 failed, 2 passed"]
+        .map(|sum| [format!("why:Running: {sum}"), format!("why:Running: {sum}, out of date")]);
+    let is_running = |screen: &mut Screen| running.iter().flatten().any(|how| screen.sees(how));
+    story.until("the end", |screen| screen.sees("cross before all") && !is_running(screen));
     for row in [
         "test:first · lib first: 1 failed, 1 passed",
         "test:wrong: failed",
