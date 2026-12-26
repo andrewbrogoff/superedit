@@ -129,7 +129,11 @@ fn script(project: &Project, messy: &str, tidy: &str) {
     story.screen.press("ctrl-home").press(&"right ".repeat(start));
     let renamed = [definition, user].map(|text| text.replace("foo", "bar"));
     again_and_again(&mut story, "both files renamed", |story| {
-        story.screen.press("shift-f6").type_text("bar").press("enter");
+        // While the last try still goes on there is no field, and the name would land in the text.
+        if !story.screen.press("escape shift-f6").sees("new name") {
+            return false;
+        }
+        story.screen.type_text("bar").press("enter");
         story.until("an answer", |screen| screen.sees("button:Save all") || is_refused(screen));
         if story.screen.sees("button:Cancel") {
             story.screen.click("button:Cancel");
