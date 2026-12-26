@@ -254,6 +254,7 @@ impl Workspace {
         }
         let is_open = self.store.is_some();
         let hint = match (is_open, self.tree.is_shown) {
+            (false, _) if let Some(folder) = &self.place.looking_for => format!("Opening {folder}…"),
             (false, _) => "Open a folder to see its files.".into(),
             (true, true) => "Choose a file on the left.".into(),
             (true, false) => format!("Press {} to see the files.", keys::shortcut(&FilesPanel, cx)),

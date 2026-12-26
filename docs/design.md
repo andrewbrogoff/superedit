@@ -70,7 +70,8 @@ The backend saves on a thread of its own, one file after the other, so a save ne
 If a save was sent while the file was being read, what was read counts for nothing, and the file is read again.
 After a second without an answer, a line says that saving takes long. A save that failed gives the reason and offers "Retry" and "Save as".
 
-**State folder.** The answers about trust, the theme and the commit messages are small files that all windows share. A thread of its own writes
+**State folder.** The answers about trust, the theme, the commit messages, the folders with their tabs, and the place of the window
+are small files that all windows share. A thread of its own writes
 them, each as a new file that then takes the old one's name. Windows take turns with a lock on a separate file, because the lock on a file that
 is replaced would go away with it. If a disk is slow, only the newest of the commit messages that wait is written.
 

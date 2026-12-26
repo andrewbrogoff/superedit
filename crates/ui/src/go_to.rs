@@ -38,8 +38,8 @@ pub(crate) struct Files {
     asks_again: bool,
     /// Why the last request failed.
     problem: Option<String>,
-    /// The whole paths of the files that were in front, the last one first.
-    recent: Vec<String>,
+    /// The whole paths of the files that were in front, the last one first. At the start, it is the tabs that were open the last time.
+    pub recent: Vec<String>,
 }
 
 /// The open box.

@@ -11,7 +11,6 @@ use crate::icon::{ARROW_DOWN, ARROW_RIGHT, icon};
 use crate::keys::{
     self, CloseFolder, FilesPanel, HidePanel, LeavePanel, OpenFolder, OpenSelected, SelectAbove, SelectBelow,
 };
-use crate::panel::FIRST_WIDTH;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -50,11 +49,11 @@ struct Row {
 }
 
 impl Tree {
-    pub fn new(cx: &mut Context<Workspace>) -> Self {
+    pub fn new(width: Pixels, cx: &mut Context<Workspace>) -> Self {
         Self {
             root: String::new(),
             is_shown: false,
-            width: FIRST_WIDTH,
+            width,
             open: BTreeMap::new(),
             rows: Vec::new(),
             chosen: None,

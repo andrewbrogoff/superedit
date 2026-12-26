@@ -28,6 +28,7 @@ mod panel;
 mod paused;
 #[path = "../shared/picture.rs"]
 mod picture;
+mod place;
 mod printout;
 mod problems;
 #[path = "../../../backend/tests/language/project.rs"]

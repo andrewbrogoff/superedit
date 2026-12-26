@@ -20,6 +20,18 @@ pub fn wait_for_file(file: &Path, words: &str) {
     }
 }
 
+/// Closes a window that [`Fake::open`] has opened, and waits until the next one can find everything. The program itself waits only for five
+/// seconds, which a disk with much to do does not always keep.
+pub fn leave(screen: Screen, state_dir: &Path) {
+    let folders = state_dir.join("folders.json");
+    screen.kill();
+    let start = Instant::now();
+    while !fs::read_to_string(&folders).is_ok_and(|text| !text.contains("\"opening\":true")) {
+        assert!(start.elapsed().as_secs() < 60, "the last write never came");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// Opens a window in which the user can write a commit message. The answer about trust is on the disk already, so that nothing else has to
 /// be written when the window ends.
 fn open(state_dir: &Path) -> Screen {

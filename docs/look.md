@@ -42,6 +42,17 @@ From top to bottom:
   In a narrow window, a button changes between the variables and the output.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
+What the next start finds again:
+- `superedit` without a folder opens the one that was open last. If it is gone, a line says so, and the window asks for one.
+- Of each of the last 30 folders: its tabs in their order, up to 100, the caret of each and how far it is scrolled, the tab in front, and which panels
+  are open. Unsaved texts come first. A file that is gone is left out, and nothing is said. If the backend ends meanwhile, a line says that tabs are missing.
+- The size and the place of the window, whether it was maximized, and the sizes of the panels. If its screen is gone or smaller now, the window moves
+  to where it can be seen as a whole. Wayland chooses the place by itself. Until the user moves the window or changes its size, it opens in the middle.
+- This is written every two seconds if it has changed, and when the window closes. If that fails, one line says so, and everything else works.
+- If superedit ended while it opened a folder, the next start leaves its tabs closed and says why. "Go to file" lists them first.
+- With two windows on the same folder, the one that wrote last counts. The same is true for the size and the place of all windows.
+- Not kept: tabs with changes from Git, folders that are open in the tree, more than one caret, and full screen.
+
 Rules for all of it:
 - What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its two buttons.
 - Every command on a key that a desktop may keep for itself also has a button.

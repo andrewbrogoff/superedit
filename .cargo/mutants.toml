@@ -10,6 +10,8 @@ exclude_re = [
     # The program in `app` tests that the window opens, and `--smoke`, which says when everything can be seen. If it says so
     # too early, that only shows in the picture that CI takes, which a person looks at.
     'crates/ui/src/lib\.rs.*(replace run with|in run$|show_code)',
+    # Only `run` asks for the real screens. What is done with them is tested with screens that are made up.
+    'replace Monitor::(of|all)',
     # Two of these are only for Windows, and the breaks are tried on Linux. The third prints, which `app` tests.
     'show_first_panic|show_if_there_is_no_terminal|tell_without_window',
     'Editor::is_coloured',
@@ -26,4 +28,5 @@ exclude_re = [
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
     # Nor can they be moved or maximised.
     'delete match arm 2 in Workspace::render_title_bar$',
+    'is_by_title_bar',
 ]
