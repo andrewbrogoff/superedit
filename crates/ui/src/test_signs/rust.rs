@@ -117,12 +117,13 @@ impl Editor {
         if !item.place.contains(&at) {
             return None;
         }
-        let tests = self.highlighter.as_ref()?.rust_tests(&self.document);
-        let index = tests.partition_point(|test| test.sign_at < at);
-        let function = tests.get(index)?;
-        if function.kind != Kind::Function || function.sign_at != at {
-            return None;
-        }
+        let function = if item.kind == Kind::Module {
+            let tests = self.highlighter.as_ref()?.rust_tests(&self.document);
+            let index = tests.partition_point(|test| test.sign_at < at);
+            tests.get(index).filter(|test| test.kind == Kind::Function && test.sign_at == at)?
+        } else {
+            item
+        };
         let mut path = case.name.as_str();
         let local = function.name.replace("r#", "");
         loop {
@@ -178,8 +179,11 @@ impl Editor {
         let case = tests.get(first)?;
         let name = self.in_item(item, case)?;
         let all = match &run.scope {
-            TestScope::All | TestScope::File(_) | TestScope::CargoTarget(_) => true,
-            TestScope::Named { name, .. } => item.name == *name || item.name.starts_with(&format!("{name}::")),
+            TestScope::All | TestScope::CargoTarget(_) => true,
+            TestScope::File(file) => file == path,
+            TestScope::Named { path: file, name } => {
+                file == path && (item.name == *name || item.name.starts_with(&format!("{name}::")))
+            }
             TestScope::Cargo { .. } => false,
         };
         run.results.became(&case.group, &name, |_| true, all)
@@ -261,14 +265,12 @@ impl Workspace {
             let Some(path) = document.path().filter(|path| path.ends_with(".rs") && !document.is_unsaved()) else {
                 continue;
             };
-            if self
-                .debugger
-                .tests
-                .as_ref()
-                .is_some_and(|tests| tests.rust.contains_key(path) || tests.changed.contains(path))
-            {
+            let Some(tests) = &mut self.debugger.tests else { return };
+            if tests.changed.contains(path) || tests.rust.contains_key(path) {
                 continue;
             }
+            // A second tab can open while the answer for this one is still on its way.
+            tests.rust.insert(path.into(), Vec::new());
             let at = Place { path: path.into(), version: document.version(), point: Point { line: 0, utf16: 0 } };
             let path = path.to_owned();
             let answer = self.request(Request::Language { at, ask: LanguageAsk::RustTests }, cx);

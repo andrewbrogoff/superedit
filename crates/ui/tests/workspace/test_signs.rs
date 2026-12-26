@@ -831,9 +831,14 @@ proptest! {
             cases.push((format!("{}::other",parts[..depth].join("::")),source.lines().count() as u32));
             source+="#[test] fn other() {}\n}\n";
         }
-        let (fake,mut screen)=open("tax.rs",&source);
-        let selected=&signs[pick%signs.len()];
-        screen.click(&format!("button:Run {selected}"));
+        let sibling=format!("mod {} {{\n#[test] fn untouched() {{}}\n}}",parts[0]);
+        let fake=Fake::with_files(&[("tax.rs",&source),("lib.rs",&sibling)]);
+        let mut screen=fake.open(&empty_folder("test-signs"));
+        screen.cx.simulate_resize(size(px(1200.0),px(1200.0)));
+        screen.double_click("tree:tax.rs");
+        fake.work(&mut screen);
+        let selected=&signs[if pick == 5 {0} else {pick%signs.len()}];
+        if pick == 5 {screen.press("ctrl-end").press(HERE);} else {screen.click(&format!("button:Run {selected}"));}
         fake.work(&mut screen);
         fake.answer(Ok(rust_answer(&cases)),&mut screen);
         let below=|name:&str| name==selected || name.starts_with(&format!("{selected}::"));
@@ -844,6 +849,10 @@ proptest! {
         for name in &signs {
             prop_assert_eq!(screen.sees(&format!("tick before {name}")),below(name),"selected {}, sign {}",selected,name);
         }
+        screen.double_click("tree:lib.rs");
+        fake.work(&mut screen);
+        fake.answer(Ok(rust_answer(&[(format!("{}::untouched",parts[0]),1)])),&mut screen);
+        prop_assert!(screen.sees(&format!("button:Run {}",parts[0])),"a different file got a tick");
     }
 }
 
@@ -895,4 +904,47 @@ fn rust_comments_belong_to_the_test_and_doc_tests_need_all() {
             fake.questions().is_empty() && screen.sees("notice:Run all tests to include Rust documentation tests.")
         );
     }
+}
+
+#[test]
+fn a_function_is_selected_at_its_own_place() {
+    let source = "mod tests {\n#[test] fn third() {}\n}\n#[test] fn third() {}\n#[test] fn third_again() {}\n";
+    let Response::RustTests(cases) =
+        rust_answer(&[("tests::third".into(), 1), ("third".into(), 3), ("third_again".into(), 4)])
+    else {
+        unreachable!()
+    };
+    let (fake, mut screen) = open("tax.rs", source);
+    screen.click("button:Run third");
+    fake.work(&mut screen);
+    fake.answer(Ok(Response::RustTests(cases)), &mut screen);
+    assert!(
+        matches!(&fake.debugging()[..],[DebugRequest::RunTests(_,TestScope::Cargo{names,..})] if names==&["root::third"])
+    );
+}
+
+#[test]
+fn a_file_needs_one_target() {
+    let Response::RustTests(mut cases) = rust_cases() else { unreachable!() };
+    let (fake, mut screen) = open("tax.rs", RUST);
+    screen.press(HERE);
+    fake.work(&mut screen);
+    cases[0].group = "other · lib".into();
+    fake.answer(Ok(Response::RustTests(cases)), &mut screen);
+    assert!(fake.debugging().is_empty() && screen.sees("notice:The tests were not started: rust-analyzer found more than one target here. Run all tests instead."));
+}
+
+#[test]
+fn opening_a_file_while_a_question_is_pending_does_not_ask_twice() {
+    let fake = Fake::with_files(&[("Cargo.toml", ""), ("tax.rs", RUST), ("other.rs", RUST)]);
+    let mut screen = fake.open(&empty_folder("test-signs"));
+    screen.double_click("tree:tax.rs");
+    fake.work(&mut screen);
+    screen.press("shift-f10");
+    fake.work(&mut screen);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
+    screen.double_click("tree:other.rs");
+    fake.work(&mut screen);
+    assert_eq!(fake.questions().len(), 2);
 }
