@@ -168,7 +168,8 @@ fn stop_one() {
             .any(|line| { line.split_whitespace().next() == Some(&backend.process) && line.contains("rust-analyzer") })
     );
     sibling.kill();
-    editor.wait_for(|event| matches!(event, Event::TerminalEnded { id: 2, reason, .. } if reason.is_empty()));
+    editor
+        .wait_for(|event| matches!(event, Event::TerminalEnded { id: 2, reason, .. } if reason == "Ended by signal 9"));
     editor.end();
     sibling.wait_until_gone();
     backend.wait_until_gone();
