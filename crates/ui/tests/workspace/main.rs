@@ -45,6 +45,7 @@ mod recovery;
 mod rename;
 mod saving;
 mod screen;
+mod search;
 mod speed;
 mod starting;
 mod state_files;

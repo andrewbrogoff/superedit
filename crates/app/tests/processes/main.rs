@@ -69,6 +69,7 @@ fn run_tests() {
         ("an_interface_that_leaves_finishes_cleaning_up_first", leaving_after_a_crash),
         ("an_interface_leaves_at_once_after_a_clean_end", leaving_after_a_clean_end),
         ("the_tools_of_a_dead_backend_end_while_the_interface_is_busy", busy_interface),
+        ("a_search_in_all_files_goes_through_both_processes", search_in_all_files),
     ];
     if cfg!(unix) {
         tests.push(("a_new_backend_starts_while_the_old_tools_get_time_to_end", new_backend_at_once));
@@ -423,6 +424,34 @@ fn background_of_a_hook() {
     superedit.wait_for_end_of_backend();
     backend.wait_until_gone();
     assert!(background.is_there());
+    superedit.end();
+}
+
+/// The lines come as news before the answer, and the processes still end as they should.
+fn search_in_all_files() {
+    let folder = empty_folder("search");
+    fs::create_dir(folder.join("inside")).unwrap();
+    fs::write(folder.join("inside/words.txt"), "one\ntwo needles\n").unwrap();
+    fs::write(folder.join("other.txt"), "nothing\n").unwrap();
+    let mut superedit = Superedit::start("");
+    let query = text::Query { text: "Needle".into(), ..text::Query::default() };
+    superedit.request(Request::Search {
+        path: folder.to_str().unwrap().into(),
+        query,
+        only: "*.txt".into(),
+        unsaved: vec![],
+    });
+    let mut found = Vec::new();
+    let answer = loop {
+        match superedit.next_message() {
+            ToUi::Event(Event::Found { files, .. }) => found.extend(files),
+            ToUi::Response { result, .. } => break result,
+            ToUi::Event(_) => {}
+        }
+    };
+    assert_eq!(answer, Ok(Response::Searched { left_out: Vec::new(), more: false }));
+    let places: Vec<_> = found.iter().map(|file| (&*file.path, file.lines[0].start, &*file.lines[0].text)).collect();
+    assert_eq!(places, [("inside/words.txt", text::Point { line: 1, utf16: 4 }, "two needles")]);
     superedit.end();
 }
 

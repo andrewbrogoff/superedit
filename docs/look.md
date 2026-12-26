@@ -21,7 +21,7 @@ From top to bottom:
   that comes before the answer is not held up. Without trust nothing is looked for, and the box says that. If the file of the choices
   cannot be read, a line above the bar says so.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
-- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Tests`, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
+- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Search`, `Tests`, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
   Right-click a row for its commands. New files go in the selected folder or beside the selected file. Enter a path like `src/main.rs`
   to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
@@ -59,8 +59,8 @@ From top to bottom:
   takes it in above the line of the caret, like a line that was copied there without a selection. The buttons and Space are about the chosen change,
   whatever is marked. When the view shows something new, nothing is marked any more.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
-- **Tests**, **Debug**, **Problems** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
-  until it is closed or one of the four is opened. It does not take the place of the terminal while the keyboard is there, and is seen once that leaves.
+- **Search**, **Tests**, **Debug**, **Problems** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
+  until it is closed or one of the five is opened. It does not take the place of the terminal while the keyboard is there, and is seen once that leaves.
   So the shortcut of another panel first shows what waits there, and the next press shows the panel.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
@@ -146,6 +146,7 @@ Rules for all of it:
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
 | Changes, Tests, Debug, Problems, Terminal | Alt+0, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
+| Search in all files; the Search panel | Ctrl+Shift+F; Alt+3 | Cmd+Shift+F; Cmd+3 | search |
 | New terminal, while the terminal has the focus | Ctrl+Shift+T | Ctrl+Shift+T | terminal |
 | Close the terminal, while it has the focus | Ctrl+Shift+W | Cmd+W | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
@@ -278,6 +279,24 @@ Rules for all of it:
   just that sign.
 - Only the first 10,000 matches are marked and counted. Going from match to match and "Replace all" have no limit.
 - What a program has printed is searched in the same way, if the keyboard is there. It cannot be changed, so it has no second field. The view of changes cannot be searched.
+- Ctrl+Shift+F opens the **Search** panel below the text, with the selection or the word at the caret in its field, and searches all files of the folder.
+  With the keyboard on a folder in the tree, it searches only in that folder. The button "In all files" of the bar does the same with the text and the switches of the bar,
+  because some input methods keep the key. Alt+3 and the icon show the panel as it was, and take the word at the caret only into an empty field.
+- It searches a quarter of a second after the last letter, and at once on Enter or when a switch is turned. The switches and their keys are those of the bar.
+  The second field, "Only in", takes names and paths with commas between them: `*.rs` is every file with that ending, `crates/ui` that folder from the open one on,
+  `ui` every folder or file of that name, and `!target` leaves a folder out wherever it is typed. A `\` counts as `/`. What is wrong with a field is said under it.
+- The list has a row for each file and below it one for each line, with the number of the line and the first match marked. Files come in the order of their names,
+  folder by folder, so new rows only come at the end and the chosen row stays where it is. A line shows at most 250 characters around the match,
+  and in a narrow window it starts shortly before the match. Down goes from a field into the list and Up at its top goes back. Enter or a click opens the file
+  with the caret at the match. Escape goes back to the text and leaves the panel open.
+- The head says "Searching… 12 lines in 3 files", then "214 lines in 37 files" or "No file has this text. Ignored files are not searched."
+  The list ends at 10,000 lines or 4 MiB of lines and paths, and the head then says to narrow the search. Files that are larger than 8 MiB, are not text
+  in UTF-8 or cannot be read are left out and counted: "3 files were not searched", with the reasons when the mouse rests there.
+  The files are those that "go to file" lists, so it works without Git and in a folder that is not trusted.
+- A document with unsaved text is searched as it is in the window, not as it is on disk. When a file of the list changes afterwards, the lines stay as they are,
+  and the head says "Some of these files have changed" with a button "Search again".
+  Known limits: there is no replacing in all files. "Only in" still walks the whole folder. A document whose file is gone or ignored is not searched,
+  and a change by another program to a file of the list is not noticed in a folder that cannot be watched.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.
 - Ctrl twice: the second press is held, and then each Up or Down adds a caret. It ends when Ctrl is let go or the editor loses the focus.
@@ -350,10 +369,11 @@ A keycap such as `1️⃣` can overlap what follows it in notices, questions, to
 | commands: those above, Tab and Shift+Tab indent the chosen lines | keys | Each command is one step to undo, with several carets and in every line ending |
 | find: in the open file and in what a program has printed | look | It finds what `git grep` finds. Replacing everything is one step to undo. No key waits for a search, also in the largest file |
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
+| search in all files | find, go to file | It finds the lines that `git grep` finds, in the files that "go to file" lists and in unsaved text. A new search ends the one before, and saving never waits for one |
 | environments | go to file | The bar names what the language in front uses. A choice reaches the server and the next debugging at once, holds after a restart, and is never replaced when it is gone |
 
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file
 worker also reads the files that are opened. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files or 32 MiB of paths and says so.
 Another copy of the repository below the open folder, as `git worktree add` makes it, is left out. Otherwise each file would be there once for each copy.
 A file that Git tracks although a rule ignores it is missing from the list, but not from the tree.
-Searching the contents of files comes after it, see [plan.md](plan.md).
+The search in all files uses the same walk, in the order of the names, and reads the files on four threads.

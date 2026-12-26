@@ -71,6 +71,22 @@ pub(crate) const DEBUG: Icon = &[
 ];
 /// What a shell shows when it waits: a sign and the line where the user types.
 pub(crate) const TERMINAL: Icon = &[&[(3.0, 4.0), (7.0, 8.0), (3.0, 12.0)], &[(8.5, 12.0), (13.5, 12.0)]];
+/// A magnifying glass.
+pub(crate) const SEARCH: Icon = &[
+    &[
+        (7.0, 3.0),
+        (9.8, 4.2),
+        (11.0, 7.0),
+        (9.8, 9.8),
+        (7.0, 11.0),
+        (4.2, 9.8),
+        (3.0, 7.0),
+        (4.2, 4.2),
+        (7.0, 3.0),
+        (9.8, 4.2),
+    ],
+    &[(10.0, 10.0), (13.5, 13.5)],
+];
 pub(crate) const ARROW_DOWN: Icon = &[&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]];
 pub(crate) const ARROW_UP: Icon = &[&[(4.0, 10.0), (8.0, 6.0), (12.0, 10.0)]];
 pub(crate) const ARROW_RIGHT: Icon = &[&[(6.0, 4.0), (10.0, 8.0), (6.0, 12.0)]];

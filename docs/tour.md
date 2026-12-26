@@ -278,6 +278,23 @@ small window lists them. Each edit moves the places on the way back along with t
    `Picker` remembers the Enter, and `show` says when the file is known. A line that the user chose meanwhile stays chosen, or none is if it is gone.
    After a click elsewhere, `close_old_picker` closes the box before the next drawing.
 
+## Searching in all files
+
+1. Ctrl+Shift+F calls `search_in_files` in [`search`](../crates/ui/src/search.rs), which shows the panel with the selection or the word at the caret in its field.
+   Alt+3 and the icon call `search_panel`, which shows it as it was. The button "In all files" of the bar that finds text calls `show_search` with its `Query`.
+2. An edit of a field reaches `search_all` through `field_was_edited` of `find`. It waits a quarter of a second for more letters. Enter and the switches search at once.
+3. `search_unsaved` first searches the documents with unsaved text, on another thread, with `Pattern::lines` of [`text`](../crates/text/src/search.rs).
+   Then `ask_to_search` sends `Search` with the folder, the `Query`, what "Only in" says and the paths of these documents.
+4. In the backend, [`search`](../crates/backend/src/search.rs) goes through the files of [`walk`](../crates/backend/src/walk.rs), which gives the names of each folder in order.
+   One thread deals the files out to four that read and search them, and `run` takes their answers in the same turn. So the lines come in the order of the paths.
+   `only_in` reads "Only in" with the `ignore` crate, and `look_in` says why a file is left out. A file with unsaved text is not read: it comes without lines.
+5. `next` and `add` send the lines in `Found` events of at most 256 KiB, the first at once and then one every 100 ms. At 10,000 lines or 4 MiB the search ends.
+   The next `Search` drops the `Handle` of the one before, which then ends at the next file, line or match and answers `Stale`. A `Search` for nothing only ends it.
+6. `lines_were_found` drops lines of an older request, puts the window's own lines in the place of a file without lines, counts them against the same limits, and
+   adds the rows at the end of the list. `files_were_searched` takes the answer: what was left out, and whether there were more lines.
+7. Enter on a row calls `open_found`, which calls `open_file` with the place of the match. `search_saw_edit` and `search_saw_change` note when a file of the list
+   has changed, and the head then offers "Search again".
+
 ## Renaming something
 
 1. Shift+F6 calls `start_rename` in [`rename`](../crates/ui/src/rename.rs). The box is a second [`Editor`](../crates/ui/src/editor.rs), whose `Document` is a field:

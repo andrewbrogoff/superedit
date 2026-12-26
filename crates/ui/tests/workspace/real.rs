@@ -119,6 +119,24 @@ fn a_file_is_opened_edited_and_saved() {
     story.end();
 }
 
+/// Nobody has said that the folder can be trusted. The second line of the first file is not on the disk.
+#[test]
+fn a_text_is_found_in_all_files_and_in_what_is_not_saved() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
+    story.shows(CODE);
+    fs::create_dir(story.folder.join("src")).unwrap();
+    fs::write(story.folder.join("src/lib.rs"), "// main is elsewhere\n").unwrap();
+    fs::write(story.folder.join("picture"), b"main\0").unwrap();
+    story.screen.type_text("// first").press("enter ctrl-shift-f").type_text("main").press("enter");
+    let other = format!("found:{}:1:main:// main is elsewhere", std::path::Path::new("src").join("lib.rs").display());
+    story.sees("found:main.rs:2:main:fn main() {}").sees(&other).sees("search says:2 lines in 2 files");
+    story.sees("left out:1 file was not searched:1 not text in UTF-8");
+    story.screen.click("found:main.rs:2:main:fn main() {}");
+    assert_eq!(story.screen.caret(), "// first\nfn ".len());
+    story.end();
+}
+
 #[test]
 fn a_new_file_appears_in_the_tree_and_an_edited_one_is_followed() {
     let mut story = Story::begin();

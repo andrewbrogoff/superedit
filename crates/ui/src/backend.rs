@@ -340,6 +340,7 @@ impl Workspace {
                 self.problems_were_found(tool, path, version, items, cx);
             }
             ToUi::Event(Event::Paths { id, paths }) => self.files_came(id, paths),
+            ToUi::Event(Event::Found { id, files }) => self.lines_were_found(id, files, cx),
             ToUi::Event(Event::Moving { id, identity }) => self.moving(id, identity),
             ToUi::Event(Event::GitChanged) => self.git_changed(cx),
             ToUi::Event(Event::TerminalOutput { id, bytes }) => self.terminal_has_printed(id, bytes),

@@ -48,6 +48,7 @@ mod popup;
 mod printout;
 mod problems;
 mod rename;
+mod search;
 mod staging;
 mod starting;
 mod state_file;

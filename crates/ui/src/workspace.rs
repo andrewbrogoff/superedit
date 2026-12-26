@@ -30,6 +30,7 @@ use crate::place::Place;
 use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::rename::LastRename;
+use crate::search::SearchPanel;
 use crate::staging::Difference;
 use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
@@ -86,6 +87,7 @@ pub struct Workspace {
     pub(crate) paused: Paused,
     pub(crate) debug_panel: DebugPanel,
     pub(crate) test_panel: TestPanel,
+    pub(crate) search_panel: SearchPanel,
     pub(crate) terminals: TerminalPanel,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
@@ -211,6 +213,7 @@ impl Workspace {
             paused: Paused::new(),
             debug_panel: DebugPanel::new(cx),
             test_panel: TestPanel::new(cx),
+            search_panel: SearchPanel::new(cx),
             terminals: TerminalPanel::new(cx),
             lower_height,
             editors: Vec::new(),
@@ -462,6 +465,7 @@ impl Workspace {
             workspace.keep_way_back(editor.read(cx), &change.edits);
             workspace.look_for_return(&editor, cx);
             workspace.look_at_edit(&editor, cx);
+            workspace.search_saw_edit(&editor, cx);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
@@ -880,6 +884,7 @@ impl Workspace {
         self.environment_file_changed(path, cx);
         self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
         self.look_at_closed(path, cx);
+        self.search_saw_change(path, cx);
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
             let Some(own) = document.path() else { continue };

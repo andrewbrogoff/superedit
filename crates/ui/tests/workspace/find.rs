@@ -372,7 +372,7 @@ fn undo_after_replacing_everything_takes_that_back() {
     let (_fake, mut screen) = open(WORDS);
     screen.press("ctrl-r").type_text("one").press("tab").type_text("1").click("button:Replace all");
     screen.shows("1 two\n1 three\n1\nst1\n").press("ctrl-z").shows(WORDS);
-    screen.press("ctrl-r tab tab tab tab tab tab tab tab tab").press_button();
+    screen.press("ctrl-r tab tab tab tab tab tab tab tab tab tab").press_button();
     screen.shows("1 two\n1 three\n1\nst1\n").press("ctrl-z").shows(WORDS);
     // Typing goes on behind the first of them, which was selected, and does not replace it.
     screen.press("ctrl-home ctrl-r").type_text("one").click("button:Replace all").type_text("x");

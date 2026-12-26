@@ -231,7 +231,10 @@ impl Fake {
                     running.git_work.push_back((*id, request.clone()));
                 } else if matches!(
                     body,
-                    Request::Environment { .. } | Request::ChooseEnvironment { .. } | Request::StartTerminal { .. }
+                    Request::Environment { .. }
+                        | Request::ChooseEnvironment { .. }
+                        | Request::StartTerminal { .. }
+                        | Request::Search { .. }
                 ) {
                     // The test answers, see `respond`.
                 } else if let Request::Running { terminals } = body {
