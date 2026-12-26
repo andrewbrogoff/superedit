@@ -77,6 +77,7 @@ fn the_best_file_comes_first() {
         ("ui main", &["ui/main.rs"]),
         ("ui main.rs", &["source/ui/main.rs", "quite/main.rs"]),
         ("ui main.rs:12", &["source/ui/main.rs", "a/main.rs"]),
+        ("ui main.rs:1:2", &["ui/main.rs", "main.rs"]),
         ("at run (ui/main.rs:2:3)", &["ui/main.rs"]),
         ("in \"ui/main.rs:2", &["ui/main.rs"]),
         ("at (group)/main.rs:2", &["(group)/main.rs"]),
