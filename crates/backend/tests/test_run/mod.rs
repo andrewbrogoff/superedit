@@ -252,7 +252,8 @@ fn each_outcome() {
 }
 
 /// Writes into the file of our plugin, as Python code. `results` is that file.
-const REPORT: &str = "place = os.environ['PYTHONPATH'].split(os.pathsep)[0]\nresults = open(os.path.join(place, 'results'), 'ab', buffering=0)\n";
+const REPORT: &str = "place, other = os.environ['PYTHONPATH'].split(os.pathsep)\n\
+    assert other == 'of the user' and (os.name == 'nt' or os.stat(place).st_mode & 0o777 == 0o700)\nresults = open(os.path.join(place, 'results'), 'ab', buffering=0)\n";
 
 /// The code that writes about a test with this name and message, which are Python code too.
 fn tell_test(name: &str, message: &str) -> String {

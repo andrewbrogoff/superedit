@@ -64,9 +64,9 @@ fn beside(screen: &mut Screen) -> String {
 #[test]
 fn the_list_fills_while_the_tests_run() {
     let (fake, mut screen) = open();
-    screen.click("button:Tests");
+    screen.press("alt-4");
     assert!(screen.sees("note:No tests have run yet."));
-    screen.click("button:Run all tests");
+    screen.press(RUN);
     assert_eq!(fake.debugging().len(), 1);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
     fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
@@ -78,7 +78,9 @@ fn the_list_fills_while_the_tests_run() {
     assert!(screen.sees("program is:Tests: Running, 2 of 4: 1 failed, 1 passed"));
     assert!(screen.sees("chosen test:All tests: 1 failed, 1 passed") && screen.sees("test:test_a.py: 1 of 2 failed"));
     assert!(screen.sees("test:test_two: failed, 12 ms") && screen.sees("test:test_one: passed, 12 ms"));
-    assert!(screen.sees("sign:not passed"), "nobody has to wait for the end to know that");
+    assert!(screen.sees("sign:failed"), "nobody has to wait for the end to know that");
+    screen.press("down down");
+    assert!(screen.sees("chosen test:test_two: failed, 12 ms"), "the list has the keyboard, although it is new");
 
     // What has a name of its own is no test, and has no place.
     let whole = TestResult {
@@ -134,8 +136,13 @@ fn a_run_has_passed_only_if_everything_says_so() {
         let is_counted = !news.is_empty();
         run_all(&fake, &mut screen, news, exit);
         assert!(screen.sees(&format!("why:{how} after 3.2 s")), "{how}");
-        let is_success = ["2 passed", "1 passed, 1 skipped, 1 failed as expected"].contains(&how);
-        assert_eq!((screen.sees("sign:passed"), screen.sees("sign:not passed")), (is_success, !is_success), "{how}");
+        let expected = match how {
+            "2 passed" | "1 passed, 1 skipped, 1 failed as expected" => "passed",
+            _ if how.contains("1 failed, ") || how.contains("failed in") || how.contains("not be read") => "failed",
+            _ => "unclear",
+        };
+        let signs = ["passed", "failed", "unclear"].map(|sign| (sign, screen.sees(&format!("sign:{sign}"))));
+        assert_eq!(signs, signs.map(|(sign, _)| (sign, sign == expected)), "{how}");
         assert_eq!(screen.sees(NOT_ALL), !is_whole, "{how}");
         let uncounted = "note:Tests are not counted. Look in the output for how many ran.";
         assert_eq!(screen.sees(uncounted), !is_counted, "{how}");
@@ -151,7 +158,7 @@ fn a_stopped_run_keeps_what_it_has_told_and_has_not_passed() {
     screen.click("button:Stop");
     tell(&fake, &mut screen, vec![failed("late", "")]);
     fake.answer_debugging(Ok(Response::Done), &mut screen);
-    assert!(screen.sees("why:Stopped") && screen.sees("sign:not passed") && !screen.sees(NOT_ALL));
+    assert!(screen.sees("why:Stopped") && screen.sees("sign:unclear") && !screen.sees(NOT_ALL));
     assert!(screen.sees("chosen test:All tests: 1 passed"));
 }
 
@@ -277,6 +284,22 @@ fn something_has_the_keyboard_when_tests_or_a_program_take_the_place_below() {
             assert!(screen.text().contains('x'), "{panel} {start}");
         }
     }
+}
+
+/// Cargo tells nothing about each test, so the list that had the keyboard is gone.
+#[test]
+fn something_has_the_keyboard_when_the_next_tests_have_no_list() {
+    let fake = Fake::with_files(&[("test_a.py", ""), ("Cargo.toml", "")]);
+    let mut screen = fake.open(&empty_folder("test-results"));
+    screen.press(RUN).click("button:Python: pytest");
+    fake.work(&mut screen);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "python -m pytest".into() }), &mut screen);
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    screen.click("chosen test:All tests: ").press(RUN).click("button:Rust: cargo test");
+    fake.work(&mut screen);
+    assert!(screen.sees("lower title:Tests") && !screen.sees("chosen test:All tests: "));
+    screen.check_keyboard();
 }
 
 #[test]

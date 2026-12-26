@@ -7,10 +7,9 @@ All three council members approved this plan. [design.md](design.md) says how ev
 ## The window
 From top to bottom:
 - **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
-  Between those two is "Run all tests".
   A click on the program's name chooses another one. Without a branch, the bar names the commit.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
-- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
+- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Tests`, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
@@ -37,13 +36,20 @@ From top to bottom:
   "Use all of theirs" the whole file, and "Save mine" writes the own text. Ctrl+S does what it does in the document.
   The tab follows both texts. It stays when they are the same, so that no key that was meant for it reaches the text.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
-- **Problems** and **Debug** below the text. They share one place, so opening one hides the other. What a hook says when it stops a commit is shown there too,
-  until it is closed or one of the two is opened.
+- **Tests**, **Debug** and **Problems** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
+  until it is closed or one of the three is opened.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
-  For tests the same panel has the title "Tests", and only "Stop" and the output. Above the output are the command and, once they have ended, the exit code and the time.
-  Results are not counted yet, and the panel says so after exit code 0. It never says that all tests have passed.
-  If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, and the first line says why.
+  Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.
+  Beside them is how many tests failed, passed or were skipped, and the time. While they run, it also says how many there are.
+  With pytest, a list shows each test with its state and time. Files with a failure come first, and in each file its failed tests. The first line, "All tests", shows
+  the whole output beside the list, and each other line only what that test says. Enter or two clicks go to the test in its file. The list fills while the tests run,
+  and the chosen line stays the chosen one. For Cargo and Node there is no list yet, only the output and the exit code, and the panel says that nothing was counted.
+  A tick means that all is well: pytest has told what became of every test, at least one has passed, none has failed, and the exit code is 0. With a failure the sign is
+  a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
+  failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, and tests without a result.
+  A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
+  If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date and gets fainter, and the first line says why.
   If the file watcher may miss changes, every result is out of date, also if only one folder cannot be watched. What tests write themselves, such as reports of coverage, does not count.
   In a narrow window, the names in the bar give way to the result.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
@@ -77,7 +83,7 @@ Rules for all of it:
 | New file | Alt+Insert | Cmd+N | keys |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
-| Changes, Debug, Problems | Alt+0, Alt+5, Alt+6 | Cmd+0, Cmd+5, Cmd+6 | panels |
+| Changes, Tests, Debug, Problems | Alt+0, Alt+4, Alt+5, Alt+6 | Cmd+0, Cmd+4, Cmd+5, Cmd+6 | panels |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
@@ -94,6 +100,7 @@ Rules for all of it:
 | Go from a shown change to its line in the file | Enter | Enter | panels |
 | Debug, stop | Shift+F9, Ctrl+F2 or Ctrl+2 | Ctrl+D, Cmd+F2 | panels |
 | Run all tests | Shift+F10 | Shift+F10 | tests |
+| Go to the chosen test in its file | Enter | Enter | tests |
 | Breakpoint | Ctrl+F8, Ctrl+8 | Cmd+F8 | panels |
 | Step over, into, out | F8, F7, Shift+F8 | F8, F7, Shift+F8 | panels |
 | Resume | F9 | F9, Cmd+Option+R | panels |
@@ -120,6 +127,8 @@ Rules for all of it:
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
+  Results come from pytest 7 or newer, also with pytest-xdist. There is room for more than 100,000 tests and for 16 MB of messages. If there are more messages, the output still has
+  them. If there are more tests, the panel says that these are not all results.
   Only one program, or the tests, can run at a time. Stop ends everything that the tests have started. On Linux and macOS it gets five seconds to tidy up, as after Ctrl+C.
   Until all of it is gone, the bar says "Stopping…", also for a program.
   When the tests end by themselves, what they have left running ends too.

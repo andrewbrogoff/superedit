@@ -477,9 +477,16 @@ The tests take the place of a debugged program, in the window and in the backend
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
    News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
-4. `TestRun::end` in the window puts the exit code and the time into words. `look_at_tests` hears of each changed file, during the run and later. If it is neither as it was
-   at the start nor something that the tools write themselves, the result is out of date. `look_at_edit` does the same for each edit, except in a file that was left out, and
-   `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes` puts what the user has to know in order, with that reason first.
+4. For pytest, `TestReport` in [`test_report`](../crates/backend/src/test_report.rs) first makes a private folder outside the project, with an empty file and our plugin
+   [`superedit_pytest.py`](../crates/backend/src/superedit_pytest.py). `load_plugin` adds `-p superedit_pytest` to the command, and the folder to `PYTHONPATH`. The plugin
+   writes one line of JSON into that file for each test, and a thread reads along, every 60 ms, and sends `Event::Tests`. So nothing that a test prints can pass for a result.
+   `End` is the last line. If it is missing, or something in the file is not from the plugin, the window never takes the results for all of them.
+5. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
+   `Debugger::is_testing` says whether the tests or a program were started last. The results stay when a program is debugged after them.
+6. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
+   changed file, during the run and later. If it is neither as it was at the start nor something that the tools write themselves, the result is out of date.
+   `look_at_edit` does the same for each edit, except in a file that was left out, and `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes`
+   puts what the user has to know in order, with that reason first.
 
 ## Inside the backend
 

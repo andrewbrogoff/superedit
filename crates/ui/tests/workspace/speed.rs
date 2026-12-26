@@ -318,7 +318,7 @@ fn twenty_thousand_results_do_not_slow_a_key_down() {
         for part in 0..40 {
             let news = is_running.then(|| (part * 500..(part + 1) * 500).map(result).collect());
             let start = Instant::now();
-            news.map(|news| fake.send(Event::Tests(news)));
+            news.into_iter().for_each(|news| fake.send(Event::Tests(news)));
             opened.0.run_until_parked();
             let taken_in = start.elapsed();
             times.push(taken_in + time_of(&[keys[part % keys.len()]], &fake, &mut opened));

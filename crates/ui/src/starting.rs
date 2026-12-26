@@ -157,6 +157,7 @@ impl Workspace {
     fn save_and_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Even if nothing starts, or what the last one printed would look like the output of this one.
         self.current_output().update(cx, |printout, cx| printout.clear(cx));
+        self.new_tests_keep_focus(window, cx);
         if self.backend.outbox.is_none() {
             return self.not_started(": the backend ended", cx);
         }

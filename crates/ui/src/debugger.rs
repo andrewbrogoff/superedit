@@ -272,9 +272,7 @@ impl Workspace {
             }
             Event::DebugStarted { .. } if matches!(self.debugger.state, State::Starting) => {
                 self.debugger.state = State::Running;
-                if let Some(tests) = self.debugger.tests.as_mut().filter(|_| self.debugger.is_testing) {
-                    tests.started = cx.background_executor().now();
-                }
+                self.debugger.tests.iter_mut().for_each(|tests| tests.started = cx.background_executor().now());
             }
             _ if !matches!(self.debugger.state, State::Running | State::Paused { .. }) => {} // This is about an older program.
             Event::Stopped { thread, reason } => {

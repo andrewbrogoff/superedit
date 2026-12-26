@@ -71,14 +71,14 @@ fn sign_of(outcome: TestOutcome, theme: &Theme) -> (Icon, u32) {
     }
 }
 
-/// The same for the whole run, once it is over.
-fn sign_of_all(debugger: &Debugger, theme: &Theme) -> Option<(Icon, u32)> {
-    let tests = debugger.tests.as_ref()?;
+/// The same for the whole run, once it is over, and what it means.
+fn sign_of_all(tests: &TestRun, theme: &Theme) -> Option<(&'static str, Icon, u32)> {
     if tests.results.has_failures() {
-        return Some((CROSS, theme.error));
+        return Some(("failed", CROSS, theme.error));
     }
     let is_over = !tests.how.is_empty();
-    is_over.then(|| if tests.has_passed() { (CHECK, theme.added) } else { (WARNING, theme.warning) })
+    let (passed, unclear) = (("passed", CHECK, theme.added), ("unclear", WARNING, theme.warning));
+    is_over.then_some(if tests.has_passed() { passed } else { unclear })
 }
 
 fn results_of(debugger: &Debugger) -> Option<&TestResults> {
@@ -107,6 +107,13 @@ impl Workspace {
     fn focus_tests(&self, window: &mut Window, cx: &mut Context<Self>) {
         let output = self.test_panel.shown_printout().read(cx).editor.focus_handle(cx);
         window.focus(if results_of(&self.debugger).is_some() { &self.test_panel.list.focus } else { &output }, cx);
+    }
+
+    /// Must be called when others were chosen. These can have a list for the first time, or none any more.
+    pub(crate) fn new_tests_keep_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.test_panel.focus.contains_focused(window, cx) {
+            self.focus_tests(window, cx);
+        }
     }
 
     fn hide_test_panel(&mut self, _: &HidePanel, window: &mut Window, cx: &mut Context<Self>) {
@@ -173,9 +180,6 @@ impl Workspace {
 impl Workspace {
     pub(crate) fn render_test_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = results_of(&self.debugger).map(TestResults::row_count);
-        if count.is_none() && self.test_panel.list.focus.is_focused(window) {
-            self.focus_tests(window, cx); // The last tests had a list, and these have none.
-        }
         let is_outdated = self.debugger.tests.as_ref().is_some_and(TestRun::is_outdated);
         let list = count.map(|count| {
             let width = if window.viewport_size().width >= WIDE { 0.4 } else { 0.5 };
@@ -207,10 +211,9 @@ impl Workspace {
                 .rounded_md()
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.run_all_tests(&RunAllTests, window, cx)));
         let buttons = div().flex_none().flex().child(run).child(self.stop_button("stop tests", cx));
-        let has_passed = self.debugger.tests.as_ref().is_some_and(TestRun::has_passed);
-        let sign = sign_of_all(&self.debugger, theme).map(|(lines, colour)| {
-            let name = if has_passed { "sign:passed" } else { "sign:not passed" };
-            let sign = div().debug_selector(|| name.into()).child(icon(lines, SIGN, colour));
+        let sign = self.debugger.tests.as_ref().and_then(|tests| sign_of_all(tests, theme));
+        let sign = sign.map(|(name, lines, colour)| {
+            let sign = div().debug_selector(|| format!("sign:{name}")).child(icon(lines, SIGN, colour));
             sign.when(is_outdated, |sign| sign.opacity(0.5))
         });
         let why = self.debugger.tests_doing();
