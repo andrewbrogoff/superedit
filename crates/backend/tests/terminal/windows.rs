@@ -69,6 +69,12 @@ pub fn run() -> ExitCode {
             println!("TAIL3141");
             return ExitCode::from(7);
         }
+        Some("--listen") => {
+            fs::write("listening", "").unwrap();
+            if io::stdin().lines().next().is_some_and(|line| line.is_ok_and(|line| line == "late")) {
+                fs::write("stolen", "").unwrap();
+            }
+        }
         Some("--wait") => thread::park(),
         Some("--tail") => {
             Command::new(env::current_exe().unwrap()).arg("--late").spawn().unwrap();
@@ -241,6 +247,12 @@ fn drain(root: &Path) {
     ]);
     let mut terminal = start(root, &directory, Launch::Program(command), changes, SIZE, |_| Ok(()), &|| false).unwrap();
     assert_eq!(terminal.programs().unwrap(), ["a program ü.exe"]);
+    // Commands take priority. The child must see "go" as its first line.
+    let (wake, control) = flume::bounded(1);
+    wake.send(()).unwrap();
+    let interrupted = terminal.wait(Some(&control), &mut [], b"stale\r", None).unwrap();
+    assert!(interrupted.control);
+    assert_eq!(interrupted.written, 0);
     let mut data = Vec::new();
     let mut buffer = [0; 32768];
     let mut input = &b"go\r"[..];
@@ -325,7 +337,6 @@ fn shell_and_sibling(root: &Path) {
         &|| false,
     )
     .unwrap();
-    let (wake, control) = flume::bounded(1);
     let mut sibling = open(root, "--wait");
     let name = Path::new(&tool).file_name().unwrap().to_str().unwrap();
     assert_eq!(sibling.programs().unwrap(), [name]);
@@ -346,10 +357,6 @@ fn shell_and_sibling(root: &Path) {
     let mut ids = tree(root);
     assert_eq!(terminal.programs().unwrap(), [name]);
     ids.extend([host, terminal.leader()]);
-    wake.send(()).unwrap();
-    let activity = terminal.wait(Some(&control), &mut [], b"x", None).unwrap();
-    assert!(activity.control);
-    assert_eq!(activity.written, 0);
     terminal.stop();
     assert!(terminal.is_drained());
     gone(&ids);

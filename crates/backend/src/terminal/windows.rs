@@ -319,7 +319,8 @@ impl Terminal {
         }
         let mut activity = Activity::default();
         let writing = !input.is_empty() && !self.writing && !self.exited;
-        if (!output.is_empty() || writing)
+        if !self.exited
+            && (!output.is_empty() || writing)
             && let Some(size) = self.resize.take()
         {
             self.request(Request::Resize(size))?;

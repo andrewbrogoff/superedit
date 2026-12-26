@@ -183,7 +183,13 @@ fn slow_window() {
 fn late_window() {
     let mut window = Window::open("late-window");
     let id = window.start(
-        "[IO.File]::WriteAllText('pid', $PID); 'PIDWRITTEN'; [Console]::Write('x' * 400000); 'TAIL3141'; exit 8",
+        "Start-Process -NoNewWindow $env:TEST_TOOL -ArgumentList '--listen'
+         while (!(Test-Path listening)) { Start-Sleep -Milliseconds 10 }
+         [IO.File]::WriteAllText('pid', $PID)
+         'PIDWRITTEN'
+         [Console]::Write('x' * 400000)
+         'TAIL3141'
+         exit 8",
     );
     window.read_until(id, "PIDWRITTEN");
     window.fill(id);
@@ -192,9 +198,12 @@ fn late_window() {
     // Hold the receipt back past the host's quiet period.
     thread::sleep(Duration::from_millis(600));
     assert!(window.shells[&id].end.is_none());
+    // The shell is gone. No more keys may reach the program it left behind.
+    window.tell(id, TerminalAction::Input(b"late\r".to_vec()));
     window.confirm(id);
     assert_eq!(window.finish(id), ended(8));
     assert!(window.contains(id, "TAIL3141"));
+    assert!(!window.folder.join("stolen").exists());
     window.close();
 }
 
