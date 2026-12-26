@@ -275,7 +275,7 @@ pub fn python_environments() {
             }
             is_end(event)
         });
-        output.lines().map(|line| fs::canonicalize(line).unwrap_or_default()).collect::<Vec<_>>()
+        output.lines().map(|line| fs::canonicalize(line).unwrap_or_else(|_| line.into())).collect::<Vec<_>>()
     };
     let environment = |folder: &Path| vec![fs::canonicalize(folder.join(".venv")).unwrap(); 3];
 

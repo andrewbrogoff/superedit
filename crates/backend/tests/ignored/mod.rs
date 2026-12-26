@@ -78,7 +78,7 @@ fn copies_and_submodules() {
     let library = home.repository("library");
     let project = home.repository("project");
     let run = |folder: &Path, arguments: &str| home.git(folder, &arguments.split(' ').collect::<Vec<_>>());
-    run(&project, &format!("submodule --quiet add {} worktrees/lib", text_of(&library)));
+    home.git(&project, &["submodule", "--quiet", "add", &text_of(&library), "worktrees/lib"]);
     fs::write(project.join(".gitignore"), "agents\n").unwrap();
     run(&project, "add .");
     run(&project, "commit --quiet --message=second");
