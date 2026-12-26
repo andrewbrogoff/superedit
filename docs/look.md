@@ -146,7 +146,7 @@ Rules for all of it:
 - Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
 - Ctrl+F opens a bar above the text, and Ctrl+R the same with a second field for what takes the place of a match. If a part of one line is selected, it is what the
-  user looks for. Otherwise the bar still has the last text. Matches are marked while the user types, and the nearest one behind the caret is selected.
+  user looks for, unless it is the match that was just found. Otherwise the bar still has the last text. Matches are marked while the user types, and the nearest one behind the caret is selected.
 - Enter and F3 go on to the next match, Shift+Enter and Shift+F3 back, and around the end with a note. Tab goes from the first field to the second and then to the buttons.
   Escape closes the bar, in the text too if there is only one caret. After that F3 still goes on, and says at the caret if there is nothing more to find.
 - Enter in the second field replaces the selected match and goes to the next one. If no match is selected, it only goes there. "Replace all" is one step to undo.

@@ -47,6 +47,8 @@ pub(crate) struct Find {
     search: Option<Search>,
     /// Where the user wants to go once the search has ended, and what [`Workspace::user_acted`] had counted then.
     way: Option<(Way, u64)>,
+    /// The match that the last step has selected, and the editor and the version of the text it is in.
+    selected: Option<(EntityId, u64, Range<usize>)>,
     /// Whether there are more matches than the marked ones, or what is wrong with the query. `None` without a result.
     result: Option<Result<bool, String>>,
     /// What else there is to say, until the user goes on.
@@ -92,6 +94,7 @@ impl Find {
             searched: None,
             search: None,
             way: None,
+            selected: None,
             result: None,
             news: None,
             replacing: None,
@@ -153,11 +156,13 @@ impl Workspace {
     fn open_find(&mut self, replaces: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.choose_searched(window, cx);
         let Some(editor) = self.searched_editor(cx) else { return };
-        let editor = editor.read(cx);
-        let selected = editor.document.slice(range_of(&editor.lead())).unwrap_or_default();
-        // Whoever is in the bar already has written what they look for. The selection may be a match of it.
+        let (id, editor) = (editor.entity_id(), editor.read(cx));
+        let place = range_of(&editor.lead());
+        let selected = editor.document.slice(place.clone()).unwrap_or_default();
         let is_one_line = !selected.is_empty() && !selected.contains(['\n', '\r']);
-        if is_one_line && !self.find.focus.contains_focused(window, cx) {
+        // The user has not selected a match. It was found with what they have written, and that may be a regular expression.
+        let is_match = self.find.selected == Some((id, editor.document.version(), place));
+        if is_one_line && !is_match && !self.find.focus.contains_focused(window, cx) {
             self.find.query.look_for(&selected);
         }
         self.find.is_shown = true;
@@ -275,6 +280,7 @@ impl Workspace {
                 editor.found = marks;
             }
             if let Some(goal) = goal.filter(|_| is_going) {
+                self.find.selected = Some((cx.entity_id(), editor.document.version(), goal.clone()));
                 editor.go_to_selection(Selection { anchor: goal.start, head: goal.end }, cx);
             }
         });

@@ -136,13 +136,17 @@ fn a_selection_in_one_line_is_what_the_user_looks_for() {
     assert!(screen.sees("Find:a.c"));
     says(&mut screen, "1 of 2");
     // It is still found exactly as it is where a dot stands for any letter.
-    screen.press("alt-x").click("text").press("ctrl-home shift-end ctrl-f");
+    screen.press("alt-x").click("text").press("ctrl-end left shift-left shift-left shift-left ctrl-f");
     assert!(screen.sees("Find:a\\.c"));
-    says(&mut screen, "1 of 2");
+    says(&mut screen, "2 of 2");
     // What is written in the bar is not replaced by what it has found.
     screen.type_text("a.").press("ctrl-f");
     assert!(screen.sees("Find:a."));
-    says(&mut screen, "1 of 3");
+    says(&mut screen, "3 of 3");
+    screen.press("escape ctrl-f");
+    assert!(screen.sees("Find:a."), "the user has not selected this match");
+    screen.press("escape left shift-right ctrl-f");
+    assert!(screen.sees("Find:a"));
     // The old text is selected, so typing replaces it.
     screen.press("escape ctrl-home ctrl-f").type_text("b");
     assert!(screen.sees("Find:b"));
