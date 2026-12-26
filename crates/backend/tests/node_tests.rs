@@ -92,6 +92,10 @@ test.only('also', () => {});
     }
     let (results, output) = run(&mut interface, 1);
     assert!(output.contains("no cases here") && output.contains("same") && output.contains("999"), "{output}");
+    let (empty, results) = results.split_first().unwrap();
+    assert_eq!(empty.outcome, NoTests);
+    assert_eq!(empty.group, text_of(&folder.join("empty.test.cjs")));
+    assert!(empty.message.contains("ended early"));
     assert_eq!(results.len(), 7, "{results:?}");
     let expected = [
         ("math > add > same", Passed, 4),
@@ -138,7 +142,7 @@ fn an_empty_file_a_crash_and_an_error_after_the_test() {
     }
     fs::write(&package, r#"{"scripts":{"test":"vitest run"}}"#).unwrap();
     let (results, output) = run(&mut interface, 0);
-    assert!(results.is_empty());
+    assert_eq!(results[0].outcome, NoTests);
     assert!(output.contains("superedit runs only Node’s own test runner"), "{output}");
     fs::write(&package, r#"{"devDependencies":{"jest":"*"}}"#).unwrap();
     fs::write(&file, "describe('suite', () => {});").unwrap();
@@ -234,7 +238,7 @@ fn typescript_as_far_as_node_can_run_it() {
 }
 
 #[test]
-fn an_early_exit_is_not_an_empty_file() {
+fn silent_files_are_named_and_an_interrupted_case_blocks_confirmation() {
     if !supported() {
         return;
     }
@@ -243,17 +247,24 @@ fn an_early_exit_is_not_an_empty_file() {
     let file = folder.join("other.test.cjs");
     let (mut interface, end) = Interface::with_backend();
     interface.open(&folder, true);
-    fs::write(&file, "console.log('empty');").unwrap();
-    assert_eq!(run(&mut interface, 0).0.len(), 1);
-    for code in [
-        "t('exit', () => process.exit(0)); t('bad', () => { throw Error(); });",
-        "t('bad', () => { throw Error(); }); t.after(() => process.exit(0));",
-    ] {
-        fs::write(&file, format!("const t = require('node:test'); {code}")).unwrap();
-        let (results, _, complete) = collect(&mut interface, 0);
-        assert!(results.iter().any(|case| case.name == "good"));
-        assert!(!complete);
+    for code in ["console.log('empty');", "process.exit(0);"] {
+        fs::write(&file, code).unwrap();
+        let (results, _) = run(&mut interface, 0);
+        assert_eq!(results.iter().map(|case| case.outcome).collect::<Vec<_>>(), [Passed, NoTests]);
     }
+    // Waiting for a child gives Node time to report the start before the worker exits.
+    let code = r#"if (!process.argv[2]) {
+        const t = require('node:test');
+        t('fork', async () => {
+            await new Promise(done => require('node:child_process').fork(__filename, ['child']).once('exit', done));
+            process.exit(0);
+        });
+        t('bad', () => { throw Error(); });
+    }"#;
+    fs::write(&file, code).unwrap();
+    let (results, _, complete) = collect(&mut interface, 0);
+    assert!(results.iter().any(|case| case.name == "good"));
+    assert!(!complete);
     interface.end(end);
 }
 
@@ -299,7 +310,8 @@ t.todo('no body');
 t.todo('passes', () => {});
 t('object', () => { throw {stack: 5}; });
 t('cause', () => { throw new Error('outer', {cause: new Error('inner')}); });
-t('later', () => {});
+t(__filename, () => {});
+t('a.test.cjs', () => {});
 "#,
     )
     .unwrap();
@@ -308,8 +320,10 @@ t('later', () => {});
     let (results, _) = run(&mut interface, 1);
     assert_eq!(
         results.iter().map(|case| case.outcome).collect::<Vec<_>>(),
-        [Passed, Skipped, Skipped, Skipped, Failed, Failed, Passed]
+        [Passed, Skipped, Skipped, Skipped, Failed, Failed, Passed, Passed]
     );
+    assert_eq!(results[6].name, text_of(&folder.join("a.test.cjs")));
+    assert_eq!(results[7].name, "a.test.cjs");
     assert_eq!(results[1].message, "404");
     assert!(results[4].message.contains('5'));
     assert!(results[5].message.contains("outer") && results[5].message.contains("inner"));
@@ -354,14 +368,15 @@ fn the_reporter_checks_both_summaries_and_drains_even_if_it_cannot_write() {
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const report = require('./report.cjs');
-async function check(cases, tests, complete, blocked) {
+async function check(cases, changes, complete, success = true, blocked = false) {
     let drained = false;
     async function* events() {
         const data = {file: 'one.js', nesting: 0, name: 'one', line: 1, details: {type:'test', duration_ms:1}};
         yield {type:'test:start', data};
         yield {type:'test:pass', data};
         yield {type:'test:summary', data: {file:'one.js', counts:{tests:cases}}};
-        yield {type:'test:summary', data: {success:true, counts:{tests, passed:1, failed:0, cancelled:0, skipped:0, todo:0}}};
+        const counts = {tests:1, passed:1, failed:0, cancelled:0, skipped:0, todo:0, ...changes};
+        yield {type:'test:summary', data: {success, counts}};
         drained = true;
     }
     if (blocked) fs.mkdirSync('results');
@@ -373,10 +388,13 @@ async function check(cases, tests, complete, blocked) {
     }
 }
 (async () => {
-    await check(1, 1, true);
-    await check(2, 2, false);
-    await check(1, 2, false);
-    await check(1, 1, false, true);
+    await check(1, {}, true);
+    await check(2, {tests:2}, false);
+    for (const bad of [{tests:2}, {passed:0}, {failed:1}, {cancelled:1}, {skipped:1}, {todo:1}]) {
+        await check(1, bad, false);
+    }
+    await check(1, {}, false, false);
+    await check(1, {}, false, true, true);
 })();
 "#;
     let output = Command::new("node").current_dir(&folder).args(["-e", script]).output().unwrap();

@@ -118,6 +118,8 @@ fn a_run_has_passed_only_if_everything_says_so() {
             "1 passed, 1 skipped, 1 failed as expected",
             true,
         ),
+        (vec![Found(2), one(Passed), one(NoTests), End], Some(0), "1 passed, 1 file without tests", true),
+        (vec![Found(2), one(NoTests), one(NoTests), End], Some(0), "2 files without tests, exit code 0", true),
         (vec![Found(1), one(Skipped), End], Some(0), "1 skipped, exit code 0", true),
         (vec![Found(1), one(ExpectedFailure), End], Some(0), "1 failed as expected, exit code 0", true),
         (vec![Found(1), one(Passed), End], Some(1), "1 passed, exit code 1", true),
@@ -138,8 +140,9 @@ fn a_run_has_passed_only_if_everything_says_so() {
         let is_counted = !news.is_empty();
         run_all(&fake, &mut screen, news, exit);
         assert!(screen.sees(&format!("why:{how} after 3.2 s")), "{how}");
+        assert_eq!(screen.sees("test:test: no tests reported, 12 ms"), how.contains("without tests"));
         let expected = match how {
-            "2 passed" | "1 passed, 1 skipped, 1 failed as expected" => "tick",
+            "2 passed" | "1 passed, 1 skipped, 1 failed as expected" | "1 passed, 1 file without tests" => "tick",
             _ if how.contains("1 failed, ") || how.contains("failed in") || how.contains("not be read") => "cross",
             _ => "warning",
         };

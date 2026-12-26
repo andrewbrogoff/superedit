@@ -36,11 +36,12 @@ impl TestRun {
         folder: &Path,
         runner: TestRunner,
         chosen: &Chosen,
+        cancelled: &dyn Fn() -> bool,
         send: &SyncSender<ToUi>,
     ) -> Result<(Self, String), Failure> {
         let (mut tool, variables) = find_runner(folder, runner, chosen)?;
         let reporter = if runner == TestRunner::Node {
-            let reporter = environment::node_reporter(folder, &tool, &|event| tell(send, event));
+            let reporter = environment::node_reporter(folder, &tool, cancelled, &|event| tell(send, event));
             tool.args.push("--test".into());
             reporter
         } else {
@@ -68,6 +69,9 @@ impl TestRun {
                 .env("RUST_TEST_NOCAPTURE", "0")
                 .env("CARGO_TERM_VERBOSE", "false")
                 .env("CARGO_TERM_QUIET", "false");
+        }
+        if cancelled() {
+            return Err(Failure::Stale);
         }
         let (group, output) = Group::start(command)
             .map_err(|error| Failure::Failed(format!("{program} could not be started: {error}")))?;

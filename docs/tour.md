@@ -548,11 +548,11 @@ The tests take the place of a debugged program, in the window and in the backend
    summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
 6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
-   checks the configured command's version. If supported, `TestReport` adds [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter.
-   It follows the starts and results in declaration order to put the parents' names before each test. File summaries count real cases, while the
-   final summary also counts a file that ran without tests. Node reports the same for a file that exits early. So each worker marks its
-   natural exit in the private folder at `beforeExit`. Only when the counts agree with the results and the marks does the reporter write `End`.
-   Without workers only the final summary is available.
+   checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
+   [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
+   the parents' names before each test. The final summary also counts files passed without tests. These get their own rows.
+   A file pass cannot confirm a case that started but never finished. The results must agree with the final summary and, when Node
+   uses workers, the file summaries too, before the reporter writes `End`.
 7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
    `add_test_results` keeps the chosen line where it is on the screen.
    `Debugger::is_testing` says whether the tests or a program were started last. The results stay when a program is debugged after them.

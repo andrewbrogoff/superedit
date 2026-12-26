@@ -1,24 +1,7 @@
-// Workers mark a natural exit. The second reporter writes the results outside the project.
+// This second reporter writes the results outside the project, apart from what tests print.
 const { resolve, join } = require('node:path');
 const fs = require('node:fs');
 const { inspect } = require('node:util');
-
-// Node reports both an empty file and a process.exit(0) in mid-test as a file pass.
-// Only the former reaches beforeExit. Registering a test hook here would change uncaught errors.
-function marker(file) {
-    return join(__dirname, require('node:crypto').hash('sha256', file));
-}
-
-if (process.env.NODE_TEST_CONTEXT === 'child-v8' && require('node:worker_threads').isMainThread) {
-    const file = process.argv[1];
-    process.once('beforeExit', () => {
-        try {
-            fs.writeFileSync(marker(file), '');
-        } catch {
-            // No mark means no confirmation, even on a full disk.
-        }
-    });
-}
 
 function textOf(value) {
     return typeof value === 'string' ? value : inspect(value);
@@ -53,7 +36,10 @@ function explanation(error) {
 
 // start, pass and fail follow declaration order even when the tests ran concurrently.
 module.exports = async function* report(source) {
+    const flags = [process.env.NODE_OPTIONS, ...process.execArgv].join(' ').replaceAll('_', '-');
+    const shared = /(?:^|\s)--(?:experimental-)?test-isolation[= ]none(?:\s|$)/.test(flags);
     const names = [];
+    const begun = new Set();
     const messages = new Map();
     let room = 1 << 20;
     let passed = 0, failed = 0, skipped = 0, todo = 0;
@@ -65,8 +51,9 @@ module.exports = async function* report(source) {
             else total = data;
             return;
         }
-        if (!data.file) return;
-        const group = resolve(data.file);
+        // Older Nodes without isolation give only the name for an empty file.
+        if (!data.file && !(shared && type === 'test:pass')) return;
+        const group = resolve(data.file || data.name);
         if (type === 'test:stderr' || type === 'test:diagnostic') {
             // A syntax error or an exception after the last test is explained here alone.
             if (room > 0) {
@@ -76,25 +63,29 @@ module.exports = async function* report(source) {
             }
             return;
         }
+        if (!['test:dequeue', 'test:start', 'test:pass', 'test:fail'].includes(type)) return;
+        const file = data.nesting === 0 && resolve(data.name) === group &&
+            (!data.file || data.line === 1 && data.column === 1 || data.details?.error?.failureType === 'hookFailed');
+        if (!file && (type === 'test:dequeue' || type === 'test:start')) begun.add(group);
         if (type === 'test:start') {
             names.length = data.nesting;
             names.push(shorten(data.name, 1000));
             return;
         }
-        if (type !== 'test:pass' && type !== 'test:fail') return;
+        if (type === 'test:dequeue') return;
         const { error, duration_ms } = data.details;
         const suite = data.details.type === 'suite';
         if (suite && (!error || error.failureType === 'subtestsFailed')) return;
 
         // An empty file gets a synthetic pass. A file can also fail after its last case.
-        const file = data.nesting === 0 && resolve(data.name) === group;
         let outcome;
         let message = explanation(error);
-        if (file) {
-            if (type === 'test:pass') {
-                if (fs.existsSync(marker(group))) filePasses++;
-                return;
-            }
+        if (file && type === 'test:pass') {
+            // A file pass cannot stand in for a case that began but never finished.
+            if (!begun.has(group)) filePasses++;
+            outcome = 'NoTests';
+            message = 'No test was reported. The file may have none, or it ended early.';
+        } else if (file) {
             fileFailures++;
             outcome = 'Unreadable';
             message = (messages.get(group) || '') + '\n' + message;
@@ -146,8 +137,7 @@ module.exports = async function* report(source) {
     const counts = total.counts;
     const reported = passed + failed + skipped + todo;
     // With no workers there are no file summaries. Only the final summary can confirm these cases.
-    const flags = [process.env.NODE_OPTIONS, ...process.execArgv].join(' ').replaceAll('_', '-');
-    if (/(?:^|\s)--(?:experimental-)?test-isolation[= ]none(?:\s|$)/.test(flags)) cases = reported;
+    if (shared) cases = reported;
     if (cases !== reported) return; // A worker reported more or fewer cases than we saw.
     if (counts.tests !== cases + filePasses + fileFailures) return; // Includes files, even interrupted ones.
     if (counts.passed !== passed + filePasses) return; // Empty files pass too.

@@ -78,11 +78,10 @@ impl TestReport {
                 .ok_or_else(|| io::Error::other("Node needs an absolute path"))?;
             fs::write(&reporter, include_bytes!("node_tests.cjs"))?;
             command
-                .arg("--require")
-                .arg(reporter)
                 .arg(format!("--test-reporter={usual}"))
                 .arg("--test-reporter-destination=stdout")
                 .arg(format!("--test-reporter={url}"))
+                // Node requires a destination even though our reporter yields nothing.
                 .arg("--test-reporter-destination=stderr");
         } else {
             fs::write(folder.0.join("superedit_pytest.py"), LOADER)?;

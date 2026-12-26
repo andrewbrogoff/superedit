@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::{env, fs};
 
-pub const TESTS: [(&str, fn()); 19] = [
+pub const TESTS: [(&str, fn()); 20] = [
     ("cargo_runs_the_tests_of_all_packages", with_cargo),
     ("node_and_pytest_run_the_tests_of_the_open_folder", with_node_and_pytest),
     ("node_keeps_the_users_options_and_reporter", node_options),
+    ("a_stopped_version_check_never_starts_the_tests", stop_node_check),
     ("pytest_tells_what_became_of_each_test", each_outcome),
     ("tools_that_look_at_code_or_places_do_not_trip_over_the_plugin", other_plugins),
     ("more_tests_of_cargo_than_there_is_room_for_are_no_whole_report", too_many_of_cargo),
@@ -121,6 +122,25 @@ fn with_node_and_pytest() {
     end(child, interface);
 }
 
+fn stop_node_check() {
+    let tools = json!({"node": ["node", "wait.cjs"]});
+    let (child, mut interface, project) = start_backend("node-check", &tools, None);
+    write(&project, &[("wait.cjs", "setInterval(() => {}, 1000)")]);
+    for untrust in [false, true] {
+        let id = interface.request(run_tests(TestRunner::Node));
+        interface.wait_for(|event| matches!(event, Event::GroupStarted { .. }));
+        let start = std::time::Instant::now();
+        if untrust {
+            interface.open(&project, false);
+        } else {
+            interface.ask(stop()).unwrap();
+        }
+        assert_eq!(interface.answer(id), Err(Failure::Stale));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+    end(child, interface);
+}
+
 fn node_options() {
     let home = crate::git::Home::new("node-options", "");
     let project = home.0.join("project");
@@ -169,21 +189,38 @@ fn node_options() {
         end(child, interface);
     }
 
-    write(&project, &[("a.test.cjs", "require('node:test')('one', () => {});")]);
+    write(
+        &project,
+        &[
+            ("a.test.cjs", "require('node:test')('one', () => require('./sum.cjs'));"),
+            ("sum.cjs", "module.exports = 1;"),
+            (".env", "NODE_OPTIONS=--test-reporter=dot"),
+            ("node.config.json", r#"{"nodeOptions":{"test-reporter":["dot"]}}"#),
+        ],
+    );
     let help = Command::new("node").arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
-    for flag in ["--experimental-default-config-file", "--test-isolation=none"] {
+    for flag in [
+        "--experimental-default-config-file",
+        "--env-file=.env",
+        "--experimental-test-coverage",
+        "--test-isolation=none",
+    ] {
         if !help.contains(flag.split('=').next().unwrap()) {
             continue;
         }
-        write(&project, &[("node.config.json", r#"{"nodeOptions":{"test-reporter":["dot"]}}"#)]);
+        if flag.contains("isolation") {
+            write(&project, &[("helper.test.cjs", "console.log('helper')")]);
+        }
         home.set_tools(&json!({"node": ["node", flag]}));
         let (child, mut interface) = crate::start(home.command().env_remove("NODE_OPTIONS"));
         interface.open(&project, true);
         start(&mut interface, TestRunner::Node);
         let (output, news, exit) = everything(&mut interface);
         assert_eq!(exit, Some(0), "{output}");
-        if flag.contains("config") {
+        if flag.contains("coverage") {
+            assert!(output.contains("sum.cjs") && !output.contains("node_tests.cjs"), "{output}");
+        } else if flag.contains("file") {
             assert!(news.is_empty() && output.lines().any(|line| line.trim() == "."), "{news:?} {output}");
         } else {
             assert!(output.contains("one") && news.contains(&TestNews::End), "{news:?} {output}");

@@ -73,11 +73,12 @@ From top to bottom:
   Cargo tells less than pytest. A program of tests stands where a file would, such as "shop · lib shop", and its tests come together when it has ended. So there is no
   number of tests to come and no time per test. Enter on a failed test goes to its panic if it names a file in the open folder. Otherwise Enter says that its place is not known. A program that does not report as Rust's own tests
   do gets a line of its own, "not counted".
-  Node lists each test under its file, with the names of its parents. A suite and a file with no tests add nothing to the count.
+  Node lists each test under its file, with the names of its parents. Suites do not count. If Node passes a file without reporting any tests,
+  the file gets its own line and a separate count. It may be a helper. It may also have ended early and hidden tests that never ran.
+  Such a file still allows a tick if another test passed. A test that Node says began and never finished rules out a tick.
   A file that cannot run gets a failure of its own. Node runs only its own tests, including TypeScript files if that version of Node finds them.
   If a tool gives no report, such as when pytest is missing or a build has failed, there is only the output and exit code.
-  A tick means that all is well: it was told exactly once what became of every test, at least one has passed, none has failed, everything
-  was counted, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
+  A tick means that every test the tool reported was counted once, at least one passed, none failed, and the exit code is 0. With a failure the sign is a cross, and in every other case a warning. So a run in which all tests were skipped, or that ended in the middle, gets no tick. These have words of their own: skipped,
   failed as expected, failed in setup, failed in cleanup, a file that could not be read, no tests found, not counted, and tests without a result.
   A tick, a cross or a line stands before each test too, so nobody depends on the colours. The results stay while a program is debugged.
   If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, here and in the bar,
@@ -178,7 +179,7 @@ Rules for all of it:
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
   Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, from `cargo test` and from `node --test`.
-  Node needs 22.15 or later in the 22 series, or 23.9 or newer. Older versions, a reporter of the user's own and a Node configuration file
+  Node needs 22.15 or later in the 22 series, or 23.9 or newer. Older versions, a reporter of the user's own and Node options from a config or env file
   keep their output without counts. Without process isolation, only the final summary confirms the counts.
   With pytest and Node there is room for more than
   100,000 tests and for 16 MB of messages. If there are more messages, the output can still have them. With Cargo, there is room for 50,000 tests and 16 MB of output.

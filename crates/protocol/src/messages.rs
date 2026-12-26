@@ -884,6 +884,8 @@ pub enum TestOutcome {
     Unreadable,
     /// It ran, but its output does not say which tests there were.
     NotCounted,
+    /// Node passed the file but reported no tests from it.
+    NoTests,
 }
 
 /// The program to debug.
