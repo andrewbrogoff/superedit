@@ -613,7 +613,7 @@ The Rust of the project is left to rustup, which looks at its pin at each call. 
 ## Typing into a terminal and reading from it
 
 While a program takes the keys, `takes_keys` gives the whole window the name `Terminal` in place of `Workspace`, so [`keys`](../crates/ui/src/keys.rs) finds only the few
-shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and Ctrl with a letter, into what xterm
+shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and Ctrl with a letter or a sign such as `[`, into what xterm
 sends for them. Text comes from the system through `replace_text_in_range`, as in the editor. Both end in `type_in_terminal`, which sends `Input`.
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
@@ -655,7 +655,8 @@ This part is in the window's process.
 8. A signal has the window draw again. `draw_terminal` in [`drawing`](../crates/ui/src/terminal_panel/drawing.rs) paints first what is behind the
    characters, then the characters, and the cursor last. Plain text is drawn a run at a time. Any other character is drawn alone in its own cell, since another font may have other widths.
    `paint_shape` draws lines, blocks and the arrows of some prompts itself. `LINES` says for each sign what line goes to each side. While drawing, `fit_terminal` sees how many cells fit and tells `Terminal::resize`.
-9. `show_terminal` takes the old picture of a terminal that was hidden before the window is drawn, so nobody sees it.
+9. `show_terminal` takes the old picture of a terminal that was hidden, so that a new one is made before the window is drawn. On a very busy computer the old one
+   can still show for a moment, until the thread has made the new one.
 
 ## Saving a file
 

@@ -11,7 +11,7 @@ use crate::button::{button, choosable, sign_button};
 use crate::document::explain;
 use crate::font::code_font;
 use crate::icon::{PLUS, icon};
-use crate::keys::{self, HidePanel, NewTerminal, NextTab, PreviousTab, TerminalPanel as ShowPanel};
+use crate::keys::{self, CloseTerminal, HidePanel, NewTerminal, NextTab, PreviousTab, TerminalPanel as ShowPanel};
 use crate::terminal::{Colours, End, Terminal};
 use crate::theme::{terminal_colours, theme};
 use crate::workspace::Workspace;
@@ -77,6 +77,16 @@ enum State {
 impl Tab {
     fn takes_input(&self) -> bool {
         matches!(self.state, State::Started) && self.terminal.end().is_none()
+    }
+
+    /// The name, and whether its shell is gone.
+    fn label(&self) -> String {
+        let Self { name, state, terminal, .. } = self;
+        match state {
+            State::Failed(_) => format!("{name} (failed)"),
+            _ if terminal.end().is_some() => format!("{name} (ended)"),
+            _ => name.clone(),
+        }
     }
 
     /// Why there is no shell, and the button that starts one.
@@ -328,8 +338,8 @@ impl Workspace {
             .child(self.draw_terminal(tab, picture, window, cx))
             .children(starting);
         let content = div().flex_1().min_h_0().flex().flex_col().child(screen).children(over);
-        let names = self.terminals.tabs.iter().map(|tab| tab.name.clone()).collect();
-        let in_view = (self.terminals.active, window.viewport_size().width, names);
+        let labels = self.terminals.tabs.iter().map(Tab::label).collect();
+        let in_view = (self.terminals.active, window.viewport_size().width, labels);
         if self.terminals.in_view != in_view {
             self.terminals.scroll.scroll_to_item(in_view.0);
             self.terminals.in_view = in_view;
@@ -340,6 +350,9 @@ impl Workspace {
             .key_context(keys::TERMINAL)
             .on_action(cx.listener(|workspace, _: &HidePanel, window, cx| workspace.hide_terminals(window, cx)))
             .on_action(cx.listener(|workspace, _: &NextTab, window, cx| workspace.turn_terminals(1, window, cx)))
+            .on_action(cx.listener(move |workspace, _: &CloseTerminal, window, cx| {
+                workspace.close_terminal(id, window, cx);
+            }))
             .on_action(cx.listener(|workspace, _: &PreviousTab, window, cx| {
                 workspace.turn_terminals(workspace.terminals.tabs.len() - 1, window, cx);
             }))
@@ -366,7 +379,9 @@ impl Workspace {
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.new_terminal(&NewTerminal, window, cx)));
         let folder = &self.tree.root;
         let folder = div().debug_selector(|| format!("terminal folder:{folder}")).child(folder.clone());
-        let folder = folder.ml_auto().min_w_0().truncate().flex_shrink(1000.0).text_color(rgb(faint));
+        // If there is little room, its start is cut, because the name of the project is at its end.
+        let folder = folder.ml_auto().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis_start();
+        let folder = folder.flex_shrink(1000.0).text_color(rgb(faint));
         div()
             .flex_1()
             .min_w_0()
@@ -382,9 +397,9 @@ impl Workspace {
 
     fn render_terminal_tab(&self, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = theme(cx);
-        let Tab { id, name, .. } = &self.terminals.tabs[index];
-        let (id, is_active) = (*id, index == self.terminals.active);
-        let close = sign_button("close terminal", format!("Close {name}"), None, "×", false, cx)
+        let tab = &self.terminals.tabs[index];
+        let (id, name, label, is_active) = (tab.id, &tab.name, tab.label(), index == self.terminals.active);
+        let close = sign_button("close terminal", format!("Close {name}"), Some(&CloseTerminal), "×", false, cx)
             .px_1()
             .rounded_sm()
             .text_color(rgb(theme.faint_text))
@@ -392,7 +407,7 @@ impl Workspace {
         choosable(div().id(("terminal tab", id)), is_active, cx)
             .debug_selector(|| format!("terminal {}:{name}", if is_active { "front" } else { "behind" }))
             .role(Role::Tab)
-            .aria_label(name.clone())
+            .aria_label(label.clone())
             .aria_selected(is_active)
             .tab_index(0)
             .h(px(26.0))
@@ -408,7 +423,7 @@ impl Workspace {
             .focus(|tab| tab.border_color(rgb(theme.accent)))
             .cursor_pointer()
             .text_color(rgb(if is_active { theme.text } else { theme.faint_text }))
-            .child(name.clone())
+            .child(label)
             .child(close)
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 if let Some(index) = workspace.terminals.tabs.iter().position(|tab| tab.id == id) {
