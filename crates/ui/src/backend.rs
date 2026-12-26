@@ -64,6 +64,12 @@ impl Backend {
         self.opening_paths().any(|path| std::path::Path::new(path).starts_with(folder))
     }
 
+    /// Takes back every such read, so that its answer changes nothing.
+    pub fn take_opening_inside(&mut self, folder: &str) -> Vec<(u64, Asked)> {
+        let is_inside = |path: &str| std::path::Path::new(path).starts_with(folder);
+        self.asked.extract_if(|_, asked| asked.opening_path().is_some_and(is_inside)).collect()
+    }
+
     /// A tab can be discarded before its last save finishes, or still be waiting for its file to be created.
     pub fn is_writing_inside(&self, folder: &str) -> bool {
         self.asked.values().any(|asked| {
@@ -360,7 +366,7 @@ impl Workspace {
         }
     }
 
-    fn answered(
+    pub(crate) fn answered(
         &mut self,
         id: u64,
         asked: Asked,

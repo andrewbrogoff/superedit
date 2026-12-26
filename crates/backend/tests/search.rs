@@ -353,6 +353,13 @@ fn a_folder_that_is_not_read_counts_only_where_files_are_wanted() {
     }
 }
 
+/// Found by the fuzz target `only_in`. What could not be read in the searched folder itself would not have been counted.
+#[test]
+fn leaving_out_all_folders_does_not_leave_out_the_searched_one() {
+    let only = backend::only_in(empty_folder("search-root").to_str().unwrap(), "!*/").unwrap();
+    assert!(only.takes("file") && only.may_take_below(Path::new("")) && !only.may_take_below(Path::new("sub")));
+}
+
 #[test]
 fn a_search_ends_at_10_000_lines() {
     let folder = empty_folder("search-lines");

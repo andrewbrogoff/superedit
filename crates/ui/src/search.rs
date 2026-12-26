@@ -122,6 +122,11 @@ impl SearchPanel {
         }
     }
 
+    /// Whether the keyboard is in "Search" or "Only in".
+    pub fn is_in_field(&self, window: &Window, cx: &App) -> bool {
+        [&self.field, &self.only].iter().any(|field| field.read(cx).focus.is_focused(window))
+    }
+
     /// Drops the rows of the search before.
     fn forget_old(&mut self) {
         if mem::take(&mut self.are_old) {

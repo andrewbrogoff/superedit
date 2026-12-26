@@ -207,6 +207,27 @@ fn only_what_the_question_was_about_goes() {
     assert_eq!(fake.read("a/theirs").as_deref(), Some("not mine"));
 }
 
+/// The real backend reads files and moves them to the trash side by side, so the text of a slow disk can come last.
+#[test]
+fn a_file_that_was_still_being_opened_gets_no_tab() {
+    let (fake, mut screen) = window(&[("src/a", "a"), ("b", "b")], &["src", "b"]);
+    screen.double_click("tree:a");
+    assert!(fake.take_messages() && fake.do_file_work());
+    screen.click("tree:src").press(TRASH);
+    let overtake = |screen: &mut Screen| {
+        assert!(fake.take_messages() && fake.do_file_work());
+        fake.turn_answers_around();
+        assert!(fake.tell(true));
+        screen.cx.run_until_parked();
+    };
+    overtake(&mut screen);
+    screen.click("button:Move to trash");
+    overtake(&mut screen);
+    fake.work(&mut screen);
+    assert_eq!((sent(&fake), screen.tab_names()), (vec![path("src")], vec!["b ".into()]));
+    assert!(screen.sees(&format!("notice:{} cannot be opened: it is not there any more", path("src/a"))));
+}
+
 #[test]
 fn there_is_no_question_about_what_nobody_knows_or_for_who_has_gone_on() {
     let (fake, mut screen) = window(&[("a", "a"), ("b", "b")], &["b"]);

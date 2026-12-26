@@ -361,6 +361,11 @@ impl Workspace {
                 }
             }
         }
+        // The backend reads beside the move, so the text of a slow disk could still come and open a tab.
+        let opening = if is_gone { self.backend.take_opening_inside(&from) } else { Vec::new() };
+        for (id, asked) in opening {
+            self.answered(id, asked, Err(Failure::Failed("it is not there any more".into())), window, cx);
+        }
         cx.notify();
     }
 }

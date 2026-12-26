@@ -184,6 +184,26 @@ fn typing_or_composing_before_the_poll_keeps_the_keyboard() {
 }
 
 #[test]
+fn who_thinks_in_a_field_of_the_search_keeps_the_keyboard() {
+    let state = empty_folder("searching");
+    let root = real_folder(&empty_folder("root"));
+    let fake = Fake::default();
+    let mut screen = Screen::open(fake.connect(), &state, root.to_str().unwrap());
+    screen.click("button:Do not trust").press("ctrl-shift-f").type_text("on");
+    screen.cx.update(|window, _| window.activate_window());
+    for (field, letter) in [("Search:on", "e"), ("Only in:", "s")] {
+        // Long after the last letter.
+        screen.wait(5000);
+        let file = json!({"path":root.join(letter)}).to_string();
+        post(&state, file.as_bytes(), &mut screen);
+        screen.type_text(letter);
+        assert!(screen.sees(&format!("{field}{letter}")), "{field}");
+        screen.press("tab");
+    }
+    screen.kill();
+}
+
+#[test]
 fn a_rename_is_reported_to_the_caller_or_to_the_window_that_took_the_request() {
     let state = empty_folder("reject");
     let root = real_folder(&empty_folder("root"));

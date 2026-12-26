@@ -203,22 +203,25 @@ fn size(json: serde_json::Result<String>) -> usize {
 }
 
 /// What "Only in" lets in.
-struct Only {
+#[derive(Debug)]
+pub struct Only {
     patterns: Override,
     /// The paths that were meant letter for letter, if nothing else lets files in. Then no other folder holds what is wanted.
     places: Option<Vec<String>>,
 }
 
 impl Only {
-    fn takes(&self, file: &str) -> bool {
+    /// Whether this file is searched. Its path counts from the searched folder on.
+    pub fn takes(&self, file: &str) -> bool {
         !self.patterns.matched(file, false).is_ignore()
     }
 
     /// Whether files below this folder would be searched. A pattern such as `*.rs` can fit a file anywhere.
-    fn may_take_below(&self, folder: &Path) -> bool {
+    pub fn may_take_below(&self, folder: &Path) -> bool {
         let is_near = |place: &String| folder.starts_with(place) || Path::new(place).starts_with(folder);
         // The folder itself is asked, and no made-up name in it: `!_*` would fit such a name and nothing that is there.
-        let is_left_out = self.patterns.matched(folder, true).is_ignore();
+        // The searched folder has no name in here, and `!*/` would fit even that.
+        let is_left_out = !folder.as_os_str().is_empty() && self.patterns.matched(folder, true).is_ignore();
         !is_left_out && self.places.as_ref().is_none_or(|places| places.iter().any(is_near))
     }
 }
@@ -231,7 +234,7 @@ impl Only {
 ///
 /// What starts with `/` and is there below the folder is meant letter for letter. The tree gives such a path, and a folder can be
 /// named `[id]`, `{x}`, `!top` or `a, b`.
-fn only_in(folder: &str, only: &str) -> Result<Only, Failure> {
+pub fn only_in(folder: &str, only: &str) -> Result<Only, Failure> {
     let is_there = |typed: &str| typed.strip_prefix('/').is_some_and(|path| Path::new(folder).join(path).exists());
     // A comma in `*.{ts,tsx}` is part of the pattern.
     let mut depth = 0;

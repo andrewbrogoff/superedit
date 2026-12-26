@@ -404,7 +404,8 @@ impl Workspace {
         let typing = window.is_window_active()
             && (self.is_typing(window, cx)
                 || self.commit.message.read(cx).focus.is_focused(window)
-                || self.find.focus.contains_focused(window, cx));
+                || self.find.focus.contains_focused(window, cx)
+                || self.search_panel.is_in_field(window, cx));
         let waiting = self.acts == acts && !self.quitting && !typing;
         if typing {
             if position == Some(self.active) {
