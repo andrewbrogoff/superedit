@@ -13,9 +13,10 @@ They talk through two pipes, one for each direction. The interface does everythi
 
 ## Starting the program
 
-1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) checks the folder and
-   finds the place for unsaved text. If something is wrong with them, the reason is printed and no window opens. Then `main` calls `ui::run`.
-   On Linux, `restart_with_memory_setting` comes before that: the same process begins once more, with a setting for how memory is shared out.
+1. [`main`](../crates/app/src/main.rs) reads the arguments. On Linux, `restart_with_memory_setting` starts the same process again with a
+   setting for how memory is shared out. This happens before it can ask another window to open anything.
+   [`startup`](../crates/app/src/startup.rs) finds the state folder and checks the file or folder. If another window takes the request,
+   the command ends. Otherwise `main` calls `ui::run`. A bad argument gives the reason in the terminal.
    On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. That needs Windows 11 24H2
    or newer. After a start from Explorer nobody would see the reason, so `tell_without_window` opens a terminal for it.
 2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. `window_options` in
@@ -39,6 +40,31 @@ They talk through two pipes, one for each direction. The interface does everythi
    What the next start finds again is among that. While the window is open, `keep_place` hands it over every two
    seconds. `OnDisk`, on the thread that writes, compares it with what it has written last.
    Last, `finish_cleanup` waits until each backend has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
+
+## Handing a file to an open window
+
+1. For `superedit src/main.rs:12:5`, `window_to_open` first looks for the whole name. Only if it is absent does
+   [`file_place`](../crates/protocol/src/lib.rs) take numbers off the end. The caller follows links to find the window.
+   Both a first launch and a later request use `OpenFile::in_window` to keep the spelling in the tree, so a link has the same tab either way.
+   A link that leads outside the folder opens with its target.
+   Windows and macOS can accept several spellings. `disk_spelling` uses the names in the directory listings.
+2. [`running::send`](../crates/ui/src/running.rs) looks in the state folder under `windows`. Each window has a directory with
+   a random name. Starts take turns on `windows.lock` and clear unfinished starts. A window locks `lock`, writes its path
+   to `folder.new`, closes it and renames it to `folder`. Only then can a caller find the window. It chooses the deepest open folder containing the
+   file, or an exact match for a folder argument. The caller holds a shared lock on `folder` so that cleaning up a dead
+   window cannot remove the request while the caller waits.
+3. The caller writes a small file and renames it into place. One thread looks every 500 ms and wakes the window only for requests.
+   The window checks each path against its own folder, including where links lead. It takes a request only if it can delete it.
+   It leaves invalid requests alone while a caller waits. After 1.5 seconds the caller tries the same deletion.
+   If the caller wins it checks the path again before opening its own window. If the window dies after
+   taking a request and before showing the tab, ask again.
+4. A question keeps the keyboard. The window checks the waiting paths again when the question closes. In the active window,
+   a field being filled in or a terminal receiving input keeps the keyboard too. Enter in a terminal ends the pause.
+   For an existing file, `open_file` handles the tab and the desired caret as below. A missing file in an existing folder gets an unsaved tab.
+   No request can answer a question, give trust or save a document.
+5. With no window to take a file, [`folder_for_file`](../crates/ui/src/place.rs) chooses its deepest recent folder,
+   then the nearest ancestor with a `.git` file or directory, then its own parent. On Windows, the name used for a junction
+   or mapped drive keeps its trust and journals. A file link or a path outside that folder uses the target to choose the folder.
 
 ## Opening a file
 

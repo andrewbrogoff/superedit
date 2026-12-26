@@ -125,7 +125,7 @@ pub(crate) struct Refused;
 
 impl EventEmitter<Refused> for Editor {}
 
-/// Where and when the user has edited a text last, whether that is a document or a field.
+/// Where and when the user has edited a text last, in a document, field or terminal.
 #[derive(Default)]
 pub(crate) struct LastEdit(pub Option<(WeakFocusHandle, Instant)>);
 

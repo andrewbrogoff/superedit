@@ -65,7 +65,7 @@ pub(crate) struct TerminalPanel {
     /// Those that the terminals know.
     colours: Option<Colours>,
     /// What an input method has not committed yet. It belongs to the keyboard, so it stays when another tab comes to the front.
-    composing: String,
+    pub composing: String,
     /// The cell where that begins, or that of the cursor. An input method shows its list there.
     input_place: Bounds<Pixels>,
     /// The question to the backend what still runs, before something closes.

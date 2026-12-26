@@ -91,3 +91,23 @@ pub fn source_path(relative: &std::path::Path) -> bool {
             windows_name(&name) && name != ".git" && name != ".env" && !name.starts_with(".env.")
         })
 }
+
+/// Splits a command-line place such as `:12:5` or `:12:5:` after the longest existing name.
+pub fn file_place(argument: &str, exists: impl Fn(&str) -> bool) -> (&str, Option<text::Point>) {
+    fn last(name: &str) -> Option<(&str, u32)> {
+        let (path, digits) = name.rsplit_once(':')?;
+        if path.is_empty() || digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
+            return None;
+        }
+        Some((path, digits.parse().unwrap_or(u32::MAX).saturating_sub(1)))
+    }
+    if exists(argument) {
+        return (argument, None);
+    }
+    let name = argument.strip_suffix(':').unwrap_or(argument);
+    let Some((path, number)) = last(name) else { return (argument, None) };
+    match last(path).filter(|_| !exists(path)) {
+        Some((path, line)) => (path, Some(text::Point { line, utf16: number })),
+        None => (path, Some(text::Point { line: number, utf16: 0 })),
+    }
+}

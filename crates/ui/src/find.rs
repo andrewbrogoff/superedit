@@ -45,7 +45,7 @@ pub(crate) struct Find {
     /// Whether it searches what a program has printed.
     in_printout: bool,
     /// Of the whole bar.
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     field: Entity<Editor>,
     with: Entity<Editor>,
     query: Query,
