@@ -515,16 +515,16 @@ impl Editor {
 
     /// Moves the marks of matches along with a change.
     pub(crate) fn found_follow(&mut self, change: &Change) {
-        if change.edits.len() > MOST_FOLLOWED {
+        if change.edits.len() <= MOST_FOLLOWED {
+            self.found.retain_mut(|found| follow(found, &change.edits));
+        } else {
             self.found.clear();
         }
-        self.found.retain_mut(|found| follow(found, &change.edits));
-        let is_little = |since: &Vec<_>| since.len() + change.edits.len() <= MOST_FOLLOWED;
-        self.found_since = self.found_since.take().filter(is_little);
         if let Some(since) = &mut self.found_since {
             // From the last to the first, because none of them moves those before it.
             since.extend(change.edits.iter().rev().map(|edit| (edit.range.clone(), edit.insert.len())));
         }
+        self.found_since = self.found_since.take().filter(|since| since.len() <= MOST_FOLLOWED);
     }
 
     /// Everything in the text that must stay with the words around it.
