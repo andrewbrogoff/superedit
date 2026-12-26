@@ -566,6 +566,7 @@ dependencies = [
  "proptest",
  "protocol",
  "rustix",
+ "same-file",
  "semver",
  "serde_json",
  "text",

@@ -65,6 +65,7 @@ dependencies = [
  "process-wrap",
  "protocol",
  "rustix",
+ "same-file",
  "semver",
  "serde_json",
  "text",

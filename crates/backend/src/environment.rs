@@ -12,11 +12,13 @@ pub use zig::minimum_zig_version;
 
 use crate::files::read_start;
 use process_wrap::std::CommandWrap;
-use protocol::{Failure, ToolCommand, Variables};
+use protocol::{Event, Failure, ToolCommand, Variables};
 use std::collections::BTreeSet;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::{env, fs};
@@ -27,6 +29,8 @@ pub struct Environment {
     /// The program that runs the project's files.
     pub interpreter: Option<String>,
     pub variables: Variables,
+    /// Settings sent to a language server in its first message.
+    pub options: Option<serde_json::Value>,
     /// What the environment says about itself. If it is made again in the same place, for another version, only this is different.
     settings: Vec<u8>,
     /// The real folders of its libraries, without links. ty looks for them only when it starts, and a link can lead elsewhere later.
@@ -39,11 +43,13 @@ pub fn for_server(
     folder: &Path,
     command: &ToolCommand,
     cancelled: &dyn Fn() -> bool,
+    tell: &dyn Fn(Event),
 ) -> Result<(Environment, Option<String>), Failure> {
+    let check = Check { folder, cancelled, tell };
     match name {
         "ty" => Ok((python(folder)?, None)),
-        "rust-analyzer" => Ok((rust::rust(folder, cancelled)?, None)),
-        "zls" => Ok(zig::zig(folder, command, cancelled)),
+        "rust-analyzer" => Ok((rust::rust(command, &check)?, None)),
+        "zls" => zig::zig(command, &check),
         _ => Ok((Environment::default(), None)),
     }
 }
@@ -61,60 +67,75 @@ impl Environment {
     }
 }
 
-/// The tools need only one line. A wrapper may hang, flood a pipe or leave it open in another process.
-fn probe(tool: &ToolCommand, args: &[&str], folder: &Path, cancelled: &dyn Fn() -> bool) -> Result<String, Failure> {
-    let failed = |error: io::Error| Failure::Failed(format!("Cannot check {}: {error}", tool.program));
-    let mut command = Command::new(&tool.program);
-    command
-        .args(&tool.args)
-        .args(args)
-        .current_dir(folder)
-        .env("RUSTUP_AUTO_INSTALL", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut command = CommandWrap::from(command);
-    #[cfg(unix)]
-    command.wrap(process_wrap::std::ProcessGroup::leader());
-    #[cfg(windows)]
-    command.wrap(process_wrap::std::JobObject);
-    if cancelled() {
-        return Err(Failure::Stale);
-    }
-    let mut child = command.spawn().map_err(failed)?;
-    let output = read_pipe(child.stdout().take().expect("stdout was piped"));
-    let errors = read_pipe(child.stderr().take().expect("stderr was piped"));
-    let start = Instant::now();
-    loop {
-        if output.is_finished()
-            && errors.is_finished()
-            && let Ok(Some(status)) = child.inner_mut().try_wait()
-        {
-            let reader = if status.success() { output } else { errors };
-            let text = reader.join().expect("reading a pipe cannot panic").map_err(failed)?;
-            let text = text.trim_end();
-            if status.success() && !text.is_empty() {
-                return Ok(text.into());
+struct Check<'a> {
+    folder: &'a Path,
+    cancelled: &'a dyn Fn() -> bool,
+    tell: &'a dyn Fn(Event),
+}
+
+impl Check<'_> {
+    /// A wrapper may hang, flood either pipe or leave one open in another process.
+    fn run(&self, tool: &ToolCommand, args: &[&str]) -> Result<String, Failure> {
+        let failed = |error: io::Error| Failure::Failed(format!("Cannot check {}: {error}", tool.program));
+        let mut command = Command::new(&tool.program);
+        command
+            .args(&tool.args)
+            .args(args)
+            .current_dir(self.folder)
+            .env("RUSTUP_AUTO_INSTALL", "0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut command = CommandWrap::from(command);
+        #[cfg(unix)]
+        command.wrap(process_wrap::std::ProcessGroup::leader());
+        #[cfg(windows)]
+        command.wrap(process_wrap::std::JobObject);
+        if (self.cancelled)() {
+            return Err(Failure::Stale);
+        }
+        let mut child = command.spawn().map_err(failed)?;
+        let group = child.id();
+        (self.tell)(Event::GroupStarted { group });
+        let too_long = Arc::new(AtomicBool::new(false));
+        let output = read_pipe(child.stdout().take().expect("stdout was piped"), too_long.clone());
+        let errors = read_pipe(child.stderr().take().expect("stderr was piped"), too_long.clone());
+        let start = Instant::now();
+        let result = loop {
+            let finished = output.is_finished() && errors.is_finished();
+            if too_long.load(Relaxed) || (self.cancelled)() || start.elapsed() >= Duration::from_secs(3) {
+                let _ = child.start_kill();
+                let _ = child.inner_mut().wait();
+                let reason = if too_long.load(Relaxed) { "the answer is too long" } else { "did not answer in time" };
+                break Err(io::Error::other(reason));
             }
+            if finished && let Ok(Some(status)) = child.inner_mut().try_wait() {
+                let reader = if status.success() { output } else { errors };
+                break reader.join().expect("reading a pipe cannot panic").map(|text| (status, text));
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        (self.tell)(Event::GroupEnded { group });
+        let (status, text) = result.map_err(failed)?;
+        let text = text.trim_end();
+        if text.is_empty() {
+            return Err(Failure::Failed(format!("{} gave no answer.", tool.program)));
+        }
+        if !status.success() {
             return Err(Failure::Failed(format!("{}: {text}", tool.program)));
         }
-        if cancelled() || start.elapsed() >= Duration::from_secs(3) {
-            let _ = child.start_kill();
-            let _ = child.inner_mut().wait();
-            return Err(Failure::Failed(format!("{} did not answer in time.", tool.program)));
-        }
-        thread::sleep(Duration::from_millis(5));
+        Ok(text.into())
     }
 }
 
-fn read_pipe(pipe: impl Read + Send + 'static) -> thread::JoinHandle<io::Result<String>> {
+fn read_pipe(pipe: impl Read + Send + 'static, too_long: Arc<AtomicBool>) -> thread::JoinHandle<io::Result<String>> {
     thread::spawn(move || {
-        let mut text = String::new();
-        pipe.take(8192).read_to_string(&mut text)?;
-        if text.len() == 8192 {
-            return Err(io::Error::other("the answer is too long"));
+        let mut bytes = Vec::new();
+        pipe.take(8192).read_to_end(&mut bytes)?;
+        if bytes.len() == 8192 {
+            too_long.store(true, Relaxed);
         }
-        Ok(text)
+        String::from_utf8(bytes).map_err(io::Error::other)
     })
 }
 
@@ -164,7 +185,7 @@ pub fn python(folder: &Path) -> Result<Environment, Failure> {
     let interpreter = Some(python.to_string_lossy().into_owned());
     let libraries = libraries(&place);
     let variables = [(variable, place.into())].into_iter().chain(path.map(|path| ("PATH", path))).collect();
-    Ok(Environment { interpreter, variables, settings, libraries })
+    Ok(Environment { interpreter, variables, settings, libraries, options: None })
 }
 
 fn path_with(programs: Vec<PathBuf>) -> Option<std::ffi::OsString> {

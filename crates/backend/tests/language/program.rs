@@ -20,16 +20,33 @@ fn main() {
     let arguments: Vec<_> = arguments.collect();
     match name {
         "rustup" if !Path::new("hang").exists() => {
-            assert_eq!(arguments, ["show", "active-toolchain"]);
             assert_eq!(env::var("RUSTUP_AUTO_INSTALL").unwrap(), "0");
+            if arguments == ["which", "rust-analyzer"] {
+                if Path::new("../missing-component").exists() {
+                    eprintln!("error: unknown binary 'rust-analyzer' in toolchain 'stable'\nmore details");
+                    std::process::exit(1);
+                }
+                println!("installed");
+                return;
+            }
+            assert_eq!(arguments, ["show", "active-toolchain"]);
             let channel = fs::read_to_string("rust-toolchain")
                 .or_else(|_| fs::read_to_string("rust-toolchain.toml"))
                 .unwrap_or("stable".into());
+            if channel == "none" {
+                eprintln!("error: no active toolchain");
+                std::process::exit(1);
+            }
+            if channel == "flood" {
+                println!("{}", "a".repeat(65536));
+                std::process::exit(1);
+            }
             if channel == "gone" {
                 eprintln!("error: override toolchain 'gone' is not installed");
                 std::process::exit(1);
             }
             let reason = match channel.as_str() {
+                "environment" => "overridden by environment variable RUSTUP_TOOLCHAIN",
                 "first" => "overridden by 'a project (1)/rust-toolchain'",
                 "second" => "directory override for 'a project'",
                 _ => "default",
@@ -37,11 +54,11 @@ fn main() {
             println!("{channel} ({reason})");
             return;
         }
-        "rust-analyzer" if Path::new("missing-component").exists() => {
+        "rust-analyzer" if Path::new("../missing-component").exists() => {
             eprintln!("error: Unknown binary 'rust-analyzer' in official toolchain 'stable'.");
             std::process::exit(1);
         }
-        "zig" => {
+        "zig" | "zig-custom" => {
             assert_eq!(arguments, ["version"]);
             println!("0.17.1");
             return;
@@ -55,12 +72,19 @@ fn main() {
     let port: u16 = env::var("FAKE_SERVER_PORT").unwrap().parse().unwrap();
     let mut from_test = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut to_test = from_test.try_clone().unwrap();
-    let variables = if name == "rust-analyzer" {
+    let mut variables = if name == "rust-analyzer" {
         ["RUSTUP_AUTO_INSTALL", "PATH", "RUSTUP_TOOLCHAIN"]
     } else {
         ["VIRTUAL_ENV", "PATH", "CONDA_PREFIX"]
     }
     .map(|name| env::var(name).ok());
+    if name == "rustup" {
+        #[cfg(unix)]
+        let group = rustix::process::getpgrp();
+        #[cfg(windows)]
+        let group = std::process::id();
+        variables[0] = Some(group.to_string());
+    }
     let hello = (name, arguments, env::current_dir().unwrap(), variables);
     content_length::write_frame(&mut to_test, &hello).unwrap();
     thread::spawn(move || forward(&mut io::stdin(), &mut to_test));

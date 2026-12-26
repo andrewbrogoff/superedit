@@ -1,39 +1,60 @@
 //! Checks Zig before starting ZLS. A different release can give wrong answers, but the server can still be useful.
 
-use super::{Environment, path_with, probe};
+use super::{Check, Environment, path_with};
 use crate::files::read_start;
 use crate::tools::find_tool;
-use protocol::ToolCommand;
+use protocol::{Failure, ToolCommand};
 use semver::Version;
 use std::path::Path;
 
-pub fn zig(folder: &Path, server: &ToolCommand, cancelled: &dyn Fn() -> bool) -> (Environment, Option<String>) {
+pub(super) fn zig(server: &ToolCommand, check: &Check<'_>) -> Result<(Environment, Option<String>), Failure> {
     let mut environment = Environment::default();
-    let Ok(compiler) = find_tool("zig", &[]) else { return (environment, None) };
-    // ZLS looks for Zig itself. It must find the one we checked, even when tools.json names it.
+    let compiler = match find_tool("zig", &[]) {
+        Ok(compiler) => compiler,
+        Err(Failure::Unsupported(_)) => return Ok((environment, None)),
+        Err(error) => return Err(error),
+    };
+    if !compiler.args.is_empty() {
+        return Err(Failure::Failed(
+            "ZLS needs the path to Zig alone. Remove the arguments for zig in tools.json.".into(),
+        ));
+    }
     if let Some(directory) = Path::new(&compiler.program).parent()
         && let Some(path) = path_with(vec![directory.to_owned()])
     {
         environment.variables.push(("PATH", path));
     }
-    let version = |tool, option| Version::parse(&probe(tool, &[option], folder, cancelled).ok()?).ok();
-    let Some(zig) = version(&compiler, "version") else { return (environment, None) };
+    // A name such as zig-0.16 would never be found by searching PATH for zig.
+    environment.options = Some(serde_json::json!({ "zig_exe_path": compiler.program }));
+    let warning = match versions(&compiler, server, check) {
+        Ok(warning) => warning,
+        Err(Failure::Failed(reason)) => Some(reason),
+        Err(other) => return Err(other),
+    };
+    Ok((environment, warning))
+}
+
+fn versions(compiler: &ToolCommand, server: &ToolCommand, check: &Check<'_>) -> Result<Option<String>, Failure> {
+    let version = |tool: &ToolCommand, option| {
+        let answer = check.run(tool, &[option])?;
+        Version::parse(&answer).map_err(|_| Failure::Failed(format!("Cannot read the version of {}.", tool.program)))
+    };
+    let zig = version(compiler, "version")?;
+    let zls = version(server, "--version")?;
     let release = |version: &Version| (version.major, version.minor, version.pre.is_empty());
     let mut warnings = Vec::new();
-    if let Some(zls) = version(server, "--version")
-        && release(&zig) != release(&zls)
-    {
+    if release(&zig) != release(&zls) {
         warnings.push(format!(
             "ZLS {zls} may give wrong answers with Zig {zig}. Use a matching ZLS from https://zigtools.org/zls/install."
         ));
     }
-    if let Ok(bytes) = read_start(&folder.join("build.zig.zon"))
+    if let Ok(bytes) = read_start(&check.folder.join("build.zig.zon"))
         && let Some(minimum) = minimum_zig_version(&String::from_utf8_lossy(&bytes))
         && zig.cmp_precedence(&minimum).is_lt()
     {
-        warnings.push(format!("build.zig.zon needs Zig {minimum} or newer. Zig {zig} is on PATH."));
+        warnings.push(format!("build.zig.zon needs Zig {minimum} or newer. The selected version is {zig}."));
     }
-    (environment, (!warnings.is_empty()).then(|| warnings.join(" ")))
+    Ok((!warnings.is_empty()).then(|| warnings.join(" ")))
 }
 
 /// Reads just the top-level minimum. A dependency, a string or a commented example can name another version.

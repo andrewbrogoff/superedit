@@ -68,7 +68,7 @@ If it is the backend:
 1. The system closes its pipes. Its tools see their input end, and most of them end too.
 2. `read_messages` in [`connection`](../crates/app/src/connection.rs) reaches the end, so the interface's messages end. The interface can start a new backend at once.
    If something keeps it from the end, `Guard` still notices, because it asks the system four times a second whether the backend is alive.
-3. `Guard` kills the group of the debugged program at once, if there is one, and that of a commit. Both processes learn their numbers from the news that passes
+3. `Guard` kills the group of the debugged program at once, if there is one, and the groups of commits and tool checks. Both processes learn their numbers from the news that passes
    through them, in `Groups::note`. The other tools get two seconds. Then `Guard` kills what is left of the backend's own group.
 4. If the user closes the window during that time, `main` waits for it in `finish_cleanup`.
 5. On Windows, `Guard` ends the whole job at once.
@@ -545,7 +545,7 @@ As an example, someone renames a function in a Rust file.
    that the file is Rust, and puts the text into the `Inbox` of `rust-analyzer`. If older text of the same document is still there, this replaces it.
    A Python text goes into two.
 2. Each server has a thread, which runs [`Server`](../crates/backend/src/language/server.rs). It takes everything out of its inbox at once.
-   The first text in a folder that the user trusts makes it look for `rust-analyzer` and call [`Client::start`](../crates/lsp/src/lib.rs).
+   The first text in a folder that the user trusts makes it look for `rust-analyzer` and call [`Client::start_with_options`](../crates/lsp/src/lib.rs).
    If the program is not there, the user is told once how to install it.
 3. The question arrives as `Request::Language`. If the server has ended meanwhile, `start_if_needed` starts another one first, unless three in a row ended
    without answering or reporting anything. Before a rename, `prepare_rename` looks through the whole folder and tells the server what changed on disk,
@@ -565,10 +565,13 @@ As an example, someone renames a function in a Rust file.
 
 Before starting a server, [`environment`](../crates/backend/src/environment.rs) checks the tools in the open folder.
 For [Rust](../crates/backend/src/environment/rust.rs) it asks rustup which toolchain is active there. The server and the Cargo it runs
-get that choice in `RUSTUP_TOOLCHAIN`, with automatic installation turned off. Without rustup, a project that asks for a particular
-toolchain gets an explanation. For [Zig](../crates/backend/src/environment/zig.rs) it compares the releases of Zig and ZLS and checks
-the minimum in `build.zig.zon`. An incompatible version gets a notice of its own, so ZLS can go on answering questions.
-Each check gets three seconds and stops if the folder changes or loses trust.
+get that choice in `RUSTUP_TOOLCHAIN`, with automatic installation turned off. If rust-analyzer is a link to rustup, it checks the
+component before starting the server. A proxy can also find rustup beside it. A standalone server works without rustup.
+A pin above the open folder is outside the watch, so reopen the folder after changing it.
+For [Zig](../crates/backend/src/environment/zig.rs) it compares the releases of Zig and ZLS and checks the minimum in `build.zig.zon`.
+When Zig is found, the first message to ZLS names its executable, even if it has another name than `zig`. A version warning leaves ZLS available.
+Each check gets three seconds and reports its process group for cleanup. It stops if the folder changes or loses trust.
+One failed start answers all questions that waited for it.
 
 The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.

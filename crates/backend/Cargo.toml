@@ -17,6 +17,7 @@ git.workspace = true
 lsp.workspace = true
 notify = "9"
 process-wrap = { workspace = true, features = ["job-object", "process-group"] }
+same-file = "1"
 semver = "1"
 protocol.workspace = true
 serde_json.workspace = true

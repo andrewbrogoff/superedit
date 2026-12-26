@@ -15,7 +15,7 @@
 //!    and then an open document would be taken for a different file.
 //! 2. **Start servers with the right arguments:** `ty server`, `ruff server`, `tsc --lsp --stdio`, `rust-analyzer`,
 //!    `clangd --background-index --rename-file-limit=0` and `zls`. Without `--rename-file-limit=0`, clangd refuses renames
-//!    in many files. ZLS needs `zig` on the PATH. Without it, a rename may miss files and comes with a warning.
+//!    in many files. ZLS needs Zig on PATH or in `zig_exe_path` in the first message. Without it a rename may miss files and comes with a warning.
 //! 3. **Report changes on disk at once** with [`Client::changed_on_disk`], including new and deleted files.
 //! 4. **Before each rename, ask [`Client::must_restart_before_rename`].** clangd and ZLS lose track of changed and closed files,
 //!    but a new server reads them all. The backend keeps the newest snapshot of each open document for this:
@@ -81,6 +81,18 @@ impl Client {
         variables: &Variables,
         send: SyncSender<ToUi>,
     ) -> Result<Self, Failure> {
+        Self::start_with_options(name, command, root, variables, None, send)
+    }
+
+    /// Like [`start`](Self::start), with settings for this server in the first message.
+    pub fn start_with_options(
+        name: &str,
+        command: &ToolCommand,
+        root: &Path,
+        variables: &Variables,
+        options: Option<serde_json::Value>,
+        send: SyncSender<ToUi>,
+    ) -> Result<Self, Failure> {
         let program = &command.program;
         let server = Server::from_name(name)
             .ok_or_else(|| Failure::Failed(format!("superedit does not know the language server {name}.")))?;
@@ -93,7 +105,7 @@ impl Client {
         let process = Process::start(command, root, variables, &inputs)
             .map_err(|error| Failure::Unsupported(format!("{program} could not be started: {error}")))?;
         let session = Session::new(server, real_root, process, send, received);
-        Ok(Self { server, inputs, session: Some(thread::spawn(move || session.run(&address))) })
+        Ok(Self { server, inputs, session: Some(thread::spawn(move || session.run(&address, options))) })
     }
 
     /// Whether this server must be stopped and started again before a rename. The crate's opening note shows how.

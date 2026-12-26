@@ -143,11 +143,15 @@ impl Server {
         if news.questions.is_empty() && (has_new_text || may_start()) {
             self.start_if_needed();
         }
+        let mut failed = false;
         for (id, at, ask) in news.questions {
-            if matches!(ask, LanguageAsk::Rename { .. }) {
-                self.prepare_rename(id);
-            } else {
-                self.start_if_needed();
+            if !failed {
+                if matches!(ask, LanguageAsk::Rename { .. }) {
+                    self.prepare_rename(id);
+                } else {
+                    self.start_if_needed();
+                }
+                failed = self.running.is_none();
             }
             self.ask(id, at, ask);
         }
@@ -226,10 +230,17 @@ impl Server {
             // There is news about that, or the backend is about to end.
             Err(_) => return,
         };
-        // This happens again with each new text, and works as soon as the user has done something about it.
+        // Questions that arrived during this start get its answer too, unless they belong to another folder.
+        let waiting = {
+            let mut news = self.inbox.news.lock().expect(NEVER_POISONED);
+            if news.folder.is_none() { std::mem::take(&mut news.questions) } else { Vec::new() }
+        };
         if self.missing.as_ref() != Some(&failure) {
             self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));
             self.missing = Some(failure);
+        }
+        for (id, at, ask) in waiting {
+            self.ask(id, at, ask);
         }
     }
 
@@ -240,11 +251,12 @@ impl Server {
         if cancelled() {
             return Err(Failure::Stale);
         }
-        let result = environment::for_server(self.tool.name, folder, &command, &cancelled);
+        let tell = |event| self.tell(ToUi::Event(event));
+        let result = environment::for_server(self.tool.name, folder, &command, &cancelled, &tell);
         if cancelled() {
             return Err(Failure::Stale);
         }
-        let (environment, warning) = result?;
+        let (mut environment, warning) = result?;
         self.show_zig_warning(warning);
         // Before the server reads them, or a file that goes away in between would never be missed.
         self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
@@ -253,7 +265,9 @@ impl Server {
             return Err(Failure::Stale);
         }
         let (send, messages) = sync_channel(WAITING_MESSAGES);
-        let client = Client::start(self.tool.name, &command, folder, &environment.variables, send)?;
+        let options = environment.options.take();
+        let client =
+            Client::start_with_options(self.tool.name, &command, folder, &environment.variables, options, send)?;
         let health = Arc::new(Health::default());
         let messages = thread::spawn({
             let (send, health) = (self.send.clone(), Arc::clone(&health));
@@ -300,10 +314,7 @@ fn pass_on(messages: Receiver<ToUi>, send: &SyncSender<ToUi>, health: &Health, s
             *result = Err(Failure::Stale);
         }
         match &mut message {
-            ToUi::Event(Event::Tool { name, state: ToolState::Stopped { last_error } }) => {
-                if name == "rust-analyzer" && last_error.to_lowercase().contains("unknown binary 'rust-analyzer'") {
-                    last_error.push_str(" Run `rustup component add rust-analyzer` in the project folder.");
-                }
+            ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. }) => {
                 health.has_ended.store(true, Relaxed);
             }
             ToUi::Response { result: Ok(Response::Rename { warning, .. }), .. } => {
