@@ -17,8 +17,8 @@ const WORD: i32 = 4;
 const NAME: i32 = 3;
 const START: i32 = 5;
 
-/// The best of all paths, the best one first. That is the typed one itself, if it is there. Then come those whose whole name was typed,
-/// and those whose name without its ending was. For the others, blanks do not count. If two are equally good, one that was open lately
+/// The best of all paths, the best one first. Those whose whole name was typed come first, and among them the typed path itself. Then come
+/// those whose name without its ending was typed. For the others, blanks do not count. If two are equally good, one that was open lately
 /// comes first, and then the shorter one.
 ///
 /// A program can have written more before a path. So `typed` has the whole text and then its shorter ends, and the first one that is there
@@ -49,7 +49,7 @@ pub(crate) fn best(typed: &[String], recent: &[String], listed: &[Arc<Vec<String
             let stem = Path::new(path).extension().map_or(&path[..], |ending| &path[..path.len() - ending.len() - 1]);
             let name = [path, stem].iter().position(|name| ends_with(name, &whole)).unwrap_or(2);
             let fits_all = name < 2 && points.of(path, &all_letters).is_some(); // For the others it would only take time.
-            Some((*path != typed, name, !fits_all, Reverse(worth), age, path.len(), path))
+            Some((name, !fits_all, *path != typed, Reverse(worth), age, path.len(), path))
         })
         .collect();
     if found.len() > MOST {
