@@ -80,7 +80,8 @@ fn output() -> impl Strategy<Value = String> {
     const WHOLE: &str = "a|x\x1b[3b|word |界|e\u{301}|🙂|\u{85}|\r|\n|\t|\x08|\x07|\x0e|\x0f|\x1a|\x1b|\x1b7|\x1b8|\x1bD|\x1bE|\x1bH|\x1bM|\x1bZ|\
         \x1bc|\x1b=|\x1b>|\x1b(0|\x1b)0|\x1b(B|\x1b#8|\x1b\\|\x1b\x07|\x1b\u{e9}|\x1b\x7f|\x1b[!p|\x1b[?2026h|\x1b[?2026l|\x1b]0;title\x07|\
         \x1b]2;other\x1b\\|\x1b]2;cut\x18|\x1b]10;?\x07|\x1b]4;3;?;200;?\x1b\\|\x1b]12;?\x07|\x1b[22;0t|\x1b[23;0t|\x1bPq#1~\x1b\\|\x1b_text\x1b\\";
-    let numbered = "ABCDEFGHIJKLMPSTXZ`acdefghlnrstu";
+    // Not `P`: there we differ on purpose, see `deleting_more_than_the_rest_of_a_row_leaves_what_is_before_the_cursor`.
+    let numbered = "ABCDEFGHIJKLMSTXZ`acdefghlnrstu";
     prop_oneof![
         select(WHOLE.split('|').collect::<Vec<_>>()).prop_map(String::from),
         (0..30_u32, 0..30_u32, select(numbered.chars().collect::<Vec<_>>()))
@@ -212,6 +213,16 @@ fn a_picture_says_how_each_cell_looks() {
     assert_eq!(picture.rows[0][0], run(0, " ", Style { underline: true, ..PLAIN }));
     assert_eq!(picture.rows[1], []);
     assert_eq!(picture.rows[2][0], run(0, " ", Style { reverse: true, ..PLAIN }));
+}
+
+/// ncurses asks for this after the window got narrower. alacritty_terminal 0.26.0 alone clears some of that.
+#[test]
+fn deleting_more_than_the_rest_of_a_row_leaves_what_is_before_the_cursor() {
+    let row = "abcdefghijklmnopqrst";
+    for (before, count) in (0..20).flat_map(|before| (1..=25).map(move |count| (before, count))) {
+        let left = row[..before].to_owned() + row.get(before + count..).unwrap_or("");
+        assert_eq!(first_row(format!("{row}\x1b[1;{}H\x1b[{count}P", before + 1)), left);
+    }
 }
 
 /// A program can delete one half of a wide character.
