@@ -28,6 +28,7 @@ To show all of it, the text would have to come in parts and only where the user 
 Of a long line, only the part in view is laid out. Where that part is, the widths of all letters and words before it tell, each measured once: with the
 places of 8 million letters from the text system, one key would take seconds. In the commit message, whose lines are wrapped, and in a diff, a line is drawn
 up to 10,000 characters and then marked as cut off.
+A line of nothing but Hebrew or Arabic that is longer than 4,096 bytes shows its pieces from left to right, and only the words in each from right to left.
 
 ## 2. Measured facts
 

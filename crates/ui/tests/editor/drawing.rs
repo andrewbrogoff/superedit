@@ -340,6 +340,29 @@ fn the_pieces_of_a_long_line_fit_together_with_real_fonts() {
     }
 }
 
+/// Letters that are joined or closer together are not as wide as each one alone, however many of them there are without a space.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_follows_many_joined_letters_is_right_behind_them_with_real_fonts() {
+    const LETTERS: &[&str] = &[
+        "مرحبا،كيف،حالك؟أهلا،",
+        "λόγος·ΑΥΤΑ·",
+        "Հայերեն՝",
+        "नमस्ते।",
+        "มนุษย์ทั้งหลายเกิดมามีอิสระและเสมอภาคกัน",
+        "འགྲོ་བ་མིའི་རིགས་རྒྱུད་ཡོངས་ལ་སྐྱེས་ཙམ་ཉིད་ནས་ཆེ་མཐོངས་དང་།",
+        "လူတိုင်းသည်တူညီလွတ်လပ်သောဂုဏ်သိက္ခာဖြင့်လည်းကောင်း၊",
+        "👩\u{200d}💻👍🏽🇩🇪",
+    ];
+    for letters in LETTERS {
+        // The second piece begins at the second of these places. All are whole pixels.
+        let text = format!("let s = {:x<5000}", letters.repeat(1000 / letters.len()));
+        let places = real_places_in(400_000.0, &text, &[4094, 4095, 4096]);
+        let [before, start, behind] = places[..] else { panic!("{letters}: a caret is out of view: {places:?}") };
+        assert!((start - before - (behind - start)).abs() < 4.0, "{letters}: {places:?}");
+    }
+}
+
 /// The font can draw signs such as `!=` as one, narrower or wider than its characters.
 #[cfg(target_os = "linux")]
 #[test]

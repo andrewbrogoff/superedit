@@ -17,7 +17,7 @@ const PIECE: usize = 4096;
 /// So far back is looked for a plain character to cut before.
 const LONGEST: usize = 1000;
 
-/// So many bytes of joined characters are measured as a whole. In more of them, such as a row of emoji, each visible character is.
+/// So many bytes of joined characters are measured as a whole. In more of them, each one is, see [`Widths::width_of_many`].
 const LONGEST_WORD: usize = 100;
 
 /// How wide letters are that are not plain code, and words whose letters are joined, as far as that is known.
@@ -141,12 +141,21 @@ impl Widths {
                     let word = &text[from..text.len() - behind.len()];
                     x + match word.len() {
                         ..=LONGEST_WORD => self.width_of_word(word, window),
-                        _ => word.graphemes(true).map(|part| self.width_of_word(part, window)).sum(),
+                        _ => self.width_of_many(word, window),
                     }
                 }
             };
         }
         x
+    }
+
+    /// Adds up how much wider each visible character makes the two before it. The shape of a letter depends on its neighbours, but hardly
+    /// on others. There are far fewer such groups than long words, so a line without any space stays quick.
+    fn width_of_many(&mut self, word: &str, window: &Window) -> f64 {
+        let places: Vec<_> = word.grapheme_indices(true).map(|(place, _)| place).chain([word.len()]).collect();
+        let mut width = |from: usize, to: usize| self.width_of_word(&word[places[from]..places[to]], window);
+        let added = |to: usize| width(to.saturating_sub(3), to) - width(to.saturating_sub(3), to - 1);
+        (1..places.len()).map(added).sum()
     }
 
     fn width_of_word(&mut self, word: &str, window: &Window) -> f64 {
