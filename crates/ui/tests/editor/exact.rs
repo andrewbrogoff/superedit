@@ -653,6 +653,7 @@ fn quick_typing_between_many_lines_sees_what_is_around_it() {
         &[("", "f(\"x\", '')")],
         "a = <div>\n    {f(\"x\", '')|}\n</div>;",
     );
+    check(JavaScript, "a = `b ${|}\nc`;", &[("", "x(")], "a = `b ${x(|)}\nc`;");
     // Or it is in a text that is too long to be read for a key.
     let long = |line: &str| line.repeat(900);
     let tags = |line| format!("a = <div>\n{0}    {{{line}}}\n{0}</div>;", long("    <i>value</i>\n"));

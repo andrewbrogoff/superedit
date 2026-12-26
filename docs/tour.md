@@ -118,8 +118,9 @@ tells it where the rows of a line start, because `text` knows no widths.
 
 Another thread reads the code again after each edit. If the next bracket or quote comes before it is done, `type_sign` first lets
 `Highlighter::read_near_carets` in [`highlight`](../crates/ui/src/highlight.rs) read the lines that changed near the caret, up to the caret's own. If
-the first or the last of them begins or ends in a string, a comment or between tags, all of that is read too, from its start to its end. For
-everything farther away, the old tree still answers, moved along with the edits. A [`Walk`](../crates/ui/src/walk.rs) goes through these trees and
+the first or the last of them begins or ends in a string, a comment or between tags, all of that is read too, from its start to its end. If that
+is more than 20,000 bytes, only the lines are read, and only if the caret is in code. For everything else, the old tree still answers, moved along
+with the edits. A [`Walk`](../crates/ui/src/walk.rs) goes through these trees and
 says what is code. `Highlighter::typed` decides for each caret what the sign does: it brings what closes it, steps over the same sign, or moves to the
 indentation of the line with its opening one. There is no memory of what was closed before, so all of that follows from the text and its tree.
 `Buffer::type_sign`, in the [file of the same name](../crates/text/src/typing.rs) in the `text` crate, makes the edits. Enter works in the same way:

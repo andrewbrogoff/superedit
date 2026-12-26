@@ -127,6 +127,8 @@ Rules for all of it:
   - Some very large files, such as a list of 100,000 lines, take a fraction of a second to read again after each bracket, quote or Enter. Until then
     only the code near the caret is known as it is now. With several carets, a text over several lines that was begun a moment ago is only known at the first one.
   - With many carets, a bracket, a quote or Enter takes longer: about a frame or two with 900 in a very large file, and up to a quarter of a second with 3,000.
+    This holds for code that is sound or not finished yet. In code that is broken in thousands of places, it can take many seconds.
+  - In a JSX element of more than 20,000 bytes, a `}` can be left over if `{`, code and `}` are typed faster than the other thread reads.
 - If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
   With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
 - Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.
