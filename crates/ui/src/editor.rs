@@ -19,6 +19,7 @@ use crate::mouse::Drag;
 use crate::problems::{Mark, hints};
 use crate::theme::theme;
 use crate::workspace::Goal;
+use futures::channel::oneshot;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
     ModifiersChangedEvent, MouseButton, PromptLevel, Render, Role, Subscription, Task, WeakFocusHandle, Window, div,
@@ -302,13 +303,19 @@ impl Editor {
         let (language, version, text) = (highlighter.language, self.document.version(), self.document.text());
         // This kind of channel has its place for the tree from the start. The other kind would allocate it in the reader.
         let (sender, tree) = mpsc::sync_channel(1);
-        highlighter.some_reader().run(move || {
+        let reader = highlighter.some_reader().clone();
+        reader.run(move || {
             let text_from = |offset| text.as_bytes().get(offset..).unwrap_or_default();
             let _ = sender.send(language.parse(text_from, old_tree.as_ref()));
         });
-        let parsed = cx.background_executor().spawn(async move { tree.recv().ok().flatten() });
+        // Another thread waits for the tree, because other work needs those that GPUI has. In tests, GPUI's scheduler does it by itself.
+        // The reply is a channel from here, not the result of the task: that would be memory of the other thread, freed by this one. Its
+        // area can be the next reader's.
+        let (reply, parsed) = oneshot::channel();
+        let executor = cx.background_executor().scheduler_executor();
+        executor.spawn_dedicated(async move |_| drop(reply.send(tree.recv().ok().flatten()))).detach();
         cx.spawn(async move |editor, cx| {
-            let tree = parsed.await;
+            let mut tree = parsed.await.ok().flatten();
             // It fails if the editor was closed in the meantime. Then nobody needs the colours.
             let _ = editor.update(cx, |editor, cx| {
                 editor.parsing = false;
@@ -316,9 +323,8 @@ impl Editor {
                 // Not if this thread has read a newer text in the meantime.
                 let is_next = highlighter.language == language
                     && version + highlighter.newer.len() as u64 == editor.document.version();
-                match tree {
-                    Some(tree) if is_next => highlighter.catch_up(tree),
-                    tree => highlighter.unneeded.extend(tree),
+                if let Some(tree) = tree.take_if(|_| is_next) {
+                    highlighter.catch_up(tree);
                 }
                 let unneeded = std::mem::take(&mut highlighter.unneeded);
                 last_reader.as_ref().unwrap_or(highlighter.some_reader()).run(|| drop(unneeded));
@@ -331,6 +337,8 @@ impl Editor {
                 });
                 cx.notify();
             });
+            // If nobody needs the tree, its reader takes it apart.
+            reader.run(|| drop(tree));
         })
         .detach();
     }

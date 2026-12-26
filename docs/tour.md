@@ -301,7 +301,7 @@ small window lists them. Each edit moves the places on the way back along with t
 ## Colouring code
 
 1. `Editor::parse` copies the text and hands it to the document's own thread, its `Reader`, where the tree-sitter library builds a tree of the code.
-   The interface never waits for it.
+   The interface never waits for it. A second thread does, only until the tree is there, so that searches and other work keep all of GPUI's threads.
 2. When the tree is ready, the document is drawn again, now with colours. `Highlighter::syntax` asks only for the lines in view.
    After a mistake, one node of the tree can hold the whole document. So `searched` picks the nodes in and around these lines, and only they cost time.
 3. After an edit, `Highlighter::follow` moves the old tree along at once, so that the colours stay on their words. (After 1,000 edits at once

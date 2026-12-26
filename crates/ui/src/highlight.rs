@@ -150,7 +150,7 @@ impl Language {
     }
 }
 
-/// The thread that reads one document for its colours, and takes its old trees apart. It ends when this is dropped and all is done.
+/// The thread that reads one document for its colours, and takes its old trees apart. When no `Reader` is left, it ends.
 ///
 /// A tree can take 100 MB. What a thread has freed is kept for the same thread, until that ends. So if the threads for all kinds of work
 /// took turns, each of them would soon keep that much.
@@ -158,6 +158,7 @@ impl Language {
 /// Nothing that this thread has allocated may be freed by one that lives long, such as the window's. That one would keep it, and a few bytes
 /// behind a tree are enough that the system does not get the tree's memory back. So this is not a `DedicatedExecutor` of GPUI: whoever gives
 /// that one more work frees a note that it wrote while it waited.
+#[derive(Clone)]
 pub(crate) struct Reader(Sender<Box<dyn FnOnce() + Send>>);
 
 impl Reader {

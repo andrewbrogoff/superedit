@@ -6,11 +6,14 @@
 //! cargo test --release -p ui --test editor -- speed --ignored --nocapture --test-threads 1
 //! ```
 //!
-//! What the graphics card does afterwards is not measured. Neither is the other thread that reads the code for its colours.
+//! What the graphics card does afterwards is not measured. The other thread that reads the code for its colours is measured only when a
+//! file is opened.
 //! On Linux, only the time counts in which the thread was working, so that other programs do not matter. Elsewhere it is the clock.
 
 use crate::screen::document;
 use gpui::{AnyWindowHandle, Focusable, HeadlessAppContext, Keystroke, px, size};
+#[cfg(target_os = "linux")]
+use gpui::{AppContext, AsyncApp, Entity};
 use std::{
     fs,
     sync::Arc,
@@ -112,7 +115,7 @@ fn measure_both(
     at_work
 }
 
-/// The file is in memory already. Here, this thread also reads the code for its colours.
+/// The file is in memory already. Another thread reads the code for its colours, so until those come, the clock counts.
 #[test]
 #[ignore = "needs a release build"]
 fn a_large_python_file_opens_in_time() {
@@ -121,7 +124,7 @@ fn a_large_python_file_opens_in_time() {
     let mut cx = program();
     let mut window = None;
     let [until_text, _] = time_of(|| window = Some(open(&text, &[0], Some(Language::Python), &mut cx)));
-    let [until_colours, _] = time_of(|| {
+    let [_, until_colours] = time_of(|| {
         cx.run_until_parked();
         cx.update_window(window.unwrap(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
     });
@@ -236,4 +239,64 @@ fn typing_in_a_large_document_is_drawn_in_time() {
             assert!(middle < FRAME / 4 && most < FRAME, "{name}");
         }
     }
+}
+
+/// Runs a program without a window, but with all of its real threads. The test window has only one.
+#[cfg(target_os = "linux")]
+fn with_real_threads(work: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
+    gpui_platform::headless().run(|cx| {
+        cx.spawn(async move |cx| {
+            work(cx).await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}
+
+/// A document that begins to be read for its colours at once.
+#[cfg(target_os = "linux")]
+fn python(text: &str, cx: &mut AsyncApp) -> Entity<Editor> {
+    let buffer = Buffer::new(text).unwrap();
+    cx.new(|cx| Editor::new(document(buffer), Some(Language::Python), cx))
+}
+
+/// Searches and saves are such work too. There is one thread for each processor.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a release build"]
+fn other_work_does_not_wait_until_documents_are_read() {
+    with_real_threads(async |cx| {
+        let text = "x = 1\n".repeat(50_000);
+        let count = thread::available_parallelism().unwrap().get() + 1;
+        let documents: Vec<_> = (0..count).map(|_| python(&text, cx)).collect();
+        let mut longest = Duration::ZERO;
+        for _ in 0..50 {
+            let start = Instant::now();
+            cx.background_executor().spawn(async {}).await;
+            longest = longest.max(start.elapsed());
+            cx.background_executor().timer(Duration::from_millis(1)).await;
+        }
+        println!("other work beside {} documents: {longest:.1?}", documents.len());
+        assert!(longest < 2 * FRAME);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "needs a release build"]
+fn a_document_closed_before_it_has_colours_holds_nothing_up() {
+    with_real_threads(async |cx| {
+        let editor = python(&"x = 1\n".repeat(100_000), cx);
+        cx.background_executor().timer(Duration::from_millis(1)).await;
+        cx.update(|_| drop(editor));
+        // The tree comes in this time.
+        let (start, mut longest) = (Instant::now(), Duration::ZERO);
+        while start.elapsed() < Duration::from_secs(3) {
+            let before = time_at_work().unwrap();
+            cx.background_executor().timer(Duration::from_millis(1)).await;
+            longest = longest.max(time_at_work().unwrap() - before);
+        }
+        println!("after closing a document: {longest:.1?}");
+        assert!(longest < FRAME);
+    });
 }
