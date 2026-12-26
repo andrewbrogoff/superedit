@@ -60,7 +60,7 @@ From top to bottom:
   Each line shows the name of the file first, and its folder after it if all of it or a useful part fits there. A dot or two of it
   would say nothing, so then it is left out. The whole path appears when the mouse rests there. The list of changed files does the same.
   When the file went stands at the right. In a short line it gives way before the folder does, because files with the same name
-  differ only in their folders.
+  differ only in their folders. Then the mouse shows it with the path: "tools/measure.sh, deleted 2 h ago".
   Nothing is written over: if something has the name by now, a line in the window says so, and the tab keeps the text.
   The file opens when it is back, unless the user went on to something else meanwhile: then nothing moves. A line in the window says
   that it is back. A file comes back for the user alone, with its right to be run, because who else could read it before is not kept.

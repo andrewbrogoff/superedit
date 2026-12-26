@@ -660,7 +660,7 @@ impl Workspace {
         let row = choosable(div().id(ElementId::Name(key.clone().into())), is_chosen, cx)
             .debug_selector(|| name)
             .role(Role::ListBoxOption)
-            .aria_label(label)
+            .aria_label(label.clone())
             .aria_selected(is_chosen)
             .w_full()
             .h(px(26.0))
@@ -673,7 +673,8 @@ impl Workspace {
             .cursor_pointer()
             .when(has_keyboard, |row| row.border_color(rgb(theme(cx).accent)))
             .children(place.unwrap_or_else(age))
-            .when_some(gone, |row, inside| row.tooltip(move |_, cx| tooltip(inside.clone(), cx)))
+            // The whole path, and the age, which a short line leaves out.
+            .when(gone.is_some(), |row| row.tooltip(move |_, cx| tooltip(label.clone(), cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |workspace, event, _, _| workspace.history.double_click.press(&pressed, event)),

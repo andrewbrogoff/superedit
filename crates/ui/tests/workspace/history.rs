@@ -607,7 +607,7 @@ fn files_that_are_gone_are_listed_shown_and_put_back() {
     let place = screen.place(&format!("deleted:{deep}")).unwrap();
     screen.cx.simulate_mouse_move(place, None, Modifiers::none());
     screen.wait(600);
-    sees(&mut screen, &[&format!("tooltip:{deep}")]);
+    sees(&mut screen, &[&format!("tooltip:{}", rows[1]["label"].as_str().unwrap())]);
     // Two of them went in the same recording, and still each is a line of its own.
     screen.press("down down");
     sees(&mut screen, &[&format!("keyboard:{deep}"), "deleted:also.rs"]);
