@@ -227,39 +227,23 @@ impl History {
         Ok(files.into_iter().filter(is_gone).map(|(_, file)| file).collect())
     }
 
-    /// Writes a file that is gone back to its place, as it was in the recording `at`, with its right to be run. Folders that are
-    /// missing are made. Nothing is ever written over: it is `Unsupported` if something has the name by now, or if a folder on the
-    /// way is a link, which can lead out of the opened folder. If it cannot be written whole, nothing of it stays.
-    pub fn put_back(&self, at: &str, path: &str) -> Result<(), Failure> {
+    /// The opened folder without links.
+    pub fn root(&self) -> &Path {
+        &self.real.root
+    }
+
+    /// What it takes to put back a file that is gone, as it was in the recording `at`: its place without links, its content and
+    /// whether it may be run, which is all that Git keeps of its rights. It is `Unsupported` for a link: where that leads may be
+    /// gone or another file by now.
+    pub fn gone(&self, at: &str, path: &str) -> Result<(PathBuf, Vec<u8>, bool), Failure> {
         let content = self.read(at, path)?;
         let name = self.name(path);
         // `100755 blob <content><Tab><name>`
         let entry = self.git(&["ls-tree", at, "--", &name], b"")?;
-        let target = self.real.root.join(&name);
-        if !entry.starts_with(b"100") || self.real.link_above(&target).is_some() {
-            return Err(Failure::Unsupported("it was a link, or a folder on the way to it is one by now".into()));
+        if !entry.starts_with(b"100") {
+            return Err(Failure::Unsupported("it was a link".into()));
         }
-        let refused = |error: io::Error| match error.kind() {
-            io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => {
-                Failure::Unsupported("something has its name or the name of its folder by now".into())
-            }
-            io::ErrorKind::StorageFull => failed("the disk is full"),
-            _ => failed(error),
-        };
-        fs::create_dir_all(target.parent().unwrap_or(&target)).map_err(refused)?;
-        let mut options = File::options();
-        options.write(true).create_new(true);
-        // Git keeps only the right to run. Nobody knows any more whether the file was private, so it comes back for the user alone.
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, if entry.starts_with(b"100755") { 0o700 } else { 0o600 });
-        let mut file = options.open(&target).map_err(refused)?;
-        let written = file.write_all(&content).and_then(|()| file.sync_all());
-        drop(file); // Windows deletes no file that is open.
-        written.map_err(|error| {
-            // It was made here, so it is ours. Half a file would look like the file, and stand in the way of the next try.
-            let _ = fs::remove_file(&target);
-            refused(error)
-        })
+        Ok((self.real.root.join(name), content, entry.starts_with(b"100755")))
     }
 
     /// Whether the file is a link by now, or a folder on the way to it is one. Then a window shows the text of the file behind

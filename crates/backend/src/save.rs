@@ -13,6 +13,7 @@
 //! - Access lists and extended attributes are not kept. On Windows the new file takes the access list of its folder.
 //! - A file that belongs to someone else belongs to the user who saved it afterwards.
 //! - A backend that is killed while it saves leaves its temporary file behind, such as `.main.rs.superedit-0`. Only Unix hides it.
+//!   The same holds while a deleted file is put back, which `names.rs` writes with the parts of this file.
 
 use crate::files::{open_regular, read_start};
 use protocol::{Failure, RealPlace, Response, Snapshot, Stamp};
@@ -56,7 +57,7 @@ const REASONS: [(ErrorKind, &str); 5] = [
     (ErrorKind::NotADirectory, "its folder is gone"),
 ];
 
-fn reason(error: &io::Error, path: &Path) -> String {
+pub fn reason(error: &io::Error, path: &Path) -> String {
     if error.kind() == ErrorKind::NotFound && path.is_symlink() {
         return "it is a link to a file that is gone".into();
     }
@@ -111,7 +112,7 @@ fn look(place: &RealPlace, text: &[u8], expected: Option<Stamp>) -> io::Result<O
 }
 
 /// Creates an empty file beside `target`, under the first name that nobody uses.
-fn create_temporary(target: &Path, replaces_a_file: bool) -> io::Result<(PathBuf, File)> {
+pub fn create_temporary(target: &Path, replaces_a_file: bool) -> io::Result<(PathBuf, File)> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     if replaces_a_file {
@@ -134,7 +135,7 @@ fn create_temporary(target: &Path, replaces_a_file: bool) -> io::Result<(PathBuf
 }
 
 /// Gives the new file the rights of the old one, writes the text and waits until it is really on the disk.
-fn fill(mut file: File, old: Option<File>, text: &[u8]) -> io::Result<()> {
+pub fn fill(mut file: File, old: Option<File>, text: &[u8]) -> io::Result<()> {
     if let Some(old) = old {
         let old = old.metadata()?;
         let permissions = old.permissions();

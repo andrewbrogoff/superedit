@@ -1,6 +1,7 @@
 //! Names in the file tree. Even in an untrusted project these operations run no tools and ask the system for an unused name.
 
 use crate::files::failed;
+use crate::save;
 use protocol::{Failure, Request, Response};
 use std::ffi::OsStr;
 use std::io;
@@ -50,6 +51,26 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
         _ => unreachable!(),
     }
     Ok(Response::Done)
+}
+
+/// Makes a file with this content, for the user alone, and the folders on the way to it. Whenever the backend ends, the file is
+/// whole or not there. It never takes the place of something, and no link leads to it.
+pub fn create_whole(root: &Path, path: &Path, content: &[u8], may_run: bool) -> io::Result<()> {
+    let place = Place::new(root, path, true)?;
+    let (temporary, file) = save::create_temporary(path, true)?;
+    let moved = (|| {
+        if may_run {
+            #[cfg(unix)]
+            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        }
+        save::fill(file, None, content)?;
+        Place::new(root, &temporary, false)?.rename(&place)
+    })();
+    if moved.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    // The systems say in different words that something has the name by now.
+    moved.map_err(|error| if path.symlink_metadata().is_ok() { io::ErrorKind::AlreadyExists.into() } else { error })
 }
 
 /// The system would only say that something was not found.

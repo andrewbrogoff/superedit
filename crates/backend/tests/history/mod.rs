@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-pub const TESTS: [(&str, fn()); 5] = [
+pub const TESTS: [(&str, fn()); 6] = [
+    ("a_deleted_file_comes_back_for_the_user_alone_and_never_over_something_or_through_a_link", put_back),
     ("a_trusted_folder_is_recorded_when_it_is_opened_saved_or_changed", every_occasion),
     ("changes_without_a_pause_are_recorded_once_a_minute", no_pause),
     ("nothing_is_recorded_without_trust_or_without_a_place", nothing_recorded),
@@ -20,7 +21,8 @@ pub const TESTS: [(&str, fn()); 5] = [
 ];
 
 #[cfg(unix)]
-pub const WITH_A_BROKEN_GIT: [(&str, fn()); 5] = [
+pub const ONLY_ON_UNIX: [(&str, fn()); 6] = [
+    ("a_put_back_that_stops_in_the_middle_leaves_the_file_to_be_put_back_again", put_back_that_stops),
     ("a_recording_is_not_tried_again_without_trust", trust_taken_back),
     ("a_question_right_after_a_save_waits_for_its_recording", question_after_a_save),
     ("a_recording_is_tried_twice", tried_twice),
@@ -73,6 +75,22 @@ fn texts(interface: &mut Interface, file: &Path) -> Vec<String> {
     versions.into_iter().map(read).collect()
 }
 
+/// The files that are gone, once a recording has noticed one.
+fn gone(interface: &mut Interface) -> Vec<Version> {
+    loop {
+        let gone = versions_of(interface, HistoryRequest::Deleted);
+        if !gone.is_empty() {
+            return gone;
+        }
+        assert_eq!(next_state(interface), ToolState::Ready);
+    }
+}
+
+#[cfg(unix)]
+fn rights(file: &Path) -> u32 {
+    std::os::unix::fs::PermissionsExt::mode(&fs::metadata(file).unwrap().permissions()) & 0o777
+}
+
 fn every_occasion() {
     let home = Home::new("history-occasions", "");
     let project = home.repository("project");
@@ -110,11 +128,7 @@ fn every_occasion() {
     assert_eq!(texts(&mut interface, &file), ["by another program", "saved", "a\nb\nc\n"]);
 
     fs::remove_file(&picture).unwrap();
-    let mut deleted = Vec::new();
-    while deleted.is_empty() {
-        assert_eq!(next_state(&mut interface), ToolState::Ready);
-        deleted = versions_of(&mut interface, HistoryRequest::Deleted);
-    }
+    let deleted = gone(&mut interface);
     let [Version { at, path, .. }] = &deleted[..] else { panic!("{deleted:?}") };
     assert_eq!(*path, text_of(&picture));
     let request = HistoryRequest::Read { at: at.clone(), path: path.clone() };
@@ -125,6 +139,8 @@ fn every_occasion() {
         || interface.ask(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }));
     assert_eq!((put_back(), fs::read(&picture).unwrap()), (Ok(Response::Done), b"\0".to_vec()));
     assert!(matches!(put_back(), Err(Failure::Unsupported(why)) if why.contains("has its name")));
+    #[cfg(unix)]
+    assert_eq!(rights(&picture), 0o600);
 
     // What was recorded before a rule left the file out is still listed.
     fs::write(project.join(".gitignore"), "picture\n").unwrap();
@@ -374,4 +390,85 @@ fn end_of_the_backend() {
         time < Duration::from_secs(2)
     });
     assert!(was_quick);
+}
+
+/// Git keeps only the right to run a file. Nobody knows any more who else could read it, and where a link on the way leads by now.
+fn put_back() {
+    let home = Home::new("history-put-back", "");
+    let project = home.repository("project");
+    let (script, folder) = (project.join("deep/in/script"), project.join("deep/in"));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(&script, "#!/bin/sh\n").unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state(&home));
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    fs::remove_dir_all(project.join("deep")).unwrap();
+    let [Version { at, path, .. }] = &gone(&mut interface)[..] else { panic!() };
+    let mut put_back =
+        || interface.ask(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }));
+    assert_eq!((put_back(), fs::read(&script).unwrap()), (Ok(Response::Done), b"#!/bin/sh\n".to_vec()));
+    #[cfg(unix)]
+    assert_eq!(rights(&script), 0o700);
+
+    fs::remove_dir_all(&folder).unwrap();
+    fs::write(&folder, "a file where its folder was\n").unwrap();
+    let answer = put_back();
+    assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("the name of its folder")), "{answer:?}");
+    #[cfg(unix)]
+    {
+        fs::remove_file(&folder).unwrap();
+        std::os::unix::fs::symlink(&home.0, &folder).unwrap();
+        let answer = put_back();
+        assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("the folder in is a link")), "{answer:?}");
+        assert_eq!(crate::support::names_in(&home.0).iter().filter(|name| name.contains("script")).count(), 0);
+    }
+    end(child, interface);
+}
+
+/// Half a file under its name would look like the file. It would be gone from the list, and stand in the way of the next try.
+#[cfg(unix)]
+fn put_back_that_stops() {
+    let home = Home::new("history-put-back-stops", "");
+    let project = home.repository("project");
+    let (large, state) = (project.join("large"), state(&home));
+    fs::write(&large, "a".repeat(1 << 20)).unwrap();
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state);
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    fs::remove_file(&large).unwrap();
+    gone(&mut interface);
+    end(child, interface);
+    let put_back = |interface: &mut Interface| {
+        let [Version { at, path, .. }] = &versions_of(interface, HistoryRequest::Deleted)[..] else { panic!() };
+        interface.request(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }))
+    };
+    // The system lets these two write no file of more than 64 KiB. It tells the first one so, as when the disk is full, and
+    // ends the second one in the middle of the file.
+    for (on_a_large_file, is_told) in [("trap '' XFSZ; ", true), ("", false)] {
+        let shell = format!("{on_a_large_file}ulimit -f 64; exec \"$0\" --backend");
+        let (mut child, mut interface) = start(
+            home.isolate(std::process::Command::new("sh").arg("-c").arg(shell).arg(std::env::current_exe().unwrap())),
+        );
+        open(&mut interface, &project, true, &state);
+        let answer = put_back(&mut interface);
+        if is_told {
+            let answer = interface.answer(answer);
+            assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains("too large")), "{answer:?}");
+            end(child, interface);
+        } else {
+            assert!(!child.wait().unwrap().success());
+        }
+        assert_eq!(
+            crate::support::names_in(&project).iter().filter(|name| name.contains("large")).count(),
+            usize::from(!is_told)
+        );
+        assert!(!large.exists());
+    }
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state);
+    let answer = put_back(&mut interface);
+    assert_eq!((interface.answer(answer), fs::read(&large).unwrap().len()), (Ok(Response::Done), 1 << 20));
+    end(child, interface);
 }

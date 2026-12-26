@@ -142,92 +142,38 @@ fn a_file_that_got_another_name_and_a_link_are_not_listed_as_deleted() {
     });
 }
 
-/// As when the disk is full. Half a file would look like the file, and it would stand in the way of putting it back.
-#[cfg(unix)]
+/// The backend writes it. A link is not made again as a file.
 #[test]
-fn a_file_that_cannot_be_written_whole_leaves_nothing_behind() {
+fn a_file_that_is_gone_is_known_with_its_place_its_content_and_its_right_to_run() {
     isolated("", &[], |sandbox| {
-        const LIMITED: &str = "SUPEREDIT_TEST_SMALL_FILES";
-        let (file, history) = (sandbox.root.join("large"), sandbox.history());
-        let put_back = || {
-            let Version { at, path, .. } = history.deleted().unwrap().remove(0);
-            history.put_back(&at, &path)
-        };
-        if std::env::var_os(LIMITED).is_some() {
-            let refused = put_back();
-            return assert!(matches!(refused, Err(Failure::Failed(_))) && !file.exists(), "{refused:?}");
-        }
-        sandbox.write("large", "a".repeat(1 << 20));
-        sandbox.record();
-        fs::remove_file(&file).unwrap();
-        sandbox.record();
-        // This test runs once more, where the system lets it write no file of more than 64 KiB and says so instead of ending it.
-        let limited = std::process::Command::new("sh")
-            .args(["-c", "trap '' XFSZ; ulimit -f 64; exec \"$@\"", "sh"])
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", "history::a_file_that_cannot_be_written_whole_leaves_nothing_behind", "--nocapture"])
-            .env(LIMITED, "1")
-            .output()
-            .unwrap();
-        assert!(limited.status.success(), "{}", String::from_utf8_lossy(&limited.stdout));
-        put_back().unwrap();
-        assert_eq!(fs::read(&file).unwrap().len(), 1 << 20);
-    });
-}
-
-#[test]
-fn a_deleted_file_is_put_back_where_it_was_and_never_over_something() {
-    isolated("", &[], |sandbox| {
-        let (script, picture) = (sandbox.root.join("deep/in/script"), sandbox.root.join("picture"));
         sandbox.write("deep/in/script", "#!/bin/sh\n");
         sandbox.write("picture", [0, 159, 146, 150]);
         #[cfg(unix)]
-        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        sandbox.record();
-        fs::remove_dir_all(sandbox.root.join("deep")).unwrap();
-        fs::remove_file(&picture).unwrap();
+        {
+            let script = sandbox.root.join("deep/in/script");
+            fs::set_permissions(script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink("picture", sandbox.root.join("link")).unwrap();
+        }
         sandbox.record();
         let history = sandbox.history();
+        #[cfg(unix)]
+        let link = history.versions(&sandbox.path("link"), None).unwrap().remove(0);
+        for name in ["deep", "picture", "link"] {
+            let path = sandbox.root.join(name);
+            let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        }
+        sandbox.record();
         let deleted = history.deleted().unwrap();
-        for file in &deleted {
-            history.put_back(&file.at, &file.path).unwrap();
-        }
-        assert_eq!(
-            (fs::read(&script).unwrap(), fs::read(&picture).unwrap()),
-            (b"#!/bin/sh\n".to_vec(), vec![0, 159, 146, 150])
-        );
+        let gone = |name: &str| {
+            let Version { at, path, .. } = deleted.iter().find(|file| file.path.ends_with(name)).unwrap();
+            history.gone(at, path).unwrap()
+        };
+        let root = fs::canonicalize(&sandbox.root).unwrap();
+        assert_eq!(fs::canonicalize(history.root()).unwrap(), root);
+        assert_eq!(gone("script"), (history.root().join("deep/in/script"), b"#!/bin/sh\n".to_vec(), cfg!(unix)));
+        assert_eq!(gone("picture"), (history.root().join("picture"), vec![0, 159, 146, 150], false));
         #[cfg(unix)]
-        {
-            let rights =
-                |file| std::os::unix::fs::PermissionsExt::mode(&fs::metadata(file).unwrap().permissions()) & 0o777;
-            // Nobody knows any more who else could read them, so only the user can.
-            assert_eq!((rights(&script), rights(&picture)), (0o700, 0o600), "only the script may be run");
-        }
-        assert_eq!(sandbox.deleted(), [""; 0]);
-
-        // Whatever is there by now stays.
-        fs::write(&script, "newer\n").unwrap();
-        let Version { at, path, .. } = deleted.iter().find(|file| file.path.ends_with("script")).unwrap();
-        let refused = Err(Failure::Unsupported("something has its name or the name of its folder by now".into()));
-        assert_eq!(history.put_back(at, path), refused);
-        assert_eq!(fs::read(&script).unwrap(), b"newer\n");
-        fs::remove_dir_all(sandbox.root.join("deep/in")).unwrap();
-        fs::write(sandbox.root.join("deep/in"), "a file where its folder was\n").unwrap();
-        assert_eq!(history.put_back(at, path), refused);
-        // A link on the way could lead anywhere, and a link is not made again as a file.
-        #[cfg(unix)]
-        {
-            fs::remove_file(sandbox.root.join("deep/in")).unwrap();
-            std::os::unix::fs::symlink(&sandbox.home, sandbox.root.join("deep/in")).unwrap();
-            std::os::unix::fs::symlink("picture", sandbox.root.join("link")).unwrap();
-            sandbox.record();
-            let link = history.versions(&sandbox.path("link"), None).unwrap().remove(0);
-            fs::remove_file(sandbox.root.join("link")).unwrap();
-            for (at, path) in [(at, path), (&link.at, &link.path)] {
-                assert!(matches!(history.put_back(at, path), Err(Failure::Unsupported(_))), "{path}");
-            }
-            assert!(!sandbox.home.join("script").exists() && !sandbox.root.join("link").exists());
-        }
+        assert_eq!(history.gone(&link.at, &link.path), Err(Failure::Unsupported("it was a link".into())));
     });
 }
 

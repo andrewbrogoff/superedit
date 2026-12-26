@@ -8,9 +8,10 @@
 //! nor another folder wait for it. The end of the backend does not wait for it either: the thread then has nobody to talk to, and its
 //! Git is killed with everything else that the backend has started.
 
-use crate::files;
+use crate::{files, names, save};
 use ::git::History;
 use protocol::{Event, Failure, HistoryRequest, Response, Stamp, ToUi, ToolState};
+use std::io::{self, ErrorKind};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Weak};
@@ -154,7 +155,17 @@ impl Recorder {
                 let stamp = Stamp::of(&bytes);
                 Ok(Response::File { text: files::to_unicode(bytes)?, stamp, through_link: false })
             }
-            HistoryRequest::PutBack { at, path } => history.put_back(&at, &path).map(|()| Response::Done),
+            HistoryRequest::PutBack { at, path } => {
+                let (file, content, may_run) = history.gone(&at, &path)?;
+                let refused = |error: io::Error| match error.kind() {
+                    // Windows says of a file where a folder was that nothing is found there.
+                    ErrorKind::AlreadyExists | ErrorKind::NotADirectory | ErrorKind::NotFound => {
+                        Failure::Unsupported("something has its name or the name of its folder by now".into())
+                    }
+                    _ => Failure::Failed(save::reason(&error, &file)),
+                };
+                names::create_whole(history.root(), &file, &content, may_run).map(|()| Response::Done).map_err(refused)
+            }
         }
     }
 

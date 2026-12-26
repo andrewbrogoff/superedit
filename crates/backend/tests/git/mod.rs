@@ -50,7 +50,7 @@ impl Home {
     }
 
     /// Lets a program see only this folder's settings. The tests are inside superedit's own repository, which must not be found.
-    fn isolate<'a>(&self, command: &'a mut Command) -> &'a mut Command {
+    pub fn isolate<'a>(&self, command: &'a mut Command) -> &'a mut Command {
         // Git sets some for its hooks. If the tests are started by one, these would lead them into the user's repository.
         for (name, _) in env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) {
             command.env_remove(name);

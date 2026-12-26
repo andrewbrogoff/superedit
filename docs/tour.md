@@ -504,11 +504,13 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    the last one first. It leaves out links, and a file that only got another name: Git sees that if nothing else about the file changed
    in the same recording, and not if its text changed too. A file whose content came under a new name in the recording in which it went
    counts as moved there too, unless it was empty. The tab shows the last text of the chosen file as lines that are gone.
-   "Put back file" reaches `put_back_file`, which sends `PutBack`. `History::put_back` makes the missing folders and writes the file only
-   if nothing has its name, and never through a link. Git keeps only the right to run a file, so it comes back for the user alone: nobody
-   knows any more whether it was private. If it cannot be written whole, what was written is removed. A backend that is killed in that
-   moment leaves half a file. Then the window opens the file if it is text, unless the user did something else meanwhile. Then, and
-   after a refusal, a line in the window says what happened, also if the user looks at another file by then: that view stays.
+   "Put back file" reaches `put_back_file`, which sends `PutBack`. `History::gone` gives its content and
+   whether it may be run, which is all that Git keeps of its rights, and `create_whole` in `names.rs` writes it: beside its place, under the
+   name of a save on its way, and for the user alone, because nobody knows any more whether it was private. Once the disk has all of it,
+   it gets its name, with the folders that are missing, but only if nothing has that name, and never through a link. So a backend that is
+   killed in the middle leaves the file to be put back again. Then the window opens the file if it is text, unless the user did something
+   else meanwhile. A line in the window says that it is back, and on Unix that only the user can read it, or what was refused, also if the
+   user looks at another file by then: that view stays.
 
 ## Debugging a program
 

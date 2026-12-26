@@ -59,7 +59,7 @@ fn run_tests() {
     tests.extend(git::TESTS);
     tests.extend(history::TESTS);
     #[cfg(unix)]
-    tests.extend(history::WITH_A_BROKEN_GIT);
+    tests.extend(history::ONLY_ON_UNIX);
     tests.extend(test_run::TESTS);
     tests.extend(ignored::TESTS);
     if cfg!(unix) {
