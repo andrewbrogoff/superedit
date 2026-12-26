@@ -2,11 +2,14 @@
 //!
 //! The user chooses one, and whether it is dark, light, or what the system wants. Whatever is drawn asks [`theme`] for its colours each
 //! time and keeps none, so a change is seen at once. Colours are written as `0xRRGGBB`.
+//!
+//! [`cell_colours`] is for the terminal, which comes next: a program there asks for colours by their number and does not know the theme.
 
 use crate::highlight::Syntax;
-use gpui::{App, Global, WindowAppearance};
+use gpui::{App, Global, Rgba, WindowAppearance, rgb};
 use protocol::Severity;
 use serde::{Deserialize, Serialize};
+use std::array::from_fn;
 
 /// How the tab in front differs from the others.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -67,6 +70,8 @@ pub(crate) struct Theme {
     number: u32,
     string: u32,
     types: u32,
+    /// Only in the terminal. Its other colours are among those above.
+    cyan: u32,
 }
 
 /// Slate: cool grey with an indigo accent.
@@ -102,6 +107,7 @@ const SLATE_DARK: Theme = Theme {
     number: 0xf2b37e,
     string: 0x8fd3b6,
     types: 0xeeaccb,
+    cyan: 0x64d0d2,
 };
 
 const SLATE_LIGHT: Theme = Theme {
@@ -136,6 +142,7 @@ const SLATE_LIGHT: Theme = Theme {
     number: 0xa0480a,
     string: 0x11704c,
     types: 0xa3306b,
+    cyan: 0x006970,
 };
 
 /// Paper: black, white and thin lines. Only code has colours, and quiet ones.
@@ -171,6 +178,7 @@ const PAPER_DARK: Theme = Theme {
     number: 0xdca78f,
     string: 0xa9c99b,
     types: 0xd9c99f,
+    cyan: 0x93c9c7,
 };
 
 const PAPER_LIGHT: Theme = Theme {
@@ -205,6 +213,7 @@ const PAPER_LIGHT: Theme = Theme {
     number: 0x98452a,
     string: 0x44682f,
     types: 0x77590f,
+    cyan: 0x226568,
 };
 
 /// Dusk: blue with a coral accent.
@@ -240,6 +249,7 @@ const DUSK_DARK: Theme = Theme {
     number: 0xffcf8a,
     string: 0x90dfc8,
     types: 0xc9b8ff,
+    cyan: 0x74d9e5,
 };
 
 const DUSK_LIGHT: Theme = Theme {
@@ -274,6 +284,7 @@ const DUSK_LIGHT: Theme = Theme {
     number: 0x965000,
     string: 0x0a6c58,
     types: 0x6540b4,
+    cyan: 0x036375,
 };
 
 impl Theme {
@@ -296,6 +307,94 @@ impl Theme {
             Syntax::Type => self.types,
         }
     }
+
+    /// One of the 256 colours that programs in a terminal know by number. From 16 on, all terminals have the same.
+    fn numbered(&self, number: u8) -> u32 {
+        let first = [
+            self.faint_text, // where others have black, which cannot be read on a dark background
+            self.error,
+            self.added,
+            self.warning,
+            self.modified,
+            self.types, // magenta
+            self.cyan,
+            self.text,
+        ];
+        let level = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
+        match number {
+            0..8 => first[usize::from(number)],
+            8..16 => mix(first[usize::from(number) - 8], self.caret, 4),
+            16..232 => {
+                let place = number - 16;
+                u32::from_be_bytes([0, level(place / 36), level(place / 6 % 6), level(place % 6)])
+            }
+            232.. => (8 + 10 * u32::from(number - 232)) * 0x01_01_01,
+        }
+    }
+}
+
+/// A colour that a program in the terminal asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CellColour {
+    /// It asks for none.
+    Default,
+    /// One of 256. The theme has its own for the first 16.
+    Numbered(u8),
+    /// Exactly this one, as `0xRRGGBB`.
+    Exact(u32),
+}
+
+/// The colours to draw a character of the terminal with, and what is behind it. Bold letters have the same as others.
+///
+/// A program that asks for one of the first 16 does not know how it looks here. If the letters would be hard to read on the other colour,
+/// they get another one. If a program says exactly what it wants, it gets that.
+pub fn cell_colours(letters: CellColour, behind: CellColour, dim: bool, reverse: bool, cx: &App) -> (u32, u32) {
+    let theme = theme(cx);
+    let colour = |wanted, default| match wanted {
+        CellColour::Default => default,
+        CellColour::Numbered(number) => theme.numbered(number),
+        CellColour::Exact(colour) => colour,
+    };
+    let is_exact = |wanted| matches!(wanted, CellColour::Numbered(16..) | CellColour::Exact(_));
+    let is_ours = !is_exact(letters) || matches!(behind, CellColour::Numbered(..16));
+
+    let (mut letters, mut behind) = (colour(letters, theme.text), colour(behind, theme.background));
+    if reverse {
+        (letters, behind) = (behind, letters);
+    }
+    let is_readable = |letters| contrast(letters, behind) >= READABLE;
+    if is_ours && !is_readable(letters) {
+        let (one, other) = (theme.background, theme.caret);
+        letters = if contrast(one, behind) >= contrast(other, behind) { one } else { other };
+    }
+    if dim {
+        let mut fainter = (0..=5).rev().map(|sixteenths| mix(letters, behind, sixteenths));
+        letters = fainter.find(|&letters| !is_ours || is_readable(letters)).unwrap_or(letters);
+    }
+    (letters, behind)
+}
+
+/// The least contrast that the accessibility guidelines (WCAG 2, level AA) ask for.
+const READABLE: f32 = 4.5;
+
+/// How well one colour can be read on another, as those guidelines compute it.
+fn contrast(one: u32, other: u32) -> f32 {
+    let brightness = |colour| {
+        let linear = |part: f32| if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) };
+        let Rgba { r, g, b, .. } = rgb(colour);
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) + 0.05
+    };
+    let (one, other) = (brightness(one), brightness(other));
+    one.max(other) / one.min(other)
+}
+
+/// The colour that is so many sixteenths of the way from one to another.
+fn mix(from: u32, to: u32, sixteenths: u32) -> u32 {
+    let (from, to) = (from.to_be_bytes(), to.to_be_bytes());
+    u32::from_be_bytes(from_fn(|part| {
+        let [from, to] = [from[part], to[part]].map(u32::from);
+        ((from * (16 - sixteenths) + to * sixteenths + 8) / 16) as u8
+    }))
 }
 
 /// The themes to choose from. The user reads these names, and those of [`Mode`], on the buttons.

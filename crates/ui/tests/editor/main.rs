@@ -14,5 +14,6 @@ mod painted;
 mod picture;
 mod screen;
 mod speed;
+mod terminal;
 mod typing;
 mod wrap;

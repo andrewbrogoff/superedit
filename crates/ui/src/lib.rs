@@ -56,10 +56,10 @@ mod wrap;
 
 pub use document::{Document, Store};
 pub use editor::Editor;
-pub use font::load_fonts;
+pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
-pub use theme::{Choice, Mode, ThemeName, choose, set_appearance};
+pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance};
 pub use workspace::Workspace;
 
 use futures::channel::mpsc::Receiver;
