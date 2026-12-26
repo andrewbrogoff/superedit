@@ -153,7 +153,7 @@ impl Workspace {
 impl Workspace {
     /// Shows the tree and gives it the keyboard.
     pub(crate) fn show_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.changes.is_shown = false;
+        (self.changes.is_shown, self.history.is_shown) = (false, false);
         self.tree.is_shown = true;
         window.focus(&self.tree.focus, cx);
         cx.notify();

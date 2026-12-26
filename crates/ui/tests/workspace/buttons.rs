@@ -69,6 +69,7 @@ fn a_screen_reader_hears_the_name_of_every_button() {
             "Debug",
             "Debug panel",
             "Files",
+            "History",
             "Maximise or restore",
             "Minimise",
             "Mode: System",

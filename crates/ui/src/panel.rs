@@ -1,8 +1,8 @@
 //! The stripe at the left edge of the window, with an icon for each panel, the panel beside it, and the place for panels below the text.
 
 use crate::button::sign_button;
-use crate::icon::{DEBUG, FOLDER, Icon, PLUS, PLUS_MINUS, WARNING, icon};
-use crate::keys::{ChangesPanel, DebugPanel, FilesPanel, NewFile, ProblemsPanel};
+use crate::icon::{DEBUG, FOLDER, HISTORY, Icon, PLUS, PLUS_MINUS, WARNING, icon};
+use crate::keys::{ChangesPanel, DebugPanel, FilesPanel, HistoryPanel, NewFile, ProblemsPanel};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -62,7 +62,8 @@ fn stripe_button(
 impl Workspace {
     /// How wide the panel is, or `None` while it is hidden.
     pub(crate) fn panel_width(&self, window: &Window) -> Option<Pixels> {
-        (self.tree.is_shown || self.changes.is_shown).then(|| within_limits(self.tree.width, window))
+        (self.tree.is_shown || self.changes.is_shown || self.history.is_shown)
+            .then(|| within_limits(self.tree.width, window))
     }
 
     pub(crate) fn render_stripe(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -70,6 +71,8 @@ impl Workspace {
             .on_click(cx.listener(|workspace, _, window, cx| workspace.files_panel(&FilesPanel, window, cx)));
         let changes = stripe_button("changes", "Changes", &ChangesPanel, PLUS_MINUS, self.changes.is_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.changes_panel(&ChangesPanel, window, cx)));
+        let history = stripe_button("history", "History", &HistoryPanel, HISTORY, self.history.is_shown, cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.history_panel(&HistoryPanel, window, cx)));
         let are_problems_shown = self.problems.is_shown && self.output.is_none();
         let problems = stripe_button("problems", "Problems", &ProblemsPanel, WARNING, are_problems_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.problems_panel(&ProblemsPanel, window, cx)));
@@ -81,11 +84,11 @@ impl Workspace {
         stripe
             .border_r_1()
             .border_color(rgb(theme(cx).border))
-            .child(div().flex().flex_col().gap_1().child(files).child(changes))
+            .child(div().flex().flex_col().gap_1().child(files).child(changes).child(history))
             .child(below)
     }
 
-    /// The panel beside the text: the files, or what has changed.
+    /// The panel beside the text: the files, what has changed, or the earlier versions.
     pub(crate) fn render_panel(&self, window: &Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let width = self.panel_width(window)?;
         let theme = theme(cx);
@@ -95,7 +98,13 @@ impl Workspace {
                 .rounded_md()
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.new_file(&NewFile, window, cx)))
         });
-        let title = if self.tree.is_shown { "Files" } else { "Changes" };
+        let (title, content) = if self.tree.is_shown {
+            ("Files", self.render_tree(cx))
+        } else if self.changes.is_shown {
+            ("Changes", self.render_changes(window, cx))
+        } else {
+            ("History", self.render_history(cx))
+        };
         let title = div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title);
         let head = div().h(px(36.0)).flex_none().flex().items_center().pl(px(14.0)).pr(px(8.0));
         let edge = div()
@@ -131,7 +140,7 @@ impl Workspace {
             .border_r_1()
             .border_color(rgb(theme.border))
             .child(head.child(title).children(new_file))
-            .child(if self.tree.is_shown { self.render_tree(cx) } else { self.render_changes(window, cx) })
+            .child(content)
             .children(commit)
             .child(edge);
         Some(panel)

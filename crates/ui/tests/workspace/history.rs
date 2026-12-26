@@ -1,0 +1,424 @@
+//! The panel "History": the earlier versions of the file in front, comparing one with the text, and putting it back.
+
+use crate::buttons::hears;
+use crate::fake::{FOLDER, Fake, LARGE, path};
+use crate::screen::{Screen, empty_folder};
+use gpui::{Modifiers, OperatingSystem};
+use protocol::{Event, Failure, HistoryRequest, Request, ToBackend, ToolState};
+use std::mem::discriminant;
+use std::time::SystemTime;
+
+const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
+const DAY: u64 = 24 * HOUR;
+
+const OLDEST: &str = "one\n";
+const EARLIER: &str = "one\nTWO\nthree\nfour\nfive\nsix\n";
+const NOW: &str = "one\ntwo\nthree\nfour\nfive\n6\n";
+/// What is kept of `a.rs`, the oldest first, each with its age in seconds. The file holds the last.
+const KEPT: [(u64, &str); 3] = [(3 * DAY, OLDEST), (2 * HOUR, EARLIER), (5 * MINUTE, NOW)];
+
+const FOOT: &str = "history says:superedit keeps private copies of the files in this folder for 30 days, up to 1 GB. It \
+    leaves out what Git ignores and files over 8 MiB, so a secret in any other file is copied too.";
+const WAITS: &str = "history says:Asking the local history…";
+const NONE_OF_B: &str = "history says:No earlier version of b.rs is kept yet that differs from this text. Each save adds \
+    one, and so does a change by another program.";
+const SAME: &str = "instead:This earlier version and your text are the same.";
+
+fn now() -> u64 {
+    SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs()
+}
+
+/// A backend with `a.rs` and `b.rs`, and with these versions of `a.rs`. Each is twenty seconds older than it says, so that a slow
+/// test reads the same age.
+fn fake_with(kept: &[(u64, &str)]) -> Fake {
+    let fake = Fake::with_files(&[("a.rs", kept.last().unwrap().1), ("b.rs", "b")]);
+    let versions = kept.iter().map(|(age, text)| (now() - age - 20, text.to_string())).collect();
+    fake.state().history.insert(path("a.rs"), versions);
+    fake
+}
+
+/// Opens `a.rs` and then the panel, which has the keyboard.
+fn open(kept: &[(u64, &str)]) -> (Fake, Screen) {
+    let fake = fake_with(kept);
+    let mut screen = fake.open(&empty_folder("history"));
+    screen.double_click("tree:a.rs");
+    fake.work(&mut screen);
+    screen.press("alt-9");
+    fake.work(&mut screen);
+    (fake, screen)
+}
+
+/// Lets the window ask and the history answer, also after the pause that follows typing or a recording.
+fn settle(fake: &Fake, screen: &mut Screen) {
+    fake.work(screen);
+    screen.wait(400);
+    fake.work(screen);
+}
+
+/// Something was recorded, or so the backend says.
+fn record(fake: &Fake, screen: &mut Screen) {
+    fake.say(Event::Tool { name: "local history".into(), state: ToolState::Ready }, screen);
+    settle(fake, screen);
+}
+
+/// How often the local history was asked a question of this kind.
+fn asked(fake: &Fake, kind: &HistoryRequest) -> usize {
+    fake.take_messages();
+    let is_one = |message: &&ToBackend| matches!(message, ToBackend::Request { body: Request::History(asked), .. } if discriminant(asked) == discriminant(kind));
+    fake.state().received.iter().filter(is_one).count()
+}
+
+/// How often the list of versions was asked for.
+fn questions(fake: &Fake) -> usize {
+    asked(fake, &HistoryRequest::Versions { path: String::new(), text: None })
+}
+
+#[track_caller]
+fn sees(screen: &mut Screen, names: &[&str]) {
+    for name in names {
+        assert!(screen.sees(name), "{name}");
+    }
+}
+
+#[track_caller]
+fn sees_none(screen: &mut Screen, names: &[&str]) {
+    for name in names {
+        assert!(!screen.sees(name), "{name}");
+    }
+}
+
+#[test]
+fn it_lists_the_versions_that_differ_from_the_text_with_the_newest_first() {
+    let (fake, mut screen) = open(&KEPT);
+    sees(
+        &mut screen,
+        &["history", "version:2 h ago", "version:3 days ago", &format!("{FOOT} They take less than 1 MB now.")],
+    );
+    sees_none(&mut screen, &["version:5 min ago", "tree", WAITS]);
+    assert!(screen.place("version:2 h ago").unwrap().y < screen.place("version:3 days ago").unwrap().y);
+    let rows = hears(&mut screen, "ListBoxOption");
+    let labels: Vec<_> = rows.iter().map(|row| row["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["Version of 2 h ago", "Version of 3 days ago"]);
+
+    fake.state().history_bytes = 2_999_999;
+    fake.state()
+        .history
+        .get_mut(&path("a.rs"))
+        .unwrap()
+        .extend([(now(), "newest".into()), (now() - 26 * HOUR, "x".into())]);
+    record(&fake, &mut screen);
+    sees(&mut screen, &["version:just now", "version:1 day ago", &format!("{FOOT} They take 2 MB now.")]);
+}
+
+#[test]
+fn the_keyboard_walks_the_list_and_leaves_it() {
+    let (fake, mut screen) = open(&KEPT);
+    for (key, chosen) in
+        [("down", "2 h ago"), ("down", "3 days ago"), ("down", "3 days ago"), ("up", "2 h ago"), ("up", "2 h ago")]
+    {
+        screen.press(key);
+        assert!(screen.sees(&format!("keyboard:{chosen}")), "{chosen} after {key}");
+    }
+    screen.press("escape").type_text("!").shows(&format!("!{NOW}"));
+    sees(&mut screen, &["version:2 h ago"]);
+    screen.press("alt-9");
+    sees(&mut screen, &["keyboard:2 h ago"]);
+    screen.press("alt-9").type_text("?").shows(&format!("!?{NOW}"));
+    sees_none(&mut screen, &["history", "panel"]);
+    screen.click("button:History").press("shift-escape").type_text("!").shows(&format!("!?!{NOW}"));
+    sees_none(&mut screen, &["history"]);
+    // The other panels take its place and leave nothing of it, and it does the same to them.
+    for (key, other) in [("alt-1", "tree"), ("alt-0", "changes")] {
+        screen.press("alt-9").press(key);
+        sees(&mut screen, &[other]);
+        sees_none(&mut screen, &["history"]);
+        screen.press(key);
+        sees_none(&mut screen, &["panel"]);
+        screen.press(key).press("alt-9");
+        sees(&mut screen, &["history"]);
+        sees_none(&mut screen, &[other]);
+        screen.press("alt-9");
+        sees_none(&mut screen, &["panel"]);
+    }
+    fake.work(&mut screen);
+    screen.check_keyboard();
+}
+
+#[test]
+fn the_icon_says_its_key_on_each_system() {
+    for (os, key, keys) in [(OperatingSystem::Linux, "Alt+9", "alt-9"), (OperatingSystem::Mac, "Cmd+9", "cmd-9")] {
+        let fake = fake_with(&KEPT);
+        let mut screen = Screen::on(os, fake.connect(), &empty_folder("history"));
+        screen.press_exactly(keys);
+        sees_none(&mut screen, &["panel"]);
+        screen.open_folder(FOLDER);
+        screen.click("button:Do not trust");
+        let place = screen.place("button:History").unwrap();
+        screen.cx.simulate_mouse_move(place, None, Modifiers::none());
+        screen.wait(600);
+        sees(&mut screen, &[&format!("tooltip:History ({key})")]);
+        screen.press_exactly(keys);
+        sees(&mut screen, &["history"]);
+    }
+}
+
+#[test]
+fn enter_or_two_clicks_compare_a_version_with_the_text_and_single_changes_are_put_back() {
+    let (fake, mut screen) = open(&KEPT);
+    screen.click("version:3 days ago");
+    sees(&mut screen, &["keyboard:3 days ago"]);
+    sees_none(&mut screen, &["front:a.rs (earlier)"]);
+    screen.double_click("keyboard:3 days ago");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs (earlier)", "row:line 1: one", "row:your line 2: two"]);
+    sees_none(&mut screen, &["row:earlier line 2: TWO"]);
+
+    screen.click("version:2 h ago").press("enter");
+    fake.work(&mut screen);
+    sees(
+        &mut screen,
+        &[
+            "front:a.rs (earlier)",
+            "compared:- earlier, + your text: a.rs",
+            "keyboard:Change 1 of 2, line 2",
+            "row:earlier line 2: TWO",
+            "row:your line 2: two",
+            "row:earlier line 6: six",
+            "button:Put back all",
+            "version:2 h ago",
+        ],
+    );
+    let read = HistoryRequest::Read { at: String::new(), path: String::new() };
+    assert_eq!(asked(&fake, &read), 2);
+    screen.press("alt-9 enter");
+    fake.work(&mut screen);
+    sees(&mut screen, &["keyboard:Change 1 of 2, line 2"]);
+    assert_eq!(asked(&fake, &read), 2, "the view has this version already");
+    screen.press("space");
+    settle(&fake, &mut screen);
+    assert_eq!(screen.texts(), [NOW.replace("two", "TWO")]);
+    sees(&mut screen, &["keyboard:Change 1 of 1, line 6", "●:a.rs", "version:5 min ago"]);
+    screen.press("ctrl-z");
+    settle(&fake, &mut screen);
+    assert_eq!(screen.texts(), [NOW]);
+    sees(&mut screen, &["row:your line 2: two"]);
+    sees_none(&mut screen, &["version:5 min ago"]);
+    assert!(fake.saves().is_empty(), "nothing is written before the user saves");
+
+    // Each change has this button. The click is on that of the last one.
+    screen.click("button:Put back").press("ctrl-s");
+    settle(&fake, &mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), NOW.replace("6", "six"));
+    sees(&mut screen, &["front:a.rs (earlier)", "row:earlier line 2: TWO"]);
+}
+
+#[test]
+fn all_of_a_version_is_put_back_in_one_step_that_undo_takes_back() {
+    let (fake, mut screen) = open(&KEPT);
+    screen.press("down enter");
+    fake.work(&mut screen);
+    screen.click("button:Put back all");
+    settle(&fake, &mut screen);
+    assert_eq!(screen.texts(), [EARLIER]);
+    // The version is what the window shows now, and the text from before is another one.
+    sees(&mut screen, &[SAME, "version:5 min ago", "●:a.rs"]);
+    sees_none(&mut screen, &["version:2 h ago", "button:Put back all", "button:Put back"]);
+    screen.check_keyboard();
+    screen.press("ctrl-z");
+    settle(&fake, &mut screen);
+    assert_eq!(screen.texts(), [NOW]);
+    sees(&mut screen, &["button:Put back all", "version:2 h ago"]);
+    assert!(fake.saves().is_empty());
+}
+
+#[test]
+fn it_says_why_there_is_no_list_and_what_to_do() {
+    let fake = fake_with(&KEPT);
+    fake.write("large", Some(&format!("{LARGE}the rest")));
+    let mut screen = fake.open(&empty_folder("history"));
+    screen.press("alt-9");
+    sees(&mut screen, &["history says:Open a file to see its earlier versions.", FOOT]);
+    sees_none(&mut screen, &["button:Trust…"]);
+    // Without a document there is nowhere else to go, so the panel keeps the keyboard.
+    screen.press("escape alt-9");
+    sees_none(&mut screen, &["panel"]);
+    screen.press("alt-9");
+    screen.press("alt-insert");
+    sees(&mut screen, &["history says:This text is not in a file yet, so it has no earlier versions."]);
+    for (file, says) in [
+        (
+            "large",
+            "Earlier versions cannot be compared with this text: it is larger than 8 MiB, and only the first 8 MiB are shown.",
+        ),
+        ("b.rs", NONE_OF_B.strip_prefix("history says:").unwrap()),
+    ] {
+        screen.press("alt-1").double_click(&format!("tree:{file}"));
+        fake.work(&mut screen);
+        screen.press("alt-9");
+        fake.work(&mut screen);
+        sees(&mut screen, &[&format!("history says:{says}")]);
+    }
+    let reason = "Git ignores this file, so nothing of it is recorded. The rule is .gitignore:1:*.rs";
+    fake.state().history_says.push_back(Err(Failure::Unsupported(reason.into())));
+    record(&fake, &mut screen);
+    sees(&mut screen, &[&format!("history says:{reason}")]);
+    sees_none(&mut screen, &[NONE_OF_B]);
+}
+
+#[test]
+fn without_trust_nothing_is_asked_and_a_button_asks_for_it() {
+    let fake = fake_with(&KEPT);
+    let mut screen = Screen::open(fake.connect(), &empty_folder("history"), FOLDER);
+    screen.click("button:Do not trust");
+    fake.work(&mut screen);
+    screen.double_click("tree:a.rs");
+    fake.work(&mut screen);
+    screen.press("alt-9");
+    settle(&fake, &mut screen);
+    sees(&mut screen, &["history says:The local history is off until you trust this folder."]);
+    sees_none(&mut screen, &[FOOT]);
+    assert_eq!(questions(&fake), 0);
+    screen.press("tab").press_button().click("button:Trust");
+    settle(&fake, &mut screen);
+    sees(&mut screen, &["version:2 h ago", &format!("{FOOT} They take less than 1 MB now.")]);
+}
+
+/// The other systems do not let anyone create such a folder.
+#[cfg(target_os = "linux")]
+#[test]
+fn it_says_that_nothing_is_kept_below_a_folder_with_an_impossible_name() {
+    let name = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"\xff");
+    let state = empty_folder("history").join(name);
+    let fake = fake_with(&KEPT);
+    let mut screen = fake.open(&state);
+    screen.double_click("tree:a.rs");
+    fake.work(&mut screen);
+    screen.press("alt-9");
+    settle(&fake, &mut screen);
+    let says = "history says:No local history is kept, because the name of superedit's own folder is not valid Unicode";
+    sees(&mut screen, &[&format!("{says}: {}", state.display())]);
+    assert_eq!(questions(&fake), 0);
+}
+
+#[test]
+fn it_says_that_it_waits_only_after_a_moment() {
+    let fake = fake_with(&KEPT);
+    fake.state().history_waits = true;
+    let mut screen = fake.open(&empty_folder("history"));
+    screen.double_click("tree:a.rs");
+    fake.work(&mut screen);
+    screen.press("alt-9");
+    fake.work(&mut screen);
+    screen.wait(250);
+    sees_none(&mut screen, &[WAITS]);
+    screen.wait(100);
+    sees(&mut screen, &[WAITS]);
+    fake.state().history_waits = false;
+    fake.work(&mut screen);
+    sees(&mut screen, &["version:2 h ago"]);
+    sees_none(&mut screen, &[WAITS]);
+}
+
+#[test]
+fn a_question_that_fails_is_asked_once_more_before_anything_is_said() {
+    let failed = || Err(Failure::Failed("a pack is missing".into()));
+    let fake = fake_with(&KEPT);
+    fake.state().history_says.push_back(failed());
+    let mut screen = fake.open(&empty_folder("history"));
+    screen.double_click("tree:a.rs");
+    fake.work(&mut screen);
+    screen.press("alt-9");
+    fake.work(&mut screen);
+    sees(&mut screen, &["version:2 h ago"]);
+    assert_eq!(questions(&fake), 2);
+
+    fake.state().history_says.extend([failed(), failed()]);
+    record(&fake, &mut screen);
+    sees(&mut screen, &["history says:a pack is missing"]);
+    sees_none(&mut screen, &["version:2 h ago"]);
+    assert_eq!(questions(&fake), 4, "it does not ask for ever");
+    record(&fake, &mut screen);
+    sees(&mut screen, &["version:2 h ago"]);
+}
+
+#[test]
+fn a_version_that_went_meanwhile_is_said_to_be_gone_and_leaves_the_list() {
+    let (fake, mut screen) = open(&KEPT);
+    fake.state().history.get_mut(&path("a.rs")).unwrap().remove(0);
+    screen.press("down down enter");
+    settle(&fake, &mut screen);
+    sees(&mut screen, &["instead:This version cannot be compared: it is no longer kept", "version:2 h ago"]);
+    sees_none(&mut screen, &["version:3 days ago", "button:Put back all"]);
+    screen.check_keyboard();
+    // The view goes with its document.
+    screen.press("alt-left ctrl-f4");
+    sees_none(&mut screen, &["front:a.rs (earlier)", "behind:a.rs (earlier)", "behind:a.rs", "version:2 h ago"]);
+    sees(&mut screen, &["history says:Open a file to see its earlier versions."]);
+}
+
+#[test]
+fn the_list_follows_the_file_in_front_and_shows_nothing_of_another() {
+    let (fake, mut screen) = open(&KEPT);
+    screen.press("alt-1").double_click("tree:b.rs");
+    fake.work(&mut screen);
+    fake.state().history_waits = true;
+    screen.press("alt-9");
+    fake.work(&mut screen);
+    sees_none(&mut screen, &[NONE_OF_B, "version:2 h ago"]);
+    fake.state().history_waits = false;
+    fake.work(&mut screen);
+    sees(&mut screen, &[NONE_OF_B]);
+    fake.state().history_waits = true;
+    screen.press("alt-left");
+    fake.work(&mut screen);
+    sees_none(&mut screen, &[NONE_OF_B, "version:2 h ago"]);
+    fake.state().history_waits = false;
+    fake.work(&mut screen);
+    sees(&mut screen, &["version:2 h ago"]);
+    sees_none(&mut screen, &[NONE_OF_B]);
+}
+
+#[test]
+fn the_list_follows_the_text_once_the_user_stops_typing() {
+    let (fake, mut screen) = open(&KEPT);
+    let before = questions(&fake);
+    screen.press("down escape").type_text("x");
+    fake.work(&mut screen);
+    screen.wait(200).type_text("y");
+    fake.work(&mut screen);
+    screen.wait(200);
+    fake.work(&mut screen);
+    assert_eq!(questions(&fake), before, "not while keys still come");
+    sees(&mut screen, &["version:2 h ago"]);
+    sees_none(&mut screen, &["version:5 min ago"]);
+    settle(&fake, &mut screen);
+    // The version that held the text until now is one to go back to.
+    sees(&mut screen, &["version:5 min ago", "version:2 h ago"]);
+    assert_eq!(questions(&fake), before + 1);
+    screen.press("alt-9");
+    sees(&mut screen, &["keyboard:2 h ago"]);
+}
+
+/// Nothing else happens in the window, and still "just now" must not stay there for ever.
+#[test]
+fn the_ages_go_on_while_the_panel_is_shown() {
+    let (_, mut screen) = open(&[(38, OLDEST), (0, NOW)]);
+    sees(&mut screen, &["version:just now"]);
+    screen.wait_until_sees("version:1 min ago", true);
+}
+
+#[test]
+fn a_long_list_draws_only_the_lines_in_view() {
+    let texts: Vec<String> = (0..5000).map(|number| format!("{number}\n")).collect();
+    let kept: Vec<(u64, &str)> =
+        texts.iter().enumerate().map(|(number, text)| ((5000 - number as u64) * MINUTE, &**text)).collect();
+    let (_, mut screen) = open(&kept);
+    sees(&mut screen, &["version:2 min ago"]);
+    sees_none(&mut screen, &["version:2 h ago", "version:3 days ago"]);
+    for _ in 0..121 {
+        screen.press("down");
+    }
+    sees(&mut screen, &["keyboard:2 h ago"]);
+    sees_none(&mut screen, &["version:2 min ago"]);
+}

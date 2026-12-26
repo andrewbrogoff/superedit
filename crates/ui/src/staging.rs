@@ -13,6 +13,7 @@ use crate::compared::{rows, too_much};
 use crate::differences::{Content, Differences, Wish};
 use crate::document::{explain, name_of};
 use crate::git::Status;
+use crate::history::Earlier;
 use crate::two_texts::OnDisk;
 use crate::workspace::{Goal, Workspace};
 use gpui::{AsyncApp, Context, Entity, WeakEntity, Window, prelude::*};
@@ -30,6 +31,8 @@ pub(crate) enum Source {
     Git(FromGit),
     /// The file on disk, and the text of its document.
     Disk(OnDisk),
+    /// A version from the local history, and the text of the file's document.
+    History(Earlier),
 }
 
 pub(crate) struct FromGit {
@@ -52,6 +55,7 @@ impl Difference {
             Source::Git(FromGit { side: Side::Staged, .. }) => "staged",
             Source::Git(_) => "changes",
             Source::Disk(_) => "on disk",
+            Source::History(_) => "earlier",
         };
         format!("{} ({source})", name_of(Some(&self.path)))
     }
@@ -132,6 +136,7 @@ impl Workspace {
         let FromGit { side, shown, newer, .. } = match source {
             Source::Git(git) => git,
             Source::Disk(_) => return self.wished_of_disk(path, wish, window, cx),
+            Source::History(_) => return self.wished_of_earlier(path, wish, window, cx),
         };
         let side = *side;
         let shows_conflict = shown.is_some_and(|(.., kind)| kind == Some(ChangeKind::Conflicted));

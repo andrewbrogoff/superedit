@@ -9,7 +9,7 @@ From top to bottom:
 - **Bar**: the project and the branch at the left, the debugger at the right: the program, what it does, and the buttons to start and stop it.
   A click on the program's name chooses another one. Without a branch, the bar names the commit.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
-- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
+- **Stripe** at the left edge: one icon for each panel, `Files`, `Changes` and `History` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
@@ -18,6 +18,10 @@ From top to bottom:
   file as it is now. Files that could not be staged are named, also those that would drop what is staged of another file. A file in conflict asks first if it
   still has the marks in it, or cannot be read.
   If a file came into conflict and the list did not show that yet, nothing is staged or unstaged, and the window says why.
+- **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
+  A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
+  all documents. There "Put back" takes one change from the version and "Put back all" takes all of them. Both edit the document, so Undo takes them back
+  and the file changes only with a save. Without a list, a sentence says why and what to do. The foot says what is copied, for how long, and how much room it takes.
   A commit takes what the panel shows, or is not made: if the branch or what is staged has changed, the window says so and keeps the message.
   It does the same if the tab in front still shows something older than the list. While files are
   being staged, the panel says "Changing what is staged…" and does not commit. "Stage all" is above its text, so that a second click never hits "Commit", which comes below it.
@@ -78,7 +82,7 @@ Rules for all of it:
 | New file | Alt+Insert | Cmd+N | keys |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
-| Changes, Debug, Problems | Alt+0, Alt+5, Alt+6 | Cmd+0, Cmd+5, Cmd+6 | panels |
+| Changes, History, Debug, Problems | Alt+0, Alt+9, Alt+5, Alt+6 | Cmd+0, Cmd+9, Cmd+5, Cmd+6 | panels |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |

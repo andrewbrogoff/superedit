@@ -175,7 +175,7 @@ impl Workspace {
         if self.changes.focus.is_focused(window) {
             self.hide_changes(&HidePanel, window, cx);
         } else if self.store.is_some() {
-            self.tree.is_shown = false;
+            (self.tree.is_shown, self.history.is_shown) = (false, false);
             self.changes.is_shown = true;
             window.focus(&self.changes.focus, cx);
             cx.notify();

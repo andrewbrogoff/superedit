@@ -64,6 +64,7 @@ impl Workspace {
                 None if let Some(difference) = self.difference_in_front() => difference.view.focus_handle(cx),
                 None if self.tree.is_shown => self.tree.focus.clone(),
                 None if self.changes.is_shown => self.changes.focus.clone(),
+                None if self.history.is_shown => self.history.focus.clone(),
                 None => self.focus.clone(),
             };
             window.focus(&focus, cx);
@@ -91,6 +92,7 @@ impl Render for Workspace {
         self.close_old_picker(window, cx);
         self.note_front(cx);
         self.keep_searching(window, cx);
+        self.keep_history_fresh(cx);
         if !self.debug_panel.is_shown || self.output.is_some() {
             self.end_selecting(cx);
         }
@@ -135,6 +137,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::files_panel))
             .on_action(cx.listener(Self::changes_panel))
+            .on_action(cx.listener(Self::history_panel))
             .on_action(cx.listener(Self::problems_panel))
             .on_action(cx.listener(Self::write_message))
             .on_action(cx.listener(Self::next_problem))

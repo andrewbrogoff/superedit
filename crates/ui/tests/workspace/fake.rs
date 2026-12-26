@@ -4,13 +4,15 @@
 //! sends its messages in order, but nothing is said about the order between them. Its disk is a list of texts. Reading and saving
 //! are done in the order asked, unless the test lets a save [overtake](Fake::let_save_overtake).
 //!
-//! A third worker is Git. It answers what the test has put into a [`Repo`].
+//! A third worker is Git. It answers what the test has put into a [`Repo`]. A fourth is the local history, with the versions that the
+//! test gave it.
 
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LanguageAsk, LineChange,
-    LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, ToBackend, ToUi,
+    ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, HistoryRequest, Hunk, HunkLine,
+    LanguageAsk, LineChange, LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, ToBackend, ToUi,
+    Version,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -61,6 +63,14 @@ pub struct State {
     pub git_waits: bool,
     /// The numbers of the requests for all files, if the test answers them itself.
     pub walks: Option<Vec<u64>>,
+    /// What the local history has of each file, by its path and the oldest first: when it was recorded, and the text.
+    pub history: BTreeMap<String, Vec<(u64, String)>>,
+    /// What the local history says before it looks at that, each to one question.
+    pub history_says: VecDeque<Result<Response, Failure>>,
+    /// Lets all questions to the local history wait, as during the first recording of a large folder.
+    pub history_waits: bool,
+    /// How much room the local history says it takes.
+    pub history_bytes: u64,
 }
 
 #[derive(Clone, Default)]
@@ -108,6 +118,7 @@ struct Running {
     /// What the debugger was asked, until the test answers it.
     debugging: VecDeque<(u64, DebugRequest)>,
     git_work: VecDeque<(u64, GitRequest)>,
+    history_work: VecDeque<(u64, HistoryRequest)>,
     /// What the watcher has to look at. `None` until a folder is open.
     changed: Option<BTreeSet<String>>,
     /// Each with the path that it is about.
@@ -153,6 +164,7 @@ impl Fake {
                 questions: VecDeque::new(),
                 debugging: VecDeque::new(),
                 git_work: VecDeque::new(),
+                history_work: VecDeque::new(),
                 changed: None,
                 from_files: VecDeque::new(),
                 from_watcher: VecDeque::new(),
@@ -173,6 +185,7 @@ impl Fake {
         while self.take_messages()
             | self.do_file_work()
             | self.do_git_work()
+            | self.do_history_work()
             | self.look_for_changes()
             | self.tell(true)
             | self.tell(false)
@@ -209,6 +222,8 @@ impl Fake {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
                     running.git_work.push_back((*id, request.clone()));
+                } else if let Request::History(request) = body {
+                    running.history_work.push_back((*id, request.clone()));
                 } else if *body == Request::StopCommit {
                     let _ = running.send.try_send(ToUi::Response { id: *id, result: Ok(Response::Done) });
                 } else {
@@ -248,6 +263,29 @@ impl Fake {
             (None, GitRequest::ChangedLines { .. }) => Ok(Response::ChangedLines { stamp: None, changes: Vec::new() }),
             (None, _) => Err(no_repository()),
         };
+        let _ = running.send.try_send(ToUi::Response { id, result });
+        true
+    }
+
+    /// Asks the local history one thing, and says at once what it answered. A version is known by its time.
+    pub fn do_history_work(&self) -> bool {
+        let state = &mut *self.state();
+        let Some(running) = state.running.as_mut().filter(|_| !state.history_waits) else { return false };
+        let Some((id, request)) = running.history_work.pop_front() else { return false };
+        let kept = |path: &str| state.history.get(path).into_iter().flatten();
+        let result = state.history_says.pop_front().unwrap_or_else(|| match request {
+            HistoryRequest::Versions { path, text } => {
+                let others = kept(&path).rev().filter(|(_, kept)| Some(kept) != text.as_ref());
+                let version =
+                    |(time, _): &(u64, String)| Version { at: time.to_string(), time: *time, path: path.clone() };
+                Ok(Response::Versions { versions: others.map(version).collect(), bytes: state.history_bytes })
+            }
+            HistoryRequest::Read { at, path } => match kept(&path).find(|(time, _)| time.to_string() == at) {
+                Some((_, text)) => Ok(Response::File { text: text.clone(), stamp: stamp(text) }),
+                None => Err(Failure::Unsupported("it is no longer kept".into())),
+            },
+            HistoryRequest::Deleted => panic!("nothing asks for this yet"),
+        });
         let _ = running.send.try_send(ToUi::Response { id, result });
         true
     }

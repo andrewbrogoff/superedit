@@ -788,6 +788,7 @@ fn icons_are_painted_on_their_buttons() {
     let buttons = [
         "button:Files",
         "button:Changes",
+        "button:History",
         "button:Debug panel",
         "button:Problems",
         "arrow:src",

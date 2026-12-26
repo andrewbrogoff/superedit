@@ -15,6 +15,7 @@ pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
 pub(crate) const PROBLEMS: &str = "Problems";
 pub(crate) const CHANGES: &str = "Changes";
+pub(crate) const HISTORY: &str = "History";
 pub(crate) const COMMIT: &str = "Commit";
 pub(crate) const OUTPUT: &str = "Output";
 pub(crate) const DIFFERENCES: &str = "Differences";
@@ -43,7 +44,8 @@ actions!(moving, [GoToFile, GoToLine, ShiftTwice]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
 actions!(tree, [OpenFolder, CloseFolder]);
-actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
+actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, HistoryPanel]);
+actions!(workspace, [NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
@@ -108,7 +110,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    for panel in [TREE, PROBLEMS, CHANGES, OUTPUT, DEBUG] {
+    for panel in [TREE, PROBLEMS, CHANGES, HISTORY, OUTPUT, DEBUG] {
         bind_in(panel, "up", SelectAbove, cx);
         bind_in(panel, "down", SelectBelow, cx);
         bind_in(panel, "enter", OpenSelected, cx);
@@ -294,6 +296,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-{", PreviousTab, cx);
         bind_in(WORKSPACE, "cmd-1", FilesPanel, cx);
         bind_in(WORKSPACE, "cmd-0", ChangesPanel, cx);
+        bind_in(WORKSPACE, "cmd-9", HistoryPanel, cx);
         bind_in(WORKSPACE, "cmd-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "cmd-5", DebugPanel, cx);
         bind_in(WORKSPACE, "cmd-n", NewFile, cx);
@@ -312,6 +315,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "alt-left", PreviousTab, cx);
         bind_in(WORKSPACE, "alt-1", FilesPanel, cx);
         bind_in(WORKSPACE, "alt-0", ChangesPanel, cx);
+        bind_in(WORKSPACE, "alt-9", HistoryPanel, cx);
         bind_in(WORKSPACE, "alt-6", ProblemsPanel, cx);
         bind_in(WORKSPACE, "alt-5", DebugPanel, cx);
         bind_in(WORKSPACE, "alt-insert", NewFile, cx);
