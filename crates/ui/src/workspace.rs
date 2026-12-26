@@ -21,7 +21,7 @@ use crate::find::Find;
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
-use crate::keys::{CloseTab, NewFile, Save};
+use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
 use crate::notice::show_questions;
 use crate::output::Output;
 use crate::panel::FIRST_HEIGHT;
@@ -43,7 +43,7 @@ use gpui::{
 };
 use protocol::{Failure, Request, Response, Snapshot, Stamp, ToBackend};
 use std::time::{Duration, Instant};
-use std::{collections::BTreeMap, io, path::Path, path::PathBuf, rc::Rc};
+use std::{collections::BTreeMap, io, mem, path::Path, path::PathBuf, rc::Rc};
 use text::{Buffer, Point};
 
 /// The backend gets a new text once nothing was typed for this long.
@@ -314,6 +314,7 @@ impl Workspace {
             self.tree.root
         );
         self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, window, cx| {
+            let wants_terminal = mem::take(&mut workspace.terminals.is_wanted);
             let trusted = match answer {
                 0 => false,
                 1 => true,
@@ -324,7 +325,9 @@ impl Workspace {
             workspace.keep(lost, move |state_dir| trust::remember(state_dir, &folder, trusted), cx);
             workspace.trusted = Some(trusted);
             workspace.tell_folder(cx);
-            workspace.trust_was_answered(trusted, window, cx);
+            if trusted && wants_terminal {
+                workspace.new_terminal(&NewTerminal, window, cx);
+            }
         });
     }
 
@@ -725,7 +728,7 @@ impl Workspace {
         if editor.read(cx).document.saving.is_some() {
             return; // Its answer must not be taken for one about another place.
         }
-        if editor.update(cx, |editor, _| std::mem::replace(&mut editor.document.choosing_place, true)) {
+        if editor.update(cx, |editor, _| mem::replace(&mut editor.document.choosing_place, true)) {
             return; // The answer to the dialog that is open will do.
         }
         cx.notify(); // The line about a failed save says that the dialog is open.

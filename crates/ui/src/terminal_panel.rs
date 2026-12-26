@@ -18,7 +18,6 @@ use crate::workspace::Workspace;
 use futures::StreamExt;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Stateful, Task, Window, div, prelude::*, px, rgb};
 use protocol::{Failure, Request, Response, TerminalAction, TerminalSize, ToBackend};
-use std::mem;
 use std::path::Path;
 
 const MOST_TABS: usize = 8;
@@ -379,14 +378,5 @@ impl Workspace {
                     workspace.show_terminal(index, window, cx);
                 }
             }))
-    }
-}
-
-/// Goes on with what the user wanted before the question whether they trust the folder.
-impl Workspace {
-    pub(crate) fn trust_was_answered(&mut self, trusted: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if mem::take(&mut self.terminals.is_wanted) && trusted {
-            self.new_terminal(&NewTerminal, window, cx);
-        }
     }
 }

@@ -235,10 +235,17 @@ fn blocks(character: char) -> Option<(Vec<[u8; 4]>, f32)> {
     Some((vec![part], 1.0))
 }
 
+/// The nearest whole pixel of the screen. Boxes are drawn from there, so what must meet them starts there too.
+fn on_screen(place: Pixels, window: &Window) -> Pixels {
+    let scale = window.scale_factor();
+    (place * scale).round() / scale
+}
+
 /// The arrows between the parts of some prompts: a filled one or only its edge, to the right or to the left.
 fn paint_arrow(character: char, cell: Bounds<Pixels>, colour: u32, window: &mut Window) {
     let (is_filled, is_to_the_right) = (character as u32 % 2 == 0, character < '\u{e0b2}');
     let (start, tip) = if is_to_the_right { (cell.left(), cell.right()) } else { (cell.right(), cell.left()) };
+    let start = on_screen(start, window);
     let points = [point(start, cell.top()), point(tip, cell.center().y), point(start, cell.bottom())];
     let mut path = if is_filled { PathBuilder::fill() } else { PathBuilder::stroke(px(1.0)) };
     path.add_polygon(&points, is_filled);
@@ -248,11 +255,8 @@ fn paint_arrow(character: char, cell: Bounds<Pixels>, colour: u32, window: &mut 
 /// Paints light lines from the middle of the cell to its upper, lower, left and right side, or a round corner between two of them.
 fn paint_lines(goes: [bool; 4], is_round: bool, cell: Bounds<Pixels>, colour: u32, window: &mut Window) {
     let [up, down, left, right] = goes;
-    // On whole pixels of the screen, so that lines are sharp and a round corner meets the straight ones.
-    let scale = window.scale_factor();
-    let thick = px(scale.round().max(1.0) / scale);
-    let start = |middle: Pixels| px(((middle - thick / 2.0) * scale).round().as_f32() / scale);
-    let first = point(start(cell.center().x), start(cell.center().y));
+    let thick = on_screen(px(1.0), window);
+    let first = (cell.center() - point(thick, thick) / 2.0).map(|start| on_screen(start, window));
     let last = first + point(thick, thick);
     if !is_round {
         let vertical = Bounds::from_corners(

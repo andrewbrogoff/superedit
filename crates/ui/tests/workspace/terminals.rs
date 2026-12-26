@@ -145,9 +145,9 @@ fn a_shell_needs_a_folder_that_the_user_trusts() {
     assert!(screen.sees("lower panel"));
     assert_eq!(fake.terminals().len(), 1);
 
-    // Someone who said no before must not get a shell for another yes.
+    // Someone who said no before, or closed the question, must not get a shell for another yes.
     let mut screen = Screen::open(fake.connect(), &empty_folder("terminals"), FOLDER);
-    screen.click("button:Do not trust").press("alt-7").click("button:Do not trust");
+    screen.click("button:Do not trust").press("alt-7").press("escape");
     screen.click("button:Trust…").click("button:Trust");
     assert!(!screen.sees("lower panel"));
 }
@@ -744,7 +744,8 @@ fn blocks_fill_their_part_of_the_cell() {
     assert_eq!(strengths, [25.0, 50.0, 75.0]);
 }
 
-/// Without this, a font without these signs would show a box. Each arrow has its point at one side and two corners at the other.
+/// Without this, a font without these signs would show a box. Each arrow has its point at one side and two corners at the other,
+/// which are at a whole pixel if it is filled: else a thin line would be between the arrow and the box beside it.
 #[test]
 fn a_prompt_can_have_arrows() {
     let mut drawn = Drawn::new();
@@ -762,6 +763,10 @@ fn a_prompt_can_have_arrows() {
         };
         assert!(is_at(tip, 0.5) && is_at(base, 0.0) && is_at(base, 1.0), "{arrow:?} {:?}", shown.corners);
         assert!(!is_at(base, 0.5), "{arrow:?} {:?}", shown.corners);
+        let mut at_base = shown.corners.iter().filter(|corner| (corner.x - CELL.width * (1.0 + base)).abs() < px(1.5));
+        let is_edge = "\u{e0b1}\u{e0b3}".contains(arrow);
+        let is_whole = |corner: &Point<Pixels>| corner.x == (corner.x * 2.0).round() / 2.0;
+        assert!(is_edge || at_base.all(is_whole), "{arrow:?} {:?}", shown.corners);
         assert_eq!(number(shown.letter(ICON).colour.unwrap()), panel, "as a black background would be");
     }
 }
