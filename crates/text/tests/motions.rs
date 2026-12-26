@@ -127,7 +127,17 @@ fn word_motions_stop_at_words_symbols_and_line_edges() {
 #[test]
 fn line_and_document_motions() {
     check(&[
-        ("ab\r\n cd|e\r\nf", LineStart, "ab\r\n| cde\r\nf"),
+        ("ab\r\n cd|e\r\nf", LineStart, "ab\r\n |cde\r\nf"),
+        ("ab\r\n |cde\r\nf", LineStart, "ab\r\n| cde\r\nf"),
+        ("ab\r\n| cde\r\nf", LineStart, "ab\r\n |cde\r\nf"),
+        ("\t | a", LineStart, "|\t  a"),
+        ("a|b\n", LineStart, "|ab\n"),
+        ("|ab\n", LineStart, "|ab\n"),
+        ("a\n  |\nb", LineStart, "a\n|  \nb"),
+        ("a\n|  \nb", LineStart, "a\n|  \nb"),
+        ("a\n  |", LineStart, "a\n|  "),
+        ("  a|b\n c|\n|", LineStart, "  |ab\n |c\n|"),
+        ("  \u{301}a|", LineStart, " | \u{301}a"), // The accent belongs to the second blank.
         ("ab\r\n c|de\r\nf", LineEnd, "ab\r\n cde|\r\nf"),
         ("a|b\n", LineEnd, "ab|\n"),
         ("|\nx", LineEnd, "|\nx"),

@@ -8,6 +8,9 @@ use ropey::Rope;
 use std::ops::Range;
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
+/// What a line can be indented with.
+pub(crate) const BLANK: [char; 2] = [' ', '\t'];
+
 /// Returns where `motion` leads from the offset `from`. `column` is the column that vertical motions aim for.
 pub(crate) fn destination(text: &Rope, from: usize, motion: Motion, column: usize) -> usize {
     let line = text.byte_to_line(from);
@@ -17,7 +20,13 @@ pub(crate) fn destination(text: &Rope, from: usize, motion: Motion, column: usiz
         Motion::Right => next(text, from),
         Motion::WordLeft => past_word(text, from, GraphemeCursor::prev_boundary),
         Motion::WordRight => past_word(text, from, GraphemeCursor::next_boundary),
-        Motion::LineStart => text.line_to_byte(line),
+        Motion::LineStart => {
+            let start = text.line_to_byte(line);
+            // An accent behind the last blank makes one visible character with it.
+            let first = in_column(text, whole(text, line), end_of_blanks(text, line) - start);
+            // A line of blanks has no letter to go to.
+            if from > first || from == start && first < line_end(text, line) { first } else { start }
+        }
         Motion::LineEnd => line_end(text, line),
         Motion::Start => 0,
         Motion::End => text.len_bytes(),
@@ -93,6 +102,12 @@ fn in_column(text: &Rope, line: Range<usize>, column: usize) -> usize {
     }
     // If this is inside a visible character, going forward and back leads to its start.
     previous(text, next(text, text.char_to_byte(wanted)))
+}
+
+/// Returns the end of the blanks that a line starts with.
+pub(crate) fn end_of_blanks(text: &Rope, line: usize) -> usize {
+    let start = text.line_to_byte(line);
+    start + text.chars_at(text.line_to_char(line)).take_while(|character| BLANK.contains(character)).count()
 }
 
 /// Returns the end of a line, before its line ending.
@@ -199,7 +214,7 @@ fn next(text: &Rope, from: usize) -> usize {
 }
 
 /// Returns the start of the visible character before `from`, or `from` itself at the start of the text.
-fn previous(text: &Rope, from: usize) -> usize {
+pub(crate) fn previous(text: &Rope, from: usize) -> usize {
     boundary(text, &mut cursor_at(text, from), GraphemeCursor::prev_boundary)
 }
 

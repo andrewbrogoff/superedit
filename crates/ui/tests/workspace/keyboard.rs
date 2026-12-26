@@ -11,11 +11,13 @@ use protocol::{
 };
 use text::Point;
 
-const KEYS: [&str; 26] = [
+const KEYS: [&str; 28] = [
     "alt-0",
     "ctrl-k",
     "ctrl-enter",
     "x",
+    "(",
+    ")",
     "backspace",
     "enter",
     "up",

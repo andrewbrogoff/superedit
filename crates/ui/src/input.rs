@@ -86,7 +86,7 @@ impl EntityInputHandler for Editor {
         if text.is_empty() && named.as_ref().is_none_or(|range| range.is_empty() || self.composing.contains(range)) {
             self.cancel_composition(cx);
         } else if self.composing.is_empty() && named.is_none() {
-            self.type_text(text, window, cx);
+            self.type_sign(text, window, cx);
         } else {
             self.write(self.places(named), text, window, cx);
             cx.emit(if text.is_empty() { Typed::Deletion } else { Typed::Text });

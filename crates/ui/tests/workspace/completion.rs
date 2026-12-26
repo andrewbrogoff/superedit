@@ -330,6 +330,62 @@ fn the_list_closes_when_several_carets_type() {
     screen.press("enter").shows("pr\n\npr\n");
 }
 
+/// A bracket or a quote ends the name, also where the caret only steps over it.
+#[test]
+fn a_bracket_or_a_quote_closes_the_list() {
+    for (before, typed, after) in [("", "(", "x()"), ("", "\"", "x\""), ("(", ")", "(x)"), ("[", "]", "[x]")] {
+        let (fake, mut screen) = open("");
+        screen.type_text(before).type_text("x");
+        let column = before.len() as u32;
+        fake.answer(suggest((column, column + 1), &["xylophone"]), &mut screen);
+        lists(&mut screen, &["xylophone"]);
+        screen.press("ctrl-space").type_text(typed);
+        lists(&mut screen, &[]);
+        fake.answer(suggest((column, column + 1), &["xylophone"]), &mut screen);
+        lists(&mut screen, &[]);
+        assert!(fake.questions().is_empty());
+        screen.shows(after);
+    }
+}
+
+/// What the editor closed by itself stays closed, and is stepped over as always.
+#[test]
+fn a_suggestion_is_chosen_between_closed_signs() {
+    for key in ["enter", "tab"] {
+        let (fake, mut screen) = open("");
+        screen.type_text("(p").shows("(p)");
+        fake.answer(suggest((1, 2), &["print"]), &mut screen);
+        screen.press(key).shows("(print)").type_text("();").shows("(print();)").press("backspace");
+        screen.type_text(");").shows("(print());");
+    }
+}
+
+/// The server knows what is behind the caret, and says how much of it the suggestion replaces.
+#[test]
+fn a_suggestion_can_bring_brackets_or_replace_those_that_are_there() {
+    for (behind, columns, label, after) in [
+        ("", (0, 1), "print()", "print();"),
+        ("()", (0, 1), "print", "print;()"),
+        ("()", (0, 3), "print()", "print();"),
+    ] {
+        let (fake, mut screen) = open(behind);
+        screen.press("home").type_text("p");
+        fake.answer(suggest(columns, &[label]), &mut screen);
+        lists(&mut screen, &[label]);
+        screen.type_text("r").press("enter").type_text(";").shows(after);
+    }
+}
+
+/// Then Enter does what it does between two brackets.
+#[test]
+fn enter_after_a_whole_name_goes_a_level_deeper_where_the_code_does() {
+    let (fake, mut screen) = open("if x:");
+    screen.press("ctrl-space");
+    fake.answer(suggest((0, 5), &["if x:"]), &mut screen);
+    lists(&mut screen, &["if x:"]);
+    screen.press("enter").shows("if x:\n    ");
+}
+
 /// Two edits of one suggestion want to replace the same text.
 #[test]
 fn a_suggestion_that_contradicts_itself_is_not_shown() {

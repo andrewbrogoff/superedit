@@ -49,6 +49,8 @@ mod title_bar;
 mod tools;
 mod tree;
 mod trust;
+mod typing;
+mod walk;
 mod workspace;
 mod wrap;
 

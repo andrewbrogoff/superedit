@@ -81,6 +81,16 @@ impl Buffer {
         self.text.get_byte_slice(range).map(String::from)
     }
 
+    /// The text from an offset on, up to where the next piece of it begins. It is only empty at the end. The offset may be inside a
+    /// character.
+    ///
+    /// So a large text can be read from anywhere without copying it.
+    pub fn piece_at(&self, offset: usize) -> &[u8] {
+        let offset = offset.min(self.len());
+        let (piece, start, ..) = self.text.chunk_at_byte(offset);
+        &piece.as_bytes()[offset - start..]
+    }
+
     /// Turns an offset into a line and column, or `None` if it is past the end or inside a character.
     pub fn point(&self, offset: usize) -> Option<Point> {
         let units = self.offset_to_utf16(offset)?;
@@ -252,13 +262,14 @@ impl Buffer {
         Ok(change)
     }
 
-    /// Like [`Buffer::edit`] as a step of its own, but says where the selections are in the new text. Redo brings these back.
+    /// Like [`Buffer::edit`], but says where the selections are in the new text. Redo brings these back.
     pub(crate) fn edit_and_select(
         &mut self,
         edits: Vec<Edit>,
         selections: Vec<Selection>,
+        group: Group,
     ) -> Result<Change, EditError> {
-        let change = self.edit(edits, Group::New)?;
+        let change = self.edit(edits, group)?;
         if !change.edits.is_empty() {
             self.place_selections(selections);
             let step = self.undo.last_mut().expect("the edit made one");
@@ -308,13 +319,16 @@ impl Buffer {
 
     /// Deletes every selection. A plain caret deletes what `motion` would move over: `Left` is the Backspace key.
     pub fn delete(&mut self, motion: Motion, group: Group) -> Change {
-        let mut doomed = self.selections.clone();
-        for selection in &mut doomed {
-            if selection.range().is_empty() {
-                let from = selection.head;
-                selection.head = destination(&self.text, from, motion, self.aimed_column(from, Self::column));
-            }
-        }
+        self.delete_at_carets(group, |buffer, from| {
+            let to = destination(&buffer.text, from, motion, buffer.aimed_column(from, Self::column));
+            from.min(to)..from.max(to)
+        })
+    }
+
+    /// Deletes every selection, and for a plain caret what `doomed` says.
+    pub(crate) fn delete_at_carets(&mut self, group: Group, doomed: impl Fn(&Self, usize) -> Range<usize>) -> Change {
+        let of = |one: &Selection| if one.range().is_empty() { doomed(self, one.head) } else { one.range() };
+        let doomed = self.selections.iter().map(|one| Selection::over(of(one))).collect();
         // Two carets in one word may both reach its start, so the ranges can overlap.
         let doomed = normalize(doomed);
         let edits = doomed.iter().map(|selection| Edit { range: selection.range(), insert: String::new() }).collect();
@@ -345,6 +359,28 @@ impl Buffer {
         let change = self.undo()?;
         self.redo.clear();
         Some(change)
+    }
+
+    /// Like [`Buffer::edit_and_select`], but as typing does it: a step of its own if a caret was moved since the last edit, and
+    /// the next letter can join it. Without edits, only the selections change. A step that is due then begins with the next edit.
+    pub(crate) fn type_and_select(
+        &mut self,
+        edits: Vec<Edit>,
+        selections: Vec<Selection>,
+        group: Group,
+    ) -> Result<Change, EditError> {
+        let group = if self.burst_over { Group::New } else { group };
+        let change = self.edit_and_select(edits, selections.clone(), group)?;
+        let is_due = change.edits.is_empty() && group == Group::New;
+        if change.edits.is_empty() {
+            self.place_selections(selections);
+            // It belongs to the last step, so Redo does it again.
+            if let Some(last) = self.undo.last_mut().filter(|_| !is_due) {
+                last.selections_after = self.selections.clone();
+            }
+        }
+        self.burst_over = is_due;
+        Ok(change)
     }
 
     /// Makes edits that put a caret after each of them.

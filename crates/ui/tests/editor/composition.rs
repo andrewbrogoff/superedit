@@ -3,6 +3,7 @@
 use crate::screen::{LINE, Screen};
 use gpui::{ElementInputHandler, PlatformInputHandler, px, size};
 use std::ops::Range;
+use ui::Language;
 
 impl Screen {
     /// Calls the editor as the system does.
@@ -69,6 +70,22 @@ fn a_composition_happens_at_every_caret() {
 fn a_dead_key_and_a_letter_make_one_letter() {
     let mut screen = Screen::open("caf|");
     screen.compose("´", None).shows("caf´|").commit("é").shows("café|").press("ctrl-z").shows("caf|");
+}
+
+/// Until the user has made a choice, nobody knows what the text will be.
+#[test]
+fn nothing_is_added_to_a_composed_bracket() {
+    let mut screen = Screen::with("|", Some(Language::Rust), size(px(800.0), px(10.0 * LINE)));
+    screen.compose("(", None).shows("(|").commit("(").shows("(|").press("ctrl-z").shows("|");
+    screen
+        .type_text("(")
+        .shows("(|)")
+        .compose(")", None)
+        .shows("()|)")
+        .commit("")
+        .shows("(|)")
+        .type_text(")")
+        .shows("()|");
 }
 
 /// Systems cancel in different ways: with an empty composition or an empty text, in the marked place, in no place or in an empty one.
