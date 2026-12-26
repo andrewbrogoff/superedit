@@ -6,6 +6,7 @@
 
 use crate::button::{choosable, floating, line_id};
 use crate::editor::Editor;
+use crate::font::with_keycaps;
 use crate::keys::{
     self, HidePanel, LeavePanel, NextProblem, OpenSelected, PreviousProblem, ProblemsPanel, SelectAbove, SelectBelow,
     ShowProblem,
@@ -450,7 +451,7 @@ impl Workspace {
                     .flex_none()
                     .max_w(relative(0.5)) // Some rules have long names.
                     .text_color(rgb(theme.faint_text))
-                    .child(format!("{tool}  {place}")),
+                    .child(with_keycaps(format!("{tool}  {place}"))),
             )
             .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
                 // The list can have changed since it was drawn.

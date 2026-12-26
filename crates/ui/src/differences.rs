@@ -9,7 +9,7 @@
 use crate::button::{button, sign_button};
 use crate::compared::{Row, RowKind};
 use crate::drawing::plain_line;
-use crate::font::code_font;
+use crate::font::{code_font, with_keycaps};
 use crate::icon::{ARROW_DOWN, ARROW_UP, icon};
 use crate::keys::{
     self, NextChange, OpenSelected, PageAbove, PageBelow, PreviousChange, ScrollLeft, ScrollRight, SelectAbove,
@@ -267,7 +267,12 @@ impl Differences {
     fn render_head(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx);
         let title = self.content.title.clone();
-        let title = div().debug_selector(|| format!("compared:{title}")).child(title).flex_1().min_w_0().truncate();
+        let title = div()
+            .debug_selector(|| format!("compared:{title}"))
+            .child(with_keycaps(title))
+            .flex_1()
+            .min_w_0()
+            .truncate();
         let sign = |lines| icon(lines, px(14.0), theme.faint_text);
         let previous = sign_button("previous", "Previous change", Some(&PreviousChange), sign(ARROW_UP), false, cx)
             .on_click(cx.listener(|view, _, window, cx| view.previous_change(&PreviousChange, window, cx)));

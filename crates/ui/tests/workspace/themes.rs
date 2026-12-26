@@ -106,6 +106,16 @@ impl Window {
         self.press("alt-6");
     }
 
+    /// Shows the panel with a problem at the start of a file.
+    #[cfg(target_os = "linux")]
+    fn find_a_problem_in(&mut self, name: &str, message: &str) {
+        let [start, end] = [0, 2].map(|utf16| text::Point { line: 0, utf16 });
+        let (severity, message, source) = (Severity::Error, message.into(), "rustc".into());
+        let items = vec![Diagnostic { start, end, severity, message, source, code: None }];
+        self.fake.send(Event::Diagnostics { tool: "rust-analyzer".into(), path: path(name), version: None, items });
+        self.press("alt-6");
+    }
+
     /// Does everything there is to do, also what waits for a pause.
     pub fn settle(&mut self) {
         for _ in 0..3 {
@@ -819,25 +829,11 @@ fn nothing_of_the_text_is_painted_over_the_tabs() {
 fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
     let mut window = Window::show(Fake::with_files(&[("🎉.rs", "🎉\n")]), Studio::with_real_fonts());
     // No usual font for text has this one.
-    let party = window.studio.sign("🎉", window.handle);
-    let places = |window: &mut Window| -> Vec<_> {
-        window.picture().glyphs.iter().filter(|glyph| glyph.character == party).map(|glyph| glyph.place).collect()
-    };
+    let mut places = places_of("🎉", &mut window);
     window.press("escape down enter");
     let [_, _, in_text, _] = places(&mut window)[..] else { panic!("the tree, the tab, the text and the status bar") };
 
-    let [start, end] = [0, 2].map(|utf16| text::Point { line: 0, utf16 });
-    let problem = Diagnostic {
-        start,
-        end,
-        severity: Severity::Error,
-        message: "no 🎉".into(),
-        source: "rustc".into(),
-        code: None,
-    };
-    let (tool, path) = ("rust-analyzer".into(), path("🎉.rs"));
-    window.fake.send(Event::Diagnostics { tool, path, version: None, items: vec![problem] });
-    window.press("alt-6");
+    window.find_a_problem_in("🎉.rs", "no 🎉");
     assert_eq!(places(&mut window).len(), 6, "and in the list, the message and its place");
 
     window.point_at(in_text + point(px(2.0), px(2.0)));
@@ -847,4 +843,48 @@ fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
     window.point_at(point(px(600.0), px(300.0)));
     window.press("escape x ctrl-f4");
     assert_eq!(places(&mut window).len(), 7, "and the question, but no longer the message over the text");
+}
+
+/// The window's font has the digit of a keycap, but not the key around it. Then the next letter would be drawn over the key.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_keycap_in_a_name_is_drawn_as_one_sign() {
+    let name = "7\u{fe0f}\u{20e3}/1\u{fe0f}\u{20e3}m.rs";
+    let files = vec![FileStatus { path: path(name), staged: None, unstaged: Some(ChangeKind::Modified) }];
+    let mut repo = Repo { files, ..Repo::default() };
+    *repo.hunks(&path(name), Side::Unstaged) = vec![hunk(0, 0, "+m")];
+    let fake = Fake::with_files(&[(name, "m\n")]);
+    fake.state().repo = Some(repo);
+    let mut window = Window::show(fake, Studio::with_real_fonts());
+    let mut files = places_of("1\u{fe0f}\u{20e3}", &mut window);
+    let mut folders = places_of("7\u{fe0f}\u{20e3}", &mut window);
+    let mut are_shown = |window: &mut Window, count_of_files, count_of_folders, places| {
+        window.settle();
+        assert_eq!((files(window).len(), folders(window).len()), (count_of_files, count_of_folders), "{places}");
+    };
+
+    window.trust();
+    window.press("down enter down enter");
+    are_shown(&mut window, 3, 2, "the tree, the tab with the file only, and the status bar");
+    window.press("alt-0");
+    are_shown(&mut window, 3, 2, "the list of changed files instead of the tree");
+    window.find_a_problem_in(name, "it is wrong");
+    are_shown(&mut window, 3, 2, "the place of the problem, whose panel leaves the list no room");
+    window.press("alt-0 down down down enter");
+    are_shown(
+        &mut window,
+        5,
+        3,
+        "the list, two tabs with the file only, the title of the differences, and the problem",
+    );
+}
+
+/// Finds a sign of our own font for signs in the window.
+#[cfg(target_os = "linux")]
+fn places_of(sign: &str, window: &mut Window) -> impl FnMut(&mut Window) -> Vec<Point<Pixels>> + use<> {
+    let sign = window.studio.sign(sign, window.handle);
+    move |window| {
+        let glyphs = window.picture().glyphs;
+        glyphs.iter().filter(|glyph| glyph.character == sign).map(|glyph| glyph.place).collect()
+    }
 }

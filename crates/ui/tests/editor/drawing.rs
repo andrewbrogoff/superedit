@@ -1,19 +1,19 @@
 //! What is painted: lines, their numbers, carets and selections.
 
 use crate::painted::{Painted, paint, rows};
-use crate::picture::contrast;
-use crate::screen::{LINE, Screen};
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
-use ui::Language;
+use crate::picture::{Glyph, Studio, UNDRAWABLE, contrast};
+use crate::screen::{COLUMN, LINE, Screen, document};
+use gpui::{App, Bounds, Modifiers, ScaledPixels, ScrollDelta, ScrollEvent, Window, point, prelude::*, px, size};
+use text::Buffer;
+use ui::{Editor, Language};
 #[cfg(target_os = "linux")]
 use {
-    crate::picture::{Glyph, REAL_FONTS, Studio},
-    crate::screen::{CARET, document},
-    gpui::{App, Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, Window, prelude::*},
+    crate::picture::REAL_FONTS,
+    crate::screen::CARET,
+    gpui::{Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent},
     proptest::prelude::*,
     std::sync::Arc,
-    text::{Buffer, Selection},
-    ui::Editor,
+    text::Selection,
 };
 
 const WIDTH: f32 = 800.0;
@@ -267,8 +267,9 @@ fn every_character_of_code_has_its_own_column_with_the_real_font() {
 /// A program with the fonts that a user sees.
 #[cfg(target_os = "linux")]
 fn with_real_fonts() -> HeadlessAppContext {
-    let mut cx = REAL_FONTS.with(|fonts| HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None)));
-    cx.update(|cx| ui::load_fonts(cx));
+    let fonts = REAL_FONTS.with(Arc::clone);
+    let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
+    cx.update(|cx| ui::load_fonts(fonts, cx));
     cx
 }
 
@@ -313,9 +314,62 @@ fn letters_beside_a_keycap_are_drawn() {
 #[cfg(target_os = "linux")]
 fn real_glyphs(text: &str) -> (Vec<Glyph>, char) {
     let mut studio = Studio::with_real_fonts();
+    let glyphs = show_line(text, &mut studio).0;
+    let window = studio.cx.update(|cx| cx.windows()[0]);
+    (glyphs, studio.sign(text, window))
+}
+
+/// Shows a text of one line. Returns the signs that are drawn, and where the boxes for the others begin and end.
+fn show_line(text: &str, studio: &mut Studio) -> (Vec<Glyph>, Vec<(f32, f32)>) {
     let open = |_: &mut Window, cx: &mut App| cx.new(|cx| Editor::new(document(Buffer::new(text).unwrap()), None, cx));
-    let window = studio.cx.open_window(size(px(200.0), px(LINE)), open).unwrap();
-    (studio.take_picture(window.into()).glyphs, studio.sign(text, window.into()))
+    let window = studio.cx.open_window(size(px(400.0), px(LINE)), open).unwrap().into();
+    let glyphs = studio.take_picture(window).glyphs;
+    let (quads, scale) =
+        studio.cx.update_window(window, |_, window, _| (window.painted_quads(), window.scale_factor())).unwrap();
+    // Everything behind the text is as high as the line. GPUI paints a border as four quads.
+    let boxes = quads.iter().map(|quad| quad.bounds).filter(|place| place.size.height.as_f32() < LINE * scale);
+    let in_the_middle = |place: &Bounds<ScaledPixels>| (place.top() + place.bottom()).as_f32() == LINE * scale;
+    let sides = |place: Bounds<ScaledPixels>| (place.left().as_f32() / scale, place.right().as_f32() / scale);
+    let mut boxes: Vec<_> = boxes.inspect(|place| assert!(in_the_middle(place), "{place:?}")).map(sides).collect();
+    boxes.dedup();
+    (glyphs, boxes)
+}
+
+/// The font for tests has an emoji that cannot be drawn. Here `?` stands for it.
+#[test]
+fn an_emoji_that_cannot_be_drawn_is_shown_as_a_box() {
+    // The columns where the boxes begin and end. An emoji has two columns.
+    let cases: [(&str, &[(i32, i32)]); 5] = [
+        ("a?b", &[(1, 3)]),
+        ("a??\u{1f600}", &[(1, 3), (3, 5)]),
+        ("?\ta?", &[(0, 2), (5, 7)]),
+        ("\u{5d0}??b", &[(1, 3), (3, 5)]),
+        ("a\u{1f600} b", &[]),
+    ];
+    for (text, expected) in cases {
+        let (_, boxes) = show_line(&text.replace('?', &UNDRAWABLE.to_string()), &mut Studio::new());
+        // The number of the line has four columns.
+        let column = |place: f32| (place / COLUMN).round() as i32 - 4;
+        let columns: Vec<_> = boxes.iter().map(|&(start, end)| (column(start), column(end))).collect();
+        assert_eq!(columns, expected, "{text}");
+        let width = |&(start, end): &(f32, f32)| end - start;
+        assert!(boxes.iter().all(|place| width(place) < 2.0 * COLUMN - 1.0), "there is a gap between two: {boxes:?}");
+    }
+}
+
+/// Some systems have a font for emoji that GPUI cannot draw, and our own lacks the newest ones. If no font has a sign, the font for
+/// code shows a box, which counts as drawn.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_emoji_is_drawn_or_shown_as_a_box() {
+    let mut studio = Studio::with_real_fonts();
+    for text in ["\u{1fae9}", "\u{1fac6}", "\u{1fabe}", "\u{1fadc}", "\u{1fae9}\u{fe0f}", "\u{1faea}", "\u{10ffff}"] {
+        let (glyphs, boxes) = show_line(text, &mut studio);
+        // The first one is the number of the line.
+        assert_eq!(glyphs.len() - 1 + boxes.len(), 1, "{text}: {boxes:?}");
+    }
+    let (_, boxes) = show_line("a \t\u{6f22}\u{1f600}e\u{301}\u{200b}", &mut studio);
+    assert_eq!(boxes, []);
 }
 
 /// Characters that are invisible, combine with others, run from right to left or end a line in some programs.

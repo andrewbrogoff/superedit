@@ -6,6 +6,7 @@
 use crate::backend::Asked;
 use crate::button::{choosable, line_id};
 use crate::document::{explain, name_of};
+use crate::font::with_keycaps;
 use crate::icon::{ARROW_DOWN, ARROW_RIGHT, icon};
 use crate::keys::{
     self, CloseFolder, FilesPanel, HidePanel, LeavePanel, OpenFolder, OpenSelected, SelectAbove, SelectBelow,
@@ -307,7 +308,7 @@ impl Workspace {
                 div()
                     .debug_selector(|| format!("{}:{name}", if has_keyboard { "keyboard" } else { "name" }))
                     .truncate()
-                    .child(name.clone()),
+                    .child(with_keycaps(name.clone())),
             )
             .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                 window.focus(&workspace.tree.focus, cx);

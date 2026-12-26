@@ -28,10 +28,10 @@ const LONGEST: Duration = Duration::from_millis(100);
 fn open(fake: &Fake, state_dir: &Path) -> (HeadlessAppContext, AnyWindowHandle) {
     // Trusts the folder. A release build has no names to click on.
     Screen::open(fake.connect(), state_dir, FOLDER).press("tab").press_button();
-    let platform = gpui_platform::current_platform(true);
-    let mut cx = HeadlessAppContext::with_platform(platform.text_system(), Arc::new(()), || Ok(None));
+    let fonts = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
     cx.update(ui::bind_keys);
-    cx.update(|cx| ui::load_fonts(cx));
+    cx.update(|cx| ui::load_fonts(fonts, cx));
     let connect = fake.connect();
     let window = cx.open_window(size(px(1920.0), px(1200.0)), |window, cx| {
         gpui::AppContext::new(cx, |cx| {

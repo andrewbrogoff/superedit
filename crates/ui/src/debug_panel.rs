@@ -5,7 +5,7 @@
 
 use crate::button::{button, choosable, floating, line_id, sign_button};
 use crate::editor::Editor;
-use crate::font::code_font;
+use crate::font::{code_font, with_keycaps};
 use crate::icon::{ARROW_DOWN, ARROW_RIGHT, Icon, RESUME, STEP_INTO, STEP_OUT, STEP_OVER, icon};
 use crate::keys::{
     self, CloseFolder, Copy, DebugPanel as ShowPanel, HidePanel, LeavePanel, OpenFolder, OpenSelected, Resume,
@@ -365,7 +365,7 @@ impl Workspace {
                     .overflow_hidden()
                     .text_ellipsis_start()
                     .text_color(rgb(theme.faint_text))
-                    .child(place),
+                    .child(with_keycaps(place)),
             )
             .on_click(cx.listener(move |workspace, _, window, cx| {
                 window.focus(&workspace.debug_panel.stack.focus, cx);
