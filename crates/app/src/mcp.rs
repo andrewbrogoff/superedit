@@ -6,6 +6,7 @@
 //! One thread reads the messages, so that a call can be cancelled while others wait. Another one answers the calls in their order.
 //! If it cannot write any more, the program ends, whatever the other thread waits for.
 
+use crate::agent::{Agent, RECHECK};
 use protocol::line::{Line, read_line};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,7 +15,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
-use ui::{is_trusted, real_folder};
+use ui::real_folder;
 
 /// The version of the protocol that we speak. An agent that knows only others ends the connection when it hears this.
 const VERSION: &str = "2025-11-25";
@@ -76,10 +77,17 @@ impl Calls {
     }
 
     /// Waits for a call. `None` if all are answered and no more will come.
-    fn first(&self) -> Option<Id> {
+    fn first(&self, agent: &mut Agent) -> Option<Id> {
         let is_idle = |waiting: &mut Waiting| waiting.ids.is_empty() && !waiting.is_over;
-        let waiting = self.changed.wait_while(self.lock(), is_idle);
-        waiting.expect("no code panics while holding this lock").ids.front().cloned()
+        loop {
+            let waiting = self.changed.wait_timeout_while(self.lock(), RECHECK, is_idle);
+            let (mut waiting, _) = waiting.expect("no code panics while holding this lock");
+            if !is_idle(&mut waiting) {
+                return waiting.ids.front().cloned();
+            }
+            drop(waiting);
+            agent.idle();
+        }
     }
 
     /// Takes out the first call. Returns whether it is still this one, and was not cancelled.
@@ -166,9 +174,10 @@ fn tools() -> Value {
 }
 
 fn answer_calls(calls: &Calls, folder: &Path, state_dir: &Path) -> io::Result<()> {
-    while let Some(id) = calls.first() {
+    let mut agent = Agent::new(folder, state_dir);
+    while let Some(id) = calls.first(&mut agent) {
         // The user can take the trust back at any time.
-        let is_trusted = is_trusted(state_dir, folder);
+        let is_trusted = agent.begin();
         let text = if is_trusted { folder.display().to_string() } else { NOT_TRUSTED.into() };
         if calls.finish(&id) {
             answer(&id, json!({ "content": [{ "type": "text", "text": text }], "isError": !is_trusted }))?;

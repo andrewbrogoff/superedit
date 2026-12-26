@@ -14,7 +14,17 @@ pub fn real_folder(folder: &Path) -> PathBuf {
     // Windows writes real places in a form that tools do not understand. Links are rare there.
     let real = if cfg!(windows) { None } else { folder.canonicalize().ok() };
     // Taking the path apart removes a slash at its end.
-    real.unwrap_or_else(|| folder.components().collect())
+    let path = real.unwrap_or_else(|| folder.components().collect());
+    // A host and a window can spell the same drive differently.
+    #[cfg(windows)]
+    if let Some(std::path::Component::Prefix(prefix)) = path.components().next()
+        && let std::path::Prefix::Disk(drive) = prefix.kind()
+    {
+        let mut normalized = PathBuf::from(format!("{}:", char::from(drive.to_ascii_uppercase())));
+        normalized.extend(path.components().skip(1));
+        return normalized;
+    }
+    path
 }
 
 /// Whether the user trusts this folder, given as [`real_folder`] names it. Whoever is not a window asks here.

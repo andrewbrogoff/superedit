@@ -218,6 +218,10 @@ fn the_folder_can_be_an_argument() {
     fs::write(&project.folder, "a file").unwrap();
     agent.call("file");
     assert_eq!(agent.next(), tool_answer("file", NOT_TRUSTED, true));
+    fs::remove_file(&project.folder).unwrap();
+    fs::create_dir(&project.folder).unwrap();
+    agent.call("replaced");
+    assert_eq!(agent.next(), tool_answer("replaced", NOT_TRUSTED, true));
     assert!(agent.end().is_empty());
 }
 
