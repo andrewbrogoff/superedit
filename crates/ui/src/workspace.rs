@@ -33,7 +33,7 @@ use crate::rename::LastRename;
 use crate::staging::Difference;
 use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
-use crate::terminal_panel::TerminalPanel;
+use crate::terminal_panel::{Ending, TerminalPanel};
 use crate::test_panel::TestPanel;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
@@ -129,7 +129,7 @@ pub struct Workspace {
     /// The tabs to close as soon as they are saved.
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
-    quitting: bool,
+    pub(crate) quitting: bool,
 }
 
 /// Where to go in a document. Whoever names the place may know another text, so it may not be there.
@@ -1014,21 +1014,23 @@ impl Workspace {
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.note_window(window, cx);
         if self.commit.started.is_none() {
-            return self.may_lose_texts(window, cx);
+            return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
         }
         self.stop_closing();
         let detail = "If the window closes now, Git and its hooks are stopped, and there may be no commit.";
         let answers = &["Keep the window open", "Close"];
         self.ask_user("A commit is still running", detail, answers, window, cx, |workspace, answer, window, cx| {
-            if answer == 1 && workspace.may_lose_texts(window, cx) {
-                window.remove_window();
+            match answer {
+                1 => workspace.end(Ending::Window, window, cx),
+                _ => workspace.stop_closing(), // The user may have closed the window again meanwhile.
             }
         });
         false
     }
 
-    /// The same, when nothing else is in the way than texts that are not saved.
-    fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The same, when nothing else is in the way than texts that are not saved. This question is the last one. So nobody can lose a text that
+    /// changes while something else is asked.
+    pub(crate) fn may_lose_texts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let unsaved = self.unsaved(cx);
         if unsaved.is_empty() {
             return true;
@@ -1044,19 +1046,31 @@ impl Workspace {
             _ => format!("Save the changes in {} files?", unsaved.len()),
         };
         let detail = what_is_lost(unsaved.iter().any(|editor| editor.read(cx).document.saving.is_some()));
-        self.ask_user(&question, detail, SAVE_OR_DISCARD, window, cx, |workspace, answer, window, cx| match answer {
-            0 => {
-                workspace.quitting = true;
-                workspace.save_and_quit(window, cx);
-            }
-            1 => {
-                for editor in workspace.unsaved(cx) {
-                    editor.update(cx, |editor, _| editor.document.discard());
+        self.ask_user(
+            &question,
+            detail,
+            SAVE_OR_DISCARD,
+            window,
+            cx,
+            move |workspace, answer, window, cx| match answer {
+                0 => {
+                    workspace.quitting = true;
+                    workspace.save_and_quit(window, cx);
                 }
-                window.remove_window();
-            }
-            _ => workspace.stop_closing(),
-        });
+                1 if workspace.unsaved(cx).iter().all(|editor| unsaved.contains(editor)) => {
+                    for editor in unsaved {
+                        editor.update(cx, |editor, _| editor.document.discard());
+                    }
+                    window.remove_window();
+                }
+                // Another text is only here by now, because its file has gone. The question was not about that one.
+                1 => {
+                    workspace.quitting = true;
+                    workspace.may_lose_texts(window, cx);
+                }
+                _ => workspace.stop_closing(),
+            },
+        );
         false
     }
 
@@ -1083,6 +1097,14 @@ impl Workspace {
     pub(crate) fn stop_closing(&mut self) {
         self.closing.clear();
         self.quitting = false;
+        self.terminals.check = None;
+    }
+
+    /// What the user types in a terminal can start a program, and the backend may not have seen it when it was asked. So it ends the wish to
+    /// close this terminal, by its tab or with the window, also while the window waits for a save.
+    pub(crate) fn keep_terminal(&mut self, id: u64) {
+        self.quitting = false;
+        self.terminals.check.take_if(|(ending, _)| [Ending::Window, Ending::Tab(id)].contains(ending));
     }
 }
 

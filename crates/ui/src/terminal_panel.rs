@@ -4,6 +4,7 @@
 //! starts only when the user asks for one, so after the end of the backend each tab waits for that.
 
 mod drawing;
+mod ending;
 mod typing;
 
 use crate::backend::Asked;
@@ -22,6 +23,8 @@ use gpui::{
 };
 use protocol::{Failure, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::path::Path;
+
+pub(crate) use ending::Ending;
 
 const MOST_TABS: usize = 8;
 
@@ -56,6 +59,8 @@ pub(crate) struct TerminalPanel {
     colours: Option<Colours>,
     /// How many UTF-16 units an input method has not committed yet.
     composing: usize,
+    /// The question to the backend what still runs, before something closes.
+    pub check: Option<(Ending, Task<()>)>,
 }
 
 struct Tab {
@@ -121,6 +126,7 @@ impl TerminalPanel {
             size: TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 22 },
             colours: None,
             composing: 0,
+            check: None,
         }
     }
 
@@ -214,16 +220,24 @@ impl Workspace {
         }
     }
 
-    fn close_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.terminals.tabs.iter().position(|tab| tab.id == id) else { return };
         self.tell_terminal(id, TerminalAction::Stop);
+        let has_keyboard = self.terminals.around.contains_focused(window, cx);
         self.terminals.tabs.remove(index);
-        let count = self.terminals.tabs.len();
-        if count == 0 {
-            return self.hide_terminals(window, cx);
+        let (count, active) = (self.terminals.tabs.len(), self.terminals.active);
+        let next = if index < active { active - 1 } else { active.min(count.saturating_sub(1)) };
+        match (count, has_keyboard) {
+            (0, true) => self.hide_terminals(window, cx),
+            (_, true) => self.show_terminal(next, window, cx),
+            // The user has gone on while the backend was asked. What they type now is for something else.
+            _ => {
+                self.terminals.active = next;
+                self.terminals.is_shown &= count > 0;
+                self.terminals.tabs.get(next).map(|tab| tab.terminal.picture()); // An old one, see `show_terminal`.
+                cx.notify();
+            }
         }
-        let active = self.terminals.active;
-        self.show_terminal(if index < active { active - 1 } else { active.min(count - 1) }, window, cx);
     }
 
     /// Goes some tabs to the right, and on from the first one after the last.
@@ -309,7 +323,7 @@ impl Workspace {
         };
         let starting = is_starting.then(|| {
             let stop = button("stop starting", "Stop", cx)
-                .on_click(cx.listener(move |workspace, _, window, cx| workspace.close_terminal(id, window, cx)));
+                .on_click(cx.listener(move |workspace, _, window, cx| workspace.end(Ending::Tab(id), window, cx)));
             // It lies above the picture. If it took room from it, the shell would get another size as soon as it runs.
             note("The shell is starting…".into()).absolute().top_0().child(stop)
         });
@@ -352,7 +366,7 @@ impl Workspace {
             .on_action(cx.listener(|workspace, _: &HidePanel, window, cx| workspace.hide_terminals(window, cx)))
             .on_action(cx.listener(|workspace, _: &NextTab, window, cx| workspace.turn_terminals(1, window, cx)))
             .on_action(cx.listener(move |workspace, _: &CloseTerminal, window, cx| {
-                workspace.close_terminal(id, window, cx);
+                workspace.end(Ending::Tab(id), window, cx);
             }))
             .on_action(cx.listener(|workspace, _: &PreviousTab, window, cx| {
                 workspace.turn_terminals(workspace.terminals.tabs.len() - 1, window, cx);
@@ -408,7 +422,10 @@ impl Workspace {
             .px_1()
             .rounded_sm()
             .text_color(rgb(theme.faint_text))
-            .on_click(cx.listener(move |workspace, _, window, cx| workspace.close_terminal(id, window, cx)));
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                cx.stop_propagation(); // Or the click would show the tab first.
+                workspace.end(Ending::Tab(id), window, cx);
+            }));
         choosable(div().id(("terminal tab", id)), is_active, cx)
             .debug_selector(|| format!("terminal {}:{name}", if is_active { "front" } else { "behind" }))
             .role(Role::Tab)

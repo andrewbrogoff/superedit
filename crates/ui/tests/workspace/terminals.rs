@@ -21,7 +21,7 @@ const TEXT: &str = "text";
 /// Longer than this only takes something that hangs.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-fn started() -> Result<Response, Failure> {
+pub fn started() -> Result<Response, Failure> {
     Ok(Response::TerminalStarted { shell: "/usr/bin/bash".into(), left_out: None })
 }
 
@@ -52,10 +52,12 @@ impl Story {
 
     /// Somebody types `ls` in a terminal, and meanwhile a hook has stopped their commit.
     fn with_waiting_message() -> (Self, u64) {
-        let staged = FileStatus { path: path("a"), staged: Some(ChangeKind::Modified), unstaged: None };
-        let fake = Fake::with_files(&[("a", TEXT)]);
+        let staged = FileStatus { path: path("main.py"), staged: Some(ChangeKind::Modified), unstaged: None };
+        let fake = Fake::with_files(&[("main.py", TEXT)]);
         fake.state().repo = Some(Repo { files: vec![staged], ..Repo::default() });
         let mut screen = fake.open(&empty_folder("terminals"));
+        screen.double_click("tree:main.py");
+        fake.work(&mut screen);
         screen.press("alt-7");
         let mut story = Self { fake, screen, printed: HashMap::new() };
         let id = story.answer(started());
@@ -76,6 +78,12 @@ impl Story {
         self.fake.respond(id, result);
         self.screen.cx.run_until_parked();
         id
+    }
+
+    /// Closes a tab in which only the shell runs.
+    fn close(&mut self, name: &str) {
+        self.screen.click(&format!("button:Close {name}"));
+        self.fake.work(&mut self.screen);
     }
 
     fn say(&mut self, event: Event) {
@@ -208,22 +216,23 @@ fn each_tab_has_its_own_shell_and_name() {
     story.screen.press("ctrl-shift-tab ctrl-shift-tab").type_text("3").click("terminal behind:bash 2").type_text("2");
     assert_eq!([first, second, third].map(|id| story.typed(id)), ["1", "22", "33"]);
 
-    story.screen.click("button:Close bash 2");
+    story.close("bash 2");
     assert!(!story.sees("terminal behind:bash 2") && story.sees("terminal front:bash 3"));
     assert!(story.fake.told(second).contains(&TerminalAction::Stop));
-    story.screen.click("button:Close bash").type_text("3");
+    story.close("bash");
+    story.screen.type_text("3");
     assert_eq!(story.typed(third), "333", "the tab in front stays there");
     story.screen.click("button:New terminal");
     story.answer(started());
     assert!(story.sees("terminal front:bash"), "the name is free again");
-    story.screen.click("button:Close bash");
+    story.close("bash");
     assert!(story.sees("terminal front:bash 3"), "the one beside it comes to the front");
-    story.screen.click("button:Close bash 3");
+    story.close("bash 3");
     assert!(!story.sees("lower panel"));
     story.screen.type_text("1").shows("1text");
 }
 
-/// Closing the first of three tabs, and then the one in the middle, which is in front.
+/// Closing the first of three tabs, and then the one in the middle, which is in front. At last one that is two to the left.
 #[test]
 fn the_tab_in_front_stays_there_until_it_is_closed() {
     let (mut story, _) = Story::with_shell();
@@ -231,13 +240,21 @@ fn the_tab_in_front_stays_there_until_it_is_closed() {
         story.screen.click("button:New terminal");
         story.answer(started())
     });
-    story.screen.press("ctrl-shift-tab").click("button:Close bash").type_text("2");
+    story.screen.press("ctrl-shift-tab");
+    story.close("bash");
+    story.screen.type_text("2");
     assert!(story.sees("terminal front:bash 2") && story.sees("terminal behind:bash 3"));
     story.screen.click("button:New terminal");
     story.answer(started());
-    story.screen.press("ctrl-tab ctrl-tab").click("button:Close bash 3").type_text("4");
+    story.screen.press("ctrl-tab ctrl-tab");
+    story.close("bash 3");
+    story.screen.type_text("4");
     assert!(story.sees("terminal front:bash") && story.sees("terminal behind:bash 2"));
     assert_eq!(others.map(|id| story.typed(id)), ["2", ""]);
+    story.screen.click("button:New terminal");
+    story.answer(started());
+    story.close("bash 2");
+    assert!(story.sees("terminal front:bash 3") && story.sees("terminal behind:bash"));
 }
 
 #[test]
@@ -531,8 +548,13 @@ fn a_key_closes_the_terminal_and_not_the_document() {
         screen.wait(600);
         assert!(screen.sees("tooltip:Close bash"), "while another tab is in front");
         screen.press_exactly(close);
+        fake.work(&mut screen);
         assert!(screen.sees("terminal front:bash"));
+        fake.state().programs = vec![(id, "node".into())];
         screen.press_exactly(close);
+        fake.work(&mut screen);
+        assert!(screen.sees("question:End node in bash?"));
+        screen.click("button:End");
         assert!(!screen.sees("lower panel") && screen.sees("front:a"));
         assert_eq!(fake.told(id).last(), Some(&TerminalAction::Stop));
         assert!(!fake.told(id).iter().any(|action| matches!(action, TerminalAction::Input(_))));
@@ -551,7 +573,7 @@ fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types()
     story.answer(started());
     story.screen.press("ctrl-tab").click("terminal behind:bash 2");
     assert!(!story.sees("output") && story.sees("terminal front:bash 2"));
-    story.screen.click("button:Close bash 2");
+    story.close("bash 2");
     assert!(!story.sees("output") && story.sees("terminal front:bash"));
     story.screen.press("alt-1");
     assert!(story.sees("output says:a hook says no") && !story.sees("terminal"));
@@ -589,6 +611,18 @@ fn a_waiting_message_is_seen_before_another_panel() {
         assert!(!story.sees("output") && story.sees(panel), "the message had the keyboard: {key}");
         assert_eq!(story.typed(id), "ls");
     }
+}
+
+/// The panel opens by itself then, but behind the message.
+#[test]
+fn a_program_that_starts_does_not_hide_a_waiting_message() {
+    let (mut story, id) = Story::with_waiting_message();
+    story.screen.click("button:Debug").type_text("x");
+    assert_eq!(story.fake.debugging().len(), 1, "it has started");
+    assert!(story.sees("output says:a hook says no") && !story.sees("terminal") && !story.sees("printout"));
+    story.screen.press("alt-5");
+    assert!(!story.sees("output") && story.sees("printout"));
+    assert_eq!(story.typed(id), "ls");
 }
 
 /// The text of a composition is not for the program until the user has chosen.
