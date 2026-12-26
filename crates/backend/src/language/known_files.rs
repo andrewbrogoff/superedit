@@ -66,7 +66,7 @@ impl KnownFiles {
                 } else if let Some(state) = state_of(&path) {
                     bytes += path.as_os_str().len();
                     if agent && (files.len() == crate::walk::MOST_FILES || bytes > crate::walk::MOST_BYTES) {
-                        return Err("Too many files. Open a smaller folder.".into());
+                        return Err("Too many files. Ask the user to open a smaller folder.".into());
                     }
                     files.insert(path, Known { state, stamp: None });
                 }

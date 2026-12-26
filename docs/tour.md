@@ -126,9 +126,12 @@ Diagnostics can quote source text, including secrets, and the host may send them
    `folder` names the folder. Only `problems` needs one of four file locks shared by all this user's agent processes.
 3. `connect_for` starts a private backend with the window's environment choices and no local history.
    [`ReadSource`](../crates/backend/src/agent.rs) checks the relative path, the working copy and Git's ignore rules.
+   A missing file and an ignored one get the same refusal. Tracked files still count if they match an ignore rule.
    It accepts whole UTF-8 sources up to 8 MiB. The agent sends that saved text as a `Sync` and waits for each language server.
    Before passing it on, [`Server`](../crates/backend/src/language/server.rs) checks the folder for changes the watcher
-   has yet to report, including edits to imports. A server's own reports join the ones requested only for this version.
+   has yet to report, including edits to imports. The same check runs on every retry. If nothing changed, the server
+   can finish the previous check. If it was interrupted, the agent still sees problems already reported for this version,
+   with a note that the check was incomplete.
    Rust compiler errors often arrive later without a version, so the answer advises running `cargo check`.
    ZLS 0.17.1 gives no version at all, so Zig is reported as unchecked.
 4. The backend reads the file again. A different stamp gets one retry. A refused file leaves the servers running.

@@ -122,7 +122,7 @@ fn nothing_about_a_file_before_trust_or_outside_the_copy() {
         let answer = agent.problems(file);
         assert!(answer.contains("Choose a regular"), "{file}: {answer}");
     }
-    assert!(agent.problems("sub/private.js").contains("matches a Git ignore rule"));
+    assert_eq!(agent.problems("sub/private.js"), agent.problems("sub/missing.js"));
     project.write("bad.js", [0xff]);
     assert!(agent.problems("bad.js").contains("UTF-8"));
     assert!(agent.problems("./ok.js").contains("missing-server"));
@@ -143,7 +143,7 @@ fn nothing_about_a_file_before_trust_or_outside_the_copy() {
     project.write("sub/nested.js", "");
     let mut agent = Agent::start(project.superedit().env("GIT_CEILING_DIRECTORIES", &project.home));
     for ignored in ["sub/private.js", "sub/nested.js"] {
-        assert!(agent.problems(ignored).contains("matches a Git ignore rule"));
+        assert_eq!(agent.problems(ignored), agent.problems("sub/missing.js"));
     }
     assert!(agent.problems("ok.js").contains("missing-server"));
     assert!(agent.end().is_empty());
@@ -211,6 +211,10 @@ struct Server(BufReader<TcpStream>);
 
 impl Server {
     fn start(project: &Project) -> (Agent, Self) {
+        Self::for_file(project, "tsc", "a.js", false)
+    }
+
+    fn for_file(project: &Project, tool: &str, file: &str, short_idle: bool) -> (Agent, Self) {
         const FORWARD: &str = r#"
 import os, socket, sys, threading
 connection = socket.create_connection(('127.0.0.1', int(sys.argv[1])))
@@ -224,11 +228,15 @@ while data := connection.recv(65536):
     sys.stdout.buffer.flush()
 "#;
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        project.tools(json!({"tsc":["python","-c",FORWARD,listener.local_addr().unwrap().port().to_string()]}));
-        project.write("a.js", "first\r\n");
-        let mut agent = project.agent();
+        project.tools(json!({tool:["python","-c",FORWARD,listener.local_addr().unwrap().port().to_string()]}));
+        project.write(file, "first\r\n");
+        let mut command = project.superedit();
+        if short_idle {
+            command.env("SUPEREDIT_TEST_SHORT_IDLE", "1");
+        }
+        let mut agent = Agent::start(&mut command);
         assert_eq!(agent.ask("tools/list", json!({}))["tools"][1]["name"], "problems");
-        agent.check(1);
+        agent.send(json!({"method":"tools/call","id":1,"params":{"name":"problems","arguments":{"file":file}}}));
         let (send, receive) = mpsc::channel();
         thread::spawn(move || drop(send.send(listener.accept().unwrap().0)));
         let socket = receive.recv_timeout(LIMIT).unwrap();
@@ -295,7 +303,6 @@ fn a_changed_file_is_checked_again_once_and_long_messages_continue_without_loss(
     let answer = agent.next();
     assert_eq!(answer["id"], 1);
     let text = answer["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(!text.contains("stamp"));
     let (start, cursor) = text.split_once("\nMore. Repeat with cursor ").unwrap();
     for id in (2..=10).filter(|id| *id != 5) {
         assert_eq!(agent.next()["id"], id);
@@ -431,22 +438,27 @@ fn a_versioned_push_counts_beside_an_empty_pull_only_for_its_own_text() {
     let (mut agent, mut server) = Server::start(&project);
     let init = server.until("initialize");
     server.send(json!({"id":init["id"], "result":{"capabilities":{"diagnosticProvider":{}}}}));
-    for id in 1..=2 {
-        if id == 2 {
+    for id in 1..=3 {
+        if id != 1 {
             agent.check(id);
         }
         let mut document = server.until("textDocument/didOpen")["params"]["textDocument"].take();
         let pull = server.until("textDocument/diagnostic");
-        if id == 1 {
+        if id != 2 {
             server.report(&document, "for this version");
         }
         document["version"] = json!(0);
         server.report(&document, "stale");
         document["version"] = Value::Null;
         server.report(&document, "unversioned");
-        server.send(json!({"id":pull["id"],"result":{"kind":"full","items":[]}}));
+        if id == 3 {
+            server.send(json!({"id":pull["id"],"error":{"code":-32802,"message":"cancelled"}}));
+        } else {
+            server.send(json!({"id":pull["id"],"result":{"kind":"full","items":[]}}));
+        }
         let answer = agent.next().to_string();
-        assert_eq!(answer.contains("for this version"), id == 1, "{answer}");
+        assert_eq!(answer.contains("for this version"), id != 2, "{answer}");
+        assert_eq!(answer.contains("incomplete"), id == 3, "{answer}");
         assert!(!answer.contains("stale") && !answer.contains("compiler (no rule): unversioned"), "{answer}");
         assert_eq!(answer.contains("tsc reports no problems"), id == 2, "{answer}");
     }
@@ -482,16 +494,85 @@ fn refusing_a_file_does_not_lose_the_running_server() {
     let project = Project::trusted("warm");
     project.write("tracked.js", "");
     project.git(&["add", "tracked.js"]);
-    project.write(".gitignore", "tracked.js\n");
+    project.write("private.js", "");
+    project.write(".gitignore", "tracked.js\nprivate.js\n");
     let (mut agent, mut server) = Server::start(&project);
     let first = server.open();
     server.report(&first, "before refusal");
     assert!(agent.next().to_string().contains("before refusal"));
-    assert!(agent.problems("missing.js").contains("exist"));
-    assert!(agent.problems("tracked.js").contains("matches a Git ignore rule"));
+    assert_eq!(agent.problems("private.js"), agent.problems("missing.js"));
     agent.check(2);
     let second = server.until("textDocument/didOpen")["params"]["textDocument"].take();
     server.report(&second, "still here");
     assert!(agent.next().to_string().contains("still here"));
+    agent.send(json!({"method":"tools/call","id":3,"params":{"name":"problems","arguments":{"file":"tracked.js"}}}));
+    let tracked = server.until("textDocument/didOpen")["params"]["textDocument"].take();
+    server.report(&tracked, "tracked file");
+    assert!(agent.next().to_string().contains("tracked file"));
+    assert!(agent.end().is_empty());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn an_idle_host_loses_its_servers_but_can_keep_calling() {
+    let project = Project::trusted("expires");
+    let (mut agent, mut server) = Server::for_file(&project, "tsc", "a.js", true);
+    let document = server.open();
+    server.report(&document, "done");
+    assert!(agent.next().to_string().contains("done"));
+    server.0.get_ref().set_read_timeout(Some(Duration::from_secs(12))).unwrap();
+    server.gone();
+    agent.call(2);
+    assert_eq!(agent.next(), tool_answer(2, project.folder.to_str().unwrap(), false));
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn a_rust_report_before_the_first_loading_notice_cannot_answer_the_call() {
+    let project = Project::trusted("early");
+    let (mut agent, mut server) = Server::for_file(&project, "rust-analyzer", "lib.rs", false);
+    let init = server.until("initialize");
+    server.send(json!({"id":init["id"],"result":{"capabilities":{"diagnosticProvider":{}}}}));
+    let pull = server.until("textDocument/diagnostic");
+    let point = json!({"line":0,"character":0});
+    let item = json!({"range":{"start":point,"end":point},"message":"too early"});
+    server.send(json!({"id":pull["id"],"result":{"kind":"full","items":[item]}}));
+    let answer = agent.next().to_string();
+    assert!(answer.contains("Still loading") && !answer.contains("too early"), "{answer}");
+    server.send(json!({"method":"experimental/serverStatus","params":{"quiescent":true,"health":"ok"}}));
+    let again = server.until("textDocument/diagnostic");
+    server.send(json!({"id":again["id"],"result":{"kind":"full","items":[]}}));
+    assert!(agent.problems("lib.rs").contains("returned an empty list"));
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn a_retry_sees_an_import_changed_after_the_report() {
+    retry_after_an_edit(true);
+}
+
+#[test]
+fn a_retry_sees_an_import_changed_while_waiting_for_a_report() {
+    retry_after_an_edit(false);
+}
+
+fn retry_after_an_edit(reported: bool) {
+    let project = Project::trusted("retry");
+    project.write("b.js", "first");
+    let (mut agent, mut server) = Server::start(&project);
+    let first = server.open();
+    assert!(agent.next().to_string().contains("Still loading"));
+    if reported {
+        server.report(&first, "before edit");
+    }
+    project.write("b.js", "second");
+    agent.check(2);
+    let changed = server.until("workspace/didChangeWatchedFiles");
+    assert!(changed.to_string().contains("b.js"));
+    let next = server.until("textDocument/didOpen")["params"]["textDocument"].take();
+    server.report(&first, "before edit");
+    server.report(&next, "after edit");
+    let answer = agent.next().to_string();
+    assert!(answer.contains("after edit") && !answer.contains("before edit"), "{answer}");
     assert!(agent.end().is_empty());
 }

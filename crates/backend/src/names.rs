@@ -67,12 +67,14 @@ pub fn source(root: &Path, path: &Path) -> io::Result<std::fs::File> {
     }
     #[cfg(windows)]
     {
-        let file = Place::open(&place.path)?;
-        let info = file.GetFileInformationByHandle().map_err(io::Error::other)?;
-        if info.nNumberOfLinks != 1 || !path.symlink_metadata()?.is_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let flags = co::FILE_FLAG::OPEN_REPARSE_POINT.raw();
+        let file = std::fs::File::options().read(true).custom_flags(flags).open(&place.path)?;
+        let info = winapi_util::file::information(&file)?;
+        if info.number_of_links() != 1 || !file.metadata()?.is_file() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        std::fs::File::open(path)
+        Ok(file)
     }
 }
 

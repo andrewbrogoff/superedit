@@ -575,6 +575,7 @@ dependencies = [
  "serde_json",
  "text",
  "win32job",
+ "winapi-util",
  "winsafe",
 ]
 

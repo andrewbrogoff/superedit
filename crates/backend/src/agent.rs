@@ -15,10 +15,10 @@ pub struct Copy(OnceLock<Option<[Handle; 2]>>);
 impl Copy {
     pub fn read(&self, root: &Path, path: &str) -> Result<Response, Failure> {
         let file = Path::new(path);
+        // An agent must not learn whether an ignored path exists.
         let refused = || {
             Failure::Unsupported(
-                "Choose a regular source file that exists in this folder, without links or another working copy."
-                    .into(),
+                "Choose a regular source file in this copy that exists, has no links and is not ignored.".into(),
             )
         };
         check(root, file).map_err(|_| refused())?;
@@ -28,16 +28,14 @@ impl Copy {
         };
         let identity = match repo {
             Some(repo) => {
-                let [top, git] = repo.source_copy(file)?;
+                let [top, git] = repo.source_copy(file)?.ok_or_else(refused)?;
                 let open = |path| Handle::from_path(path).map_err(|_| Failure::Stale);
                 Some([open(top)?, open(git)?])
             }
             None => {
                 // Even outside Git, honour .gitignore as the file picker does.
                 if ignored(root, file).map_err(|_| refused())? {
-                    return Err(Failure::Unsupported(
-                        "This file matches a Git ignore rule. Choose another file.".into(),
-                    ));
+                    return Err(refused());
                 }
                 None
             }

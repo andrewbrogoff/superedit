@@ -110,14 +110,14 @@ impl Repo {
         first_line(&self.git(&["rev-parse", "--absolute-git-dir"], b"")?).map(PathBuf::from)
     }
 
-    /// Identifies the working copy for an agent and refuses files that match its ignore rules.
-    pub fn source_copy(&self, path: &Path) -> Result<[PathBuf; 2], Failure> {
+    /// Identifies the working copy for an agent. An ignored file gives no answer.
+    pub fn source_copy(&self, path: &Path) -> Result<Option<[PathBuf; 2]>, Failure> {
         let relative = path.strip_prefix(&self.root).map_err(|_| Failure::Stale)?;
         let mut command = git(&self.root);
-        command.args(["check-ignore", "--no-index", "-q", "--"]).arg(relative);
+        command.args(["check-ignore", "-q", "--"]).arg(relative);
         match command.output().map_err(not_started)?.status.code() {
-            Some(1) => Ok([self.root.clone(), self.git_folder()?]),
-            Some(0) => Err(Failure::Unsupported("This file matches a Git ignore rule. Choose another file.".into())),
+            Some(1) => Ok(Some([self.root.clone(), self.git_folder()?])),
+            Some(0) => Ok(None),
             _ => Err(Failure::Failed("Cannot check Git's ignore rules. Check the working copy.".into())),
         }
     }

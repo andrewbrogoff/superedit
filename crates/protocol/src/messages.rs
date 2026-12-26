@@ -381,7 +381,7 @@ pub enum Event {
         /// The problems.
         items: Vec<Diagnostic>,
     },
-    /// A server gave an agent no answer about a known version of this document.
+    /// A server could not finish checking this document for an agent.
     Unchecked {
         /// Which server.
         tool: String,
@@ -389,6 +389,8 @@ pub enum Event {
         path: String,
         /// Which snapshot was waiting.
         version: u64,
+        /// Problems already published for this version before the request failed.
+        items: Vec<Diagnostic>,
     },
     /// An outside tool started, stopped or could not be found. This also comes after each recording of the `local history`: `Ready` if it
     /// worked, and otherwise why not.

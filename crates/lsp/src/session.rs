@@ -271,6 +271,23 @@ impl Session {
 /// Calls from the backend.
 impl Session {
     fn sync(&mut self, snapshot: Snapshot) {
+        // An agent retries while a server loads. Reuse the pending check only if no files changed since.
+        if self.agent
+            && let Some(address) = address::from_path(&snapshot.path, HERE)
+            && let Some(document) = self.documents.get_mut(&address)
+        {
+            if self.edited == self.clock && document.text == snapshot.text {
+                document.version = snapshot.version;
+                if document.reported.is_some() {
+                    document.reported = Some(snapshot.version);
+                    self.change_problems(&address, |_| {});
+                } else if self.reports_when_asked && !document.asked {
+                    self.ask_for_problems(address);
+                }
+                return;
+            }
+            self.close(&snapshot.path);
+        }
         let Some(address) = self.note_change(&snapshot.path) else { return };
         self.edited = self.clock; // Also for a new document: its first text can have changes that were not saved.
         self.texts += 1;
@@ -501,7 +518,7 @@ impl Session {
                     // A build may finish long after its text has changed. Only join pushes for this exact version.
                     if published.version != Some(document.number) {
                         if !self.reports_when_asked && published.version.is_none() {
-                            self.unchecked(document);
+                            self.unchecked(&address, document);
                         }
                         return Ok(());
                     }
@@ -878,7 +895,7 @@ impl Session {
             }
             self.change_problems(&address, |problems| problems.asked = found);
         } else if self.agent && !ask_again && !loading {
-            self.unchecked(&self.documents[&address]);
+            self.unchecked(&address, &self.documents[&address]);
         }
         if ask_again {
             self.ask_for_problems(address);
@@ -886,10 +903,11 @@ impl Session {
         Ok(())
     }
 
-    fn unchecked(&self, document: &Document) {
+    fn unchecked(&self, address: &str, document: &Document) {
         let tool = self.server.name().into();
         let (path, version) = (document.path.clone(), document.version);
-        self.tell(ToUi::Event(Event::Unchecked { tool, path, version }));
+        let items = self.problems.get(address).map(|problems| problems.sent.clone()).unwrap_or_default();
+        self.tell(ToUi::Event(Event::Unchecked { tool, path, version, items }));
     }
 
     /// Shows what a server that is not asked has said last, if it was about a text that is the same as the newest one.

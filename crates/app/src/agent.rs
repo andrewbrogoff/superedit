@@ -1,4 +1,5 @@
-//! The private backend of one agent. Keep its slot until even the tools of a dead backend have been stopped.
+//! Answers MCP calls about saved code through an agent's own backend, separate from unsaved tabs in the window.
+//! Each call checks trust and the working copy. A slow server can keep loading between calls, until the agent goes idle.
 
 use crate::{connection, finish_cleanup};
 use futures::channel::mpsc::TryRecvError;
@@ -16,6 +17,8 @@ use ui::{Link, chosen_environments, is_trusted};
 
 /// Notice revoked trust promptly without reading the settings on every server message.
 pub const RECHECK: Duration = Duration::from_secs(2);
+/// Leave time for a cold project to load and still reply before a host with a one-minute timeout gives up.
+const PATIENCE: Duration = Duration::from_secs(30);
 /// Keep servers warm across a short break, but return the slot if the host forgets to disconnect.
 const IDLE: Duration = Duration::from_secs(600);
 
@@ -27,9 +30,6 @@ pub struct Agent<'a> {
     last_call: Instant,
     backend: Option<Backend>,
 }
-
-/// Leave time for a cold project to load and still reply before a host with a one-minute timeout gives up.
-const PATIENCE: Duration = Duration::from_secs(30);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,14 +46,20 @@ struct Backend {
     open: Option<(String, Stamp)>,
     /// The number of the read that supplied this text. A late report cannot match a later check.
     version: u64,
-    /// Each expected server gives either the problems of this version or the reason it could not check.
-    reports: BTreeMap<String, Result<Vec<Diagnostic>, String>>,
+    /// What each server has reported for this version, including incomplete checks.
+    reports: BTreeMap<String, Report>,
     /// Trouble with the watcher or an environment can affect several calls.
     warnings: BTreeMap<String, String>,
     /// Only the last report can be continued. Another check may have different results for the same text.
     more: Option<Pages>,
     link: Link,
     _slot: File,
+}
+
+#[derive(Default)]
+struct Report {
+    items: Vec<Diagnostic>,
+    incomplete: Option<String>,
 }
 
 impl Drop for Backend {
@@ -83,7 +89,12 @@ impl<'a> Agent<'a> {
     }
 
     pub fn idle(&mut self) {
-        if self.backend.is_some() && (self.last_call.elapsed() >= IDLE || !self.trusted()) {
+        let limit = if cfg!(debug_assertions) && std::env::var_os("SUPEREDIT_TEST_SHORT_IDLE").is_some() {
+            Duration::from_secs(1)
+        } else {
+            IDLE
+        };
+        if self.backend.is_some() && (self.last_call.elapsed() >= limit || !self.trusted()) {
             self.backend = None;
         }
         if let Some(backend) = &mut self.backend {
@@ -198,12 +209,14 @@ impl Backend {
         for _ in 0..2 {
             if self.open.as_ref().is_none_or(|(old, saved)| old != &path || *saved != stamp) {
                 self.close();
-                self.version = self.next;
                 self.open = Some((path.clone(), stamp));
-                let snapshot = Snapshot { path: path.clone(), text, version: self.version };
-                keep()?;
-                self.link.outbox.push(ToBackend::Sync(snapshot));
             }
+            // Even a retry of the same saved text must check whether an import changed.
+            self.reports.clear();
+            self.version = self.next;
+            let snapshot = Snapshot { path: path.clone(), text, version: self.version };
+            keep()?;
+            self.link.outbox.push(ToBackend::Sync(snapshot));
             self.wait_for_reports(&path, until, keep)?;
             let (now, saved) = self.read(&path, keep)?;
             if saved == stamp {
@@ -289,29 +302,30 @@ impl Backend {
         let here = |path: &str| self.open.as_ref().is_some_and(|(open, _)| open == path);
         match event {
             Event::Diagnostics { tool, path, version, items } if here(&path) && version == Some(self.version) => {
-                self.reports.insert(tool, Ok(items));
+                self.reports.insert(tool, Report { items, incomplete: None });
             }
-            Event::Unchecked { tool, path, version } if here(&path) && version == self.version => {
+            Event::Unchecked { tool, path, version, items } if here(&path) && version == self.version => {
                 let reason = if tool == "zls" {
                     "ZLS did not identify the text it checked. Check the saved file with Zig."
                 } else {
-                    "No report for this version. Check the file in superedit."
+                    "The server did not finish the check. Ask again."
                 };
-                self.reports.insert(tool, Err(reason.into()));
+                self.reports.insert(tool, Report { items, incomplete: Some(reason.into()) });
             }
             Event::Tool { name, state } => {
                 let reason = match &state {
                     ToolState::Missing { hint } => Some(hint.clone()),
-                    ToolState::Stopped { last_error } => Some(format!("stopped. Try again. {last_error}")),
+                    ToolState::Stopped { last_error } => Some(format!("The server stopped. {last_error}")),
                     _ => None,
                 };
+                // These concern the environment or the whole folder. They do not answer for a server.
                 if matches!(name.as_str(), "Rust" | "Zig" | "file watcher") {
                     self.warnings.remove(&name);
                     if let Some(reason) = reason {
                         self.warnings.insert(name, reason);
                     }
                 } else if let Some(reason) = reason {
-                    self.reports.insert(name, Err(reason));
+                    self.reports.entry(name).or_default().incomplete = Some(reason);
                 } else if state == ToolState::Starting {
                     self.reports.remove(&name);
                 }
@@ -335,34 +349,41 @@ impl Backend {
             }
         }
         for &tool in language_servers(file) {
-            match self.reports.get(tool) {
-                None => writeln!(answer, "{tool} unchecked. Still loading, ask again.").unwrap(),
-                Some(Err(reason)) => writeln!(answer, "{tool} unchecked. {reason}").unwrap(),
-                Some(Ok(items)) if items.is_empty() => match tool {
+            let Some(Report { items, incomplete }) = self.reports.get(tool) else {
+                writeln!(answer, "{tool} unchecked. Still loading, ask again.").unwrap();
+                continue;
+            };
+            if let Some(reason) = incomplete {
+                let state = if items.is_empty() { "unchecked" } else { "incomplete" };
+                writeln!(answer, "{tool} {state}. {reason}").unwrap();
+            } else if items.is_empty() {
+                match tool {
                     "rust-analyzer" => write!(answer, "{tool} returned an empty list. ").unwrap(),
-                    "clangd" | "zls" => {
-                        writeln!(answer, "{tool} reports no problems so far, but more may follow.").unwrap()
-                    }
+                    "clangd" => writeln!(
+                        answer,
+                        "{tool} reports no problems so far, but more may follow. Ask again to confirm."
+                    )
+                    .unwrap(),
                     _ => writeln!(answer, "{tool} reports no problems.").unwrap(),
-                },
-                Some(Ok(items)) => {
-                    writeln!(answer, "{tool} (line and UTF-16 column from 1, end excluded)").unwrap();
-                    for item in items {
-                        let (a, b) = (item.start, item.end);
-                        writeln!(
-                            answer,
-                            "{}:{}-{}:{} {:?} {} {}: {}",
-                            u64::from(a.line) + 1,
-                            u64::from(a.utf16) + 1,
-                            u64::from(b.line) + 1,
-                            u64::from(b.utf16) + 1,
-                            item.severity,
-                            item.source,
-                            item.code.as_deref().unwrap_or("(no rule)"),
-                            item.message
-                        )
-                        .unwrap();
-                    }
+                }
+            }
+            if !items.is_empty() {
+                writeln!(answer, "{tool} (line and UTF-16 column from 1, end excluded)").unwrap();
+                for item in items {
+                    let (a, b) = (item.start, item.end);
+                    writeln!(
+                        answer,
+                        "{}:{}-{}:{} {:?} {} {}: {}",
+                        u64::from(a.line) + 1,
+                        u64::from(a.utf16) + 1,
+                        u64::from(b.line) + 1,
+                        u64::from(b.utf16) + 1,
+                        item.severity,
+                        item.source,
+                        item.code.as_deref().unwrap_or("(no rule)"),
+                        item.message
+                    )
+                    .unwrap();
                 }
             }
         }
