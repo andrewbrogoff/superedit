@@ -44,8 +44,8 @@ pub(crate) fn normalize(mut selections: Vec<Selection>) -> Vec<Selection> {
 /// Works out where selections end up after some edits. Both lists must be sorted.
 ///
 /// A place touching the end of an edit moves behind the inserted text. But what is inserted right behind selected text becomes selected
-/// only if `grows` says so, because the next letter would replace it too. A place inside replaced text keeps its distance from the start of the edit, as
-/// far as the new text reaches, so reloading a whole file leaves the caret about where it was.
+/// only if `grows` says so, because the next letter would replace it too. A place inside replaced text keeps its distance from the
+/// start of the edit, as far as the new text reaches, so reloading a whole file leaves the caret about where it was.
 pub(crate) fn follow(selections: &[Selection], edits: &[Edit], grows: bool) -> Vec<Selection> {
     let mut edits = edits.iter().peekable();
     let (mut added, mut removed) = (0, 0);
