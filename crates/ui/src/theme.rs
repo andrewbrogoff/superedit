@@ -318,7 +318,7 @@ impl Theme {
     /// One of the 256 colours that programs in a terminal know by number. From 16 on, all terminals have the same.
     fn numbered(&self, number: u8) -> u32 {
         let first = [
-            self.faint_text, // where others have black, which cannot be read on a dark background
+            mix(self.faint_text, self.caret, 4), // where others have black, which cannot be read on a dark background
             self.error,
             self.added,
             self.warning,
@@ -330,7 +330,8 @@ impl Theme {
         let level = |step: u8| if step == 0 { 0 } else { 55 + 40 * step };
         match number {
             0..8 => first[usize::from(number)],
-            8..16 => mix(first[usize::from(number) - 8], self.caret, 4),
+            8 => self.faint_text, // for what matters less, such as what a shell suggests
+            9..16 => mix(first[usize::from(number) - 8], self.caret, 4),
             16..232 => {
                 let place = number - 16;
                 u32::from_be_bytes([0, level(place / 36), level(place / 6 % 6), level(place % 6)])
@@ -367,7 +368,9 @@ pub fn cell_colours(letters: CellColour, behind: CellColour, dim: bool, reverse:
     let is_ours =
         !is_exact(letters) || matches!(behind, CellColour::Numbered(..16)) || reverse && behind == CellColour::Default;
 
-    let (mut letters, mut behind) = (colour(letters, theme.text), colour(behind, theme.background));
+    // On black, programs want to show all their colours. On the grey that letters in black get, none of them could be read.
+    let behind = if behind == CellColour::Numbered(0) { theme.panel } else { colour(behind, theme.background) };
+    let (mut letters, mut behind) = (colour(letters, theme.text), behind);
     if reverse {
         (letters, behind) = (behind, letters);
     }

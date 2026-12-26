@@ -179,14 +179,16 @@ There are three themes, each dark and light:
 
 | Number | Colour |
 | --- | --- |
-| 0 to 7 | Faint text, error, added, warning, modified, magenta, cyan, text. Only magenta and cyan are there for the terminal alone |
-| 8 to 15 | The same, a quarter of the way to the colour of the caret, so they stand out more |
+| 0 to 7 | Faint text a quarter of the way to the colour of the caret, error, added, warning, modified, magenta, cyan, text. Only magenta and cyan are there for the terminal alone |
+| 8 | Faint text. Shells use it for what they suggest |
+| 9 to 15 | As 1 to 7, a quarter of the way to the colour of the caret, so they stand out more |
+| 0 behind letters | The background of the panels. All the colours can be read on it |
 | 16 to 255 | The usual cube of colours and the greys, the same in every theme |
 
 - Letters and background without a colour of their own have those of the text.
 - If a program puts letters on a colour and the theme has chosen one of the two, the contrast is at least 4.5 or the letters change: to the background of the theme
   or the colour of its caret, whichever can be read better. On a few colours from 16 on, the better one has only about 4.
-  The first 16 are about equally bright, so on each other the letters always change: there, all of them have one colour.
+  The first 16 are about equally bright, so on each other the letters always change: there, all of them have one colour. Only black behind letters is another one, see above.
 - Colours from 16 on and exact ones stay as the program wants them, on each other and on the background of the theme. If that is reversed, the background becomes the letters, and these change if they cannot be read.
 - Dim letters go up to a third of the way to what is behind them, and those of the theme only as far as they are easy to read. Reverse swaps the two colours.
 - Bold letters have the same colour in Geist Mono Bold, because on plain text a stronger colour could not be seen. Code is never bold.

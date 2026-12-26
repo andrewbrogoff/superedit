@@ -56,18 +56,33 @@ fn a_program_gets_the_colour_that_it_names() {
     in_all_themes(|draw| {
         let colours = [0, 1, 2, 3, 4, 5, 6, 7].map(|number| draw(Numbered(number), Default, false, false));
         let bytes = colours.map(|(letters, _)| letters.to_be_bytes());
-        let [_, red, green, _, blue, magenta, cyan, _] = bytes;
-        assert!(red[1] > red[2].max(red[3]), "{red:?}");
+        let [_, red, green, yellow, blue, magenta, cyan, _] = bytes;
+        assert!(red[1] > red[2].max(red[3]) && red[2] < yellow[2], "{red:?} {yellow:?}");
         assert!(green[2] > green[1].max(green[3]), "{green:?}");
         assert!(blue[3] > blue[1].max(blue[2]), "{blue:?}");
         assert!(magenta[2] < magenta[1].min(magenta[3]), "{magenta:?}");
         assert!(cyan[1] < cyan[2].min(cyan[3]), "{cyan:?}");
         for (number, colour) in (8..).zip(colours) {
             let bright = draw(Numbered(number), Default, false, false);
-            assert!(contrast_of(bright) > contrast_of(colour), "{number}");
+            // Shells suggest the rest of a command in 8, which must not stand out.
+            assert_eq!(contrast_of(bright) > contrast_of(colour), number != 8, "{number}");
         }
         let all: HashSet<_> = (0..16).map(|number| draw(Numbered(number), Default, false, false)).collect();
         assert_eq!(all.len(), 16);
+    });
+}
+
+/// `ls` shows a broken link in red on black, and the library `curses` makes the whole screen black.
+#[test]
+fn colours_stay_on_a_black_background() {
+    in_all_themes(|draw| {
+        for letters in of_the_theme() {
+            assert_eq!(
+                draw(letters, Numbered(0), false, false).0,
+                draw(letters, Default, false, false).0,
+                "{letters:?}"
+            );
+        }
     });
 }
 
@@ -139,9 +154,11 @@ proptest! {
     fn only_letters_that_are_hard_to_read_change(behind in prop_oneof![(0..16_u8).prop_map(Numbered), exact()]) {
         in_all_themes(|draw| {
             for letters in of_the_theme() {
-                let wanted = (draw(letters, Default, false, false).0, draw(behind, Default, false, false).0);
                 let drawn = draw(letters, behind, false, false);
-                assert_eq!(drawn.1, wanted.1);
+                let wanted = (draw(letters, Default, false, false).0, drawn.1);
+                if behind != Numbered(0) {
+                    assert_eq!(drawn.1, draw(behind, Default, false, false).0);
+                }
                 assert_eq!(drawn == wanted, contrast_of(wanted) >= 4.5, "{letters:?} on {behind:?}");
             }
         });
