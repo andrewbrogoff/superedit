@@ -2,7 +2,8 @@
 //! only with real ones.
 //!
 //! This needs a screen, a release build and some minutes, so it only runs when asked for. Each test needs a process of its own, because
-//! what one leaves behind would count for the next:
+//! what one leaves behind would count for the next. For the same reason, the best of three runs of a test counts: now and then the C library
+//! keeps the space of what was freed.
 //!
 //! ```sh
 //! cargo test --release -p ui --test workspace -- memory::typing_in_a_large_file_of_real_code --ignored --nocapture
@@ -80,18 +81,12 @@ async fn type_and_rest(letters: usize, fake: &Fake, window: AnyWindowHandle, cx:
     needed
 }
 
-/// Whether the promise holds. The best of three rounds counts.
+/// Whether the promise holds.
 async fn typing_needs_little(fake: Fake, window: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
     open_file(&fake, window, cx).await;
-    let mut first = type_and_rest(600, &fake, window, cx).await;
-    for _ in 0..3 {
-        let again = type_and_rest(600, &fake, window, cx).await;
-        if first <= MOST && again <= first + first / 10 {
-            return true;
-        }
-        first = again;
-    }
-    false
+    let first = type_and_rest(600, &fake, window, cx).await;
+    let again = type_and_rest(600, &fake, window, cx).await;
+    first <= MOST && again <= first + first / 10
 }
 
 /// Shows a text in a real window, and tries whether something is right there.

@@ -30,6 +30,35 @@ fn time_at_work() -> Option<Duration> {
     Some(Duration::from_nanos(times.split(' ').next()?.parse().ok()?))
 }
 
+/// Returns how long this thread was working, and how long it took by the clock.
+fn time_of(work: impl FnOnce()) -> [Duration; 2] {
+    let (start, before) = (Instant::now(), time_at_work());
+    work();
+    let by_clock = start.elapsed();
+    [time_at_work().zip(before).map_or(by_clock, |(now, before)| now - before), by_clock]
+}
+
+/// A program with the system's own fonts.
+fn program() -> HeadlessAppContext {
+    let fonts = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
+    cx.update(ui::bind_keys);
+    cx.update(|cx| ui::load_fonts(fonts, cx));
+    cx
+}
+
+/// Shows a text in a window. It has no colours yet.
+fn open(text: &str, carets: &[usize], language: Option<Language>, cx: &mut HeadlessAppContext) -> AnyWindowHandle {
+    let mut buffer = Buffer::new(text).unwrap();
+    buffer.set_selections(carets.iter().map(|caret| Selection { anchor: *caret, head: *caret }).collect()).unwrap();
+    let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
+        let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
+        window.focus(&editor.focus_handle(cx), cx);
+        editor
+    });
+    window.unwrap().into()
+}
+
 /// Presses each key in turn, beginning with the caret at a place in the document, and returns the time that 95% of them did not exceed.
 /// The code is read again after each `pause` keys.
 fn measure(
@@ -54,31 +83,22 @@ fn measure_both(
     turns: usize,
     pause: usize,
 ) -> [Duration; 2] {
-    let fonts = gpui_platform::current_platform(true).text_system();
-    let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
-    cx.update(ui::bind_keys);
-    cx.update(|cx| ui::load_fonts(fonts, cx));
-    let mut buffer = Buffer::new(text).unwrap();
-    buffer.set_selections(carets.iter().map(|caret| Selection { anchor: *caret, head: *caret }).collect()).unwrap();
-    let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
-        let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
-        window.focus(&editor.focus_handle(cx), cx);
-        editor
-    });
-    let window: AnyWindowHandle = window.unwrap().into();
+    let mut cx = program();
+    let window = open(text, carets, language, &mut cx);
     cx.run_until_parked();
 
     let (mut times, mut by_clock) = (Vec::new(), Vec::new());
     for turn in 0..turns {
         let key = Keystroke::parse(keys[turn % keys.len()]).unwrap();
-        let (start, before) = (Instant::now(), time_at_work());
-        cx.update_window(window, |_, window, cx| {
-            window.dispatch_keystroke(key, cx);
-            window.draw(cx).clear(cx);
-        })
-        .unwrap();
-        by_clock.push(start.elapsed());
-        times.push(time_at_work().zip(before).map_or(start.elapsed(), |(now, before)| now - before));
+        let [at_work, clock] = time_of(|| {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_keystroke(key, cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        });
+        times.push(at_work);
+        by_clock.push(clock);
         if (turn + 1) % pause == 0 {
             cx.run_until_parked(); // Reads the changed code. In between, the old colours are moved along.
         }
@@ -90,6 +110,23 @@ fn measure_both(
         [middle, most]
     });
     at_work
+}
+
+/// The file is in memory already. Here, this thread also reads the code for its colours.
+#[test]
+#[ignore = "needs a release build"]
+fn a_large_python_file_opens_in_time() {
+    let code = [include_str!("../../../../ci/coverage.py"), include_str!("../../../../ci/picture.py")].concat();
+    let text: String = code.lines().cycle().take(100_000).flat_map(|line| [line, "\n"]).collect();
+    let mut cx = program();
+    let mut window = None;
+    let [until_text, _] = time_of(|| window = Some(open(&text, &[0], Some(Language::Python), &mut cx)));
+    let [until_colours, _] = time_of(|| {
+        cx.run_until_parked();
+        cx.update_window(window.unwrap(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    });
+    println!("text after {until_text:.1?}, colours {until_colours:.1?} later");
+    assert!(until_text < Duration::from_millis(250) && until_text + until_colours < Duration::from_secs(1));
 }
 
 /// What a user may do, all over the document.

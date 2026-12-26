@@ -447,7 +447,6 @@ const AROUND: usize = 100;
 /// of children, or as many nodes can be inside of each other. So a node that is larger than the part is only looked at itself, and what is
 /// inside of it is searched one by one, where it is in the part.
 fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, Option<u32>)> {
-    let has_all = |node: Node| node.start_byte() <= part.start && part.end <= node.end_byte();
     let mut found = Vec::new();
     // The larger nodes around the cursor, and whether they are near something in view.
     let mut around: Vec<(Node, bool)> = Vec::new();
@@ -470,7 +469,7 @@ fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, 
                 break 'nodes;
             }
             // Behind a node with all of the part in it, there is nothing more of it. The way up can be long.
-            if has_all(cursor.node()) {
+            if has_all(cursor.node(), part) {
                 mark(&mut around);
                 break 'nodes;
             }
@@ -479,6 +478,10 @@ fn searched<'tree>(tree: &'tree Tree, part: &Range<usize>) -> Vec<(Node<'tree>, 
     }
     found.extend(around.into_iter().filter(|(_, is_near)| *is_near).map(|(node, _)| (node, Some(0))));
     found
+}
+
+fn has_all(node: Node, part: &Range<usize>) -> bool {
+    node.start_byte() <= part.start && part.end <= node.end_byte()
 }
 
 /// Finds the nodes of a kind that reach into a part of the document or up to it, without those inside of others, from top to bottom.

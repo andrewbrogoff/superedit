@@ -22,10 +22,10 @@ exclude_re = [
     'replace > with >= in wait_until$',
     # On Linux, where the breaks are tried, this is always so.
     'replace Watch::is_watched_already -> bool with false$',
-    # These only find the same colours more slowly, which shows in the timed tests. They do not run here.
+    # These find the same colours more slowly, which shows only in the timed tests, or never end. What must hold is in `has_all`.
     'replace (&& with \|\||> with (==|<|>=)) in searched$',
-    # Then the width of a plain character is looked up like that of any other, which is only slower too.
-    "(delete match arm ' '|replace match guard .* with false).* in Widths::end_of$",
+    # Then plain characters and short words are measured like all others, which is only slower too.
+    "(delete match arm (' '|\\.\\.= LONGEST_WORD)|replace match guard .* with false).* in Widths::end_of$",
     # The test windows of GPUI cannot make the dialog for a new file fail.
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
     # Nor can they be moved or maximised.
