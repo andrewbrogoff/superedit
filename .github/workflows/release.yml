@@ -84,7 +84,8 @@ jobs:
           echo '{"jsonrpc":"2.0","id":1,"method":"ping"}' >&"${agent[1]}"
           read -r answer <&"${agent[0]}"
           tr '\0' '\n' < "/proc/$agent_PID/environ" > environ.txt
-          grep '"result"' <<< "$answer" && grep -q ^PATH= environ.txt
+          grep '"result"' <<< "$answer"
+          grep -q ^PATH= environ.txt
           if grep -E '^(APPDIR|APPIMAGE|ARGV0|OWD)=' environ.txt; then exit 1; fi
       # It runs with the settings of the computer and not with those of a test, so it only gets these two.
       - name: Try the Flatpak
