@@ -220,8 +220,9 @@ impl Workspace {
             lists.child(stack).child(self.render_variables(cx))
         });
         let printed = div().flex_1().min_h(LEAST_OUTPUT).child(self.debug_panel.printout.clone());
-        let printout =
-            div().h_full().min_w_0().flex().flex_col().children(self.render_find(true, window, cx)).child(printed);
+        let bar = self.render_find(true, window, cx);
+        let is_searched = bar.is_some();
+        let printout = div().h_full().min_w_0().flex().flex_col().children(bar).child(printed);
         let printout = printout.on_action(cx.listener(Self::leave_find));
         let printout =
             if has_lists { printout.w(gpui::relative(0.36)).flex_none().border_l_1() } else { printout.flex_1() };
@@ -235,7 +236,6 @@ impl Workspace {
             }))
         });
         let title = self.render_debug_title(cx).children(toggle);
-        let is_searched = self.find.is_shown_in_printout();
         self.render_lower_panel(title, content, window, cx)
             .when(is_searched, |panel| panel.min_h_auto()) // The bar and a line of the output must fit in.
             .key_context(keys::DEBUG)

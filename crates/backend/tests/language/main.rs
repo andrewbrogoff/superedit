@@ -7,6 +7,7 @@ mod project;
 mod real;
 #[path = "../support/mod.rs"]
 mod support;
+mod toolchains;
 
 use fake::{Editor, Fake, NEWS, address, rename};
 use protocol::{Event, Failure, LanguageAsk, Request, Response, ToolState};
@@ -44,7 +45,7 @@ fn a_server_starts_with_the_first_document_in_a_trusted_folder_and_never_before(
 
 #[test]
 fn each_file_goes_to_the_servers_of_its_language() {
-    let mut editor = Editor::trusted("languages", &["ty", "ruff", "tsc", "rust-analyzer", "clangd", "zls"]);
+    let mut editor = Editor::trusted("languages", &["ty", "ruff", "tsc", "rustup", "rust-analyzer", "clangd", "zls"]);
     let clangd = ("clangd", &["--background-index", "--rename-file-limit=0"][..]);
     for (servers, endings) in [
         (&[("ty", &["server"][..]), ("ruff", &["server"])][..], &["py", "pyi"][..]),
