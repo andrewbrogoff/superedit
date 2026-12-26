@@ -16,11 +16,19 @@ use crate::terminal::{Colours, End, Terminal};
 use crate::theme::{terminal_colours, theme};
 use crate::workspace::Workspace;
 use futures::StreamExt;
-use gpui::{Context, Div, FocusHandle, FontWeight, Role, Stateful, Task, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, Global, Role, Stateful, Task, Window, div, prelude::*, px, rgb};
 use protocol::{Failure, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::path::Path;
 
 const MOST_TABS: usize = 8;
+
+/// Whether the program offers terminals on this system. docs/plan.md says what must work first on Windows.
+pub(crate) const ARE_OFFERED: bool = !cfg!(windows);
+
+/// While the app has this, there is no way to a terminal. The program sets it, and the tests use terminals on every system.
+pub struct NoTerminals;
+
+impl Global for NoTerminals {}
 
 /// What a tab is called until the name of its shell is known.
 const UNNAMED: &str = "shell";
@@ -108,6 +116,9 @@ impl TerminalPanel {
 impl Workspace {
     /// Shows the panel and gives it the keyboard, or hides it if it has that already.
     pub(crate) fn terminal_panel(&mut self, _: &ShowPanel, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.has_global::<NoTerminals>() {
+            return;
+        }
         if self.terminals.is_shown && self.terminals.focus.is_focused(window) {
             self.hide_terminals(window, cx);
         } else if self.terminals.tabs.is_empty() {

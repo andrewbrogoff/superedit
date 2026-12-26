@@ -58,7 +58,7 @@ From top to bottom:
   An edit in a file that was left out of the run counts only once it is saved.
   If the file watcher may miss changes, every result is out of date, also if only one folder cannot be watched. What tests write themselves, such as reports of coverage, does not count.
   In a narrow window, the names in the bar give way to the result.
-- **Terminal** starts the user's shell in the open folder when it is opened for the first time, and asks for trust in the folder before that. Nothing else starts one:
+- **Terminal**, which is not offered on Windows yet, starts the user's shell in the open folder when it is opened for the first time, and asks for trust in the folder before that. Nothing else starts one:
   not a restart of superedit, and not one of its second process. Each shell has a tab, `bash`, `bash 2` and so on, at most eight, and "+" opens another one.
   The folder is at the right. While a shell starts, there is "Stop". If it cannot, the panel says why, with "Retry". When it has ended, the last picture stays, with the exit code and "Start again".
   Closing the last tab closes the panel. Known limit: closing a tab or superedit ends what still runs there without a question.

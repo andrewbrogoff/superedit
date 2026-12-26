@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use ui::CellColour::{self, Default, Numbered};
-use ui::{Choice, Mode, ThemeName, cell_colours, terminal_colours};
+use ui::{Choice, Mode, NoTerminals, ThemeName, cell_colours, terminal_colours};
 
 const TEXT: &str = "text";
 /// Longer than this only takes something that hangs.
@@ -153,6 +153,21 @@ fn a_shell_needs_a_folder_that_the_user_trusts() {
     screen.click("button:Do not trust").press("alt-7").press("escape");
     screen.click("button:Trust…").click("button:Trust");
     assert!(!screen.sees("lower panel"));
+}
+
+/// On Windows it is not ready.
+#[test]
+fn a_system_can_go_without_terminals() {
+    let mut story = Story::new();
+    assert!(story.sees("button:Terminal"));
+    story.screen.cx.update(|window, cx| {
+        cx.set_global(NoTerminals);
+        window.refresh();
+    });
+    assert!(!story.sees("button:Terminal"));
+    story.screen.press("alt-7");
+    assert!(!story.sees("lower panel") && story.fake.terminals().is_empty());
+    story.screen.type_text("1").shows("1text");
 }
 
 #[test]

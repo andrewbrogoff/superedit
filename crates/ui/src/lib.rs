@@ -69,6 +69,7 @@ pub use editor::Editor;
 pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
+pub use terminal_panel::NoTerminals;
 pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance, terminal_colours};
 pub use trust::{is_trusted, real_folder};
 pub use workspace::Workspace;
@@ -137,6 +138,9 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
         // By default a Mac program stays open without windows. This one has a single window, so closing it is quitting.
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         bind_keys(cx);
+        if !terminal_panel::ARE_OFFERED {
+            cx.set_global(NoTerminals);
+        }
         load_fonts(fonts, cx);
         let visible = cx.primary_display().map(|display| display.visible_bounds());
         let window = cx.open_window(window_options(visible), move |window, cx| {

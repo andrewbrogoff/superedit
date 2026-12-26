@@ -3,6 +3,7 @@
 use crate::button::sign_button;
 use crate::icon::{DEBUG, FOLDER, Icon, PLUS, PLUS_MINUS, TERMINAL, WARNING, icon};
 use crate::keys::{ChangesPanel, DebugPanel, FilesPanel, NewFile, ProblemsPanel, TerminalPanel};
+use crate::terminal_panel::NoTerminals;
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
@@ -79,7 +80,8 @@ impl Workspace {
         let is_terminal_shown = self.are_terminals_seen(window);
         let terminal = stripe_button("terminal panel", "Terminal", &TerminalPanel, TERMINAL, is_terminal_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.terminal_panel(&TerminalPanel, window, cx)));
-        let below = div().flex().flex_col().gap_1().child(debug).child(problems).child(terminal);
+        let below = div().flex().flex_col().gap_1().child(debug).child(problems);
+        let below = below.when(!cx.has_global::<NoTerminals>(), |below| below.child(terminal));
         let stripe = div().w(STRIPE).flex_none().flex().flex_col().justify_between().items_center().py(px(6.0));
         stripe
             .border_r_1()
