@@ -936,17 +936,19 @@ fn double_lines_meet_in_the_middle() {
     }
 }
 
-/// The square where two lines form a corner is filled, also for thick ones.
+/// The square where two lines form a corner is filled, also for thick ones and on a screen with larger pixels.
 #[test]
 fn corners_are_whole() {
     let mut drawn = Drawn::new();
     let (colour, _) = drawn.colours(Default, Default);
-    for sign in "┌┏╔┘┛╝".chars() {
+    for (scale, sign) in [1.0, 2.0].into_iter().flat_map(|scale| "┌┏╔┘┛╝".chars().map(move |sign| (scale, sign)))
+    {
+        drawn.window.set_scale(scale);
         let lines = drawn.print(&format!("\x1b[?25l\r\n {sign}")).boxes_in(colour);
         let whole = lines.iter().copied().reduce(|one, other| one.union(&other)).unwrap();
         let inside = point(px(0.1), px(0.1));
         let corner = if "┌┏╔".contains(sign) { whole.origin + inside } else { whole.bottom_right() - inside };
-        assert!(lines.iter().any(|line| line.contains(&corner)), "{sign}: {lines:?}");
+        assert!(lines.iter().any(|line| line.contains(&corner)), "{sign} at {scale}: {lines:?}");
     }
 }
 
