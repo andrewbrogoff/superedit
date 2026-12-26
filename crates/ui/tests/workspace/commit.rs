@@ -551,8 +551,7 @@ fn a_commit_that_was_made_before_it_was_stopped_is_shown_as_made() {
 fn a_stopped_commit_of_which_nobody_knows_whether_it_was_made_says_so() {
     let (fake, mut screen) = stop();
     fake.stop_commit(None, "", &mut screen);
-    let text = "Nobody knows whether the commit was made, because the last commit is not the one that was expected. \
-        Look at the last commit before you try again.";
+    let text = "Nobody knows whether the commit was made. Look at the last commit before you try again.";
     assert!(screen.sees(&format!("notice:{text}")) && screen.sees("output:The commit was stopped, but maybe too late"));
     assert!(!screen.sees("work:Committed: message"));
     message(&mut screen, "message");

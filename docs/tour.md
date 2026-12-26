@@ -308,8 +308,8 @@ and the interface hears `GitChanged` and asks again.
    Nor does it while files are being staged. If `shows_older_than` says that the view in front is older than the list, everything is asked again instead. The request has the stamp of the status on the screen.
 3. `Repo::stamp` looks again at the branch, its commit and what is staged, but not at the files in the folder. If the stamp is another one, the answer is `Stale` and there is no commit. Otherwise `run` in [`commit.rs`](../crates/git/src/commit.rs) starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
    for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.
-   If the user closes the window all the same after `may_close` has asked, Git and its hooks are killed about three seconds later, so a hook that is still
-   running cannot tidy up, and there is no commit unless Git had already made it.
+   If the user closes the window all the same after `may_close` has asked, `Dispatcher::stop` stops the commit as in step 5. What is left about three seconds later
+   is killed, and there is no commit unless Git had already made it.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
 5. A hook can hang. After a second there is a button "Stop", which sends `StopCommit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_commit`,

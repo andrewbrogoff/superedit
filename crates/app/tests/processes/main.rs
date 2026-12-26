@@ -69,6 +69,8 @@ fn run_tests() {
         tests.push(("a_backend_can_be_started_after_an_update_deleted_the_program", updated_program));
     }
     #[cfg(unix)]
+    tests.push(("a_hook_can_tidy_up_when_the_interface_leaves", hook_that_tidies_up_at_the_end));
+    #[cfg(unix)]
     tests.push(("a_stranger_is_left_alone_even_if_the_interface_is_busy", stranger_and_busy_interface));
     // All at once. A failure ends the program with an error when the scope ends.
     thread::scope(|scope| {
@@ -339,6 +341,20 @@ fn hanging_hook() {
     };
     while !is_stopped(&superedit.next_message()) {}
     superedit.end();
+}
+
+/// It gets the signal of Ctrl+C before anything is killed, so it can bring back what it has put away.
+#[cfg(unix)]
+fn hook_that_tidies_up_at_the_end() {
+    let superedit = commit_with_hook("hook-tidy", "trap 'echo > tidy; exit 1' INT\necho > started\nsleep 60");
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("processes/hook-tidy");
+    let start = Instant::now();
+    while !folder.join("started").exists() {
+        assert!(start.elapsed() < PATIENCE, "the hook never started");
+        thread::sleep(Duration::from_millis(5));
+    }
+    superedit.end();
+    assert!(folder.join("tidy").exists());
 }
 
 /// The commit is over, so nobody can know any more whose group it is.

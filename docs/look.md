@@ -25,9 +25,9 @@ From top to bottom:
   A click on "Commit" counts as long as the branch and what is staged are the same. After a commit, the status bar shows the first line of its message.
   While Git works, the panel says for how long. After a second it also has the button "Stop", because a hook can hang. The hook gets five seconds to end, as after
   Ctrl+C in a terminal. Then the window says whether the commit was made, or that nobody knows, and shows what was printed. What a hook has set free on purpose, such as with
-  `setsid`, goes on. Managers of hooks, such as pre-commit and lint-staged, put away the changes that are not staged while the hooks run, and bring them back when they are stopped.
-  On Windows, or if they need more than five seconds, or if the window is closed during a commit, they are ended before that. Then these changes are in the patch or the stash
-  of the manager, which mostly prints where.
+  `setsid`, goes on. Managers of hooks, such as pre-commit and lint-staged, put away the changes that are not staged while the hooks run, and bring them back when they are stopped,
+  also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
+  also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.

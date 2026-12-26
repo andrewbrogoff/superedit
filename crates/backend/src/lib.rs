@@ -185,6 +185,8 @@ impl Dispatcher {
 
     /// Tells every thread that no more work will come. The others notice when their queue is dropped here.
     fn stop(self) {
+        // Whoever started us kills what is still there after a few seconds. A hook that is asked before that can tidy up.
+        self.stop_commit.store(true, Relaxed);
         self.language.stop();
     }
 }
