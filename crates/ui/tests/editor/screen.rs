@@ -1,12 +1,12 @@
 //! A window with one editor, and a short way to write down a text with its carets.
 //!
 //! In such a text, `|` is a caret, and a selection goes from its `[` or `]` to its caret: `one [two|` was selected from left to right,
-//! and `one |two]` from right to left.
+//! and `one |two]` from right to left. The brackets of the text itself are written `‹` and `›`.
 //!
 //! In the test window every character is 7.8 pixels wide, an emoji twice that, and a line is 22 pixels high.
 
 use gpui::{
-    App, Context, Entity, Focusable, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    App, Bounds, Context, Entity, Focusable, InputEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInfo, PlatformTarget, Point, Size,
     TestAppContext, VisualTestContext, Window, point, px, size,
 };
@@ -137,9 +137,15 @@ pub struct Now<'a> {
 
 impl Screen {
     pub fn at_once(&mut self, happen: impl FnOnce(&Self, &mut Now)) {
+        self.before_a_step(happen);
+        self.cx.run_until_parked();
+    }
+
+    /// Like `at_once`, but then the other threads and the window get only one of their many steps done.
+    pub fn before_a_step(&mut self, happen: impl FnOnce(&Self, &mut Now)) {
         let mut cx = self.cx.clone();
         cx.update(|window, cx| happen(self, &mut Now { window, cx }));
-        self.cx.run_until_parked();
+        self.cx.executor().tick();
     }
 }
 
@@ -205,32 +211,50 @@ impl Screen {
 impl Screen {
     /// The line and column of each caret.
     pub fn carets(&mut self) -> Vec<(i32, i32)> {
-        let carets = self.boxes(|_, width| width == CARET);
+        let carets = self.boxes(|quad, _| quad.size.width == px(CARET));
         carets.into_iter().map(|(line, column, _)| (line, column)).collect()
     }
 
     /// The line, column and width of each stretch of selected text.
     pub fn selections(&mut self) -> Vec<(i32, i32, i32)> {
-        self.boxes(|x, width| x != 0.0 && width != CARET)
+        self.boxes(|quad, side| quad.left() != px(0.0) && quad.size.width != px(CARET) && side != px(1.0))
+    }
+
+    /// The line and column of each box around a bracket.
+    pub fn bracket_boxes(&mut self) -> Vec<(i32, i32)> {
+        let mut sides = self.boxes(|_, side| side == px(1.0));
+        sides.dedup();
+        let place = |(line, column, width)| {
+            assert_eq!(width, 1, "a box is as wide as its bracket");
+            (line, column)
+        };
+        sides.into_iter().map(place).collect()
     }
 
     /// The lines with a background of their own, from the left side of the window to the right.
     pub fn caret_lines(&mut self) -> Vec<i32> {
-        let whole = f32::from(self.cx.update(|window, _| window.viewport_size().width));
-        self.boxes(|x, width| x == 0.0 && width == whole).into_iter().map(|(line, ..)| line).collect()
+        let whole = self.cx.update(|window, _| window.viewport_size().width);
+        self.boxes(|quad, _| quad.left() == px(0.0) && quad.size.width == whole)
+            .into_iter()
+            .map(|(line, ..)| line)
+            .collect()
     }
 
-    /// The boxes with a wanted left side and width that are painted on the window, without the one behind everything.
-    fn boxes(&mut self, wanted: impl Fn(f32, f32) -> bool) -> Vec<(i32, i32, i32)> {
-        let left = f32::from(self.place(0, 0.0).x);
+    /// The line, column and width of those wanted among the boxes on the window, without the one behind everything.
+    ///
+    /// GPUI paints an empty box as its four sides. Each has the size of the whole box, but can only be seen in one narrow part. So `wanted`
+    /// also gets the shorter side of what can be seen.
+    fn boxes(&mut self, wanted: impl Fn(&Bounds<Pixels>, Pixels) -> bool) -> Vec<(i32, i32, i32)> {
+        let left = self.place(0, 0.0).x;
         let (quads, scale) = self.cx.update(|window, _| (window.painted_quads(), window.scale_factor()));
         let mut boxes = Vec::new();
         for quad in &quads[1..] {
-            let (x, y) = (quad.bounds.origin.x.as_f32() / scale, quad.bounds.origin.y.as_f32() / scale);
-            let width = quad.bounds.size.width.as_f32() / scale;
-            if wanted(x, width) {
-                let columns = |pixels: f32| (pixels / COLUMN).round() as i32;
-                boxes.push(((y / LINE).round() as i32, columns(x - left), columns(width)));
+            let bounds = quad.bounds.map(|side| px(side.as_f32() / scale));
+            let seen = quad.bounds.intersect(&quad.content_mask.bounds).size;
+            if wanted(&bounds, px(seen.width.as_f32().min(seen.height.as_f32()) / scale)) {
+                let columns = |pixels: Pixels| (pixels / px(COLUMN)).round() as i32;
+                let line = (bounds.top() / px(LINE)).round() as i32;
+                boxes.push((line, columns(bounds.left() - left), columns(bounds.size.width)));
             }
         }
         boxes.sort();
@@ -248,6 +272,8 @@ fn without_marks(marked: &str) -> (String, Vec<Selection>) {
         match character {
             '[' => anchor = Some(here),
             ']' => selections.last_mut().unwrap().anchor = here,
+            '‹' => text.push('['),
+            '›' => text.push(']'),
             '|' => selections.push(Selection { anchor: anchor.take().unwrap_or(here), head: here }),
             other => text.push(other),
         }
@@ -257,15 +283,16 @@ fn without_marks(marked: &str) -> (String, Vec<Selection>) {
 
 fn with_marks(text: &str, selections: &[Selection]) -> String {
     let mut marked = text.to_owned();
+    let [open, caret, close] = ['\u{1}', '\u{2}', '\u{3}']; // Until the brackets of the text are written as they should be.
     // From the last to the first, so that the offsets of the marks still to do stay right.
     for &Selection { anchor, head } in selections.iter().rev() {
         if anchor > head {
-            marked.insert(anchor, ']');
+            marked.insert(anchor, close);
         }
-        marked.insert(head, '|');
+        marked.insert(head, caret);
         if anchor < head {
-            marked.insert(anchor, '[');
+            marked.insert(anchor, open);
         }
     }
-    marked
+    marked.replace('[', "‹").replace(']', "›").replace(open, "[").replace(caret, "|").replace(close, "]")
 }

@@ -5,16 +5,16 @@
 //! question that may come late is harmless. It gets the keyboard, and maybe a key that was meant for the text.
 
 use crate::button::button;
-use crate::document::{Conflict, name_of};
+use crate::document::{Conflict, explain, name_of};
 use crate::font::window_font;
 use crate::keys::{self, NextAnswer, NoAnswer, PreviousAnswer};
 use crate::rename::files;
 use crate::theme::theme;
 use crate::title_bar;
-use crate::workspace::Workspace;
+use crate::workspace::{LONG_SAVE, Workspace};
 use gpui::{
-    App, Context, ElementId, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role,
-    Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
+    App, ClickEvent, Context, ElementId, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render,
+    Role, Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
 };
 use std::cell::RefCell;
 
@@ -36,8 +36,31 @@ impl Workspace {
             }));
             add(format!("Files cannot be opened or saved, because the backend keeps ending{reason}"), vec![restart]);
         }
+        let now = cx.background_executor().now();
         for editor in &self.editors {
             let document = &editor.read(cx).document;
+            let is_slow = document.saving.as_ref().is_some_and(|saving| now.duration_since(saving.since) >= LONG_SAVE);
+            if is_slow && self.backend.outbox.is_some() {
+                add(format!("Saving {} takes long", name_of(document.path())), vec![]);
+            }
+            if let Some(error) = &document.save_error {
+                let text = format!("{} was not saved: {error}", name_of(document.path()));
+                let (id, retried, moved) = (editor.entity_id(), editor.clone(), editor.clone());
+                let retry =
+                    button(("retry", id), "Retry", cx).on_click(cx.listener(move |workspace, _, window, cx| {
+                        workspace.save(&retried, window, cx);
+                    }));
+                let save_as = button(("save as", id), "Save as", cx)
+                    .on_click(cx.listener(move |workspace, _, window, cx| workspace.ask_for_path(&moved, window, cx)));
+                if document.choosing_place {
+                    add(
+                        format!("{text}. Choose a place for it in the dialog that is open, or close the dialog."),
+                        vec![],
+                    );
+                } else {
+                    add(text, vec![retry, save_as]);
+                }
+            }
             if let Some(error) = document.journal_error() {
                 let name = name_of(document.path());
                 add(format!("A crash would lose the unsaved text of {name}: {error}"), vec![]);
@@ -45,18 +68,25 @@ impl Workspace {
         }
         if let Some(editor) = self.editor() {
             let document = &editor.read(cx).document;
+            if let Some(reason) = document.read_only() {
+                add(format!("{} cannot be changed here: {reason}.", name_of(document.path())), vec![]);
+            }
             if let Some(conflict) = document.conflict() {
                 let text = match conflict {
                     Conflict::Changed(_) => format!("{}. Your text here is not saved.", document.describe(conflict)),
-                    Conflict::Unreadable(reason) => format!("{}: {reason}", document.describe(conflict)),
+                    Conflict::Unreadable(failure) => {
+                        format!("{}: {}", document.describe(conflict), explain(failure.clone()))
+                    }
                 };
                 let (editor, conflict) = (editor.clone(), conflict.clone());
+                let id = editor.entity_id();
                 let compare = matches!(conflict, Conflict::Changed(_)).then(|| {
                     let editor = editor.clone();
-                    button("compare", "Compare", cx)
+                    button(("compare", id), "Compare", cx)
                         .on_click(cx.listener(move |workspace, _, window, cx| workspace.compare(&editor, window, cx)))
                 });
-                let choose = button("choose", "Choose", cx).on_click(cx.listener(move |workspace, _, window, cx| {
+                let choose = button(("choose", id), "Choose", cx);
+                let choose = choose.on_click(cx.listener(move |workspace, _, window, cx| {
                     workspace.ask_about_conflict(&editor, conflict.clone(), window, cx);
                 }));
                 add(text, compare.into_iter().chain([choose]).collect());
@@ -72,13 +102,6 @@ impl Workspace {
             let buttons = if self.last_rename.is_empty() { vec![save] } else { vec![undo, save] };
             add(format!("The rename is not saved yet in {}.", files(renamed)), buttons);
         }
-        for problem in self.tools.problems() {
-            let (tool, reason) = &problem;
-            let (id, text) = (format!("dismiss {tool}"), format!("{tool}: {reason}"));
-            let dismiss = button(ElementId::Name(id.into()), "Dismiss", cx)
-                .on_click(cx.listener(move |workspace, _, _, cx| workspace.dismiss_tool(problem.clone(), cx)));
-            add(text, vec![dismiss]);
-        }
         if self.store.is_some() && self.trusted != Some(true) {
             let trust = button("trust", "Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.ask_for_trust(window, cx);
@@ -86,16 +109,62 @@ impl Workspace {
             let text = "Language servers, Git and debuggers are off until you trust this folder.";
             add(text.into(), vec![trust]);
         }
+        // Those with "Dismiss" come last and together, so that the keyboard can go from one to the next.
+        let problems: Vec<_> = self.tools.problems().collect();
+        let count = problems.len() + self.messages.len();
+        for (index, problem) in problems.iter().cloned().enumerate() {
+            let (tool, reason) = &problem;
+            let neighbour = Neighbour::of(index, count);
+            let text = format!("{tool}: {reason}");
+            let dismiss = dismiss_button(&text, cx).on_click(cx.listener(move |workspace, click, window, cx| {
+                neighbour.take_keyboard(click, window, cx);
+                workspace.dismiss_tool(problem.clone(), cx);
+            }));
+            add(text, vec![dismiss]);
+        }
         for (index, message) in self.messages.iter().enumerate() {
-            let dismiss =
-                button(("dismiss", index), "Dismiss", cx).on_click(cx.listener(move |workspace, _, _, cx| {
-                    workspace.messages.remove(index);
-                    cx.notify();
-                }));
+            let dismissed = message.clone();
+            let neighbour = Neighbour::of(problems.len() + index, count);
+            let dismiss = dismiss_button(message, cx).on_click(cx.listener(move |workspace, click, window, cx| {
+                neighbour.take_keyboard(click, window, cx);
+                workspace.messages.retain(|message| *message != dismissed);
+                cx.notify();
+            }));
             add(message.clone(), vec![dismiss]);
         }
         div().id("notices").flex_none().max_h(px(200.0)).overflow_y_scroll().children(lines)
     }
+}
+
+/// The notice that gets the keyboard when one is dismissed with it. Otherwise the text would get it, and a second Enter too.
+#[derive(Clone, Copy)]
+enum Neighbour {
+    Next,
+    Previous,
+    None,
+}
+
+impl Neighbour {
+    fn of(index: usize, count: usize) -> Self {
+        match index {
+            _ if index + 1 < count => Self::Next,
+            0 => Self::None,
+            _ => Self::Previous,
+        }
+    }
+
+    fn take_keyboard(self, click: &ClickEvent, window: &mut Window, cx: &mut App) {
+        match (click, self) {
+            (ClickEvent::Keyboard(_), Self::Next) => window.focus_next(cx),
+            (ClickEvent::Keyboard(_), Self::Previous) => window.focus_prev(cx),
+            _ => {}
+        }
+    }
+}
+
+/// Its id names the notice, see [`line_id`](crate::button::line_id).
+fn dismiss_button(notice: &str, cx: &App) -> Stateful<gpui::Div> {
+    button(ElementId::Name(format!("dismiss {notice}").into()), "Dismiss", cx)
 }
 
 /// A question with a few answers. GPUI's own one for Linux cannot be answered with the keyboard.
@@ -169,6 +238,16 @@ impl Render for Question {
         let detail = self.detail.clone().map(|detail| {
             div().debug_selector(|| format!("detail:{detail}")).text_color(rgb(theme.faint_text)).child(detail)
         });
+        // They can have a very long path or name, and the answers below them must stay in the window.
+        let words = div()
+            .id("words")
+            .debug_selector(|| "words".into())
+            .flex()
+            .flex_col()
+            .gap_2()
+            .overflow_y_scroll()
+            .child(div().text_size(px(15.0)).child(self.text.clone()))
+            .children(detail);
         let question = div()
             .id("question")
             .debug_selector(|| format!("question:{}", self.text))
@@ -176,6 +255,7 @@ impl Render for Question {
             .aria_label(self.text.clone())
             .w(px(460.0))
             .max_w_full()
+            .max_h_full()
             .p_4()
             .flex()
             .flex_col()
@@ -184,8 +264,7 @@ impl Render for Question {
             .border_1()
             .border_color(rgb(theme.border))
             .bg(rgb(theme.panel))
-            .child(div().text_size(px(15.0)).child(self.text.clone()))
-            .children(detail)
+            .child(words)
             .child(answers);
         div()
             .absolute()

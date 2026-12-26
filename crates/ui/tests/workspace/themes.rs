@@ -3,6 +3,7 @@
 use crate::fake::{FOLDER, Fake, NOT_TEXT, Repo, hunk, path};
 use crate::picture::{Glyph, ICON, Picture, Studio, all_themes, contrast};
 use crate::screen::{BAR, Screen, empty_folder, on_this_system};
+use crate::state_files::wait_for_file;
 use gpui::{
     AnyWindowHandle, Corners, Decorations, InputEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Rgba, ScrollDelta, ScrollEvent, Size, VisualContext, WindowAppearance,
@@ -103,6 +104,16 @@ impl Window {
             items: items.into(),
         };
         self.fake.send(found);
+        self.press("alt-6");
+    }
+
+    /// Shows the panel with a problem at the start of a file.
+    #[cfg(target_os = "linux")]
+    fn find_a_problem_in(&mut self, name: &str, message: &str) {
+        let [start, end] = [0, 2].map(|utf16| text::Point { line: 0, utf16 });
+        let (severity, message, source) = (Severity::Error, message.into(), "rustc".into());
+        let items = vec![Diagnostic { start, end, severity, message, source, code: None }];
+        self.fake.send(Event::Diagnostics { tool: "rust-analyzer".into(), path: path(name), version: None, items });
         self.press("alt-6");
     }
 
@@ -231,7 +242,7 @@ impl Window {
 fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     let choice = Choice { theme, mode };
     let mut window = Window::open(choice);
-    window.is_easy_to_read(&["Do you trust", "If you do not trust it", "Do not trust"]);
+    window.is_easy_to_read(&["Do you trust", "Otherwise they stay off", "Do not trust"]);
     window.press("escape");
     window.is_easy_to_read(&[
         "Choose a file on the left.",
@@ -474,12 +485,17 @@ fn the_choice_is_there_after_a_restart_unless_its_file_is_damaged() {
     let open = || Screen::empty(Fake::default().connect(), &state_dir);
     let mut screen = open();
     screen.click("button:Theme: Slate").double_click("button:Mode: System");
+    let file = state_dir.join("theme.json");
+    wait_for_file(&file, r#""Paper","mode":"Dark""#);
     screen.kill();
 
     let mut screen = open();
     assert!(screen.sees("button:Theme: Paper") && screen.sees("button:Mode: Dark"));
     let paper = screen.cx.update(|window, _| window.painted_quads()[0].background);
-    screen.click("button:Theme: Paper").click("button:Theme: Dusk").click("button:Theme: Slate");
+    for (now, next) in [("Paper", "Dusk"), ("Dusk", "Slate"), ("Slate", "Paper")] {
+        screen.click(&format!("button:Theme: {now}"));
+        wait_for_file(&file, next); // The last one must not come after the damage below.
+    }
     assert_eq!(
         screen.cx.update(|window, _| window.painted_quads()[0].background),
         paper,
@@ -487,13 +503,13 @@ fn the_choice_is_there_after_a_restart_unless_its_file_is_damaged() {
     );
     screen.kill();
 
-    let file = state_dir.join("theme.json");
     for damaged in ["", "{\"theme\":\"Pap", "{\"theme\":\"Plaid\",\"mode\":\"Dark\"}", "7"] {
         fs::write(&file, damaged).unwrap();
         let mut screen = open();
         assert!(screen.sees("button:Theme: Slate") && screen.sees("button:Mode: System"), "{damaged}");
         assert!(!screen.sees("button:Dismiss"));
         screen.click("button:Theme: Slate");
+        wait_for_file(&file, "Paper");
         screen.kill();
         assert!(open().sees("button:Theme: Paper"), "a click repairs {damaged}");
     }
@@ -507,6 +523,9 @@ fn a_click_keeps_what_was_chosen_in_another_window() {
     first.click("button:Theme: Slate");
     second.click("button:Mode: System");
     first.click("button:Theme: Paper");
+    wait_for_file(&state_dir.join("theme.json"), r#""Dusk","mode":"Light""#);
+    first.kill();
+    second.kill();
     let mut next = open();
     assert!(next.sees("button:Theme: Dusk") && next.sees("button:Mode: Light"));
 }
@@ -516,10 +535,11 @@ fn a_choice_that_cannot_be_kept_still_counts_for_now() {
     let state_dir = empty_folder("themes").join("file");
     fs::write(&state_dir, "").unwrap();
     let mut screen = Screen::empty(Fake::default().connect(), &state_dir);
-    screen.click("button:Theme: Slate").click("button:Mode: System");
-    assert!(screen.sees("button:Theme: Paper") && screen.sees("button:Mode: Light"));
+    screen.click("button:Theme: Slate").wait_until_sees("button:Dismiss", true);
     screen.click("button:Dismiss");
     assert!(!screen.sees("button:Dismiss"), "it is said once");
+    screen.click("button:Mode: System");
+    assert!(screen.sees("button:Theme: Paper") && screen.sees("button:Mode: Light"));
 }
 
 #[test]
@@ -819,25 +839,11 @@ fn nothing_of_the_text_is_painted_over_the_tabs() {
 fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
     let mut window = Window::show(Fake::with_files(&[("🎉.rs", "🎉\n")]), Studio::with_real_fonts());
     // No usual font for text has this one.
-    let party = window.studio.sign("🎉", window.handle);
-    let places = |window: &mut Window| -> Vec<_> {
-        window.picture().glyphs.iter().filter(|glyph| glyph.character == party).map(|glyph| glyph.place).collect()
-    };
+    let mut places = places_of("🎉", &mut window);
     window.press("escape down enter");
     let [_, _, in_text, _] = places(&mut window)[..] else { panic!("the tree, the tab, the text and the status bar") };
 
-    let [start, end] = [0, 2].map(|utf16| text::Point { line: 0, utf16 });
-    let problem = Diagnostic {
-        start,
-        end,
-        severity: Severity::Error,
-        message: "no 🎉".into(),
-        source: "rustc".into(),
-        code: None,
-    };
-    let (tool, path) = ("rust-analyzer".into(), path("🎉.rs"));
-    window.fake.send(Event::Diagnostics { tool, path, version: None, items: vec![problem] });
-    window.press("alt-6");
+    window.find_a_problem_in("🎉.rs", "no 🎉");
     assert_eq!(places(&mut window).len(), 6, "and in the list, the message and its place");
 
     window.point_at(in_text + point(px(2.0), px(2.0)));
@@ -847,4 +853,53 @@ fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
     window.point_at(point(px(600.0), px(300.0)));
     window.press("escape x ctrl-f4");
     assert_eq!(places(&mut window).len(), 7, "and the question, but no longer the message over the text");
+}
+
+/// The window's font has the digit of a keycap, but not the key around it. Then the next letter would be drawn over the key.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_keycap_in_a_name_is_drawn_as_one_sign() {
+    let name = "7\u{fe0f}\u{20e3}/1\u{fe0f}\u{20e3}m.py";
+    let files = vec![FileStatus { path: path(name), staged: None, unstaged: Some(ChangeKind::Modified) }];
+    let mut repo = Repo { files, ..Repo::default() };
+    *repo.hunks(&path(name), Side::Unstaged) = vec![hunk(0, 0, "+m")];
+    let fake = Fake::with_files(&[(name, "m\n")]);
+    fake.state().repo = Some(repo);
+    let mut window = Window::show(fake, Studio::with_real_fonts());
+    let mut files = places_of("1\u{fe0f}\u{20e3}", &mut window);
+    let mut folders = places_of("7\u{fe0f}\u{20e3}", &mut window);
+    let mut are_shown = |window: &mut Window, count_of_files, count_of_folders, places| {
+        window.settle();
+        assert_eq!((files(window).len(), folders(window).len()), (count_of_files, count_of_folders), "{places}");
+    };
+
+    window.trust();
+    window.press("down enter down enter");
+    are_shown(
+        &mut window,
+        4,
+        2,
+        "the tree, the status bar, and with the file only the tab and the button that starts it",
+    );
+    window.press("alt-0");
+    are_shown(&mut window, 4, 2, "the list of changed files instead of the tree");
+    window.find_a_problem_in(name, "it is wrong");
+    are_shown(&mut window, 4, 2, "the place of the problem, whose panel leaves the list no room");
+    window.press("alt-0 down down down enter");
+    are_shown(
+        &mut window,
+        5,
+        3,
+        "the list, two tabs with the file only, the title of the differences, and the problem",
+    );
+}
+
+/// Finds a sign of our own font for signs in the window.
+#[cfg(target_os = "linux")]
+fn places_of(sign: &str, window: &mut Window) -> impl FnMut(&mut Window) -> Vec<Point<Pixels>> + use<> {
+    let sign = window.studio.sign(sign, window.handle);
+    move |window| {
+        let glyphs = window.picture().glyphs;
+        glyphs.iter().filter(|glyph| glyph.character == sign).map(|glyph| glyph.place).collect()
+    }
 }

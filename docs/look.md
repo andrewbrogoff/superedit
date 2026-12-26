@@ -23,6 +23,11 @@ From top to bottom:
   being staged, the panel says "Changing what is staged…" and does not commit. "Stage all" is above its text, so that a second click never hits "Commit", which comes below it.
   A click counts only if the list, or the content of the tab, is still the one that was there when the button went down.
   A click on "Commit" counts as long as the branch and what is staged are the same. After a commit, the status bar shows the first line of its message.
+  While Git works, the panel says for how long. After a second it also has the button "Stop", because a hook can hang. The hook gets five seconds to end, as after
+  Ctrl+C in a terminal. Then the window says whether the commit was made, or that nobody knows, and shows what was printed. What a hook has set free on purpose, such as with
+  `setsid`, goes on. Managers of hooks, such as pre-commit and lint-staged, put away the changes that are not staged while the hooks run, and bring them back when they are stopped,
+  also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
+  also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
@@ -40,6 +45,8 @@ From top to bottom:
 Rules for all of it:
 - What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its two buttons.
 - Every command on a key that a desktop may keep for itself also has a button.
+- Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
+- A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint.
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
   Between the line number and that bar comes one narrow column. From phase 2, a test has a triangle there that runs it, and its last result.
@@ -48,6 +55,8 @@ Rules for all of it:
 - A breakpoint is a filled dot. If the debugger has no place for it, or none yet, it is only an outline. Undo brings back the breakpoints that an edit has taken away.
 - A triangle that points to the right starts or resumes something. One that points up means that something is wrong.
 - A message says in plain words what happened, and then the technical name.
+- A file that is not text in UTF-8 gets no tab, and a line says why. Of one larger than 8 MiB, the first 8 MiB are shown. A line says so as long as its tab is in
+  front. Keys that change text do nothing there and say why at the caret.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
 
 ## Shortcuts
@@ -108,13 +117,44 @@ Rules for all of it:
 - Ctrl+D copies what is selected behind itself, and selects the copy. Without a selection, it copies the line.
 - Tab indents the lines if anything is selected, and types one level of indentation otherwise. Shift+Tab unindents, also without a selection.
   So Shift+Tab does not leave the editor. One level is what the lines around have, or else what is usual for the language.
+  In a `Makefile` it is always a tab, because `make` takes nothing else.
+- Enter goes one level deeper after an opening bracket, and after `:` in Python. Between two brackets, or between the tags of an element, the closing one goes to
+  a line of its own. A closing bracket that is typed as the first thing in its line goes back to the indentation of the line with its opening one, except in Python,
+  where the indentation says what belongs to a block. Brackets in strings and comments do not count. Shift+Enter does what Enter does at the end of the line.
+- In code, an opening bracket or quote brings its closing one, if there is nothing right behind the caret but a blank, a closing bracket, `,`, `;`, `:`, `<` or `>`.
+  A quote does so only as the first thing of a text: not behind a letter or digit, except behind letters that belong to the text, as in `f""`. Three quotes
+  bring three in Python. In Rust, `'` is most often a lifetime and stays alone. With a selection, both signs go around it, and it stays selected.
+  A bracket whose other one is there already gets none, as when the `{` of `if a {` is typed again above its lines.
+- Nothing is closed in strings, comments and macros, nor behind `\`. In HTML only the values of attributes are closed, and in the text between the tags
+  of JavaScript only `{`. A missing sign is better than a wrong one.
+- A closing sign that is typed in front of the same sign steps over it, if none is missing around it: `foo(1|)` needs no other one, but
+  `foo(bar(1|)` does. It does not matter who typed it or when. Stepping over changes no text, so there is nothing to undo.
+  A closing bracket as the first thing in its line also steps over blanks before the one that is there.
+- Backspace between two signs with nothing in them takes both. With only spaces before the caret, it goes back to the level before.
+- Known limits of typing:
+  - Code that no language allows can end up with closing signs too many, as in `f(a b "c")`, where a comma is missing.
+  - After `{`, `(` or `[`, Enter and a line of code, the closing sign typed in a new line comes on top of the one that is there already. Typed in the line of that one, it does not.
+  - In scripts and styles of a page, and in files without colours, nothing is closed.
+  - 20,000 characters before and behind the caret are searched for the other bracket, or with several carets, each its part of them.
+    If it is farther away, an opening one gets a new one. In a very long piece of code that cannot be read because of a mistake, a closing one
+    near the caret counts as free, although it can belong to one far above.
+  - A quote or accent that a dead key makes closes nothing.
+  - Some very large files, such as a list of 100,000 lines, take a fraction of a second to read again after each bracket, quote or Enter. Until then
+    only the code near the caret is known as it is now. With several carets, a text over several lines that was begun a moment ago is only known at the first one.
+  - With many carets, a bracket, a quote or Enter takes longer: about a frame or two with 900 in a very large file, and up to a quarter of a second with 3,000.
+    This holds for code that is sound or not finished yet. In code that is broken in thousands of places, it can take many seconds.
+  - In a JSX element of more than 20,000 bytes, a `}` can be left over if `{`, code and `}` are typed faster than the other thread reads.
+- If the caret is beside a bracket, that bracket and its other one get a thin box. If there is one on each side of the caret, the one behind it counts.
+  With several carets, the newest decides. A bracket without another one gets no box, and neither do brackets in strings and comments.
+- Home goes to the first letter of the line, and from there to the start of the line. Pressed again, it goes back to the first letter. Shift+Home selects as far.
 - Ctrl+/ without a selection moves the caret one line down, so pressing it several times comments several lines. In Rust and Zig, a line that starts
   with `///` or `//!` counts as code: it becomes `// ///`, and comes back whole. In the other languages with `//`, only `///` does.
 - HTML and CSS have no comment that ends with the line, so there each line gets a sign on both sides. If a line holds such a sign already, or is inside
   a longer comment, nothing happens: these comments cannot be inside each other. Lines in a script or a style of a page get the comments of its own
   language. If its start tag is chosen too, the whole block is a part of the page and gets those of HTML. If the chosen lines need different signs, nothing
   happens either.
-  In files of other languages, Ctrl+/ does nothing.
+  Some files have no colours, but their comments are known to begin with `#`: `.toml`, `.yaml`, `.yml`, `.sh`, `.bash`, `.zsh`, `Makefile`, `Dockerfile`
+  and `.gitignore`. In all other files, Ctrl+/ does nothing.
 - Known limits: inside the tags of a `.jsx` file, and in a script of a page that holds no JavaScript, Ctrl+/ writes `//`, which is not a comment there.
   In CSS and HTML, it does nothing behind a text or a script with the start of a comment in it, such as `"image/*"`, up to the next comment.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
@@ -151,7 +191,9 @@ There are three themes, each dark and light:
 Code is shown in Geist Mono Regular, which is part of the program under its own licence (OFL 1.1). That licence is in the repository and in every release package. Size 13, lines 22 high. Its ligatures are switched off (`calt` and `liga`): they draw `!=` as one sign,
 so that columns do not line up and the caret has no place inside. Characters that it lacks, such as most of Greek, come from a font of the system.
 On Linux, emoji and signs that the font of the text lacks, such as `⚠` and `❄`, come from Noto Emoji first, which is also part of the program. That holds for the whole window. They have
-one colour, that of the text. The coloured emoji font of some systems, such as Fedora, cannot be drawn by GPUI, which then leaves a gap.
+one colour, that of the text. A character that no font has is shown as a box, which is a sign of Geist Mono. The coloured emoji font of some systems, such as Fedora,
+cannot be drawn by GPUI, which leaves a gap for the few newest emoji that only this font has. Code, differences and what a program prints show a box in the faint colour there, as wide as the emoji.
+A keycap such as `1️⃣` can overlap what follows it in notices, questions, tooltips and the messages of problems. Names of files, folders and branches show it whole.
 
 ## Pull requests
 
@@ -162,11 +204,11 @@ one colour, that of the text. The coloured emoji font of some systems, such as F
 | look: Slate in dark and light, following the system; the font; the stripe with `Files`; the title, "+" and edge of the panel; tabs, the line of the caret, the status bar. One click in the tree selects, two open | keys | A coloured document goes from dark to light and back without an edit. All pairs have enough contrast. `a -> b` is as wide as six digits on each system |
 | themes: Paper and Dusk, the two buttons, remembering the choice | look | Each click changes the whole window. Dark stays dark when the desktop changes, and going back to System follows it at once. The choice is there after a restart, and a damaged file does no harm |
 | the three panels | look | As in [design.md](design.md). Language comes first and brings the place for panels at the bottom. Git also brings the name of the branch, and marks the lines that changed since the last commit. It compares the file with that commit directly, and hides the marks while the text differs from the file |
-| commands: those above, Enter keeps the indentation, Tab and Shift+Tab indent the chosen lines | keys | Each command is one step to undo, with several carets and in every line ending |
+| commands: those above, Tab and Shift+Tab indent the chosen lines | keys | Each command is one step to undo, with several carets and in every line ending |
 | find: in the open file, plain text | look | Replacing everything is one step to undo |
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
 
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file
-worker also saves. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files and says so.
+worker also reads the files that are opened. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files and says so.
 A file that Git tracks although a rule ignores it is missing from the list, but not from the tree.
 Searching the contents of files comes after it, see [plan.md](plan.md).

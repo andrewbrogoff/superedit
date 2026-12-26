@@ -80,6 +80,8 @@ pub(crate) enum Asked {
     Look {
         id: EntityId,
         path: String,
+        /// How many saves of the document were sent before this.
+        saves: u64,
     },
     Save(EntityId),
     /// A file without a tab that has breakpoints, because it may have changed.
@@ -227,6 +229,7 @@ impl Workspace {
             }
             ToUi::Event(Event::FileChanged { path, stamp }) => self.file_changed(&path, stamp, cx),
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
+            ToUi::Event(Event::ChangesMissed) => self.look_at_everything(cx),
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
             ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {
                 self.problems_were_found(tool, path, version, items, cx);
@@ -253,21 +256,34 @@ impl Workspace {
             }
             Asked::List { path } => self.folder_was_listed(path, result, cx),
             Asked::Open { path } => match result {
-                Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, window, cx),
+                Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, true, window, cx),
+                Ok(Response::Start { text, stamp }) => self.show_file(path, &text, stamp, false, window, cx),
                 Err(failure) => self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx),
                 Ok(_) => {}
             },
-            Asked::Look { id, path } => {
+            Asked::Look { id, path, saves } => {
                 let Some(editor) = self.find(id) else { return };
                 if editor.read(cx).document.path() != Some(&path) {
-                    return; // It was a new document, and got another place.
+                    return; // It got another place.
+                }
+                if editor.read(cx).document.saves != saves {
+                    // Saving waits for no reading. So this may be the text from before the save, even if the save is answered already.
+                    editor.update(cx, |editor, _| editor.document.reading = false);
+                    return self.look(&editor, cx);
                 }
                 let was_new = editor.read(cx).document.is_new;
                 let compared =
                     self.compared_in_front(cx).filter(|compared| *compared == editor).map(|_| result.clone());
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
                 if let Some(file) = compared {
-                    self.compare_with(file, &editor, cx);
+                    self.compare_with(file, &editor, window, cx);
+                }
+                // Language servers may know the text from before the file grew. They do not get this one.
+                let was_known = editor.update(cx, |editor, _| {
+                    editor.document.read_only().is_some() && editor.document.synced.take().is_some()
+                });
+                if was_known {
+                    self.tell_closed(Some(path));
                 }
                 if was_new && !editor.read(cx).document.is_new {
                     self.give_breakpoints(&editor, cx);

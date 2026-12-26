@@ -1,10 +1,10 @@
 //! Comparing the file on disk with the text in the window: taking single changes, all of them, or saving the own text.
 
 use crate::buttons::hears;
-use crate::fake::{Fake, Repo, hunk, path};
+use crate::fake::{Fake, LARGE, NOT_TEXT, Repo, hunk, path};
 use crate::screen::{Screen, empty_folder};
 use proptest::prelude::*;
-use protocol::{ChangeKind, FileStatus, Side};
+use protocol::{ChangeKind, Failure, FileStatus, Side};
 
 const THEIRS: &str = "one\nTWO\nthree\nfour\nfive\nsix\n";
 const MINE: &str = "one\ntwo\nthree\nfour\nfive\n6\n";
@@ -294,6 +294,154 @@ fn a_new_document_is_compared_as_long_as_it_wants_that_place() {
     fake.work(&mut screen);
     sees(&mut screen, &["front:Untitled"]);
     assert!(!screen.sees("tab:b.txt (on disk)"));
+}
+
+/// The document of a file belongs there, whatever the user answers.
+#[test]
+fn no_answer_leaves_the_comparison_as_it_is() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.click("tab:a.rs").click("button:Choose").click("button:Cancel").click("tab:a.rs (on disk)");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs (on disk)", "row:their line 2: TWO", "changed on disk:a.rs"]);
+}
+
+/// Another document can have the same line at the same place when the mouse button goes up.
+#[test]
+fn a_click_compares_only_the_document_on_which_it_began() {
+    let (fake, mut screen) = clash(THEIRS, MINE);
+    screen.double_click("tree:b.rs");
+    fake.work(&mut screen);
+    screen.type_text("1");
+    fake.write("b.rs", Some("newer"));
+    fake.work(&mut screen);
+    screen.click_during("button:Compare", |screen| {
+        screen.press("ctrl-tab");
+        sees(screen, &["front:a.rs", "button:Compare"]);
+    });
+    fake.work(&mut screen);
+    assert!(screen.sees("front:a.rs") && !screen.sees("differences"));
+}
+
+/// Compares a text while the dialog is open in which the user chooses another place for it.
+fn compare_while_choosing_a_place() -> (Fake, Screen) {
+    let fake = Fake::with_files(&[("a.rs", "old")]);
+    let mut screen = fake.open(&empty_folder("compare"));
+    screen.double_click("tree:a.rs");
+    fake.work(&mut screen);
+    fake.state().save_failure = Some(Failure::Failed("the disk is full".into()));
+    screen.type_text("1").press("ctrl-s");
+    fake.work(&mut screen);
+    fake.state().save_failure = None;
+    screen.click("button:Save as");
+    for name in ["a.rs", "b.rs"] {
+        fake.write(name, Some("theirs"));
+    }
+    fake.work(&mut screen);
+    screen.click("button:Compare");
+    fake.work(&mut screen);
+    (fake, screen)
+}
+
+#[test]
+fn my_text_is_not_saved_while_another_place_is_chosen() {
+    let (fake, mut screen) = compare_while_choosing_a_place();
+    let saves = fake.saves().len();
+    screen.click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!((fake.saves().len(), fake.read("a.rs").unwrap()), (saves, "theirs".into()));
+    let line = "notice:a.rs was not saved: the disk is full";
+    sees(&mut screen, &[&format!("{line}. Choose a place for it in the dialog that is open, or close the dialog.")]);
+
+    screen.cx.simulate_new_path_selection(|_| None);
+    screen.cx.run_until_parked();
+    sees(&mut screen, &[line, "row:their line 1: theirs"]);
+    screen.click("button:Save mine");
+    assert!(!screen.sees("button:Save as"), "no dialog opens during a save");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), "1old");
+    sees(&mut screen, &[SAME]);
+}
+
+/// Both places hold the same text, so only the path tells them apart.
+#[test]
+fn the_comparison_does_not_go_along_to_another_place() {
+    let (fake, mut screen) = compare_while_choosing_a_place();
+    screen.click_during("button:Save mine", |screen| {
+        screen.cx.simulate_new_path_selection(|_| Some(path("b.rs").into()));
+        fake.work(screen);
+    });
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:b.rs", "name taken:b.rs"]);
+    assert!(!screen.sees("differences"));
+    assert_eq!([fake.read("a.rs"), fake.read("b.rs")], [Some("theirs".into()), Some("theirs".into())]);
+    assert_eq!(screen.texts(), ["1old"]);
+    screen.check_keyboard();
+}
+
+/// Such a file is there, but it cannot be taken, and a save would cut or replace what nobody has seen.
+#[test]
+fn a_file_that_is_no_whole_text_any_more_is_not_compared() {
+    let large = format!("{LARGE}more");
+    let line = |reason: &str| format!("notice:The file of a.rs cannot be read: {reason}");
+    let too_large = line("the file is larger than 8 MiB, which is the most superedit can change");
+    let only_the_start =
+        "notice:a.rs cannot be changed here: it is larger than 8 MiB, and only the first 8 MiB are shown.".to_owned();
+    let not_text = line("only text can be opened");
+    for (mine, now, reason, left) in [
+        (MINE, &*large, too_large, MINE),
+        (MINE, NOT_TEXT, not_text, MINE),
+        (THEIRS, &*large, only_the_start, LARGE), // Nothing was unsaved, so the document follows the file.
+    ] {
+        let (fake, mut screen) = compare(THEIRS, MINE);
+        if mine == THEIRS {
+            screen.click("button:Use all of theirs");
+            fake.work(&mut screen);
+        }
+        // The tab beside the comparison is another one.
+        screen.double_click("tree:b.rs");
+        fake.work(&mut screen);
+        screen.click("tab:a.rs (on disk)");
+        fake.work(&mut screen);
+        fake.write("a.rs", Some(now));
+        fake.work(&mut screen);
+        sees(&mut screen, &["front:a.rs", &reason]);
+        assert!(!screen.sees("differences") && !screen.sees("button:Compare"), "{reason}");
+        screen.check_keyboard();
+        screen.press("ctrl-s");
+        fake.work(&mut screen);
+        assert_eq!((screen.texts(), fake.saves().len()), (vec![left.to_owned(), "b".into()], 0));
+        assert_eq!(fake.read("a.rs").unwrap(), now);
+    }
+}
+
+/// The view was behind, or a question was open, when the file grew. A press comes before the file was read again.
+#[test]
+fn a_file_that_grew_unseen_is_neither_compared_nor_replaced() {
+    let large = format!("{LARGE}more");
+    let grown = |screen: &mut Screen, fake: &Fake| {
+        fake.write("a.rs", Some(&large));
+        fake.work(screen);
+    };
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.click("tab:a.rs");
+    grown(&mut screen, &fake);
+    screen.click("tab:a.rs (on disk)").click("button:Save mine");
+    sees(&mut screen, &["question:The file of a.rs cannot be read", "button:Close the tab"]);
+    fake.work(&mut screen);
+    screen.click("button:Cancel");
+    assert!(screen.sees("front:a.rs") && !screen.sees("differences"));
+    screen.check_keyboard();
+
+    let (other, mut screen) = clash(THEIRS, MINE);
+    screen.click("button:Choose");
+    grown(&mut screen, &other);
+    screen.click("button:Compare");
+    other.work(&mut screen);
+    assert!(screen.sees("front:a.rs") && !screen.sees("differences"));
+    for fake in [fake, other] {
+        assert_eq!((fake.saves().len(), fake.read("a.rs").unwrap()), (0, large.clone()));
+    }
+    assert_eq!(screen.texts(), [MINE]);
 }
 
 /// There is one view for both.

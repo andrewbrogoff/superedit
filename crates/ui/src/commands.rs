@@ -3,9 +3,10 @@
 //! `keys.rs` says which key calls which. What a command does to the text is in the `text` crate, in `lines.rs`. This file adds what
 //! only the editor knows: the language, its tree, and which caret came last.
 
+use crate::document::name_of;
 use crate::editor::{Burst, Editor, range_of};
 use crate::highlight::Language;
-use crate::keys;
+use crate::{keys, typing};
 use gpui::{Context, Window};
 use std::ops::Range;
 use text::{Buffer, Change, CommentSigns, EditError, Point, Selection};
@@ -39,20 +40,34 @@ impl Editor {
     }
 
     pub(crate) fn start_line_below(&mut self, _: &keys::StartLineBelow, window: &mut Window, cx: &mut Context<Self>) {
-        self.on_lines(Buffer::start_line_below, window, cx);
+        let unit = self.indent_unit();
+        self.read_code();
+        let known = self.highlighter.as_ref();
+        let change = self.document.edit(|buffer| {
+            buffer.start_line_below(&unit, |buffer, place| typing::line_break(known, buffer, place)).ok()
+        });
+        self.finish_single_edit(change, window, cx);
     }
 
-    /// Without a language whose comments are known, this does nothing.
+    /// In a file whose comments are not known, this does nothing.
     pub(crate) fn comment_lines(&mut self, _: &keys::CommentLines, window: &mut Window, cx: &mut Context<Self>) {
-        let highlighter = self.highlighter.as_ref();
-        if let Some(signs) = highlighter.and_then(|known| known.comment_signs(&self.document, !self.parsing)) {
+        let signs = match &mut self.highlighter {
+            Some(known) => known.comment_signs(&self.document),
+            None => WITH_HASH.contains(&self.ending()).then_some(CommentSigns { start: "#", end: "", code: &[] }),
+        };
+        if let Some(signs) = signs {
             self.on_lines(|buffer| buffer.toggle_comments(signs), window, cx);
         }
     }
 
     pub(crate) fn enter(&mut self, _: &keys::Enter, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.group(Burst::Typing, cx);
-        let change = self.document.edit(|buffer| buffer.insert_line_break(group).ok());
+        let unit = self.indent_unit();
+        self.read_code();
+        let known = self.highlighter.as_ref();
+        let change = self.document.edit(|buffer| {
+            buffer.insert_line_break(&unit, |buffer, place| typing::line_break(known, buffer, place), group).ok()
+        });
         self.finish_edit(change, window, cx);
     }
 
@@ -72,11 +87,22 @@ impl Editor {
     }
 
     /// One level of indentation, as the lines around the caret have it, or as is usual for the language.
-    fn indent_unit(&self) -> String {
+    pub(crate) fn indent_unit(&self) -> String {
+        if self.ending() == "Makefile" {
+            return "\t".into(); // `make` takes nothing else.
+        }
         let usual = self.highlighter.as_ref().map_or("    ", |known| known.language.usual_indentation());
         self.document.indent_unit(self.line_of(self.lead().head) as usize, usual)
     }
+
+    /// What stands behind the last dot of the file's name, or all of a name without one.
+    fn ending(&self) -> &str {
+        name_of(self.document.path()).rsplit('.').next().unwrap_or_default()
+    }
 }
+
+/// Files without colours whose comments begin with `#`: the ending of the name, or all of it.
+const WITH_HASH: [&str; 9] = ["toml", "yaml", "yml", "sh", "bash", "zsh", "Makefile", "Dockerfile", "gitignore"];
 
 /// Selecting.
 impl Editor {
@@ -144,7 +170,7 @@ impl Editor {
     /// While the code is being read, the tree is only roughly right. Then, and in plain text, there is the line instead.
     fn larger_part(&self, part: Range<usize>, word: Option<Range<usize>>) -> Range<usize> {
         let is_larger = |other: &Range<usize>| other.start <= part.start && part.end <= other.end && *other != part;
-        let tree = self.highlighter.as_ref().filter(|_| !self.parsing).and_then(|known| known.tree.as_ref());
+        let tree = self.highlighter.as_ref().filter(|known| known.is_read()).and_then(|known| known.tree.as_ref());
         let line = || {
             let start = Point { line: self.line_of(part.start), utf16: 0 };
             let place = |point| self.document.offset(point).expect("the line exists");

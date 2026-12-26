@@ -5,9 +5,12 @@
 //!
 //! Reading a large document takes longer than a frame, so [`Editor`](crate::Editor) does it on another thread. Until the new
 //! tree is ready, [`Highlighter::follow`] moves the old one along with each edit, so that the colours stay on their words.
+//! What must know the code as it is now, such as a typed bracket, calls [`Highlighter::read_near_carets`] first.
 
-use crate::editor::clip;
-use std::{cmp::Reverse, iter, ops::Range, path::Path, sync::OnceLock};
+use crate::editor::{clip, range_of};
+use crate::walk::Walk;
+use std::ops::Range;
+use std::{cmp::Reverse, iter, path::Path, sync::OnceLock};
 use text::{Buffer, Change, CommentSigns};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
@@ -99,13 +102,16 @@ impl Language {
         })
     }
 
-    /// Builds the tree of a document. With the moved tree of an older text, it only reads again what changed.
-    ///
-    /// This can take a second for a large document, so it must not run on the interface's thread.
-    pub(crate) fn parse(self, text: &str, old: Option<&Tree>) -> Tree {
+    fn parser(self) -> Parser {
         let mut parser = Parser::new();
         parser.set_language(&self.grammar().language).expect("the grammars fit this version of tree-sitter");
-        parser.parse(text, old).expect("only a parser without a language, or one that is cancelled, gives no tree")
+        parser
+    }
+
+    /// Builds the tree of a document. With the moved tree of an older text, it only reads again what changed. `text_from` gives the
+    /// text from an offset on, or a first piece of it. This can take a second for a large document.
+    pub(crate) fn parse<'text>(self, text_from: impl Fn(usize) -> &'text [u8], old: Option<&Tree>) -> Option<Tree> {
+        self.parser().parse_with_options(&mut |offset, _| text_from(offset), old, None)
     }
 
     /// Making sense of a query takes many milliseconds, so it is done once per language, by the first `parse`.
@@ -147,44 +153,154 @@ pub(crate) struct Highlighter {
     pub language: Language,
     /// `None` until the document has been read for the first time, and after a change with [`MANY_EDITS`] until it is read again.
     pub tree: Option<Tree>,
+    /// Up to where the tree belongs to the text as it is now, or `usize::MAX` if all of it does.
+    read_until: usize,
+    /// What was read around the carets since then, from top to bottom. Each piece has a tree of its own.
+    near: Vec<(Range<usize>, Tree)>,
+    /// The changes since the other thread began to read. Its tree is moved along with them.
+    pub newer: Vec<Change>,
 }
+
+/// How many characters before and as many behind the carets are looked at for one key. Farther away, nobody would see a bracket.
+pub(crate) const NEAR: usize = 20_000;
+
+/// So much of a line is read on each side of a caret. A line can be as long as the document.
+const LINE: usize = 1000;
+
+/// Rows and columns are for grammars where indentation is counted by tree-sitter itself. None of ours needs them.
+const UNUSED: Point = Point::new(0, 0);
 
 /// So many edits at once are too slow for a tree. Each can take it as long as there are lines, also when the text is read again with it.
 const MANY_EDITS: usize = 1000;
 
 impl Highlighter {
+    pub fn new(language: Language) -> Self {
+        Self { language, tree: None, read_until: 0, near: Vec::new(), newer: Vec::new() }
+    }
+
+    /// Whether the tree belongs to the text as it is now.
+    pub fn is_read(&self) -> bool {
+        self.read_until == usize::MAX
+    }
+
+    /// Reads the code near each caret, so that one key knows it as it is now. Another thread reads the rest, which can take long.
+    pub fn read_near_carets(&mut self, buffer: &Buffer) {
+        if self.is_read() || !self.near.is_empty() {
+            return;
+        }
+        let mut parser = self.language.parser();
+        let mut near: Vec<(Range<usize>, Tree)> = Vec::new();
+        for selection in buffer.selections() {
+            let caret = range_of(selection).start;
+            // What was typed at the first caret can begin above its line. For the others that is not known.
+            let is_changed = near.is_empty() && caret.saturating_sub(self.read_until) <= NEAR;
+            let from = if is_changed { self.read_until.min(caret) } else { caret };
+            if near.last().is_some_and(|(piece, _)| piece.contains(&caret)) {
+                continue;
+            }
+            near.extend(self.piece_around(buffer, from..caret).and_then(|piece| {
+                let whole = tree_sitter::Range {
+                    start_byte: piece.start,
+                    end_byte: piece.end,
+                    start_point: UNUSED,
+                    end_point: UNUSED,
+                };
+                parser.set_included_ranges(&[whole]).ok()?;
+                let tree = parser.parse_with_options(&mut |offset, _| buffer.piece_at(offset), None, None)?;
+                Some((piece, tree))
+            }));
+        }
+        self.near = near;
+    }
+
+    /// The part of the text that must be read to know what is code in the lines of `part`: these lines, and if one end of them is in a
+    /// string or a comment, or between tags, all of those too. If that is too long, it is left out as far as `part` ends in code. `None` if
+    /// `part` ends in such a long text itself, so that the old tree must do.
+    fn piece_around(&self, buffer: &Buffer, part: Range<usize>) -> Option<Range<usize>> {
+        let is_line_break = |sign: &char| *sign == '\n';
+        let before = buffer.characters_before(part.start).take(LINE).take_while(|sign| !is_line_break(sign));
+        let start = part.start - before.map(char::len_utf8).sum::<usize>();
+        let mut end = part.end;
+        for sign in buffer.characters_after(part.end).take(LINE) {
+            end += sign.len_utf8();
+            if is_line_break(&sign) {
+                break;
+            }
+        }
+        let mut walk = Walk::new(self);
+        let mut text_around = |place: usize| Some(walk.outer_text_around(place.checked_sub(1)?..place)?.byte_range());
+        let (before, behind) = (text_around(start), text_around(end));
+        let whole = before.as_ref().map_or(start, |text| text.start)..behind.as_ref().map_or(end, |text| text.end);
+        if whole.len() <= NEAR {
+            return Some(whole);
+        }
+        let caret = part.end;
+        (!self.is_in_text(buffer, caret)).then(|| {
+            // A text that ends before the caret is known already, and one that begins behind it does not matter.
+            let start = before.filter(|text| text.end <= caret).map_or(start, |text| text.end);
+            start..behind.filter(|text| text.start >= caret).map_or(end, |text| text.start)
+        })
+    }
+
+    /// The tree that knows what is at a place.
+    pub fn tree_at(&self, at: usize) -> Option<&Tree> {
+        let next = self.near.partition_point(|(piece, _)| piece.end <= at);
+        let near = self.near.get(next).filter(|(piece, _)| piece.contains(&at));
+        near.map(|(_, tree)| tree).or(self.tree.as_ref())
+    }
+
+    /// Takes a tree of the text as it is now, and returns the old one.
+    fn replace_tree(&mut self, tree: Tree) -> Option<Tree> {
+        (self.read_until, self.near) = (usize::MAX, Vec::new());
+        self.newer.clear();
+        self.tree.replace(tree)
+    }
+
+    /// Takes a tree of the text as it was before the changes in `newer`, and returns the old one.
+    pub fn catch_up(&mut self, tree: Tree) -> Option<Tree> {
+        let newer = std::mem::take(&mut self.newer);
+        let old = self.replace_tree(tree);
+        newer.iter().for_each(|change| self.follow(change));
+        old
+    }
+
     /// Moves the tree along with a change. It is only roughly right until the document has been read again.
     pub fn follow(&mut self, change: &Change) {
+        self.read_until = self.read_until.min(change.edits.first().map_or(usize::MAX, |edit| edit.range.start));
+        self.near.clear();
+        self.newer.push(change.clone());
         self.tree.take_if(|_| change.edits.len() >= MANY_EDITS);
         let Some(tree) = &mut self.tree else { return };
-        // Rows and columns are for grammars where indentation is counted by tree-sitter itself. None of ours needs them.
-        let unused = Point::new(0, 0);
         // From the last to the first, so that the offsets of the edits still to do stay right.
         for edit in change.edits.iter().rev() {
             tree.edit(&InputEdit {
                 start_byte: edit.range.start,
                 old_end_byte: edit.range.end,
                 new_end_byte: edit.range.start + edit.insert.len(),
-                start_position: unused,
-                old_end_position: unused,
-                new_end_position: unused,
+                start_position: UNUSED,
+                old_end_position: UNUSED,
+                new_end_position: UNUSED,
             });
         }
     }
 
     /// How the chosen lines are made comments, or `None` if they cannot be: they need different signs, or one of them is inside a
     /// comment over several lines whose end sign would then come too early.
-    ///
-    /// `is_read` says whether the tree fits the text.
-    pub fn comment_signs(&self, buffer: &Buffer, is_read: bool) -> Option<CommentSigns> {
+    pub fn comment_signs(&mut self, buffer: &Buffer) -> Option<CommentSigns> {
         let usual = self.language.comment_signs();
         if usual.end.is_empty() {
             return Some(usual);
         }
         let text = buffer.text();
         let lines: Vec<_> = buffer.chosen_words().collect();
-        let embedded =
-            if self.language == Language::Html { self.embedded_code(&text, &lines, is_read) } else { vec![] };
+        let embedded = if self.language == Language::Html {
+            if let Some(tree) = self.language.parse(|offset| buffer.piece_at(offset), self.tree.as_ref()) {
+                self.replace_tree(tree);
+            }
+            self.embedded_code(&text, &lines)
+        } else {
+            vec![]
+        };
 
         let mut agreed = None;
         // Where the last line's block begins, which is a style or the page, and how far it was looked at. No comment is open there.
@@ -222,12 +338,8 @@ impl Highlighter {
 
     /// The scripts and styles of a page that these lines reach into. One whose start tag is in the lines too is a part of the page like
     /// any other.
-    ///
-    /// If the tree does not fit the text, the page is read right here. After an edit that takes a moment.
-    fn embedded_code(&self, text: &str, lines: &[Range<usize>], is_read: bool) -> Vec<(Range<usize>, Language)> {
-        let (Some(first), Some(last)) = (lines.first(), lines.last()) else { return vec![] };
-        let read_now = (!is_read).then(|| self.language.parse(text, self.tree.as_ref()));
-        let Some(tree) = read_now.as_ref().or(self.tree.as_ref()) else { return vec![] };
+    fn embedded_code(&self, text: &str, lines: &[Range<usize>]) -> Vec<(Range<usize>, Language)> {
+        let (Some(first), Some(last), Some(tree)) = (lines.first(), lines.last(), &self.tree) else { return vec![] };
         let mut embedded = Vec::new();
         for code in outermost(tree, first.start..last.end, "raw_text") {
             // Not from the element around both, because there is none before the end tag is typed.

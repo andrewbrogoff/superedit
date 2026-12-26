@@ -1,7 +1,8 @@
 //! Questions, lasting warnings, and a backend that keeps ending.
 
-use crate::fake::{FOLDER, Fake, path};
+use crate::fake::{FOLDER, Fake, NOT_TEXT, path};
 use crate::screen::{Screen, empty_folder};
+use crate::state_files::wait_for_file;
 use protocol::{Request, ToBackend};
 use std::fs;
 
@@ -31,6 +32,7 @@ fn a_folder_is_asked_about_once() {
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
     screen.press_button();
     assert!(!is_trusted(&fake) && screen.sees(NOT_TRUSTED));
+    wait_for_file(&state_dir.join("trusted-folders.json"), "false");
     screen.kill();
 
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
@@ -43,6 +45,7 @@ fn a_folder_is_asked_about_once() {
     assert_eq!(fake.read("a").unwrap(), "1a", "without trust, only tools are off");
     screen.click("button:Trust…").click("button:Trust");
     assert!(is_trusted(&fake) && !screen.sees(NOT_TRUSTED));
+    wait_for_file(&state_dir.join("trusted-folders.json"), "true");
     screen.kill();
 
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
@@ -54,6 +57,41 @@ fn a_folder_is_asked_about_once() {
     assert!(Screen::open(fake.connect(), &state_dir, FOLDER).sees("button:Trust"));
 }
 
+/// The second click comes before the window is drawn again.
+#[test]
+fn a_notice_that_is_dismissed_twice_takes_no_other_along() {
+    let names = ["a", "b", "c"];
+    let fake = Fake::with_files(&names.map(|name| (name, NOT_TEXT)));
+    let mut screen = fake.open(&empty_folder("notices"));
+    for name in names {
+        screen.double_click(&format!("tree:{name}"));
+        fake.work(&mut screen);
+    }
+    let count = |screen: &mut Screen| {
+        let notice = |name| format!("notice:{} cannot be opened: only text can be opened", path(name));
+        names.into_iter().filter(|name| screen.sees(&notice(name))).count()
+    };
+    assert_eq!(count(&mut screen), 3);
+    screen.click_twice_at_once("button:Dismiss");
+    assert_eq!(count(&mut screen), 2);
+}
+
+/// The user was asked about a folder, and not about what a link in its place leads to.
+#[cfg(unix)]
+#[test]
+fn a_link_that_replaces_a_trusted_folder_is_not_trusted() {
+    let home = ui::real_folder(&empty_folder("trust-link"));
+    let (folder, other) = (home.join("folder"), home.join("other"));
+    let answers = std::collections::BTreeMap::from([(&folder, true), (&other, true)]);
+    fs::write(home.join("trusted-folders.json"), serde_json::to_vec(&answers).unwrap()).unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir(&other).unwrap();
+    assert!(ui::is_trusted(&home, &folder));
+    fs::remove_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&other, &folder).unwrap();
+    assert!(!ui::is_trusted(&home, &folder) && ui::is_trusted(&home, &other));
+}
+
 #[test]
 fn an_answer_that_cannot_be_kept_still_counts_for_now() {
     let state_dir = empty_folder("trust").join("file");
@@ -61,7 +99,8 @@ fn an_answer_that_cannot_be_kept_still_counts_for_now() {
     let fake = Fake::default();
     let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
     screen.click("button:Trust");
-    assert!(is_trusted(&fake) && screen.sees("button:Dismiss"));
+    assert!(is_trusted(&fake));
+    screen.wait_until_sees("button:Dismiss", true);
 }
 
 #[test]
@@ -77,6 +116,7 @@ fn windows_that_answer_at_the_same_moment_keep_all_answers() {
                     screen.open_folder(&folder);
                     screen.click("button:Trust");
                 }
+                wait_for_file(&state_dir.join("trusted-folders.json"), &format!("{window}-24"));
             });
         }
     });

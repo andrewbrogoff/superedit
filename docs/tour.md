@@ -30,8 +30,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
    except in full screen.
 5. Closing the window ends the program, but first the user is asked about unsaved text. Then `Workspace::finish` closes the outbox of
-   the backend, which asks it to end, and waits up to five seconds until the journals are written. Last, `finish_cleanup` waits until
-   each backend has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
+   the backend, which asks it to end, and waits up to five seconds until the journals and what the state folder should keep are written.
+   Last, `finish_cleanup` waits until each backend has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
 ## Opening a file
 
@@ -43,7 +43,11 @@ They talk through two pipes, one for each direction. The interface does everythi
    The user may have gone on meanwhile, and what they type must not end up in this file. So it comes to the front and gets the keyboard only
    if `wanted` still names it. Every key and click clears that, and so do typed text and a question, but not Ctrl, Alt or Shift alone, or a drag of
    the edge of the panel or of the window. Otherwise its tab waits behind the others.
-4. If the file cannot be opened, a line at the bottom of the window says why.
+4. If the file cannot be opened, a line at the bottom of the window says why. [`read_file`](../crates/backend/src/files.rs) refuses what is not text in UTF-8.
+5. Of a file larger than 8 MiB, `read_file` sends the first 8 MiB as `Start`. Then the `Document` has a reason in `read_only`, which a line at the bottom shows.
+   `Document::edit` refuses every change, and the `Editor` has the reason shown at the caret, with `say_if_read_only`. Language servers do not get
+   this text. If an open file grows that large, its tab becomes such a one, unless it has unsaved text. That is a conflict, and both texts stay as they are.
+   When the file is small enough again, its text can be changed again. Undo does not go back past that, see `Buffer::forget_history`.
 
 ## Starting the backend
 
@@ -64,15 +68,29 @@ If it is the backend:
 1. The system closes its pipes. Its tools see their input end, and most of them end too.
 2. `read_messages` in [`connection`](../crates/app/src/connection.rs) reaches the end, so the interface's messages end. The interface can start a new backend at once.
    If something keeps it from the end, `Guard` still notices, because it asks the system four times a second whether the backend is alive.
-3. `Guard` kills the group of the debugged program at once, if there is one. Both processes learn its number from the news that passes through them, in
-   `Debugged::note`. The other tools get two seconds. Then `Guard` kills what is left of the backend's own group.
+3. `Guard` kills the group of the debugged program at once, if there is one, and that of a commit. Both processes learn their numbers from the news that passes
+   through them, in `Groups::note`. The other tools get two seconds. Then `Guard` kills what is left of the backend's own group.
 4. If the user closes the window during that time, `main` waits for it in `finish_cleanup`.
 5. On Windows, `Guard` ends the whole job at once.
 
-If it is the interface, the backend's input ends. `backend::run` finishes its work and returns, and `run_backend` kills the same two groups, which
+If it is the interface, the backend's input ends. `backend::run` finishes its work and returns, and `run_backend` kills the same groups, which
 includes itself. On Windows the system does this when it closes the job of the dead interface.
 
 [`cleanup`](../crates/app/src/cleanup.rs) says what can still escape.
+
+## Answering an agent
+
+A program that runs an AI agent, such as T3 Code, can start `superedit mcp` in the folder that the agent works in. This opens no window and starts
+no backend. So far it has one tool, `folder`, which names that folder. It shows whether superedit was started in the right place.
+
+1. `main` calls [`serve_agent`](../crates/app/src/mcp.rs). `real_folder` in [`trust`](../crates/ui/src/trust.rs) follows links to the real folder,
+   as the window does. From then on no message can choose another one.
+2. `read_messages` takes one line after the other from the standard input, with [`read_line`](../crates/protocol/src/line.rs). `receive` answers at once what needs no tool, and puts the calls of a tool into
+   a queue, `Calls`. If that is full, the call is refused.
+3. `answer_calls`, on the main thread, takes the calls in their order. For each one it asks `is_trusted`, which reads the answers that the user gave in the
+   window. Without trust, the agent hears only what the user can do about it.
+4. If the agent cancels a call, `receive` takes it out of the queue, and it gets no answer.
+5. When the input ends, the calls that still wait are answered, and the program ends. It also ends as soon as an answer cannot be written.
 
 ## Pressing a shortcut
 
@@ -93,8 +111,10 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 1. The system gives the typed text to `replace_text_in_range` in [`input`](../crates/ui/src/input.rs). Keys that type nothing, such as arrows,
    take another way: [`keys`](../crates/ui/src/keys.rs) lists what each one does.
-2. `Editor::type_text` calls `Buffer::insert`. It says whether this belongs to the same undo step as the last edit, because only
-   the interface knows how much time passed. From here on, the text is the business of [`Buffer`](../crates/text/src/buffer.rs).
+2. `Editor::type_sign` in [`typing`](../crates/ui/src/typing.rs) looks whether it is a bracket or a quote. If so, it reads the code near the caret
+   again, decides what comes with the sign, and calls `Buffer::type_sign`. All other text goes on to `Editor::type_text`, which calls
+   `Buffer::insert`. It says whether this belongs to the same undo step as the last edit, because only the interface knows how much time passed. From
+   here on, the text is the business of [`Buffer`](../crates/text/src/buffer.rs).
 3. `insert` makes one `Edit` for each caret. Enter becomes the line ending that the document already uses. If the document would grow past
    8 MiB, the edit is refused before the typed text is copied for each caret.
 4. `commit` notes the text that will be replaced, and [`follow`](../crates/text/src/selection.rs) works out where each caret goes.
@@ -114,7 +134,18 @@ An arrow key calls `Buffer::move_selections`, which asks [`destination`](../crat
 Carets that meet become one, in [`normalize`](../crates/text/src/selection.rs). Where long lines are wrapped, it is `move_selections_in_rows` instead: the interface
 tells it where the rows of a line start, because `text` knows no widths.
 
-Enter, Tab and the commands on lines take the same way, only with other edits. The next section follows one of them.
+Another thread reads the code again after each edit. If the next bracket or quote comes before it is done, `type_sign` first lets
+`Highlighter::read_near_carets` in [`highlight`](../crates/ui/src/highlight.rs) read the lines that changed near the caret, up to the caret's own. If
+the first or the last of them begins or ends in a string, a comment or between tags, all of that is read too, from its start to its end. If that
+is more than 20,000 bytes, only the lines are read, and only if the caret is in code. For everything else, the old tree still answers, moved along
+with the edits. A [`Walk`](../crates/ui/src/walk.rs) goes through these trees and
+says what is code. `Highlighter::typed` decides for each caret what the sign does: it brings what closes it, steps over the same sign, or moves to the
+indentation of the line with its opening one. There is no memory of what was closed before, so all of that follows from the text and its tree.
+`Buffer::type_sign`, in the [file of the same name](../crates/text/src/typing.rs) in the `text` crate, makes the edits. Enter works in the same way:
+`line_break` says whether the new line goes deeper, and `Buffer::insert_line_break` does it. So does Backspace: `closing_behind` says what goes
+together with the deleted sign, and `Buffer::backspace` does it.
+
+Tab and the commands on lines take the same way too, only with other edits. The next section follows one of them.
 
 With a dead key or an input method, the system calls `replace_and_mark_text_in_range` instead. The text goes into the document at once, but it is
 underlined, and the next call replaces it. All of that is one undo step, and `Buffer::cancel` takes it back if the user gives up.
@@ -122,8 +153,9 @@ underlined, and the next call replaces it. All of that is one undo step, and `Bu
 ## Commenting some lines
 
 1. Ctrl+/ leads to `comment_lines` in [`commands`](../crates/ui/src/commands.rs). It asks the [`Highlighter`](../crates/ui/src/highlight.rs) how a comment
-   looks in these lines, because only the interface knows the language. For HTML and CSS, `comment_signs` also looks whether a line is inside a longer comment, and
-   `embedded_code` finds the scripts and styles of a page in the tree. If all lines agree on the signs, it goes on.
+   looks in these lines, because only the interface knows the language. Some files without colours are in the list `WITH_HASH`. For HTML and CSS,
+   `comment_signs` also looks whether a line is inside a longer comment, and `embedded_code` finds the scripts and styles of a page in the tree.
+   If all lines agree on the signs, it goes on.
 2. `Buffer::toggle_comments` in [`lines`](../crates/text/src/lines.rs) does the rest. `chosen_lines` finds the lines, each only once. If all of them are comments,
    it makes edits that take the signs away, and otherwise edits that put them there.
 3. All of them go to `Buffer::edit` at once, as one step to undo. From there it goes on as for a typed character.
@@ -137,10 +169,12 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 2. For each line in view, `lay_out_line` copies the text. The [`Highlighter`](../crates/ui/src/highlight.rs) says what kind of code each byte is, for many
    lines at once, and the [`Theme`](../crates/ui/src/theme.rs) has a colour for each kind.
    [`Line::new`](../crates/ui/src/line.rs) finds the place of each character. Lines out of view cost nothing.
-   The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start.
+   The fonts are part of the program: [`font`](../crates/ui/src/font.rs) loads them at the start. It also knows which emoji GPUI cannot draw, and
+   `Line::paint` draws a box for those.
    If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
    its part of the line, and everything after this step looks at rows only.
-3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text, and then the carets.
+3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text,
+   boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
 
@@ -210,7 +244,8 @@ small window lists them. Each edit moves the places on the way back along with t
 3. `theme` in the same file picks one of six sets of colours: three themes, each dark and light. If the user chose `Dark` or `Light`, it does not
    matter what the system wants. Whatever is drawn calls `theme` each time and keeps no colour, so no old colour can stay on the screen.
 4. A click on one of the two buttons in the [`status`](../crates/ui/src/status.rs) bar calls `choose` in `theme` with the next choice.
-   [`state_file`](../crates/ui/src/state_file.rs) then keeps it in a small file, which `Workspace::new` reads at the next start.
+   [`state_file`](../crates/ui/src/state_file.rs) then keeps it in a small file, which `Workspace::new` reads at the next start. A thread
+   of its own writes it, so the click waits for nothing. `Workspace::keep` gives it the work, and says so if it fails.
 
 ## Getting unsaved text back after a crash
 
@@ -302,20 +337,40 @@ and the interface hears `GitChanged` and asks again.
 
 ## Making a commit
 
-1. The message is a text field at the bottom of the panel, in [`commit`](../crates/ui/src/commit.rs). `keep_message` writes it to a file in the state folder with every edit.
+1. The message is a text field at the bottom of the panel, in [`commit`](../crates/ui/src/commit.rs). `keep_message` has it written to a file in the state folder with every edit.
    Its long lines are wrapped, and `message_height` makes the field higher with each row, up to two fifths of the window.
 2. Ctrl+Enter or the button calls `commit`. If there is no message, or nothing is staged, it does not ask Git, and the panel says what is missing.
    Nor does it while files are being staged. If `shows_older_than` says that the view in front is older than the list, everything is asked again instead. The request has the stamp of the status on the screen.
-3. `Repo::stamp` looks again at the branch, its commit and what is staged, but not at the files in the folder. If the stamp is another one, the answer is `Stale` and there is no commit. Otherwise it starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
+3. `Repo::stamp` looks again at the branch, its commit and what is staged, but not at the files in the folder. If the stamp is another one, the answer is `Stale` and there is no commit. Otherwise `run` in [`commit.rs`](../crates/git/src/commit.rs) starts `git commit`, with the message as its input. Git runs the user's hooks and signs, which can take minutes. Later requests to Git wait
    for it, and everything else goes on. Meanwhile `start_clock` has the panel and the status bar say how long it has been.
+   If the user closes the window all the same after `may_close` has asked, `Dispatcher::stop` stops the commit as in step 5. What is left about three seconds later
+   is killed, and there is no commit unless Git had already made it.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
-   If the user closes the window all the same after `may_close` has asked, Git and its hooks are killed about three seconds later, so a hook that is still
-   running cannot tidy up, and there is no commit unless Git had already made it.
-5. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
+5. A hook can hang. After a second there is a button "Stop", which sends `StopCommit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_commit`,
+   and `run` sees it. Git has a process group of its own, or on Windows a job, and its hooks belong to that. `end_group` asks all of them to end, as Ctrl+C
+   does, and kills what is left after five seconds. On Windows it kills them at once. Only a program that a hook has set free, such as with `setsid`, goes on.
+   `was_made` then looks whether there is a new last commit with our message, and the window says what it found.
+6. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
    line of the message for a moment.
-6. If it failed, [`show_output`](../crates/ui/src/output.rs) shows everything that Git and the hooks have said, and the message stays. If the backend ended meanwhile,
+7. If it failed, [`show_output`](../crates/ui/src/output.rs) shows the end of what Git and the hooks have said, and the message stays. A hook can print without end, so
+   `keep_end` reads all of it and keeps only the last MiB. If the backend ended meanwhile,
    nobody knows whether there is a new commit, and the window says that.
+
+## Keeping earlier versions
+
+Nothing in the window uses this yet. [`History`](../crates/git/src/history.rs) keeps copies of the files in the opened folder, in a Git repository of its own in the state folder.
+The project's own repository is only asked which files there are.
+
+1. `History::open` finds the store of a folder by a stamp of the folder's real path, or makes one. Only this user can read it.
+2. `record` refuses if the folder was opened through a link that leads somewhere else by now. Then it waits for the lock, so that two windows take turns.
+   `allowed` asks the project's Git for all files that it does not ignore, and leaves out what is too large, behind a link, in a repository of its own, or ours.
+   In a folder without a repository, the store's Git makes the list, by the same rules. If Git cannot read a file that says what to ignore, nothing is recorded.
+3. What the store knows and is not allowed any more is taken out first, so that Git never reads the new text of a file that is ignored by now.
+   Only what is in a folder that Git may not look into at the moment stays. Then `git diff` says which files have changed.
+   Those and the new ones go to `git update-index`, without the ones that cannot be opened: Git would stop there.
+4. `commit` makes a commit of that, unless everything is as it was.
+5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version.
 
 ## Debugging a program
 
@@ -382,11 +437,12 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 1. `Workspace::save` sends `Save` with the whole text and the stamp of the file as it last saw it. If a save of this document is under way,
    `Document::start_save` keeps the text as it is now, to be sent after that one's answer. A new document first gets a place, which the user
    chooses in the dialog that `ask_for_path` in [`workspace`](../crates/ui/src/workspace.rs) opens. While that is open, no second one opens for the
-   same document. If the text does not get there, `forget_place` in the same file takes the place back, and the next save asks again.
-2. [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
+   same document, and it is not saved. If the backend has not answered after a second, a line in the window says that saving takes long.
+2. The backend saves on a thread of its own, so a save waits only for other saves, and not until a large folder was read.
+   [`save`](../crates/backend/src/save.rs) follows links to the real file. If that already holds the text, there is nothing to do. This happens
    when the interface repeats a save because the backend died before it answered.
 3. If the stamp of the file is not the expected one, another program changed it. Then the answer is `Conflict` and nothing is written.
-   A file that has grown too large to open is an error, because its stamp covers only the start.
+   A file that has grown too large is an error, because its stamp covers only the start.
 4. Otherwise it writes the text to a temporary file beside the real one, with the same group and permissions.
 5. It looks at the file once more, as in steps 2 and 3. Then the temporary file takes the real one's name in one step. Whoever looks sees the old file or the
    new one, never a mix.
@@ -396,8 +452,11 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
    from the new file. Otherwise the journal is deleted. If another text was to be saved meanwhile, that is sent now, and there is a journal until
    it is answered too. If the first save did not work, the other text is not sent.
    From the moment a save is sent until the file is saved or read, no version counts as saved, because nobody knows what the file holds.
+   If it did not work, `save_error` in the `Document` keeps the reason, and a line in the window shows it with two buttons. "Retry" saves the text as it is now.
+   "Save as" opens the dialog of step 1, also for a document that has a file. Once the user has chosen, `forget_place` makes it a new document,
+   so what is known about the old file stays there, also its breakpoints, and then it is saved like any other new one. The dialog does not open during a save. While it is open, the text is not saved, the line says so, and no program starts. The text stays unsaved, with its journal, until a save works.
 8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts, or [compare them](#comparing-with-the-file-on-disk). "Save mine" is a new save that expects
-   what the file holds now, so a third version is not overwritten either.
+   what the file holds now, so a third version is not overwritten either. If the user cancels, a new document loses its place, and the next save asks for another one.
 9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure, any other answer
    of the user and a new question about closing end that in `stop_closing`.
 
@@ -409,10 +468,14 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
    folder counts as new.
 3. The interface gets `DirChanged` for each folder with other entries, and `FileChanged` with a new stamp, or with none if the path is gone.
    If a whole folder is gone, or something else took its place, only the folder may be named. What is there now is reported after that.
-4. If changes were missed, or cannot be seen, a `Tool` event for the "file watcher" says so. The same happens when the open folder is gone.
-   If it comes back, it is watched only after the interface opens it again.
+4. If the system had more changes to report than it can keep, `start_again` watches everything anew and sends `ChangesMissed`. Then `look_at_everything` in
+   [`workspace`](../crates/ui/src/workspace.rs) has all open files read and all open folders listed again. The same happens each time the window gets the
+   keyboard, because nobody reports what another computer changes on a disk in the network.
+   If changes cannot be seen, a `Tool` event for the "file watcher" says so. It also does when the open folder is gone.
+   If the folder comes back, it is watched only after the interface opens it again.
 5. The interface does not believe the news. `file_changed` in [`workspace`](../crates/ui/src/workspace.rs) only has the file read again, after the answer to
-   a save if there is one under way. So it does not matter if news is late or repeated, or says for a moment that a file is gone.
+   a save if there is one under way. If a save was sent while the file was being read, it is read once more, because the answer may be the text from
+   before the save. So it does not matter if news is late or repeated, or says for a moment that a file is gone.
 6. `Document::file_was_read` compares. A text without unsaved edits follows the file as a single edit, which Undo takes back. Otherwise there is a
    conflict, and the user chooses.
 
@@ -427,7 +490,8 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 4. The view says which button was pressed, and `wished_of_disk` does it. "Take theirs" makes the edit, as typing would, so Undo works. "Use all of theirs" and
    "Save mine" do what the answers of the question do. If the text has changed since it was compared, nothing happens, because the view is about to show another
    one. "Save mine" names the file that was shown. If that has changed too, it is not overwritten, and the view shows the newer one.
-5. The tab goes when its document is closed or loses its place, in `leave_file`.
+5. The tab goes when its document is closed or loses its place, in `leave_file`. It also goes when the file is too large or no text any more, because then
+   there is no whole text to take, and a save would be refused. The document comes to the front instead, and the line about it says why.
 
 ## Asking a language server
 

@@ -58,9 +58,7 @@ impl Studio {
     /// With the fonts that a user sees. Then the character of a glyph is only its number in its font.
     #[cfg(target_os = "linux")]
     pub fn with_real_fonts() -> Self {
-        let mut studio = Self::with_fonts(REAL_FONTS.with(Arc::clone));
-        studio.cx.update(|cx| ui::load_fonts(cx));
-        studio
+        Self::with_fonts(REAL_FONTS.with(Arc::clone))
     }
 
     /// The glyph of an emoji or a sign in our own font for them.
@@ -79,9 +77,10 @@ impl Studio {
     fn with_fonts(fonts: Arc<dyn PlatformTextSystem>) -> Self {
         let picture = Rc::new(RefCell::new(Picture::default()));
         let recorder = picture.clone();
-        let cx = HeadlessAppContext::with_platform(fonts, Arc::new(()), move || {
+        let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), move || {
             Ok(Some(Box::new(Recorder(recorder.clone()))))
         });
+        cx.update(|cx| ui::load_fonts(fonts, cx));
         Self { cx, picture }
     }
 
@@ -186,6 +185,9 @@ impl PlatformHeadlessRenderer for Recorder {
 /// GPUI's font for tests, except that the number of each glyph is its character.
 struct Letters;
 
+/// An emoji that [`Letters`] has, but cannot draw.
+pub const UNDRAWABLE: char = '\u{1fae9}';
+
 /// Each letter has this size and stands on its line, so that its middle is clearly inside of the box behind it.
 const LETTER: Bounds<DevicePixels> = Bounds {
     origin: Point { x: DevicePixels(0), y: DevicePixels(-4) },
@@ -197,14 +199,24 @@ impl PlatformTextSystem for Letters {
         let mut layout = NoopTextSystem.layout_line(text, font_size, runs);
         for run in &mut layout.runs {
             let letter = |glyph: &ShapedGlyph| GlyphId(text[glyph.index..].chars().next().unwrap() as u32);
-            let glyphs = run.glyphs.iter().map(|glyph| ShapedGlyph { id: letter(glyph), ..glyph.clone() }).collect();
+            let place = |glyph: &ShapedGlyph| {
+                let end = glyph.position.x + font_size * if glyph.is_emoji { 1.2 } else { 0.6 };
+                // A line that starts with the Hebrew letter Alef begins at its right end.
+                if text.starts_with('\u{5d0}') { point(layout.width - end, px(0.0)) } else { glyph.position }
+            };
+            let glyphs = run
+                .glyphs
+                .iter()
+                .map(|glyph| ShapedGlyph { id: letter(glyph), position: place(glyph), ..glyph.clone() })
+                .collect();
             *run = ShapedRun { font_id: runs[0].font_id, glyphs }; // No line here has two fonts.
         }
         layout
     }
 
-    fn glyph_raster_bounds(&self, _: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
-        Ok(LETTER)
+    fn glyph_raster_bounds(&self, glyph: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        let is_empty = glyph.glyph_id.0 == UNDRAWABLE as u32;
+        Ok(if is_empty { Bounds::default() } else { LETTER })
     }
 
     fn rasterize_glyph(

@@ -6,8 +6,9 @@
 
 use crate::button::sign_button;
 use crate::debugger::{DebugAsk, Started, State};
-use crate::document::name_of;
+use crate::document::{Document, name_of};
 use crate::editor::{Editor, LastEdit};
+use crate::font::with_keycaps;
 use crate::highlight::Language;
 use crate::icon::{START, STOP, icon};
 use crate::keys::{StartDebugging, StopDebugging};
@@ -159,7 +160,11 @@ impl Workspace {
             return;
         }
         let documents = || self.editors.iter().map(|editor| &editor.read(cx).document);
-        if let Some(document) = documents().find(|document| document.conflict().is_some()) {
+        // While the user chooses another place for a text, it is not saved, and the program would run the old one.
+        let is_kept_back = |document: &&Document| {
+            document.conflict().is_some() || document.path().is_some() && document.choosing_place
+        };
+        if let Some(document) = documents().find(is_kept_back) {
             let name = name_of(document.path()).to_owned();
             return self.give_up_starting(&name, cx);
         }
@@ -295,7 +300,8 @@ impl Workspace {
         let theme = theme(cx);
         let program = self.next_program(cx).or_else(|| self.debugger.built.clone());
         let name = program.as_deref().map_or("Choose a program", |path| name_of(Some(path))).to_owned();
-        let label = div().debug_selector(|| format!("program:{name}")).max_w(px(200.0)).truncate().child(name.clone());
+        let label = div().debug_selector(|| format!("program:{name}")).max_w(px(200.0)).truncate();
+        let label = label.child(with_keycaps(name.clone()));
         let choose = sign_button("program", format!("What to debug: {name}"), None, label, false, cx)
             .h(px(24.0))
             .px_2()

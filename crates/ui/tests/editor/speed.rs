@@ -1,41 +1,65 @@
 //! How long the editor takes from a key press to the finished drawing, with the system's own fonts.
 //!
-//! These need a quiet computer and a release build, so they only run when asked for:
+//! These need a release build, so they only run when asked for:
 //!
 //! ```sh
 //! cargo test --release -p ui --test editor -- speed --ignored --nocapture --test-threads 1
 //! ```
 //!
 //! What the graphics card does afterwards is not measured. Neither is the other thread that reads the code for its colours.
+//! On Linux, only the time counts in which the thread was working, so that other programs do not matter. Elsewhere it is the clock.
 
 use crate::screen::document;
 use gpui::{AnyWindowHandle, Focusable, HeadlessAppContext, Keystroke, px, size};
 use std::{
+    fs,
     sync::Arc,
+    thread,
     time::{Duration, Instant},
 };
-use text::Buffer;
+use text::{Buffer, Selection};
 use ui::{Editor, Language};
 
 /// Most screens show 60 pictures in a second, which leaves this long for each.
 const FRAME: Duration = Duration::from_millis(16);
 
-/// Presses each key in turn, and returns the time that 95% of them did not exceed. The code is read again after each `pause` keys.
+/// How long this thread has been working so far, if the system says it without `unsafe` code.
+fn time_at_work() -> Option<Duration> {
+    thread::yield_now(); // The system counts up to here. Otherwise it does so once in a millisecond.
+    let times = fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    Some(Duration::from_nanos(times.split(' ').next()?.parse().ok()?))
+}
+
+/// Presses each key in turn, beginning with the caret at a place in the document, and returns the time that 95% of them did not exceed.
+/// The code is read again after each `pause` keys.
 fn measure(
     name: &str,
     text: &str,
+    caret: usize,
     language: Option<Language>,
     keys: &[&'static str],
     turns: usize,
     pause: usize,
 ) -> Duration {
-    let mut cx =
-        HeadlessAppContext::with_platform(gpui_platform::current_platform(true).text_system(), Arc::new(()), || {
-            Ok(None)
-        });
+    measure_both(name, text, &[caret], language, keys, turns, pause)[1]
+}
+
+/// Like `measure`, but with several carets, and it also returns the time that half of the keys did not exceed.
+fn measure_both(
+    name: &str,
+    text: &str,
+    carets: &[usize],
+    language: Option<Language>,
+    keys: &[&'static str],
+    turns: usize,
+    pause: usize,
+) -> [Duration; 2] {
+    let fonts = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(fonts.clone(), Arc::new(()), || Ok(None));
     cx.update(ui::bind_keys);
-    cx.update(|cx| ui::load_fonts(cx));
-    let buffer = Buffer::new(text).unwrap();
+    cx.update(|cx| ui::load_fonts(fonts, cx));
+    let mut buffer = Buffer::new(text).unwrap();
+    buffer.set_selections(carets.iter().map(|caret| Selection { anchor: *caret, head: *caret }).collect()).unwrap();
     let window = cx.open_window(size(px(1920.0), px(60.0 * 20.0)), |window, cx| {
         let editor = gpui::AppContext::new(cx, |cx| Editor::new(document(buffer), language, cx));
         window.focus(&editor.focus_handle(cx), cx);
@@ -44,25 +68,28 @@ fn measure(
     let window: AnyWindowHandle = window.unwrap().into();
     cx.run_until_parked();
 
-    let mut times = Vec::new();
+    let (mut times, mut by_clock) = (Vec::new(), Vec::new());
     for turn in 0..turns {
         let key = Keystroke::parse(keys[turn % keys.len()]).unwrap();
-        let start = Instant::now();
+        let (start, before) = (Instant::now(), time_at_work());
         cx.update_window(window, |_, window, cx| {
             window.dispatch_keystroke(key, cx);
             window.draw(cx).clear(cx);
         })
         .unwrap();
-        times.push(start.elapsed());
+        by_clock.push(start.elapsed());
+        times.push(time_at_work().zip(before).map_or(start.elapsed(), |(now, before)| now - before));
         if (turn + 1) % pause == 0 {
             cx.run_until_parked(); // Reads the changed code. In between, the old colours are moved along.
         }
     }
-    times.sort();
-    let slowest = times[times.len() - 1];
-    let most = times[times.len() * 95 / 100];
-    println!("{name}: middle {:?}, 95% {most:?}, slowest {slowest:?}", times[times.len() / 2]);
-    most
+    let [at_work, _] = [(times, "at work"), (by_clock, "by the clock")].map(|(mut times, which)| {
+        times.sort();
+        let [middle, most] = [50, 95].map(|percent| times[times.len() * percent / 100]);
+        println!("{name}, {which}: middle {middle:.1?}, 95% {most:.1?}, slowest {:.1?}", times[times.len() - 1]);
+        [middle, most]
+    });
+    at_work
 }
 
 /// What a user may do, all over the document.
@@ -74,13 +101,13 @@ fn lines_of_code(count: usize) -> String {
 }
 
 #[test]
-#[ignore = "needs a quiet computer and a release build"]
+#[ignore = "needs a release build"]
 fn a_hundred_thousand_lines_are_drawn_in_time() {
-    assert!(measure("100,000 lines", &lines_of_code(100_000), Some(Language::Rust), KEYS, 300, 20) < FRAME);
+    assert!(measure("100,000 lines", &lines_of_code(100_000), 0, Some(Language::Rust), KEYS, 300, 20) < FRAME);
 }
 
 #[test]
-#[ignore = "needs a quiet computer and a release build"]
+#[ignore = "needs a release build"]
 fn the_largest_documents_stay_usable() {
     // The keys add a little, so these start slightly below the 8 MiB that a document can have.
     let room = 8 * 1024 * 1024 - 1000;
@@ -94,18 +121,18 @@ fn the_largest_documents_stay_usable() {
         ("one line of emoji", fill("👩‍👩‍👧‍👦👍🏽🇫🇷❤️ é"), None),
     ];
     for (name, text, language) in documents {
-        assert!(measure(name, &text, language, KEYS, 60, 20) < 2 * FRAME, "{name}");
+        assert!(measure(name, &text, 0, language, KEYS, 60, 20) < 2 * FRAME, "{name}");
     }
 }
 
 /// Nobody does this many times in a row, so it may take longer than a frame.
 #[test]
-#[ignore = "needs a quiet computer and a release build"]
+#[ignore = "needs a release build"]
 fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
     let text = lines_of_code(100_000);
     for command in ["ctrl-/", "tab", "shift-tab", "ctrl-d", "ctrl-y", "ctrl-w"] {
         let keys = ["ctrl-a", command, "ctrl-z"];
-        assert!(measure(command, &text, Some(Language::Rust), &keys, 9, 20) < Duration::from_secs(1), "{command}");
+        assert!(measure(command, &text, 0, Some(Language::Rust), &keys, 9, 20) < Duration::from_secs(1), "{command}");
     }
     // Then the code has changed in every line, and has been read again since or not.
     let keys = ["ctrl-a", "ctrl-/", "tab", "ctrl-z", "ctrl-/"];
@@ -118,8 +145,43 @@ fn a_command_on_every_line_of_a_large_document_is_done_in_a_moment() {
     for (line, language) in documents {
         for pause in [1, 10] {
             let name = format!("comments in {language:?}, read again after {pause}");
-            let time = measure(&name, &line.repeat(100_000), Some(language), &keys, 10, pause);
+            let time = measure(&name, &line.repeat(100_000), 0, Some(language), &keys, 10, pause);
             assert!(time < Duration::from_secs(1), "{name}");
+        }
+    }
+}
+
+/// What the editor adds by itself needs the tree of the code, and must not be felt.
+#[test]
+#[ignore = "needs a release build"]
+fn typing_in_a_large_document_is_drawn_in_time() {
+    let code = lines_of_code(100_000);
+    let middle = code[..code.len() / 2].rfind("\n}\n").unwrap() + 3;
+    // With an empty line in the middle.
+    let flat = |line: &str| [line.repeat(50_000), line.repeat(50_000)].join("\n");
+    let (flat_python, flat_rust) = (flat("x = 1\n"), flat("a;\n"));
+    let nested = ["f(".repeat(500), ")".repeat(500)].concat();
+    // Behind a mistake, each word of the rest is a part of the same piece of code.
+    let broken = format!("x = (\n{flat_python}");
+    let documents = [
+        ("code", &code, middle, Language::Rust),
+        ("flat Python", &flat_python, flat_python.len() / 2, Language::Python),
+        ("flat Rust", &flat_rust, flat_rust.len() / 2, Language::Rust),
+        ("nested calls", &nested, nested.len() * 2 / 3, Language::JavaScript),
+        ("broken Python", &broken, broken.len() / 2 + 3, Language::Python),
+    ];
+    for (name, text, caret, language) in documents {
+        for (what, keys) in [
+            ("a letter", &["x"][..]),
+            ("a bracket", &["(", "x", ")", ";"]),
+            ("a quote", &["\"", "x", "\"", ";"]),
+            ("a bracket without another one", &["enter", ")"]),
+            ("a block", &["{", "enter", "x", "enter", "}", "enter"]),
+            ("home", &["home", "end"]),
+        ] {
+            let name = format!("{what} in {name}");
+            let [middle, most] = measure_both(&name, text, &[caret], Some(language), keys, 300, 20);
+            assert!(middle < FRAME / 4 && most < FRAME, "{name}");
         }
     }
 }

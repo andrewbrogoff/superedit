@@ -3,7 +3,7 @@
 mod support;
 
 use proptest::prelude::*;
-use protocol::{Entry, Failure, Request, Response};
+use protocol::{Entry, Failure, Request, Response, Stamp};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -144,20 +144,55 @@ fn the_size_limit_is_the_same_for_reading_and_saving() {
     assert_eq!(interface.save(&file, "small", Some(stamp(&largest))), saved("small"));
 
     fs::write(&file, &too_large).unwrap();
-    assert_eq!(read(&mut interface, &file), Err(Failure::TooLarge));
+    assert!(read(&mut interface, &file) == Ok(Response::Start { text: largest, stamp: stamp(&too_large) }));
     // Its stamp says nothing about what comes after the start, so not even the right one allows to replace it.
     let answer = interface.save(&file, "small", Some(stamp(&too_large)));
     assert!(is_failure_about(&answer, "has grown past the size"), "{answer:?}");
     assert!(fs::read_to_string(&file).unwrap() == too_large);
 }
 
+/// Wherever the limit falls, no character is cut in two, and nothing else is left out.
+#[test]
+fn the_start_of_a_large_file_ends_between_two_characters() {
+    let file = empty_folder("start").join("file.txt");
+    let (mut interface, _end) = Interface::with_backend();
+    for character in ["x", "é", "€", "😀"] {
+        for before in 0..character.len() {
+            let text = "x".repeat(before) + &character.repeat(text::MAX_BYTES / character.len() + 1);
+            fs::write(&file, &text).unwrap();
+            let answer = read(&mut interface, &file);
+            let Ok(Response::Start { text: start, stamp }) = answer else { panic!("{character} {before}") };
+            assert!(text.starts_with(&start), "{character} {before}");
+            assert_eq!(start.len(), before + (text::MAX_BYTES - before) / character.len() * character.len());
+            assert_eq!(stamp, Stamp::of(&text.as_bytes()[..=text::MAX_BYTES]), "as the watcher tells it");
+        }
+    }
+}
+
 #[test]
 fn a_file_that_is_not_text_is_refused_with_a_reason() {
     let folder = empty_folder("not-text");
-    fs::write(folder.join("image"), b"\x89PNG").unwrap();
     let (mut interface, _end) = Interface::with_backend();
-    let answer = read(&mut interface, &folder.join("image"));
-    assert!(is_failure_about(&answer, "UTF-8"), "{answer:?}");
+    let large = |end: &[u8]| [&vec![b'x'; text::MAX_BYTES - end.len()], end, b"more"].concat();
+    let [data, encoding] = ["looks like data", "not text in UTF-8"];
+    let files: [(Vec<u8>, &str); 9] = [
+        (b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".into(), data),
+        // An archive of short texts is valid in UTF-8.
+        (b"name\0\0\0\0text".into(), data),
+        (large(b"\0"), data),
+        (b"\xff\xfea\0b\0".into(), encoding),
+        (b"\xfe\xff\0a\0b".into(), encoding),
+        (b"caf\xe9".into(), encoding), // Latin-1, and also the start of a longer character that never ends.
+        (b"caf\xe9s".into(), encoding),
+        (large(b"caf\xe9s"), encoding),
+        (large(b"\xff"), encoding),
+    ];
+    for (bytes, reason) in files {
+        fs::write(folder.join("file"), &bytes).unwrap();
+        let answer = read(&mut interface, &folder.join("file"));
+        let start = String::from_utf8_lossy(&bytes[..bytes.len().min(20)]).into_owned();
+        assert!(is_failure_about(&answer, reason), "{start:?}");
+    }
     let answer = read(&mut interface, &folder);
     assert!(is_failure_about(&answer, "not a normal file"), "{answer:?}");
     let answer = interface.save(&folder, "text", None);
@@ -199,7 +234,7 @@ fn a_read_only_file_is_not_overwritten() {
     // Before any check can fail, so that the folder can be deleted on Windows.
     fs::set_permissions(&file, writable).unwrap();
 
-    assert!(is_failure_about(&answer, "file.txt"), "{answer:?}");
+    assert!(is_failure_about(&answer, "you may not change it"), "{answer:?}");
     assert_eq!((fs::read_to_string(&file).unwrap(), names_in(&folder)), ("old".into(), vec!["file.txt".into()]));
     assert_eq!(same_text, saved("old"), "there was nothing to write");
 }
@@ -209,7 +244,7 @@ fn a_save_into_a_missing_folder_fails_and_creates_nothing() {
     let folder = empty_folder("missing-folder");
     let (mut interface, _end) = Interface::with_backend();
     let answer = interface.save(&folder.join("missing/file.txt"), "text", None);
-    assert!(is_failure_about(&answer, "file.txt"), "{answer:?}");
+    assert!(is_failure_about(&answer, "its folder is gone"), "{answer:?}");
     assert!(names_in(&folder).is_empty());
 }
 
@@ -278,7 +313,7 @@ mod unix {
         symlink("missing", folder.join("link")).unwrap();
         let (mut interface, _end) = Interface::with_backend();
         let answer = interface.save(&folder.join("link"), "text", None);
-        assert!(is_failure_about(&answer, "link"), "{answer:?}");
+        assert!(is_failure_about(&answer, "it is a link to a file that is gone"), "{answer:?}");
         assert!(folder.join("link").is_symlink());
     }
 
@@ -465,6 +500,25 @@ mod unix {
             assert!(is_failure_about(&answer, "not a normal file"), "{answer:?}");
         }
     }
+}
+
+/// Listing a folder of this size many times takes longer than one save. If the disk is slow, it is listed even more often.
+#[test]
+fn a_save_does_not_wait_until_large_folders_were_read() {
+    let folder = empty_folder("large");
+    for number in 0..500 {
+        fs::write(folder.join(number.to_string()), "").unwrap();
+    }
+    let file = empty_folder("beside-large").join("file.txt");
+    let (mut interface, _end) = Interface::with_backend();
+    let is_first = ["30", "300"].into_iter().any(|count| {
+        let lists = (0..count.parse().unwrap()).map(|_| interface.request(Request::ReadDir { path: text_of(&folder) }));
+        let last = lists.last().unwrap();
+        let _ = fs::remove_file(&file);
+        assert_eq!(interface.save(&file, count, None), saved(count));
+        !interface.is_answered(last)
+    });
+    assert!(is_first, "the save came last");
 }
 
 /// Other systems do not allow such a name in the first place.

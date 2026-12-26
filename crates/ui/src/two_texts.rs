@@ -9,7 +9,7 @@
 
 use crate::compared::{rows, too_much};
 use crate::differences::{Content, Wish};
-use crate::document::{Conflict, explain};
+use crate::document::Conflict;
 use crate::editor::Editor;
 use crate::keys::{Redo, Undo};
 use crate::staging::{Difference, Source};
@@ -77,16 +77,23 @@ impl Workspace {
     }
 
     /// Compares the text of a document with its file, which was just read, and shows the result.
+    ///
+    /// If the file is there, but is no text that a document can have as a whole, the user can neither take it nor replace it. Then this
+    /// goes back to the document, where a line says why.
     pub(crate) fn compare_with(
         &mut self,
         file: Result<Response, Failure>,
         editor: &Entity<Editor>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (theirs, file) = match file {
             Ok(Response::File { text, stamp }) => (Ok(text), Conflict::Changed(stamp)),
-            Err(failure) => (Err(explain(failure.clone())), Conflict::Unreadable(explain(failure))),
-            Ok(_) => return,
+            Err(Failure::Failed(reason)) => (Err(reason.clone()), Conflict::Unreadable(Failure::Failed(reason))),
+            _ => {
+                self.active = self.editors.iter().position(|open| open == editor).unwrap_or_default();
+                return self.close_difference(window, cx);
+            }
         };
         let document = &editor.read(cx).document;
         let (version, mine) = (document.version(), document.text());

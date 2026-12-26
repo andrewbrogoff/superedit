@@ -109,8 +109,7 @@ impl Watch {
             if changes_were_lost {
                 self.start_again();
             }
-            let git_changed = self.take_git_news(&mut places) || changes_were_lost && self.trusted;
-            if git_changed {
+            if self.take_git_news(&mut places) {
                 self.tell(Event::GitChanged);
             }
             let (folders, files) = self.look_at(places.into_iter().collect());
@@ -155,9 +154,8 @@ impl Watch {
     fn start_again(&mut self) {
         self.watch_everything();
         self.language.changes_were_lost();
-        let missed =
-            "Too much changed at once, so some changes by other programs were missed. Reopen files to be sure.";
-        self.problem.get_or_insert(missed.into());
+        // Only now, because whatever changes after the interface has looked must be reported again.
+        self.tell(Event::ChangesMissed);
     }
 
     fn watch_everything(&mut self) {

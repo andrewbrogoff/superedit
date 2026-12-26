@@ -11,6 +11,7 @@ use std::{collections::BTreeSet, path::Path};
 use text::{Edit, Point};
 
 /// One of several definitions, as a line of the list.
+#[derive(Debug)]
 pub(crate) struct Definition {
     /// The file, from the open folder on, and the line, such as `src/main.rs:12`.
     pub label: String,

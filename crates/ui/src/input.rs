@@ -82,11 +82,12 @@ impl EntityInputHandler for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let text = &text.replace('\0', ""); // See `Buffer::with_line_endings`.
         let named = range.and_then(|units| self.bytes(units));
         if text.is_empty() && named.as_ref().is_none_or(|range| range.is_empty() || self.composing.contains(range)) {
             self.cancel_composition(cx);
         } else if self.composing.is_empty() && named.is_none() {
-            self.type_text(text, window, cx);
+            self.type_sign(text, window, cx);
         } else {
             self.write(self.places(named), text, window, cx);
             cx.emit(if text.is_empty() { Typed::Deletion } else { Typed::Text });
@@ -101,6 +102,7 @@ impl EntityInputHandler for Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let text = &text.replace('\0', "");
         if text.is_empty() {
             return self.replace_text_in_range(range, text, window, cx); // There is nothing to mark.
         }

@@ -143,19 +143,24 @@ impl Screen {
 
     /// Presses a key, and clicks on what is there until the window is drawn again.
     #[track_caller]
-    pub fn press_and_click(&mut self, key: &'static str, name: &str) {
+    pub fn press_and_click(&mut self, key: &str, name: &str) {
         let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
-        let key = Keystroke::parse(key).unwrap();
+        let key = Keystroke::parse(on_this_system(key).leak()).unwrap();
         self.cx.update(|window, cx| {
             window.dispatch_keystroke(key, cx);
             // GPUI draws only after everything that waits is done, and this comes right after the key.
-            window.defer(cx, move |window, cx| {
-                let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
-                let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
-                window.dispatch_event(press.to_platform_input(), cx);
-                let release = MouseUpEvent { position, button, modifiers, click_count };
-                window.dispatch_event(release.to_platform_input(), cx);
-            });
+            window.defer(cx, move |window, cx| click_at(position, window, cx));
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Clicks a second time before the window is drawn again.
+    #[track_caller]
+    pub fn click_twice_at_once(&mut self, name: &str) {
+        let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        self.cx.update(|window, cx| {
+            click_at(position, window, cx);
+            click_at(position, window, cx);
         });
         self.cx.run_until_parked();
     }
@@ -171,12 +176,14 @@ impl Screen {
     #[track_caller]
     pub fn double_click(&mut self, name: &str) -> &mut Self {
         let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
-        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
-        for click_count in [1, 2] {
-            let first_mouse = false;
-            self.cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse });
-            self.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
-        }
+        self.click_again(position, 1).click_again(position, 2)
+    }
+
+    /// The system says how many quick clicks there were at this place, with this one.
+    pub fn click_again(&mut self, position: Point<Pixels>, click_count: usize) -> &mut Self {
+        let (button, modifiers, first_mouse) = (MouseButton::Left, Modifiers::none(), false);
+        self.cx.simulate_event(MouseDownEvent { position, button, modifiers, click_count, first_mouse });
+        self.cx.simulate_event(MouseUpEvent { position, button, modifiers, click_count });
         self
     }
 
@@ -206,6 +213,12 @@ impl Screen {
     #[track_caller]
     pub fn text(&self) -> String {
         self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().text())
+    }
+
+    /// Whether the document in front has text that is not in its file, as far as the window knows.
+    #[track_caller]
+    pub fn has_unsaved_text(&self) -> bool {
+        self.cx.read(|cx| self.workspace.read(cx).editor().expect("no document is open").read(cx).buffer().is_dirty())
     }
 
     /// The lines with a breakpoint in the document in front.
@@ -246,6 +259,14 @@ impl Screen {
     pub fn is_open(&self) -> bool {
         !self.cx.windows().is_empty()
     }
+}
+
+fn click_at(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+    let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+    window.dispatch_event(press.to_platform_input(), cx);
+    let release = MouseUpEvent { position, button, modifiers, click_count };
+    window.dispatch_event(release.to_platform_input(), cx);
 }
 
 /// The key that does here what `key` does on Linux.

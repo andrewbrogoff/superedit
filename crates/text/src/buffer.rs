@@ -22,6 +22,8 @@ pub struct Buffer {
     columns: BTreeMap<usize, usize>,
     undo: Vec<Step>,
     redo: Vec<Step>,
+    /// The [`Buffer::state`] of the text before all of these steps.
+    oldest: u64,
     /// Makes the next `insert` or `delete` start a new undo step, even if it asks to join.
     burst_over: bool,
     /// The text on disk, named as in [`Buffer::state`].
@@ -40,6 +42,7 @@ impl Buffer {
             columns: BTreeMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            oldest: 0,
             burst_over: false,
             saved: 0,
         })
@@ -79,6 +82,16 @@ impl Buffer {
     /// Part of the text, or `None` if the range is not inside the text or cuts a character in half.
     pub fn slice(&self, range: Range<usize>) -> Option<String> {
         self.text.get_byte_slice(range).map(String::from)
+    }
+
+    /// The text from an offset on, up to where the next piece of it begins. It is only empty at the end. The offset may be inside a
+    /// character.
+    ///
+    /// So a large text can be read from anywhere without copying it.
+    pub fn piece_at(&self, offset: usize) -> &[u8] {
+        let offset = offset.min(self.len());
+        let (piece, start, ..) = self.text.chunk_at_byte(offset);
+        &piece.as_bytes()[offset - start..]
     }
 
     /// Turns an offset into a line and column, or `None` if it is past the end or inside a character.
@@ -252,13 +265,14 @@ impl Buffer {
         Ok(change)
     }
 
-    /// Like [`Buffer::edit`] as a step of its own, but says where the selections are in the new text. Redo brings these back.
+    /// Like [`Buffer::edit`], but says where the selections are in the new text. Redo brings these back.
     pub(crate) fn edit_and_select(
         &mut self,
         edits: Vec<Edit>,
         selections: Vec<Selection>,
+        group: Group,
     ) -> Result<Change, EditError> {
-        let change = self.edit(edits, Group::New)?;
+        let change = self.edit(edits, group)?;
         if !change.edits.is_empty() {
             self.place_selections(selections);
             let step = self.undo.last_mut().expect("the edit made one");
@@ -288,9 +302,9 @@ impl Buffer {
 
     /// Replaces every selection with `text`, as typing and pasting do. The only possible error is [`EditError::TooLarge`].
     ///
-    /// Line endings in `text` become those of the document, taken from its first line. So Enter is always `"\n"`.
+    /// `text` is fitted to the document, see [`Buffer::with_line_endings`]. So Enter is always `"\n"`.
     pub fn insert(&mut self, text: &str, group: Group) -> Result<Change, EditError> {
-        // A paste can be far larger than any document. At least half of it is left once its line endings are converted.
+        // A paste can be far larger than any document. At least half of a text is left once its line endings are converted.
         check_size(text.len().div_ceil(2))?;
         let text = self.with_line_endings(text);
         let removed: usize = self.selections.iter().map(|selection| selection.range().len()).sum();
@@ -301,20 +315,24 @@ impl Buffer {
         Ok(self.type_over(edits, group))
     }
 
-    /// Returns `text` with the line endings of the document, which are those of its first line.
+    /// Returns `text` with the line endings of the document, which are those of its first line. Zero characters are left out: no text
+    /// needs them, and a file that has one looks like data and would not be opened again.
     pub fn with_line_endings(&self, text: &str) -> String {
-        text.replace("\r\n", "\n").replace('\r', "\n").replace('\n', &self.line_ending())
+        text.replace('\0', "").replace("\r\n", "\n").replace('\r', "\n").replace('\n', &self.line_ending())
     }
 
     /// Deletes every selection. A plain caret deletes what `motion` would move over: `Left` is the Backspace key.
     pub fn delete(&mut self, motion: Motion, group: Group) -> Change {
-        let mut doomed = self.selections.clone();
-        for selection in &mut doomed {
-            if selection.range().is_empty() {
-                let from = selection.head;
-                selection.head = destination(&self.text, from, motion, self.aimed_column(from, Self::column));
-            }
-        }
+        self.delete_at_carets(group, |buffer, from| {
+            let to = destination(&buffer.text, from, motion, buffer.aimed_column(from, Self::column));
+            from.min(to)..from.max(to)
+        })
+    }
+
+    /// Deletes every selection, and for a plain caret what `doomed` says.
+    pub(crate) fn delete_at_carets(&mut self, group: Group, doomed: impl Fn(&Self, usize) -> Range<usize>) -> Change {
+        let of = |one: &Selection| if one.range().is_empty() { doomed(self, one.head) } else { one.range() };
+        let doomed = self.selections.iter().map(|one| Selection::over(of(one))).collect();
         // Two carets in one word may both reach its start, so the ranges can overlap.
         let doomed = normalize(doomed);
         let edits = doomed.iter().map(|selection| Edit { range: selection.range(), insert: String::new() }).collect();
@@ -345,6 +363,35 @@ impl Buffer {
         let change = self.undo()?;
         self.redo.clear();
         Some(change)
+    }
+
+    /// Like [`Buffer::edit_and_select`], but as typing does it: a step of its own if a caret was moved since the last edit, and
+    /// the next letter can join it. Without edits, only the selections change. A step that is due then begins with the next edit.
+    pub(crate) fn type_and_select(
+        &mut self,
+        edits: Vec<Edit>,
+        selections: Vec<Selection>,
+        group: Group,
+    ) -> Result<Change, EditError> {
+        let group = if self.burst_over { Group::New } else { group };
+        let change = self.edit_and_select(edits, selections.clone(), group)?;
+        let is_due = change.edits.is_empty() && group == Group::New;
+        if change.edits.is_empty() {
+            self.place_selections(selections);
+            // It belongs to the last step, so Redo does it again.
+            if let Some(last) = self.undo.last_mut().filter(|_| !is_due) {
+                last.selections_after = self.selections.clone();
+            }
+        }
+        self.burst_over = is_due;
+        Ok(change)
+    }
+
+    /// Forgets all undo steps, for a text that nobody can edit. The text stays the same one, so its version and state do too.
+    pub fn forget_history(&mut self) {
+        self.oldest = self.state();
+        self.undo.clear();
+        self.redo.clear();
     }
 
     /// Makes edits that put a caret after each of them.
@@ -428,12 +475,12 @@ impl Buffer {
     ///
     /// Unlike the version, it goes back to its earlier value on undo.
     pub fn state(&self) -> u64 {
-        self.undo.last().map_or(0, |step| step.change.after)
+        self.undo.last().map_or(self.oldest, |step| step.change.after)
     }
 
     /// The state to which [`Buffer::undo`] would lead.
     pub fn state_before(&self) -> u64 {
-        self.undo.iter().nth_back(1).map_or(0, |step| step.change.after)
+        self.undo.iter().nth_back(1).map_or(self.oldest, |step| step.change.after)
     }
 }
 

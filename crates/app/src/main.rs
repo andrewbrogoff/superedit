@@ -1,15 +1,18 @@
-//! The superedit program. It reads the command line and starts the interface, or the backend if the interface asks for that.
+//! The superedit program. It reads the command line and starts the interface, the server for agents,
+//! or the backend if the interface asks for that.
 
 use std::env;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
-use superedit::{connect, finish_cleanup, folder_to_open, run_backend, state_folder};
+use superedit::{connect, finish_cleanup, folder_to_open, run_backend, serve_agent, state_folder};
 use ui::tell_without_window;
 
 const USAGE: &str = "usage: superedit [folder]
+       superedit mcp [folder]
        superedit --smoke
 
+  mcp      answer an AI agent that works in this folder; the program that runs the agent starts this
   --smoke  show some code until the standard input ends (for automated tests)";
 
 fn main() -> ExitCode {
@@ -22,6 +25,7 @@ fn main() -> ExitCode {
             run_backend(backend::run);
             return ExitCode::SUCCESS;
         }
+        [first, folder @ ..] if first == "mcp" && folder.len() < 2 => return serve(folder.first()),
         [folder] if !folder.as_encoded_bytes().starts_with(b"-") => (Some(folder), false),
         _ => {
             tell_without_window(USAGE);
@@ -38,6 +42,23 @@ fn main() -> ExitCode {
         }
         Err(reason) => {
             tell_without_window(format!("superedit: {reason}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Without a folder it is the one that we were started in.
+fn serve(folder: Option<&OsString>) -> ExitCode {
+    let folder = folder_to_open(folder.map_or(Path::new("."), Path::new));
+    let served = folder.and_then(|folder| {
+        serve_agent(&folder, &state_folder()?)
+            .map_err(|error| format!("the agent cannot be answered any more: {error}"))
+    });
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(reason) => {
+            // No terminal may open here, as `tell_without_window` does: an agent's program started us, not the user.
+            eprintln!("superedit: {reason}");
             ExitCode::FAILURE
         }
     }

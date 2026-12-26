@@ -22,6 +22,9 @@ terminal, searching the contents of a project, colour themes made by the user, c
 line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
+A file with a zero byte counts as data and is not opened, so zero characters are left out of what is typed or pasted.
+Of a larger file, only the first 8 MiB are shown, and they cannot be changed or saved.
+To show all of it, the text would have to come in parts and only where the user looks, and the search and the line numbers would need the parts that are not there.
 Lines are drawn up to 10,000 characters, then marked as cut off; their text is still complete and editable.
 
 ## 2. Measured facts
@@ -50,6 +53,7 @@ Lines are drawn up to 10,000 characters, then marked as cut off; their text is s
 ## 3. Processes and text safety
 
 One binary. `superedit` runs the interface and starts `superedit --backend`, talking over stdin and stdout.
+`superedit mcp` is a process of its own for one AI agent, without a window. It speaks the Model Context Protocol, version 2025-11-25, over stdin and stdout.
 
 **The interface process owns every buffer, its undo history and its selections. The backend never holds the only copy of anything.**
 
@@ -62,6 +66,13 @@ One binary. `superedit` runs the interface and starts `superedit --backend`, tal
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry
 after a restart sends the same thing. A second Ctrl+S keeps its own snapshot, which is sent once the first save has worked.
 Saving is idempotent. File-change events for that document wait for the answer, so our own save is never mistaken for an outside change.
+The backend saves on a thread of its own, one file after the other, so a save never waits for reading, watching or Git.
+If a save was sent while the file was being read, what was read counts for nothing, and the file is read again.
+After a second without an answer, a line says that saving takes long. A save that failed gives the reason and offers "Retry" and "Save as".
+
+**State folder.** The answers about trust, the theme and the commit messages are small files that all windows share. A thread of its own writes
+them, each as a new file that then takes the old one's name. Windows take turns with a lock on a separate file, because the lock on a file that
+is replaced would go away with it. If a disk is slow, only the newest of the commit messages that wait is written.
 
 **Journal.** One file per dirty document: a header (open folder, path, base stamp, base text), then one JSON line per `Change`, holding all its edits.
 It is a small crate of its own, so that its tests and its fuzz target need not build the interface.
@@ -152,6 +163,7 @@ pub enum Request {
     ReadDir { path: String }, ReadFile { path: String },
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest),
+    StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
 pub enum LanguageAsk { Complete, Definition, Rename { name: String } }
@@ -172,10 +184,11 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Done, Entries(Vec<Entry>), File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out
+    CommitStopped { made: Option<bool>, said: String },          // made: also true if the hook after the commit hung. None: nobody can tell
     LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
@@ -183,11 +196,13 @@ pub enum Response {
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
+    ChangesMissed,                                               // look at every open file and folder again
     GitChanged,                                                  // ask again: branch, last commit or staging area
     // Replaces what this tool found in the file. `version` is the newest text of the open document that the tool has reported on.
     Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },
     Tool { name: String, state: ToolState },
     DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
+    GroupStarted { group: u32 }, GroupEnded { group: u32 },      // a process group beside the backend's own, such as that of a commit
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
     Stopped { thread: i64, reason: String }, Output { text: String }, DebugEnded { exit: Option<i32> },
 }
@@ -358,6 +373,13 @@ impl Repo {
   failed, there is no commit, and everything is asked again.
 - **Between checking a stamp and Git's own lock, another program can still change what is staged.** The gap is one or two starts of Git: about 2 ms,
   and 3 to 4 ms with 20,000 files. A lock of our own would only stop our own program.
+- **A commit can be stopped.** Git and its hooks get a process group of their own, because ending only Git leaves the hook running. The group gets SIGINT, and SIGKILL after
+  five seconds. SIGINT is what Ctrl+C sends: pre-commit and lint-staged then bring back the unstaged changes that they have put away, but not after SIGTERM. What a shell starts with `&`
+  ignores SIGINT, so a hook that leaves such a program behind takes all five seconds. A program with a session of its own (`setsid`) is not in the group and goes on. Windows ends its
+  job at once. The hook after a commit can hang too. So we look afterwards: the same branch and last commit mean that there is no new one. If the branch is the same, and its
+  last commit has the old one as its first parent, starts with our message and has all that is staged, that is ours. For anything else nobody knows, because agents commit and switch branches meanwhile.
+  Git and the hooks write into one pipe, which is always read, and only the last MiB is kept. A stop in the moment in which Git makes a lock can leave an empty `index.lock` or
+  `HEAD.lock` behind, as Ctrl+C can (5 of 400 stops within the first 40 ms). On Windows, where Git cannot tidy up, any lock that it holds then stays. Git names the file the next time.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that
@@ -398,7 +420,9 @@ The backend watches the open folder except what tools write for themselves: `.gi
 file that Cargo puts there. In a trusted folder it also watches three folders of Git without what is below them, wherever they are,
 and on Linux `.git` in the open folder, where a repository may be in the making. It tells
 `GitChanged` when `HEAD`, `index`, `logs/HEAD` or `reftable/tables.list` was written. Asking again when the window gets the focus would not be enough:
-a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted.
+a commit whose hook ends after the user came back changes no file of theirs. If the watcher reports lost events, the language servers are restarted,
+and `ChangesMissed` makes the interface read everything that is open again. It also does so whenever its window gets the keyboard, because the system
+says nothing at all about some disks in the network.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.
 Tools are found on `PATH` (including `.cmd` files on Windows), or through an optional `tools.json` in the user's own settings folder,
 never the opened folder. That is also so for debugpy, but the Python program itself runs in the environment in which
@@ -425,7 +449,8 @@ would end the interface; the journal means that at most the last moment of typin
 
 **Cleanup: ask, then force.** When the backend stops or dies, its tools see their input close, and most then exit by themselves, along with what they started.
 The debugged program's group is killed at once, if it is still running (`DebugStarted` without `DebugEnded`) and its first program is not
-known to be in another session. After two seconds we kill whatever is left of the backend's own group, which holds the tools. If the
+known to be in another session. The same goes for the group of a commit (`GroupStarted` without `GroupEnded`).
+After two seconds we kill whatever is left of the backend's own group, which holds the tools. If the
 backend died, `app` does this, and a new one can start meanwhile. It collects the dead backend's exit status only afterwards, so the
 group's number cannot be reused by a stranger. If the interface died, the backend does it as its last act.
 A backend that was asked to end cleans up itself, so nobody waits after its end. If it is still there after four seconds, it is killed too.
@@ -522,7 +547,7 @@ The [spec](spec.md) sets the rules. This is how they are met.
 | CodeRabbit | Every PR | Finished on the latest commit, each finding fixed or answered |
 | Council | Every PR | 9.5 or higher from each member, and no fault that a user could meet is open |
 
-Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), LSP and DAP replies (every range is valid
+Fuzz targets check a property, not just survival: frames and `content_length` (what is written is read back), lines (cut in the same places as by the standard library), LSP and DAP replies (every range is valid
 or refused, and no problem is lost because of the name of its rule), Git diffs (a parsed diff prints back the same raw bytes), journals (recovery gives a text that existed), file addresses (round trip), and editing
 sequences (same result as a plain `String`, and undo returns to the start). The interface is tested through GPUI's own test window with real
 keystrokes and mouse events, and the assembled program by scripts that start it.

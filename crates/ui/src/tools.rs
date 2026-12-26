@@ -71,6 +71,9 @@ impl Workspace {
         let Some(path) = editor.document.path() else {
             return "This text is not in a file yet, so nothing has checked it.".into();
         };
+        if editor.document.read_only().is_some() {
+            return "This text can only be read, so nothing checks it.".into();
+        }
         let tools = language_servers(path);
         if tools.is_empty() {
             return "Nothing checks this kind of file.".into();

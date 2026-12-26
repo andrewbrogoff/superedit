@@ -1,0 +1,332 @@
+//! Talks to `superedit mcp` as the program of an AI agent does: with the real program, through its standard input and output.
+
+#[path = "../../ui/tests/workspace/screen.rs"]
+#[allow(dead_code, reason = "the tests of `ui` need more of it")]
+mod screen;
+
+use screen::{Screen, empty_folder};
+use serde_json::{Value, json};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// Nothing takes this long, so a hang fails a test and does not block it.
+const LIMIT: Duration = Duration::from_secs(60);
+
+const NOT_TRUSTED: &str = "Folder not trusted. Open the folder in superedit and choose Trust.";
+
+/// A folder that the agent works in, and beside it a home folder for superedit.
+struct Project {
+    home: PathBuf,
+    folder: PathBuf,
+}
+
+impl Project {
+    fn new(name: &str) -> Self {
+        let home = ui::real_folder(&empty_folder(name));
+        let folder = home.join("project");
+        fs::create_dir(&folder).unwrap();
+        Self { home, folder }
+    }
+
+    /// Where superedit keeps the answers of the user.
+    fn state(&self) -> PathBuf {
+        let below = if cfg!(target_os = "macos") { "Library/Application Support" } else { "" };
+        self.home.join(below).join("superedit")
+    }
+
+    fn answers(&self) -> PathBuf {
+        self.state().join("trusted-folders.json")
+    }
+
+    /// The user opens the folder in a window and trusts it.
+    fn trust(&self) {
+        let no_backend = || Err(io::Error::other("not needed"));
+        let mut screen = Screen::open(no_backend, &self.state(), self.folder.to_str().unwrap());
+        screen.click("button:Trust");
+        screen.kill();
+    }
+
+    fn superedit(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_superedit"));
+        for variable in ["HOME", "XDG_STATE_HOME", "LOCALAPPDATA"] {
+            command.env(variable, &self.home);
+        }
+        command.arg("mcp").current_dir(&self.folder);
+        command
+    }
+
+    fn agent(&self) -> Agent {
+        Agent::start(&mut self.superedit())
+    }
+}
+
+struct Agent {
+    superedit: Child,
+    input: Option<ChildStdin>,
+    answers: Receiver<Value>,
+}
+
+impl Agent {
+    fn start(command: &mut Command) -> Self {
+        let mut superedit = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let output = BufReader::new(superedit.stdout.take().unwrap());
+        // A broken superedit may never stop talking. No test waits with more answers than this.
+        let (send, answers) = mpsc::sync_channel(200);
+        thread::spawn(move || {
+            for line in output.lines() {
+                let _ = send.send(serde_json::from_str(&line.unwrap()).expect("only messages may be printed"));
+            }
+        });
+        Self { input: superedit.stdin.take(), superedit, answers }
+    }
+
+    fn send_line(&mut self, line: &str) {
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn send(&mut self, message: Value) {
+        self.send_line(&message.to_string());
+    }
+
+    fn call(&mut self, id: impl Into<Value>) {
+        self.send(json!({ "jsonrpc": "2.0", "id": id.into(), "method": "tools/call", "params": { "name": "folder" } }));
+    }
+
+    fn cancel(&mut self, id: impl Into<Value>) {
+        let params = json!({ "requestId": id.into(), "reason": "not needed any more" });
+        self.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params }));
+    }
+
+    #[track_caller]
+    fn next(&mut self) -> Value {
+        self.answers.recv_timeout(LIMIT).expect("there is no answer")
+    }
+
+    #[track_caller]
+    fn ask(&mut self, method: &str, params: Value) -> Value {
+        self.send(json!({ "jsonrpc": "2.0", "id": method, "method": method, "params": params }));
+        let mut answer = self.next();
+        assert_eq!((&answer["jsonrpc"], &answer["id"]), (&json!("2.0"), &json!(method)), "{answer}");
+        answer["result"].take()
+    }
+
+    /// Messages are read in their order, so everything that was sent before has been read after this.
+    #[track_caller]
+    fn is_read(&mut self) {
+        assert_eq!(self.ask("ping", json!({})), json!({}));
+    }
+
+    /// Ends the input, and returns what was still said.
+    fn end(mut self) -> Vec<Value> {
+        self.input = None;
+        let mut rest = Vec::new();
+        while rest.len() < 200 {
+            match self.answers.recv_timeout(LIMIT) {
+                Ok(answer) => rest.push(answer),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    assert!(self.superedit.wait().unwrap().success());
+                    return rest;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => panic!("superedit did not end"),
+            }
+        }
+        panic!("superedit does not stop talking");
+    }
+}
+
+/// A test that fails leaves nothing behind.
+impl Drop for Agent {
+    fn drop(&mut self) {
+        let _ = self.superedit.kill();
+        let _ = self.superedit.wait();
+    }
+}
+
+fn tool_answer(id: impl Into<Value>, text: &str, is_error: bool) -> Value {
+    let content = json!([{ "type": "text", "text": text }]);
+    json!({ "jsonrpc": "2.0", "id": id.into(), "result": { "content": content, "isError": is_error } })
+}
+
+#[test]
+fn an_agent_hears_its_folder_only_while_the_user_trusts_it() {
+    let project = Project::new("mcp-trust");
+    let mut agent = project.agent();
+    let client = json!({ "name": "test", "version": "1" });
+    let hello = json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": client });
+    let welcome = agent.ask("initialize", hello);
+    assert_eq!(welcome["protocolVersion"], "2025-11-25");
+    assert_eq!(welcome["capabilities"], json!({ "tools": {} }));
+    assert_eq!(welcome["serverInfo"]["name"], "superedit");
+    agent.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+
+    let tools = agent.ask("tools/list", json!({}))["tools"].take();
+    assert_eq!(tools.as_array().unwrap().len(), 1);
+    assert_eq!((&tools[0]["name"], &tools[0]["inputSchema"]["type"]), (&json!("folder"), &json!("object")));
+
+    let folder = project.folder.to_str().unwrap();
+    let mut hears = |id, text: &str| {
+        agent.call(id);
+        assert_eq!(agent.next(), tool_answer(id, text, text == NOT_TRUSTED));
+    };
+    hears(1, NOT_TRUSTED);
+    project.trust();
+    hears(2, folder);
+    let answers = fs::read(project.answers()).unwrap();
+    for no_trust in [json!({ folder: false }).to_string(), "{}".into(), "{\"".into()] {
+        fs::write(project.answers(), no_trust).unwrap();
+        hears(3, NOT_TRUSTED);
+    }
+    fs::write(project.answers(), answers).unwrap();
+    hears(4, folder);
+    assert!(agent.end().is_empty());
+}
+
+/// The program of the agent may start us elsewhere, and may name the folder by a link.
+#[test]
+fn the_folder_can_be_an_argument() {
+    let project = Project::new("mcp-argument");
+    project.trust();
+    let place = project.folder.clone();
+    #[cfg(unix)]
+    let place = {
+        std::os::unix::fs::symlink(&place, project.home.join("link")).unwrap();
+        project.home.join("link")
+    };
+    let mut agent = Agent::start(project.superedit().arg(place).current_dir(&project.home));
+    agent.call("a");
+    assert_eq!(agent.next(), tool_answer("a", project.folder.to_str().unwrap(), false));
+
+    fs::rename(&project.folder, project.home.join("moved")).unwrap();
+    agent.call("gone");
+    assert_eq!(agent.next(), tool_answer("gone", NOT_TRUSTED, true));
+    fs::write(&project.folder, "a file").unwrap();
+    agent.call("file");
+    assert_eq!(agent.next(), tool_answer("file", NOT_TRUSTED, true));
+    assert!(agent.end().is_empty());
+}
+
+/// While the file with the user's answers is locked, no call can be answered. So the test knows which ones wait.
+#[test]
+fn waiting_calls_are_answered_in_order_unless_they_are_cancelled() {
+    let project = Project::new("mcp-order");
+    project.trust();
+    let lock = File::open(project.answers()).unwrap();
+    lock.lock().unwrap();
+    let mut agent = project.agent();
+    for id in 1..=5 {
+        agent.call(id);
+    }
+    agent.call("5"); // This is another one.
+    agent.is_read();
+    agent.cancel(1);
+    agent.cancel(3);
+    agent.cancel(9);
+    agent.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled" }));
+    agent.call(4);
+    agent.send(json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" }));
+    for _ in 0..2 {
+        let refusal = agent.next();
+        assert_eq!((&refusal["error"]["code"], refusal.get("id")), (&json!(-32600), None), "{refusal}");
+    }
+    agent.is_read();
+    lock.unlock().unwrap();
+
+    // The end of the input is no reason to drop them.
+    let folder = project.folder.to_str().unwrap();
+    let expected = [json!(2), json!(4), json!(5), json!("5")].map(|id| tool_answer(id, folder, false));
+    assert_eq!(agent.end(), expected);
+}
+
+#[test]
+fn a_flood_of_calls_is_refused_and_each_gets_one_answer() {
+    let project = Project::new("mcp-flood");
+    project.trust();
+    let lock = File::open(project.answers()).unwrap();
+    lock.lock().unwrap();
+    let mut agent = project.agent();
+    // A cancelled call takes no place from the others.
+    for id in 0..200 {
+        agent.call(id);
+        agent.cancel(id);
+    }
+    for id in 0..129 {
+        agent.call(id);
+    }
+    let refusal = agent.next();
+    assert_eq!(refusal["error"]["code"], -32000, "{refusal}");
+    lock.unlock().unwrap();
+    assert_eq!(refusal["id"], 128);
+    for id in 0..128 {
+        assert_eq!(agent.next()["id"], id);
+    }
+
+    agent.call(128);
+    assert_eq!(agent.end(), [tool_answer(128, project.folder.to_str().unwrap(), false)]);
+}
+
+/// Its input may stay open, for example because another program has it too.
+#[test]
+fn superedit_ends_when_nobody_reads_its_answers() {
+    let project = Project::new("mcp-deaf");
+    let mut superedit = project.superedit().stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    drop(superedit.stdout.take());
+    let mut input = superedit.stdin.take().unwrap();
+    writeln!(input, r#"{{"id":1,"method":"tools/call","params":{{"name":"folder"}}}}"#).unwrap();
+    let start = Instant::now();
+    while superedit.try_wait().unwrap().is_none() {
+        assert!(start.elapsed() < LIMIT, "superedit still runs");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn what_makes_no_sense_is_refused_and_the_next_message_still_works() {
+    let mut agent = Project::new("mcp-nonsense").agent();
+    let ping = json!({ "jsonrpc": "2.0", "id": 7, "method": "ping" }).to_string();
+    let filled = |length: usize| ping.clone() + &" ".repeat(length - ping.len());
+    let limit = 256 << 10; // With the end of the line.
+    let mut refuses = |line: &str, code: i32, id: Option<Value>| {
+        agent.send_line(line);
+        let answer = agent.next();
+        assert_eq!((&answer["error"]["code"], answer.get("id")), (&json!(code), id.as_ref()), "{answer}");
+        agent.send_line(&filled(limit - 1));
+        assert_eq!(agent.next(), json!({ "jsonrpc": "2.0", "id": 7, "result": {} }));
+    };
+    refuses("{", -32700, None);
+    refuses("", -32700, None);
+    refuses("[]", -32600, None);
+    refuses(r#"{"id":1}"#, -32600, None);
+    refuses(r#"{"id":[1],"method":"ping"}"#, -32600, None);
+    refuses(r#"{"id":18446744073709551616,"method":"ping"}"#, -32600, None);
+    refuses(&filled(limit), -32600, None);
+    refuses(&filled(3 * limit), -32600, None);
+    // Newer agents ask this first. The refusal tells them which version of the protocol to use.
+    refuses(r#"{"id":1,"method":"server/discover"}"#, -32601, Some(json!(1)));
+    refuses(r#"{"id":"b","method":"tools/call","params":{"name":"other"}}"#, -32602, Some(json!("b")));
+    refuses(r#"{"id":"c","method":"tools/call"}"#, -32602, Some(json!("c")));
+
+    // Nobody waits for an answer to these.
+    for method in ["ping", "tools/call", "other"] {
+        agent.send(json!({ "jsonrpc": "2.0", "method": method, "params": { "name": "folder" } }));
+    }
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn a_wrong_start_is_explained_and_prints_nothing_else() {
+    let project = Project::new("mcp-start");
+    let check = |arguments: &[&str], code: i32, reason: &str| {
+        let output = project.superedit().args(arguments).stdin(Stdio::null()).output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.code() == Some(code) && said.contains(reason), "{}: {said}", output.status);
+        assert!(output.stdout.is_empty());
+    };
+    check(&["missing"], 1, "missing cannot be opened");
+    check(&["one", "two"], 2, "usage: superedit");
+    check(&[], 0, "");
+}

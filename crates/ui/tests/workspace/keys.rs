@@ -179,7 +179,7 @@ type Step = fn(&mut Screen);
 #[test]
 fn the_answer_to_a_question_that_replaced_another_gives_the_keyboard_back() {
     let open_question: [(&str, Step); 4] = [
-        ("Do you trust the files in this folder?", |screen| {
+        ("Do you trust this folder?", |screen| {
             screen.click("button:Trust…");
         }),
         ("Another program changed a", |screen| {
@@ -231,6 +231,38 @@ fn a_button_that_goes_away_gives_the_keyboard_back() {
     screen.press("alt-1 tab tab").press_button(); // The first one is on the button that closes the tab.
     assert!(!screen.sees("button:Dismiss"));
     screen.type_text("!").shows("!a");
+}
+
+/// Whoever dismisses all of them with Enter must not end up in the text.
+#[test]
+fn the_keyboard_goes_from_one_notice_to_the_next() {
+    for start_at_the_last in [false, true] {
+        let fake = Fake::with_files(&[("a", "a"), ("x", NOT_TEXT), ("y", NOT_TEXT), ("z", NOT_TEXT)]);
+        let mut screen = Screen::open(fake.connect(), &empty_folder("focus"), FOLDER);
+        screen.press("escape");
+        fake.work(&mut screen);
+        for name in ["tree:x", "tree:y", "tree:z", "tree:a"] {
+            screen.double_click(name);
+            fake.work(&mut screen);
+        }
+        for tool in ["ruff", "ty"] {
+            let state = ToolState::Missing { hint: "install it".into() };
+            fake.send(Event::Tool { name: tool.into(), state });
+        }
+        fake.work(&mut screen);
+        // The button that closes the tab comes first, and then "Trust…".
+        screen.press("alt-1 tab tab tab");
+        if start_at_the_last {
+            screen.press("tab tab tab tab");
+        }
+        for _ in 0..5 {
+            assert!(screen.sees("button:Dismiss"));
+            screen.press_button();
+        }
+        screen.shows("a");
+        assert!(!screen.sees("button:Dismiss"));
+        screen.type_text("!").shows("!a");
+    }
 }
 
 /// The test window draws after each update, but in a real one a key can come first.

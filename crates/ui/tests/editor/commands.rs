@@ -3,9 +3,8 @@
 use crate::screen::{LINE, Screen};
 use gpui::{Modifiers, OperatingSystem, px, size};
 use proptest::prelude::*;
-use std::iter;
 use text::Buffer;
-use ui::{Language, Syntax};
+use ui::Language;
 
 fn open(marked: &str, language: Language) -> Screen {
     Screen::with(marked, Some(language), size(px(800.0), px(10.0 * LINE)))
@@ -136,24 +135,36 @@ fn a_comment_in_a_style_of_a_page_counts_too() {
 const RULES: &[&str] =
     &["a {}", "/* b */", "/*", "*/", "/*/", "c { d: \"/*\" }", "e { f: \"*/\" }", "/* /*/", "g {} /* h", "i */ j {}"];
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(100))]
+/// For each line whether it starts in a comment, as a browser reads it: a text ends with its line at the latest. The colours cannot say
+/// it, because in broken code they are a guess.
+fn starts_in_comment(text: &str) -> Vec<bool> {
+    let mut is_open = false;
+    let line_starts = text.lines().map(|line| {
+        let starts = is_open || line.starts_with("/*");
+        let mut rest = line;
+        loop {
+            let end = if is_open { rest.find("*/") } else { rest.find("/*").into_iter().chain(rest.find('"')).min() };
+            let Some(end) = end else { return starts };
+            if rest[end..].starts_with('"') {
+                rest = rest[end + 1..].split_once('"').map_or("", |(_, behind)| behind);
+            } else {
+                (is_open, rest) = (!is_open, &rest[end + 2..]);
+            }
+        }
+    });
+    line_starts.collect()
+}
 
+proptest! {
     /// Otherwise a rule could come into force, or stop, without the user seeing it.
     #[test]
     fn no_other_line_becomes_a_comment_or_code(rules in prop::collection::vec(prop::sample::select(RULES), 1..8)) {
         let mut screen = open(&[&rules.join("\n"), "\na {}|\nz {}"].concat(), Language::Css);
-        let comments = |screen: &Screen| {
-            let text = screen.text();
-            let syntax = screen.cx.read(|cx| screen.editor.read(cx).syntax(0..text.len()));
-            // For each line but that of the caret, whether its first letter or sign is in a comment.
-            let starts = iter::once(0).chain(text.match_indices('\n').map(|(place, _)| place + 1)).enumerate();
-            let others = starts.filter(|(line, _)| *line != rules.len());
-            others.map(|(_, start)| syntax[start] == Syntax::Comment).collect::<Vec<_>>()
-        };
-        let before = comments(&screen);
-        screen.press("ctrl-/");
-        prop_assert_eq!(comments(&screen), before, "{}", screen.text());
+        let mut before = starts_in_comment(&screen.text());
+        let mut after = starts_in_comment(&screen.press("ctrl-/").text());
+        // The line of the caret is the only one that may change.
+        (before[rules.len()], after[rules.len()]) = (false, false);
+        prop_assert_eq!(after, before, "{}", screen.text());
     }
 }
 
@@ -257,6 +268,13 @@ fn tab_indents_as_the_lines_around_do_or_as_is_usual() {
     // A selection inside a line is not replaced, and it is enough if one of several carets has one.
     check(None, "tab", "a[b|c", "    a[b|c");
     check(None, "tab", "a|\nb\n[c|", "    a|\nb\n    [c|");
+}
+
+#[test]
+fn home_stops_at_the_first_letter() {
+    let mut screen = Screen::open("  ab|\n\tc|");
+    screen.press("home").shows("  |ab\n\t|c").press("home").shows("|  ab\n|\tc").press("home").shows("  |ab\n\t|c");
+    screen.press("end shift-home").shows("  |ab]\n\t|c]").press("shift-home").shows("|  ab]\n|\tc]");
 }
 
 /// The lines that Tab has moved no longer fit to those around them, and must not change how far Shift+Tab goes.

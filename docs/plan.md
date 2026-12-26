@@ -20,7 +20,7 @@ What section 9 of [design.md](design.md) lists, except for the release, and then
 
 | Part | What comes |
 | --- | --- |
-| Typing | Enter goes a level deeper after a bracket, closing brackets and quotes, `#` comments, Home stops at the first letter, the matching bracket is marked |
+| Typing | Enter goes on with a comment that begins with `///`, `//!` or ` * `, and comes back a level after `return` and the like. It goes deeper after `foo(a,` and `case 1:` and behind `<ul>`. `<div>` brings its end tag. The rest is in [look.md](look.md) |
 | Languages, Git, debugger | Milestones 5, 6 and 7 in the window |
 | Solid | Less memory for large code files. Typing that never waits for the disk. Saves that come before other work, say when they take long, and offer Retry and "Save as" when they fail. Long lines drawn around the caret. Binary files are not edited, and files over 8 MiB open for reading only. Open files are read again after changes were missed. Messages in plain words, a question of trust that names the folder, a visible box for a character that no installed font can show |
 
@@ -131,8 +131,8 @@ What the design of phase 3 starts from:
 - Planting mistakes runs broken code, which can delete the wrong thing. So it runs only when the user asks, until phase 4 can limit it.
 - Not every tool exists on every system. "Cannot be checked here" is an answer too.
 
-Without a place so far: shortcuts of the user's own, encodings other than UTF-8, folding, Git history and blame, conditional breakpoints,
-a definition shown in place, pieces of many files on one page, the threads of T3 Code in the window. Each phase looks at this list again.
+Without a place so far: shortcuts of the user's own, encodings other than UTF-8, the rest of a file over 8 MiB, folding, Git history and blame,
+conditional breakpoints, a definition shown in place, pieces of many files on one page, the threads of T3 Code in the window. Each phase looks at this list again.
 
 ## Not planned
 

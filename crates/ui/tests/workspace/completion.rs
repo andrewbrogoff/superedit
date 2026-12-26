@@ -330,6 +330,62 @@ fn the_list_closes_when_several_carets_type() {
     screen.press("enter").shows("pr\n\npr\n");
 }
 
+/// A bracket or a quote ends the name, also where the caret only steps over it.
+#[test]
+fn a_bracket_or_a_quote_closes_the_list() {
+    for (before, typed, after) in [("", "(", "x()"), ("", "\"", "x\""), ("(", ")", "(x)"), ("[", "]", "[x]")] {
+        let (fake, mut screen) = open("");
+        screen.type_text(before).type_text("x");
+        let column = before.len() as u32;
+        fake.answer(suggest((column, column + 1), &["xylophone"]), &mut screen);
+        lists(&mut screen, &["xylophone"]);
+        screen.press("ctrl-space").type_text(typed);
+        lists(&mut screen, &[]);
+        fake.answer(suggest((column, column + 1), &["xylophone"]), &mut screen);
+        lists(&mut screen, &[]);
+        assert!(fake.questions().is_empty());
+        screen.shows(after);
+    }
+}
+
+/// What the editor closed by itself stays closed, and is stepped over as always.
+#[test]
+fn a_suggestion_is_chosen_between_closed_signs() {
+    for key in ["enter", "tab"] {
+        let (fake, mut screen) = open("");
+        screen.type_text("(p").shows("(p)");
+        fake.answer(suggest((1, 2), &["print"]), &mut screen);
+        screen.press(key).shows("(print)").type_text("();").shows("(print();)").press("backspace");
+        screen.type_text(");").shows("(print());");
+    }
+}
+
+/// The server knows what is behind the caret, and says how much of it the suggestion replaces.
+#[test]
+fn a_suggestion_can_bring_brackets_or_replace_those_that_are_there() {
+    for (behind, columns, label, after) in [
+        ("", (0, 1), "print()", "print();"),
+        ("()", (0, 1), "print", "print;()"),
+        ("()", (0, 3), "print()", "print();"),
+    ] {
+        let (fake, mut screen) = open(behind);
+        screen.press("home").type_text("p");
+        fake.answer(suggest(columns, &[label]), &mut screen);
+        lists(&mut screen, &[label]);
+        screen.type_text("r").press("enter").type_text(";").shows(after);
+    }
+}
+
+/// Then Enter does what it does between two brackets.
+#[test]
+fn enter_after_a_whole_name_goes_a_level_deeper_where_the_code_does() {
+    let (fake, mut screen) = open("if x:");
+    screen.press("ctrl-space");
+    fake.answer(suggest((0, 5), &["if x:"]), &mut screen);
+    lists(&mut screen, &["if x:"]);
+    screen.press("enter").shows("if x:\n    ");
+}
+
 /// Two edits of one suggestion want to replace the same text.
 #[test]
 fn a_suggestion_that_contradicts_itself_is_not_shown() {
@@ -361,6 +417,43 @@ fn a_click_on_a_line_that_is_gone_does_nothing() {
         screen.press_and_click("r", &format!("choice:{clicked}:"));
         screen.shows("pr");
         lists(&mut screen, left);
+    }
+}
+
+/// The list changes while the button is down, and another line is under the mouse.
+#[test]
+fn a_click_that_began_on_another_line_does_nothing() {
+    let (fake, mut screen) = open("");
+    screen.type_text("p");
+    fake.answer(suggest((0, 1), &["pass", "print", "private"]), &mut screen);
+    let editor = screen.cx.update(|_, cx| screen.workspace.read(cx).editor().cloned()).unwrap();
+    // As dictation does it. A key would end the click.
+    let write = |screen: &mut Screen, text| {
+        screen.cx.update(|window, cx| {
+            editor.update(cx, |editor, cx| editor.replace_text_in_range(None, text, window, cx));
+        });
+        lists(screen, &["print", "private"]);
+    };
+    screen.click_during("chosen:pass:", |screen| write(screen, "r"));
+    lists(screen.shows("pr"), &["print", "private"]);
+    screen.click_during("choice:private:", |screen| write(screen, "i"));
+    screen.shows("private");
+}
+
+/// A new answer comes while the button is down. Its line looks the same, but adds another import.
+#[test]
+fn a_click_that_began_on_another_import_does_nothing() {
+    let (fake, mut screen) = open("\n");
+    let import = |module: &str| {
+        let edits = vec![edit(0, (0, 0), &format!("from {module} import Path\n")), edit(1, (0, 1), "Path")];
+        Ok(Response::Completions(vec![Completion { label: "Path".into(), detail: None, edits }]))
+    };
+    screen.press("ctrl-end").type_text("P");
+    fake.answer(import("pathlib"), &mut screen);
+    for (module, text) in [("path", "\nP"), ("path", "from path import Path\n\nPath")] {
+        screen.press("ctrl-space");
+        screen.click_during("chosen:Path:", |screen| fake.answer(import(module), screen));
+        screen.shows(text);
     }
 }
 

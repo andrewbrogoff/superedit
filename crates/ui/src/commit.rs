@@ -1,13 +1,13 @@
 //! Making a commit: the message at the bottom of the panel "Changes", and what happens while Git makes it and after that.
 //!
-//! The message is the user's text, so it must not get lost. Each edit is written at once to a file in the state folder, with one
+//! The message is the user's text, so it must not get lost. Each edit is written to a file in the state folder, with one
 //! message for each folder. The field is only emptied after a commit with exactly this message was made.
 //!
 //! Agents stage files and switch branches meanwhile. So a commit takes along the stamp of what the panel shows, and Git makes it only
 //! if that is still so. If a view of differences is in front, that must show the same.
 //!
-//! A commit can take minutes, because Git runs the user's hooks, and signing may ask for a password. The window works on meanwhile
-//! and says how long it has been.
+//! A commit can take minutes, because Git runs the user's hooks, and signing may ask for a password. The window works on meanwhile,
+//! says how long it has been, and lets the user stop it.
 
 use crate::backend::Asked;
 use crate::button::{button, tooltip};
@@ -24,6 +24,10 @@ use protocol::{Failure, GitRequest, Request, Response, Side};
 use std::{
     collections::BTreeMap,
     path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use text::{Edit, Group};
@@ -33,6 +37,10 @@ const FILE: &str = "commit-messages.json";
 
 /// How long the status bar names a new commit.
 const NAMED: Duration = Duration::from_secs(8);
+
+/// Most commits are over before this. Until then there is no button to stop it: it would only flicker, and a second click on "Commit"
+/// could hit it.
+const STOPPABLE: Duration = Duration::from_secs(1);
 
 /// After this time, the user may ask themselves what Git is waiting for.
 const LONG: Duration = Duration::from_secs(5);
@@ -46,9 +54,14 @@ const ROW: Pixels = px(22.0);
 pub(crate) struct Commit {
     pub message: Entity<Editor>,
     /// The message as this window has left it in the state folder. Another window may have put its own there since.
-    kept: String,
+    /// The thread that writes it notes this.
+    kept: Arc<Mutex<String>>,
+    /// How often the message changed. While the disk is slow, only the newest one of those that wait is written.
+    changes: Arc<AtomicU64>,
     /// When the commit that is under way was started.
     pub started: Option<Instant>,
+    /// Whether the user has stopped it. Its hook gets a moment to end.
+    is_stopping: bool,
     /// What the status bar says about the last commit, for a moment.
     made: Option<String>,
     /// Draws the time that a commit takes, and later takes back `made`.
@@ -57,7 +70,7 @@ pub(crate) struct Commit {
 
 impl Commit {
     pub fn new(message: &str, cx: &mut Context<Workspace>) -> Self {
-        let kept = message.into();
+        let kept = Arc::new(Mutex::new(message.into()));
         let message = cx.new(|cx| {
             let mut editor = Editor::new(Document::field(message), None, cx);
             editor.focus = editor.focus.tab_stop(true);
@@ -72,17 +85,23 @@ impl Commit {
             workspace.keep_message(cx);
         })
         .detach();
-        Self { message, kept, started: None, made: None, clock: Task::ready(()) }
+        let (changes, clock) = (Arc::default(), Task::ready(()));
+        Self { message, kept, changes, started: None, is_stopping: false, made: None, clock }
     }
 
     /// What the status bar says.
     pub fn news(&self, cx: &App) -> Option<String> {
-        self.started.map(|started| under_way(started, cx)).or(self.made.clone())
+        let under_way = |time: Duration| match self.is_stopping {
+            true => "Stopping the commit…".into(),
+            false => format!("Committing… {} s", time.as_secs()),
+        };
+        self.time(cx).map(under_way).or(self.made.clone())
     }
-}
 
-fn under_way(started: Instant, cx: &App) -> String {
-    format!("Committing… {} s", cx.background_executor().now().duration_since(started).as_secs())
+    /// How long the commit that is under way has been running.
+    fn time(&self, cx: &App) -> Option<Duration> {
+        self.started.map(|started| cx.background_executor().now().duration_since(started))
+    }
 }
 
 /// The first line with something on it, cut off if it is long.
@@ -120,18 +139,24 @@ impl Workspace {
 
     fn keep_message(&mut self, cx: &mut Context<Self>) {
         let (folder, message) = (self.tree.root.clone(), self.commit.message.read(cx).document.text());
-        let (before, after) = (self.commit.kept.clone(), message.clone());
-        let kept = state_file::change(&self.state_dir, FILE, |messages: &mut BTreeMap<String, String>| {
-            if !message.is_empty() {
-                messages.insert(folder, message);
-            } else if messages.get(&folder) == Some(&before) {
-                messages.remove(&folder);
+        let (kept, changes) = (self.commit.kept.clone(), self.commit.changes.clone());
+        let change = changes.fetch_add(1, Ordering::Relaxed) + 1;
+        let write = move |state_dir: &Path| {
+            if changes.load(Ordering::Relaxed) != change {
+                return Ok(());
             }
-        });
-        match kept {
-            Ok(_) => self.commit.kept = after,
-            Err(error) => self.tell(format!("The commit message will be lost with this window: {error}"), cx),
-        }
+            let mut kept = kept.lock().unwrap();
+            state_file::change(state_dir, FILE, |messages: &mut BTreeMap<String, String>| {
+                if !message.is_empty() {
+                    messages.insert(folder, message.clone());
+                } else if messages.get(&folder) == Some(&*kept) {
+                    messages.remove(&folder);
+                }
+            })?;
+            *kept = message;
+            Ok(())
+        };
+        self.keep("The commit message will be lost with this window", write, cx);
         cx.notify();
     }
 }
@@ -168,6 +193,12 @@ impl Workspace {
                 workspace.commit.started = None;
                 match answer {
                     Ok(Ok(Response::Done)) => workspace.commit_was_made(&name, state, cx),
+                    Ok(Ok(Response::CommitStopped { made, said })) => {
+                        if made == Some(true) {
+                            workspace.commit_was_made(&name, state, cx);
+                        }
+                        workspace.commit_was_stopped(made, &said, cx);
+                    }
                     Ok(Err(Failure::Stale)) => {
                         let text = "Nothing was committed, because the branch or what is staged has changed in the meantime. \
                             Look at the list again first.";
@@ -188,8 +219,29 @@ impl Workspace {
         .detach();
     }
 
+    fn stop_commit(&mut self, cx: &mut Context<Self>) {
+        self.commit.is_stopping = true;
+        // The answer to the commit itself says how it went.
+        drop(self.request(Request::StopCommit, cx));
+        cx.notify();
+    }
+
+    fn commit_was_stopped(&mut self, made: Option<bool>, said: &str, cx: &mut Context<Self>) {
+        let title = match made {
+            Some(true) => "The commit was made, and what ran after it was stopped",
+            Some(false) => "The commit was stopped, and there is no new one",
+            None => "The commit was stopped, but maybe too late",
+        };
+        self.show_output(title, if said.is_empty() { "Nothing was printed." } else { said }, cx);
+        if made.is_none() {
+            let text = "Nobody knows whether the commit was made. Look at the last commit before you try again.";
+            self.tell(text.into(), cx);
+        }
+    }
+
     fn start_clock(&mut self, cx: &mut Context<Self>) {
         self.commit.started = Some(cx.background_executor().now());
+        self.commit.is_stopping = false;
         self.commit.made = None;
         self.commit.clock = cx.spawn(async move |workspace, cx| {
             let is_running = |workspace: &mut Self, cx: &mut Context<Self>| {
@@ -276,17 +328,33 @@ impl Workspace {
                 .child(commit)
                 .when(self.git.is_moving(), |next| next.child(says(MOVING)))
         };
-        let next = self.commit.started.is_none().then_some(next);
+        let time = self.commit.time(cx);
         let part = div().key_context(keys::COMMIT).on_action(cx.listener(Self::leave_message));
         let part = part.on_action(cx.listener(Self::hide_changes));
         let part = part.flex_none().flex().flex_col().gap_2().p_2().border_t_1().border_color(rgb(theme.border));
         let text = text.map(|text| says(&text));
+        if let Some(time) = time {
+            let can_stop = time >= STOPPABLE && !self.commit.is_stopping;
+            let stop = can_stop.then(|| {
+                // The debugger has a button "Stop" too, and whoever only hears them must know which is which.
+                let name = "Stop the commit";
+                let stop =
+                    button("stop commit", "Stop", cx).aria_label(name).debug_selector(|| format!("button:{name}"));
+                stop.on_click(cx.listener(|workspace, _, _, cx| workspace.stop_commit(cx)))
+            });
+            // The button is at the right, because the one for the commit was at the left. It has its room from the start, so nothing
+            // jumps when it comes.
+            let row = div().flex().items_center().gap_2().min_h(px(32.0));
+            return Some(
+                part.child(field).child(row.children(text.map(|text| text.flex_1().min_w_0())).children(stop)),
+            );
+        }
         Some(if stages {
             // The button for the commit comes to the bottom as soon as everything is staged. A second click must not hit it, so there is
             // only text in that place now.
-            part.child(field).children(next).children(text.map(|text| text.min_h(px(32.0))))
+            part.child(field).child(next).children(text.map(|text| text.min_h(px(32.0))))
         } else {
-            part.child(field).children(text).children(next)
+            part.child(field).children(text).child(next)
         })
     }
 
@@ -302,9 +370,9 @@ impl Workspace {
 
     /// What the user should know before the next commit, and whether something must be staged first.
     fn before_commit(&self, cx: &App) -> (Option<String>, bool) {
-        if let Some(started) = self.commit.started {
-            let mut text = under_way(started, cx);
-            if cx.background_executor().now().duration_since(started) >= LONG {
+        if let Some(time) = self.commit.time(cx) {
+            let mut text = self.commit.news(cx).unwrap_or_default();
+            if time >= LONG && !self.commit.is_stopping {
                 text += ". A hook may still be running, or a password is asked for in another window.";
             }
             return (Some(text), false);

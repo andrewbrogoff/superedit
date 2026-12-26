@@ -4,6 +4,7 @@
 use crate::button::sign_button;
 use crate::document::name_of;
 use crate::editor::Editor;
+use crate::font::with_keycaps;
 use crate::state_file;
 use crate::theme::{Choice, FILE, choice, choose, theme};
 use crate::workspace::Workspace;
@@ -19,7 +20,9 @@ impl Workspace {
         let theme = theme(cx);
         let bar = div().h(px(30.0)).flex_none().flex().items_center().gap(px(18.0)).px_4().border_t_1();
         let bar = bar.border_color(rgb(theme.border)).text_color(rgb(theme.faint_text)).text_size(px(12.0));
-        let part = |name, text: String| div().debug_selector(|| format!("{name}:{text}")).child(text).flex_none();
+        let part = |name, text: String| {
+            div().debug_selector(|| format!("{name}:{text}")).child(with_keycaps(text)).flex_none()
+        };
         // Cut when nothing is left of the path.
         let news = |name, text| part(name, text).flex_shrink(1.0).min_w_0().truncate();
         let editor = self.editor().map(|editor| editor.read(cx));
@@ -72,7 +75,7 @@ fn choice_button(
             let next = next(before);
             choose(next, cx);
             // Another window may have changed the other one.
-            let keep = |kept: &mut Choice| {
+            let keep = move |kept: &mut Choice| {
                 if next.theme != before.theme {
                     kept.theme = next.theme;
                 }
@@ -80,12 +83,8 @@ fn choice_button(
                     kept.mode = next.mode;
                 }
             };
-            if let Err(error) = state_file::change(&workspace.state_dir, FILE, keep) {
-                workspace.tell(
-                    format!("The next start will not know your choice, because it could not be kept: {error}"),
-                    cx,
-                );
-            }
+            let lost = "The next start will not know your choice, because it could not be kept";
+            workspace.keep(lost, move |state_dir| state_file::change(state_dir, FILE, keep), cx);
         }))
 }
 
