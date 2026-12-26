@@ -69,7 +69,8 @@ fn main() {
             eprintln!("error: Unknown binary 'rust-analyzer' in official toolchain 'stable'.");
             std::process::exit(1);
         }
-        "zig" | "zig-custom" => {
+        // Windows runs `zig.custom.exe`, and only `.exe` is taken off there.
+        "zig" | "zig.custom" => {
             assert_eq!(arguments, ["version"]);
             println!("0.17.1");
             return;
