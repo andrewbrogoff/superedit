@@ -116,13 +116,17 @@ pub fn other_folder() {
         debugged.into_iter().for_each(expect_end);
         interface.wait_for(is_end);
 
-        if is_same {
+        let other_ty = if is_same {
             for request in [complete(&project), Request::Git(GitRequest::Status), launch("program")] {
                 assert_eq!(interface.ask(request), Err(Failure::Untrusted));
             }
+            None
         } else {
-            drop(open_document(&mut interface, &servers, &folder));
-        }
+            let mut other = open_document(&mut interface, &servers, &folder);
+            // The first didOpen can be for the old tab. Hanging up then makes the new tab restart ty.
+            other.expect("textDocument/didOpen");
+            Some(other)
+        };
         // The user asked for the commit while they trusted the folder. It is finished, and answered.
         assert!(!interface.is_answered(commit));
         fs::write(project.join("go"), "").unwrap();
@@ -131,7 +135,8 @@ pub fn other_folder() {
         if !is_same {
             assert_eq!(status(&mut interface), ("main".into(), vec![]));
         }
-        assert!(servers.try_recv().is_err(), "a server was started again");
+        assert!(servers.try_recv().is_err(), "{name}: a server was started again");
+        drop(other_ty);
         end(child, interface);
     }
 }
