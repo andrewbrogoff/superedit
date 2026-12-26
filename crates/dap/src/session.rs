@@ -266,7 +266,7 @@ impl Debugger {
 
     fn carry_out(&mut self, request: DebugRequest) -> Result<Response, Failure> {
         match request {
-            DebugRequest::Launch(_) => {
+            DebugRequest::Launch(_) | DebugRequest::RunTests(_) => {
                 // If this waited behind a launch that failed, no program is being debugged, and only the reason helps.
                 let reason = self.over.as_deref().filter(|reason| *reason != ENDED);
                 Err(failed(reason.unwrap_or("a program is already being debugged")))

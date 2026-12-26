@@ -75,7 +75,7 @@ fn the_button_and_the_key_in_the_list_commit_too() {
 #[test]
 fn escape_leaves_the_message_for_the_document() {
     let (_, mut screen) = open(repo());
-    screen.press("alt-insert ctrl-k").type_text("one").press("escape").type_text("1").shows("1");
+    screen.press("shift-escape alt-insert ctrl-k").type_text("one").press("escape").type_text("1").shows("1");
     message(&mut screen, "one");
 }
 

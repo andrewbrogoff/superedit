@@ -96,7 +96,7 @@ request that depends on it. There is no mirrored buffer, resync or patch transla
 where a new snapshot replaces the last unsent one of the same document, unless a request was queued in between and may need it. A writer thread sends them. A stuck backend cannot block typing or pile up copies.
 
 **Trust.** Language servers, Git configuration and debuggers can run code from the folder. A new folder asks once.
-Until trusted, the backend refuses every language, Git and debug request.
+Until trusted, the backend refuses every language, Git, debug and history request, and records no local history.
 
 ## 4. Crates and API
 
@@ -177,11 +177,11 @@ pub enum TerminalAction { Registered, Input(Vec<u8>), Resize(TerminalSize), Pars
 pub struct TerminalSize { pub columns: u16, pub rows: u16, pub cell_width: u16, pub cell_height: u16 }
 pub const MOST_TERMINAL_INPUT: usize = 1 << 20;      // more is refused whole
 pub enum Request {
-    OpenFolder { path: String, trusted: bool },
+    OpenFolder { path: String, trusted: bool, history: Option<String> }, // history: the state folder, if local history is to be recorded there
     ReadDir { path: String }, ReadFile { path: String },
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
-    Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest),
+    Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
     StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
 }
@@ -199,6 +199,8 @@ pub enum DebugRequest {
     Launch(Launch), Breakpoints { path: String, lines: Vec<u32> }, Step { thread: i64, step: Step },
     Stack { thread: i64 }, Scopes { frame: i64 }, Variables { reference: i64 }, Stop,
 }
+pub enum HistoryRequest { Versions { path: String }, Deleted, Read { at: String, path: String } } // Read answers with File
+pub struct Version { pub at: String, pub time: u64, pub path: String } // at: the recording. time: in seconds since 1970
 pub enum Step { Continue, Over, Into, Out }
 pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String, pub breakpoints: Vec<(String, Vec<u32>)> }
 
@@ -214,6 +216,7 @@ pub enum Response {
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
     TerminalStarted { shell: String }, Running { programs: Vec<(u64, String)> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
+    Versions(Vec<Version>),                                      // the newest first
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
@@ -222,7 +225,7 @@ pub enum Event {
     GitChanged,                                                  // ask again: branch, last commit or staging area
     // Replaces what this tool found in the file. `version` is the newest text of the open document that the tool has reported on.
     Diagnostics { tool: String, path: String, version: Option<u64>, items: Vec<Diagnostic> },
-    Tool { name: String, state: ToolState },
+    Tool { name: String, state: ToolState },                     // also after each recording of the "local history"
     DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
     GroupStarted { group: u32 }, GroupEnded { group: u32 },      // a process group beside the backend's own, such as that of a commit
     TerminalSession { id: u64, leader: u32 },                    // waits for Registered, so that both processes can clean up
@@ -438,7 +441,8 @@ impl Repo {
 `output` writes a message to the pipe. `app` provides it, so that it also sees which program is being debugged.
 
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
-One file each for language, Git and debug requests.
+One file each for language, Git, debug and history requests.
+Each opened folder that is recorded has a thread of its own for that. The end of the backend does not wait for it.
 Each language server has a thread of its own. One that ended is started again for the next text or question, but not after three in a row that answered and reported nothing.
 Each terminal has a thread that never waits for the window, and one that sends its output. At most 256 KiB or 16 messages of that may be unconfirmed. Then the program waits.
 Its bytes are a list of numbers in the JSON. Base64 would be shorter, but it is another dependency, and has text that is wrong. `seq 1 2000000`, 17 MB, takes 0.8 s, and the backend grows by less than 1 MB.

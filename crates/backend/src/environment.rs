@@ -1,7 +1,7 @@
 //! Knows the tools of a project: which Python runs its files, which Rust builds them and whether Zig and ZLS agree.
 //!
-//! Language servers, the debugger and the terminal all ask here, each time just before they start something, so they agree with each other, and a
-//! new environment counts from the next start on.
+//! Language servers, the debugger, the tests and the terminal all ask here, each time just before they start something, so they agree with
+//! each other, and a new environment counts from the next start on.
 //! Nobody may ask before the user trusts the folder. See `Dispatcher` in `lib.rs`.
 
 mod rust;
@@ -37,6 +37,10 @@ pub struct Environment {
     /// The real folders of its libraries, without links. ty looks for them only when it starts, and a link can lead elsewhere later.
     libraries: BTreeSet<PathBuf>,
 }
+
+/// The name of the user's own Python. On Windows, `python3` can be a program that only opens the shop. Elsewhere, `python` can be missing or
+/// very old.
+pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 /// Only a start asks outside programs. The watcher can report thousands of unrelated changes during one build.
 pub fn for_server(

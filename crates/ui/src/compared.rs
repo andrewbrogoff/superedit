@@ -23,6 +23,8 @@ pub(crate) struct Row {
     pub old: u32,
     pub new: u32,
     pub text: String,
+    /// The line as it is in its file, if `text` shows something else or not all of it.
+    pub whole: Option<String>,
     /// What each byte of the text is.
     pub code: Vec<Syntax>,
     /// The part of the text that its counterpart does not have. It is empty if there is nothing to compare it with.
@@ -36,6 +38,22 @@ pub(crate) enum RowKind {
     Line(LineKind),
     /// Says that the line above is the last one and does not end like the others.
     NoNewline,
+}
+
+impl Row {
+    /// What a copy of a part of the shown text holds: that part of the line in its file, and the line ending if it is wanted too.
+    pub fn copied(&self, shown: Range<usize>, with_ending: bool) -> String {
+        let whole = self.whole.as_deref().unwrap_or(&self.text);
+        // A CR in the middle is shown as a space. What is shown behind the part that both have stands for the rest of the line.
+        let is_same = |(shown, real): &(u8, u8)| shown == real || (*shown, *real) == (b' ', b'\r');
+        // A long line is cut at a fixed place, even if it goes on like the note that is shown behind it.
+        let cut = whole.char_indices().nth(DRAWN_CHARACTERS).map_or(whole.len(), |(drawn, _)| drawn);
+        let same = self.text.bytes().zip(whole.bytes()).take(cut).take_while(is_same).count();
+        let place = |shown: usize| if shown > same { whole.len() } else { shown };
+        let end = if with_ending { whole.len() } else { place(shown.end) };
+        // Whatever the part is, this must not fail. A part of other text has no meaning, so nothing stands for it.
+        whole.get(place(shown.start)..end).unwrap_or_default().to_owned() + if with_ending { "\n" } else { "" }
+    }
 }
 
 /// Says why there are no rows, although there are hunks.
@@ -55,7 +73,7 @@ pub(crate) fn rows(hunks: &[Hunk], path: &str, file: Option<&str>) -> Vec<Row> {
         let (mut old, mut new) = (hunk.old_start, hunk.new_start);
         let row = |kind, old, new, text: &str| {
             let code = vec![Syntax::Plain; text.len()];
-            Row { kind, hunk: index, old, new, text: text.into(), code, words: 0..0 }
+            Row { kind, hunk: index, old, new, text: text.into(), whole: None, code, words: 0..0 }
         };
         rows.push(row(RowKind::Title, old, new, ""));
         for line in &hunk.lines {
@@ -154,6 +172,7 @@ fn compare(change: &mut [Row]) {
         // Only the line ending differs. That would not be seen.
         if old_line == new_line && old != new {
             let row = &mut change[if old.ends_with('\r') { pair.0 } else { pair.1 }];
+            row.whole = Some(row.text.clone());
             row.text.truncate(old_line.len());
             row.text += "␍";
             row.words = old_line.len()..row.text.len();
@@ -170,14 +189,18 @@ fn compare(change: &mut [Row]) {
     }
 }
 
-/// Takes off what cannot be shown: a line ending of Windows, and what is behind the first thousands of characters.
+/// Takes off what cannot be shown: a line ending of Windows, and what is behind the first thousands of characters. The row keeps the
+/// whole line then, for a copy.
 fn cut(row: &mut Row) {
-    let text = row.text.strip_suffix('\r').unwrap_or(&row.text);
-    row.text = text.replace('\r', " "); // For Git, one in the middle ends no line.
+    let whole = std::mem::take(&mut row.text);
+    row.text = whole.strip_suffix('\r').unwrap_or(&whole).replace('\r', " "); // For Git, one in the middle ends no line.
     if let Some((drawn, _)) = row.text.char_indices().nth(DRAWN_CHARACTERS) {
         row.text.truncate(drawn);
         row.words = clip(&row.words, 0..drawn);
         row.text += CUT_OFF;
+    }
+    if row.text != whole {
+        row.whole.get_or_insert(whole);
     }
     row.code.truncate(row.text.len());
     row.code.resize(row.text.len(), Syntax::Plain);

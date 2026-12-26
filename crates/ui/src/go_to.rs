@@ -40,7 +40,7 @@ pub(crate) struct Files {
     /// Why the last request failed.
     problem: Option<String>,
     /// The whole paths of the files that were in front, the last one first.
-    recent: Vec<String>,
+    pub recent: Vec<String>,
 }
 
 /// The open box.
