@@ -1,13 +1,17 @@
-//! Commands for terminal workers, and the worker of a running terminal. Closing the socket cancels registration or wakes a running
-//! terminal, even when neither side of its pseudo terminal has any room left.
+//! Commands for terminal workers. Stop wakes the worker even when neither side of its pseudo terminal
+//! has any room left. The same queues and flow limits apply to both systems.
 
 use super::flow::{Flow, MOST_IN_PIECE};
 use super::{Activity, Launch, Terminal, WindowSize, check_place, shell, start};
 use crate::environment;
 use protocol::{Event, Failure, MOST_TERMINAL_INPUT, Response, TerminalAction, TerminalSize, ToUi};
 use std::collections::{HashMap, VecDeque};
-use std::io::{self, Error, ErrorKind, Read, Write};
+use std::io::{self, Error};
+#[cfg(unix)]
+use std::io::{ErrorKind, Read, Write};
+#[cfg(unix)]
 use std::net::Shutdown;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -18,7 +22,9 @@ use std::time::{Duration, Instant};
 
 /// A program that left the session can hold the terminal open for ever. So after the end of the others, the output ends too when it
 /// has been quiet for this long, or after this many bytes. The system keeps far less than that for us.
+#[cfg(unix)]
 const QUIET: Duration = Duration::from_millis(250);
+#[cfg(unix)]
 const MOST_AFTER_END: usize = 1 << 20;
 
 type Question = Sender<io::Result<Vec<String>>>;
@@ -28,7 +34,10 @@ type Question = Sender<io::Result<Vec<String>>>;
 pub struct Terminals(HashMap<u64, Worker>);
 
 struct Worker {
+    #[cfg(unix)]
     wake: UnixStream,
+    #[cfg(windows)]
+    wake: flume::Sender<()>,
     shared: Arc<Shared>,
     actions: Sender<TerminalAction>,
     questions: Sender<Question>,
@@ -47,7 +56,10 @@ struct Shared {
 /// The worker's end of the connection.
 pub struct Control {
     id: u64,
+    #[cfg(unix)]
     socket: UnixStream,
+    #[cfg(windows)]
+    socket: flume::Receiver<()>,
     shared: Arc<Shared>,
     actions: Receiver<TerminalAction>,
     questions: Receiver<Question>,
@@ -83,21 +95,31 @@ impl Terminals {
         Ok(())
     }
 
-    /// Reserve the number before the starter can ask to be registered.
+    /// Reserve the number while the terminal starts.
     pub fn add(&mut self, id: u64, send: SyncSender<ToUi>) -> io::Result<Control> {
         // A shell may have exited without Stop. Then nobody else holds this.
         self.0.retain(|_, worker| Arc::strong_count(&worker.shared) > 1);
         if self.0.contains_key(&id) {
             return Err(Error::other("the terminal is already running"));
         }
+        #[cfg(unix)]
         let (wake, socket) = UnixStream::pair()?;
+        #[cfg(unix)]
         wake.set_nonblocking(true)?;
+        #[cfg(windows)]
+        let (wake, socket) = flume::bounded(1);
         let (action, actions) = mpsc::channel();
         let (question, questions) = mpsc::channel();
         let shared = Arc::<Shared>::default();
         self.0.insert(
             id,
-            Worker { wake, shared: Arc::clone(&shared), actions: action, questions: question, registered: false },
+            Worker {
+                wake,
+                shared: Arc::clone(&shared),
+                actions: action,
+                questions: question,
+                registered: cfg!(windows),
+            },
         );
         let (queue, messages) = mpsc::channel();
         // Sending fails only while the backend ends.
@@ -119,6 +141,7 @@ impl Terminals {
         match action {
             TerminalAction::Stop => drop(self.0.remove(&id)),
             TerminalAction::Registered => {
+                #[cfg(unix)]
                 if let Some(worker) = self.0.get_mut(&id)
                     && !worker.registered
                 {
@@ -143,6 +166,11 @@ impl Terminals {
             if let Some(worker) = self.0.get_mut(&id)
                 && worker.registered
             {
+                // A Windows host has no registration handshake. It cannot answer until the shell has started.
+                #[cfg(windows)]
+                if !worker.shared.takes_input.load(Relaxed) {
+                    continue;
+                }
                 let (send, reply) = mpsc::channel();
                 if worker.questions.send(send).is_ok() {
                     worker.wake();
@@ -172,14 +200,18 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.shared.is_stopped.store(true, Relaxed);
         // Closing alone may not wake it: a program that is just being started has a copy of the socket for a moment.
+        #[cfg(unix)]
         let _ = self.wake.shutdown(Shutdown::Both);
     }
 }
 
 impl Worker {
-    /// A full socket already wakes the worker, which takes all that waits for it together.
+    /// One wakeup suffices for all waiting commands.
     fn wake(&mut self) {
+        #[cfg(unix)]
         let _ = self.wake.write(b"?");
+        #[cfg(windows)]
+        let _ = self.wake.try_send(());
     }
 }
 
@@ -195,7 +227,11 @@ impl Control {
         });
         let changes =
             variables.into_iter().filter_map(|(name, value)| Some((name.into(), Some(value.into_string().ok()?))));
+        #[cfg(unix)]
         let register = |leader| self.register(leader);
+        // The outer job already covers this host if the backend dies.
+        #[cfg(windows)]
+        let register = |_| Ok(());
         let terminal =
             start(folder, folder, Launch::Shell(shell), changes.collect(), cells(size), register, &cancelled)?;
         Ok((program, terminal))
@@ -208,6 +244,7 @@ impl Control {
     }
 
     /// Use in the registration callback of `start`. Stop ends the wait too, and `start` asks `cancelled` after this.
+    #[cfg(unix)]
     pub fn register(&mut self, leader: u32) -> io::Result<()> {
         let _ = self.send.send(ToUi::Event(Event::TerminalSession { id: self.id, leader }));
         let end = Instant::now() + Duration::from_secs(10);
@@ -237,19 +274,39 @@ impl Control {
 
     /// Returns the exit code of the program, and what the user should know about the end.
     fn serve(&mut self, mut terminal: Terminal) -> (Option<i32>, String) {
-        let (mut code, mut signal) = (None, None);
-        let mut result = loop {
+        let exit = loop {
             match self.step(&mut terminal, None) {
-                Ok(Activity { exit: Some(exit), .. }) => {
-                    code = exit.exit_status();
-                    signal = exit.terminating_signal();
-                    break Ok(());
-                }
+                Ok(Activity { exit: Some(exit), .. }) => break Ok(exit),
                 Ok(_) => {}
                 Err(error) => break Err(error),
             }
         };
         self.shared.takes_input.store(false, Relaxed);
+        self.finish(terminal, exit)
+    }
+
+    #[cfg(windows)]
+    fn finish(&mut self, mut terminal: Terminal, exit: io::Result<std::process::ExitStatus>) -> (Option<i32>, String) {
+        let code = exit.as_ref().ok().and_then(|status| status.code());
+        // The host owns the last output and measures quiet only when there is room to read.
+        let mut result = exit.map(drop);
+        while result.is_ok() && !terminal.is_drained() {
+            result = self.step(&mut terminal, None).map(drop);
+        }
+        terminal.stop();
+        (code, result.err().map_or(String::new(), |error| error.to_string()))
+    }
+
+    #[cfg(unix)]
+    fn finish(
+        &mut self,
+        mut terminal: Terminal,
+        exit: io::Result<rustix::process::WaitIdStatus>,
+    ) -> (Option<i32>, String) {
+        let (code, signal, mut result) = match exit {
+            Ok(exit) => (exit.exit_status(), exit.terminating_signal(), Ok(())),
+            Err(error) => (None, None, Err(error)),
+        };
         let left = terminal.stop(|terminal, time| {
             let end = Instant::now() + time;
             loop {
@@ -320,6 +377,7 @@ impl Control {
             self.flow.sent(count);
             let _ = self.send.send(ToUi::Event(Event::TerminalOutput { id: self.id, bytes: output[..count].into() }));
         }
+        #[cfg(unix)]
         if activity.control {
             let _ = self.socket.read(&mut [0; 256])?;
         }

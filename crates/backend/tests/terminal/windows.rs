@@ -88,7 +88,7 @@ pub fn run() -> ExitCode {
             fs::rename("ids.tmp", "ids").unwrap();
             child.wait().unwrap();
         }
-        Some("--backend") => {
+        Some("--tree-backend") => {
             io::stdin().read_exact(&mut [0]).unwrap();
             let folder = env::current_dir().unwrap();
             let _terminal = open(&folder, "--tree");
@@ -253,7 +253,6 @@ fn drain(root: &Path) {
         }
         if let Some(status) = activity.exit {
             assert!(exit.replace(status.code()).is_none());
-            terminal.stop(|_, _| unreachable!()).unwrap();
         }
     }
     assert_eq!(exit, Some(Some(7)));
@@ -266,7 +265,7 @@ fn alive(id: u32) -> bool {
         .is_ok_and(|process| process.WaitForSingleObject(Some(0)).unwrap() == co::WAIT::TIMEOUT)
 }
 
-fn tree(root: &Path) -> Vec<u32> {
+pub(crate) fn tree(root: &Path) -> Vec<u32> {
     let limit = Instant::now() + PATIENCE;
     while !root.join("ids").exists() {
         assert!(Instant::now() < limit, "no child");
@@ -280,7 +279,7 @@ fn tree(root: &Path) -> Vec<u32> {
     ids
 }
 
-fn gone(ids: &[u32]) {
+pub(crate) fn gone(ids: &[u32]) {
     let limit = Instant::now() + Duration::from_secs(5);
     while ids.iter().copied().any(alive) {
         assert!(Instant::now() < limit, "still alive in {ids:?}");
@@ -344,12 +343,14 @@ fn shell_and_sibling(root: &Path) {
     assert_eq!(terminal.programs().unwrap(), [name]);
     ids.extend([host, terminal.leader()]);
     wake.send(()).unwrap();
-    assert!(terminal.wait(Some(&control), &mut [], &[], None).unwrap().control);
-    assert!(terminal.stop(|_, _| unreachable!()).unwrap().is_empty());
+    let activity = terminal.wait(Some(&control), &mut [], b"x", None).unwrap();
+    assert!(activity.control);
+    assert_eq!(activity.written, 0);
+    terminal.stop();
     assert!(terminal.is_drained());
     gone(&ids);
     assert!(alive(sibling.leader()));
-    sibling.stop(|_, _| unreachable!()).unwrap();
+    sibling.stop();
     gone(&[sibling.leader()]);
     let backend = HPROCESS::GetCurrentProcess();
     let before = backend.GetProcessHandleCount().unwrap();
@@ -366,7 +367,7 @@ fn shell_and_sibling(root: &Path) {
 fn crash(root: &Path, backend_dies: bool) {
     let job = Job::create_with_limit_info(ExtendedLimitInfo::new().limit_kill_on_job_close()).unwrap();
     let mut backend = Command::new(env::current_exe().unwrap())
-        .arg("--backend")
+        .arg("--tree-backend")
         .current_dir(root)
         .stdin(Stdio::piped())
         .spawn()
@@ -433,7 +434,7 @@ fn saving_on_stop(root: &Path) {
         assert!(activity.exit.is_none());
         data.extend_from_slice(&bytes[..activity.read.unwrap()]);
     }
-    terminal.stop(|_, _| unreachable!()).unwrap();
+    terminal.stop();
     assert_eq!(fs::read_to_string(root.join("saved")).unwrap(), "yes");
 }
 
@@ -467,6 +468,6 @@ fn busy(root: &Path) {
             break;
         }
     }
-    flood.stop(|_, _| unreachable!()).unwrap();
+    flood.stop();
     gone(&[flood.leader()]);
 }

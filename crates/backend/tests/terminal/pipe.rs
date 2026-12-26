@@ -1,6 +1,12 @@
 //! Terminals of a real backend in a process of its own, seen from the other end of the pipe.
 
 use crate::support::{Interface, PATIENCE, empty_folder, saved, text_of};
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::{run, rustup};
+
+#[cfg(unix)]
 use crate::unix::is_gone;
 use backend::terminal::{self, Flow, Launch, MOST_IN_PIECE, Terminals, WindowSize};
 use proptest::prelude::*;
@@ -8,7 +14,10 @@ use protocol::{
     Event, Failure, MOST_TERMINAL_INPUT, Request, Response, TerminalAction, TerminalSize, ToBackend, ToolCommand,
 };
 use std::collections::HashMap;
-use std::fs::{self, Permissions};
+use std::fs;
+#[cfg(unix)]
+use std::fs::Permissions;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,8 +28,10 @@ use std::{env, thread};
 const SIZE: TerminalSize = TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 16 };
 
 /// Plays the user's shell. It leaves a file behind, then does what its first line says.
+#[cfg(unix)]
 const SHELL: &str = "#!/bin/sh\n: > ran\nstty -echo\nprintf R\nread -r line\neval \"$line\"\n";
 
+#[cfg(unix)]
 pub fn run() {
     let tests: [(&str, fn()); 22] = [
         ("flow", flow),
@@ -56,6 +67,7 @@ pub fn run() {
 }
 
 /// Writes a program.
+#[cfg(unix)]
 fn install(file: &Path, text: &str) {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, text).unwrap();
@@ -83,15 +95,25 @@ struct Window {
 
 impl Window {
     fn open(name: &str) -> Self {
-        let folder = empty_folder(name).canonicalize().unwrap();
-        let shell = folder.with_extension("shell");
-        install(&shell, SHELL);
-        let home = empty_folder(&format!("{name}.home")).canonicalize().unwrap();
-        let mut backend = Command::new(env::current_exe().unwrap())
+        let folder = empty_folder(name);
+        let home = empty_folder(&format!("{name}.home"));
+        let mut command = Command::new(env::current_exe().unwrap());
+        #[cfg(unix)]
+        let folder = folder.canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            let shell = folder.with_extension("shell");
+            install(&shell, SHELL);
+            let home = home.canonicalize().unwrap();
+            command
+                .env("SHELL", shell)
+                .env("HOME", &home)
+                .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()));
+        }
+        #[cfg(windows)]
+        windows::configure(&mut command, &home);
+        let mut backend = command
             .arg("--backend")
-            .env("SHELL", shell)
-            .env("HOME", &home)
-            .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
             .env_remove("VIRTUAL_ENV")
             .env_remove("RUSTUP_TOOLCHAIN")
             .stdin(Stdio::piped())
@@ -113,6 +135,7 @@ impl Window {
     }
 
     /// Asks for a terminal, and waits until its starter does. Returns its number and that of the session.
+    #[cfg(unix)]
     fn begin(&mut self) -> (u64, u32) {
         let id = self.interface.request(Request::StartTerminal { size: SIZE });
         self.shells.insert(id, Shell::default());
@@ -128,6 +151,7 @@ impl Window {
     }
 
     /// Starts a terminal in which a program runs.
+    #[cfg(unix)]
     fn start(&mut self, program: &str) -> u64 {
         let id = self.begin().0;
         self.tell(id, TerminalAction::Registered);
@@ -146,7 +170,10 @@ impl Window {
 
     fn note(&mut self, event: Event) {
         match event {
+            #[cfg(windows)]
+            Event::TerminalSession { .. } => panic!("a Windows job needs no registration"),
             Event::TerminalOutput { id, bytes } => {
+                assert!(bytes.len() <= MOST_IN_PIECE);
                 let shell = self.shells.get_mut(&id).unwrap();
                 assert!(shell.end.is_none(), "output after the end");
                 shell.pieces += 1;
@@ -205,6 +232,7 @@ impl Window {
     }
 
     /// Whether the shell of the last start got to its first line.
+    #[cfg(unix)]
     fn has_run(&self) -> bool {
         self.folder.join("ran").exists()
     }
@@ -254,16 +282,27 @@ fn flow() {
 fn cancelled_after_registration() {
     let root = empty_folder("cancelled-at-last").canonicalize().unwrap();
     let mut terminals = Terminals::default();
-    let mut control = terminals.add(1, mpsc::sync_channel(1).0).unwrap();
+    let control = terminals.add(1, mpsc::sync_channel(1).0).unwrap();
+    #[cfg(unix)]
+    let mut control = control;
     let cancelled = control.cancelled();
     terminals.tell(1, TerminalAction::Registered);
     for _ in 0..3 {
         terminals.tell(1, TerminalAction::Resize(SIZE));
     }
     drop(terminals);
+    #[cfg(windows)]
+    let shell = ToolCommand {
+        program: terminal::shell().unwrap().program,
+        args: vec!["-Command".into(), "New-Item ran".into()],
+    };
+    #[cfg(unix)]
     let shell = ToolCommand { program: "/bin/sh".into(), args: vec!["-c".into(), ": > ran; read line".into()] };
     let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
+    #[cfg(unix)]
     let register = |leader| control.register(leader);
+    #[cfg(windows)]
+    let register = |_| Ok(());
     let started = terminal::start(&root, &root, Launch::Shell(shell), HashMap::new(), size, register, &cancelled);
     assert_eq!(started.err().unwrap().to_string(), "the terminal start was cancelled");
     assert!(!root.join("ran").exists());
@@ -279,6 +318,7 @@ fn numbers() {
     assert!(add().is_ok());
 }
 
+#[cfg(unix)]
 fn running_programs() {
     let mut window = Window::open("running-programs");
     let idle = window.start("printf A; read -r line");
@@ -299,6 +339,7 @@ fn running_programs() {
     window.close();
 }
 
+#[cfg(unix)]
 fn slow_window() {
     let mut window = Window::open("slow-window");
     let id = window.start("dd if=/dev/zero bs=1024 count=1024 2>/dev/null; printf LAST; exit 7");
@@ -314,6 +355,7 @@ fn slow_window() {
 }
 
 /// The last words are still there when the window comes back long after the end of the shell. That time does not count as silence.
+#[cfg(unix)]
 fn late_window() {
     let mut window = Window::open("late-window");
     let (id, leader) = window.begin();
@@ -345,6 +387,7 @@ fn late_window() {
     window.close();
 }
 
+#[cfg(unix)]
 fn full_in_both_directions() {
     let mut window = Window::open("both-full");
     let id = window.start(
@@ -378,6 +421,7 @@ fn full_in_both_directions() {
 }
 
 /// The job can only save its work if somebody reads what it prints, though the window does not.
+#[cfg(unix)]
 fn stop_while_full() {
     let mut window = Window::open("stop-while-full");
     let id = window.start(
@@ -395,6 +439,7 @@ fn stop_while_full() {
 }
 
 /// A job that the shell leaves behind gets the same time to save its work, and what it prints then still arrives.
+#[cfg(unix)]
 fn job_after_the_shell() {
     let mut window = Window::open("job-after-shell");
     let id = window.start(
@@ -406,6 +451,7 @@ fn job_after_the_shell() {
     window.close();
 }
 
+#[cfg(unix)]
 fn never_registered() {
     let mut window = Window::open("never-registered");
     let (id, _) = window.begin();
@@ -419,6 +465,7 @@ fn never_registered() {
     window.close();
 }
 
+#[cfg(unix)]
 fn one_floods() {
     let mut window = Window::open("one-floods");
     let flood = window.start("exec yes");
@@ -437,6 +484,7 @@ fn one_floods() {
     window.close();
 }
 
+#[cfg(unix)]
 fn cancelled_starts() {
     let mut window = Window::open("cancelled-starts");
     let folder = window.folder.clone();
@@ -457,6 +505,7 @@ fn cancelled_starts() {
     window.close();
 }
 
+#[cfg(unix)]
 fn lost_trust_and_another_folder() {
     let mut window = Window::open("lost-trust");
     let folder = window.folder.clone();
@@ -477,6 +526,7 @@ fn lost_trust_and_another_folder() {
 }
 
 /// The project's Python comes first, then the user's own Zig, though that has a Python beside it.
+#[cfg(unix)]
 fn environment() {
     let mut window = Window::open("environment");
     let place = window.folder.join(".venv");
@@ -499,6 +549,7 @@ fn environment() {
     window.close();
 }
 
+#[cfg(unix)]
 fn rust_toolchain() {
     let mut window = Window::open("rust-toolchain");
     // The default would count more than the pin of the next project the user goes to.
@@ -512,6 +563,7 @@ fn rust_toolchain() {
 }
 
 /// It gets three seconds, and then the shell starts without its answer. Stop and less trust do not wait for that.
+#[cfg(unix)]
 fn hanging_tool() {
     let mut window = Window::open("hanging-tool");
     let folder = window.folder.clone();
@@ -545,6 +597,7 @@ fn hanging_tool() {
 }
 
 /// Another program renames the trusted folder and puts a link to a strange one there. Nothing runs in that, not even rustup.
+#[cfg(unix)]
 fn link_in_place_of_the_folder() {
     let mut window = Window::open("replaced-by-link");
     install(&window.home("bin/rustup"), "#!/bin/sh\n: > ran\n");
@@ -561,6 +614,7 @@ fn link_in_place_of_the_folder() {
 }
 
 /// Input that comes before the shell takes any is left out, or it would pile up while a start is slow.
+#[cfg(unix)]
 fn too_early() {
     let mut window = Window::open("too-early");
     let (id, leader) = window.begin();
@@ -583,6 +637,7 @@ fn too_early() {
     window.close();
 }
 
+#[cfg(unix)]
 fn all_bytes() {
     let mut window = Window::open("all-bytes");
     let id = window.start("stty raw; printf R; head -c 256; exit 0");
@@ -594,6 +649,7 @@ fn all_bytes() {
     window.close();
 }
 
+#[cfg(unix)]
 fn killed_shell() {
     let mut window = Window::open("killed-shell");
     let id = window.start("kill -s KILL $$");
@@ -610,12 +666,16 @@ fn bad_data() {
     assert_eq!(window.interface.answer(failed), Err(Failure::Failed(reason.into())));
     assert_eq!(window.finish(failed), (None, reason.into()));
 
-    let healthy = window.start("read -r line; exit 5");
+    #[cfg(unix)]
+    let wait = "read -r line";
+    #[cfg(windows)]
+    let wait = "$null = [Console]::ReadLine()";
+    let healthy = window.start(&format!("{wait}; exit 5"));
     let position = "the window confirmed output that it did not get";
     for (action, reason) in
         [(TerminalAction::Resize(none), reason), (TerminalAction::Parsed { through: 1 << 40 }, position)]
     {
-        let id = window.start("read -r line");
+        let id = window.start(wait);
         window.tell(id, action);
         while window.shells[&id].end.is_none() {
             window.receive();
@@ -625,11 +685,12 @@ fn bad_data() {
     // Nobody has these numbers.
     window.tell(failed, TerminalAction::Input(b"x".to_vec()));
     window.tell(999, TerminalAction::Stop);
-    window.tell(healthy, TerminalAction::Input(b"\n".to_vec()));
+    window.tell(healthy, TerminalAction::Input(vec![if cfg!(windows) { b'\r' } else { b'\n' }]));
     assert_eq!(window.finish(healthy), ended(5));
     window.close();
 }
 
+#[cfg(unix)]
 fn the_end_of_the_backend() {
     let mut window = Window::open("backend-ends");
     let (id, leader) = window.begin();

@@ -1,9 +1,13 @@
 //! One host owns the pseudo console. The backend alone holds its job open, so even a stuck console
 //! and all its programs go away together on Stop or if the backend dies.
 
+mod control;
+mod flow;
 mod launch;
 
 pub use alacritty_terminal::event::WindowSize;
+pub use control::{Control, Terminals};
+pub use flow::{Flow, MOST_IN_PIECE};
 pub use launch::Launch;
 
 use alacritty_terminal::event::OnResize;
@@ -30,7 +34,6 @@ use winsafe::{GetSystemDirectory, HPROCESS, co};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const STILL_ACTIVE: u32 = 259;
-const CHUNK: usize = 32 * 1024;
 
 /// Windows PowerShell ships with the system. Neither PATH nor the project chooses the executable.
 pub fn shell() -> io::Result<ToolCommand> {
@@ -263,11 +266,8 @@ impl Terminal {
         self.leader
     }
 
-    /// After natural exit the worker still needs the host to drain output. Drop ends any remaining jobs.
-    pub fn stop(&mut self, _pause: impl FnMut(&mut Self, Duration)) -> io::Result<Vec<String>> {
-        if self.exited && !self.drained {
-            return Ok(vec![]);
-        }
+    /// On normal exit the worker drains the host first. Stop abandons any remaining output.
+    pub fn stop(&mut self) {
         // EOF ends the host. Windows then gives console programs a chance to save on hangup.
         self.pipe.take();
         let end = Instant::now() + Duration::from_secs(1);
@@ -275,7 +275,6 @@ impl Terminal {
             thread::sleep(Duration::from_millis(10));
         }
         self.job = None;
-        Ok(vec![])
     }
 
     /// Whether the host has seen the end of output or Stop closed the job.
@@ -301,6 +300,10 @@ impl Terminal {
         input: &[u8],
         limit: Option<Duration>,
     ) -> io::Result<Activity> {
+        // As on Unix, a pending Stop must beat a key that has not yet gone to the device.
+        if control.is_some_and(|wake| !matches!(wake.try_recv(), Err(flume::TryRecvError::Empty))) {
+            return Ok(Activity { control: true, ..Activity::default() });
+        }
         let mut activity = Activity::default();
         let writing = !input.is_empty() && !self.writing && !self.exited;
         if (!output.is_empty() || writing)
@@ -314,11 +317,11 @@ impl Terminal {
                 let ids = self.members().unwrap_or_default();
                 self.prompt = Some(ids.into_iter().filter_map(|id| Some((id, creation(id)?))).collect());
             }
-            self.request(Request::Write(input[..input.len().min(CHUNK)].to_vec()))?;
+            self.request(Request::Write(input[..input.len().min(MOST_IN_PIECE)].to_vec()))?;
             self.writing = true;
         }
         if !output.is_empty() && !self.reading && self.pending.is_empty() {
-            self.request(Request::Read(output.len().min(CHUNK)))?;
+            self.request(Request::Read(output.len().min(MOST_IN_PIECE)))?;
             self.reading = true;
         }
         if output.is_empty() || self.pending.is_empty() {
@@ -469,7 +472,7 @@ fn serve(mut device: tty::Pty) -> io::Result<()> {
     });
 
     let mut events = Events::new();
-    let mut output = [0; CHUNK];
+    let mut output = [0; MOST_IN_PIECE];
     let mut exited = false;
     let mut quiet = None;
     let mut open = Pending::default();

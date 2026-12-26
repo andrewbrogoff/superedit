@@ -1,6 +1,5 @@
 //! Run the terminal tests in their own process so they can count file descriptors and start the same binary.
 
-#[cfg(unix)]
 mod pipe;
 #[path = "../support/mod.rs"]
 mod support;
@@ -37,5 +36,14 @@ mod windows;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    windows::run()
+    match std::env::args().nth(1).as_deref() {
+        Some("--backend") => support::run_backend(std::io::stdin(), std::io::stdout()).unwrap(),
+        Some("--rustup") => pipe::rustup(),
+        None => {
+            assert_eq!(windows::run(), std::process::ExitCode::SUCCESS);
+            pipe::run();
+        }
+        _ => return windows::run(),
+    }
+    std::process::ExitCode::SUCCESS
 }

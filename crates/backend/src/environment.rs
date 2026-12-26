@@ -57,7 +57,6 @@ pub fn for_server(
 
 /// What the user's shell gets in this folder. Nothing here can refuse a terminal, because the user may need this very one to repair what
 /// is broken. `cancelled` ends the wait for a tool that hangs.
-#[cfg_attr(windows, allow(dead_code, reason = "there is no terminal on Windows yet"))]
 pub fn for_terminal(folder: &Path, cancelled: &dyn Fn() -> bool, tell: &dyn Fn(Event)) -> Variables {
     let mut variables = python(folder).unwrap_or_default().variables;
     if let Some(toolchain) = rust::for_terminal(&Check { folder, cancelled, tell }) {
