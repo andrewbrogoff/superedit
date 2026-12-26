@@ -55,6 +55,8 @@ pub fn run() {
             thread::yield_now();
         }
         #[cfg(target_os = "linux")]
+        no_list_at_the_first_key(&root);
+        #[cfg(target_os = "linux")]
         no_descriptors(&root);
         done.send(()).unwrap();
     });
@@ -425,6 +427,7 @@ fn replaced_shell(root: &Path) {
     while session.output.is_empty() {
         session.advance(1, &mut &[][..]);
     }
+    assert!(session.terminal.programs().unwrap().is_empty());
     let mut keys = &b"\nhello\n"[..];
     while !session.output.ends_with(b"hello\r\n") {
         session.advance(128, &mut keys);
@@ -433,13 +436,18 @@ fn replaced_shell(root: &Path) {
 }
 
 fn startup_exec(root: &Path) {
-    let mut session = Session::open(root, "exec /bin/bash -c 'printf R; read line; read line'");
-    while session.output.is_empty() {
-        session.advance(1, &mut &[][..]);
+    for (program, expected) in
+        [("/bin/bash -c 'printf R; read line; read line'", &[][..]), ("/bin/cat /dev/fd/3 -", &["cat"])]
+    {
+        // Whatever takes the place of the shell prints the letter, so by then it is there.
+        let mut session = Session::open(root, &format!("exec 3<<EOF\nR\nEOF\nexec {program}"));
+        while session.output.is_empty() {
+            session.advance(1, &mut &[][..]);
+        }
+        assert_eq!(session.terminal.programs().unwrap(), expected, "{program}");
+        session.advance(0, &mut &b"\n"[..]);
+        assert_eq!(session.terminal.programs().unwrap(), expected, "{program}");
     }
-    assert_eq!(session.terminal.programs().unwrap(), ["bash"]);
-    session.advance(0, &mut &b"\n"[..]);
-    assert_eq!(session.terminal.programs().unwrap(), ["bash"]);
 }
 
 fn direct_program(root: &Path) {
@@ -470,17 +478,41 @@ fn renamed_thread(root: &Path) {
 }
 
 #[cfg(target_os = "linux")]
-fn no_descriptors(root: &Path) {
+fn no_list_at_the_first_key(root: &Path) {
+    use rustix::process::{Resource, setrlimit};
+    let mut session = Session::open(root, "/bin/sleep 8 & printf R; read line; read line; read line");
+    while session.output.is_empty() {
+        session.advance(1, &mut &[][..]);
+    }
+    let (files, limit) = use_up_descriptors();
+    let key = session.terminal.wait(&session.control, &mut [], b"\n");
+    drop(files);
+    setrlimit(Resource::Nofile, limit).unwrap();
+    assert_eq!(key.unwrap().written, 1);
+    session.advance(0, &mut &b"\n"[..]);
+    assert_eq!(session.terminal.programs().unwrap(), ["sleep"]);
+    assert!(session.terminal.stop().unwrap().is_empty());
+}
+
+/// Leaves enough for the folder `/proc`, but not for a file in it. Whoever drops the files sets the limit back too.
+#[cfg(target_os = "linux")]
+fn use_up_descriptors() -> (Vec<fs::File>, rustix::process::Rlimit) {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    setrlimit(Resource::Nofile, Rlimit { current: Some(64), ..limit }).unwrap();
+    let mut files = std::iter::from_fn(|| fs::File::open("/dev/null").ok()).collect::<Vec<_>>();
+    files.pop();
+    (files, limit)
+}
+
+#[cfg(target_os = "linux")]
+fn no_descriptors(root: &Path) {
+    use rustix::process::{Resource, setrlimit};
     let mut session = Session::open(root, "trap '' HUP; printf R; exec /bin/sleep 8");
     while session.output.is_empty() {
         session.advance(1, &mut &[][..]);
     }
-    let limit = getrlimit(Resource::Nofile);
-    setrlimit(Resource::Nofile, Rlimit { current: Some(64), ..limit }).unwrap();
-    let mut files = std::iter::from_fn(|| fs::File::open("/dev/null").ok()).collect::<Vec<_>>();
-    files.pop(); // Enough for /proc, but no stat file.
-    let key = session.terminal.wait(&session.control, &mut [], b"x");
+    let (files, limit) = use_up_descriptors();
     let result = session.terminal.stop();
     // Keep the next sweep from sending HUP for its first 400 ms.
     let start = Instant::now();
@@ -495,7 +527,6 @@ fn no_descriptors(root: &Path) {
     assert_eq!(result.unwrap_err().raw_os_error(), Some(nix::libc::EMFILE));
     assert!(retry.unwrap().is_empty());
     assert!(elapsed >= Duration::from_millis(1400), "only {elapsed:?} including the failed scans");
-    assert_eq!(key.unwrap().written, 1);
 }
 
 fn many_jobs(root: &Path) {

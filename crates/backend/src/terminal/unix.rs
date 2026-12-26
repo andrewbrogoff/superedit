@@ -13,6 +13,9 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::thread;
 
+/// The settings of a shell can start another one in its place, for example bash can start fish. That is still a shell without work.
+const SHELLS: [&str; 10] = ["bash", "csh", "dash", "elvish", "fish", "ksh", "nu", "sh", "tcsh", "zsh"];
+
 /// A nonblocking pseudo terminal. Drop after both exit and end of output, or to abandon the session.
 pub struct Terminal {
     device: Option<tty::Pty>,
@@ -69,7 +72,8 @@ impl Terminal {
         let mut names = Vec::new();
         for member in session.members()? {
             if member.number as u32 == self.leader() {
-                if self.shell.as_ref() == Some(&member.name) {
+                let is_shell = |shell: &String| *shell == member.name || SHELLS.contains(&&*member.name);
+                if self.shell.as_ref().is_some_and(is_shell) {
                     continue;
                 }
             } else if self.prompt.as_ref().is_none_or(|prompt| prompt.get(&member.number) == Some(&member.start)) {
@@ -144,8 +148,9 @@ impl Terminal {
         if events.contains(PollFlags::OUT) {
             if self.prompt.is_none()
                 && let Some(session) = &self.session
-                && let Ok(members) = session.members()
             {
+                // Without a list, a helper is named too. A later list would take the user's own programs for helpers.
+                let members = session.members().unwrap_or_default();
                 self.prompt = Some(members.into_iter().map(|p| (p.number, p.start)).collect());
             }
             match rustix::io::write(self.device().file(), input) {

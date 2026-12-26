@@ -475,8 +475,9 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
    the program. It can still read the last output after exit.
    Once every program has closed the terminal, that is the end: what one of them prints after opening it again is lost.
    The system keeps the process number reserved until the worker lets go of the terminal. `Running` compares the
-   leader's name with the shell that was requested, so it notices a replacement even before the first key. The first
-   key records the numbers and start times of the prompt's helpers. Later helpers and direct launches count as work.
+   leader's name with the shell that was requested and with other shells, so it notices another program there even
+   before the first key. The first key records the numbers and start times of the prompt's helpers. Later helpers and
+   direct launches count as work.
 5. On Stop or shell exit, [`end_sessions`](../crates/backend/src/terminal/session.rs) finds all jobs in the session,
    even those in other groups. It sends HUP and CONT so a suspended editor can save. After a second it kills what
    remains, looks again for new children and reports any survivors by name. `TerminalEnded` removes the record.
