@@ -241,6 +241,7 @@ Rules for all of it:
   those while NumLock is off, but superedit does not know whether it is.
   Ctrl with a sign that needs Option on a Mac sends nothing, and neither does Ctrl with a dead key, such as `^` on a German keyboard on Linux, or with the first letter after one: Ctrl+C then works the second time.
   A tab that begins in the last cell of a row, or right after it, is not copied.
+  A selection that begins more than 100 rows above the screen can go when the panel gets another width, or when a program erases text after the selection.
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
   the box for a new name, a file or a line is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
