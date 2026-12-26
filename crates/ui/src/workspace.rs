@@ -735,6 +735,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let question = editor.read(cx).document.describe(&conflict);
+        let place = editor.read(cx).document.path().map(String::from);
         let editor = editor.clone();
         let (detail, theirs) = match &conflict {
             Conflict::Changed(_) => (
@@ -753,6 +754,9 @@ impl Workspace {
             window,
             cx,
             move |workspace, answer, window, cx| {
+                if editor.read(cx).document.path() != place.as_deref() {
+                    return workspace.stop_closing(); // The user has chosen another place meanwhile. It may have a file of its own.
+                }
                 if answer == 2 {
                     editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
                     cx.notify(); // It is not saved now if the user is choosing another place.

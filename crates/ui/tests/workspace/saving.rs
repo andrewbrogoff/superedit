@@ -416,6 +416,26 @@ fn a_text_that_is_to_replace_the_file_is_not_saved_while_another_place_is_chosen
     assert_eq!(fake.read("a.txt").unwrap(), "1old");
 }
 
+/// The question stays while the text goes to another place. Its answer is not about the file there, even if that holds the same text.
+#[test]
+fn an_answer_about_one_file_does_not_count_for_another_one() {
+    for answer in ["Use theirs", "Save mine", "Cancel"] {
+        let (fake, mut screen) = fail_to_save();
+        screen.click("button:Save as");
+        for name in ["a.txt", "b.txt"] {
+            fake.write(name, Some("theirs"));
+        }
+        fake.work(&mut screen);
+        screen.click("button:Choose");
+        screen.cx.simulate_new_path_selection(|_| Some(path("b.txt").into()));
+        fake.work(&mut screen);
+        screen.click(&format!("button:{answer}"));
+        fake.work(&mut screen);
+        assert_eq!(fake.read("b.txt").unwrap(), "theirs", "{answer}");
+        assert!(screen.shows("1old").sees("name taken:b.txt"), "{answer}");
+    }
+}
+
 /// The answer to the save would count for the other place, where no file is.
 #[test]
 fn no_other_place_can_be_chosen_while_the_text_is_being_saved() {
