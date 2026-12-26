@@ -243,6 +243,11 @@ pub enum Response {
     Variables(Vec<Variable>),
     /// Files as they were recorded in the local history.
     Versions(Vec<Version>),
+    /// The tests are running.
+    TestsStarted {
+        /// The whole command, for the user to read.
+        command: String,
+    },
 }
 
 /// Something that happened in the backend.
@@ -307,12 +312,12 @@ pub enum Event {
         /// What it is doing now.
         state: ToolState,
     },
-    /// The debugged program is running, or js-debug is, which starts it next. Starts and ends always take turns.
+    /// The debugged program or the tests are running, or js-debug is, which starts the program next. Starts and ends always take turns.
     ///
     /// `Breakpoints` of the new program can come before this.
     DebugStarted {
-        /// The number of its process group, needed to end it if the backend dies. For JavaScript this is js-debug's. `None` when the
-        /// debugger does not say.
+        /// The number of its process group, needed to end it if the backend dies. For a JavaScript program this is js-debug's. `None`
+        /// when the debugger does not say.
         pid: Option<u32>,
     },
     /// Programs were started in a process group of their own, such as Git with the hooks of a commit. If the backend dies, that must be
@@ -355,17 +360,17 @@ pub enum Event {
         /// as `KeyError: 'a'`.
         reason: String,
     },
-    /// The debugged program printed something.
+    /// The debugged program or the tests printed something.
     Output {
         /// What it printed.
         text: String,
     },
-    /// The debugged program ended.
+    /// The debugged program or the tests ended.
     ///
     /// This and other news of an old program can still come after the answer to `OpenFolder` or `Stop`, but all of it comes before
     /// the next `DebugStarted`. A program is the window's own from the `Done` to its `Launch` until the next `DebugEnded`.
     DebugEnded {
-        /// Its exit code, if the debugger said.
+        /// Its exit code, if that is known. Tests that were stopped have none.
         exit: Option<i32>,
     },
 }
@@ -682,12 +687,14 @@ pub enum LineKind {
 
 // Debugger
 
-/// Something to do with the debugger.
+/// Something to do with the debugger, or with the tests. Only one of the two runs at a time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DebugRequest {
     /// Start a program under the debugger. Answered with `Done` once it runs. Refused while another one runs, so to start it again,
     /// send `Stop` first. Nobody has to wait for the answer to that.
     Launch(Launch),
+    /// Run all tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
+    RunTests(TestRunner),
     /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
     Breakpoints {
         /// The file's path.
@@ -717,8 +724,19 @@ pub enum DebugRequest {
         /// The [`Variable::reference`].
         reference: i64,
     },
-    /// End the program and the debugger. Answered with `Done`.
+    /// End the program and the debugger, or the tests. Answered with `Done`.
     Stop,
+}
+
+/// What finds and runs the tests of a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestRunner {
+    /// `cargo test`, for Rust.
+    Cargo,
+    /// `python -m pytest`, in the Python environment of the folder.
+    Pytest,
+    /// `node --test`, for JavaScript.
+    Node,
 }
 
 /// The program to debug.

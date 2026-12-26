@@ -1,49 +1,70 @@
-//! Runs the user's program under a debugger, one program at a time.
+//! Runs the user's program under a debugger, or the tests of the project, but only one of them at a time.
 //!
-//! The crate `dap` does the work. This file finds the right debugger for a program, and decides what happens to requests that come
-//! before, after and between programs.
+//! The crate `dap` does the work for a program, and `test_run.rs` for tests. This file finds the right debugger for a program, and decides
+//! what happens to requests that come before, after and between them.
 
 use crate::environment::{self, Environment};
-use crate::tools::find_tool;
+use crate::test_run::TestRun;
+use crate::tools::find_or_explain;
 use dap::{Adapter, PYTHON_HINT, Python, Session};
 use protocol::{DebugRequest, Failure, Response, ToUi};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender};
 
+enum Running {
+    Program(Session),
+    Tests(TestRun),
+}
+
+impl Running {
+    fn has_ended(&self) -> bool {
+        match self {
+            Self::Program(session) => session.has_ended(),
+            Self::Tests(tests) => tests.has_ended(),
+        }
+    }
+}
+
 /// The whole life of the debugger's thread. It gets requests with the open folder, only if the user trusts that, and `None` when
-/// another folder is opened. It ends when `requests` does. Both that and another folder end the program.
+/// another folder is opened. It ends when `requests` does. Both that and another folder end what is running.
 ///
-/// A start while a program runs is refused, because the user may be in the middle of looking at that one. To start it again, the
+/// A start while something runs is refused, because the user may be in the middle of looking at that one. To start it again, the
 /// interface sends `Stop` and then `Launch`, without waiting in between.
 pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, send: SyncSender<ToUi>) {
-    let mut session: Option<Session> = None;
+    let mut running: Option<Running> = None;
     for request in requests {
         let Some((id, folder, request)) = request else {
-            session = None;
+            running = None;
             continue;
         };
-        if session.as_ref().is_some_and(Session::has_ended) && matches!(request, DebugRequest::Launch(_)) {
-            // This waits until the end of the old program is told. Then the start of the new one cannot overtake it.
-            session = None;
+        let is_start = matches!(request, DebugRequest::Launch(_) | DebugRequest::RunTests(_));
+        if is_start && running.as_ref().is_some_and(Running::has_ended) {
+            // This waits until the end of the old one is told. Then the start of the new one cannot overtake it.
+            running = None;
         }
-        let result = match (request, &session) {
+        let result = match (request, &running) {
             (DebugRequest::Stop, _) => {
-                session = None;
+                running = None;
                 Ok(Response::Done)
             }
             // The session answers, also after the end of its program.
-            (request, Some(session)) => {
+            (request, Some(Running::Program(session))) => {
                 session.request(id, request);
                 continue;
             }
+            (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
+            (DebugRequest::RunTests(runner), None) => TestRun::start(&folder, runner, &send).map(|(tests, command)| {
+                running = Some(Running::Tests(tests));
+                Response::TestsStarted { command }
+            }),
             (DebugRequest::Launch(launch), None) => match find_adapter(&folder, Path::new(&launch.program)) {
                 Ok(adapter) => {
-                    session = Some(Session::launch(id, adapter, launch, send.clone()));
+                    running = Some(Running::Program(Session::launch(id, adapter, launch, send.clone())));
                     continue;
                 }
                 Err(failure) => Err(failure),
             },
-            (_, None) => Err(Failure::Failed("no program is being debugged".into())),
+            _ => Err(Failure::Failed("no program is being debugged".into())),
         };
         let _ = send.send(ToUi::Response { id, result });
     }
@@ -51,22 +72,14 @@ pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, send: SyncS
 
 /// Chooses the debugger by the ending of the program's name. If it is missing, the failure says how to get it.
 fn find_adapter(folder: &Path, program: &Path) -> Result<Adapter, Failure> {
-    let find = |name, args: &[&str], hint| {
-        find_tool(name, args).map_err(|failure| match failure {
-            Failure::Unsupported(reason) => Failure::Unsupported(format!("{reason}. {hint}")),
-            wrong_setting => wrong_setting,
-        })
-    };
     match program.extension().and_then(|ending| ending.to_str()) {
         Some("py") => {
-            // On Windows, `python3` can be a program that only opens the shop. Elsewhere, `python` can be missing or very old.
-            let name = if cfg!(windows) { "python" } else { "python3" };
-            let debugger = find(name, &["-P", "-m", "debugpy.adapter"], PYTHON_HINT)?;
+            let debugger = find_or_explain(environment::PYTHON, &["-P", "-m", "debugpy.adapter"], PYTHON_HINT)?;
             let Environment { interpreter, variables, .. } = environment::python(folder)?;
             Ok(Adapter::Debugpy(debugger, interpreter.map(|interpreter| Python { interpreter, variables })))
         }
-        Some("js" | "mjs" | "cjs") => find("js-debug", &[], JS_DEBUG_HINT).map(Adapter::JsDebug),
-        _ => find("lldb-dap", &[], LLDB_HINT).map(Adapter::Lldb),
+        Some("js" | "mjs" | "cjs") => find_or_explain("js-debug", &[], JS_DEBUG_HINT).map(Adapter::JsDebug),
+        _ => find_or_explain("lldb-dap", &[], LLDB_HINT).map(Adapter::Lldb),
     }
 }
 

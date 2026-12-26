@@ -793,6 +793,7 @@ fn icons_are_painted_on_their_buttons() {
         "arrow:src",
         "button:New file",
         "button:Debug",
+        "button:Run all tests",
         "button:Stop",
     ];
     assert_eq!(icons.len(), buttons.len());

@@ -13,6 +13,7 @@ mod git;
 mod history;
 mod ignored;
 mod support;
+mod test_run;
 mod together;
 
 use protocol::{
@@ -59,10 +60,13 @@ fn run_tests() {
     tests.extend(history::TESTS);
     #[cfg(unix)]
     tests.extend(history::WITH_A_BROKEN_GIT);
+    tests.extend(test_run::TESTS);
     tests.extend(ignored::TESTS);
     if cfg!(unix) {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }
+    #[cfg(unix)]
+    tests.push(("killed_tests_leave_the_list_of_programs", test_run::killed_tests));
     if cfg!(target_os = "linux") {
         tests.push(("the_interface_hears_that_changes_were_missed", missed_changes));
     }

@@ -305,7 +305,7 @@ impl Workspace {
     pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = "Do you trust this folder?";
         let detail = format!(
-            "If you do, language servers, Git and debuggers can run code from it. \
+            "If you do, language servers, Git, debuggers and tests can run code from it. \
             superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
             Otherwise all this is off, and you can still read, edit and save files.\n\n{}",
             self.tree.root
@@ -438,6 +438,7 @@ impl Workspace {
         cx.subscribe(&editor, |workspace, editor, Edited(change), cx| {
             workspace.keep_way_back(editor.read(cx), &change.edits);
             workspace.look_for_return(&editor, cx);
+            workspace.look_at_edit(&editor, cx);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();

@@ -9,7 +9,8 @@
 //! - one reads files and folders (`files.rs`);
 //! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
-//! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger (`debug.rs`);
+//! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
+//!   (`debug.rs`);
 //! - one records the local history of the open folder (`history.rs`);
 //! - one writes all answers and news to the interface.
 
@@ -23,6 +24,7 @@ mod names;
 mod save;
 #[cfg(unix)]
 pub mod terminal;
+mod test_run;
 mod tools;
 mod walk;
 mod watch;

@@ -93,7 +93,7 @@ If it is the backend:
 1. The system closes its pipes. Its tools see their input end, and most of them end too.
 2. `read_messages` in [`connection`](../crates/app/src/connection.rs) reaches the end, so the interface's messages end. The interface can start a new backend at once.
    If something keeps it from the end, `Guard` still notices, because it asks the system four times a second whether the backend is alive.
-3. `Guard` kills the group of the debugged program at once, if there is one, and the groups of commits and tool checks. Both processes learn their
+3. `Guard` kills the group of the debugged program or of the tests at once, if there is one, and the groups of commits and tool checks. Both processes learn their
    numbers from the news that passes through them, in `Groups::note`. The same list holds whole terminal sessions, described below. The other tools
    get two seconds. Then `Guard` kills what is left of the backend's own group.
 4. If the user closes the window during that time, `main` waits for it in `finish_cleanup`.
@@ -422,7 +422,7 @@ and the interface hears `GitChanged` and asks again.
 4. Git can never ask for a password in a terminal that nobody sees. A key with a password needs an agent, or a program that asks in a window
    (`SSH_ASKPASS`). Without them, the commit fails at once and says why.
 5. A hook can hang. After a second there is a button "Stop", which sends `StopCommit`. The thread for Git is busy, so the `Dispatcher` sets the flag `stop_commit`,
-   and `run` sees it. Git has a process group of its own, or on Windows a job, and its hooks belong to that. `end_group` asks all of them to end, as Ctrl+C
+   and `run` sees it. Git is started as a [`Group`](../crates/git/src/group.rs): a process group of its own, or on Windows a job, and its hooks belong to that. `Group::end` asks all of them to end, as Ctrl+C
    does, and kills what is left after five seconds. On Windows it kills them at once. Only a program that a hook has set free, such as with `setsid`, goes on.
    `was_made` then looks whether there is a new last commit with our message, and the window says what it found.
 6. If it worked, `commit_was_made` empties the field, unless the user has written something else in it meanwhile. The status bar shows the first
@@ -474,8 +474,8 @@ What a recording does:
    [`debug`](../crates/backend/src/debug.rs). `find_adapter` sees by the ending of the name which debug adapter is needed. That is a separate
    program that does the real debugging: debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. If it is not there, the answer
    says how to get it. A Python program has its libraries in an environment, mostly the `.venv` of the open folder, and `python` in
-   [`environment`](../crates/backend/src/environment.rs) finds that, or says that it is broken. ty asks there too.
-   If another program is being debugged, the answer is a refusal.
+   [`environment`](../crates/backend/src/environment.rs) finds that, or says that it is broken. ty and the tests ask there too.
+   If another program is being debugged, or the tests run, the answer is a refusal.
 2. [`Session::launch`](../crates/dap/src/session.rs) starts a thread that owns everything about this program, and returns at once. So `Stop`, or
    another folder, can end a slow start. [`Process`](../crates/dap/src/adapter.rs) starts the adapter and connects to it.
 3. `Debugger::start` introduces us, asks for the launch, sends the breakpoints, says that errors pause the program too, and lets it run. js-debug needs a second
@@ -518,12 +518,27 @@ What the program prints arrives as `Event::Output`. [`Printout`](../crates/ui/sr
 A program can print faster than the window reads. So `start_backend` in [`backend`](../crates/ui/src/backend.rs) rests for a millisecond after four of work,
 and keys and drawing get their turn. The pipe is full meanwhile, and the program waits.
 
+## Running all tests
+
+The tests take the place of a debugged program, in the window and in the backend. So there is one Stop, one output, and one of the two at a time.
+
+1. Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
+   tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
+   `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
+2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
+   the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
+3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
+   News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
+4. `TestRun::end` in the window puts the exit code and the time into words. `look_at_tests` hears of each changed file, during the run and later. If it is neither as it was
+   at the start nor something that the tools write themselves, the result is out of date. `look_at_edit` does the same for each edit, except in a file that was left out, and
+   `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes` puts what the user has to know in order, with that reason first.
+
 ## Inside the backend
 
 1. [`run`](../crates/backend/src/lib.rs) reads one message after the other. The `Dispatcher` gives each to the thread that does that kind
    of work and never waits for it. So the backend always notices when the interface goes away.
-2. Requests to language servers, Git, the debugger and the local history can run code from the opened folder. The dispatcher refuses them until the user trusts it.
-   When another folder is opened, or the same one without trust, the language servers and the debugged program are stopped, and their open
+2. Requests to language servers, Git, the debugger, the tests and the local history can run code from the opened folder. The dispatcher refuses them until the user trusts it.
+   When another folder is opened, or the same one without trust, the language servers and the debugged program or the tests are stopped, and their open
    questions are answered with that reason. Git still finishes what it was asked before. The answer to `OpenFolder` waits for none of this.
 3. All answers go through one queue to the writer thread, which puts them on the pipe.
 4. When the pipe from the interface ends, every thread finishes its work. After three seconds the backend stops waiting for them. Then `run_backend`

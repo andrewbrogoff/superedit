@@ -308,9 +308,15 @@ impl Workspace {
                     self.answered(id, asked, result, window, cx);
                 }
             }
-            ToUi::Event(Event::FileChanged { path, stamp }) => self.file_changed(&path, stamp, cx),
+            ToUi::Event(Event::FileChanged { path, stamp }) => {
+                self.look_at_tests(&path, stamp, cx);
+                self.file_changed(&path, stamp, cx);
+            }
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
-            ToUi::Event(Event::ChangesMissed) => self.look_at_everything(cx),
+            ToUi::Event(Event::ChangesMissed) => {
+                self.tests_are_outdated("some changes may have been missed.", cx);
+                self.look_at_everything(cx);
+            }
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
             ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {
                 self.problems_were_found(tool, path, version, items, cx);
