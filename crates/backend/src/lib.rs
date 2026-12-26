@@ -106,6 +106,7 @@ struct Dispatcher {
     walk: Option<walk::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
+    /// Names in the tree are confined to this folder even without trust.
     folder: Option<PathBuf>,
     send: SyncSender<ToUi>,
 }

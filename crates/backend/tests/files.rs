@@ -580,7 +580,8 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
     assert!(backend.news.iter().any(|event| matches!(event, protocol::Event::Moving { id: of, identity: old }
         if *of == id && identity == Response::Identity(old.clone()))));
     assert_ne!(backend.ask(Request::Identity { path: path("b") }).unwrap(), identity);
-    for name in ["", "../outside", "a/../../outside", "con", "LPT1.txt", "b.", "b ", "a:stream", "foo/bar?/f", "a\0b"] {
+    assert!(is_failure_about(&backend.ask(rename("src", "src/inside")), "into itself"));
+    for name in ["", "../outside", "a/../../outside", "a\0b"] {
         assert!(backend.ask(create(name, false)).is_err(), "{name:?}");
         assert!(backend.ask(rename("src/A", name)).is_err(), "{name:?}");
     }
@@ -601,8 +602,38 @@ fn names_cannot_escape_through_links() {
     }
     fs::write(outside.join("file"), "outside").unwrap();
     fs::write(root.join("file"), "inside").unwrap();
-    for (from, to) in [("link/file", "moved"), ("file", "link/moved"), ("link", "moved")] {
+    for (from, to) in [("link/file", "moved"), ("file", "link/moved")] {
         assert!(backend.ask(Request::Move { from: text_of(&root.join(from)), to: text_of(&root.join(to)) }).is_err());
     }
     assert_eq!(names_in(&outside), ["file"]);
+    let through = Request::Create { path: text_of(&root.join("link/child")), folder: false };
+    assert!(is_failure_about(&backend.ask(through), "is a link"));
+}
+
+#[cfg(unix)]
+#[test]
+fn naming_a_link_moves_only_the_link_even_if_broken() {
+    let root = empty_folder("move links");
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    for target in [empty_folder("destination"), root.join("missing")] {
+        std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
+        let new = root.join("renamed");
+        let request = Request::Move { from: text_of(&root.join("link")), to: text_of(&new) };
+        assert_eq!(backend.ask(request), Ok(Response::Done));
+        assert_eq!(fs::read_link(&new).unwrap(), target);
+        fs::remove_file(new).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn naming_on_unix_allows_its_own_names() {
+    let root = empty_folder("native");
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    let from = text_of(&root.join("10:00/aux.c"));
+    let to = text_of(&root.join("10:00/what?.txt"));
+    assert_eq!(backend.ask(Request::Create { path: from.clone(), folder: false }), Ok(Response::Done));
+    assert_eq!(backend.ask(Request::Move { from, to }), Ok(Response::Done));
 }

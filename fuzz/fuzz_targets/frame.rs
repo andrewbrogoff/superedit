@@ -9,6 +9,9 @@ use protocol::{ToUi, frame};
 fuzz_target!(|bytes: &[u8]| {
     let mut input = bytes;
     if let Ok(name) = str::from_utf8(bytes) {
+        if protocol::windows_name(name) {
+            assert!(!name.contains([':', '/', '\\', '\0']));
+        }
         let root = std::path::Path::new("/project");
         let path = root.join(name);
         if let Ok(relative) = protocol::tree_path(root, &path) {

@@ -60,17 +60,21 @@ pub fn tree_path<'a>(root: &std::path::Path, path: &'a std::path::Path) -> io::R
     for part in relative.components() {
         let Component::Normal(name) = part else { return Err(outside()) };
         let name = name.to_str().ok_or_else(outside)?;
-        let stem = name.split('.').next().unwrap().trim_end().to_ascii_uppercase();
-        let device = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
-        if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-            || device.is_some_and(|number| {
-                matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
-            })
-            || name.ends_with(['.', ' '])
-            || name.contains(|c: char| c < ' ' || r#"<>:"/\|?*"#.contains(c))
-        {
-            return Err(io::Error::other(format!("Windows does not allow the name {name:?}")));
+        if name.contains('\0') || cfg!(windows) && !windows_name(name) {
+            return Err(io::Error::other(format!("this system does not allow the name {name:?}")));
         }
     }
     Ok(relative)
+}
+
+/// Whether a single name avoids Windows device names and forbidden characters.
+pub fn windows_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap().trim_end().to_ascii_uppercase();
+    let device = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    !(matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || device.is_some_and(|number| {
+            matches!(number, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        })
+        || name.ends_with(['.', ' '])
+        || name.contains(|c: char| c < ' ' || r#"<>:"/\|?*"#.contains(c)))
 }
