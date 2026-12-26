@@ -1,6 +1,6 @@
 //! The question before a program in a terminal ends because a tab or the window closes.
 
-use crate::fake::{Fake, path};
+use crate::fake::Fake;
 use crate::screen::{Screen, empty_folder};
 use crate::terminals::started;
 use protocol::{Event, Request, TerminalAction, ToBackend};
@@ -21,13 +21,16 @@ impl Story {
         let mut screen = fake.open(&empty_folder("ending"));
         screen.double_click("tree:a");
         fake.work(&mut screen);
-        let shells = ["alt-7", "ctrl-shift-t"].map(|key| {
-            screen.press_exactly(if key == "alt-7" && cfg!(target_os = "macos") { "cmd-7" } else { key });
+        let start = |screen: &mut Screen| {
             let id = *fake.terminals().last().unwrap();
             fake.respond(id, started());
             screen.cx.run_until_parked();
             id
-        });
+        };
+        screen.press("alt-7");
+        let first = start(&mut screen);
+        screen.press_exactly("ctrl-shift-t");
+        let shells = [first, start(&mut screen)];
         Self { fake, screen, shells }
     }
 
@@ -248,5 +251,5 @@ fn a_text_that_loses_its_file_meanwhile_is_not_lost() {
     story.fake.write("a", None);
     story.fake.work(&mut story.screen);
     story.screen.click("button:End");
-    assert!(story.screen.is_open() && story.screen.sees("question:Save the changes in a?"), "{}", path("a"));
+    assert!(story.screen.is_open() && story.screen.sees("question:Save the changes in a?"));
 }

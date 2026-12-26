@@ -61,7 +61,11 @@ From top to bottom:
 - **Terminal**, which is not offered on Windows yet, starts the user's shell in the open folder when it is opened for the first time, and asks for trust in the folder before that. Nothing else starts one:
   not a restart of superedit, and not one of its second process. Each shell has a tab, `bash`, `bash 2` and so on, at most eight, and "+" opens another one.
   The folder is at the right. While a shell starts, there is "Stop". If it cannot, the panel says why, with "Retry". When it has ended, the last picture stays, with the exit code and "Start again".
-  Closing the last tab closes the panel. Known limit: closing a tab or superedit ends what still runs there without a question.
+  Closing the last tab closes the panel.
+  If closing a tab or superedit would end a program there, the user is asked once, with each program and its tab: "End cargo in bash and node in bash 2?" Cancel is chosen.
+  A shell that waits for a command closes at once, also with the helpers of its prompt. Unsaved files are asked about first, and none is given up before the window really closes.
+  If it is not known within two seconds what runs, the question says why, with "Retry" and "End anyway". Known limit: what has cut itself off from the shell, as `setsid` or a tmux server does, is not
+  named and goes on running.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 Rules for all of it:

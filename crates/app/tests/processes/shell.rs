@@ -23,7 +23,7 @@ pub fn user() {
     assert!(shown(&mut screen, "42 in project"), "the last picture stays");
 
     // The shell has started a helper before the first key, as some prompts do. Nobody is asked about that one.
-    screen.press("ctrl-shift-t");
+    screen.press_exactly("ctrl-shift-t");
     until(&mut screen, |screen| screen.sees("terminal front:sh 2"));
     screen.type_text("jobs").press("enter");
     until(&mut screen, |screen| shown(screen, "sleep 1000"));
@@ -37,7 +37,9 @@ pub fn user() {
         screen.type_text(text).press("enter");
         until(screen, |screen| shown(screen, &format!("{text}\n{text}")));
     };
-    screen.type_text("cat").press("enter");
+    // Until the shell has let go of the keyboard, Enter would end no line for `cat`.
+    screen.type_text("echo ready; cat").press("enter");
+    until(&mut screen, |screen| shown(screen, "\nready"));
     echoes(&mut screen, "one");
     screen.click("button:Close sh");
     until(&mut screen, |screen| screen.sees("question:End cat in sh?"));
