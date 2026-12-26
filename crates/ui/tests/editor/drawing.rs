@@ -350,7 +350,8 @@ fn an_emoji_that_cannot_be_drawn_is_shown_as_a_box() {
         let (_, boxes) = show_line(&text.replace('?', &UNDRAWABLE.to_string()), &mut Studio::new());
         // The number of the line has four columns.
         let column = |place: f32| (place / COLUMN).round() as i32 - 4;
-        let columns: Vec<_> = boxes.iter().map(|&(start, end)| (column(start), column(end))).collect();
+        let mut columns: Vec<_> = boxes.iter().map(|&(start, end)| (column(start), column(end))).collect();
+        columns.sort();
         assert_eq!(columns, expected, "{text}");
         let width = |&(start, end): &(f32, f32)| end - start;
         assert!(boxes.iter().all(|place| width(place) < 2.0 * COLUMN - 1.0), "there is a gap between two: {boxes:?}");

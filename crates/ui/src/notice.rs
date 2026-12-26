@@ -13,8 +13,8 @@ use crate::theme::theme;
 use crate::title_bar;
 use crate::workspace::Workspace;
 use gpui::{
-    App, Context, ElementId, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render, Role,
-    Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
+    App, ClickEvent, Context, ElementId, EventEmitter, FocusHandle, Focusable, PromptButton, PromptResponse, Render,
+    Role, Stateful, WeakEntity, Window, div, prelude::*, px, rgb, rgba,
 };
 use std::cell::RefCell;
 
@@ -68,13 +68,6 @@ impl Workspace {
             let buttons = if self.last_rename.is_empty() { vec![save] } else { vec![undo, save] };
             add(format!("The rename is not saved yet in {}.", files(renamed)), buttons);
         }
-        for problem in self.tools.problems() {
-            let (tool, reason) = &problem;
-            let text = format!("{tool}: {reason}");
-            let dismiss = dismiss_button(&text, cx)
-                .on_click(cx.listener(move |workspace, _, _, cx| workspace.dismiss_tool(problem.clone(), cx)));
-            add(text, vec![dismiss]);
-        }
         if self.store.is_some() && self.trusted != Some(true) {
             let trust = button("trust", "Trust…", cx).on_click(cx.listener(|workspace, _, window, cx| {
                 workspace.ask_for_trust(window, cx);
@@ -82,15 +75,56 @@ impl Workspace {
             let text = "Language servers, Git and debuggers are off until you trust this folder.";
             add(text.into(), vec![trust]);
         }
-        for message in &self.messages {
+        // Those with "Dismiss" come last and together, so that the keyboard can go from one to the next.
+        let problems: Vec<_> = self.tools.problems().collect();
+        let count = problems.len() + self.messages.len();
+        for (index, problem) in problems.iter().cloned().enumerate() {
+            let (tool, reason) = &problem;
+            let neighbour = Neighbour::of(index, count);
+            let text = format!("{tool}: {reason}");
+            let dismiss = dismiss_button(&text, cx).on_click(cx.listener(move |workspace, click, window, cx| {
+                neighbour.take_keyboard(click, window, cx);
+                workspace.dismiss_tool(problem.clone(), cx);
+            }));
+            add(text, vec![dismiss]);
+        }
+        for (index, message) in self.messages.iter().enumerate() {
             let dismissed = message.clone();
-            let dismiss = dismiss_button(message, cx).on_click(cx.listener(move |workspace, _, _, cx| {
+            let neighbour = Neighbour::of(problems.len() + index, count);
+            let dismiss = dismiss_button(message, cx).on_click(cx.listener(move |workspace, click, window, cx| {
+                neighbour.take_keyboard(click, window, cx);
                 workspace.messages.retain(|message| *message != dismissed);
                 cx.notify();
             }));
             add(message.clone(), vec![dismiss]);
         }
         div().id("notices").flex_none().max_h(px(200.0)).overflow_y_scroll().children(lines)
+    }
+}
+
+/// The notice that gets the keyboard when one is dismissed with it. Otherwise the text would get it, and a second Enter too.
+#[derive(Clone, Copy)]
+enum Neighbour {
+    Next,
+    Previous,
+    None,
+}
+
+impl Neighbour {
+    fn of(index: usize, count: usize) -> Self {
+        match index {
+            _ if index + 1 < count => Self::Next,
+            0 => Self::None,
+            _ => Self::Previous,
+        }
+    }
+
+    fn take_keyboard(self, click: &ClickEvent, window: &mut Window, cx: &mut App) {
+        match (click, self) {
+            (ClickEvent::Keyboard(_), Self::Next) => window.focus_next(cx),
+            (ClickEvent::Keyboard(_), Self::Previous) => window.focus_prev(cx),
+            _ => {}
+        }
     }
 }
 

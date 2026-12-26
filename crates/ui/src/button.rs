@@ -1,8 +1,8 @@
 //! Buttons. All are made here, so that each has a name for screen readers, is reached with Tab, shows when the keyboard is on it, and
 //! leaves the keyboard where it is when it is clicked.
 //!
-//! GPUI knows by the `id` of a button whether it is still the same one in the next frame. So it must not depend on what can change,
-//! such as the text. Otherwise the button would lose the keyboard.
+//! GPUI knows by the `id` of a button whether it is still the same one in the next frame. So it must not depend on what can change
+//! while the button stays, such as the text on it. Otherwise the button would lose the keyboard.
 
 use crate::font::window_font;
 use crate::keys;

@@ -36,6 +36,7 @@ From top to bottom:
 Rules for all of it:
 - What the user has to act on stays a line with buttons in the window. The status bar only informs, except for its two buttons.
 - Every command on a key that a desktop may keep for itself also has a button.
+- Enter on "Dismiss" moves the keyboard to the next notice that can be dismissed. After the last one it goes back to the text.
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint.
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
@@ -148,6 +149,7 @@ so that columns do not line up and the caret has no place inside. Characters tha
 On Linux, emoji and signs that the font of the text lacks, such as `⚠` and `❄`, come from Noto Emoji first, which is also part of the program. That holds for the whole window. They have
 one colour, that of the text. A character that no font has is shown as a box, which is a sign of Geist Mono. The coloured emoji font of some systems, such as Fedora,
 cannot be drawn by GPUI, which leaves a gap for the few newest emoji that only this font has. Code, differences and what a program prints show a box in the faint colour there, as wide as the emoji.
+A keycap such as `1️⃣` can overlap what follows it in notices, questions, tooltips and the messages of problems. Names of files, folders and branches show it whole.
 
 ## Pull requests
 

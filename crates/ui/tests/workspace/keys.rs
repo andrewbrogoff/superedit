@@ -233,6 +233,38 @@ fn a_button_that_goes_away_gives_the_keyboard_back() {
     screen.type_text("!").shows("!a");
 }
 
+/// Whoever dismisses all of them with Enter must not end up in the text.
+#[test]
+fn the_keyboard_goes_from_one_notice_to_the_next() {
+    for start_at_the_last in [false, true] {
+        let fake = Fake::with_files(&[("a", "a"), ("x", NOT_TEXT), ("y", NOT_TEXT), ("z", NOT_TEXT)]);
+        let mut screen = Screen::open(fake.connect(), &empty_folder("focus"), FOLDER);
+        screen.press("escape");
+        fake.work(&mut screen);
+        for name in ["tree:x", "tree:y", "tree:z", "tree:a"] {
+            screen.double_click(name);
+            fake.work(&mut screen);
+        }
+        for tool in ["ruff", "ty"] {
+            let state = ToolState::Missing { hint: "install it".into() };
+            fake.send(Event::Tool { name: tool.into(), state });
+        }
+        fake.work(&mut screen);
+        // The button that closes the tab comes first, and then "Trust…".
+        screen.press("alt-1 tab tab tab");
+        if start_at_the_last {
+            screen.press("tab tab tab tab");
+        }
+        for _ in 0..5 {
+            assert!(screen.sees("button:Dismiss"));
+            screen.press_button();
+        }
+        screen.shows("a");
+        assert!(!screen.sees("button:Dismiss"));
+        screen.type_text("!").shows("!a");
+    }
+}
+
 /// The test window draws after each update, but in a real one a key can come first.
 #[test]
 fn a_key_pressed_before_the_window_is_drawn_again_reaches_the_document() {

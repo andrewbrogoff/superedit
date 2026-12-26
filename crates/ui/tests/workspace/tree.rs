@@ -163,7 +163,8 @@ fn a_double_click_opens_only_what_both_clicks_hit() {
 fn a_click_chooses_the_line_that_the_user_saw() {
     let fake = Fake::with_files(FILES);
     let mut screen = fake.open(&empty_folder("tree"));
-    for (clicked, chosen) in [("tree:a.txt", "keyboard:a.txt"), ("tree:lib.rs", "keyboard:src")] {
+    let clicks = [("tree:a.txt", "keyboard:a.txt"), ("tree:lib.rs", "keyboard:src"), ("arrow:parts", "keyboard:src")];
+    for (clicked, chosen) in clicks {
         screen.click("arrow:src");
         fake.work(&mut screen);
         screen.press_and_click("left", clicked);

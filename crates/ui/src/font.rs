@@ -42,7 +42,7 @@ pub fn load_fonts(fonts: Arc<dyn PlatformTextSystem>, cx: &mut App) {
 ///
 /// If no font has a sign, GPUI shows a box from the font for code.
 pub(crate) fn is_blank(font_id: FontId, sign: &ShapedGlyph, font_size: Pixels, window: &Window, cx: &App) -> bool {
-    let Some(drawable) = cx.try_global::<Drawable>().filter(|_| sign.is_emoji) else { return false };
+    let Some(drawable) = sign.is_emoji.then(|| cx.try_global::<Drawable>()).flatten() else { return false };
     *drawable.is_blank.borrow_mut().entry((font_id, sign.id)).or_insert_with(|| {
         // GPUI asks for the same when it paints an emoji.
         let sign = RenderGlyphParams {

@@ -22,8 +22,7 @@ impl Workspace {
             .child(with_keycaps(folder));
         let branch =
             self.git.status.as_ref().and_then(|status| status.as_ref().ok()).map(|Status { branch, .. }| {
-                let name =
-                    div().debug_selector(|| format!("branch:{branch}")).min_w_0().truncate().child(branch.clone());
+                let name = div().debug_selector(|| format!("branch:{branch}")).min_w_0().truncate();
                 let sign = icon(BRANCH, px(14.0), theme.faint_text);
                 div()
                     .min_w_0()
@@ -32,7 +31,7 @@ impl Workspace {
                     .gap(px(5.0))
                     .text_color(rgb(theme.faint_text))
                     .child(sign)
-                    .child(name)
+                    .child(name.child(with_keycaps(branch.clone())))
             });
         let bar = div().h(HEIGHT).flex_none().flex().items_center().gap(px(14.0)).px(px(14.0));
         bar.border_b_1().border_color(rgb(theme.border)).child(folder).children(branch).child(self.render_starting(cx))
