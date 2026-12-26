@@ -49,7 +49,9 @@ fn the_nearest_match_is_selected_while_the_user_types() {
     assert_eq!(selected(&screen), 8..11, "the user stays there");
     screen.press("backspace ctrl-a").type_text("two");
     assert_eq!(selected(&screen), 4..7, "there is none behind the caret, so it is the first");
+    assert!(!screen.sees("hint:Find"), "it would stand on the text");
     screen.press("ctrl-a backspace");
+    assert!(screen.sees("hint:Find"));
     says(&mut screen, "");
     screen.shows(WORDS);
 }
@@ -119,25 +121,44 @@ fn quick_keys_do_what_slow_ones_do() {
     assert_eq!(selected(&screen), 24..27);
 }
 
+/// Presses F3 while the text that another program has written is on its way. It may be taken in before the search has ended.
+fn step_while_it_changes(fake: &Fake, screen: &mut Screen, text: &str) {
+    fake.write("a.py", Some(text));
+    fake.look_for_changes();
+    while fake.tell(false) {}
+    screen.cx.run_until_parked();
+    fake.take_messages();
+    while fake.do_file_work() {}
+    while fake.tell(true) {}
+    let key = Keystroke::parse(on_this_system("f3").leak()).unwrap();
+    screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
+    screen.cx.run_until_parked();
+}
+
 /// The step was on its way to a match that is none any more.
 #[test]
 fn a_step_never_ends_at_something_else_than_a_match() {
     for _ in 0..10 {
         let (fake, mut screen) = open("one one one\n");
         screen.press("ctrl-f").type_text("one");
-        fake.write("a.py", Some("one oXe one\n"));
-        fake.look_for_changes();
-        while fake.tell(false) {}
-        screen.cx.run_until_parked();
-        fake.take_messages();
-        while fake.do_file_work() {}
-        while fake.tell(true) {}
-        // The new text is on its way now.
-        let key = Keystroke::parse(on_this_system("f3").leak()).unwrap();
-        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
-        screen.cx.run_until_parked();
+        step_while_it_changes(&fake, &mut screen, "one oXe one\n");
         assert_eq!((screen.text().as_str(), selected(&screen)), ("one oXe one\n", 8..11));
         says(&mut screen, "2 of 2");
+    }
+}
+
+/// The first `cat` is still there, but it is no whole word any more.
+#[test]
+fn a_step_does_not_end_in_a_line_that_has_changed_beside_the_match() {
+    for (before, caret, after, place) in
+        [("a cat\ncat\n", "ctrl-home", "a cats\ncat\n", 7..10), ("cat\ncat\n", "ctrl-end", "scat\ncat\n", 5..8)]
+    {
+        for _ in 0..10 {
+            let (fake, mut screen) = open(before);
+            screen.press("ctrl-f alt-w").type_text("cat").press("escape").press(caret);
+            step_while_it_changes(&fake, &mut screen, after);
+            assert_eq!((screen.text().as_str(), selected(&screen)), (after, place.clone()));
+        }
     }
 }
 
@@ -178,17 +199,7 @@ fn a_step_is_made_although_another_program_changes_the_text_meanwhile() {
     let mut text = WORDS.to_owned();
     for place in [2, 3, 4, 1].into_iter().cycle().take(20) {
         text.insert_str(0, "x\n");
-        fake.write("a.py", Some(&text));
-        fake.look_for_changes();
-        while fake.tell(false) {}
-        screen.cx.run_until_parked();
-        fake.take_messages();
-        while fake.do_file_work() {}
-        while fake.tell(true) {}
-        // The new text is on its way now, and may be taken in before the search has ended.
-        let key = Keystroke::parse(on_this_system("f3").leak()).unwrap();
-        screen.cx.update(|window, cx| window.dispatch_keystroke(key, cx));
-        screen.cx.run_until_parked();
+        step_while_it_changes(&fake, &mut screen, &text);
         says(&mut screen, &format!("{place} of 4{}", if place == 1 { ". Went on from the start" } else { "" }));
         assert_eq!(screen.text(), text);
     }
@@ -204,6 +215,8 @@ fn a_closed_bar_still_goes_on_and_says_what_it_must_at_the_caret() {
     assert!(screen.sees("note:Went on from the start") && !screen.sees("find"));
     screen.press("ctrl-a").type_text("x").press("f3");
     assert!(screen.sees("note:No matches"));
+    screen.press("f3");
+    assert!(screen.sees("note:No matches") && !screen.sees("notice:No matches"), "a note is in nobody's way");
     screen.press("ctrl-f alt-x").type_text("(").press("escape f3");
     assert!(screen.sees("note:This is not a valid regular expression: unclosed group"));
     // Escape in the text closes the bar too, but only once there is a single caret.
@@ -290,6 +303,15 @@ fn a_match_is_replaced_and_the_next_one_selected() {
 }
 
 #[test]
+fn up_to_ten_thousand_matches_are_counted() {
+    for (count, text) in [(100, "1 of 100"), (10_000, "1 of 10,000")] {
+        let (_fake, mut screen) = open(&"a\n".repeat(count));
+        screen.press("ctrl-f").type_text("a");
+        says(&mut screen, text);
+    }
+}
+
+#[test]
 fn everything_is_replaced_in_one_step() {
     let text = "ab\r\n".repeat(12_345);
     let (_fake, mut screen) = open(&text);
@@ -354,8 +376,11 @@ fn undo_after_replacing_everything_takes_that_back() {
     screen.press("ctrl-home ctrl-r").type_text("one").click("button:Replace all").type_text("x");
     screen.shows("1x two\n1 three\n1\nst1\n").press("ctrl-z ctrl-z").shows(WORDS);
     screen.press("ctrl-shift-z").type_text("x").shows("1x two\n1 three\n1\nst1\n").press("ctrl-z ctrl-z").shows(WORDS);
-    // Nothing was replaced, so the user goes on in the bar.
-    screen.press("ctrl-f").type_text("no").press("ctrl-r").click("button:Replace all").type_text("t");
+    // Nothing was replaced, so the selection stays, and the user goes on in the bar.
+    screen.press("ctrl-home shift-end ctrl-f").type_text("no").press("ctrl-r").click("button:Replace all");
+    assert_eq!(selected(&screen), 0..7);
+    says(&mut screen, "No matches");
+    screen.type_text("t");
     assert!(screen.sees("Find:t"));
 }
 
@@ -593,6 +618,8 @@ fn what_a_program_has_printed_is_searched_too() {
     screen.press("alt-5 ctrl-f alt-5");
     assert!(!screen.sees("find"), "the bar goes with the panel");
     screen.check_keyboard();
+    screen.press("alt-5");
+    assert!(screen.sees("printout") && !screen.sees("find"), "and does not come back with it");
 }
 
 #[test]
