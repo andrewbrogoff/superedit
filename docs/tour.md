@@ -15,6 +15,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 
 1. [`main`](../crates/app/src/main.rs) reads the arguments. [`startup`](../crates/app/src/startup.rs) checks the folder and
    finds the place for unsaved text. If something is wrong with them, the reason is printed and no window opens. Then `main` calls `ui::run`.
+   On Linux, `restart_with_memory_setting` comes before that: the same process begins once more, with a setting for how memory is shared out.
    On Windows, [`superedit.manifest`](../crates/app/windows/superedit.manifest) keeps a terminal from opening too. That needs Windows 11 24H2
    or newer. After a start from Explorer nobody would see the reason, so `tell_without_window` opens a terminal for it.
 2. [`run`](../crates/ui/src/lib.rs) starts GPUI, the library that draws the interface, and opens one window. `window_options` puts it

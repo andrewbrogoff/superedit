@@ -490,7 +490,9 @@ and document. Views hold no logic that can live in `text`. `app`: arguments, and
 syntax tree at once, so colours follow the text. One reparse per document runs on a thread of its own. If the text changed meanwhile, the result
 is dropped and a new parse starts. After five seconds without a change, a new thread parses all of it once more and the old one ends, because memory
 that a thread has freed stays with it, and a new tree is built in the holes of the old one: 600 letters in 100,000 lines of `x = 1` then need about 200 MB
-instead of 850. Now and then the C library still keeps the space of one freed tree, about 100 MB there, until a later rest.
+instead of 850. The C library of Linux must also give each thread an area of memory of its own. By default it makes as many as there are processors, so some
+reading thread shares one with the window, and the space of its tree stays: 100 to 400 MB after some rests. So on Linux `superedit` starts itself again,
+in the same process, with a setting for more areas. That takes 2 ms. The backend and what it starts do not get the setting.
 A result for a closed tab has nowhere to go. Only the nodes in and around the visible lines are queried. A crash in a C grammar
 would end the interface; the journal means that at most the last moment of typing is lost, or what was typed while the disk is stuck.
 

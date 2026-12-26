@@ -1,4 +1,5 @@
 //! What must be known before the window opens: the folder to work on, and where to keep what must survive a crash.
+//! On Linux, also a setting for the window's memory.
 
 use std::env;
 use std::fs::DirBuilder;
@@ -26,6 +27,27 @@ pub fn state_folder() -> Result<PathBuf, String> {
     let created = builder.recursive(true).create(&folder);
     created.map_err(|error| format!("{} cannot be created: {error}", folder.display()))?;
     Ok(folder)
+}
+
+/// A setting of the C library, which it reads only when a program starts.
+///
+/// The library hands out memory from separate areas, and a large tree of code goes back to the system only if nothing else was put behind it
+/// in its area. By default there are as many areas as processors (seen in version 2.44), so the threads share them. Some reading thread
+/// then gets the window's, and 100 MB stay behind. With more areas than threads, each has its own.
+#[cfg(target_os = "linux")]
+pub(crate) const MEMORY_SETTING: (&str, &str) = ("GLIBC_TUNABLES", "glibc.malloc.arena_max=256");
+
+/// Starts this program again in the same process, with [`MEMORY_SETTING`]. Does nothing if there is one already, perhaps the user's own.
+#[cfg(target_os = "linux")]
+pub fn restart_with_memory_setting() {
+    use std::os::unix::process::CommandExt;
+    let (name, value) = MEMORY_SETTING;
+    if env::var_os(name).is_none()
+        && let Ok(program) = env::current_exe()
+    {
+        // This only comes back if it fails. Then the window works too, but may need more memory.
+        let _ = std::process::Command::new(program).args(env::args_os().skip(1)).env(name, value).exec();
+    }
 }
 
 /// Where programs keep such things on this system.

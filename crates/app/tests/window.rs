@@ -106,6 +106,31 @@ fn a_real_window_opens_its_folder_and_finds_the_text_that_a_crash_left_there() {
     assert!(is_found() && end.is_none(), "the text was not found, or the window closed: {end:?}");
 }
 
+/// With the setting, the window gives the memory of old syntax trees back. The user's tools must not get it from the backend.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_window_has_a_setting_for_its_memory_and_the_backend_does_not() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("memory");
+    fs::create_dir_all(&home).unwrap();
+    let mut command = superedit();
+    command.env_remove("GLIBC_TUNABLES").env("HOME", &home).env("XDG_STATE_HOME", &home).arg(&home);
+    let mut window = command.stdin(Stdio::null()).spawn().unwrap();
+    let parent = window.id().to_string();
+    let start = Instant::now();
+    let mut backend = String::new();
+    while backend.is_empty() && start.elapsed() < LIMIT {
+        thread::sleep(Duration::from_millis(20));
+        let found = Command::new("pgrep").args(["--parent", &parent, "--full", "--", "--backend"]).output().unwrap();
+        backend = String::from_utf8(found.stdout).unwrap();
+    }
+    let variables = |id: &str| fs::read_to_string(format!("/proc/{}/environ", id.trim()));
+    let (of_window, of_backend) = (variables(&parent), variables(&backend));
+    window.kill().unwrap();
+    window.wait().unwrap();
+    assert!(of_window.unwrap().contains("GLIBC_TUNABLES=glibc.malloc.arena_max="));
+    assert!(!of_backend.unwrap().contains("GLIBC_TUNABLES"));
+}
+
 #[test]
 fn an_unknown_argument_shows_how_to_use_the_program() {
     let output = run(superedit().arg("--smok"));

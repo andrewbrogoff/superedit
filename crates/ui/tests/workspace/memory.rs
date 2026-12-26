@@ -2,13 +2,14 @@
 //! only with real ones.
 //!
 //! This needs a screen, a release build and some minutes, so it only runs when asked for. Each test needs a process of its own, because
-//! what one leaves behind would count for the next. For the same reason, the best of three runs of a test counts: now and then the C library
-//! keeps the space of what was freed.
+//! what one leaves behind would count for the next. The program gives itself the setting in the first line, see `MEMORY_SETTING` in `app`.
 //!
 //! ```sh
+//! export GLIBC_TUNABLES=glibc.malloc.arena_max=256
 //! cargo test --release -p ui --test workspace -- memory::typing_in_a_large_file_of_real_code --ignored --nocapture
 //! cargo test --release -p ui --test workspace -- memory::typing_in_a_large_file_of_short_lines --ignored --nocapture
 //! cargo test --release -p ui --test workspace -- memory::a_change_in_every_line --ignored --nocapture
+//! cargo test --release -p ui --test workspace -- memory::forty_rests --ignored --nocapture
 //! ```
 
 use crate::fake::{FOLDER, Fake};
@@ -26,9 +27,12 @@ use ui::{Editor, Syntax, Workspace};
 /// What the window may need, in MB.
 const MOST: usize = 250;
 
-/// How many MB belong to this process alone, with what was swapped out.
+/// How many MB this process has written for itself, with what was swapped out.
+///
+/// What it has only read from the files of programs is left out. That counts as its own only while no other process uses the same files,
+/// which changes the sum by up to 35 MB from one moment to the next.
 fn memory() -> usize {
-    let own = |line: &&str| line.starts_with("Private_") || line.starts_with("Swap:");
+    let own = |line: &&str| line.starts_with("Private_Dirty:") || line.starts_with("Swap:");
     let sizes = fs::read_to_string("/proc/self/smaps_rollup").unwrap();
     let kilobytes =
         sizes.lines().filter(own).map(|line| line.split_whitespace().nth(1).unwrap().parse::<usize>().unwrap());
@@ -67,7 +71,7 @@ async fn open_file(fake: &Fake, window: AnyWindowHandle, cx: &mut AsyncApp) {
 }
 
 /// Types letters at both ends of the file and rests. Returns how much memory is needed then.
-async fn type_and_rest(letters: usize, fake: &Fake, window: AnyWindowHandle, cx: &mut AsyncApp) -> usize {
+async fn type_and_rest(letters: usize, rest: u64, fake: &Fake, window: AnyWindowHandle, cx: &mut AsyncApp) -> usize {
     for place in ["ctrl-home", "ctrl-end"] {
         press(place, window, cx);
         for _ in 0..letters / 2 {
@@ -75,7 +79,7 @@ async fn type_and_rest(letters: usize, fake: &Fake, window: AnyWindowHandle, cx:
             wait(20, fake, cx).await;
         }
     }
-    wait(30_000, fake, cx).await;
+    wait(rest * 1000, fake, cx).await;
     let needed = memory();
     println!("after {letters} letters: {needed} MB");
     needed
@@ -84,8 +88,8 @@ async fn type_and_rest(letters: usize, fake: &Fake, window: AnyWindowHandle, cx:
 /// Whether the promise holds.
 async fn typing_needs_little(fake: Fake, window: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
     open_file(&fake, window, cx).await;
-    let first = type_and_rest(600, &fake, window, cx).await;
-    let again = type_and_rest(600, &fake, window, cx).await;
+    let first = type_and_rest(600, 30, &fake, window, cx).await;
+    let again = type_and_rest(600, 30, &fake, window, cx).await;
     first <= MOST && again <= first + first / 10
 }
 
@@ -121,12 +125,32 @@ fn check(text: &str, is_right: impl AsyncFnOnce(Fake, AnyWindowHandle, &mut Asyn
     assert!(result.get());
 }
 
+/// 100,000 lines.
+fn real_code() -> String {
+    let code = [include_str!("../../../../ci/coverage.py"), include_str!("../../../../ci/picture.py")].concat();
+    let lines = code.lines().cycle().take(100_000).flat_map(|line| [line, "\n"]);
+    ["x = 1\n"].into_iter().chain(lines).collect()
+}
+
+/// Each rest starts a new thread for reading. What one of them leaves behind may show only after many.
+#[test]
+#[ignore = "needs a screen, a release build and to run alone"]
+fn forty_rests_leave_nothing_behind() {
+    check(&real_code(), async |fake, window, cx| {
+        open_file(&fake, window, cx).await;
+        for _ in 0..40 {
+            if type_and_rest(40, 7, &fake, window, cx).await > MOST {
+                return false;
+            }
+        }
+        true
+    });
+}
+
 #[test]
 #[ignore = "needs a screen, a release build and to run alone"]
 fn typing_in_a_large_file_of_real_code_needs_little_memory() {
-    let code = [include_str!("../../../../ci/coverage.py"), include_str!("../../../../ci/picture.py")].concat();
-    let lines = code.lines().cycle().take(100_000).flat_map(|line| [line, "\n"]);
-    check(&["x = 1\n"].into_iter().chain(lines).collect::<String>(), typing_needs_little);
+    check(&real_code(), typing_needs_little);
 }
 
 #[test]
@@ -145,7 +169,7 @@ fn a_change_in_every_line_leaves_nothing_behind() {
         wait(30_000, &fake, cx).await;
         let needed = memory();
         println!("after a change in every line: {needed} MB");
-        let later = type_and_rest(2, &fake, window, cx).await;
+        let later = type_and_rest(2, 30, &fake, window, cx).await;
         needed <= later + later / 10
     });
 }
