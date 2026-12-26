@@ -1,0 +1,5 @@
+#!/bin/sh
+# The Flatpak starts superedit with this, outside of Flatpak's box. An editor runs the compilers, the Git and the shell
+# that the user has installed, and inside of the box there are none of them.
+files=$(sed -n 's/^app-path=//p' /.flatpak-info)
+exec flatpak-spawn --host --watch-bus "$files/bin/superedit" "$@"

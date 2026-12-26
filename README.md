@@ -10,6 +10,10 @@ that joins the best existing checkers, language servers and debuggers in one pla
 To build it, install [Rust](https://rustup.rs) and run `cargo run`. [AGENTS.md](AGENTS.md) lists what else each system needs.
 [docs/tour.md](docs/tour.md) explains how the program works.
 
+The workflow [Release build](.github/workflows/release.yml) makes packages to try: an AppImage and a Flatpak for Linux, a disk image for macOS and a
+folder for Windows. They have no paid signature, so macOS and Windows warn before the first start. The Flatpak runs outside of Flatpak's sandbox,
+because an editor needs the compilers and the Git of the computer.
+
 superedit is free software under the [GNU General Public License](LICENSE), version 3 or, at your option, any later version.
 The [fonts](crates/ui/fonts) Geist Mono, for code, and a changed copy of Noto Emoji, for emoji on Linux, are part of the program under the
 [SIL Open Font License](crates/ui/fonts/OFL.txt), version 1.1.
