@@ -562,6 +562,29 @@ fn the_menu_asks_for_the_name_of_what_it_makes() {
     }
 }
 
+#[test]
+fn a_new_name_can_lead_through_other_folders_of_the_project() {
+    let fake = Fake::with_files(&[("src/a", "")]);
+    let mut screen = fake.open(&empty_folder("dots"));
+    for (name, made) in [("./b", "src/b"), ("../c", "c"), (".././src/../d", "d")] {
+        screen.click("tree:src").press("alt-insert");
+        assert!(screen.sees("hint:File or folder/"));
+        screen.type_text(name);
+        assert!(!screen.sees("hint:File or folder/"));
+        screen.press("enter");
+        fake.work(&mut screen);
+        assert!(fake.read(made).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn a_file_that_is_being_opened_is_not_made_again() {
+    let fake = Fake::with_files(&[("a", "")]);
+    let mut screen = fake.open(&empty_folder("being opened"));
+    screen.double_click("tree:a").press("alt-insert").type_text("a").press("enter");
+    assert!(screen.sees(&format!("notice:{} is being opened in another tab", path("a"))));
+}
+
 /// A new file gets its tab even if the user has gone on in the meantime. A folder has none.
 #[test]
 fn a_new_folder_is_never_read_like_a_file() {
