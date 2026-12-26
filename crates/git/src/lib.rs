@@ -5,8 +5,12 @@
 //! Using the real program means that hooks, signing, filters and settings work as the user set them up.
 //!
 //! [`patch`] holds the one algorithm of our own: making a diff with only the chosen hunks.
+//! [`History`] keeps earlier versions of the files in a repository of our own.
 
+mod history;
 pub mod patch;
+
+pub use history::{History, Version};
 
 use patch::{Patch, RawHunk, Span, select_hunks};
 use protocol::{
@@ -278,8 +282,7 @@ impl Repo {
         let diff = self.git(&[&DIFF, options, &["--", path]].concat(), b"")?;
         // Git knows the link and not the files behind it. For those it prints nothing, as if they had no changes.
         // If it does print something, a folder of the repository became a link, and this is one of its deleted files.
-        let mut folders = Path::new(path).ancestors().skip(1).take_while(|folder| *folder != self.root);
-        match folders.find(|folder| folder.is_symlink()) {
+        match self.link_above(Path::new(path)) {
             Some(link) if diff.is_empty() => Err(Failure::Unsupported(format!(
                 "{path} is behind the link {}. Open it in its real folder to see its changes.",
                 link.display()
@@ -450,12 +453,16 @@ impl Repo {
 
     /// Whether Git finds something at this path. It does not follow links to a folder. If nobody may look there, that is no answer.
     fn is_there(&self, path: &Path) -> io::Result<bool> {
-        let mut folders = path.ancestors().skip(1).take_while(|folder| *folder != self.root);
         match fs::symlink_metadata(path) {
-            Ok(_) => Ok(!folders.any(Path::is_symlink)),
-            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+            Ok(_) => Ok(self.link_above(path).is_none()),
+            Err(error) if is_gone(&error) => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    /// A folder on the way to this path that is a link. Git knows the link and not what is behind it.
+    fn link_above<'path>(&self, path: &'path Path) -> Option<&'path Path> {
+        path.ancestors().skip(1).take_while(|folder| *folder != self.root).find(|folder| folder.is_symlink())
     }
 
     /// Whether this is a folder that Git sees as one, and not as a link or as a repository of its own.
@@ -514,6 +521,11 @@ fn output(mut command: Command, input: &[u8]) -> Result<Vec<u8>, Failure> {
     // Both, because hooks use either, and Git itself prints "nothing to commit" as a normal answer.
     let said = [output.stdout, output.stderr].concat();
     Err(failed(String::from_utf8_lossy(&said).trim()))
+}
+
+/// Whether a file could not be opened because it is not there.
+fn is_gone(error: &io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 fn failed(reason: impl ToString) -> Failure {

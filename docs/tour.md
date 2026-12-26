@@ -317,6 +317,19 @@ and the interface hears `GitChanged` and asks again.
 6. If it failed, [`show_output`](../crates/ui/src/output.rs) shows everything that Git and the hooks have said, and the message stays. If the backend ended meanwhile,
    nobody knows whether there is a new commit, and the window says that.
 
+## Keeping earlier versions
+
+Nothing in the window uses this yet. [`History`](../crates/git/src/history.rs) keeps copies of the files in the opened folder, in a Git repository of its own in the state folder.
+The project's own repository is only asked which files there are.
+
+1. `History::open` finds the store of a folder by a stamp of the folder's real path, or makes one. Only this user can read it.
+2. `record` waits for the lock, so that two windows take turns. `allowed` asks the project's Git for all files that it does not ignore, and leaves out what is too large, behind a link or our own.
+   In a folder without a repository, the store's Git makes the list, by the same rules.
+3. What the store knows and is not allowed any more is taken out first, so that Git never reads the new text of a file that is ignored by now. Then `git diff` says which files have changed.
+   Those and the new ones go to `git update-index`, without the ones that cannot be opened: Git would stop there.
+4. `commit` makes a commit of that, unless everything is as it was.
+5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version.
+
 ## Debugging a program
 
 1. The interface sends `Launch` with the program and its breakpoints. The debugger's thread in the backend runs

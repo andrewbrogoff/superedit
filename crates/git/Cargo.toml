@@ -17,3 +17,6 @@ text.workspace = true
 
 [dev-dependencies]
 proptest = "1"
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["fs"] }

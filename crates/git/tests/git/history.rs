@@ -1,0 +1,499 @@
+//! Local history: what is recorded and what is not, who can read it, and that every version comes back as it was.
+
+use crate::sandbox::{Sandbox, isolated};
+use git::{History, Version};
+use proptest::prelude::*;
+use proptest::test_runner::{Config, TestRunner};
+use protocol::Failure;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::{fs, thread};
+
+impl Sandbox {
+    fn state(&self) -> PathBuf {
+        self.home.join("state")
+    }
+
+    fn history(&self) -> History {
+        History::open(&self.state(), &self.opened).unwrap()
+    }
+
+    fn record(&self) {
+        self.history().record().unwrap();
+    }
+
+    /// The only store that there is.
+    fn store(&self) -> PathBuf {
+        let all = fs::read_dir(self.state().join("history")).unwrap().map(|entry| entry.unwrap().path());
+        let stores: Vec<_> = all.filter(|path| path.is_dir()).collect();
+        assert_eq!(stores.len(), 1);
+        stores[0].clone()
+    }
+
+    fn store_git(&self, arguments: &[&str]) -> String {
+        let store = self.store();
+        let printed = self.git(&[&["--git-dir", store.to_str().unwrap()], arguments].concat());
+        String::from_utf8_lossy(&printed).into_owned()
+    }
+
+    /// Everything in the store: all contents, names and recordings, also those that nothing leads to.
+    fn everything(&self) -> String {
+        self.store_git(&["cat-file", "--batch-all-objects", "--batch"])
+    }
+
+    /// The names in the last recording.
+    fn recorded(&self) -> Vec<String> {
+        let listing = self.store_git(&["ls-tree", "-r", "-z", "--name-only", "HEAD"]);
+        listing.split_terminator('\0').map(String::from).collect()
+    }
+
+    /// The contents of a file over time, the newest first.
+    fn contents(&self, name: &str) -> Vec<Vec<u8>> {
+        self.contents_in(&self.history(), name)
+    }
+
+    fn contents_in(&self, history: &History, name: &str) -> Vec<Vec<u8>> {
+        let versions = history.versions(&self.path(name)).unwrap();
+        versions.iter().map(|version| history.read(&version.at, &version.path).unwrap()).collect()
+    }
+
+    fn deleted(&self) -> Vec<String> {
+        self.history().deleted().unwrap().into_iter().map(|file| file.path).collect()
+    }
+}
+
+#[test]
+fn earlier_versions_and_deleted_files_come_back() {
+    isolated("", &[], |sandbox| {
+        let history = sandbox.history();
+        assert_eq!((history.versions(&sandbox.path("a")), history.deleted()), (Ok(vec![]), Ok(vec![])));
+        sandbox.commit("a", "first\n");
+        sandbox.commit("folder/b", "b\n");
+        sandbox.record();
+        sandbox.write("a", "other\n");
+        sandbox.record();
+        sandbox.record();
+        assert_eq!(sandbox.contents("a"), [b"other\n", b"first\n"]);
+        assert_eq!(sandbox.store_git(&["rev-list", "--count", "HEAD"]), "2\n", "nothing had changed the third time");
+
+        // The project's Git still lists both, because their deletion is not committed.
+        fs::remove_file(sandbox.root.join("folder/b")).unwrap();
+        sandbox.record();
+        fs::remove_file(sandbox.root.join("a")).unwrap();
+        sandbox.record();
+        let deleted = history.deleted().unwrap();
+        let paths: Vec<_> = deleted.iter().map(|file| &file.path).collect();
+        assert_eq!(paths, [&sandbox.path("a"), &sandbox.path("folder/b")], "the last one first");
+        let Version { at, time, path } = &deleted[0];
+        assert_eq!(history.read(at, path).unwrap(), b"other\n");
+        assert_eq!(format!("{time}\n"), sandbox.store_git(&["log", "-1", "--format=%ct"]));
+
+        // It is back, but not recorded yet.
+        sandbox.write("a", "again\n");
+        assert_eq!(sandbox.deleted(), [sandbox.path("folder/b")]);
+        // It comes back and goes again. Its last version counts, and it is listed once.
+        sandbox.record();
+        fs::remove_file(sandbox.root.join("a")).unwrap();
+        sandbox.record();
+        assert_eq!(sandbox.deleted(), [sandbox.path("a"), sandbox.path("folder/b")]);
+        assert_eq!(history.read(&history.deleted().unwrap()[0].at, path).unwrap(), b"again\n");
+    });
+}
+
+/// The settings, the variables and the project's own attributes all ask Git to change what is in the files.
+#[test]
+fn no_byte_is_changed_whatever_the_settings_say() {
+    let settings = "
+[core]
+    autocrlf = true
+    attributesFile = ~/attributes
+[filter \"shout\"]
+    clean = tr a-z A-Z
+    required = true
+";
+    let variables = [
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "core.autocrlf"),
+        ("GIT_CONFIG_VALUE_0", "input"),
+        ("GIT_AUTHOR_DATE", "2001-01-01T00:00:00Z"),
+        ("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z"),
+        ("GIT_DIR", "/elsewhere"),
+    ];
+    isolated(settings, &variables, |sandbox| {
+        let attributes = "* text=auto\n*.id ident\n*.loud filter=shout\n*.wide text working-tree-encoding=UTF-16\n";
+        let files: [(&str, &[u8]); 5] = [
+            (".gitattributes", attributes.as_bytes()),
+            ("windows.txt", b"one\r\ntwo\r\n"),
+            ("version.id", b"$Id: something $\n"),
+            ("text.loud", b"quiet\n"),
+            ("text.wide", b"\xff\xfeh\0i\0\r\0\n\0"),
+        ];
+        files.iter().for_each(|(name, content)| sandbox.write(name, content));
+        sandbox.record();
+        for (name, content) in files {
+            assert_eq!(sandbox.contents(name), [content], "{name}");
+        }
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let time = sandbox.history().versions(&sandbox.path("text.loud")).unwrap()[0].time;
+        assert!(now.abs_diff(time) < 600, "{time}");
+    });
+}
+
+/// Other people on the computer must not read the copies. Here new files are open to all, and Git does not know who the user is.
+#[test]
+fn only_this_user_can_read_it_and_git_needs_no_name() {
+    isolated("", &[("GIT_CONFIG_GLOBAL", "/missing")], |sandbox| {
+        #[cfg(unix)]
+        rustix::process::umask(rustix::fs::Mode::empty());
+        sandbox.write("a", "content\n");
+        sandbox.record();
+        let both = "superedit <superedit@localhost>";
+        assert_eq!(sandbox.store_git(&["log", "--format=%an <%ae>, %cn <%ce>"]), format!("{both}, {both}\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let is_private = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o077 == 0;
+            assert!(is_private(&sandbox.state().join("history")));
+            // All of Git's own files, in case someone moves the folder.
+            let mut folders = vec![sandbox.store()];
+            while let Some(folder) = folders.pop() {
+                assert!(is_private(&folder), "{folder:?}");
+                for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+                    match entry.path() {
+                        info if info.ends_with("info") => {} // It only says that no byte is changed.
+                        path if path.is_dir() => folders.push(path),
+                        path => assert!(is_private(&path), "{path:?}"),
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn only_the_opened_folder_is_recorded_and_never_what_git_ignores() {
+    isolated("", &[], |sandbox| {
+        sandbox.write(".gitignore", "*.key\n");
+        sandbox.commit("api/neighbour", "the neighbour's text\n");
+        sandbox.write("web/page", "page\n");
+        sandbox.write("web/my.key", "my secret\n");
+        let sandbox = Sandbox { opened: sandbox.root.join("web"), ..sandbox };
+        sandbox.record();
+        assert_eq!(sandbox.recorded(), ["page"]);
+        let all = sandbox.everything();
+        assert!(!all.contains("neighbour") && !all.contains("secret"), "{all}");
+        assert_eq!(sandbox.contents("web/page"), [b"page\n"]);
+    });
+}
+
+#[test]
+fn what_is_ignored_later_is_not_read_again() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("settings", "harmless\n");
+        let plain = sandbox.home.join("plain-folder");
+        for opened in [sandbox.root.clone(), plain] {
+            let sandbox = Sandbox { opened: opened.clone(), root: opened, home: sandbox.home.join("of") };
+            fs::create_dir_all(&sandbox.home).unwrap();
+            let _ = fs::remove_dir_all(sandbox.state());
+            fs::write(sandbox.home.join("plain"), "").unwrap();
+            sandbox.write("settings", "harmless\n");
+            sandbox.record();
+            assert_eq!(sandbox.contents("settings"), [b"harmless\n"]);
+            if sandbox.root.join(".git").exists() {
+                sandbox.git(&["rm", "--quiet", "--cached", "settings"]);
+            }
+            sandbox.write(".gitignore", "settings\n");
+            sandbox.write("settings", "a secret\n");
+            sandbox.record();
+            assert_eq!(sandbox.recorded(), [".gitignore"]);
+            assert!(!sandbox.everything().contains("secret"));
+            assert_eq!(sandbox.deleted(), [""; 0], "it is still there");
+        }
+    });
+}
+
+#[test]
+fn one_file_that_cannot_be_recorded_does_not_stop_the_others() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("inner/file", "of the inner repository\n");
+        sandbox.git(&["-C", "inner", "init", "--quiet"]);
+        sandbox.git(&["-C", "inner", "add", "file"]);
+        sandbox.git(&["-C", "inner", "-c", "user.name=a", "commit", "--quiet", "--message=inner"]);
+        // Git follows this one as a submodule.
+        sandbox.git(&["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
+
+        sandbox.write("just-fits", vec![b'x'; text::MAX_BYTES]);
+        sandbox.write("too-large", vec![b'x'; text::MAX_BYTES + 1]);
+        sandbox.write("closed", "before\n");
+        sandbox.commit("shut/file", "content\n");
+        sandbox.record();
+        assert_eq!(sandbox.recorded(), ["closed", "just-fits", "shut/file"]);
+
+        sandbox.write("closed", "after\n");
+        sandbox.write("closed-from-the-start", "content\n");
+        sandbox.write("new", "new\n");
+        #[cfg(unix)]
+        let set_rights = |rights| {
+            use std::os::unix::fs::PermissionsExt;
+            for name in ["closed", "closed-from-the-start", "shut"] {
+                fs::set_permissions(sandbox.root.join(name), fs::Permissions::from_mode(rights)).unwrap();
+            }
+        };
+        #[cfg(unix)]
+        set_rights(0);
+        // On Windows, a program can keep others from opening its file.
+        #[cfg(windows)]
+        let _open = ["closed", "closed-from-the-start"].map(|name| {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new().read(true).share_mode(0).open(sandbox.root.join(name)).unwrap()
+        });
+        sandbox.record();
+        let deleted = sandbox.deleted();
+        // Otherwise nobody could delete the folder.
+        #[cfg(unix)]
+        set_rights(0o700);
+        assert_eq!(deleted, [""; 0]);
+        assert_eq!(sandbox.recorded(), ["closed", "just-fits", "new", "shut/file"]);
+        assert_eq!(sandbox.contents("closed"), [b"before\n"]);
+    });
+}
+
+/// Git can keep listing a file whose folder is now a link to somewhere else.
+#[cfg(unix)]
+#[test]
+fn what_is_behind_a_link_is_not_recorded() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("folder/file", "inside\n");
+        sandbox.record();
+        fs::create_dir(sandbox.home.join("outside")).unwrap();
+        fs::write(sandbox.home.join("outside/file"), "elsewhere\n").unwrap();
+        fs::remove_dir_all(sandbox.root.join("folder")).unwrap();
+        std::os::unix::fs::symlink(sandbox.home.join("outside"), sandbox.root.join("folder")).unwrap();
+        // Reading a pipe would wait for ever.
+        sandbox.commit("pipe", "file\n");
+        fs::remove_file(sandbox.root.join("pipe")).unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            sandbox.root.join("pipe"),
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR,
+            0,
+        )
+        .unwrap();
+        sandbox.record();
+        assert_eq!(sandbox.recorded(), ["folder"]);
+        assert!(!sandbox.everything().contains("elsewhere\n"));
+        assert_eq!(sandbox.contents("folder"), [sandbox.home.join("outside").as_os_str().as_encoded_bytes()]);
+        assert_eq!(sandbox.contents("folder/file"), [b"inside\n"]);
+        assert_eq!(sandbox.deleted(), [sandbox.path("folder/file")]);
+    });
+}
+
+/// Someone may open their home folder, or look into the state folder itself.
+#[test]
+fn our_own_state_folder_is_never_recorded() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("state/journals/0", "unsaved\n");
+        sandbox.write("statement", "content\n");
+        let sandbox = Sandbox { home: sandbox.root.clone(), ..sandbox };
+        fs::write(sandbox.home.join("plain"), "").unwrap();
+        for _ in 0..2 {
+            sandbox.record();
+            assert_eq!(sandbox.recorded(), ["plain", "statement"]);
+        }
+        let inside = History::open(&sandbox.state(), &sandbox.root.join("state/journals")).unwrap();
+        inside.record().unwrap();
+        assert_eq!(inside.versions(&sandbox.path("state/journals/0")), Ok(vec![]));
+    });
+}
+
+#[test]
+fn the_projects_git_is_not_touched_and_none_of_its_programs_run() {
+    isolated("", &[], |sandbox| {
+        sandbox.commit("a", "a\n");
+        let marker = sandbox.path("../marker").replace('\\', "/");
+        let mark = format!("echo ran >> '{marker}'");
+        for name in ["post-index-change", "pre-commit", "post-commit", "reference-transaction"] {
+            sandbox.hook(name, &mark);
+        }
+        sandbox.script(".git/monitor", &mark);
+        sandbox.git(&["config", "core.fsmonitor", ".git/monitor"]);
+        let all_files = || {
+            let mut files = BTreeMap::new();
+            collect(&sandbox.root.join(".git"), "", &mut files);
+            files
+        };
+        sandbox.write("a", "changed\n");
+        let _ = fs::remove_file(sandbox.home.join("marker"));
+        let before = all_files();
+        sandbox.record();
+        assert_eq!(sandbox.contents("a"), [b"changed\n"]);
+        assert!(all_files() == before);
+        assert!(!sandbox.home.join("marker").exists());
+    });
+}
+
+#[test]
+fn a_killed_git_does_not_block_the_next_recording() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("a", "a\n");
+        sandbox.record();
+        sandbox.write("a", "b\n");
+        let locks = ["index.lock", "config.lock", "HEAD.lock", "refs/heads/history.lock"];
+        locks.iter().for_each(|name| fs::write(sandbox.store().join(name), "").unwrap());
+        sandbox.record();
+        assert_eq!(sandbox.contents("a"), [b"b\n", b"a\n"]);
+    });
+}
+
+/// To start all over would hide every earlier version.
+#[test]
+fn a_damaged_history_is_a_failure_and_not_a_new_one() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("a", "a\n");
+        sandbox.record();
+        fs::write(sandbox.store().join("refs/heads/history"), "").unwrap();
+        assert!(matches!(sandbox.history().record(), Err(Failure::Failed(_))));
+    });
+}
+
+#[test]
+fn two_windows_record_at_the_same_time() {
+    isolated("", &[], |sandbox| {
+        const ROUNDS: usize = 12;
+        thread::scope(|scope| {
+            for window in ["one", "two"] {
+                let sandbox = &sandbox;
+                scope.spawn(move || {
+                    for round in 0..ROUNDS {
+                        sandbox.write(window, format!("{window} {round}\n"));
+                        sandbox.record();
+                    }
+                });
+            }
+        });
+        for window in ["one", "two"] {
+            // Each round was recorded by its own window, if the other one was not faster.
+            let all: Vec<_> = (0..ROUNDS).rev().map(|round| format!("{window} {round}\n").into_bytes()).collect();
+            assert_eq!(sandbox.contents(window), all);
+        }
+    });
+}
+
+/// Reads a folder as the history should have it: names with `/`, and of a link where it leads.
+fn collect(folder: &Path, prefix: &str, files: &mut BTreeMap<String, Vec<u8>>) {
+    for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+        let (path, name) = (entry.path(), format!("{prefix}{}", entry.file_name().to_str().unwrap()));
+        if path.is_symlink() {
+            files.insert(name, fs::read_link(path).unwrap().into_os_string().into_encoded_bytes());
+        } else if path.is_dir() {
+            collect(&path, &format!("{name}/"), files);
+        } else {
+            files.insert(name, fs::read(path).unwrap());
+        }
+    }
+}
+
+/// Puts something at a place, whatever is there or on the way.
+fn make_room(root: &Path, name: &str) -> PathBuf {
+    let path = root.join(name);
+    for folder in path.ancestors().take_while(|folder| *folder != root) {
+        if folder.is_symlink() || folder.is_file() {
+            fs::remove_file(folder).unwrap();
+        }
+    }
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    path
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Write(&'static str, &'static str),
+    Rename(&'static str, &'static str),
+    Delete(&'static str),
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Link(&'static str, &'static str),
+    Record,
+}
+
+fn any_step() -> impl Strategy<Value = Step> {
+    // `a` is a file at one time and a folder at another.
+    let mut names = vec!["a", "a/b", "a/b/c", "d.txt", "-m", "[x] é", "#"];
+    // Windows does not allow these.
+    if cfg!(unix) {
+        names.extend(["*", ":(top)d.txt", "\nD", "D", "\"q\"\\", "a:b"]);
+    }
+    let name = prop::sample::select(names);
+    // Some are equally long, so that only a look into the file shows the change.
+    let content = prop::sample::select(vec!["", "x\n", "y\n", "z\r\n", "d.txt", "\0\0"]);
+    prop_oneof![
+        4 => (name.clone(), content).prop_map(|(name, content)| Step::Write(name, content)),
+        1 => (name.clone(), name.clone()).prop_map(|(from, to)| Step::Rename(from, to)),
+        1 => name.clone().prop_map(Step::Delete),
+        1 => (name.clone(), name).prop_map(|(name, target)| Step::Link(name, target)),
+        3 => Just(Step::Record),
+    ]
+}
+
+fn take(root: &Path, step: &Step) {
+    match step {
+        Step::Write(name, content) => fs::write(make_room(root, name), content).unwrap(),
+        // A folder cannot go into itself.
+        Step::Rename(from, to) if !to.starts_with(from) && !from.starts_with(to) && root.join(from).exists() => {
+            let aside = root.with_file_name("aside");
+            fs::rename(root.join(from), &aside).unwrap();
+            fs::rename(aside, make_room(root, to)).unwrap();
+        }
+        Step::Delete(name) => drop(make_room(root, name)),
+        #[cfg(unix)]
+        Step::Link(name, target) => std::os::unix::fs::symlink(target, make_room(root, name)).unwrap(),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_recorded_state_comes_back() {
+    isolated("", &[], |sandbox| {
+        let sandbox = Sandbox { root: sandbox.home.join("random"), opened: sandbox.home.join("random"), ..sandbox };
+        let mut runner = TestRunner::new(Config {
+            cases: 10,
+            max_shrink_iters: 200,
+            failure_persistence: None,
+            ..Config::default()
+        });
+        let steps = prop::collection::vec(any_step(), 1..25);
+        let result = runner.run(&steps, |steps| {
+            let _ = fs::remove_dir_all(&sandbox.root);
+            let _ = fs::remove_dir_all(sandbox.state());
+            fs::create_dir(&sandbox.root).unwrap();
+            let history = sandbox.history();
+            let mut states = vec![BTreeMap::new()];
+            for step in steps.iter().chain([&Step::Record]) {
+                take(&sandbox.root, step);
+                if matches!(step, Step::Record) {
+                    history.record().unwrap();
+                    let mut state = BTreeMap::new();
+                    collect(&sandbox.root, "", &mut state);
+                    states.push(state);
+                }
+            }
+            let mut deleted = BTreeMap::new();
+            for name in states.iter().flat_map(BTreeMap::keys).collect::<std::collections::BTreeSet<_>>() {
+                let changes = states.windows(2).filter(|pair| pair[0].get(name) != pair[1].get(name));
+                let mut versions: Vec<_> = changes.filter_map(|pair| pair[1].get(name).cloned()).collect();
+                versions.reverse();
+                prop_assert_eq!(&sandbox.contents_in(&history, name), &versions, "{:?}", name);
+                if !states[states.len() - 1].contains_key(name) {
+                    deleted.insert(sandbox.path(name), versions[0].clone());
+                }
+            }
+            let found = history.deleted().unwrap().into_iter();
+            let found: BTreeMap<_, _> =
+                found.map(|file| (file.path.clone(), history.read(&file.at, &file.path).unwrap())).collect();
+            prop_assert_eq!(found, deleted);
+            Ok(())
+        });
+        result.unwrap();
+    });
+}

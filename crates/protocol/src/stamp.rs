@@ -1,6 +1,7 @@
 //! A short fingerprint of a file's content, used to notice that a file is no longer what we last saw.
 
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// A fingerprint of some bytes: equal content gives equal stamps.
 ///
@@ -19,5 +20,12 @@ impl Stamp {
             hash = hash.wrapping_mul(0x0100_0000_01b3);
         }
         Self(hash)
+    }
+}
+
+/// For the name of a file or folder.
+impl fmt::LowerHex for Stamp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::LowerHex::fmt(&self.0, formatter)
     }
 }
