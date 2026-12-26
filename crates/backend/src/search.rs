@@ -217,8 +217,8 @@ impl Only {
     /// Whether files below this folder would be searched. A pattern such as `*.rs` can fit a file anywhere.
     fn may_take_below(&self, folder: &Path) -> bool {
         let is_near = |place: &String| folder.starts_with(place) || Path::new(place).starts_with(folder);
-        // Every pattern with `!` leaves out what is in a folder too, and `!target/` only that. So a name in the folder is asked.
-        let is_left_out = self.patterns.matched(folder.join("_"), true).is_ignore();
+        // The folder itself is asked, and no made-up name in it: `!_*` would fit such a name and nothing that is there.
+        let is_left_out = self.patterns.matched(folder, true).is_ignore();
         !is_left_out && self.places.as_ref().is_none_or(|places| places.iter().any(is_near))
     }
 }
@@ -271,8 +271,9 @@ fn only_in(folder: &str, only: &str) -> Result<Only, Failure> {
         let path = if is_literal { literal(path) } else { path.into() };
         // With a `/` in it, a pattern counts from the searched folder on, and otherwise in every folder.
         let inside = if path.contains('/') { format!("{not}{path}/**") } else { format!("{not}**/{path}/**") };
-        let name = (!typed.ends_with('/')).then(|| format!("{not}{path}"));
-        for pattern in name.into_iter().chain((!names_files).then_some(inside)) {
+        // With a `/` at its end, it fits folders alone. `may_take_below` asks for a folder that is not read.
+        let name = format!("{not}{path}{}", if typed.ends_with('/') { "/" } else { "" });
+        for pattern in [name].into_iter().chain((!names_files).then_some(inside)) {
             let wrong = |error| Failure::Unsupported(format!("\u{201c}Only in\u{201d} cannot be read: {error}"));
             patterns.add(&pattern).map_err(wrong)?;
         }

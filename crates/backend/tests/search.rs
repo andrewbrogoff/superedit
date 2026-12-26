@@ -336,8 +336,11 @@ fn a_folder_that_is_not_read_counts_only_where_files_are_wanted() {
         ("/src2", 0),
         ("!other", 2),
         ("!src/*", 2),
-        // Only what is in the folder fits this pattern, and that is all there could be.
         ("!shut/", 1),
+        // What is left out are other names, and none of them is one of these folders.
+        ("!_*", 3),
+        ("!long/_*", 3),
+        ("*.rs, !_*", 3),
         ("!other, !src/shut, !long", 0),
         ("/src/, !/src/shut", 0),
         // Such a file can be anywhere.
