@@ -458,6 +458,20 @@ and keys and drawing get their turn. The pipe is full meanwhile, and the program
 4. When the pipe from the interface ends, every thread finishes its work. After three seconds the backend stops waiting for them. Then `run_backend`
    ends what is left.
 
+## Starting a Unix terminal
+
+The window does not offer a terminal yet. The tests run the backend's [starter](../crates/backend/src/terminal.rs)
+the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child`.
+
+1. `start` checks that the folder is inside the project and holds it open. The child enters it, checks its name and
+   file number, turns off echo and says it is ready. The worker gives the session number to `register`.
+2. Only after registration may the child go on. It restores the terminal settings and checks the folder again.
+   It then becomes the shell or another program, keeping its process number. The arguments stay separate.
+3. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
+   the program. Even after the program ends, the worker keeps reading until the terminal has given up its last byte.
+   Once every program has closed the terminal, that is the end: what one of them prints after opening it again is lost.
+   The system keeps the process number reserved until the worker lets go of the terminal.
+
 ## Saving a file
 
 1. `Workspace::save` sends `Save` with the whole text and the stamp of the file as it last saw it. If a save of this document is under way,
