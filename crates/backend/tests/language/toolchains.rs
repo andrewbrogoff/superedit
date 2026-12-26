@@ -266,6 +266,22 @@ fn zig_uses_the_configured_compiler_and_distinguishes_development_from_release()
     assert!(hint.contains("0.17.0-dev.123") && hint.contains("0.17.1"), "{hint}");
 }
 
+/// PATH separates its folders with a `:`, so a folder with one in its name cannot be on it.
+#[cfg(unix)]
+#[test]
+fn zls_hears_of_a_zig_whose_folder_cannot_be_on_path() {
+    let mut editor = Editor::start("zig colon", &["zls"]);
+    let folder = editor.place.join("zig:own");
+    fs::create_dir(&folder).unwrap();
+    let zig = Fake::install(&folder, "zig");
+    configure(&editor, json!({ "zig": [zig] }));
+    editor.write("version", "0.17.1");
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("a.zig", 1, "text");
+    let hello = editor.silent_server().expect("initialize");
+    assert_eq!(hello["params"]["initializationOptions"]["zig_exe_path"], json!(zig));
+}
+
 #[test]
 fn the_usual_zig_name_leaves_zls_free_to_use_its_own_settings() {
     let mut editor = Editor::start("zig settings", &["zig", "zls"]);

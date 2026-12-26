@@ -14,9 +14,9 @@ running 1 test
     let mut text = header.to_vec();
     text.extend_from_slice(input);
     text.extend_from_slice(
-        b"\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n",
+        b"\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.01s\n",
     );
-    let _ = read(None, &text[..], |_| {}, |_| {}).finish(Some(0));
+    let _ = backend::cargo_tests::read_with_filter(None, true, &text[..], |_| {}, |_| {}).finish(Some(0));
     text.truncate(header.len());
     text.extend_from_slice(b"test one ... FAILED\nfailures:\n---- one stdout ----\nthread 'one' panicked at ");
     text.extend_from_slice(input);

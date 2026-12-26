@@ -5,6 +5,7 @@
 
 use crate::Stamp;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use text::Point;
 
 /// A message from the interface to the backend.
@@ -141,14 +142,28 @@ pub enum Request {
         /// Files open or opening below the source, whose links must not redirect a later save.
         open: Vec<String>,
     },
-    /// Identify a file or folder after an interrupted rename.
+    /// Move a file or folder to the trash of the system. Never delete it, and never repeat this after a disconnect.
+    Trash {
+        /// The path of what goes. Of a link, it is only the link.
+        path: String,
+        /// What was there when the user was asked. If it is something else by now, it stays.
+        identity: String,
+    },
+    /// Ask what is at a path: before a question about it, and after an interrupted rename or move to the trash. Earlier saves come first.
     Identity {
-        /// The proposed new path.
+        /// The path of a file or folder. Of a link, it is the link itself.
         path: String,
     },
     /// List one folder. Answered with `Entries`.
     ReadDir {
         /// The folder's path.
+        path: String,
+    },
+    /// Ask which names in one folder `ListFiles` leaves out. Answered with `Ignored`, which can take longer than the list.
+    Ignored {
+        /// The path of the open folder, where `ListFiles` begins.
+        root: String,
+        /// The path of that folder or of one below it.
         path: String,
     },
     /// Find all files in a folder and the folders below it, except those that Git ignores. They come in some [`Event::Paths`], and then
@@ -217,10 +232,13 @@ pub enum Request {
 pub enum Response {
     /// It worked, and there is nothing to report.
     Done,
-    /// The volume and file number, independent of the name and contents.
-    Identity(String),
+    /// The volume, the file number and, except on Windows, the time it was made. Name and contents play no part. `None` if its folder is there and has
+    /// nothing of this name.
+    Identity(Option<String>),
     /// What a folder contains.
     Entries(Vec<Entry>),
+    /// The names that Git ignores there, and what tools keep for themselves, such as `.git`. It does not say whether the folder itself is ignored.
+    Ignored(BTreeSet<String>),
     /// All paths were sent.
     Paths {
         /// Whether the folder has more files, which are left out because the list would get too long.
@@ -230,8 +248,11 @@ pub enum Response {
     File {
         /// The whole text.
         text: String,
-        /// The stamp of the file's bytes, to pass to a later save.
+        /// The stamp of the file, to pass to a later save.
         stamp: Stamp,
+        /// Whether the file is a link, or a folder between the open folder and it is one. Only a folder that the user trusts is
+        /// looked at: elsewhere nothing has earlier versions, which must not be put back through a link.
+        through_link: bool,
     },
     /// The first [`text::MAX_BYTES`] of a file that has more. It must never be saved, because the rest would be lost.
     Start {
@@ -251,6 +272,8 @@ pub enum Response {
     Completions(Vec<Completion>),
     /// Where a name is defined.
     Locations(Vec<Location>),
+    /// Tests of the requested Rust file, with their names as libtest knows them.
+    RustTests(Vec<RustTest>),
     /// The edits that reformat the document, from top to bottom. There are none if the server has nothing to change, or if it cannot
     /// read the code: most do not say which.
     Edits(Vec<TextEdit>),
@@ -319,7 +342,12 @@ pub enum Response {
     /// Variables, or the groups of variables ("scopes") of a frame.
     Variables(Vec<Variable>),
     /// Files as they were recorded in the local history.
-    Versions(Vec<Version>),
+    Versions {
+        /// The versions that were asked for.
+        versions: Vec<Version>,
+        /// How many bytes the history of the open folder takes on the disk.
+        bytes: u64,
+    },
     /// The tests are running.
     TestsStarted {
         /// The command, for the user to read. What superedit adds to it to hear of each test is left out, because that works only here.
@@ -561,6 +589,8 @@ pub enum LanguageAsk {
     Complete,
     /// Where is this defined? Answered with `Locations`.
     Definition,
+    /// Which tests can Cargo run in this file? Answered with `RustTests`.
+    RustTests,
     /// What would have to change to rename this? Answered with `Rename`. Nothing is changed yet.
     Rename {
         /// The new name.
@@ -858,13 +888,47 @@ pub enum TestRunner {
     Node,
 }
 
-/// Which tests are to run. A part of them can only be run with pytest so far.
+/// A test that rust-analyzer can place in a file and name exactly.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RustTest {
+    /// Package and target, such as `shop · test prices` or `shop · lib`.
+    pub group: String,
+    /// The full path of the test, including its modules.
+    pub name: String,
+    /// The start of its name.
+    pub at: Point,
+}
+
+/// Cargo package IDs end in `#name@version`, or just `#version` if the folder gives the name.
+pub fn cargo_package(id: &str) -> Option<&str> {
+    let (path, version) = id.rsplit_once('#')?;
+    match version.split_once('@') {
+        Some((name, _)) => Some(name),
+        None => path.rsplit('/').next(),
+    }
+}
+
+/// Cargo prints the library name too. rust-analyzer knows only the package, which has at most one library.
+pub fn cargo_group(group: &str) -> &str {
+    group.split_once(" · lib ").map_or(group, |(package, _)| &group[..package.len() + " · lib".len()])
+}
+
+/// Which tests are to run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestScope {
     /// Those that the tool finds in the open folder by itself.
     All,
     /// Those of a file, which is its path.
     File(String),
+    /// A whole target chosen from a complete run. No list of test names has to fit on the command line.
+    CargoTarget(String),
+    /// A selection from one Cargo target.
+    Cargo {
+        /// The package and target as in [`RustTest::group`].
+        group: String,
+        /// Exact names, never a filter that matches other tests too.
+        names: Vec<String>,
+    },
     /// What has a name in a file: a class, a test with all its cases, or one of the cases.
     Named {
         /// The path of the file.
@@ -981,14 +1045,27 @@ pub struct Variable {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HistoryRequest {
     /// Which versions of a file are there? Answered with `Versions`, the newest first. After a save, that one is among them.
+    /// A version in which only the right to run the file has changed is left out. If there is none and nothing of the file is
+    /// recorded as things are, such as because Git ignores it, that is `Unsupported`.
     Versions {
         /// The file's path.
         path: String,
+        /// What the user has in the window, if the file is open there. Versions that hold the same are left out.
+        text: Option<String>,
     },
     /// Which files are gone? Answered with `Versions`: the last one of each file, and first the file that was deleted last.
+    /// A link is not among them, nor a file that only got another name.
     Deleted,
     /// What was in this version? Answered with `File`. It is `Unsupported` if that is no text.
     Read {
+        /// The [`Version::at`].
+        at: String,
+        /// The [`Version::path`].
+        path: String,
+    },
+    /// Write a file that is gone back to its place, text or not, with its right to be run. Answered with `Done`. It is
+    /// `Unsupported` if something has its name or its folder's by now, or if a folder on the way there is a link: nothing is written over.
+    PutBack {
         /// The [`Version::at`].
         at: String,
         /// The [`Version::path`].

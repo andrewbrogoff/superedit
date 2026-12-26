@@ -148,7 +148,7 @@ async fn change_files(
         let request = Request::ReadFile { path: file.path.clone() };
         let answer = workspace.update(cx, |workspace, cx| workspace.request(request, cx)).map_err(closed)?;
         match answer.await? {
-            Response::File { text, stamp } if stamp == expected => read.insert(file.path.clone(), (text, stamp)),
+            Response::File { text, stamp, .. } if stamp == expected => read.insert(file.path.clone(), (text, stamp)),
             Response::Start { .. } => return Err(Failure::TooLarge),
             _ => return Err(Failure::Stale),
         };

@@ -337,7 +337,7 @@ impl Workspace {
             return self.go_to_paused_line(window, cx);
         }
         if self.is_moving(&path) || self.reserved(&path) {
-            self.paused.notes.push("Wait for the rename to finish.".into());
+            self.paused.notes.push(self.wait_for_move());
             return self.choose_frame(index, cx);
         }
         self.paused.next_number();

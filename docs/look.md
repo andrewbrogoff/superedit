@@ -21,12 +21,17 @@ From top to bottom:
   that comes before the answer is not held up. Without trust nothing is looked for, and the box says that. If the file of the choices
   cannot be read, a line above the bar says so.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
-- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Tests`, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
+- **Stripe** at the left edge: one icon for each panel, `Files`, `Changes` and `History` above, `Tests`, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
+  The file in front is chosen here whenever another one comes to the front, and the folders around it open. While the keyboard is in Files, nothing moves by itself.
+  Typing goes to the next name that begins with these letters. What "go to file" leaves out, such as what Git ignores and `.git`, is faint.
   Right-click a row for its commands. New files go in the selected folder or beside the selected file. Enter a path like `src/main.rs`
   to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
   the entry into another existing folder. The field above the list says which name or folder is meant. Enter confirms and Escape cancels.
   If the system refuses a name, it stays in the field for correction unless the user has gone on.
+  Moving to the trash asks first, with the whole path. Its tabs close, but one with unsaved text stays. Nothing is ever deleted for good:
+  where there is no trash, a line says why, and all stays as it was. On Linux each disk has its own trash, so nothing is copied to another.
+  It is a folder such as `.Trash-1000` at the top of the disk, so it shows in Files if the project is a disk by itself.
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
@@ -45,6 +50,27 @@ From top to bottom:
   also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
   also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
+- **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
+  A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
+  all documents. There "Put back" takes one change from the version and "Put back all" takes all of them. Both edit the document, so Undo takes them back
+  and the file changes only with a save. Without a list, a sentence says why and what to do.
+  A link has no list: the panel names the file that it leads to, which is the one to open. A comparison closes when its file becomes a link.
+  "This file" and "Deleted files" at the top choose the list. The second names the files that are gone from the folder, the last one first,
+  each with when it went. Enter or two clicks show the last text of one, and "Put back file" writes it to its place, also if it is no text.
+  Each line shows the name of the file first, and its folder after it if all of it or a useful part fits there. A dot or two of it
+  would say nothing, so then it is left out. The whole path appears when the mouse rests there. The list of changed files does the same.
+  When the file went stands at the right. In a short line it gives way before the folder does, because files with the same name
+  differ only in their folders. Then the mouse shows it with the path: "tools/measure.sh, deleted 2 h ago".
+  Nothing is written over: if something has the name by now, a line in the window says so, and the tab keeps the text.
+  The file opens when it is back, unless the user went on to something else meanwhile: then nothing moves. A line in the window says
+  that it is back. A file comes back for the user alone, with its right to be run, because who else could read it before is not kept.
+  On Unix the line says that too: "notes.txt is back in its place. Only you can read it, because it may have been private."
+  The line of the file before goes when the next one is back.
+  A file that only got another name is not listed. If superedit ends while it writes a file back, the file is still in the list.
+  A file that went to the trash is listed like one that was deleted, and comes back from here without the trash being touched.
+  The foot says in one or two lines that the copies are kept on this computer for 30 days, and how much room they take. They take at most 1 GB: then the
+  oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
+  the mouse rests on it.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
@@ -69,7 +95,7 @@ From top to bottom:
   A list shows each test with its state, and with pytest and Node its time from 1 ms. Files with a failure come first, and in each
   file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   "Run again" beside "Run all tests" runs what is chosen in the list: a test, a file, or on the first line the same as last time. A test that has got cases since then runs with all of them. After a run of only a part, the first line has the name of that part,
-  which also stands behind the result, here and in the bar. The list then holds only what this run told. For Cargo and Node, only the first line can be run again so far.
+  which also stands behind the result, here and in the bar. The list then holds only what this run told. For Node, only the first line can be run again so far. A Cargo target chosen after a full run runs the whole target again. After a selection, it repeats the listed names.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
@@ -132,8 +158,8 @@ Rules for all of it:
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running all tests is a triangle in front of a list, and running a part of them is a triangle alone.
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
-  Between the line number and that bar comes one narrow column. In a Python file with a name that pytest looks for, each test and each class
-  of tests has a triangle there, and a click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
+  Between the line number and that bar comes one narrow column. In Rust, tests and their inline modules have triangles there. In a Python file that pytest looks for, each test and each class
+  of tests has one too. A click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
   cases, or a class, it is a cross as soon as one has failed, and it is a tick only when all have run that the project's own settings choose, for example with `addopts = -m "not slow"`.
   If a file has several tests of one name, such as in the branches of an `if`, only the one that ran has a result. A click on one that a later one replaces runs nothing and says so. Out of date, it gets fainter. If the file itself has changed, the triangles are back.
   In phase 3, marks that say how well code was checked join them. A file without either has no such column.
@@ -156,11 +182,13 @@ Rules for all of it:
 | Redo | Ctrl+Shift+Z | Cmd+Shift+Z | keys |
 | New file or folder in Files, untitled tab elsewhere | Alt+Insert | Cmd+N | names |
 | Rename or move in Files | Shift+F6 | Shift+F6 | names |
+| Move to the trash in Files | Delete | Cmd+Backspace | names |
+| Go to the next name in Files that begins so | letters | letters | names |
 | Copy the full path | Ctrl+Shift+C | Cmd+Shift+C | names |
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
-| Changes, Tests, Debug, Problems, Terminal | Alt+0, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
+| Changes, History, Tests, Debug, Problems, Terminal | Alt+0, Alt+9, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+9, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
 | New terminal, while the terminal has the focus | Ctrl+Shift+T | Ctrl+Shift+T | terminal |
 | Close the terminal, while it has the focus | Ctrl+Shift+W | Cmd+W | terminal |
 | Paste into the terminal | Ctrl+Shift+V or Shift+Insert | Cmd+V | terminal |
@@ -222,7 +250,12 @@ Rules for all of it:
 - What is directly in the open folder says which tool runs the tests: `Cargo.toml` means Cargo, `package.json` means `node --test`, and a Python file, `pyproject.toml`, `pytest.ini`,
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
-  Only pytest can run a part of the tests so far. The key takes the smallest test around the caret, or else the class, or else the file, and a right click on a file with tests in Files runs that file.
+  With pytest and Cargo the key takes the smallest test around the caret, or else the class or module, or else the file. A right click in Files offers "Run its tests".
+  For Rust, the file itself must be saved. The signs use test attributes such as `#[test]` and `#[tokio::test]`. rust-analyzer supplies the exact names in that file.
+  For a module with a child in another file, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign.
+  In a doc comment or `#[doc]` above a test, the key runs that test. In other Rust documentation it starts nothing. Run all tests to include documentation tests.
+  The command keeps `--workspace` so the same features are built. Tests with the same names in other packages can run too. Only the chosen target counts,
+  but failures elsewhere still affect the exit code. A missing test never makes a run pass.
   Until pytest has run, names decide what a test is, as in pytest without settings: files such as `test_prices.py`, `prices_test.py` and `tests.py`, functions that begin with `test`,
   and classes that begin with `Test` or are a `TestCase`. Known limits: settings such as `python_functions` are not read, so pytest may find no test where there is a sign. What a
   project names in `addopts` runs too, also another file. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the

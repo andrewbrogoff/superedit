@@ -238,7 +238,8 @@ fn a_chosen_zig_is_the_one_that_zls_is_told() {
     assert_eq!(zls.expect("initialize")["params"]["initializationOptions"]["zig_exe_path"], custom.as_str());
     let first = |zls: &Fake| env::split_paths(zls.variables[1].as_ref().unwrap()).next().unwrap();
     assert_eq!(first(&zls), editor.place);
-    let found = row("zig", "0.17.1", &format!("{usual} · named in tools.json, or found on PATH"));
+    let name = Path::new(&usual).file_name().unwrap().to_str().unwrap(); // `zig.exe` on Windows
+    let found = row(name, "0.17.1", &format!("{usual} · named in tools.json, or found on PATH"));
     let (used, rows) = offers(&mut editor, "Zig");
     assert_eq!((used, &rows[1..]), (Ok("0.17.1".into()), &[found, chosen_row(&custom)][..]));
 

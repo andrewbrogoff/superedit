@@ -453,7 +453,7 @@ fn parts_of_the_tests() {
         assert!(matches!(&answer, Err(Failure::Failed(why)) if why.contains(reason)), "{answer:?}");
     }
     let of_cargo = Request::Debug(DebugRequest::RunTests(TestRunner::Cargo, TestScope::File(path.clone())));
-    assert_eq!(interface.ask(of_cargo), failed("only pytest can run a part of the tests so far"));
+    assert_eq!(interface.ask(of_cargo), failed("the selection does not belong to this test runner"));
 
     // Here pytest would run all tests of the folder before instead. A part has a path that starts behind the bracket.
     let project = around.join("open[one]");

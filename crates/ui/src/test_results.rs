@@ -3,7 +3,7 @@
 //! There can be very many tests, and more come while the list is on the screen. So each is only added at the end of a list, and its
 //! [`Row`] stays the same from then on.
 
-use protocol::{TestNews, TestOutcome, TestResult};
+use protocol::{RustTest, TestNews, TestOutcome, TestResult};
 use std::collections::HashMap;
 use std::iter;
 
@@ -86,8 +86,8 @@ pub(crate) struct Group {
 #[derive(Default)]
 struct Named {
     counts: Counts,
-    /// Whether a result has exactly this name. Then there are no cases.
-    is_single: bool,
+    /// In Rust, `parse` and `parse::fails` can be separate tests in the same target.
+    exact: Option<TestOutcome>,
     /// The line of the first of them, if that is in this file.
     line: Option<u32>,
 }
@@ -110,7 +110,9 @@ impl Group {
             }
             let named = self.by_name.get_mut(name).expect("it was just added");
             named.counts[result.outcome as usize] += 1;
-            named.is_single |= name == result.name;
+            if name == result.name {
+                named.exact = Some(result.outcome);
+            }
             named.line = named.line.or(line);
             names = name.rsplit_once("::").map(|(class, _)| class);
         }
@@ -139,6 +141,10 @@ impl TestResults {
                 let next = self.groups.len();
                 let index = *self.places.entry(result.group.clone()).or_insert(next);
                 if index == next {
+                    let group = protocol::cargo_group(&result.group);
+                    if group != result.group {
+                        self.places.insert(group.into(), index);
+                    }
                     self.groups.push(Group { name: result.group.clone(), ..Group::default() });
                 }
                 self.counts[result.outcome as usize] += 1;
@@ -215,14 +221,25 @@ impl TestResults {
         had_all_to_run: bool,
     ) -> Option<(TestOutcome, String)> {
         let named = self.groups[*self.places.get(file)?].by_name.get(name)?;
-        let Named { counts, is_single, .. } = named;
         if !named.line.is_none_or(is_here) {
             return None;
         }
-        let worst = OUTCOMES.into_iter().find(|outcome| counts[*outcome as usize] > 0)?;
-        let is_known = is_failure(worst) || *is_single || had_all_to_run && self.is_whole();
-        let words = if counts.iter().sum::<usize>() == 1 { in_words(worst).into() } else { sum(counts) };
-        is_known.then_some((worst, words))
+        outcome(&named.counts, named.exact.is_some() || had_all_to_run && self.is_whole())
+    }
+
+    /// A function can have several exact names, for example with `#[rstest]`.
+    pub fn rust_function<'a>(&self, cases: impl Iterator<Item = &'a RustTest>) -> Option<(TestOutcome, String)> {
+        let mut counts = Counts::default();
+        let mut complete = true;
+        for case in cases {
+            let group = &self.groups[*self.places.get(&case.group)?];
+            if let Some(result) = group.by_name.get(&case.name).and_then(|named| named.exact) {
+                counts[result as usize] += 1;
+            } else {
+                complete = false;
+            }
+        }
+        outcome(&counts, complete)
     }
 
     pub fn row_count(&self) -> usize {
@@ -241,4 +258,10 @@ impl TestResults {
             Row::Other(group, test) => Some(&self.groups[group].others[test]),
         }
     }
+}
+
+fn outcome(counts: &Counts, complete: bool) -> Option<(TestOutcome, String)> {
+    let worst = OUTCOMES.into_iter().find(|outcome| counts[*outcome as usize] > 0)?;
+    let words = if counts.iter().sum::<usize>() == 1 { in_words(worst).into() } else { sum(counts) };
+    (is_failure(worst) || complete).then_some((worst, words))
 }

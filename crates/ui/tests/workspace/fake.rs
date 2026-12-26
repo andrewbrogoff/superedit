@@ -4,13 +4,15 @@
 //! sends its messages in order, but nothing is said about the order between them. Its disk is a list of texts. Reading and saving
 //! are done in the order asked, unless the test lets a save [overtake](Fake::let_save_overtake).
 //!
-//! A third worker is Git. It answers what the test has put into a [`Repo`].
+//! A third worker is Git. It answers what the test has put into a [`Repo`]. A fourth is the local history, with the versions that the
+//! test gave it.
 
 use crate::screen::Screen;
 use futures::channel::mpsc::{self, Sender};
 use protocol::{
-    ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LanguageAsk, LineChange,
-    LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, TerminalAction, ToBackend, ToUi,
+    ChangeKind, DebugRequest, Entry, Event, Failure, FileStatus, GitRequest, HistoryRequest, Hunk, HunkLine,
+    LanguageAsk, LineChange, LineKind, Outbox, Place, Request, Response, Side, Snapshot, Stamp, TerminalAction,
+    ToBackend, ToUi, Version,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -51,6 +53,12 @@ pub struct State {
     pub received: Vec<ToBackend>,
     /// Refuses all saves for this reason.
     pub save_failure: Option<Failure>,
+    /// The names that Git ignores in every folder.
+    pub ignored: BTreeSet<String>,
+    /// Refuses to move anything to the trash for this reason.
+    pub trash_failure: Option<Failure>,
+    /// Refuses to say what is at a path.
+    pub identity_failure: Option<Failure>,
     /// What each file held when the interface was last told its text.
     pub told: BTreeMap<String, String>,
     /// The path and the text of each file that a save replaced.
@@ -63,6 +71,16 @@ pub struct State {
     pub git_waits: bool,
     /// The numbers of the requests for all files, if the test answers them itself.
     pub walks: Option<Vec<u64>>,
+    /// What the local history has of each file, by its path and the oldest first: when it was recorded, and the text.
+    pub history: BTreeMap<String, Vec<(u64, String)>>,
+    /// What the local history says before it looks at that, each to one question.
+    pub history_says: VecDeque<Result<Response, Failure>>,
+    /// Lets all questions to the local history wait, as during the first recording of a large folder.
+    pub history_waits: bool,
+    /// How much room the local history says it takes.
+    pub history_bytes: u64,
+    /// The paths of the files that a link leads to by now.
+    pub links: BTreeSet<String>,
     /// What runs in the terminals beside the shells.
     pub programs: Vec<(u64, String)>,
     /// Lets the question for these programs wait for ever.
@@ -114,6 +132,7 @@ struct Running {
     /// What the debugger was asked, until the test answers it.
     debugging: VecDeque<(u64, DebugRequest)>,
     git_work: VecDeque<(u64, GitRequest)>,
+    history_work: VecDeque<(u64, HistoryRequest)>,
     /// What the watcher has to look at. `None` until a folder is open.
     changed: Option<BTreeSet<String>>,
     /// Each with the path that it is about.
@@ -173,6 +192,7 @@ impl Fake {
                 questions: VecDeque::new(),
                 debugging: VecDeque::new(),
                 git_work: VecDeque::new(),
+                history_work: VecDeque::new(),
                 changed: None,
                 from_files: VecDeque::new(),
                 from_watcher: VecDeque::new(),
@@ -193,6 +213,7 @@ impl Fake {
         while self.take_messages()
             | self.do_file_work()
             | self.do_git_work()
+            | self.do_history_work()
             | self.look_for_changes()
             | self.tell(true)
             | self.tell(false)
@@ -207,7 +228,9 @@ impl Fake {
     pub fn take_messages(&self) -> bool {
         const LAST: ToBackend = ToBackend::Close { path: String::new() };
         let mut state = self.state();
-        let State { running: Some(running), disk, walks, programs, is_stuck, .. } = &mut *state else { return false };
+        let State { running: Some(running), disk, walks, programs, is_stuck, ignored, .. } = &mut *state else {
+            return false;
+        };
         // `next` waits if there is nothing, so this makes sure that there is something.
         running.outbox.push(LAST);
         let mut received = Vec::new();
@@ -223,12 +246,17 @@ impl Fake {
                     let paths = inside.map(|file| file.to_str().unwrap().replace(MAIN_SEPARATOR_STR, "/")).collect();
                     let done = ToUi::Response { id: *id, result: Ok(Response::Paths { more: false }) };
                     running.from_watcher.extend([ToUi::Event(Event::Paths { id: *id, paths }), done]);
+                } else if matches!(body, Request::Ignored { .. }) {
+                    let result = Ok(Response::Ignored(ignored.clone()));
+                    running.from_watcher.push_back(ToUi::Response { id: *id, result });
                 } else if let Request::Language { at, ask } = body {
                     running.questions.push_back((*id, at.clone(), ask.clone()));
                 } else if let Request::Debug(request) = body {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
                     running.git_work.push_back((*id, request.clone()));
+                } else if let Request::History(request) = body {
+                    running.history_work.push_back((*id, request.clone()));
                 } else if matches!(
                     body,
                     Request::Environment { .. } | Request::ChooseEnvironment { .. } | Request::StartTerminal { .. }
@@ -272,9 +300,14 @@ impl Fake {
                 state.moved = Some(to.clone());
                 (to, Ok(Response::Done))
             }
+            Request::Trash { path, identity } => {
+                let is_same = state.identity(&path) == Ok(Response::Identity(Some(identity)));
+                let result = if is_same { state.trash(&path) } else { Err(Failure::Failed("it was replaced".into())) };
+                (path, result)
+            }
             Request::Identity { path } => {
-                let identity = if Some(&path) == state.moved.as_ref() { "original" } else { "other" };
-                (path, Ok(Response::Identity(identity.into())))
+                let identity = state.identity(&path);
+                (path, identity)
             }
             Request::Create { path, .. } | Request::Move { to: path, .. } => (path, Err(Failure::Conflict)),
             Request::ReadDir { path } => (path.clone(), list(&state.disk, &path)),
@@ -297,6 +330,48 @@ impl Fake {
             (None, _) => Err(no_repository()),
         };
         let _ = running.send.try_send(ToUi::Response { id, result });
+        true
+    }
+
+    /// Asks the local history one thing, and says at once what it answered. A version is known by its time.
+    pub fn do_history_work(&self) -> bool {
+        let state = &mut *self.state();
+        let Some(running) = state.running.as_mut().filter(|_| !state.history_waits) else { return false };
+        let Some((id, request)) = running.history_work.pop_front() else { return false };
+        let kept = |path: &str| state.history.get(path).into_iter().flatten();
+        let mut put_back = None;
+        let result = state.history_says.pop_front().unwrap_or_else(|| match request {
+            HistoryRequest::Versions { path, text } => {
+                let others = kept(&path).rev().filter(|(_, kept)| Some(kept) != text.as_ref());
+                let version =
+                    |(time, _): &(u64, String)| Version { at: time.to_string(), time: *time, path: path.clone() };
+                Ok(Response::Versions { versions: others.map(version).collect(), bytes: state.history_bytes })
+            }
+            HistoryRequest::Read { at, path } => match kept(&path).find(|(time, _)| time.to_string() == at) {
+                Some((_, text)) if text == NOT_TEXT => Err(Failure::Unsupported("only text can be opened".into())),
+                Some((_, text)) => Ok(Response::File { text: text.clone(), stamp: stamp(text), through_link: false }),
+                None => Err(Failure::Unsupported("it is no longer kept".into())),
+            },
+            // Whatever is kept of a file that is not on the disk. The time of its last version is when it went.
+            HistoryRequest::Deleted => {
+                let gone = state.history.iter().filter(|(path, _)| !state.disk.contains_key(*path));
+                let last = gone.filter_map(|(path, kept)| Some((path, kept.last()?.0)));
+                let mut versions: Vec<_> =
+                    last.map(|(path, time)| Version { at: time.to_string(), time, path: path.clone() }).collect();
+                versions.sort_by_key(|version| std::cmp::Reverse(version.time));
+                Ok(Response::Versions { versions, bytes: state.history_bytes })
+            }
+            HistoryRequest::PutBack { at, path } => {
+                let text = kept(&path).find(|(time, _)| time.to_string() == at).map(|(_, text)| text.clone());
+                put_back = text.filter(|_| !state.disk.contains_key(&path)).map(|text| (path, text));
+                let refusal = || Failure::Unsupported("something has its name by now".into());
+                put_back.as_ref().map(|_| Response::Done).ok_or_else(refusal)
+            }
+        });
+        let _ = running.send.try_send(ToUi::Response { id, result });
+        if let Some((path, text)) = put_back {
+            state.change(path, Some(text));
+        }
         true
     }
 
@@ -536,7 +611,9 @@ impl State {
         match self.disk.get(path) {
             Some(text) if is_large(text) => Ok(Response::Start { text: LARGE.into(), stamp: stamp(text) }),
             Some(text) if text == NOT_TEXT => Err(Failure::Unsupported("only text can be opened".into())),
-            Some(text) => Ok(Response::File { text: text.clone(), stamp: stamp(text) }),
+            Some(text) => {
+                Ok(Response::File { text: text.clone(), stamp: stamp(text), through_link: self.links.contains(path) })
+            }
             None => Err(Failure::Failed(format!("{path}: no such file"))),
         }
     }
@@ -565,6 +642,34 @@ impl State {
         self.change(temporary.to_str().unwrap().into(), None);
         self.change(path, Some(text));
         saved
+    }
+
+    /// The files at this path and below it.
+    fn inside(&self, path: &str) -> Vec<String> {
+        self.disk.keys().filter(|file| Path::new(file).starts_with(path)).cloned().collect()
+    }
+
+    /// Enough to tell a file from a folder that took its place.
+    fn identity(&self, path: &str) -> Result<Response, Failure> {
+        if let Some(failure) = &self.identity_failure {
+            return Err(failure.clone());
+        }
+        let identity = match self.disk.contains_key(path) {
+            _ if self.moved.as_deref() == Some(path) => Some("original"),
+            true => Some("file"),
+            false => (!self.inside(path).is_empty()).then_some("folder"),
+        };
+        Ok(Response::Identity(identity.map(String::from)))
+    }
+
+    fn trash(&mut self, path: &str) -> Result<Response, Failure> {
+        if let Some(failure) = &self.trash_failure {
+            return Err(failure.clone());
+        }
+        for file in self.inside(path) {
+            self.change(file, None);
+        }
+        Ok(Response::Done)
     }
 
     fn change(&mut self, path: String, text: Option<String>) {

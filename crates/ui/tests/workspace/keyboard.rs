@@ -192,6 +192,7 @@ fn answer(fake: &Fake, (at, ask): &(Place, LanguageAsk), which: usize) -> Result
         return Err(Failure::Failed("the server is asleep".into()));
     }
     Ok(match ask {
+        LanguageAsk::RustTests => Response::RustTests(Vec::new()),
         LanguageAsk::Definition => {
             Response::Locations([&[place("a.py"), place("b.py")][..], &[place("b.py")], &[]][which].to_vec())
         }

@@ -7,8 +7,10 @@
 //! other threads, and each is free to be slow:
 //!
 //! - one reads files and folders (`files.rs`);
-//! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
+//! - one saves files (`save.rs`), and says which file is at a path, because each save makes it another one. On Linux it also moves things to
+//!   the trash (`trash.rs`), which is only a rename. Windows and macOS can take long for that, so there each move has a thread of its own;
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
+//! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
 //!   (`debug.rs`);
 //! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
@@ -31,6 +33,7 @@ pub mod terminal;
 mod test_report;
 mod test_run;
 mod tools;
+mod trash;
 mod walk;
 mod watch;
 
@@ -117,6 +120,7 @@ struct Dispatcher {
     questions: Option<Worker>,
     files: Worker,
     saves: Worker,
+    rules: Worker,
     git: Worker,
     /// Stops the last commit when set. Each commit has its own, so that a late stop never reaches the next one.
     stop_commit: Arc<AtomicBool>,
@@ -155,6 +159,7 @@ impl Dispatcher {
             questions: None,
             files: Worker::start(send.clone()),
             saves: Worker::start(send.clone()),
+            rules: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
             stop_commit: Arc::default(),
             environments: Worker::start(send.clone()),
@@ -204,17 +209,26 @@ impl Dispatcher {
                 self.agent = None;
                 self.open_folder(id, path, trusted, chosen, history);
             }
-            Request::Create { .. } | Request::Move { .. } | Request::Identity { .. } => {
+            Request::Create { .. } | Request::Move { .. } | Request::Trash { .. } | Request::Identity { .. } => {
                 let folder = self.folder.clone();
                 let send = SyncSender::clone(&self.send);
-                self.files.run(id, move || {
+                let worker = match body {
+                    Request::Trash { .. } if cfg!(any(windows, target_os = "macos")) => &Worker::start(send.clone()),
+                    Request::Trash { .. } | Request::Identity { .. } => &self.saves,
+                    _ => &self.files,
+                };
+                worker.run(id, move || {
                     names::change(folder.as_deref(), body, |identity| {
                         let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));
                     })
                 });
             }
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
-            Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
+            Request::Ignored { root, path } => self.rules.run(id, move || walk::ignored(&root, &path)),
+            Request::ReadFile { path } => {
+                let folder = self.trusted_folder.clone();
+                self.files.run(id, move || files::read_file(&path, folder.as_deref()));
+            }
             Request::ListFiles { path } => self.walk = Some(walk::start(id, path, SyncSender::clone(&self.send))),
             Request::Save { snapshot, expected } => {
                 let (language, history) = (Arc::clone(&self.language), self.history_listener());

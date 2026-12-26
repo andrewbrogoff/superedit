@@ -128,7 +128,8 @@ fn with_way_out(failure: Failure) -> Failure {
 /// folder.
 fn chosen_path(choice: &str, folder: &Path) -> PathBuf {
     let in_home = choice.strip_prefix("~/").and_then(|rest| Some(env::home_dir()?.join(rest)));
-    in_home.unwrap_or_else(|| folder.join(choice))
+    // On Windows, a typed `/` becomes `\`, as in all other paths. Some tools compare them as text.
+    in_home.unwrap_or_else(|| folder.join(choice)).components().collect()
 }
 
 fn name_of(path: &Path) -> String {

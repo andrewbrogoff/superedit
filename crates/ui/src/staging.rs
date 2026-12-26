@@ -13,6 +13,7 @@ use crate::compared::{rows, too_much};
 use crate::differences::{Content, Differences, Wish};
 use crate::document::{explain, name_of};
 use crate::git::Status;
+use crate::history::Earlier;
 use crate::two_texts::OnDisk;
 use crate::workspace::{Goal, Workspace};
 use gpui::{AsyncApp, Context, Entity, WeakEntity, Window, prelude::*};
@@ -30,6 +31,8 @@ pub(crate) enum Source {
     Git(FromGit),
     /// The file on disk, and the text of its document.
     Disk(OnDisk),
+    /// A version from the local history, and the text of the file's document.
+    History(Earlier),
 }
 
 pub(crate) struct FromGit {
@@ -52,6 +55,7 @@ impl Difference {
             Source::Git(FromGit { side: Side::Staged, .. }) => "staged",
             Source::Git(_) => "changes",
             Source::Disk(_) => "on disk",
+            Source::History(earlier) => earlier.kind(),
         };
         format!("{} ({source})", name_of(Some(&self.path)))
     }
@@ -132,6 +136,7 @@ impl Workspace {
         let FromGit { side, shown, newer, .. } = match source {
             Source::Git(git) => git,
             Source::Disk(_) => return self.wished_of_disk(path, wish, window, cx),
+            Source::History(_) => return self.wished_of_earlier(path, wish, window, cx),
         };
         let side = *side;
         let shows_conflict = shown.is_some_and(|(.., kind)| kind == Some(ChangeKind::Conflicted));
@@ -240,7 +245,7 @@ pub(crate) async fn ask(
     let read = Request::ReadFile { path: path.clone() };
     let file = workspace.update(cx, |workspace, cx| workspace.request(read, cx)).ok()?.await;
     let file = match file {
-        Ok(Response::File { text, stamp }) => Ok((text, stamp)),
+        Ok(Response::File { text, stamp, .. }) => Ok((text, stamp)),
         Ok(Response::Start { .. }) => Err(Failure::TooLarge),
         Err(failure) => Err(failure),
         Ok(_) => return None,
@@ -304,5 +309,6 @@ fn content(
     // For what is staged, the file can hold newer changes. Then `rows` does without it.
     let rows = rows(&hunks, &title, file.as_deref().ok());
     let sides = ["old", "new"];
-    Content { title, rows, instead: too_much(), change_button: Some(change), whole_buttons: vec![whole], sides }
+    let (change_button, whole_buttons) = (Some(change), vec![whole]);
+    Content { title, rows, instead: too_much(), change_button, whole_buttons, sides, has_file: true }
 }
