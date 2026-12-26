@@ -16,7 +16,10 @@ use crate::terminal::{Colours, End, Terminal};
 use crate::theme::{terminal_colours, theme};
 use crate::workspace::Workspace;
 use futures::StreamExt;
-use gpui::{Context, Div, FocusHandle, FontWeight, Global, Role, Stateful, Task, Window, div, prelude::*, px, rgb};
+use gpui::{
+    App, Context, Div, FocusHandle, FontWeight, Global, Pixels, Role, ScrollHandle, Stateful, Task, Window, div,
+    prelude::*, px, rgb,
+};
 use protocol::{Failure, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::path::Path;
 
@@ -38,9 +41,15 @@ pub(crate) struct TerminalPanel {
     pub is_shown: bool,
     /// Whether to open the panel once the user trusts the folder.
     pub is_wanted: bool,
+    /// The terminal in front.
     pub focus: FocusHandle,
+    /// All of the panel, with its tabs and buttons.
+    around: FocusHandle,
     tabs: Vec<Tab>,
     active: usize,
+    scroll: ScrollHandle,
+    /// What decided which tabs can be seen: the one in front, the width of the window, and all names.
+    in_view: (usize, Pixels, Vec<String>),
     /// How much fits into the panel, or did when it was last drawn. A new terminal starts with this.
     size: TerminalSize,
     /// Those that the terminals know.
@@ -94,8 +103,11 @@ impl TerminalPanel {
             is_shown: false,
             is_wanted: false,
             focus: cx.focus_handle().tab_stop(true),
+            around: cx.focus_handle(),
             tabs: Vec::new(),
             active: 0,
+            scroll: ScrollHandle::new(),
+            in_view: Default::default(),
             size: TerminalSize { columns: 80, rows: 24, cell_width: 8, cell_height: 22 },
             colours: None,
             composing: 0,
@@ -128,9 +140,9 @@ impl Workspace {
         }
     }
 
-    /// What a commit has printed takes their place, but not while the user types there.
-    pub(crate) fn are_terminals_seen(&self, window: &Window) -> bool {
-        self.terminals.is_shown && (self.output.is_none() || self.terminals.takes_keys(window))
+    /// What a commit has printed takes their place, but only once the keyboard leaves the panel.
+    pub(crate) fn are_terminals_seen(&self, window: &Window, cx: &App) -> bool {
+        self.terminals.is_shown && (self.output.is_none() || self.terminals.around.contains_focused(window, cx))
     }
 
     fn hide_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -140,11 +152,13 @@ impl Workspace {
     }
 
     fn show_terminal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.are_terminals_seen(window, cx) {
+            self.output = None; // The user has seen it. Otherwise it still waits.
+        }
         self.terminals.active = index;
         self.terminals.is_shown = true;
         self.problems.is_shown = false;
         self.debug_panel.is_shown = false;
-        self.output = None;
         // Nobody took its pictures while it was hidden, so the one that waits is old. Once it is taken, a new one is made, and is there when the window is drawn.
         self.terminals.tabs[index].terminal.picture();
         window.focus(&self.terminals.focus, cx);
@@ -314,8 +328,15 @@ impl Workspace {
             .child(self.draw_terminal(tab, picture, window, cx))
             .children(starting);
         let content = div().flex_1().min_h_0().flex().flex_col().child(screen).children(over);
+        let names = self.terminals.tabs.iter().map(|tab| tab.name.clone()).collect();
+        let in_view = (self.terminals.active, window.viewport_size().width, names);
+        if self.terminals.in_view != in_view {
+            self.terminals.scroll.scroll_to_item(in_view.0);
+            self.terminals.in_view = in_view;
+        }
         let head = self.render_terminal_tabs(cx);
         self.render_lower_panel(head, content, window, cx)
+            .track_focus(&self.terminals.around)
             .key_context(keys::TERMINAL)
             .on_action(cx.listener(|workspace, _: &HidePanel, window, cx| workspace.hide_terminals(window, cx)))
             .on_action(cx.listener(|workspace, _: &NextTab, window, cx| workspace.turn_terminals(1, window, cx)))
@@ -328,8 +349,16 @@ impl Workspace {
         let faint = theme(cx).faint_text;
         let title = div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Terminal");
         let tabs = (0..self.terminals.tabs.len()).map(|index| self.render_terminal_tab(index, cx)).collect::<Vec<_>>();
-        let tabs =
-            div().id("terminal tabs").role(Role::TabList).min_w_0().flex().gap_1().overflow_x_scroll().children(tabs);
+        let tabs = div()
+            .id("terminal tabs")
+            .debug_selector(|| "terminal tabs".into())
+            .role(Role::TabList)
+            .min_w_0()
+            .flex()
+            .gap_1()
+            .overflow_x_scroll()
+            .track_scroll(&self.terminals.scroll)
+            .children(tabs);
         let new =
             sign_button("new terminal", "New terminal", Some(&NewTerminal), icon(PLUS, px(16.0), faint), false, cx)
                 .size(px(24.0))

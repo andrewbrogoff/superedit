@@ -98,7 +98,7 @@ impl Render for Workspace {
         let has_content = self.editor().is_some() || self.difference_in_front().is_some();
         let theme = theme(cx);
         let mut context = KeyContext::default();
-        let are_terminals_seen = self.are_terminals_seen(window);
+        let are_terminals_seen = self.are_terminals_seen(window, cx);
         context.add(if self.terminals.takes_keys(window) { keys::TERMINAL } else { keys::WORKSPACE });
         if self.looks_paused() {
             context.add(keys::PAUSED);

@@ -5,12 +5,13 @@ use crate::picture::{Glyph, ICON, Picture};
 use crate::screen::{Screen, empty_folder, on_this_system};
 use crate::themes::Window;
 use gpui::{Bounds, EntityInputHandler, Keystroke, Pixels, Point, Rgba, point, px, size};
-use protocol::{ChangeKind, Event, Failure, FileStatus, Response, TerminalAction, TerminalSize, ToBackend};
+use protocol::{ChangeKind, Event, Failure, FileStatus, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 use ui::CellColour::{self, Default, Numbered};
+use ui::terminal::possible;
 use ui::{Choice, Mode, NoTerminals, ThemeName, cell_colours, terminal_colours};
 
 const TEXT: &str = "text";
@@ -211,6 +212,47 @@ fn there_are_at_most_eight() {
 }
 
 #[test]
+fn the_tab_in_front_can_be_seen_however_many_there_are() {
+    let mut story = Story::new();
+    story.screen.press("alt-7");
+    for _ in 1..8 {
+        story.answer(started());
+        story.screen.press_exactly("ctrl-shift-t");
+    }
+    story.answer(started());
+    let is_seen = |story: &mut Story, name: &str| {
+        let tab = story.screen.cx.debug_bounds(format!("terminal front:{name}").leak()).unwrap();
+        let [row, next] =
+            ["terminal tabs", "button:New terminal"].map(|name| story.screen.cx.debug_bounds(name).unwrap());
+        assert!(tab.left() >= row.left() && tab.right() <= next.left(), "{name} is at {tab:?} in {row:?}");
+    };
+    is_seen(&mut story, "bash 8");
+    story.screen.cx.simulate_resize(size(px(700.0), px(600.0)));
+    is_seen(&mut story, "bash 8");
+    for name in ["bash", "bash 2", "bash 3", "bash 4", "bash 5", "bash 6", "bash 7", "bash 8"] {
+        story.screen.press("ctrl-tab");
+        is_seen(&mut story, name);
+    }
+}
+
+/// The notice of an ended shell takes its room from the terminal. In a panel as low as it gets, no row is left.
+#[test]
+fn a_shell_can_start_where_there_is_no_room() {
+    let (mut story, id) = Story::with_shell();
+    story.screen.cx.simulate_resize(size(px(700.0), px(240.0)));
+    story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
+    assert!(story.screen.cx.debug_bounds("terminal").unwrap().size.height < CELL.height);
+    story.screen.click("button:Start again");
+    story.fake.take_messages();
+    let sizes = |message: &ToBackend| match message {
+        ToBackend::Request { body: Request::StartTerminal { size }, .. } => Some(*size),
+        _ => None,
+    };
+    let last = story.fake.state().received.iter().rev().find_map(sizes).unwrap();
+    assert_eq!(last, possible(last), "the backend refuses all others");
+}
+
+#[test]
 fn a_shell_that_cannot_start_says_why_and_can_be_tried_again() {
     let mut story = Story::new();
     story.screen.press("alt-7");
@@ -288,7 +330,7 @@ fn after_the_end_of_the_backend_nothing_starts_by_itself() {
 }
 
 /// What each key sends, as `infocmp -x xterm-256color` lists it.
-const KEYS: [(&str, &str); 45] = [
+const KEYS: [(&str, &str); 47] = [
     ("enter", "\r"),
     ("tab", "\t"),
     ("shift-tab", "\x1b[Z"),
@@ -324,7 +366,9 @@ const KEYS: [(&str, &str); 45] = [
     ("ctrl-delete", "\x1b[3;5~"),
     ("ctrl-a", "\x01"),
     ("ctrl-c", "\x03"),
+    ("ctrl-d", "\x04"),
     ("ctrl-s", "\x13"),
+    ("ctrl-w", "\x17"),
     ("ctrl-z", "\x1a"),
     ("ctrl-1", ""),
     ("ctrl-shift-c", ""),
@@ -386,6 +430,12 @@ fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types()
     story.screen.type_text("s");
     assert_eq!(story.typed(id), "ls");
     assert!(!story.sees("output") && story.screen.pressed().contains(&"Terminal".into()));
+    // The message waits, also while the user goes from one terminal to another.
+    story.screen.press_exactly("ctrl-shift-t");
+    assert!(!story.sees("output") && story.sees("terminal says:The shell is starting…"));
+    story.answer(started());
+    story.screen.press("ctrl-tab").click("terminal behind:bash 2");
+    assert!(!story.sees("output") && story.sees("terminal front:bash 2"));
     story.screen.press("alt-1");
     assert!(story.sees("output says:a hook says no") && !story.sees("terminal"));
     assert!(!story.screen.pressed().contains(&"Terminal".into()));
