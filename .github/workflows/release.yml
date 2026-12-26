@@ -74,7 +74,7 @@ jobs:
       - run: sudo apt-get remove -y libxkbcommon-x11-0 libxcb-xkb1
       - name: Try the AppImage
         timeout-minutes: 5
-        env: &opengl
+        env:
           # Without a graphics card, Vulkan of this old Ubuntu shows nothing on X11. README.md tells the users.
           VK_ICD_FILENAMES: /none
         run: |
@@ -89,9 +89,9 @@ jobs:
       # It runs with the settings of the computer and not with those of a test, so it only gets these two.
       - name: Try the Flatpak
         timeout-minutes: 15
-        env: *opengl
         run: |
           flatpak install --user --noninteractive packages/*.flatpak
+          flatpak override --user --env=VK_ICD_FILENAMES=/none io.github.andrewbrogoff.superedit
           program=~/.local/share/flatpak/exports/bin/io.github.andrewbrogoff.superedit
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- python3 ci/picture.py "$program" flatpak.png
           mkdir -p "/tmp/some project/a folder" && cd "/tmp/some project"
@@ -101,6 +101,7 @@ jobs:
           name: superedit-${{ matrix.os == 'ubuntu-22.04' && 'linux-x86_64' || 'linux-aarch64' }}
           path: packages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: pictures-${{ matrix.os }}
           path: "*.png"
@@ -138,6 +139,7 @@ jobs:
           name: superedit-macos
           path: packages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: pictures-macos
           path: "*.png"
@@ -175,6 +177,7 @@ jobs:
           name: superedit-windows-x86_64
           path: superedit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
         with:
           name: pictures-windows
           path: "*.png"

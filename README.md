@@ -15,8 +15,9 @@ folder for Windows. The Flatpak runs outside of Flatpak's sandbox, because an ed
 Before the first start:
 
 - Linux: allow the AppImage to run, with `chmod +x superedit-*.AppImage`. Both packages need glibc 2.35 or newer, as in Ubuntu 22.04.
-  If the window stays black, the computer has no graphics card and an older Mesa, as in Ubuntu 22.04 and Debian 12. Then start superedit with
-  `VK_ICD_FILENAMES=/none` in front.
+  If the window stays black, the computer has no graphics card and an older Mesa, as in Ubuntu 22.04 and Debian 12. Then start the
+  AppImage with `VK_ICD_FILENAMES=/none` in front. For the Flatpak, run this once:
+  `flatpak override --user --env=VK_ICD_FILENAMES=/none io.github.andrewbrogoff.superedit`.
 - macOS: the app has no paid signature, so macOS refuses it at first. Then choose "Open Anyway" under System Settings, Privacy & Security.
 - Windows: for the same reason Windows warns. Choose "More info", then "Run anyway".
 
