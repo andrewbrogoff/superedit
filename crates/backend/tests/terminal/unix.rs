@@ -1,0 +1,283 @@
+//! Real shells on a controlling terminal. Hold back reads and registration at known points in the child.
+
+use crate::support::{PATIENCE, empty_folder, text_of};
+use backend::terminal::{Activity, Terminal, WindowSize, start};
+use protocol::ToolCommand;
+use rustix::process::{Pid, WaitId, WaitIdOptions, getsid, waitid};
+use std::collections::HashMap;
+use std::io::{self, Error, Write};
+use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::Command;
+use std::sync::mpsc;
+use std::time::Instant;
+use std::{env, fs, thread};
+
+const SIZE: WindowSize = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
+
+pub fn run() {
+    // A broken poll must fail the test even when the worker never wakes up.
+    let (done, end) = mpsc::channel();
+    thread::spawn(move || {
+        let root = empty_folder("terminal");
+        let before = open_files();
+        shell_choice();
+        cancelled_or_replaced(&root);
+        command_and_environment(&root);
+        slow_reader(&root);
+        full_in_both_directions(&root);
+        dropping_does_not_wait(&root);
+        for _ in 0..50 {
+            let mut session = Session::open(&root, "printf done");
+            session.finish(&[], 0);
+            assert_eq!(session.output, b"done");
+        }
+        let limit = Instant::now() + PATIENCE;
+        while open_files() != before {
+            assert!(Instant::now() < limit, "started with {before} open files, now {}", open_files());
+            thread::yield_now();
+        }
+        done.send(()).unwrap();
+    });
+    end.recv_timeout(PATIENCE).expect("terminal tests did not finish");
+}
+
+fn open_files() -> usize {
+    fs::read_dir("/dev/fd").unwrap().count()
+}
+
+fn shell_choice() {
+    let mut program = Command::new(env::current_exe().unwrap());
+    program.arg("--shell");
+    let chosen = |command: &mut Command| {
+        let result = command.output().unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let args = if cfg!(target_os = "macos") { vec!["-l".into()] } else { vec![] };
+    for (value, expected) in [(None, "/bin/sh"), (Some("/a shell"), "/a shell")] {
+        let command = ToolCommand { program: expected.into(), args: args.clone() };
+        let output = chosen(match value {
+            None => program.env_remove("SHELL"),
+            Some(value) => program.env("SHELL", value),
+        });
+        assert_eq!(output.trim(), format!("Ok({command:?})"));
+    }
+    assert!(chosen(program.env("SHELL", "sh")).contains("full path"));
+}
+
+fn script(text: &str) -> ToolCommand {
+    ToolCommand { program: "/bin/sh".into(), args: vec!["-c".into(), text.into()] }
+}
+
+fn cancelled_or_replaced(parent: &Path) {
+    let root = &parent.join("project");
+    fs::create_dir(root).unwrap();
+    let folder = root.join("work");
+    let marker = parent.join("ran");
+    let mut command = script("touch \"$0\"");
+    command.args.push(text_of(&marker));
+    let attempt = |register: &mut dyn FnMut(u32) -> io::Result<()>| {
+        start(root, &folder, command.clone(), HashMap::new(), SIZE, register)
+    };
+    symlink(root.parent().unwrap(), &folder).unwrap();
+    assert!(attempt(&mut |_| panic!("outside the project")).is_err());
+    fs::remove_file(&folder).unwrap();
+
+    for action in ["cancel", "remove", "replace", "redirect", "replace project"] {
+        fs::create_dir(&folder).unwrap();
+        let mut leader = None;
+        let result = attempt(&mut |id| {
+            let pid = Pid::from_raw(id as i32).unwrap();
+            assert_eq!(getsid(Some(pid)).unwrap(), pid);
+            leader = Some(pid);
+            match action {
+                "cancel" => return Err(Error::other("cancelled")),
+                "remove" => fs::remove_dir(&folder)?,
+                "replace" => {
+                    fs::rename(&folder, root.join("old"))?;
+                    fs::create_dir(&folder)?;
+                }
+                "replace project" => {
+                    let old = parent.join("previous");
+                    fs::rename(root, &old)?;
+                    fs::create_dir(root)?;
+                    fs::rename(old.join("work"), &folder)?;
+                }
+                _ => {
+                    fs::rename(&folder, root.join("elsewhere"))?;
+                    symlink(root.join("elsewhere"), &folder)?;
+                }
+            }
+            Ok(())
+        });
+        assert!(result.is_err(), "{action}");
+        let pid = leader.unwrap();
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        while waitid(WaitId::Pid(pid), options).is_ok() {
+            thread::yield_now();
+        }
+        assert!(!marker.exists(), "{action}");
+        if folder.is_symlink() {
+            fs::remove_file(&folder).unwrap();
+        } else if folder.exists() {
+            fs::remove_dir(&folder).unwrap();
+        }
+    }
+}
+
+struct Session {
+    terminal: Terminal,
+    control: UnixStream,
+    sender: UnixStream,
+    output: Vec<u8>,
+    code: Option<i32>,
+    end: bool,
+}
+
+impl Session {
+    fn open(root: &Path, text: &str) -> Self {
+        Self::new(start(root, root, script(text), HashMap::new(), SIZE, |_| Ok(())).unwrap())
+    }
+
+    fn new(terminal: Terminal) -> Self {
+        let (control, sender) = UnixStream::pair().unwrap();
+        Self { terminal, control, sender, output: vec![], code: None, end: false }
+    }
+
+    fn advance(&mut self, capacity: usize, input: &mut &[u8]) -> Activity {
+        let mut bytes = [0; 8192];
+        let activity = self.terminal.wait(&self.control, &mut bytes[..capacity], input).unwrap();
+        *input = &input[activity.written..];
+        if let Some(count) = activity.read {
+            assert!(!self.end);
+            self.end = count == 0;
+            self.output.extend_from_slice(&bytes[..count]);
+        }
+        if let Some(exit) = &activity.exit {
+            assert!(self.code.is_none());
+            self.code = Some(exit.exit_status().expect("the program died from a signal"));
+        }
+        activity
+    }
+
+    fn finish(&mut self, mut input: &[u8], code: i32) {
+        while !self.end || self.code.is_none() {
+            assert!(!self.advance(8192, &mut input).control);
+        }
+        assert!(input.is_empty());
+        assert_eq!(self.code, Some(code));
+    }
+}
+
+fn command_and_environment(root: &Path) {
+    let folder = root.join("a folder");
+    fs::create_dir(&folder).unwrap();
+    let mut command = script(
+        r#"
+        test -t 0 && test -t 1 && test -t 2 || exit 81
+        printf '%s\n' "$$" "$PWD" "$TERM" "$COLORTERM" "$NAME" "${HOME-unset}" "$0" "$#" "$1" "$2" >/dev/tty
+        printf '%s\n' "${WINDOWID-missing}" "${ALACRITTY_WINDOW_ID-missing}"
+        stty size
+        read line
+        printf '<%s>' "$line"
+    "#,
+    );
+    command.args.extend(["name", "$(touch bad) ' ☀", ""].map(String::from));
+    let changes = HashMap::from([("NAME".into(), Some("a value".into())), ("HOME".into(), None)]);
+    let mut session = Session::new(start(root, &folder, command, changes, SIZE, |_| Ok(())).unwrap());
+    let leader = session.terminal.leader();
+    while !session.output.ends_with(b"24 80\r\n") {
+        assert!(!session.end);
+        session.advance(8192, &mut &[][..]);
+    }
+    session.finish("ü界\n".as_bytes(), 0);
+    let value = |key| env::var(key).unwrap_or_else(|_| "missing".into());
+    let text = String::from_utf8(session.output).unwrap().replace("\r\n", "\n");
+    let expected = format!(
+        "{leader}\n{}\nxterm-256color\ntruecolor\na value\nunset\nname\n2\n$(touch bad) ' ☀\n\n{}\n{}\n24 80\nü界\n<ü界>",
+        folder.canonicalize().unwrap().display(),
+        value("WINDOWID"),
+        value("ALACRITTY_WINDOW_ID")
+    );
+    assert_eq!(text, expected);
+
+    let mut command = script("");
+    command.program = "sh".into();
+    assert!(start(root, root, command.clone(), HashMap::new(), SIZE, |_| Ok(())).is_err());
+    command.program = text_of(&root.join("missing"));
+    let mut session = Session::new(start(root, root, command.clone(), HashMap::new(), SIZE, |_| Ok(())).unwrap());
+    session.finish(&[], 1);
+    assert!(String::from_utf8(session.output).unwrap().contains(&format!("Cannot start {}:", command.program)));
+}
+
+fn slow_reader(root: &Path) {
+    let mut session =
+        Session::open(root, "stty -echo; dd if=/dev/zero bs=1024 count=1024 2>/dev/null; read x; printf LAST; exit 7");
+    while session.output.len() < 1 << 20 {
+        assert!(!session.end);
+        session.advance(1024, &mut &[][..]);
+    }
+    assert!(session.output.iter().all(|&byte| byte == 0));
+    let mut input = &b"\n"[..];
+    while session.code.is_none() {
+        assert!(session.advance(0, &mut input).read.is_none());
+    }
+    assert!(input.is_empty());
+    session.finish(&[], 7);
+    assert_eq!(&session.output[1 << 20..], b"LAST");
+}
+
+fn full_in_both_directions(root: &Path) {
+    let mut session = Session::open(
+        root,
+        r#"
+        stty raw -echo
+        printf READY
+        dd if=/dev/zero bs=1024 count=128 2>/dev/null
+        dd bs=1 count=131072 2>/dev/null
+        stty size
+    "#,
+    );
+    while session.output.len() < 5 {
+        assert!(!session.end);
+        session.advance(5 - session.output.len(), &mut &[][..]);
+    }
+    assert_eq!(session.output, b"READY");
+    let bytes = "ü界abc".repeat(16384);
+    let mut input = bytes.as_bytes();
+    let first = session.advance(0, &mut input);
+    assert!(first.written > 0 && !input.is_empty());
+    assert!(first.read.is_none());
+    session.sender.write_all(b"!").unwrap();
+    assert!(session.advance(0, &mut &[][..]).control);
+    let mut byte = [0];
+    std::io::Read::read_exact(&mut session.control, &mut byte).unwrap();
+    let size = WindowSize { num_cols: 120, num_lines: 40, ..SIZE };
+    for bad in [WindowSize { num_cols: 0, ..size }, WindowSize { cell_height: u16::MAX, ..size }] {
+        assert!(session.terminal.resize(bad).is_err());
+    }
+    session.terminal.resize(size).unwrap();
+    session.finish(input, 0);
+    let output = &session.output[5..];
+    assert!(output[..131072].iter().all(|&byte| byte == 0));
+    assert_eq!(&output[131072..262144], bytes.as_bytes());
+    assert_eq!(&output[262144..], b"40 120\n");
+}
+
+fn dropping_does_not_wait(root: &Path) {
+    use rustix::fs::{CWD, Mode, mkfifoat};
+    let pipe = root.join("release");
+    mkfifoat(CWD, &pipe, Mode::RUSR | Mode::WUSR).unwrap();
+    let mut session = Session::open(root, "trap '' HUP; exec 3<release; printf R; read line <&3");
+    let release = fs::OpenOptions::new().write(true).open(pipe).unwrap();
+    while session.output.is_empty() {
+        assert!(!session.end);
+        session.advance(1, &mut &[][..]);
+    }
+    assert_eq!(session.output, b"R");
+    // The shell cannot finish until we close the pipe, even after the hangup.
+    drop(session);
+    drop(release);
+}

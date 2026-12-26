@@ -16,6 +16,8 @@ mod files;
 mod git;
 mod language;
 mod save;
+#[cfg(unix)]
+pub mod terminal;
 mod tools;
 mod watch;
 

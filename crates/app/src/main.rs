@@ -17,6 +17,8 @@ fn main() -> ExitCode {
     let (folder, smoke) = match arguments.as_slice() {
         [] => (None, false),
         [only] if only == "--smoke" => (None, true),
+        #[cfg(unix)]
+        [role, rest @ ..] if role == "--terminal-child" => return backend::terminal::child(rest),
         // Only for our own use: this is how the interface starts its backend.
         [only] if only == "--backend" => {
             run_backend(backend::run);
