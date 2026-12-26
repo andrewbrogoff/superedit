@@ -252,12 +252,12 @@ fn other_documents_do_not_touch_it() {
     let (fake, mut screen) = compare(THEIRS, MINE);
     screen.double_click("tree:b.rs");
     fake.work(&mut screen);
-    screen.click("tab:a.rs (on disk)");
+    screen.type_text("1").click("tab:a.rs (on disk)");
     fake.write("b.rs", Some("newer"));
     fake.work(&mut screen);
-    assert_eq!(screen.texts(), [MINE, "newer"]);
-    sees(&mut screen, &["row:their line 2: TWO"]);
-    screen.click("close:b.rs");
+    assert_eq!(screen.texts(), [MINE, "1b"]);
+    sees(&mut screen, &["row:their line 2: TWO", "changed on disk:b.rs"]);
+    screen.click("close:b.rs").click("button:Discard");
     fake.work(&mut screen);
     sees(&mut screen, &["front:a.rs (on disk)", "row:their line 2: TWO"]);
 }
