@@ -168,7 +168,11 @@ fn a_cut_report_another_harness_or_contradictions_are_not_counted() {
         (good.replace("0 filtered", "1 filtered"), Some(0)),
         (good.replace("0.00s", ""), Some(0)),
         (good.replace("test one", "test fake ... ok\ntest one"), Some(0)),
-        (good.replace("... ok", "... unknown"), Some(0)),
+        // Nothing but the word itself is wrong here.
+        (
+            good.replace("... ok", "... unknown").replace("1 passed", "0 passed").replace("0 ignored", "1 ignored"),
+            Some(0),
+        ),
         (good.replace("... ok", "... ok, really"), Some(0)),
         (good.replace("test one", "test "), Some(0)),
         (good.replace("1 test\n", "2 tests\ntest one ... ok\n").replace("1 passed", "2 passed"), Some(0)),
@@ -426,6 +430,16 @@ fn a_parenthesis_in_the_source_path_is_not_the_executable() {
 }
 
 #[test]
+fn parentheses_in_the_executable_path_do_not_hide_the_target() {
+    for shown in ["/some/target (shared)/unit-123", "target (shared)/unit-123"] {
+        let header = ARTIFACT
+            .replace("/some/target/", "/some/target (shared)/")
+            .replace("one.rs (target/unit-123)", &format!("api (unix).rs ({shown})"));
+        assert!(parse(&format!("{header}{PASS}"), Some(0)).passed(), "{shown}");
+    }
+}
+
+#[test]
 fn cargo_shows_the_whole_warning() {
     let folder = empty_folder("cargo-warnings");
     fs::create_dir(folder.join("src")).unwrap();
@@ -573,6 +587,17 @@ fn non_json_from_a_macro_stays_visible() {
     let mut shown = String::new();
     let report = read(text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(shown.starts_with("{tokens here}\n") && report.passed(), "{shown}");
+}
+
+#[test]
+fn json_from_a_macro_stays_visible_among_cargo_records() {
+    let printed = "{\"progress\":1}\n{\"reason\":\"progress\"}\n";
+    let records = "{\"reason\":\"compiler-message\"}\n{\"reason\":\"build-script-executed\"}\n";
+    let text = format!("{records}{printed}{ARTIFACT}{PASS}");
+    let mut shown = String::new();
+    let report = read(text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    assert_eq!(shown, format!("{printed}     Running tests/one.rs (target/unit-123)\n{PASS}"));
+    assert!(report.passed());
 }
 
 #[test]

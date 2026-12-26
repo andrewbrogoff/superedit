@@ -6,6 +6,7 @@
 use libfuzzer_sys::arbitrary::{self, Arbitrary};
 use libfuzzer_sys::fuzz_target;
 use protocol::TerminalSize;
+use unicode_width::UnicodeWidthChar;
 
 #[allow(dead_code, reason = "the thread of the terminal uses the rest")]
 #[path = "../../crates/ui/src/terminal/screen.rs"]
@@ -52,13 +53,15 @@ fn check(screen: &mut Screen) -> Picture {
         let mut column = 0;
         for run in row {
             assert!(run.column >= column);
-            let count = run.text.chars().count();
-            // Signs without a width stand with their character alone.
-            let has_room = run.column + count <= columns && !run.is_wide;
-            assert!(has_room || count <= 9, "{run:?}");
-            column = run.column + 1;
+            let marks = run.text.chars().filter(|c| c.width() == Some(0)).count();
+            assert!(marks <= 8, "{run:?}");
+            let characters = run.text.chars().count() - marks;
+            if run.is_wide || marks != 0 {
+                assert_eq!(characters, 1, "{run:?}");
+            }
+            column = run.column + characters + usize::from(run.is_wide);
+            assert!(column <= columns, "{run:?}");
         }
-        assert!(column <= columns);
     }
     picture
 }
