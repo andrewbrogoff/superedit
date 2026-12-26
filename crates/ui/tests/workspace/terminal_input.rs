@@ -15,6 +15,8 @@ use ui::Workspace;
 
 const SYSTEMS: [OperatingSystem; 3] = [OperatingSystem::Linux, OperatingSystem::Mac, OperatingSystem::Windows];
 
+const BUSY: &str = "notice:bash did not get the text. It is busy. Paste again.";
+
 /// What some keys send, on every system, as in xterm. `the_keys_are_those_of_xterm_256color` has all those with a name.
 const KEYS: &[(&str, &str)] = &[
     ("enter", "\r"),
@@ -122,14 +124,23 @@ impl Story {
         self.fake.told(id).into_iter().filter_map(input).collect()
     }
 
+    /// Pastes, and again if the thread of the terminal got no time, as on a computer that runs other tests too.
     fn paste(&mut self, text: &str) {
+        self.paste_once(text);
+        while self.sees(BUSY) {
+            self.screen.click("button:Dismiss");
+            self.paste_once(text);
+        }
+    }
+
+    fn paste_once(&mut self, text: &str) {
         self.screen.cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
         self.screen.press_exactly(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" });
     }
 
     /// Prints something, and does not wait until the terminal has read it. That takes a few milliseconds.
     fn print_much(&mut self, id: u64, end: &str) {
-        let output = "x".repeat(200_000) + end;
+        let output = "x".repeat(20_000) + end;
         *self.printed.entry(id).or_default() += output.len() as u64;
         self.say(Event::TerminalOutput { id, bytes: output.into() });
     }
@@ -467,6 +478,26 @@ fn a_key_after_a_paste_meets_the_question() {
     story.print(id, "done"); // By now, all has happened that could.
     assert!(!story.sees("question:Paste 1 line into bash?"), "Enter was for Cancel");
     assert_eq!(story.typed(id), "echo early > before");
+}
+
+/// Without its marks, Vim would take the text for commands, also a text without a line break.
+#[test]
+fn a_terminal_that_is_too_busy_to_know_the_marks_gets_nothing() {
+    let (mut story, id) = Story::with_shell();
+    story.paste("first\nsecond");
+    // 18 kB, but reading them takes a second with a release build, and many without. The three pastes wait for 0.2 seconds each.
+    let bytes = "a\x1b[65535b".repeat(2000).into();
+    story.say(Event::TerminalOutput { id, bytes });
+    for text in ["", "dd", "first\nsecond"] {
+        if text.is_empty() {
+            story.screen.click("button:Paste"); // The answer to the question from before.
+        } else {
+            story.paste_once(text);
+        }
+        assert!(story.sees(BUSY) && !story.sees("button:Paste"), "{text:?}");
+        story.screen.click("button:Dismiss");
+    }
+    assert_eq!(story.typed(id), "");
 }
 
 /// The question would take the keyboard, and what is composed would be lost.

@@ -44,7 +44,7 @@ enum Order {
     Mode(Sender<TermMode>),
 }
 
-/// How long a paste may keep the window waiting. Only a machine that is very busy needs more than a few milliseconds.
+/// How long a paste may keep the window waiting. After that it is refused.
 const LONGEST_WAIT: Duration = Duration::from_millis(200);
 
 /// Of these, only the newest counts. Nobody holds the lock for longer than it takes to copy them.
@@ -120,8 +120,8 @@ impl Terminal {
     /// The same, once the thread has read all that has arrived until now. If a program holds back a picture that is not finished, and with it
     /// what it has asked for since, that is shown early.
     ///
-    /// This waits for the thread, which nothing else does. The backend sends at most 256 KiB ahead, so it takes only a few milliseconds.
-    /// `None` if it takes longer than anyone should wait.
+    /// This waits for the thread, which nothing else does. The backend sends at most 256 KiB ahead, so it usually takes about a millisecond.
+    /// `None` if it takes longer than anyone should wait, as after a resize or output that is slow to read on a busy machine.
     pub fn newest_mode(&self) -> Option<TermMode> {
         let (answer, mode) = channel();
         self.order(Order::Mode(answer));

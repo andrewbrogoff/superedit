@@ -42,8 +42,9 @@ impl Workspace {
         self.keep_terminal(id); // If it was about to close, the question would come too late.
         let is_composing = !self.terminals.composing.is_empty();
         let Some(tab) = self.terminals.find(id) else { return };
-        // Whether the lines would run depends on what the program has asked for last. If that is not known in time, they could.
-        let has_marks = tab.terminal.newest_mode().is_some_and(|mode| mode.contains(TermMode::BRACKETED_PASTE));
+        // What the program has asked for last. Without its marks, Vim would take the text for commands.
+        let mode = tab.terminal.newest_mode();
+        let has_marks = mode.is_some_and(|mode| mode.contains(TermMode::BRACKETED_PASTE));
         let name = tab.name.clone();
         let must_ask = !has_marks && !is_confirmed && text.contains('\r');
         let input = if has_marks { format!("\x1b[200~{text}\x1b[201~") } else { text.clone() };
@@ -52,6 +53,8 @@ impl Workspace {
             Some(if is_starting { "Its shell is still starting." } else { "No shell runs there." })
         } else if text.is_empty() {
             Some("It has only control characters.")
+        } else if mode.is_none() {
+            Some("It is busy. Paste again.")
         } else if input.len() > MOST_TERMINAL_INPUT {
             Some("It is longer than a megabyte.")
         } else if must_ask && is_composing {
