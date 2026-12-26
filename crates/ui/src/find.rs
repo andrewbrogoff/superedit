@@ -298,7 +298,7 @@ impl Workspace {
         let wanted = Arc::new(());
         let is_wanted = Arc::downgrade(&wanted);
         let found =
-            cx.background_spawn(async move { search(&text(), &query, &steps, from, || is_wanted.strong_count() > 0) });
+            cx.background_spawn(async move { search(&text(), &query, &steps, from, || is_wanted.upgrade().is_some()) });
         let task = cx.spawn(async move |workspace, cx| {
             let found = found.await;
             let _ = workspace.update(cx, |workspace, cx| workspace.search_has_ended(&editor, found, cx));
