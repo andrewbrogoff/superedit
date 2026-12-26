@@ -25,6 +25,8 @@ enum Step<'a> {
     Print(&'a [u8]),
     /// A control sequence, which random bytes hardly ever are.
     Control(u16, u8, u8),
+    /// The rows that scroll, from the first to the last, and how many are printed there. Random numbers would hardly ever fit the screen.
+    Region(u8, u8, u8),
     Resize(u16, u16, u16, u16),
     EndUpdate,
     Scroll(i16),
@@ -80,6 +82,11 @@ fn take(step: &Step, screen: &mut Screen, most: usize) {
             let control = format!("\x1b[{one};{two}{}", char::from(b'@' + letter % 64));
             control.as_bytes().chunks(most).for_each(|piece| screen.print(piece));
         }
+        Step::Region(first, last, lines) => {
+            let (first, last) = (first % 12, last % 12);
+            let lines = "\r\n".repeat(lines.into());
+            screen.print(format!("\x1b[{first};{last}r\x1b[{last}H{lines}").as_bytes());
+        }
         Step::Resize(columns, rows, width, height) => screen.resize(size(columns, rows, width, height)),
         Step::EndUpdate => screen.end_update(),
         Step::Scroll(rows) => screen.scroll(Scroll::Delta(rows.into())),
@@ -96,6 +103,8 @@ fuzz_target!(|input: ([u16; 4], Vec<Step>)| {
     let new = || Screen::new(size(columns, rows, width, height), [0x123456; 259]);
     // The third one is for selections. A program can take text away and bring it back, and only small pieces show that.
     let (mut whole, mut cut, mut selected) = (new(), new(), new());
+    // There are older rows from the beginning, or most inputs would never scroll back.
+    [&mut whole, &mut cut, &mut selected].map(|screen| screen.print("one two\r\n".repeat(20).as_bytes()));
     for step in steps.iter().take(20) {
         let text = selected.selected_text();
         take(step, &mut selected, usize::MAX);

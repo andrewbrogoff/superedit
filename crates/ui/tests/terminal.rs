@@ -84,7 +84,7 @@ impl EventListener for Plain {
 
 /// Something that a program could print.
 fn output() -> impl Strategy<Value = String> {
-    const WHOLE: &str = "a|x\x1b[3b|word |界|e\u{301}|🙂|\u{85}|\r|\n|\t|\x08|\x07|\x0e|\x0f|\x1a|\x1b|\x1b7|\x1b8|\x1bD|\x1bE|\x1bH|\x1bM|\x1bZ|\
+    const WHOLE: &str = "a|x\x1b[3b|\r\n\n\n\n\n\n|word |界|e\u{301}|🙂|\u{85}|\r|\n|\t|\x08|\x07|\x0e|\x0f|\x1a|\x1b|\x1b7|\x1b8|\x1bD|\x1bE|\x1bH|\x1bM|\x1bZ|\
         \x1bc|\x1b=|\x1b>|\x1b(0|\x1b)0|\x1b(B|\x1b#8|\x1b\\|\x1b\x07|\x1b\u{e9}|\x1b\x7f|\x1b[!p|\x1b[?2026h|\x1b[?2026l|\x1b]0;title\x07|\
         \x1b]2;other\x1b\\|\x1b]2;cut\x18|\x1b]10;?\x07|\x1b]4;3;?;200;?\x1b\\|\x1b]12;?\x07|\x1b[22;0t|\x1b[23;0t|\x1bPq#1~\x1b\\|\x1b_text\x1b\\";
     // Not `P`: there we differ on purpose, see `deleting_more_than_the_rest_of_a_row_leaves_what_is_before_the_cursor`.
@@ -93,6 +93,7 @@ fn output() -> impl Strategy<Value = String> {
         select(WHOLE.split('|').collect::<Vec<_>>()).prop_map(String::from),
         (0..30_u32, 0..30_u32, select(numbered.chars().collect::<Vec<_>>()))
             .prop_map(|(one, two, letter)| format!("\x1b[{one};{two}{letter}")),
+        (1..6, 1..6).prop_map(|(top, bottom)| format!("\x1b[{top};{bottom}r")),
         (select(vec!["", "?"]), select(vec![1, 4, 6, 7, 20, 25, 1047, 1049, 2004]), select(vec!["h", "l", "$p"]))
             .prop_map(|(mark, mode, change)| format!("\x1b[{mark}{mode}{change}")),
     ]
@@ -119,8 +120,8 @@ proptest! {
                 let cell = &term.grid()[Line(row)][Column(column)];
                 let is_wide = cell.flags.contains(Flags::WIDE_CHAR);
                 let has_both = column < 19 && term.grid()[Line(row)][Column(column + 1)].flags.contains(Flags::WIDE_CHAR_SPACER);
-                let is_blank = cell.c == '\t' || cell.flags.contains(Flags::HIDDEN) || is_wide && !has_both;
-                text.push(if is_blank { ' ' } else { cell.c });
+                let is_blank = cell.flags.contains(Flags::HIDDEN) || is_wide && !has_both;
+                text.push(if is_blank || cell.c == '\t' { ' ' } else { cell.c });
                 text.extend(cell.zerowidth().into_iter().flatten().filter(|_| !is_blank));
                 column += if is_wide && has_both { 2 } else { 1 };
             }
@@ -592,7 +593,33 @@ fn at(row: usize, column: usize) -> Place {
 }
 
 fn trimmed(text: &str) -> String {
-    text.lines().map(|line| line.trim_end_matches(' ')).collect::<Vec<_>>().join("\n").trim_end_matches('\n').into()
+    text.lines()
+        .map(|line| line.trim_end_matches([' ', '\t']))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim_end_matches('\n')
+        .into()
+}
+
+/// The line without the tabs that begin in the last cell of a row or behind it. They find no room, as in other terminals.
+fn with_kept_tabs(line: &[&str], columns: usize) -> String {
+    let (mut kept, mut column) = (String::new(), 0);
+    for character in line.concat().chars() {
+        if character == '\t' && column >= columns - 1 {
+            column %= columns;
+            continue;
+        }
+        kept.push(character);
+        column = match character {
+            '\t' => (column / 8 * 8 + 8).min(columns - 1),
+            '\u{301}' => column,
+            _ => {
+                let width = if "界🙂".contains(character) { 2 } else { 1 };
+                if column + width > columns { width } else { column + width }
+            }
+        };
+    }
+    kept
 }
 
 proptest! {
@@ -604,15 +631,27 @@ proptest! {
         second in 2..70_u16,
         rows in 1..9_u16,
     ) {
-        // A tab goes no further than to the end of a row, and a program that prints tables does not go there.
-        let has_room = |line: &Vec<&str>| line.len() * 8 < usize::from(first.min(second));
-        let lines = lines.iter().map(|line| if has_room(line) { line.concat() } else { line.concat().replace('\t', " ") });
-        let text = lines.collect::<Vec<_>>().join("\r\n");
         let mut screen = Screen::new(sized(first, rows), colours());
-        screen.print(text.as_bytes());
+        screen.print(lines.iter().map(|line| line.concat()).collect::<Vec<_>>().join("\r\n").as_bytes());
         screen.resize(sized(second, rows));
         select_all(&mut screen);
-        prop_assert_eq!(trimmed(&screen.selected_text().unwrap_or_default()), trimmed(&text.replace('\r', "")));
+        let text = lines.iter().map(|line| with_kept_tabs(line, first.into())).collect::<Vec<_>>().join("\n");
+        prop_assert_eq!(trimmed(&screen.selected_text().unwrap_or_default()), trimmed(&text));
+    }
+
+    /// Whatever a program does, the older rows that somebody reads stay in view until the program has them forgotten.
+    #[test]
+    fn older_rows_stay_in_view(outputs in vec((output(), 0..9_usize), 1..60)) {
+        let mut screen = screen_with("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8");
+        for (output, back) in outputs {
+            screen.scroll_to(back);
+            let before = screen.picture();
+            screen.print(output.as_bytes());
+            let after = screen.picture();
+            prop_assert!(after.back <= after.history);
+            let older = before.back.min(after.back).min(5);
+            prop_assert_eq!(&after.rows[..older], &before.rows[..older], "{:?}", output);
+        }
     }
 
     /// Whatever a program does, nobody copies something else than what they have selected.
@@ -621,20 +660,21 @@ proptest! {
         before in vec(output(), 1..60),
         [one, other] in [(0..5_usize, 0..20_usize), (0..5, 0..20)],
         (clicks, back) in (1..4_usize, 0..4_usize),
-        after in vec((output(), 0..12_u16), 1..20),
+        after in vec((output(), 0..12_u16, prop_oneof![Just(20), 2..30_u16]), 1..20),
     ) {
         let mut screen = screen_with(before.concat());
         screen.scroll_to(back);
         screen.select(clicks, at(one.0, one.1));
         screen.extend_selection(at(other.0, other.1));
         let text = screen.selected_text();
-        for (output, rows) in after {
+        for (output, rows, columns) in after {
             screen.print(output.as_bytes());
             if rows > 0 {
-                screen.resize(sized(20, rows));
+                screen.resize(sized(columns, rows));
             }
             let now = screen.selected_text();
             prop_assert!(now.is_none() || now == text, "{text:?} became {now:?} after {output:?}");
+            screen.picture();
         }
     }
 }
@@ -676,6 +716,31 @@ fn older_rows_stay_in_view_until_they_are_forgotten() {
     assert_eq!((screen.picture().back, screen.picture().history), (0, 0), "the program has them forgotten");
 }
 
+#[test]
+fn older_rows_stay_in_view_also_if_only_lower_ones_scroll() {
+    let mut screen = screen_with("0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7");
+    // How far back the user looks after the program has printed this.
+    let back = |screen: &mut Screen, output: &str| {
+        screen.scroll_to(1);
+        let before = rows(&screen.picture()).swap_remove(0);
+        screen.print(output.as_bytes());
+        assert_eq!(rows(&screen.picture())[0], before, "{output:?}");
+        screen.picture().back
+    };
+    for output in ["\x1b[2;5r\x1b[5;1H\n", "\x1b[5;20Hab", "\x1b[5;20Ha\t", "\x1bE", "\x1b[2S", "\x1b[4;2r\x1b[5;1H\n"]
+    {
+        assert_eq!(back(&mut screen, output), 1, "no row becomes an older one after {output:?}");
+    }
+    screen.resize(TerminalSize { cell_width: 9, ..SIZE });
+    assert_eq!(back(&mut screen, "\x1b[5;1H\n"), 1, "other letters change no rows");
+    screen.resize(sized(20, 6));
+    assert_eq!(back(&mut screen, "\x1b[6;1H\n"), 2, "another size lets all rows scroll");
+    assert_eq!(back(&mut screen, "\x1b[3;1H\x1b[M"), 1);
+    assert_eq!(back(&mut screen, "\x1b[H\x1b[M"), 2);
+    screen.print(b"\x1b[2;5r\x1bc0\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6");
+    assert_eq!(back(&mut screen, "\n"), 2, "and so does a reset");
+}
+
 /// What is selected, as the picture marks it.
 fn marked(screen: &Screen) -> Vec<(usize, String)> {
     let runs = screen.picture().rows.into_iter().enumerate();
@@ -689,8 +754,10 @@ fn a_selection_has_the_cells_of_which_it_reaches_the_middle() {
     let right = |row, column| Place { row, column, is_right: true };
     let mut select = |clicks, from, to: Option<Place>| {
         screen.select(clicks, from);
-        to.into_iter().for_each(|to| screen.extend_selection(to));
         assert!(screen.take_change());
+        if let Some(to) = to {
+            assert!(screen.extend_selection(to) && screen.take_change());
+        }
         assert_eq!(marked(&screen).is_empty(), screen.selected_text().is_none());
         (screen.selected_text(), marked(&screen))
     };
@@ -707,14 +774,17 @@ fn a_selection_has_the_cells_of_which_it_reaches_the_middle() {
     assert_eq!(select(3, at(0, 5), None).0, Some("one two-three".into()));
     assert_eq!(select(4, at(0, 5), Some(at(1, 0))).0, Some("one two-three\n名前 (a b)".into()));
     assert_eq!(select(1, at(9, 90), None), (None, vec![]), "outside is the last cell");
+    let mut screen = screen_with("a row of 20 letters!");
+    screen.select(1, at(0, 15));
+    screen.extend_selection(at(0, 20));
+    assert_eq!(screen.selected_text(), Some("ters!".into()), "beyond the right edge");
     let mut screen = screen_with("ab");
     screen.select(1, at(3, 0));
     screen.extend_selection(at(3, 9));
     assert_eq!(screen.selected_text(), None, "empty cells are no text");
-    screen.print(b"\x1b[?1049h\x1b[?1049l"); // Now nothing is selected.
-    screen.extend_selection(at(0, 0));
-    screen.extend_selection(at(0, 1));
-    assert_eq!(screen.selected_text(), Some("a".into()), "it begins where the first click is");
+    let mut screen = screen_with("ab");
+    assert!(!screen.extend_selection(at(0, 1)), "nothing has begun");
+    assert_eq!(screen.selected_text(), None);
 }
 
 #[test]
@@ -737,6 +807,7 @@ fn a_selection_stays_while_others_are_printed_and_goes_with_its_text() {
         "\x1b[2;1Htwo",
         "\x1b[L",
         "\x1b[2;1H\x1b[2L",
+        "\x1b[3;6H!\x1b[K",
     ] {
         assert!(selected(after), "{after:?}");
     }
@@ -746,13 +817,17 @@ fn a_selection_stays_while_others_are_printed_and_goes_with_its_text() {
     let mut screen = screen_with("old\r\n\n\n\n\n\n");
     screen.scroll(Scroll::Top);
     screen.select(2, at(0, 0));
-    screen.print(b"\x1b[H\x1b[L");
-    assert_eq!(screen.selected_text(), Some("old".into()), "only the rows below it move");
+    for output in ["\x1b[H\x1b[L", "\x1b[H\x1bM", "\x1b[H\x1b[T"] {
+        screen.print(output.as_bytes());
+        assert_eq!(screen.selected_text(), Some("old".into()), "only the rows below it move after {output:?}");
+    }
     screen.print("\r\n".repeat(1_000_000 / 20).as_bytes());
     assert_eq!(screen.selected_text(), None, "it is forgotten");
 
     let mut screen = screen_with("one");
     screen.select(2, at(0, 0));
+    screen.resize(sized(19, 5));
+    assert_eq!(screen.selected_text(), Some("one".into()), "another width changes nothing in this row");
     screen.print(b"\x1b[H\x1b[L");
     assert_eq!(screen.selected_text(), Some("one".into()), "it moves with its row");
     screen.print(b"\x1b[?2026h\x1b[2;1Htwo");
@@ -765,12 +840,21 @@ fn a_selection_stays_while_others_are_printed_and_goes_with_its_text() {
 fn a_tab_is_copied_as_one() {
     let copied = |output: &str| {
         let mut screen = screen_with(output);
+        screen.resize(sized(5, 5));
         select_all(&mut screen);
         screen.selected_text().map(|text| text.trim_end().to_string())
     };
     assert_eq!(copied("a\tb\t\tc").as_deref(), Some("a\tb\t\tc"));
     assert_eq!(copied("a\t  b").as_deref(), Some("a\t  b"));
+    assert_eq!(copied("a\t\u{301}b").as_deref(), Some("a\t\u{301}b"), "an accent on a tab, too");
     assert_eq!(copied("a \u{301}").as_deref(), Some("a \u{301}"), "an accent on a space can be seen");
     assert_eq!(copied("a\tb\x1b[1;4Hxy").as_deref(), Some("a\txy   b"), "something was printed over it");
+    assert_eq!(copied("a\tb\x1b[1;2Hx").as_deref(), Some("ax      b"), "and over its beginning");
+    assert_eq!(copied("a\tb\x1b[1;4H\tc").as_deref(), Some("a\t\tc"), "another begins in it");
+    assert_eq!(copied("a\tb\x1b[1;5H\x1b[2X\x1b[1;2H\tc").as_deref(), Some("a\tc"), "another in its place");
+    assert_eq!(copied("a\t\x1b[1;2Hx\r\nb").as_deref(), Some("ax\nb"), "blanks at the end");
+    assert_eq!(copied("a\t\r\n\tb\r\x1b[P").as_deref(), Some("a\t\n       b"), "its beginning is deleted");
+    assert_eq!(copied("a\tb\r\t\tc").as_deref(), Some("a\tb       c"), "it changes no letters");
+    assert_eq!(copied("\x1b[1;4Hx\r\ty").as_deref(), Some("\tx    y"), "it goes over a letter");
     assert_eq!(copied("\x1b[8msecret\x1b[0m!").as_deref(), Some("      !"), "as it can be seen");
 }

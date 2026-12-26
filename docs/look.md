@@ -197,7 +197,7 @@ Rules for all of it:
   More than a megabyte is refused as a whole, and so is any text if a busy terminal does not say within 0.2 seconds what the program has asked for. Then a question with only "Dismiss" says so, because Enter would run what stands there without the text.
   While an input method composes, or without a running shell, a line says that nothing was pasted.
 - A terminal keeps older rows, at most 10,000. The wheel, the scrollbar and the keys above show them, and new output does not move what somebody reads there. "Latest" at the lower right,
-  typing and pasting go back to the end. A program that fills the panel, such as less, has no older rows. It gets the wheel as Up and Down, and the keys above itself.
+  typing and pasting go back to the end. A program that fills the panel, such as less, has no older rows. It gets the wheel as Up and Down unless it has asked for the mouse, and the keys above itself.
 - In a terminal, a drag selects, two clicks a word, three a line, and Shift+click goes on from there. Beyond the edge, a drag scrolls. A line that is wrapped only because the panel is narrow is copied as one,
   and empty cells at the end of a row are left out. The selection stays with its text and goes when that changes. On Linux, the middle button pastes what was selected last, in any program,
   with the same question as any other paste.

@@ -164,7 +164,9 @@ impl EntityInputHandler for Workspace {
     ) {
         self.user_acted();
         self.terminals.composing = text.into();
-        self.change_front(|screen| screen.scroll(Scroll::Bottom));
+        if !text.is_empty() {
+            self.change_front(|screen| screen.scroll(Scroll::Bottom));
+        }
         cx.notify();
     }
 

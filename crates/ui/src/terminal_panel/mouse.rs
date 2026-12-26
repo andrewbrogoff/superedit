@@ -12,6 +12,7 @@ use gpui::{
     App, ClipboardItem, Context, Entity, Keystroke, Modifiers, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ScrollEvent, Task, Window, px,
 };
+use std::mem::replace;
 
 /// The left button is down.
 pub(super) struct Drag {
@@ -30,7 +31,7 @@ enum Held {
 
 impl Workspace {
     /// There is none if the last one was closed after the window was drawn, and then comes a click.
-    fn front(&self) -> Option<&Tab> {
+    pub(super) fn front(&self) -> Option<&Tab> {
         self.terminals.tabs.get(self.terminals.active)
     }
 
@@ -44,18 +45,19 @@ impl Workspace {
     pub(super) fn press_mouse_in_terminal(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (grid, pointer) = (self.terminals.grid, event.position);
         let thumb = self.front().and_then(|tab| grid.thumb(&tab.terminal.picture()));
-        let held =
-            match thumb.filter(|thumb| pointer.x >= thumb.left()) {
-                Some(thumb) if thumb.contains(&pointer) => Held::Thumb(pointer.y - thumb.top()),
-                Some(thumb) => Held::Thumb(thumb.size.height / 2.0),
-                None => {
-                    let (place, clicks, extends) = (grid.place_at(pointer), event.click_count, event.modifiers.shift);
-                    self.change_front(move |screen| {
-                        if extends { screen.extend_selection(place) } else { screen.select(clicks, place) }
-                    });
-                    Held::Text
-                }
-            };
+        let held = match thumb.filter(|thumb| pointer.x >= thumb.left()) {
+            Some(thumb) if thumb.contains(&pointer) => Held::Thumb(pointer.y - thumb.top()),
+            Some(thumb) => Held::Thumb(thumb.size.height / 2.0),
+            None => {
+                let (place, clicks, extends) = (grid.place_at(pointer), event.click_count, event.modifiers.shift);
+                self.change_front(move |screen| {
+                    if !extends || !screen.extend_selection(place) {
+                        screen.select(clicks, place);
+                    }
+                });
+                Held::Text
+            }
+        };
         let scrolling = cx.spawn(async move |workspace, cx| {
             loop {
                 cx.background_executor().timer(SCROLL_INTERVAL).await;
@@ -71,13 +73,12 @@ impl Workspace {
     /// Makes the selection or the scrollbar reach to the mouse.
     fn drag_in_terminal(&mut self, pointer: Point<Pixels>) {
         let Some(drag) = &mut self.terminals.drag else { return };
-        drag.pointer = pointer;
+        let last = replace(&mut drag.pointer, pointer);
         let (held, grid) = (drag.held, self.terminals.grid);
         match held {
-            Held::Text => {
-                let place = grid.place_at(pointer);
-                self.change_front(move |screen| screen.extend_selection(place));
-            }
+            // While the mouse is still at the same place, only the text may have moved, and nobody has selected that.
+            Held::Text if grid.place_at(last) == grid.place_at(pointer) => {}
+            Held::Text => self.select_to(pointer),
             Held::Thumb(grabbed) => {
                 let Some(picture) = self.front().map(|tab| tab.terminal.picture()) else { return };
                 let Some(thumb) = grid.thumb(&picture) else { return };
@@ -88,12 +89,19 @@ impl Workspace {
         }
     }
 
+    fn select_to(&self, pointer: Point<Pixels>) {
+        let place = self.terminals.grid.place_at(pointer);
+        self.change_front(move |screen| {
+            screen.extend_selection(place);
+        });
+    }
+
     fn scroll_while_selecting(&mut self) {
         let Some(Drag { held: Held::Text, pointer, .. }) = self.terminals.drag else { return };
         let beyond = beyond(pointer, self.terminals.grid.area).y;
         if beyond != px(0.0) {
             self.scroll_terminal(-(beyond / drawing::ROW));
-            self.drag_in_terminal(pointer);
+            self.select_to(pointer);
         }
     }
 
@@ -113,8 +121,11 @@ impl Workspace {
         let rows = event.delta.pixel_delta(drawing::ROW).y / drawing::ROW;
         let Some(tab) = self.front() else { return };
         let (id, mode) = (tab.id, tab.terminal.mode());
-        // On the second screen there are no older rows, so programs such as less scroll by themselves.
-        if !mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) || !tab.takes_input() {
+        // On the second screen there are no older rows, so programs such as less scroll by themselves. But if one asks for the mouse, arrows are keys to it.
+        let wants_arrows = mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+            && !mode.intersects(TermMode::MOUSE_MODE)
+            && tab.takes_input();
+        if !wants_arrows {
             return self.scroll_terminal(rows);
         }
         let whole = self.whole_rows(rows);

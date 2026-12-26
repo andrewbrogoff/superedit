@@ -176,6 +176,7 @@ impl Workspace {
 
     fn hide_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminals.is_shown = false;
+        self.terminals.drag = None;
         self.focus_document(window, cx);
         cx.notify();
     }
@@ -354,7 +355,7 @@ impl Workspace {
                 cx.listener(|workspace, _, _, _| workspace.change_front(|screen| screen.scroll(Scroll::Bottom))),
             );
             // A press on it is none on the text below it.
-            div().occlude().absolute().right(px(18.0)).bottom_2().font(window_font(cx)).child(latest)
+            div().block_mouse_except_scroll().absolute().right(px(18.0)).bottom_2().font(window_font(cx)).child(latest)
         });
         let screen = div()
             .id("terminal")
