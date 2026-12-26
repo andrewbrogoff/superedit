@@ -33,19 +33,24 @@ const LEAST_ABOVE: Pixels = px(192.0);
 /// What the bar that finds text leaves for the text itself.
 pub(crate) const LEAST_TEXT_HEIGHT: Pixels = px(50.0);
 
-/// What a folder needs beside the name of its file. Less room shows a dot or two of it, which say nothing.
+/// What a long folder needs beside the name of its file. Less room shows a dot or two of it, which say nothing.
 const LEAST_FOLDER: Pixels = px(40.0);
 
 /// The name of a file with its folder behind it, for one line of a list. The folder is fainter. It is drawn only if a useful part
-/// of it fits: beside a long name it goes to a second line, which is cut off. `inside` is the path below the opened folder.
+/// of it fits, or all of a short one: beside a long name it goes to a second line, which is cut off. `inside` is the path below
+/// the opened folder.
 pub(crate) fn name_before_folder(inside: &str, cx: &App) -> Div {
     const LINE: Pixels = px(20.0);
     let folder = Path::new(inside).parent().map_or(String::new(), |folder| folder.display().to_string());
     let name = div().debug_selector(|| format!("name of:{inside}")).min_w_0().truncate();
-    let behind = div().debug_selector(|| format!("folder of:{inside}")).flex_1().min_w(LEAST_FOLDER).truncate();
+    // Never seen. It is as wide as the folder, up to the least width, and what holds it cannot get narrower than that. The folder
+    // that is seen lies over it, so that its own width does not count.
+    let least = div().max_w(LEAST_FOLDER).h_0().overflow_hidden().invisible().whitespace_nowrap();
+    let shown = div().debug_selector(|| format!("folder of:{inside}")).absolute().top_0().left_0().w_full().truncate();
+    let behind = div().flex_1().relative().text_color(rgb(theme(cx).faint_text));
+    let behind = behind.child(least.child(with_keycaps(folder.clone()))).child(shown.child(with_keycaps(folder)));
     let line = div().flex_1().min_w_0().h(LINE).line_height(LINE).overflow_hidden().flex().flex_wrap().gap_x_2();
-    line.child(name.child(with_keycaps(name_of(Some(inside)).to_owned())))
-        .child(behind.text_color(rgb(theme(cx).faint_text)).child(with_keycaps(folder)))
+    line.child(name.child(with_keycaps(name_of(Some(inside)).to_owned()))).child(behind)
 }
 
 /// What the user drags to make the panel wider or narrower.

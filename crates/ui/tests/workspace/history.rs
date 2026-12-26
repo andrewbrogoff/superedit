@@ -689,7 +689,7 @@ fn a_file_that_comes_back_late_does_not_take_the_keyboard() {
 #[test]
 fn a_folder_stands_behind_the_name_of_its_file_if_there_is_room() {
     let (fake, mut screen) = with_deleted();
-    let names: Vec<String> = (1..=10).map(|length| format!("deep/{}", "n".repeat(2 * length))).collect();
+    let names: Vec<String> = (1..=10).map(|length| format!("a_folder_far_below/{}", "n".repeat(2 * length))).collect();
     for name in &names {
         fake.state().history.insert(path(name), vec![(now() - 30, "text\n".into())]);
     }

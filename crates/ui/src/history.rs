@@ -642,7 +642,7 @@ impl Workspace {
             let went = div().flex_none().px_1().text_color(faint).child(when.clone());
             vec![name_before_folder(inside, cx), went]
         });
-        let shown = || vec![div().flex_1().min_w_0().truncate().child(when.clone())];
+        let age = || vec![div().flex_1().min_w_0().truncate().child(when.clone())];
         let (pressed, clicked) = (key.clone(), key.clone());
         // The key names the line, so that a click counts only for the version that was under the mouse when the button went down.
         let row = choosable(div().id(ElementId::Name(key.clone().into())), is_chosen, cx)
@@ -660,7 +660,7 @@ impl Workspace {
             .border_color(transparent_black())
             .cursor_pointer()
             .when(has_keyboard, |row| row.border_color(rgb(theme(cx).accent)))
-            .children(place.unwrap_or_else(shown))
+            .children(place.unwrap_or_else(age))
             .when_some(gone, |row, inside| row.tooltip(move |_, cx| tooltip(inside.clone(), cx)))
             .on_mouse_down(
                 MouseButton::Left,
