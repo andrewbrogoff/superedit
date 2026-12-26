@@ -53,6 +53,8 @@ We do not build ahead: no crates, message fields, empty columns or general frame
 
 The rows before "Environments" can be built side by side. Environments come before tests. The tools for agents use "Code" and `superedit file:12`.
 The terminal is the largest risk, above all on Windows. So a small trial of it is the first thing we do, and the terminal itself the last.
+Before the window offers a terminal on Windows, Ctrl+C must interrupt a running program even when superedit was started from Git Bash.
+At present the terminal can inherit a setting from Bash that makes programs ignore Ctrl+C.
 Two agents in two copies of one repository, with different versions of the same file, are the test for the tools: each gets answers about its own copy.
 
 ## Phase 2, second half: up to the public release
