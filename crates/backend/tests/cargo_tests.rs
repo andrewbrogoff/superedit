@@ -315,3 +315,34 @@ fn an_oversized_report_cannot_pass_even_with_a_good_summary() {
     text.push('\n');
     assert!(!parse(&text, Some(0)).passed());
 }
+
+#[test]
+fn warnings_about_slow_tests_are_not_results() {
+    let text = format!(
+        "{ARTIFACT}running 3 tests
+test quick ... ok
+test slow has been running for over 60 seconds
+test other has been running for over 60 seconds
+test other ... ok
+test slow - should panic ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 61.00s
+"
+    );
+    let mut shown = String::new();
+    let report = read(text.as_bytes(), |line| shown += line).finish(Some(0));
+    assert!(report.passed(), "{report:?}");
+    assert!(shown.contains("test slow has been running for over 60 seconds\n"));
+    let names: Vec<_> = report.results.iter().map(|case| case.name.as_str()).collect();
+    assert_eq!(names, ["quick", "other", "slow"]);
+
+    for mode in ["compile", "compile fail"] {
+        let documentation = text.replace("should panic", mode);
+        assert!(parse(&documentation, Some(0)).passed());
+    }
+
+    for warning in ["unknown", "quick", "other"] {
+        let wrong = text.replace("slow has", &format!("{warning} has"));
+        assert!(!parse(&wrong, Some(0)).complete);
+    }
+}

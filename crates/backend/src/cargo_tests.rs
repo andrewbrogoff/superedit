@@ -281,9 +281,23 @@ impl Target {
         let mut passed = 0;
         let mut ignored = 0;
         let mut failures = HashMap::new();
+        let mut slow = HashSet::new();
         for _ in 0..count {
-            let (name, state) = lines.next()?.strip_prefix("test ")?.split_once(" ... ")?;
-            let name = name.strip_suffix(" - should panic").unwrap_or(name);
+            let (name, state) = loop {
+                let line = lines.next()?.strip_prefix("test ")?;
+                if let Some(result) = line.split_once(" ... ") {
+                    break result;
+                }
+                if !slow.insert(line.strip_suffix(" has been running for over 60 seconds")?) {
+                    return None;
+                }
+            };
+            // Warnings and failure headings omit the mode printed on the result line.
+            let name = match name.rsplit_once(" - ") {
+                Some((name, "should panic" | "compile" | "compile fail")) => name,
+                _ => name,
+            };
+            slow.remove(name);
             if name.is_empty() || !names.insert(name) || results.len() == 50_000 || self.group.len() > 256 {
                 return None;
             }
@@ -310,6 +324,9 @@ impl Target {
                 message: state.strip_prefix("ignored, ").unwrap_or_default().into(),
                 place: None,
             });
+        }
+        if !slow.is_empty() {
+            return None;
         }
         let failed = failures.len();
         let status = if failed == 0 {
