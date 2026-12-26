@@ -13,7 +13,7 @@ use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Window};
 use protocol::{Stamp, TestOutcome, TestRunner, TestScope};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -36,8 +36,9 @@ pub(crate) const NAMELESS: &str = "This test cannot run alone.";
 
 pub(crate) const REPLACED: &str = "A later one with the same name replaces this test, so Python never runs it.";
 
-/// What tests and other tools write for themselves in a project of Python. pytest-cov writes the last five.
-const NOT_OURS: [&str; 10] = [
+/// What tests and other tools write for themselves. The first is in each folder of that kind, and pytest-cov writes the last five.
+const NOT_OURS: [&str; 11] = [
+    "CACHEDIR.TAG",
     "__pycache__",
     ".pytest_cache",
     ".hypothesis",
@@ -57,6 +58,7 @@ pub(crate) struct TestRun {
     pub runner: TestRunner,
     /// What was asked for, and its name for the user.
     pub scope: TestScope,
+    pub rust: HashMap<String, Vec<protocol::RustTest>>,
     pub what: String,
     pub started: Instant,
     /// The unsaved files that the user did not want to save for this run.
@@ -73,7 +75,7 @@ pub(crate) struct TestRun {
     pub files: Started,
     /// Why the result says nothing about the project as it is now.
     outdated: Option<String>,
-    /// What was directly in the open folder at the start.
+    /// What was directly in the open folder at the start, and all files that were seen since.
     names: BTreeSet<String>,
     /// The files of the project whose text is another one than the tests have read, or may be.
     pub changed: HashSet<String>,
@@ -91,7 +93,8 @@ impl TestRun {
         } else if results.is_whole() {
             parts.push("no tests found".into());
         }
-        if matches!(self.scope, TestScope::Named { .. })
+        let is_part = self.runner == TestRunner::Cargo && self.scope != TestScope::All;
+        if (is_part || matches!(self.scope, TestScope::Named { .. }))
             && results.is_whole()
             && results.count() == results.count_with(TestOutcome::NoTests)
         {
@@ -144,6 +147,7 @@ impl TestRun {
         let TestScope::Named { path, name } = test else { return None };
         let had_all_to_run = match &self.scope {
             TestScope::All | TestScope::File(_) => true,
+            TestScope::Cargo { .. } | TestScope::CargoTarget(_) => false,
             TestScope::Named { name: asked, .. } => {
                 let rest = name.strip_prefix(asked.as_str());
                 rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(self.results.separator))
@@ -173,8 +177,17 @@ impl TestRun {
 
     /// What the user has to know about the result. There is little room, so the most important one comes first.
     pub fn notes(&self) -> Vec<String> {
+        let cargo = (self.runner == TestRunner::Cargo && self.scope != TestScope::All).then(|| {
+            if self.exit == Some(101) && self.results.is_whole() && !self.results.has_failures() {
+                "A test in another package failed. See the output of all the tests.".into()
+            } else if matches!(self.scope, TestScope::CargoTarget(_)) {
+                "Matching targets in other packages run too. Only the chosen target counts.".into()
+            } else {
+                "Tests with the same names in other packages run too. Only the chosen target counts.".into()
+            }
+        });
         if self.command.is_none() {
-            return Vec::new();
+            return cargo.into_iter().collect();
         }
         let outdated = self.outdated.as_ref().map(|why| format!("Out of date: {why}"));
         let left_out = (!self.left_out.is_empty())
@@ -191,15 +204,16 @@ impl TestRun {
         };
         let cut_off = self.is_cut_off.then(|| cut_off.into());
         let others = self.others().filter(|_| !self.how.is_empty()).map(String::from);
-        [outdated, cut_off, others, left_out, uncounted].into_iter().flatten().collect()
+        [outdated, cut_off, others, left_out, uncounted, cargo].into_iter().flatten().collect()
     }
 
     /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended. It remembers that Cargo has made
     /// its lock file, because that is ignored only once.
     fn may_ignore(&mut self, path: &Path, stamp: Option<Stamp>, is_over: bool) -> bool {
         let name = path.to_string_lossy();
-        // Cargo and pytest give a new folder another name first, so that is gone when we hear of it.
-        let was_never_there = stamp.is_none() && path.components().count() == 1 && !self.names.contains(&*name);
+        // Cargo and pytest give a new folder another name first. It is mostly gone when we hear of it, or of a file in it.
+        let is_known = path.iter().next().and_then(OsStr::to_str).is_some_and(|top| self.names.contains(top));
+        let was_never_there = stamp.is_none() && !is_known;
         // Cargo makes this one if there is none. Whoever changes it after that is somebody else.
         let is_from_cargo = !is_over
             && self.runner == TestRunner::Cargo
@@ -208,8 +222,14 @@ impl TestRun {
         // A save of ours makes one of these for a moment.
         let is_temporary = name.contains(".superedit-");
         // Tests in several processes write `.coverage.` and a number.
-        let is_written_by_tools = |name| NOT_OURS.contains(&name) || name.starts_with(".coverage.");
+        let is_written_by_tools = |name: &str| {
+            NOT_OURS.contains(&name) || name.starts_with(".coverage.") || name.starts_with("pytest-cache-files-")
+        };
         let is_not_ours = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools);
+        // The tests may have read what was made while the files were being saved.
+        if stamp.is_some() {
+            self.names.insert(name.to_string());
+        }
         was_never_there || is_from_cargo || is_temporary || is_not_ours
     }
 }
@@ -326,6 +346,7 @@ impl Workspace {
             workspace.debugger.tests = Some(TestRun {
                 runner,
                 scope,
+                rust: HashMap::new(),
                 what,
                 started,
                 left_out,
@@ -349,6 +370,14 @@ impl Workspace {
             TestScope::All => "All tests".into(),
             TestScope::File(path) => self.path_inside(path),
             TestScope::Named { name, .. } => name.clone(),
+            TestScope::CargoTarget(group) => group.clone(),
+            TestScope::Cargo { group, names } => {
+                if names.len() == 1 {
+                    names[0].clone()
+                } else {
+                    group.clone()
+                }
+            }
         }
     }
 
@@ -357,6 +386,7 @@ impl Workspace {
         if !self.debugger.is_testing {
             return;
         }
+        self.match_rust_tests(None, cx);
         if self.tools.has_stopped(FILE_WATCHER) {
             self.watcher_has_stopped(cx);
         }
@@ -397,7 +427,8 @@ impl Workspace {
 
     /// The result says nothing any more about the project as it is now, if there are tests that were started.
     pub(crate) fn tests_are_outdated(&mut self, why: &str, cx: &mut Context<Self>) {
-        let was_sent = self.debugger.was_sent();
+        // They can end before the answer to their start is here. If they never started, nobody sees this.
+        let was_sent = self.debugger.was_sent() || !self.debugger.is_active();
         if let Some(tests) = &mut self.debugger.tests
             && tests.outdated.is_none()
             && (was_sent || tests.command.is_some())

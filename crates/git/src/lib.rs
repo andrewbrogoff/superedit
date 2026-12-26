@@ -19,7 +19,7 @@ pub use history::History;
 use patch::{Patch, RawHunk, Span, select_hunks};
 use protocol::{
     ChangeKind, Event, Failure, FileStatus, GitRequest, Hunk, HunkLine, LineChange, LineKind, MOST_SHOWN_LINES,
-    Response, Side, Stamp,
+    RealPlace, Response, Side, Stamp,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{ErrorKind, Write};
@@ -273,7 +273,8 @@ impl Repo {
             return nothing;
         }
         // For the editor, a carriage return alone ends a line too. For Git it does not, so its numbers would name other lines.
-        let text = fs::read(path).map_err(failed)?;
+        let place = RealPlace::of(Path::new(path)).map_err(failed)?;
+        let text = fs::read(&place.path).map_err(failed)?;
         if text.split(|byte| *byte == b'\r').skip(1).any(|rest| !rest.starts_with(b"\n")) {
             return nothing;
         }
@@ -290,10 +291,13 @@ impl Repo {
             LineChange { start: hunk.new.start.saturating_sub(u32::from(added > 0)), added, removed }
         };
         // An agent may have written the file while Git read it. Then nobody knows which text the lines belong to.
-        if fs::read(path).map_err(failed)? != text {
+        if fs::read(&place.path).map_err(failed)? != text {
             return Err(Failure::Stale);
         }
-        Ok(Response::ChangedLines { stamp: Some(Stamp::of(&text)), changes: patch.hunks.iter().map(change).collect() })
+        Ok(Response::ChangedLines {
+            stamp: Some(Stamp::of_file(&place, &text)),
+            changes: patch.hunks.iter().map(change).collect(),
+        })
     }
 
     /// Runs `git diff` for one file.

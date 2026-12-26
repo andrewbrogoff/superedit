@@ -116,6 +116,8 @@ fn this_program(role: &str, home: &Path, name: &str) -> Command {
         .arg(role)
         .env_clear()
         .envs(coverage)
+        // The zsh of Ubuntu can ask something at its start, for example on GitHub's computers. The answer would be the first typed key.
+        .env("skip_global_compinit", "1")
         .env("HOME", home)
         .env("XDG_RUNTIME_DIR", empty_folder(&format!("{name}.run")));
     program
@@ -205,16 +207,23 @@ impl Window {
         }
     }
 
-    /// Types one line into a real shell, and returns how the shell ended. fish asks the terminal what it can do before it reads a
-    /// line, and waits ten seconds if nobody answers.
+    /// Types one line into a real shell, and returns how the shell ended. It waits until the shell reads keys, because a key that comes
+    /// while a shell prepares the terminal for that can be lost. Shells then turn on `?2004`, which marks pasted text, and only the old
+    /// bash of macOS does not. fish asks the terminal what it can do before it reads a line, and waits ten seconds if nobody answers.
     #[cfg(unix)]
     fn type_line(&mut self, line: &str) -> (Option<i32>, String) {
         let id = self.begin().0;
         self.started(id);
-        self.tell(id, TerminalAction::Input(format!("{line}\n").into()));
+        let mut line = Some(format!("{line}\n"));
         while self.shells[&id].end.is_none() {
             self.receive();
             self.confirm(id);
+            let output = &self.shells[&id].output;
+            if (output.windows(8).any(|part| part == b"\x1b[?2004h") || output.ends_with(b"$ "))
+                && let Some(line) = line.take()
+            {
+                self.tell(id, TerminalAction::Input(line.into()));
+            }
             let output = &mut self.shells.get_mut(&id).unwrap().output;
             if output.windows(4).any(|part| part == b"\x1b[0c") {
                 output.clear();
@@ -660,7 +669,7 @@ fn environment() {
     fs::create_dir(window.home(".config")).unwrap();
     fs::create_dir(window.home(".config/superedit")).unwrap();
     let tools = window.home(".config/superedit/tools.json");
-    fs::write(&tools, format!("{{\"zig\": [\"{}\"]}}", zig.display())).unwrap();
+    fs::write(&tools, serde_json::json!({ "zig": [zig] }).to_string()).unwrap();
     let rest = format!("{}:/usr/bin:/bin", window.home("bin").display());
     let show = |window: &mut Window| {
         let id = window.start(
@@ -681,7 +690,7 @@ fn environment() {
     assert_eq!(show(&mut window), (format!("<none><{venv}><>\n{bin}/python\n{own}/zig\n{bin}:{own}:{rest}\n"), None));
     // The user's Zig can lie in the folder of the project's Python. That folder stands first once.
     install(&place.join("bin/zig"), "");
-    fs::write(&tools, format!("{{\"zig\": [\"{bin}/zig\"]}}")).unwrap();
+    fs::write(&tools, serde_json::json!({ "zig": [place.join("bin/zig")] }).to_string()).unwrap();
     assert_eq!(show(&mut window), (format!("<none><{venv}><>\n{bin}/python\n{bin}/zig\n{bin}:{rest}\n"), None));
 
     // What the user chose for the folder comes before both.
@@ -740,7 +749,7 @@ fn own_settings() {
         // A project with a Zig alone. Our lines leave no failure behind, which many prompts would show.
         let (zig, tools) = (window.home("zig/zig"), window.home(".config/superedit/tools.json"));
         install(&zig, "");
-        install(&tools, &format!("{{\"zig\": [\"{}\"]}}", zig.display()));
+        install(&tools, &serde_json::json!({ "zig": [zig] }).to_string());
         let status = if shell == "fish" { "$status" } else { "$?" };
         assert_eq!(window.type_line(&format!("echo {status} > out; command -v zig >> out; exit 7")), ended(7));
         assert_eq!(

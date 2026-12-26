@@ -22,6 +22,7 @@ use crate::find::Find;
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
+use crate::history::History;
 use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
 use crate::notice::show_questions;
 use crate::output::Output;
@@ -30,6 +31,7 @@ use crate::place::Place;
 use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::rename::LastRename;
+use crate::search::SearchPanel;
 use crate::staging::Difference;
 use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
@@ -77,6 +79,7 @@ pub struct Workspace {
     pub(crate) problems: Problems,
     pub(crate) git: Git,
     pub(crate) changes: Changes,
+    pub(crate) history: History,
     pub(crate) commit: Commit,
     /// Shown instead of the problems, as long as it is there.
     pub(crate) output: Option<Output>,
@@ -86,6 +89,7 @@ pub struct Workspace {
     pub(crate) paused: Paused,
     pub(crate) debug_panel: DebugPanel,
     pub(crate) test_panel: TestPanel,
+    pub(crate) search_panel: SearchPanel,
     pub(crate) terminals: TerminalPanel,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
@@ -126,6 +130,7 @@ pub struct Workspace {
     pub(crate) tools: Tools,
     /// Sends the newest texts to the backend after a short pause.
     sync: Task<()>,
+    listening: Task<()>,
     /// The tabs to close as soon as they are saved.
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
@@ -204,6 +209,7 @@ impl Workspace {
             problems: Problems::new(cx),
             git: Git::default(),
             changes: Changes::new(cx),
+            history: History::new(cx),
             commit: Commit::new("", cx),
             output: None,
             closed_breakpoints: BTreeMap::new(),
@@ -211,6 +217,7 @@ impl Workspace {
             paused: Paused::new(),
             debug_panel: DebugPanel::new(cx),
             test_panel: TestPanel::new(cx),
+            search_panel: SearchPanel::new(cx),
             terminals: TerminalPanel::new(cx),
             lower_height,
             editors: Vec::new(),
@@ -235,6 +242,7 @@ impl Workspace {
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
+            listening: Task::ready(()),
             closing: Vec::new(),
             quitting: false,
         }
@@ -261,6 +269,16 @@ impl Workspace {
 
     /// Opens a folder, given by its absolute path, as an earlier window left it, also with the text that was not saved there.
     pub fn open_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_at(folder, None, window, cx);
+    }
+
+    pub(crate) fn open_at(
+        &mut self,
+        folder: &Path,
+        file: Option<crate::running::OpenFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show_folder(folder, window, cx);
         if self.store.is_none() {
             return;
@@ -269,6 +287,7 @@ impl Workspace {
         if self.trusted.is_none() {
             self.ask_for_trust(window, cx);
         }
+        self.listening = self.listen(file, window, cx);
     }
 
     /// Opens a folder with nothing but unsaved text, and without asking whether the user trusts it.
@@ -363,7 +382,7 @@ impl Workspace {
     /// [`Self::is_waiting`].
     pub(crate) fn open_file(&mut self, path: String, place: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
         if self.reserved(&path) || self.is_moving(&path) && self.position(&path, cx).is_none() {
-            return self.tell("Wait for the rename to finish.".into(), cx);
+            return self.tell(self.wait_for_move(), cx);
         }
         self.place.stop_waiting_for(&path);
         self.wanted = Some((path.clone(), place));
@@ -388,7 +407,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (text, stamp, is_whole) = match result {
-            Ok(Response::File { text, stamp }) => (text, stamp, true),
+            Ok(Response::File { text, stamp, .. }) => (text, stamp, true),
             Ok(Response::Start { text, stamp }) => (text, stamp, false),
             Err(failure) => {
                 self.forget_recent(&path);
@@ -400,6 +419,15 @@ impl Workspace {
         if self.position(&path, cx).is_none() {
             self.add_file(path.clone(), &text, stamp, is_whole, window, cx);
             self.sync_now(cx);
+            if path.ends_with(".rs")
+                && self
+                    .debugger
+                    .tests
+                    .as_ref()
+                    .is_some_and(|run| run.command.is_some() && run.runner == protocol::TestRunner::Cargo)
+            {
+                self.match_rust_tests(Some(&path), cx);
+            }
         }
         if let Some((_, place)) = self.wanted.take_if(|(wanted, _)| *wanted == path) {
             self.open_file(path, place, window, cx);
@@ -447,7 +475,7 @@ impl Workspace {
     }
 
     /// Adds a tab, and leaves the front and the keyboard as they are. Only the first tab is in front at once.
-    fn add_behind(
+    pub(crate) fn add_behind(
         &mut self,
         document: Document,
         language: Option<Language>,
@@ -462,6 +490,7 @@ impl Workspace {
             workspace.keep_way_back(editor.read(cx), &change.edits);
             workspace.look_for_return(&editor, cx);
             workspace.look_at_edit(&editor, cx);
+            workspace.search_saw_edit(&editor, cx);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
@@ -783,7 +812,7 @@ impl Workspace {
                     Some(path) if editor.read(cx).document.path() == Some(&path) => workspace.save(&editor, window, cx),
                     Some(path) if workspace.reserved(&path) || workspace.is_moving(&path) => {
                         workspace.stop_closing();
-                        workspace.tell("Wait for the rename to finish.".into(), cx);
+                        workspace.tell(workspace.wait_for_move(), cx);
                     }
                     Some(path) if workspace.position(&path, cx).is_some() => {
                         workspace.stop_closing();
@@ -880,6 +909,7 @@ impl Workspace {
         self.environment_file_changed(path, cx);
         self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
         self.look_at_closed(path, cx);
+        self.search_saw_change(path, cx);
         for editor in self.editors.clone() {
             let document = &editor.read(cx).document;
             let Some(own) = document.path() else { continue };
@@ -967,7 +997,7 @@ impl Workspace {
     ///
     /// This can happen long after the user has asked for it, when a save has ended. So the keyboard moves only if it was in the tab.
     /// Then it moves at once, because the next key can come before the next drawing.
-    fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.editors.iter().position(|open| open == editor) else { return };
         self.leave_file(editor, window, cx);
         self.editors.remove(index);
@@ -977,6 +1007,9 @@ impl Workspace {
         let had_keyboard =
             [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         self.keep_breakpoints(editor, cx);
+        if editor.read(cx).document.is_unsaved() {
+            self.search_saw_edit(editor, cx); // The list may have lines of this text, which nobody has any more.
+        }
         editor.update(cx, |editor, _| editor.document.discard());
         if index < self.active || self.active == self.editors.len() {
             self.active = self.active.saturating_sub(1);

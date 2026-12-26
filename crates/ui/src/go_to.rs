@@ -11,6 +11,7 @@ use crate::find::with_commas;
 use crate::fit::best;
 use crate::keys::{GoToFile, GoToLine, ShiftTwice};
 use crate::picker::{Picked, Picker, Row};
+use crate::search::not_read;
 use crate::tree::is_temporary;
 use crate::workspace::{Goal, Workspace};
 use gpui::{Context, Entity, FocusHandle, Task, Window, prelude::*};
@@ -33,6 +34,8 @@ pub(crate) struct Files {
     listed: Option<Vec<Arc<Vec<String>>>>,
     /// Whether the folder has more than that.
     more: bool,
+    /// How many folders were not read.
+    left_out: u32,
     /// The number of the request for the next list, and what has come of it.
     coming: Option<(u64, Vec<Arc<Vec<String>>>)>,
     /// Whether the box was opened before the first list was complete. A file that was made meanwhile can be missing there.
@@ -96,7 +99,9 @@ impl Workspace {
     ) {
         let Some((_, parts)) = self.files.coming.take_if(|(newest, _)| *newest == id) else { return };
         match result {
-            Ok(Response::Paths { more }) => (self.files.listed, self.files.more) = (Some(parts), more),
+            Ok(Response::Paths { more, left_out }) => {
+                (self.files.listed, self.files.more, self.files.left_out) = (Some(parts), more, left_out);
+            }
             Err(failure) => self.files.problem = Some(format!("The files cannot be listed: {}", explain(failure))),
             Ok(_) => {}
         }
@@ -256,8 +261,11 @@ impl Workspace {
         };
         let count = || listed.iter().map(|part| part.len()).sum::<usize>();
         let limit = || format!("Only the first {} files of this folder are listed.", with_commas(count()));
-        let nothing = || "No file fits. Those that Git ignores are not listed.".into();
-        files.problem.clone().or_else(|| files.more.then(limit)).or_else(|| (!has_found).then(nothing))
+        let nothing = || (!has_found).then(|| "No file fits. Those that Git ignores are not listed.".to_string());
+        let unread = || (files.left_out > 0).then(|| format!("{}.", not_read(files.left_out)));
+        // Nothing may fit because the file is in a folder that was not read, so both are said.
+        let rest = || Some(nothing().into_iter().chain(unread()).collect::<Vec<_>>().join(" "));
+        files.problem.clone().or_else(|| files.more.then(limit)).or_else(rest).filter(|news| !news.is_empty())
     }
 
     /// Goes to the chosen file or the typed line.

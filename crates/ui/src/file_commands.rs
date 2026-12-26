@@ -1,4 +1,4 @@
-//! Naming files from the tree. The window keeps editing while the backend changes a name.
+//! Naming files from the tree, and moving them to the trash. The window keeps editing while the backend does it.
 
 use crate::backend::Asked;
 use crate::button::floating;
@@ -8,12 +8,13 @@ use crate::keys::{self, LeavePanel, OpenSelected, shortcut};
 use crate::popup::list_row;
 use crate::test_signs::tool_for;
 use crate::theme::theme;
-use crate::workspace::Workspace;
+use crate::workspace::{LONG_SAVE, Workspace};
 use gpui::{
     ClipboardItem, Context, Div, Entity, Focusable, MouseButton, Stateful, Window, anchored, div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Request, Response, TestScope};
 use std::path::{Component, Path};
+use std::time::Instant;
 use text::Selection;
 
 pub(crate) struct Input {
@@ -23,12 +24,15 @@ pub(crate) struct Input {
     folder: bool,
 }
 
+/// A rename or a move to the trash. There is only one at a time.
 pub(crate) struct Moving {
     from: String,
-    to: String,
-    input: Input,
+    /// The new path and the field it was typed into, or `None` for the trash.
+    to: Option<(String, Input)>,
     acts: u64,
+    since: Instant,
     request: Option<u64>,
+    /// What is moved. For the trash, it is known before the request, and for a rename only after it.
     identity: Option<String>,
 }
 
@@ -39,6 +43,7 @@ impl Workspace {
             ("New file", shortcut(&keys::NewFile, cx)),
             ("New folder", "End with /".into()),
             ("Rename", shortcut(&keys::Rename, cx)),
+            ("Move to trash", shortcut(&keys::MoveToTrash, cx)),
             ("Copy path", shortcut(&keys::CopyPath, cx)),
             ("Copy relative path", shortcut(&keys::CopyRelativePath, cx)),
         ];
@@ -63,6 +68,7 @@ impl Workspace {
                             let runner = tool.expect("only then this is offered");
                             workspace.run_tests(runner, TestScope::File(target.clone()), window, cx);
                         }
+                        "Move to trash" => workspace.ask_to_trash(window, cx),
                         _ => workspace.copy_path(label == "Copy relative path", window, cx),
                     }
                 }),
@@ -166,7 +172,13 @@ impl Workspace {
                         .child(input.field.clone())
                         .when(empty, |field| {
                             field.child(
-                                div().absolute().top_0().left_1().text_color(rgb(theme(cx).faint_text)).child(hint),
+                                div()
+                                    .debug_selector(|| format!("hint:{hint}"))
+                                    .absolute()
+                                    .top_0()
+                                    .left_1()
+                                    .text_color(rgb(theme(cx).faint_text))
+                                    .child(hint),
                             )
                         }),
                 ),
@@ -216,11 +228,8 @@ impl Workspace {
         }
         let path = path.to_str().unwrap().to_owned();
         if input.from.as_ref() != Some(&path) {
-            if self.backend.outbox.is_none() {
-                return self.tell("Restart the backend first.".into(), cx);
-            }
-            if self.tree.moving.is_some() || self.renaming.is_some() {
-                return self.tell("Wait for the last rename to finish.".into(), cx);
+            if let Some(reason) = self.why_not_move() {
+                return self.tell(reason, cx);
             }
             if self.backend.is_opening_inside(&path) {
                 return self.tell(format!("{path} is being opened in another tab"), cx);
@@ -235,9 +244,7 @@ impl Workspace {
             }
             let input = self.tree.input.take().unwrap();
             if let Some(from) = input.from.clone() {
-                self.tree.moving =
-                    Some(Moving { from, to: path, input, acts: self.acts, request: None, identity: None });
-                self.try_move(cx);
+                self.start_move(from, Some((path, input)), None, cx);
             } else {
                 let folder = input.folder || text.ends_with(std::path::is_separator);
                 let asked = Asked::Create { path: path.clone(), folder, acts: self.acts, input };
@@ -249,17 +256,160 @@ impl Workspace {
     }
 }
 
-impl Moving {
-    fn destination(&self, path: &str) -> Option<String> {
-        let rest = Path::new(path).strip_prefix(&self.from).ok()?;
-        if rest.as_os_str().is_empty() {
-            return Some(self.to.clone());
+/// Where a path leads once `from` has become `to`, if it is in there.
+fn destination(path: &str, from: &str, to: &str) -> Option<String> {
+    let rest = Path::new(path).strip_prefix(from).ok()?;
+    if rest.as_os_str().is_empty() {
+        return Some(to.into());
+    }
+    Some(Path::new(to).join(rest).to_str().unwrap().into())
+}
+
+/// Moving to the trash.
+impl Workspace {
+    pub(crate) fn ask_to_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((path, _)) = self.tree.selected() else { return };
+        let path = path.to_owned();
+        if let Some(reason) = self.why_not_move() {
+            return self.tell(reason, cx);
         }
-        Some(Path::new(&self.to).join(rest).to_str().unwrap().into())
+        // The question comes after the answer to this. Otherwise it could stand there for one thing, and the answer be about another.
+        let identity = self.request(Request::Identity { path: path.clone() }, cx);
+        let acts = self.acts;
+        cx.spawn_in(window, async move |workspace, cx| {
+            let identity = identity.await;
+            let _ = workspace.update_in(cx, |workspace, window, cx| {
+                // The next key of a user who has gone on could be the one that says yes.
+                if workspace.acts == acts {
+                    workspace.ask_about_trash(path, identity, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn ask_about_trash(
+        &mut self,
+        path: String,
+        identity: Result<Response, Failure>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = name_of(Some(&path));
+        let identity = match identity {
+            Ok(Response::Identity(Some(identity))) => identity,
+            Ok(_) => return self.tell(format!("{name} is not there any more"), cx),
+            Err(failure) => return self.tell(format!("{name} cannot go to the trash: {}", explain(failure)), cx),
+        };
+        let question = format!("Move {name} to the trash?");
+        let detail = path.clone();
+        self.ask_user(&question, &detail, &["Move to trash", "Cancel"], window, cx, |workspace, answer, _, cx| {
+            if answer == 0 {
+                workspace.tree.choose_beside(&path);
+                workspace.start_move(path, None, Some(identity), cx);
+                cx.notify();
+            }
+        });
+    }
+
+    /// The name of what has been on its way to the trash for long.
+    pub(crate) fn slow_trash(&self, cx: &Context<Self>) -> Option<&str> {
+        let pending = self.tree.moving.as_ref().filter(|pending| pending.to.is_none())?;
+        let is_slow = cx.background_executor().now().duration_since(pending.since) >= LONG_SAVE;
+        is_slow.then(|| name_of(Some(&pending.from)))
+    }
+
+    /// The backend has answered. If the last one ended before that, `checking` is set, and this one says what is at the path now.
+    fn trashed(
+        &mut self,
+        pending: Moving,
+        result: Result<Response, Failure>,
+        checking: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Moving { from, acts, .. } = pending;
+        let is_inside = |path: &str| Path::new(path).starts_with(&from);
+        let name = name_of(Some(&from));
+        let still_there = match result {
+            Ok(Response::Done | Response::Identity(None)) => None,
+            Ok(_) => Some(format!("Moving {from} to the trash did not finish. Look there and in the trash.")),
+            Err(failure) if checking => {
+                Some(format!("It is not known whether {name} is in the trash. Look there. {}", explain(failure)))
+            }
+            Err(failure) => Some(format!("{name} was not moved to the trash: {}", explain(failure))),
+        };
+        // Only then do tabs close.
+        let is_gone = still_there.is_none();
+        if let Some(notice) = still_there {
+            if self.acts == acts {
+                self.tree.chosen = Some(from.clone());
+            }
+            self.tell(notice, cx);
+        } else {
+            self.files.recent.retain(|path| !is_inside(path));
+            self.way_back.retain(|(path, _)| !is_inside(path));
+        }
+        self.list_folders(cx);
+        self.git_changed(cx);
+        for editor in self.editors.clone() {
+            let document = &editor.read(cx).document;
+            if document.path().is_some_and(is_inside) {
+                if is_gone && !document.is_unsaved() {
+                    self.close(&editor, window, cx);
+                } else {
+                    self.go_on_after_move(&editor, cx);
+                }
+            }
+        }
+        cx.notify();
     }
 }
 
+/// What a rename and a move to the trash share.
 impl Workspace {
+    fn why_not_move(&self) -> Option<String> {
+        if self.backend.outbox.is_none() {
+            return Some("Restart the backend first.".into());
+        }
+        (self.tree.moving.is_some() || self.renaming.is_some()).then(|| self.wait_for_move())
+    }
+
+    /// What to tell the user who wants something that has to wait.
+    pub(crate) fn wait_for_move(&self) -> String {
+        match &self.tree.moving {
+            Some(Moving { from, to: None, .. }) => {
+                format!("Wait until {} is in the trash.", name_of(Some(from)))
+            }
+            _ => "Wait for the last rename to finish.".into(),
+        }
+    }
+
+    fn start_move(
+        &mut self,
+        from: String,
+        to: Option<(String, Input)>,
+        identity: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let since = cx.background_executor().now();
+        self.tree.moving = Some(Moving { from, to, acts: self.acts, since, request: None, identity });
+        self.try_move(cx);
+        cx.spawn(async move |workspace, cx| {
+            cx.background_executor().timer(LONG_SAVE).await;
+            let _ = workspace.update(cx, |_, cx| cx.notify()); // The status bar says if it is still under way.
+        })
+        .detach();
+    }
+
+    /// Sends the save that had to wait, and reads the file again.
+    fn go_on_after_move(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
+        if let Some(save) = editor.read(cx).document.saving.as_ref() {
+            self.send_save(editor, save.request(), cx);
+        }
+        self.look(editor, cx);
+    }
+
     pub(crate) fn is_moving(&self, path: &str) -> bool {
         self.tree
             .moving
@@ -268,7 +418,10 @@ impl Workspace {
     }
 
     pub(crate) fn reserved(&self, path: &str) -> bool {
-        self.tree.moving.as_ref().is_some_and(|pending| Path::new(path).starts_with(&pending.to))
+        self.tree
+            .moving
+            .as_ref()
+            .is_some_and(|pending| pending.to.as_ref().is_some_and(|(to, _)| Path::new(path).starts_with(to)))
     }
 
     /// Finish earlier saves and let newly created files ask for their tabs before taking the list.
@@ -277,13 +430,18 @@ impl Workspace {
         if self.backend.is_writing_inside(&pending.from) {
             return;
         }
-        let tabs = self.editors.iter().filter_map(|editor| editor.read(cx).document.path());
-        let open = tabs
-            .chain(self.backend.opening_paths())
-            .filter(|path| Path::new(path).parent().is_some_and(|parent| parent.starts_with(&pending.from)))
-            .map(str::to_owned)
-            .collect();
-        let request = Request::Move { from: pending.from.clone(), to: pending.to.clone(), open };
+        let from = pending.from.clone();
+        let request = if let Some((to, _)) = &pending.to {
+            let tabs = self.editors.iter().filter_map(|editor| editor.read(cx).document.path());
+            let open = tabs
+                .chain(self.backend.opening_paths())
+                .filter(|path| Path::new(path).parent().is_some_and(|parent| parent.starts_with(&from)))
+                .map(str::to_owned)
+                .collect();
+            Request::Move { from, to: to.clone(), open }
+        } else {
+            Request::Trash { path: from, identity: pending.identity.clone().unwrap() }
+        };
         let id = self.ask(request, Asked::Move, cx);
         self.tree.moving.as_mut().unwrap().request = id;
     }
@@ -294,17 +452,18 @@ impl Workspace {
         }
     }
 
-    /// The backend ended. Repeating the rename could move someone else's file.
+    /// The backend ended. Repeating the request could move someone else's file.
     pub(crate) fn check_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.tree.moving.as_ref() else { return };
         if pending.request.is_none() {
             return self.try_move(cx);
         }
-        if pending.identity.is_some() {
-            self.ask(Request::Identity { path: pending.to.clone() }, Asked::CheckMove, cx);
-        } else {
-            self.moved(Err(Failure::Stale), true, window, cx);
-        }
+        let path = match &pending.to {
+            None => pending.from.clone(),
+            Some((to, _)) if pending.identity.is_some() => to.clone(),
+            Some(_) => return self.moved(Err(Failure::Stale), true, window, cx),
+        };
+        self.ask(Request::Identity { path }, Asked::CheckMove, cx);
     }
 
     /// A move succeeded, was refused, or lost its answer and has to be judged by the file identity.
@@ -315,33 +474,35 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = self.tree.moving.take() else { return };
+        let Some(mut pending) = self.tree.moving.take() else { return };
+        let Some((to, input)) = pending.to.take() else { return self.trashed(pending, result, checking, window, cx) };
+        let destination = |path: &str| destination(path, &pending.from, &to);
         let worked = if checking {
-            matches!(result, Ok(Response::Identity(ref identity)) if pending.identity.as_ref() == Some(identity))
+            result == Ok(Response::Identity(pending.identity.clone()))
         } else {
             result == Ok(Response::Done)
         };
         if worked {
-            self.files.recent.retain(|path| !Path::new(path).starts_with(&pending.to));
-            self.way_back.retain(|(path, _)| !Path::new(path).starts_with(&pending.to));
+            self.files.recent.retain(|path| !Path::new(path).starts_with(&to));
+            self.way_back.retain(|(path, _)| !Path::new(path).starts_with(&to));
             let way_back = self.way_back.iter_mut().map(|(path, _)| path);
             for path in self.files.recent.iter_mut().chain(way_back).chain(self.place.paths()) {
-                if let Some(new) = pending.destination(path) {
+                if let Some(new) = destination(path) {
                     *path = new;
                 }
             }
-            self.closed_breakpoints.retain(|path, _| !Path::new(path).starts_with(&pending.to));
+            self.closed_breakpoints.retain(|path, _| !Path::new(path).starts_with(&to));
             for (path, points) in std::mem::take(&mut self.closed_breakpoints) {
-                self.closed_breakpoints.insert(pending.destination(&path).unwrap_or(path), points);
+                self.closed_breakpoints.insert(destination(&path).unwrap_or(path), points);
             }
             for path in self.tree.open.keys().cloned().collect::<Vec<_>>() {
-                if let Some(new) = pending.destination(&path) {
+                if let Some(new) = destination(&path) {
                     self.tree.open.remove(&path);
                     self.tree.open.insert(new, None);
                 }
             }
             if self.tree.chosen.as_ref() == Some(&pending.from) {
-                self.show_entry(&pending.to, cx);
+                self.show_entry(&to, cx);
             } else {
                 self.list_folders(cx);
                 self.git_changed(cx);
@@ -350,12 +511,10 @@ impl Workspace {
                 self.list_files(cx);
             }
         } else if checking {
-            self.tell(format!("The rename of {} did not finish. Look at {}.", pending.from, pending.to), cx);
+            self.tell(format!("The rename of {} did not finish. Look at {to}.", pending.from), cx);
         }
         for editor in self.editors.clone() {
-            let Some(path) = editor.read(cx).document.path().and_then(|path| pending.destination(path)) else {
-                continue;
-            };
+            let Some(path) = editor.read(cx).document.path().and_then(destination) else { continue };
             if worked {
                 self.leave_file(&editor, window, cx);
                 editor.update(cx, |editor, cx| {
@@ -363,28 +522,20 @@ impl Workspace {
                     editor.set_path(path, cx);
                 });
             }
-            if let Some(save) = editor.read(cx).document.saving.as_ref() {
-                if checking && !worked {
-                    self.save_was_answered(&editor, Err(Failure::Stale), window, cx);
-                } else {
-                    self.send_save(&editor, save.request(), cx);
-                }
+            if checking && !worked && editor.read(cx).document.saving.is_some() {
+                self.save_was_answered(&editor, Err(Failure::Stale), window, cx);
             }
-            self.look(&editor, cx);
+            self.go_on_after_move(&editor, cx);
         }
         if !checking && let Err(error) = result {
-            self.retry_name(pending.input, pending.acts, error, window, cx);
+            self.retry_name(input, pending.acts, error, window, cx);
         }
         self.sync_now(cx);
         cx.notify();
     }
 
     pub(crate) fn show_entry(&mut self, path: &str, cx: &mut Context<Self>) {
-        let root = Path::new(&self.tree.root);
-        for parent in Path::new(path).ancestors().skip(1).take_while(|parent| *parent != root) {
-            self.tree.open.entry(parent.to_str().unwrap().into()).or_default();
-        }
-        self.tree.chosen = Some(path.into());
+        self.reveal(path, cx);
         self.list_folders(cx);
         self.git_changed(cx);
     }

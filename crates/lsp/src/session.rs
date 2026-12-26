@@ -13,7 +13,7 @@ use crate::message::{DiagnosticReport, Message, PublishedDiagnostics, ServerErro
 use crate::process::Process;
 use crate::server::{Loading, Server};
 use protocol::{Base, Diagnostic, Event, Failure, FileEdits, LanguageAsk, Place};
-use protocol::{Response, Snapshot, Stamp, ToUi, ToolState};
+use protocol::{RealPlace, Response, Snapshot, Stamp, ToUi, ToolState};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1045,7 +1045,9 @@ impl Question {
     /// Whether the answer would be wrong as long as the server loads the project. Until then, rust-analyzer does not know the edition of
     /// the code, and rustfmt refuses what is new in it.
     fn waits_for_project(&self, server: Server) -> bool {
-        self.is_rename() || (server == Server::RustAnalyzer && matches!(self.ask, LanguageAsk::Format { .. }))
+        self.is_rename()
+            || (server == Server::RustAnalyzer
+                && matches!(self.ask, LanguageAsk::Format { .. } | LanguageAsk::RustTests))
     }
 
     /// The address of a file that does not exist, in the same folder. See [`Session::prepare`].
@@ -1064,6 +1066,10 @@ impl Question {
         let method = match &self.ask {
             LanguageAsk::Complete => "textDocument/completion",
             LanguageAsk::Definition => "textDocument/definition",
+            LanguageAsk::RustTests => {
+                params["position"] = Value::Null;
+                "experimental/runnables"
+            }
             LanguageAsk::Rename { name } => {
                 params["newName"] = name.as_str().into();
                 "textDocument/rename"
@@ -1103,16 +1109,19 @@ fn hello(folder_address: &str) -> Value {
 /// Reads a file from the disk.
 fn read_file(path: &str) -> Result<Source, Failure> {
     let refused = |reason: io::Error| Failure::Failed(format!("{path} cannot be read: {reason}"));
+    // The stamp is made of the place that is read, as the backend makes it for the window.
+    let place = RealPlace::of(Path::new(path)).map_err(refused)?;
     // Opening a pipe would wait until another program writes to it.
-    if !fs::metadata(path).map_err(refused)?.is_file() {
+    if !fs::metadata(&place.path).map_err(refused)?.is_file() {
         return Err(refused(io::Error::other("it is not a normal file")));
     }
     let mut bytes = vec![];
-    File::open(path).and_then(|file| file.take(text::MAX_BYTES as u64 + 1).read_to_end(&mut bytes)).map_err(refused)?;
+    let read = |file: File| file.take(text::MAX_BYTES as u64 + 1).read_to_end(&mut bytes);
+    File::open(&place.path).and_then(read).map_err(refused)?;
     if bytes.len() > text::MAX_BYTES {
         return Err(Failure::TooLarge);
     }
-    let base = Base::Disk(Stamp::of(&bytes));
+    let base = Base::Disk(Stamp::of_file(&place, &bytes));
     let text = String::from_utf8(bytes).map_err(|_| Failure::Failed(format!("{path} is not UTF-8 text.")))?;
     Ok(Source { path: path.to_owned(), text, base, number: None })
 }

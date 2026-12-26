@@ -231,6 +231,12 @@ fn a_change_during_the_run_makes_the_result_out_of_date() {
         ("Cargo.toml", Some("two"), true),
         // Cargo makes its folder under another name first.
         ("targetAbC123", None, false),
+        // pytest does the same. Windows and macOS tell of the files in such a folder too, and they can still be there then.
+        ("targetAbC123/CACHEDIR.TAG", None, false),
+        ("targetAbC123/CACHEDIR.TAG", Some(""), false),
+        ("pytest-cache-files-abc/README.md", None, false),
+        ("pytest-cache-files-abc/README.md", Some(""), false),
+        ("src/gone/a.rs", None, true),
         ("Cargo.lock", Some(""), false),
         ("src/.lib.rs.superedit-0", None, false),
         ("src/__pycache__/a.pyc", Some(""), false),
@@ -286,6 +292,32 @@ fn a_change_after_the_run_makes_the_result_out_of_date_until_the_next_run() {
     fake.end(&mut screen);
     fake.work(&mut screen);
     assert!(screen.sees(&outdated) && screen.sees(missed));
+}
+
+#[test]
+fn a_change_between_the_end_of_the_tests_and_the_answer_to_their_start_counts() {
+    let (fake, mut screen) = open(&["Cargo.toml"]);
+    screen.press(RUN);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    fake.say(Event::FileChanged { path: path("a.rs"), stamp: Some(stamp("")) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: COMMAND.into() }), &mut screen);
+    assert!(screen.sees(OUTDATED));
+}
+
+/// A name that nobody knew at the start is one of the folders that the tools make for a moment.
+#[test]
+fn a_file_made_during_the_save_was_there_at_the_start() {
+    let (fake, mut screen) = open(&["a.py"]);
+    screen.type_text("x").press(RUN).click("button:Save all and run");
+    fake.say(Event::FileChanged { path: path("test_late.py"), stamp: Some(stamp("")) }, &mut screen);
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), [PYTEST]);
+    runs(&fake, &mut screen);
+    for _ in 0..2 {
+        assert!(!makes_outdated(&fake, &mut screen, "never-seen", None));
+    }
+    assert!(makes_outdated(&fake, &mut screen, "test_late.py", None));
 }
 
 /// Cargo.lock counts for whoever does not run Cargo.

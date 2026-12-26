@@ -272,7 +272,7 @@ impl Backend {
         while Instant::now() < until {
             if let Some(result) = self.receive(keep)? {
                 return match result {
-                    Ok(Response::File { text, stamp }) => Ok((text, stamp)),
+                    Ok(Response::File { text, stamp, .. }) => Ok((text, stamp)),
                     Ok(Response::Start { .. }) => Err("Choose a file of at most 8 MiB.".into()),
                     Err(Failure::Unsupported(reason) | Failure::Failed(reason)) => Err(reason),
                     _ => {

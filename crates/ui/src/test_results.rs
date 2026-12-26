@@ -3,7 +3,7 @@
 //! There can be very many tests, and more come while the list is on the screen. So each is only added at the end of a list, and its
 //! [`Row`] stays the same from then on.
 
-use protocol::{TestNews, TestOutcome, TestResult, TestRunner};
+use protocol::{RustTest, TestNews, TestOutcome, TestResult, TestRunner};
 use std::collections::HashMap;
 use std::iter;
 
@@ -99,9 +99,9 @@ pub(crate) struct Group {
 #[derive(Default)]
 struct Named {
     counts: Counts,
-    /// Where those are that have exactly this name. If there is one, there are no cases. One from another file is behind every line.
+    /// Where those are that have exactly this name. One from another file is behind every line.
     own: Lines,
-    /// How they ended. With several, one that has not passed counts.
+    /// How they ended. With several, one that has not passed counts. In Rust, `parse` and `parse::fails` can be separate tests.
     exact: Option<TestOutcome>,
     /// Where all of them are that stand in this file.
     lines: Lines,
@@ -179,6 +179,10 @@ impl TestResults {
                 let next = self.groups.len();
                 let index = *self.places.entry(result.group.clone()).or_insert(next);
                 if index == next {
+                    let group = protocol::cargo_group(&result.group);
+                    if group != result.group {
+                        self.places.insert(group.into(), index);
+                    }
                     self.groups.push(Group { name: result.group.clone(), ..Group::default() });
                 }
                 self.counts[result.outcome as usize] += 1;
@@ -251,16 +255,28 @@ impl TestResults {
         had_all_to_run: bool,
     ) -> Option<(TestOutcome, String)> {
         let named = self.named(file, name)?;
-        let Named { counts, own, exact, lines } = named;
-        if !is_here(*lines, *own) {
+        if !is_here(named.lines, named.own) {
             return None;
         }
-        let worst = OUTCOMES.into_iter().find(|outcome| counts[*outcome as usize] > 0)?;
-        // A test can be left out after one in it has passed.
-        let worst = exact.filter(|_| !is_failure(worst)).unwrap_or(worst);
-        let is_known = is_failure(worst) || exact.is_some() || had_all_to_run && self.is_whole();
-        let words = if counts.iter().sum::<usize>() == 1 { in_words(worst).into() } else { sum(counts) };
-        is_known.then_some((worst, words))
+        let (worst, words) = outcome(&named.counts, named.exact.is_some() || had_all_to_run && self.is_whole())?;
+        // A test of Node can be left out after one in it has passed.
+        let own = named.exact.filter(|_| self.separator == NODE && !is_failure(worst));
+        Some((own.unwrap_or(worst), words))
+    }
+
+    /// A function can have several exact names, for example with `#[rstest]`.
+    pub fn rust_function<'a>(&self, cases: impl Iterator<Item = &'a RustTest>) -> Option<(TestOutcome, String)> {
+        let mut counts = Counts::default();
+        let mut complete = true;
+        for case in cases {
+            let group = &self.groups[*self.places.get(&case.group)?];
+            if let Some(result) = group.by_name.get(&case.name).and_then(|named| named.exact) {
+                counts[result as usize] += 1;
+            } else {
+                complete = false;
+            }
+        }
+        outcome(&counts, complete)
     }
 
     fn named(&self, file: &str, name: &str) -> Option<&Named> {
@@ -306,4 +322,10 @@ impl TestResults {
             Row::Other(group, test) => Some(&self.groups[group].others[test]),
         }
     }
+}
+
+fn outcome(counts: &Counts, complete: bool) -> Option<(TestOutcome, String)> {
+    let worst = OUTCOMES.into_iter().find(|outcome| counts[*outcome as usize] > 0)?;
+    let words = if counts.iter().sum::<usize>() == 1 { in_words(worst).into() } else { sum(counts) };
+    (is_failure(worst) || complete).then_some((worst, words))
 }

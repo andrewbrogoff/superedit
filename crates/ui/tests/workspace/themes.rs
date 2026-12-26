@@ -10,8 +10,8 @@ use gpui::{
     WindowAppearance, point, px, rgb, size,
 };
 use protocol::{
-    ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Frame, Response, Severity, Side, TestNews,
-    TestOutcome, TestResult, TextEdit, Variable,
+    ChangeKind, Completion, Diagnostic, Event, Failure, FileMatches, FileStatus, Frame, Request, Response, Severity,
+    Side, TestNews, TestOutcome, TestResult, TextEdit, ToBackend, Variable,
 };
 use std::fs;
 use std::path::Path;
@@ -274,6 +274,25 @@ impl Window {
         self.settle();
     }
 
+    /// The search in all files has found a line, and could not read a file.
+    fn show_found(&mut self) {
+        self.press("ctrl-shift-f o enter");
+        self.settle();
+        let search = |message: &ToBackend| match message {
+            ToBackend::Request { id, body: Request::Search { .. } } => Some(*id),
+            _ => None,
+        };
+        let id = self.fake.state().received.iter().rev().find_map(search).unwrap();
+        let place = |utf16| text::Point { line: 1, utf16 };
+        let line = text::Match { start: place(6), end: place(11), text: "it is found here".into(), cut: 0 };
+        self.fake.send(Event::Found { id, files: vec![FileMatches { path: "a.rs".into(), lines: vec![line] }] });
+        self.fake.respond(
+            id,
+            Ok(Response::Searched { left_out: vec![("not text in UTF-8".into(), 1)], unread: 0, more: false }),
+        );
+        self.settle();
+    }
+
     /// Fails if anything on the screen is hard to read, wherever the mouse is.
     #[track_caller]
     fn is_easy_to_read(&mut self, words: &[&str]) {
@@ -376,6 +395,8 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
         "[last]",
         "assert 1",
     ]);
+    window.show_found();
+    window.is_easy_to_read(&["Only in", "1 line in 1 file", "1 file was not searched", "a.rs", "it is found here"]);
 }
 
 /// Three dots stand for the folders that have no room.
@@ -862,6 +883,8 @@ fn icons_are_painted_on_their_buttons() {
     let buttons = [
         "button:Files",
         "button:Changes",
+        "button:History",
+        "button:Search",
         "button:Tests",
         "button:Debug panel",
         "button:Problems",
@@ -999,5 +1022,33 @@ fn places_of(sign: &str, window: &mut Window) -> impl FnMut(&mut Window) -> Vec<
     move |window| {
         let glyphs = window.picture().glyphs;
         glyphs.iter().filter(|glyph| glyph.character == sign).map(|glyph| glyph.place).collect()
+    }
+}
+
+/// Also what is in such a folder, and the row that is chosen.
+#[test]
+fn what_git_ignores_is_faint_in_the_tree_but_easy_to_read() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
+        window.press("escape down right down");
+        window.settle();
+        let mut colours = |ignored: &[&str]| {
+            window.fake.state().ignored = ignored.iter().map(|name| name.to_string()).collect();
+            window.fake.send(Event::FileChanged { path: path(".gitignore"), stamp: None });
+            window.settle();
+            let mut glyphs = window.picture().glyphs;
+            glyphs.retain(|glyph| (44.0..220.0).contains(&glyph.place.x.as_f32()));
+            ["src", "lib.rs", "a.rs"].map(|name| {
+                let is_here = |glyphs: &&[Glyph]| glyphs.iter().map(|glyph| glyph.character).eq(name.chars());
+                let glyph = &glyphs.windows(name.len()).find(is_here).unwrap()[0];
+                assert!(contrast(glyph.colour.unwrap(), glyph.behind) >= 4.5, "{glyph:?}");
+                glyph.colour
+            })
+        };
+        let [normal, inside, other] = colours(&[]);
+        assert!(normal == inside && normal == other);
+        let [folder, inside, other] = colours(&["src"]);
+        assert!(folder != normal && folder == inside && other == normal);
+        assert_eq!(colours(&["lib.rs"]), [normal, folder, normal]);
     }
 }

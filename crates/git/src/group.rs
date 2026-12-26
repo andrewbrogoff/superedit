@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 const GRACE: Duration = Duration::from_secs(5);
 
 /// How long to wait for the end of the output once the group is gone. A program that has left the group can hold it open for ever.
+/// On Windows, also how long to wait until a killed group is gone.
 pub const LAST_WORDS: Duration = Duration::from_secs(1);
 
 /// How often to look whether something has ended, or is to be stopped.
@@ -62,26 +63,26 @@ impl Group {
     ///
     /// With the signal of Ctrl+C, because managers of hooks know that one: pre-commit and lint-staged put away what is not staged while the
     /// hooks run, and bring it back after this signal, but not after `TERM`. What a shell has started with `&` ignores it and gets killed.
-    #[cfg(unix)]
+    /// Windows has no way to ask them.
     pub fn end(&mut self) {
+        // If all are gone, the number of the group can soon belong to a stranger.
+        #[cfg(unix)]
+        if self.ends_when_asked() {
+            return;
+        }
+        self.kill();
+    }
+
+    #[cfg(unix)]
+    fn ends_when_asked(&mut self) -> bool {
         use rustix::process::{Pid, Signal, kill_process_group, test_kill_process_group};
         let group = Pid::from_child(self.0.try_inner_child().expect("a program was started"));
         let _ = kill_process_group(group, Signal::INT);
-        let is_gone = wait_until(GRACE, || {
+        wait_until(GRACE, || {
             // Until somebody asks how the first one has ended, it still counts as a part of the group.
             let _ = self.first_has_ended();
             test_kill_process_group(group).is_err()
-        });
-        // If all are gone, the number of the group can soon belong to a stranger.
-        if !is_gone {
-            self.kill();
-        }
-    }
-
-    /// Windows has no way to ask them.
-    #[cfg(windows)]
-    pub fn end(&mut self) {
-        self.kill();
+        })
     }
 
     /// Ends all of them at once.
@@ -90,6 +91,9 @@ impl Group {
         let _ = self.0.start_kill();
         // On Linux and macOS, the first one stays in the list of programs until somebody asks how it has ended.
         let _ = self.wait_for_first();
+        // The others can take a moment more. Until then Windows keeps the files that they have open from being replaced.
+        #[cfg(windows)]
+        wait_until(LAST_WORDS, || !matches!(self.0.try_wait(), Ok(None)));
     }
 }
 

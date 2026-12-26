@@ -21,12 +21,17 @@ From top to bottom:
   that comes before the answer is not held up. Without trust nothing is looked for, and the box says that. If the file of the choices
   cannot be read, a line above the bar says so.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
-- **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Tests`, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
+- **Stripe** at the left edge: one icon for each panel, `Files`, `Changes` and `History` above, `Search`, `Tests`, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
+  The file in front is chosen here whenever another one comes to the front, and the folders around it open. While the keyboard is in Files, nothing moves by itself.
+  Typing goes to the next name that begins with these letters. What "go to file" leaves out, such as what Git ignores and `.git`, is faint.
   Right-click a row for its commands. New files go in the selected folder or beside the selected file. Enter a path like `src/main.rs`
   to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
   the entry into another existing folder. The field above the list says which name or folder is meant. Enter confirms and Escape cancels.
   If the system refuses a name, it stays in the field for correction unless the user has gone on.
+  Moving to the trash asks first, with the whole path. Its tabs close, but one with unsaved text stays. Nothing is ever deleted for good:
+  where there is no trash, a line says why, and all stays as it was. On Linux each disk has its own trash, so nothing is copied to another.
+  It is a folder such as `.Trash-1000` at the top of the disk, so it shows in Files if the project is a disk by itself.
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
@@ -45,6 +50,27 @@ From top to bottom:
   also when the window is closed during a commit. On Windows, or if they need more than five seconds, or three when the window is closed, they are ended before that. A stop can
   also come in the very moment in which they put the changes back. Then these are in the patch or the stash of the manager, which mostly prints where.
   The message wraps at the edge of its field, and the field grows with it, from five rows up to two fifths of the window. No line break is added to the commit.
+- **History** in the same place: the earlier versions of the file in front that superedit has kept, the newest first, each with its age, such as "5 min ago".
+  A version that holds the text as it is in the window is not listed. Enter or two clicks compare a version with that text, saved or not, in the tab behind
+  all documents. There "Put back" takes one change from the version and "Put back all" takes all of them. Both edit the document, so Undo takes them back
+  and the file changes only with a save. Without a list, a sentence says why and what to do.
+  A link has no list: the panel names the file that it leads to, which is the one to open. A comparison closes when its file becomes a link.
+  "This file" and "Deleted files" at the top choose the list. The second names the files that are gone from the folder, the last one first,
+  each with when it went. Enter or two clicks show the last text of one, and "Put back file" writes it to its place, also if it is no text.
+  Each line shows the name of the file first, and its folder after it if all of it or a useful part fits there. A dot or two of it
+  would say nothing, so then it is left out. The whole path appears when the mouse rests there. The list of changed files does the same.
+  When the file went stands at the right. In a short line it gives way before the folder does, because files with the same name
+  differ only in their folders. Then the mouse shows it with the path: "tools/measure.sh, deleted 2 h ago".
+  Nothing is written over: if something has the name by now, a line in the window says so, and the tab keeps the text.
+  The file opens when it is back, unless the user went on to something else meanwhile: then nothing moves. A line in the window says
+  that it is back. A file comes back for the user alone, with its right to be run, because who else could read it before is not kept.
+  On Unix the line says that too: "notes.txt is back in its place. Only you can read it, because it may have been private."
+  The line of the file before goes when the next one is back.
+  A file that only got another name is not listed. If superedit ends while it writes a file back, the file is still in the list.
+  A file that went to the trash is listed like one that was deleted, and comes back from here without the trash being touched.
+  The foot says in one or two lines that the copies are kept on this computer for 30 days, and how much room they take. They take at most 1 GB: then the
+  oldest go first. What Git ignores and files over 8 MiB are not copied, but everything else is, also a file with a secret in it. The foot says that too when
+  the mouse rests on it.
 - **Changed lines**: a thin bar beside the text, between it and the line numbers. A click on a line number is for breakpoints, not for this. The bar has one colour for
   new lines and one for changed ones, and a short line stands where lines are gone. It is hidden while the text differs from the file.
 - **Comparing with the disk**: if another program has changed a file while the text here was not saved, "Compare" shows both in the tab that also shows what Git says.
@@ -59,8 +85,8 @@ From top to bottom:
   takes it in above the line of the caret, like a line that was copied there without a selection. The buttons and Space are about the chosen change,
   whatever is marked. When the view shows something new, nothing is marked any more.
 - **Tabs and text.** A tab shows its ×, a mark for unsaved text and the words about a conflict, as it does now.
-- **Tests**, **Debug**, **Problems** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
-  until it is closed or one of the four is opened. It does not take the place of the terminal while the keyboard is there, and is seen once that leaves.
+- **Search**, **Tests**, **Debug**, **Problems** and **Terminal** below the text. They share one place, so opening one hides the others. What a hook says when it stops a commit is shown there too,
+  until it is closed or one of the five is opened. It does not take the place of the terminal while the keyboard is there, and is seen once that leaves.
   So the shortcut of another panel first shows what waits there, and the next press shows the panel.
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
@@ -69,7 +95,7 @@ From top to bottom:
   A list shows each test with its state, and with pytest and Node its time from 1 ms. Files with a failure come first, and in each
   file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   "Run again" beside "Run all tests" runs what is chosen in the list: a test, a file, or on the first line the same as last time. A test that has got cases since then runs with all of them. After a run of only a part, the first line has the name of that part,
-  which also stands behind the result, here and in the bar. The list then holds only what this run told. For Cargo, only the first line can be run again so far. Node cannot run a test alone that is inside of another test, so the outer one runs.
+  which also stands behind the result, here and in the bar. The list then holds only what this run told. A Cargo target chosen after a full run runs the whole target again. After a selection, it repeats the listed names. Node cannot run a test alone that is inside of another test, so the outer one runs.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
@@ -106,7 +132,15 @@ From top to bottom:
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
 What the next start finds again:
-- `superedit` without a folder opens the one that was opened last. If it is gone, a line says so, and the window asks for one.
+- `superedit` with no argument opens the last folder. If it is gone, a line says so, and the window asks for one.
+- `superedit src/main.rs:12` opens line 12. Add `:5` for column 5. Lines and UTF-16 columns start at one.
+  A final colon as in `src/main.rs:12:5:` is optional. The longest existing name wins. Use `superedit -- -notes` for a name starting with a dash.
+  A new file gets an empty tab and stays off disk until you save it. When a new window opens, the shell waits until it closes.
+- If a window already has the folder open, it takes the file. A folder argument alone brings that window forward.
+  The command prints “opened in the running window” and ends at once. Some desktops only mark the window in the taskbar.
+  If two commands start before either window is ready, each may open its own window.
+  A file waits for any question on the screen so your answer still goes to the question. While you type in the active window,
+  the tab opens in the background. Pressing Enter in the terminal or switching to another program ends this pause.
 - Of each of the last 30 folders: its tabs in their order, up to 100, the caret of each and how far it is scrolled, the tab in front, and which panels
   are open. If no file was in front, it is the first one. Unsaved texts come first. A file that is gone, or that cannot be read as text any more, is left out, and nothing is said. If the backend
   ends meanwhile, the next one reads the tabs that are missing.
@@ -124,8 +158,8 @@ Rules for all of it:
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running all tests is a triangle in front of a list, and running a part of them is a triangle alone.
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
-  Between the line number and that bar comes one narrow column. In a Python file with a name that pytest looks for, and in a JavaScript file that imports `node:test`, each test and each class
-  of tests or suite has a triangle there, and a click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
+  Between the line number and that bar comes one narrow column. In Rust, tests and their inline modules have triangles there. In a Python file that pytest looks for, and in a JavaScript file that imports `node:test`,
+  each test and each class of tests or suite has one too. A click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
   cases, a class or a suite, it is a cross as soon as one has failed, and it is a tick only when all have run that the project's own settings choose, for example with `addopts = -m "not slow"`.
   If a file has several tests of one name, such as in the branches of an `if`, only the one that ran has a result. A click on one that a later one replaces runs nothing and says so. Out of date, it gets fainter. If the file itself has changed, the triangles are back.
   In phase 3, marks that say how well code was checked join them. A file without either has no such column.
@@ -148,14 +182,19 @@ Rules for all of it:
 | Redo | Ctrl+Shift+Z | Cmd+Shift+Z | keys |
 | New file or folder in Files, untitled tab elsewhere | Alt+Insert | Cmd+N | names |
 | Rename or move in Files | Shift+F6 | Shift+F6 | names |
+| Move to the trash in Files | Delete | Cmd+Backspace | names |
+| Go to the next name in Files that begins so | letters | letters | names |
 | Copy the full path | Ctrl+Shift+C | Cmd+Shift+C | names |
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
 | Caret at the mouse | Alt+Shift+click, Alt+click | Option+Shift+click, Option+click | keys |
-| Changes, Tests, Debug, Problems, Terminal | Alt+0, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
+| Changes, History, Tests, Debug, Problems, Terminal | Alt+0, Alt+9, Alt+4, Alt+5, Alt+6, Alt+7 | Cmd+0, Cmd+9, Cmd+4, Cmd+5, Cmd+6, Cmd+7 | panels |
+| Search in all files; the Search panel | Ctrl+Shift+F; Alt+3 | Cmd+Shift+F; Cmd+3 | search |
 | New terminal, while the terminal has the focus | Ctrl+Shift+T | Ctrl+Shift+T | terminal |
 | Close the terminal, while it has the focus | Ctrl+Shift+W | Cmd+W | terminal |
 | Paste into the terminal | Ctrl+Shift+V or Shift+Insert | Cmd+V | terminal |
+| Copy what is selected in the terminal | Ctrl+Shift+C | Cmd+C | terminal |
+| Scroll in the terminal by a page, to the oldest and to the newest row | Shift+PageUp, Shift+PageDown, Shift+Home, Shift+End | the same | terminal |
 | Complete, go to definition | Ctrl+Space, Ctrl+B or Ctrl+click | Ctrl+Space, Cmd+B or Cmd+click | panels |
 | Go back | Ctrl+Alt+Left | Cmd+[ | panels |
 | Rename | Shift+F6 | Shift+F6 | panels |
@@ -193,7 +232,7 @@ Rules for all of it:
 | Choose the tools of the language in front | Ctrl+Alt+S | Cmd+, | environments |
 
 - A program in a terminal gets every key while it has the focus, also Ctrl+C, Ctrl+W, Ctrl+Space, Ctrl+[ and Escape. Only the keys of the panels, of the tabs (Ctrl+Tab), of a new and a closed terminal,
-  of pasting, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
+  of copying, pasting and scrolling, Shift+Escape and, while a debugged program is paused, those of the debugger stay with superedit. The keys of the tabs go to the next terminal there.
   On a Mac, no program gets a key with Cmd, so Cmd+S and Cmd+E are still about the document.
   Keys send what xterm sends, with Shift, Ctrl and Alt too. On a Mac, Option types its usual characters, and Option+Left and Option+Right go by a word.
   What an input method has not committed yet stands at the cursor, with a line below it. A click sends it as it is.
@@ -202,9 +241,16 @@ Rules for all of it:
   The lines are in the font of the code there. While an input method composes, such a text is refused, because the question would take the keyboard from it.
   More than a megabyte is refused as a whole, and so is any text if a busy terminal does not say within 0.2 seconds what the program has asked for. Then a question with only "Dismiss" says so, because Enter would run what stands there without the text.
   While an input method composes, or without a running shell, a line says that nothing was pasted.
-- Known limits of the terminal: the mouse and scrolling back do nothing there yet. The keys of the number pad send what the same keys elsewhere do. If a program asks for others, xterm sends
+- A terminal keeps older rows, at most 10,000. The wheel, the scrollbar and the keys above show them, and new output does not move what somebody reads there. "Latest" at the lower right,
+  typing and pasting go back to the end. A program that fills the panel, such as less, has no older rows. It gets the wheel as Up and Down unless it has asked for the mouse, and the keys above itself.
+- In a terminal, a drag selects, two clicks a word, three a line, and Shift+click goes on from there. Beyond the edge, a drag scrolls. A line that is wrapped only because the panel is narrow is copied as one,
+  and empty cells at the end of a row are left out. The selection stays with its text and goes when that changes. On Linux, the middle button pastes what was selected last, in any program,
+  with the same question as any other paste.
+- Known limits of the terminal: no program there gets the mouse yet. The keys of the number pad send what the same keys elsewhere do. If a program asks for others, xterm sends
   those while NumLock is off, but superedit does not know whether it is.
   Ctrl with a sign that needs Option on a Mac sends nothing, and neither does Ctrl with a dead key, such as `^` on a German keyboard on Linux, or with the first letter after one: Ctrl+C then works the second time.
+  A tab that begins in the last cell of a row, or right after it, is not copied.
+  A selection that begins more than 100 rows above the screen can go when the panel gets another width, or when a program erases text after the selection.
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
   the box for a new name, a file or a line is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
@@ -214,7 +260,12 @@ Rules for all of it:
 - What is directly in the open folder says which tool runs the tests: `Cargo.toml` means Cargo, `package.json` means `node --test`, and a Python file, `pyproject.toml`, `pytest.ini`,
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
-  Only pytest and Node can run a part of the tests so far. The key takes the smallest test around the caret, or else the class or suite, or else the file, and a right click on a file with tests in Files runs that file.
+  The key takes the smallest test around the caret, or else the class, module or suite, or else the file. A right click in Files offers "Run its tests".
+  For Rust, the file itself must be saved. The signs use test attributes such as `#[test]` and `#[tokio::test]`. rust-analyzer supplies the exact names in that file.
+  For a module with a child in another file, run the files separately. The module gets no sign, since this file alone cannot confirm it. Tests made by a macro can have no sign.
+  In a doc comment or `#[doc]` above a test, the key runs that test. In other Rust documentation it starts nothing. Run all tests to include documentation tests.
+  The command keeps `--workspace` so the same features are built. Tests with the same names in other packages can run too. Only the chosen target counts,
+  but failures elsewhere still affect the exit code. A missing test never makes a run pass.
   Until pytest has run, names decide what a test is, as in pytest without settings: files such as `test_prices.py`, `prices_test.py` and `tests.py`, functions that begin with `test`,
   and classes that begin with `Test` or are a `TestCase`. Known limits: settings such as `python_functions` are not read, so pytest may find no test where there is a sign. What a
   project names in `addopts` runs too, also another file. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the
@@ -238,13 +289,14 @@ Rules for all of it:
   cannot give a tick.
   Only one program, or the tests, can run at a time. Stop ends everything that the tests have started. On Linux and macOS it gets five seconds to tidy up, as after Ctrl+C.
   Until all of it is gone, the bar says "Stopping…", also for a program.
-  When the tests end by themselves, what they have left running ends too.
+  When the tests end by themselves, what they have left running ends too. In both cases, what was set free on purpose on Linux or macOS, such as with `setsid`, goes on.
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
 - "Go to a file" opens a box at the top of the window. A file fits if its path has the typed letters in that order. It comes first if they follow each
   other, start words or are in its name. A path that is typed as it is comes before all others, and then a whole name, with or without its ending.
   The list has at most 100 files.
   An empty box lists the last files, so Ctrl+E and Enter switch between two. If Enter comes before the list does, the box waits for it.
+  If folders could not be read, the line below the list says how many, also beside "No file fits", because the file may be in one of them.
   A line of a compiler such as `panicked at src/main.rs:12:5` can be pasted there, and leads to that place. `:12` alone means the document in front.
   `\` counts as `/`. Shift twice does not count if the mouse was used with it, and does nothing in the open box.
   Up and Down choose, Enter or Tab opens, and Escape or a click elsewhere closes the box. `Go back` leads back from the file or the line.
@@ -313,6 +365,32 @@ Rules for all of it:
   just that sign.
 - Only the first 10,000 matches are marked and counted. Going from match to match and "Replace all" have no limit.
 - What a program has printed is searched in the same way, if the keyboard is there. It cannot be changed, so it has no second field. The view of changes cannot be searched.
+- Ctrl+Shift+F opens the **Search** panel below the text, with the selection or the word at the caret in its field, and searches all files of the folder.
+  With the keyboard on a folder in the tree, it searches only in that folder: "Only in" gets its path with `/` at both ends, such as `/app/[id]/`.
+  The button "In all files" of the bar does the same with the text and the switches of the bar, because some input methods keep the key,
+  and so does the key while the keyboard is in the bar. An empty bar brings nothing along, by the button or by the key. Alt+3 and the icon show the panel as it was, and take the word at the caret only into an empty field.
+- It searches a quarter of a second after the last letter, and at once on Enter or when a switch is turned. The switches and their keys are those of the bar.
+  The second field, "Only in", takes names and paths with commas between them: `*.rs` is every file with that ending, `crates/ui` that folder from the open one on,
+  `ui` every folder or file of that name, and `!target` leaves a folder out wherever it is typed. `*.{ts,tsx}` is both endings, `./src` is `src` in the open folder,
+  and a `\` counts as `/`. What starts with `/` and is there is meant letter for letter, so `/app/[id]/` is that folder and no pattern.
+  A path with a comma in a name can only stand alone. As with `rg -g`, a `*` in the last part names files only: `*.rs` does not search a folder `lit.rs`,
+  and `*.rs/` means such folders alone. That is for what is searched: `!build-*` leaves out such folders with all that is in them. What is wrong with a field is said under it, also that it names a link to a folder, behind which nothing is searched.
+- The list has a row for each file and below it one for each line, with the number of the line and the first match marked. Files come in the order of their names,
+  folder by folder, so new rows only come at the end and the chosen row stays where it is. A line shows at most 250 characters around the match,
+  and in a narrow window it starts shortly before the match. Down goes from a field to the first line of the list and Up at its top goes back. Enter or a click opens the file
+  with the caret at the match. Escape goes back to the text and leaves the panel open.
+- The head says "Searching… 12 lines in 3 files", then "214 lines in 37 files" or "No file has this text. Ignored files are not searched."
+  The list ends at 10,000 lines or 4 MiB of lines and paths, and the head says to narrow the search as soon as it is full. Files that are larger than 8 MiB,
+  are not text in UTF-8 or cannot be read are left out and counted: "3 files were not searched", with the reasons when the mouse rests there.
+  Folders that may not be opened, or whose rules for Git are too long, are counted by themselves, unless "Only in" leaves them out: "2 folders were not read".
+  The files are those that "go to file" lists, so it works without Git and in a folder that is not trusted.
+- A document with unsaved text is searched as it is in the window when the search begins, not as it is on disk. When a file of the list or a folder above it changes after that,
+  also before its lines are there, or a tab is closed without saving its text, the lines stay as they are, and the head says "Some of these files have changed"
+  with a button "Search again". In a narrow window the words of the head are cut short, and the button stays in sight.
+  Known limits: there is no replacing in all files, and no key that goes from the text to the next found line. "Only in" still walks the whole folder.
+  A document whose file is gone or ignored is not searched, and a change by another program to a file of the list is not noticed in a folder that cannot be watched.
+  A pattern without `/` at its start, such as `link/lib.rs`, finds nothing behind a link to a folder and does not say why. And with `src/*.rs`,
+  a folder beside `src` that cannot be read is counted too.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.
 - Ctrl twice: the second press is held, and then each Up or Down adds a caret. It ends when Ctrl is let go or the editor loses the focus.
@@ -385,10 +463,11 @@ A keycap such as `1️⃣` can overlap what follows it in notices, questions, to
 | commands: those above, Tab and Shift+Tab indent the chosen lines | keys | Each command is one step to undo, with several carets and in every line ending |
 | find: in the open file and in what a program has printed | look | It finds what `git grep` finds. Replacing everything is one step to undo. No key waits for a search, also in the largest file |
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
+| search in all files | find, go to file | It finds the lines that `git grep` finds, in the files that "go to file" lists and in unsaved text. A new search ends the one before, and saving never waits for one |
 | environments | go to file | The bar names what the language in front uses. A choice reaches the server and the next debugging at once, holds after a restart, and is never replaced when it is gone |
 
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file
 worker also reads the files that are opened. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files or 32 MiB of paths and says so.
 Another copy of the repository below the open folder, as `git worktree add` makes it, is left out. Otherwise each file would be there once for each copy.
 A file that Git tracks although a rule ignores it is missing from the list, but not from the tree.
-Searching the contents of files comes after it, see [plan.md](plan.md).
+The search in all files uses the same walk, in the order of the names, and reads the files on four threads.

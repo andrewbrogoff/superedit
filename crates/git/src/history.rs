@@ -10,6 +10,7 @@
 //! history/5d1f09c2ab734e60        the repository. The name stands for the path of the opened folder, which is in its `config`
 //! history/5d1f09c2ab734e60.lock   locked by the window that changes it. Outside, so that the repository can be deleted. Its time
 //!                                 says when a recording last worked
+//! history/5d1f09c2ab734e60.open   locked by all windows that have the folder open, so that no other window deletes the repository
 //! ```
 //!
 //! It has limits, see [`History::delete_old`], [`History::make_room`] and [`forget_unused`].
@@ -76,6 +77,8 @@ pub struct History {
     real_state: PathBuf,
     /// Where Git keeps the copies.
     store: PathBuf,
+    #[expect(dead_code, reason = "dropping it lets go of the lock")]
+    in_use: File,
 }
 
 impl History {
@@ -89,11 +92,15 @@ impl History {
         forget_unused(&all);
         let real_root = real_path(folder)?;
         let name = format!("{:016x}", Stamp::of(real_root.as_os_str().as_encoded_bytes()));
+        let store = all.join(name);
+        let in_use = lock_file(&store, "open").map_err(failed)?;
+        in_use.lock_shared().map_err(failed)?;
         let history = Self {
             opened: Repo { root: folder.into() },
             real: Repo { root: real_root },
             real_state: real_path(state)?,
-            store: all.join(name),
+            store,
+            in_use,
         };
         history.lock()?;
         Ok(history)
@@ -130,23 +137,92 @@ impl History {
         lock.set_modified(SystemTime::now()).map_err(failed)
     }
 
-    /// The versions of a file, the newest first.
-    pub fn versions(&self, path: &str) -> Result<Vec<Version>, Failure> {
+    /// The versions of a file, the newest first. Left out are those in which only the right to run the file has changed.
+    ///
+    /// `text` is what the user has in the window, if the file is open there. Then the versions are for comparing with it, so those
+    /// that hold the same are left out. So are those in which the file was a link, and all of them if it is one now, or a folder
+    /// above it is: the window shows the text of the file behind the link, and that file has none of these versions.
+    pub fn versions(&self, path: &str, text: Option<&str>) -> Result<Vec<Version>, Failure> {
         self.check_place()?;
-        let mut versions = self.log("%H", "--diff-filter=d", &["--", &self.name(path)])?;
+        if text.is_some() && self.is_behind_a_link(path) {
+            return Ok(Vec::new());
+        }
+        let mut versions = self.log("%H", &["--no-renames", "--diff-filter=d", "--", &self.name(path)])?;
         // If this was a folder once, Git also lists what was in it.
-        versions.retain(|version| version.path == path);
-        Ok(versions)
+        versions.retain(|(_, version)| version.path == path);
+        let text = text.map(|text| self.git(&["hash-object", "--stdin"], text.as_bytes())).transpose()?;
+        let text = text.as_deref().map(first_line).transpose()?;
+        // `:100644 100755 <content before> <content after> M`. The second number is 120000 for a link, and the letter is `T` if a
+        // file became a link, or a link a file. That is a change even if the file held what the link leads to.
+        let is_other = |(change, _): &(String, Version)| {
+            let mut fields = change.split_whitespace().skip(1);
+            let (kind, before, after, how) = (fields.next(), fields.next(), fields.next(), fields.next());
+            let is_changed = before != after || how == Some("T");
+            is_changed && after != text.as_deref() && (text.is_none() || kind != Some("120000"))
+        };
+        Ok(versions.into_iter().filter(is_other).map(|(_, version)| version).collect())
     }
 
-    /// The last version of each file that is gone, with the one that was deleted last at the top.
+    /// Why nothing of a file is recorded as things are, or why nothing of it is there to compare, in words for the user. `None` if
+    /// no reason is found.
+    pub fn why_not(&self, path: &str) -> Option<String> {
+        if !Path::new(path).starts_with(&self.opened.root) {
+            let reason = "This file is not in the open folder, so nothing of it is recorded. Open its folder to see its history.";
+            return Some(reason.into());
+        }
+        let name = self.name(path);
+        let file = self.real.root.join(&name);
+        let mut folders = file.ancestors().skip(1).take_while(|folder| *folder != self.real.root);
+        if let Some(folder) = folders.find(|folder| is_foreign(folder)) {
+            let folder = self.opened.root.join(folder.strip_prefix(&self.real.root).ok()?);
+            let folder = folder.display();
+            return Some(format!(
+                "{folder} is a repository of its own, or a link, so nothing in it is recorded here. Open that folder to see its history."
+            ));
+        }
+        if let Ok(target) = fs::read_link(&file) {
+            let target = target.display();
+            return Some(format!("This is a link to {target}. Open that file to see its earlier versions."));
+        }
+        if fs::symlink_metadata(&file).is_ok_and(|file| file.len() > MAX_BYTES as u64) {
+            return Some("This file is larger than 8 MiB, so nothing of it is recorded.".into());
+        }
+        // The file with the rule, the line and the rule, each ended by a zero byte, and nothing if no rule is about this file.
+        let (mut command, top) = self.project_git().ok()?;
+        command.args(["check-ignore", "--verbose", "-z", "--stdin"]);
+        let found = output(command, format!("{name}\0").as_bytes()).ok()?;
+        let mut fields = entries(&found).map(String::from_utf8_lossy);
+        let (source, line, rule) = (fields.next()?, fields.next()?, fields.next()?);
+        // Git also names the rule that takes a file back in, such as `!keep.log`.
+        if rule.starts_with('!') {
+            return None;
+        }
+        // Git names the file from the top of the repository. That can be above the opened folder, and then the whole path is needed.
+        let source = top.join(&*source);
+        let source = source.strip_prefix(&self.real.root).unwrap_or(&source).display();
+        Some(format!("Git ignores this file, so nothing of it is recorded (rule `{rule}` in {source}, line {line})."))
+    }
+
+    /// How many bytes the copies take.
+    pub fn size(&self) -> Result<u64, Failure> {
+        self.weight().map(|(_, size)| size)
+    }
+
+    /// The last version of each file that is gone, with the one that was deleted last at the top. A link is no file. Nor is one
+    /// listed that only got another name, which Git sees if nothing else about it changed in the same recording. A file also
+    /// counts as moved if a new one with the same content came in the recording in which it went: its text is in that one.
+    /// Only empty files are never taken for each other.
     pub fn deleted(&self) -> Result<Vec<Version>, Failure> {
         self.check_place()?;
-        let mut files = self.log("%P", "--diff-filter=D", &[])?;
+        let files = self.log("%P", &["--find-renames=100%", "--no-rename-empty", "--diff-filter=DR"])?;
         let mut seen = HashSet::new();
-        files.retain(|file| {
-            // One look at the disk for each file is enough, however often it was deleted.
+        let is_gone = |(change, file): &(String, Version)| {
+            // The last time that a name went counts, also if it then was a link or only got another name.
             if !seen.insert(file.path.clone()) {
+                return false;
+            }
+            // `:120000 000000 <content before> <content after> D` for a link, and `R100` for another name.
+            if change.contains(":120000") || change.contains(" R") {
                 return false;
             }
             // It may only be ignored by now. If a folder has its name, the file is gone all the same.
@@ -154,14 +230,46 @@ impl History {
             let is_folder = fs::symlink_metadata(&path).is_ok_and(|found| found.is_dir());
             let is_nowhere = matches!(self.real.is_there(&path), Ok(false));
             is_folder || is_nowhere
-        });
-        Ok(files)
+        };
+        Ok(files.into_iter().filter(is_gone).map(|(_, file)| file).collect())
     }
 
-    /// The content of a file as it was in the recording `at`. Of a link, that is where it leads.
+    /// The opened folder without links.
+    pub fn root(&self) -> &Path {
+        &self.real.root
+    }
+
+    /// What it takes to put back a file that is gone, as it was in the recording `at`: its place without links, its content and
+    /// whether it may be run, which is all that Git keeps of its rights. It is `Unsupported` for a link: where that leads may be
+    /// gone or another file by now.
+    pub fn gone(&self, at: &str, path: &str) -> Result<(PathBuf, Vec<u8>, bool), Failure> {
+        let content = self.read(at, path)?;
+        let name = self.name(path);
+        // `100755 blob <content><Tab><name>`
+        let entry = self.git(&["ls-tree", at, "--", &name], b"")?;
+        if !entry.starts_with(b"100") {
+            return Err(Failure::Unsupported("it was a link".into()));
+        }
+        Ok((self.real.root.join(name), content, entry.starts_with(b"100755")))
+    }
+
+    /// Whether the file is a link by now, or a folder on the way to it is one. Then a window shows the text of the file behind
+    /// the link, and no version of this one is for comparing with that.
+    pub fn is_behind_a_link(&self, path: &str) -> bool {
+        let file = self.real.root.join(self.name(path));
+        file.is_symlink() || self.real.link_above(&file).is_some()
+    }
+
+    /// The content of a file as it was in the recording `at`. Of a link, that is where it leads. It is `Unsupported` if the recording
+    /// went since it was listed, because it got too old or the history too large.
     pub fn read(&self, at: &str, path: &str) -> Result<Vec<u8>, Failure> {
         self.check_place()?;
-        self.git(&["cat-file", "blob", &format!("{at}:{}", self.name(path))], b"")
+        let content = self.git(&["cat-file", "blob", &format!("{at}:{}", self.name(path))], b"");
+        if content.is_err() && self.git(&["cat-file", "-e", at], b"").is_err() {
+            let reason = "it is no longer kept. Versions go after 30 days, or earlier if they take more than 1 GB";
+            return Err(Failure::Unsupported(reason.into()));
+        }
+        content
     }
 
     /// Fails if the opened folder is another one by now. The paths of the interface would lead into that one.
@@ -175,14 +283,10 @@ impl History {
 
     /// Waits until no other window changes the store, and keeps them out until the result is dropped. Then makes sure that there is one.
     fn lock(&self) -> Result<File, Failure> {
-        // To empty it would change its time.
-        let mut options = File::options();
-        let lock = options.create(true).truncate(false).write(true).open(self.store.with_extension("lock"));
-        let lock = lock.map_err(failed)?;
+        let lock = lock_file(&self.store, "lock").map_err(failed)?;
         lock.lock().map_err(failed)?;
         self.clean_up_after_killed_git();
-        // Each time, because the first time may have been interrupted, or another window has deleted a history that was not used for so
-        // long. With `SETTINGS`, it changes nothing that is complete.
+        // Each time, because the first time may have been interrupted. With `SETTINGS`, it changes nothing that is complete.
         self.git(&["init", "--quiet", "--template=", "--initial-branch=history"], b"")?;
         fs::create_dir_all(self.store.join("info")).map_err(failed)?;
         fs::write(self.store.join("info/attributes"), ATTRIBUTES).map_err(failed)?;
@@ -204,6 +308,25 @@ impl History {
 
     /// The names of the files that Git does not ignore.
     fn listed(&self) -> Result<HashSet<String>, Failure> {
+        let (mut command, root) = self.project_git()?;
+        command.args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
+        // The warnings are recognised by their English text.
+        command.env("LC_ALL", "C");
+        let (listing, warnings) = output_and_warnings(command, b"")?;
+        // Git goes on without an ignore file that it cannot read, and lists what may be a secret. It warns about each one that counts,
+        // also the user's own. It does not warn if it cannot read the settings that name that one, and nobody notices an ignore file
+        // that is gone or half written for a moment.
+        let warnings = String::from_utf8_lossy(&warnings);
+        let is_unread = |line: &&str| line.contains("unable to access") && !is_skipped_link(line, &root);
+        if let Some(warning) = warnings.lines().find(is_unread) {
+            let reason = warning.trim_start_matches("warning: ");
+            return Err(failed(format!("Git cannot tell which files to ignore: {reason}")));
+        }
+        Ok(names(&listing))
+    }
+
+    /// Prepares the Git that knows which files are ignored, and names the folder from which it counts their names.
+    fn project_git(&self) -> Result<(Command, PathBuf), Failure> {
         let mut command = git(&self.real.root);
         let repo = Repo::find(&self.real.root)?;
         if repo.is_none() {
@@ -212,21 +335,8 @@ impl History {
             self.lead(&mut command).env("GIT_INDEX_FILE", self.store.join("none"));
         }
         // The project's settings can name a program for `fsmonitor`, which would run each time.
-        command.args(["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-        // The warnings are recognised by their English text.
-        command.env("LC_ALL", "C");
-        let (listing, warnings) = output_and_warnings(command, b"")?;
-        // Git goes on without an ignore file that it cannot read, and lists what may be a secret. It warns about each one that counts,
-        // also the user's own. It does not warn if it cannot read the settings that name that one, and nobody notices an ignore file
-        // that is gone or half written for a moment.
-        let warnings = String::from_utf8_lossy(&warnings);
-        let root = repo.map_or(self.real.root.clone(), |repo| repo.root);
-        let is_unread = |line: &&str| line.contains("unable to access") && !is_skipped_link(line, &root);
-        if let Some(warning) = warnings.lines().find(is_unread) {
-            let reason = warning.trim_start_matches("warning: ");
-            return Err(failed(format!("Git cannot tell which files to ignore: {reason}")));
-        }
-        Ok(names(&listing))
+        command.args(["-c", "core.fsmonitor=false"]);
+        Ok((command, repo.map_or(self.real.root.clone(), |repo| repo.root)))
     }
 
     /// The names of the files that may be recorded.
@@ -236,8 +346,6 @@ impl History {
         if allowed.len() > MOST_FILES {
             return Err(self.refusal("it has more than 100,000 files"));
         }
-        // Git can still list what is behind a link by now, or in a repository of its own. It does not know what that one ignores.
-        let is_foreign = |folder: &Path| folder.is_symlink() || fs::symlink_metadata(folder.join(".git")).is_ok();
         let mut is_elsewhere = HashMap::new();
         allowed.retain(|name| {
             let path = root.join(name);
@@ -250,6 +358,7 @@ impl History {
             let folder = path.parent().map(Path::to_path_buf);
             let mut folders = path.ancestors().skip(1).take_while(|folder| folder != root);
             is_file
+                && !is_of_a_save(&path)
                 && !path.starts_with(&self.real_state)
                 && !*is_elsewhere.entry(folder).or_insert_with(|| folders.any(is_foreign))
         });
@@ -403,14 +512,15 @@ impl History {
         self.git(&["update-ref", "HEAD", &commit], b"").map(drop)
     }
 
-    /// Lists changes, the newest first. `at` is Git's letter for the recording to name: `%H` is the one with the change, `%P` the one before.
-    fn log(&self, at: &str, filter: &str, paths: &[&str]) -> Result<Vec<Version>, Failure> {
+    /// Lists changes, the newest first, each with what Git says about it. `at` is Git's letter for the recording to name: `%H` is the
+    /// one with the change, `%P` the one before. `which` chooses the changes, and can end with `--` and the names of files.
+    fn log(&self, at: &str, which: &[&str]) -> Result<Vec<(String, Version)>, Failure> {
         // With `--branches`, it is no failure if there is no recording yet.
         let format = format!("--format=/{at} %ct");
-        let options = ["log", "--branches", "-z", "--no-renames", "--name-status", filter, &format];
-        let listing = self.git(&[&options, paths].concat(), b"")?;
+        let options = ["log", "--branches", "-z", "--raw", "--no-abbrev", &format];
+        let listing = self.git(&[&options, which].concat(), b"")?;
         let (mut at, mut time, mut versions) = (String::new(), 0, Vec::new());
-        // `/<hash> <time>`, and then for each file its kind of change and its name.
+        // `/<hash> <time>`, and then for each file what changed about it and its name.
         let mut fields = entries(&listing);
         while let Some(field) = fields.next() {
             if let Some(recording) = field.strip_prefix(b"/") {
@@ -418,7 +528,12 @@ impl History {
                 let (hash, seconds) = recording.split_once(' ').unwrap_or_default();
                 (at, time) = (hash.into(), seconds.parse().unwrap_or_default());
             } else if let Some(name) = fields.next() {
-                versions.push(Version { at: at.clone(), time, path: self.opened.full_path(name) });
+                let change = String::from_utf8_lossy(field).into_owned();
+                // A file that got another name is listed under the old one, and the new one follows.
+                if change.contains(" R") {
+                    fields.next();
+                }
+                versions.push((change, Version { at: at.clone(), time, path: self.opened.full_path(name) }));
             }
         }
         Ok(versions)
@@ -452,14 +567,21 @@ impl History {
     }
 }
 
-/// Deletes each history to which nothing was recorded for so long, because its folder may be gone. What cannot be deleted now is tried
-/// again when the next folder is opened.
+/// Opens the file beside a store that is there to be locked, and makes it if there is none.
+fn lock_file(store: &Path, ending: &str) -> io::Result<File> {
+    // To empty it would change its time. Some network disks let only a reader share a lock, and only a writer have it alone.
+    File::options().create(true).truncate(false).read(true).write(true).open(store.with_extension(ending))
+}
+
+/// Deletes each history to which nothing was recorded for so long, because its folder may be gone. If a window has the folder open, its
+/// next recording needs the last one, or the text before that change would be lost. What cannot be deleted now is tried again when the
+/// next folder is opened.
 fn forget_unused(all: &Path) {
     for path in fs::read_dir(all).into_iter().flatten().flatten().map(|entry| entry.path()) {
-        // The lock itself stays, because another window can be waiting for it.
+        // The locks themselves stay, because another window can be waiting for one.
         if path.extension().is_some_and(|ending| ending == "lock")
-            && let Ok(lock) = File::open(&path)
-            && lock.try_lock().is_ok()
+            && let Ok(in_use) = lock_file(&path, "open")
+            && in_use.try_lock().is_ok()
             && age(&path).is_some_and(|age| age >= LONGEST)
         {
             let _ = fs::remove_dir_all(path.with_extension(""));
@@ -482,6 +604,20 @@ fn real_path(path: &Path) -> Result<PathBuf, Failure> {
         return Ok(text.replacen(r"\\?\UNC\", r"\\", 1).trim_start_matches(r"\\?\").into());
     }
     Ok(real)
+}
+
+/// Whether a file has the name that the backend gives a text on its way to the disk, such as `.main.rs.superedit-0`: see its
+/// `save.rs`. A recording can run just then, and on a slow disk the file is there for a while. It is none of the user's.
+fn is_of_a_save(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let number = name.strip_prefix('.').and_then(|rest| rest.rsplit_once(".superedit-"));
+    // `01` and `+1` are numbers too, but no save counts like that.
+    number.is_some_and(|(_, number)| number.parse::<u32>().is_ok_and(|parsed| parsed.to_string() == number))
+}
+
+/// Whether Git does not list what is in a folder: it is a link, or a repository of its own, and Git does not know what that one ignores.
+fn is_foreign(folder: &Path) -> bool {
+    folder.is_symlink() || fs::symlink_metadata(folder.join(".git")).is_ok()
 }
 
 /// Whether a warning is about a `.gitignore` of the project that is a link. Git never follows one, so nothing is missing without it.

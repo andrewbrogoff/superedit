@@ -169,7 +169,11 @@ fn a_cut_report_another_harness_or_contradictions_are_not_counted() {
         (good.replace("0 filtered", "1 filtered"), Some(0)),
         (good.replace("0.00s", ""), Some(0)),
         (good.replace("test one", "test fake ... ok\ntest one"), Some(0)),
-        (good.replace("... ok", "... unknown"), Some(0)),
+        // Nothing but the word itself is wrong here.
+        (
+            good.replace("... ok", "... unknown").replace("1 passed", "0 passed").replace("0 ignored", "1 ignored"),
+            Some(0),
+        ),
         (good.replace("... ok", "... ok, really"), Some(0)),
         (good.replace("test one", "test "), Some(0)),
         (good.replace("1 test\n", "2 tests\ntest one ... ok\n").replace("1 passed", "2 passed"), Some(0)),
@@ -293,6 +297,18 @@ fn a_failure_can_print_a_whole_run() {
     assert!(report.complete, "{report:?}");
     assert_eq!(report.results.len(), 1);
     assert_eq!(report.results[0].message, printed.trim_end());
+}
+
+/// Its list of failures never comes, so what follows is not a part of that.
+#[test]
+fn a_program_that_aborts_after_a_failure_does_not_hide_the_next_one() {
+    let (artifact, rest) = ARTIFACT.split_once('\n').unwrap();
+    let other = artifact.replace("unit", "other");
+    let aborted = "running 2 tests\ntest one ... FAILED\ntest two ... error: test failed\n";
+    let next = format!("     Running tests/other.rs (target/other-123)\n{PASS}");
+    let report = parse(&format!("{artifact}\n{other}\n{rest}{aborted}{next}"), Some(101));
+    assert_eq!(report.unchecked, ["my-package · test unit"]);
+    assert_eq!(report.results.len(), 1, "{report:?}");
 }
 
 #[test]
@@ -420,6 +436,16 @@ fn a_parenthesis_in_the_source_path_is_not_the_executable() {
 }
 
 #[test]
+fn parentheses_in_the_executable_path_do_not_hide_the_target() {
+    for shown in ["/some/target (shared)/unit-123", "target (shared)/unit-123"] {
+        let header = ARTIFACT
+            .replace("/some/target/", "/some/target (shared)/")
+            .replace("one.rs (target/unit-123)", &format!("api (unix).rs ({shown})"));
+        assert!(parse(&format!("{header}{PASS}"), Some(0)).passed(), "{shown}");
+    }
+}
+
+#[test]
 fn cargo_shows_the_whole_warning() {
     let folder = empty_folder("cargo-warnings");
     fs::create_dir(folder.join("src")).unwrap();
@@ -524,23 +550,41 @@ fn bad_bytes_or_an_unfinished_line_spoil_only_their_target() {
     }
 }
 
+/// A name in Latin-1 that a build prints says nothing about the tests. If the output ends during the build, nothing is known about them.
+#[test]
+fn bad_bytes_of_the_build_spoil_nothing_but_its_end_must_come() {
+    let good = [b"warning: Ol\xe1\n", format!("{ARTIFACT}{PASS}").as_bytes()].concat();
+    let mut shown = String::new();
+    assert!(read(None, &good[..], |text| shown += text, |_| {}).finish(Some(0)).passed());
+    assert!(shown.starts_with("warning: Ol\u{fffd}\n"), "{shown}");
+
+    let (build, _) = ARTIFACT.split_once("build-finished").unwrap();
+    for end in ["", "\n"] {
+        let report = parse(&format!("{build}{end}"), Some(0));
+        assert!(!report.complete && report.results.is_empty(), "{report:?}");
+    }
+}
+
 #[test]
 fn a_test_name_is_shown_before_the_test_ends() {
     use std::io::Write;
     use std::sync::mpsc;
-    let (input, mut output) = io::pipe().unwrap();
-    let (send, receive) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        read(None, BufReader::new(input), |text| send.send(text.to_owned()).unwrap(), |_| {}).finish(Some(0))
-    });
-    write!(output, "{ARTIFACT}running 1 test\ntest one ... ").unwrap();
-    let mut shown = String::new();
-    while !shown.ends_with("test one ... ") {
-        shown += &receive.recv_timeout(PATIENCE).unwrap();
+    // Among the examples of the documentation, a line that starts with `{` has to wait, and no other.
+    for before in [ARTIFACT.to_owned(), format!("{}{PASS}   Doc-tests unit\n", library())] {
+        let (input, mut output) = io::pipe().unwrap();
+        let (send, receive) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            read(None, BufReader::new(input), |text| send.send(text.to_owned()).unwrap(), |_| {}).finish(Some(0))
+        });
+        write!(output, "{before}running 1 test\ntest one ... ").unwrap();
+        let mut shown = String::new();
+        while !shown.ends_with("test one ... ") {
+            shown += &receive.recv_timeout(PATIENCE).unwrap();
+        }
+        output.write_all(PASS.split_once(" ... ").unwrap().1.as_bytes()).unwrap();
+        drop(output);
+        assert!(thread.join().unwrap().passed());
     }
-    output.write_all(PASS.split_once(" ... ").unwrap().1.as_bytes()).unwrap();
-    drop(output);
-    assert!(thread.join().unwrap().passed());
 }
 
 #[test]
@@ -549,6 +593,17 @@ fn non_json_from_a_macro_stays_visible() {
     let mut shown = String::new();
     let report = read(None, text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(shown.starts_with("{tokens here}\n") && report.passed(), "{shown}");
+}
+
+#[test]
+fn json_from_a_macro_stays_visible_among_cargo_records() {
+    let printed = "{\"progress\":1}\n{\"reason\":\"progress\"}\n";
+    let records = "{\"reason\":\"compiler-message\"}\n{\"reason\":\"build-script-executed\"}\n";
+    let text = format!("{records}{printed}{ARTIFACT}{PASS}");
+    let mut shown = String::new();
+    let report = read(None, text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
+    assert_eq!(shown, format!("{printed}     Running tests/one.rs (target/unit-123)\n{PASS}"));
+    assert!(report.passed());
 }
 
 #[test]

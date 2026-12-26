@@ -1,16 +1,17 @@
 //! Prints random bytes into a terminal, and changes its size meanwhile. Nothing may crash, the limits hold, and what is seen lies on the
-//! screen. Where the output is cut makes no difference.
+//! screen. Where the output is cut makes no difference. A selection keeps its text or goes.
 
 #![no_main]
 
 use libfuzzer_sys::arbitrary::{self, Arbitrary};
 use libfuzzer_sys::fuzz_target;
 use protocol::TerminalSize;
+use unicode_width::UnicodeWidthChar;
 
 #[allow(dead_code, reason = "the thread of the terminal uses the rest")]
 #[path = "../../crates/ui/src/terminal/screen.rs"]
 mod screen;
-use screen::{Picture, Screen};
+use screen::{Picture, Place, Screen, Scroll};
 
 /// The same as in `ui`, which would bring all of GPUI with it.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,8 +26,20 @@ enum Step<'a> {
     Print(&'a [u8]),
     /// A control sequence, which random bytes hardly ever are.
     Control(u16, u8, u8),
+    /// Switches a mode that the screen has, and whether it is on.
+    Mode(u8, bool),
+    /// The rows that scroll, from the first to the last, and how many are printed there. Random numbers would hardly ever fit the screen.
+    Region(u8, u8, u8),
     Resize(u16, u16, u16, u16),
     EndUpdate,
+    Scroll(i16),
+    ScrollTo(u32),
+    /// How many clicks, and where they are and where the mouse goes then.
+    Select(u8, [u8; 2], [u8; 2]),
+}
+
+fn place([row, column]: [u8; 2]) -> Place {
+    Place { row: row.into(), column: usize::from(column / 2), is_right: column % 2 == 1 }
 }
 
 /// Mostly small, because a large screen takes a hundred times as long. One side in sixteen can be anything, but never both at once:
@@ -47,45 +60,71 @@ fn check(screen: &mut Screen) -> Picture {
     assert!((screen.total_rows() + rows) * columns <= 1_000_000);
     assert!(screen.take_answers().len() <= 64 << 10);
     assert!(picture.title.len() <= 4 << 10);
-    assert!(picture.cursor.row < rows && picture.cursor.column < columns);
+    assert!(picture.back <= picture.history && picture.history == screen.total_rows() - rows);
+    assert!(picture.cursor.row < rows + picture.back && picture.cursor.column < columns);
     for row in &picture.rows {
         let mut column = 0;
         for run in row {
             assert!(run.column >= column);
-            let count = run.text.chars().count();
-            // Signs without a width stand with their character alone.
-            let has_room = run.column + count <= columns && !run.is_wide;
-            assert!(has_room || count <= 9, "{run:?}");
-            column = run.column + 1;
+            let marks = run.text.chars().filter(|c| c.width() == Some(0)).count();
+            assert!(marks <= 8, "{run:?}");
+            let characters = run.text.chars().count() - marks;
+            if run.is_wide || marks != 0 {
+                assert_eq!(characters, 1, "{run:?}");
+            }
+            column = run.column + characters + usize::from(run.is_wide);
+            assert!(column <= columns, "{run:?}");
         }
-        assert!(column <= columns);
     }
     picture
+}
+
+/// Prints at most so many bytes at once.
+fn take(step: &Step, screen: &mut Screen, most: usize) {
+    match *step {
+        Step::Print(bytes) => bytes.chunks(most).for_each(|piece| screen.print(piece)),
+        Step::Control(one, two, letter) => {
+            let control = format!("\x1b[{one};{two}{}", char::from(b'@' + letter % 64));
+            control.as_bytes().chunks(most).for_each(|piece| screen.print(piece));
+        }
+        Step::Mode(number, is_on) => {
+            let mode = [3, 6, 7, 25, 47, 1047, 1049, 2026][usize::from(number % 8)];
+            screen.print(format!("\x1b[?{mode}{}", if is_on { 'h' } else { 'l' }).as_bytes());
+        }
+        Step::Region(first, last, lines) => {
+            let (first, last) = (first % 12, last % 12);
+            let lines = "\r\n".repeat(lines.into());
+            screen.print(format!("\x1b[{first};{last}r\x1b[{last}H{lines}").as_bytes());
+        }
+        Step::Resize(columns, rows, width, height) => screen.resize(size(columns, rows, width, height)),
+        Step::EndUpdate => screen.end_update(),
+        Step::Scroll(rows) => screen.scroll(Scroll::Delta(rows.into())),
+        Step::ScrollTo(back) => screen.scroll_to(back as usize),
+        Step::Select(clicks, from, to) => {
+            screen.select(clicks.into(), place(from));
+            screen.extend_selection(place(to));
+        }
+    }
 }
 
 fuzz_target!(|input: ([u16; 4], Vec<Step>)| {
     let ([columns, rows, width, height], steps) = input;
     let new = || Screen::new(size(columns, rows, width, height), [0x123456; 259]);
-    let (mut whole, mut cut) = (new(), new());
+    // The third one is for selections. A program can take text away and bring it back, and only small pieces show that.
+    let (mut whole, mut cut, mut selected) = (new(), new(), new());
+    // There are older rows from the beginning, or most inputs would never scroll back.
+    [&mut whole, &mut cut, &mut selected].map(|screen| screen.print("one two\r\n".repeat(20).as_bytes()));
     for step in steps.iter().take(20) {
-        let mut print = |bytes: &[u8]| {
-            whole.print(bytes);
-            bytes.chunks(3).for_each(|piece| cut.print(piece));
-        };
-        match *step {
-            Step::Print(bytes) => print(bytes),
-            Step::Control(one, two, letter) => {
-                print(format!("\x1b[{one};{two}{}", char::from(b'@' + letter % 64)).as_bytes());
-            }
-            Step::Resize(columns, rows, width, height) => {
-                whole.resize(size(columns, rows, width, height));
-                cut.resize(size(columns, rows, width, height));
-            }
-            Step::EndUpdate => {
-                whole.end_update();
-                cut.end_update();
-            }
+        let text = selected.selected_text();
+        take(step, &mut selected, usize::MAX);
+        check(&mut selected);
+        if matches!(step, Step::Select(..)) {
+            continue;
         }
+        let now = selected.selected_text();
+        assert!(now.is_none() || now == text, "{text:?} became {now:?}");
+        take(step, &mut whole, usize::MAX);
+        take(step, &mut cut, 3);
         assert_eq!(check(&mut whole), check(&mut cut));
     }
     whole.finish();

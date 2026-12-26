@@ -61,6 +61,7 @@ pub fn run() {
         no_list_at_the_first_key(&root);
         #[cfg(target_os = "linux")]
         no_descriptors(&root);
+        interrupted_wait(&root);
         done.send(()).unwrap();
     });
     end.recv_timeout(PATIENCE).expect("terminal tests did not finish");
@@ -550,15 +551,35 @@ fn many_jobs(root: &Path) {
         r#"
         trap '' HUP
         i=0
-        while test $i -lt 60; do /bin/sleep 12 & i=$((i+1)); done
+        while test $i -lt 60; do /bin/sleep 12 & printf '%s ' $!; i=$((i+1)); done
         printf R
         wait
     "#,
     );
-    while session.output.is_empty() {
-        session.advance(1, &mut &[][..]);
+    while !session.output.ends_with(b"R") {
+        session.advance(8192, &mut &[][..]);
     }
+    let jobs = String::from_utf8(session.output.clone()).unwrap();
+    let jobs = Vec::from_iter(jobs.trim_end_matches('R').split_whitespace());
+    assert_eq!(jobs.len(), 60);
     assert!(session.terminal.stop(sleep).unwrap().is_empty());
+    assert!(jobs.into_iter().all(is_gone));
+}
+
+/// The library has a handler for the news that a program has ended. Linux tells the thread that started it, so each of these interrupts
+/// the wait below. The time that is left must not begin again.
+fn interrupted_wait(root: &Path) {
+    let mut session = Session::open(root, "read line");
+    let programs = Vec::from_iter(
+        (1..=40).map(|n| Command::new("/bin/sleep").arg(format!("{}", n as f32 / 20.0)).spawn().unwrap()),
+    );
+    let start = Instant::now();
+    session.terminal.wait(None, &mut [], &[], Some(Duration::from_millis(300))).unwrap();
+    let waited = start.elapsed();
+    for mut program in programs {
+        program.wait().unwrap();
+    }
+    assert!((300..1500).contains(&waited.as_millis()), "{waited:?}");
 }
 
 fn wrong_identity(root: &Path) {

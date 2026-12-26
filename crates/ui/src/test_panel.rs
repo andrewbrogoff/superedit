@@ -38,7 +38,7 @@ pub(crate) const FADED: f32 = 0.7;
 
 const NO_PLACE: &str = "It is not known where this is in the code.";
 
-const ONLY_ALL: &str = "For Cargo, superedit can only run all tests so far.";
+const DOCS: &str = "Run all tests to include Rust documentation tests.";
 
 const NO_MESSAGE: &str = "There is no message here.\nThe first line shows the whole output.";
 
@@ -147,9 +147,8 @@ impl Workspace {
     /// Must be called when other tests take the place of the last ones.
     pub(crate) fn forget_chosen_test(&mut self) {
         self.test_panel.chosen = Row::All;
-        self.messages.retain(|message| {
-            ![NO_PLACE, NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, ONLY_ALL].contains(&message.as_str())
-        });
+        self.messages
+            .retain(|message| ![NO_PLACE, NO_TEST, NOT_OF_NODE, NOT_READ, REPLACED, DOCS].contains(&message.as_str()));
     }
 
     /// The chosen test keeps its place on the screen, even if others come above it. If the user has scrolled away from it, it stays away.
@@ -231,11 +230,25 @@ impl Workspace {
             Row::All => return Some(tests.scope.clone()),
             Row::Group(group) | Row::Failed(group, _) | Row::Other(group, _) => results.group(group),
         };
+        if tests.runner == TestRunner::Cargo {
+            let target = protocol::cargo_group(&group.name).to_owned();
+            if !target.contains(" · ") || target.contains(" · doc ") {
+                return None;
+            }
+            let names = match results.test(self.test_panel.chosen) {
+                Some(test) => vec![test.name.clone()],
+                None if results.is_whole() && matches!(tests.scope, TestScope::All | TestScope::CargoTarget(_)) => {
+                    return Some(TestScope::CargoTarget(target));
+                }
+                None => group.failed.iter().chain(&group.others).map(|test| test.name.clone()).collect(),
+            };
+            return Some(TestScope::Cargo { group: target, names });
+        }
         if group.is_helper() {
             return Some(tests.scope.clone()); // Nobody knows which file has called it, and alone it has no tests.
         }
         let name = results.test(self.test_panel.chosen).map_or("", |test| group.outermost(test));
-        let path = (tests.runner != TestRunner::Cargo).then(|| group.name.clone())?;
+        let path = group.name.clone();
         Some(if name.is_empty() { TestScope::File(path) } else { TestScope::Named { path, name: name.into() } })
     }
 
@@ -243,7 +256,7 @@ impl Workspace {
         match (self.debugger.tests.as_ref().map(|tests| tests.runner), self.chosen_tests()) {
             (None, _) => self.run_all_tests(&RunAllTests, window, cx),
             (Some(runner), Some(scope)) => self.run_tests(runner, scope, window, cx),
-            (Some(_), None) => self.tell(ONLY_ALL.into(), cx),
+            (Some(_), None) => self.tell(DOCS.into(), cx),
         }
     }
 }
@@ -291,9 +304,16 @@ impl Workspace {
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.run_all_tests(&RunAllTests, window, cx)));
         // Elsewhere, the key is for the test at the caret.
         let key = self.test_panel.focus.contains_focused(window, cx).then_some(&RunTest as &dyn Action);
-        let again = self.debugger.tests.as_ref().map(|_| {
-            let what = self.chosen_tests().map(|scope| self.name_of_tests(&scope));
-            let name = what.as_ref().map_or(ONLY_ALL.into(), |what| format!("Run again: {what}"));
+        let again = self.debugger.tests.as_ref().map(|tests| {
+            let what = match (tests.runner, self.test_panel.chosen, results_of(&self.debugger)) {
+                (_, Row::All, _) => Some(tests.what.clone()),
+                (TestRunner::Cargo, Row::Group(group), Some(results)) => {
+                    let name = &results.group(group).name;
+                    (!name.contains(" · doc ")).then(|| name.clone())
+                }
+                _ => self.chosen_tests().map(|scope| self.name_of_tests(&scope)),
+            };
+            let name = what.as_ref().map_or(DOCS.into(), |what| format!("Run again: {what}"));
             sign_button("tests again", name, key, icon(RUN, px(16.0), theme.accent), false, cx)
                 .size(LINE)
                 .rounded_md()

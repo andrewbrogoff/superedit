@@ -1,10 +1,11 @@
-//! The signs beside the tests of a Python or JavaScript file: a click runs one, and after a run the sign shows by its shape what became
-//! of it.
+//! The signs beside the tests of a Rust, Python or JavaScript file: a click runs one, and after a run the sign shows by its shape what
+//! became of it.
 //!
-//! Which functions are tests is only known once pytest or Node has looked at them. Until then names decide: in Python by the rules that
-//! pytest has without any settings, in JavaScript those of the functions in `node:test`. They are looked up in the tree that gives the text
-//! its colours, only for the lines in view, and anew for each frame. So a sign is always at the line of its own test, and there is nothing
-//! to move along with an edit. `test_run` knows what became of each.
+//! The syntax tree already used to colour the text gives Python names, Rust attributes and calls of the functions in `node:test`. Only
+//! pytest, rust-analyzer or Node can confirm them. For Python and JavaScript they are looked up anew for each frame, and only for the lines
+//! in view. `test_run` knows what became of each.
+
+mod rust;
 
 use crate::button::{line_id, sign_button};
 use crate::document::name_of;
@@ -39,23 +40,46 @@ const START: usize = 10_000;
 const LONGEST: usize = 1000;
 
 /// What looks like a test, a class of tests or a suite.
-struct LikelyTest {
+#[derive(Clone)]
+pub(crate) struct LikelyTest {
     /// As pytest or Node calls it, such as `TestPrices::test_total` or `prices > total`. Empty if only a run can tell.
     name: String,
     /// All of it, with its decorators.
     place: Range<usize>,
     /// Where its own name is.
     sign_at: usize,
-    /// The number of the node in which it stands, such as the text of a class or one branch of an `if`.
-    parent: Option<usize>,
-    is_suite: bool,
+    kind: Kind,
 }
 
-/// Which tool looks for tests in a file with this path in the open folder. `tests.py` and names that end in `_tests` are for Django, whose
-/// projects have them in their settings.
+#[derive(Clone, PartialEq)]
+enum Kind {
+    /// Python can replace a name in the same class or branch.
+    Python(Option<usize>),
+    /// These two are of Node.
+    Test,
+    Suite,
+    /// The others are of Rust.
+    Function,
+    Module,
+    SplitModule,
+    Elsewhere(String),
+}
+
+impl LikelyTest {
+    /// Some modules of Rust are only partly in this file.
+    fn can_run(&self) -> bool {
+        !matches!(self.kind, Kind::Elsewhere(_) | Kind::SplitModule)
+    }
+}
+
+/// Which tool looks for tests in a file with this path in the open folder. Rust tests can be in any source file. `tests.py` and names that
+/// end in `_tests` are for Django, whose projects have them in their settings.
 pub(crate) fn tool_for(path: &str) -> Option<TestRunner> {
     let (stem, ending) = name_of(Some(path)).rsplit_once('.')?;
     let ends_with = |ends: &[&str]| ends.iter().any(|end| stem.ends_with(end));
+    if ending == "rs" {
+        return Some(TestRunner::Cargo);
+    }
     if ending == "py" {
         let is_test = stem.starts_with("test_") || stem == "tests" || ends_with(&["_test", "_tests"]);
         return is_test.then_some(TestRunner::Pytest);
@@ -105,7 +129,7 @@ fn plain_text(text: &Buffer, node: Node) -> Option<String> {
 /// A sign that is to be drawn.
 struct Signed {
     line: u32,
-    /// The tests whose names are in this line, and what became of them. Only with Node can there be several.
+    /// The tests whose names are in this line, and what became of them.
     tests: Vec<(TestScope, Option<(TestOutcome, String)>)>,
     place: Bounds<Pixels>,
 }
@@ -113,6 +137,15 @@ struct Signed {
 impl Highlighter {
     /// The tests that reach into a part of the text, from top to bottom. A class or suite comes before what is in it.
     fn likely_tests(&self, text: &Buffer, part: Range<usize>) -> Vec<LikelyTest> {
+        if self.language == Language::Rust {
+            let tests = self.rust_tests(text);
+            return tests
+                .iter()
+                .take_while(|test| test.place.start < part.end)
+                .filter(|test| test.place.end > part.start)
+                .cloned()
+                .collect();
+        }
         let mut found: Vec<LikelyTest> = Vec::new();
         let is_known = matches!(self.language, Language::Python | Language::JavaScript);
         let Some(tree) = self.tree.as_ref().filter(|_| is_known) else { return found };
@@ -144,7 +177,7 @@ impl Highlighter {
                         }
                         let whole = decorated.unwrap_or(node);
                         let parent = whole.parent().map(|parent| parent.id());
-                        found.push(LikelyTest { name, place: whole.byte_range(), sign_at, parent, is_suite: false });
+                        found.push(LikelyTest { name, place: whole.byte_range(), sign_at, kind: Kind::Python(parent) });
                     }
                     is_test_class
                 }
@@ -161,7 +194,8 @@ impl Highlighter {
                             around.push(found.len());
                         }
                         let place = node.byte_range();
-                        found.push(LikelyTest { name, sign_at: place.start, place, parent: None, is_suite });
+                        let kind = if is_suite { Kind::Suite } else { Kind::Test };
+                        found.push(LikelyTest { name, sign_at: place.start, place, kind });
                     }
                     // Node finds a test inside of another one only together with that.
                     is_suite
@@ -220,7 +254,7 @@ impl Editor {
         let can_be_here = |line| is_inside(line) || !self.likely_tests(self.whole_line(line)).iter().any(is_another);
         // Another function can make a test with the same name, and nothing here tells that it does. Only a suite has tests from elsewhere.
         let is_its_own = |(first, last)| is_inside(first) && is_inside(last);
-        (!is_of_node || test.is_suite || own.or(lines).is_some_and(is_its_own))
+        (!is_of_node || test.kind == Kind::Suite || own.or(lines).is_some_and(is_its_own))
             && lines.is_none_or(|(first, last)| can_be_here(first) && can_be_here(last))
     }
 
@@ -235,13 +269,16 @@ impl Editor {
         }
         let tests = self.likely_tests(self.whole_line(first.number).start..self.whole_line(last.number).end);
         let mut signs: Vec<Signed> = Vec::new();
-        for test in tests {
+        for test in tests.into_iter().filter(LikelyTest::can_run) {
             let Some(line) = self.document.point(test.sign_at).map(|point| point.line) else { continue };
             let Some(row) = rows.iter().find(|row| row.is_first && row.number == line) else { continue };
             let end = point(test_signs.end, row.top + *line_height);
             let place = Bounds::from_corners(point(test_signs.start, row.top), end);
             let scope = scope_of(path, &test.name);
-            let became = run.and_then(|run| run.became(&scope, |lines, own| self.can_be(&test, lines, own)));
+            let became = run.and_then(|run| match run.runner {
+                TestRunner::Cargo => self.rust_result(&test, run),
+                _ => run.became(&scope, |lines, own| self.can_be(&test, lines, own)),
+            });
             match signs.last_mut().filter(|sign| sign.line == line) {
                 Some(sign) => {
                     sign.tests.push((scope, became));
@@ -253,23 +290,34 @@ impl Editor {
         signs
     }
 
-    /// The name of the smallest test around a line, or else that of the class or suite. There are several if they share the line and the
-    /// caret is in none of them, and none if there is only the whole file. If nothing can be run, this says why.
-    fn tests_around(&self, line: u32, caret: Option<usize>) -> Result<(TestRunner, Vec<String>), &'static str> {
+    /// The name of the smallest test around the caret in a line, or else that of the class, module or suite. There are several if they share
+    /// the line and the caret is in none of them, and none if there is only the whole file. After a click there is no caret, and those count
+    /// that have their sign in the line. If nothing can be run, this says why.
+    fn tests_around(&self, line: u32, caret: Option<usize>) -> Result<(TestRunner, Vec<String>), String> {
         let path = self.document.path().ok_or(NO_TEST)?;
         let runner = self.test_tool().ok_or(if is_of_node(path) { NOT_OF_NODE } else { NO_TEST })?;
         if self.highlighter.as_ref().is_some_and(|known| !known.is_read()) {
-            return Err(NOT_READ);
+            return Err(NOT_READ.into());
         }
         // pytest would run the later one. This looks through the rest of the file, so it is not done for each sign that is drawn.
         let is_replaced = |test: &LikelyTest| {
             let later = self.likely_tests(test.place.end..self.document.len());
-            later.iter().any(|other| other.parent == test.parent && other.name == test.name)
+            later.iter().any(|other| other.kind == test.kind && other.name == test.name)
         };
         let whole = self.whole_line(line);
         let mut around = self.likely_tests(whole.clone());
         if runner == TestRunner::Pytest && around.iter().any(is_replaced) {
-            return Err(REPLACED);
+            return Err(REPLACED.into());
+        }
+        if caret.is_some()
+            && runner == TestRunner::Cargo
+            && let Some(doc) = self.rust_doc_at(line)
+        {
+            // Only a test's own documentation may start it, never the surrounding module or file.
+            around.retain(|item| item.kind == Kind::Function && (item.place.start..item.sign_at).contains(&doc));
+            if around.is_empty() {
+                return Err("Run all tests to include Rust documentation tests.".into());
+            }
         }
         let begins_here = |test: &LikelyTest| whole.contains(&test.place.start);
         // The space at the start of a line belongs to what comes after it.
@@ -277,16 +325,27 @@ impl Editor {
         // Behind a test, the caret is in the suite around that. This counts only where the suite itself begins or ends.
         let at_caret = caret.and_then(|caret| around.iter().rposition(|test| test.place.contains(&caret)));
         let at_caret = at_caret.filter(|at| begins_here(&around[*at]) || around[*at].place.end <= whole.end);
-        if let Some(at) = at_caret {
+        if caret.is_none() {
+            around.retain(|test| whole.contains(&test.sign_at));
+        } else if let Some(at) = at_caret {
             around = vec![around.swap_remove(at)];
         } else if around.iter().any(begins_here) {
             around.retain(begins_here);
         } else {
             around.drain(..around.len().saturating_sub(1));
         }
+        match around.last().filter(|_| !around.iter().any(LikelyTest::can_run)).map(|test| &test.kind) {
+            Some(Kind::Elsewhere(name)) => return Err(format!("Open the file of module {name} to run its tests.")),
+            Some(_) => {
+                let why =
+                    "This module spans several files. In Files, right-click each file and choose “Run its tests”.";
+                return Err(why.into());
+            }
+            None => around.retain(LikelyTest::can_run),
+        }
         let mut names: Vec<_> = around.into_iter().map(|test| test.name).collect();
         names.dedup();
-        if names == [""] { Err(NAMELESS) } else { Ok((runner, names)) }
+        if names == [""] { Err(NAMELESS.into()) } else { Ok((runner, names)) }
     }
 }
 
@@ -327,7 +386,7 @@ impl Workspace {
     }
 
     fn run_tests_around(&mut self, line: u32, caret: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let around = self.editor().map_or(Err(NO_TEST), |editor| editor.read(cx).tests_around(line, caret));
+        let around = self.editor().map_or(Err(NO_TEST.into()), |editor| editor.read(cx).tests_around(line, caret));
         match (around, self.front_path(cx)) {
             (Ok((_, names)), _) if names.len() > 1 => {
                 self.open_picker(Purpose::Tests, "Choose a test", "A part of the name".into(), window, cx);
@@ -340,8 +399,8 @@ impl Workspace {
                 let name = names.first().map_or("", |name| name);
                 self.run_tests(runner, scope_of(&path, name), window, cx);
             }
-            (Err(NAMELESS), _) => self.offer_file(window, cx),
-            (Err(why), _) => self.tell(why.into(), cx),
+            (Err(why), _) if why == NAMELESS => self.offer_file(window, cx),
+            (Err(why), _) => self.tell(why, cx),
             (Ok(_), None) => {}
         }
     }
@@ -368,11 +427,12 @@ impl Workspace {
     }
 
     pub(crate) fn take_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let runner = self.editor().and_then(|editor| editor.read(cx).test_tool());
         let taken = self.picking.as_ref().and_then(|open| open.view.update(cx, |view, _| view.take(false)));
         let row = taken.and_then(|index| self.fitting_tests(cx).into_iter().nth(index));
-        if let Some((row, path)) = row.zip(self.front_path(cx)) {
+        if let (Some(row), Some(path), Some(runner)) = (row, self.front_path(cx), runner) {
             self.close_picker(window, cx);
-            self.run_tests(TestRunner::Node, scope_of(&path, &row.key), window, cx);
+            self.run_tests(runner, scope_of(&path, &row.key), window, cx);
         }
     }
 

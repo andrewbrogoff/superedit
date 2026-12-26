@@ -85,6 +85,10 @@ pub(crate) enum Asked {
     List {
         path: String,
     },
+    /// What Git ignores in a folder.
+    Ignored {
+        path: String,
+    },
     /// A file for a new tab.
     Open {
         path: String,
@@ -133,6 +137,7 @@ impl Asked {
             Self::Open { path } | Self::Tab { path } | Self::Debug(DebugAsk::Source { path, .. }) => Some(path),
             Self::OpenFolder
             | Self::List { .. }
+            | Self::Ignored { .. }
             | Self::Look { .. }
             | Self::Files
             | Self::Environment
@@ -311,6 +316,7 @@ impl Workspace {
             | Asked::Environment
             | Asked::OpenFolder
             | Asked::List { .. }
+            | Asked::Ignored { .. }
             | Asked::Save { .. }
             | Asked::Closed { .. }
             | Asked::Tab { .. }
@@ -328,18 +334,21 @@ impl Workspace {
             }
             ToUi::Event(Event::FileChanged { path, stamp }) => {
                 self.look_at_tests(&path, stamp, cx);
+                self.look_at_rules(&path, cx);
                 self.file_changed(&path, stamp, cx);
             }
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
             ToUi::Event(Event::ChangesMissed) => {
                 self.tests_are_outdated("some changes may have been missed.", cx);
                 self.look_at_everything(cx);
+                self.search_missed_changes(cx);
             }
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
             ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {
                 self.problems_were_found(tool, path, version, items, cx);
             }
             ToUi::Event(Event::Paths { id, paths }) => self.files_came(id, paths),
+            ToUi::Event(Event::Found { id, files }) => self.lines_were_found(id, files, cx),
             ToUi::Event(Event::Moving { id, identity }) => self.moving(id, identity),
             ToUi::Event(Event::GitChanged) => self.git_changed(cx),
             ToUi::Event(Event::TerminalOutput { id, bytes }) => self.terminal_has_printed(id, bytes),
@@ -386,6 +395,7 @@ impl Workspace {
                 self.try_move(cx);
             }
             Asked::List { path } => self.folder_was_listed(path, result, window, cx),
+            Asked::Ignored { path } => self.rules_were_read(path, result, cx),
             Asked::Open { path } => self.show_file(path, result, window, cx),
             Asked::Tab { path } => self.tab_came(&path, result, window, cx),
             Asked::Look { id, path, saves } => {
@@ -401,10 +411,12 @@ impl Workspace {
                 let was_new = editor.read(cx).document.is_new;
                 let compared =
                     self.compared_in_front(cx).filter(|compared| *compared == editor).map(|_| result.clone());
+                let through_link = matches!(result, Ok(Response::File { through_link: true, .. }));
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
                 if let Some(file) = compared {
                     self.compare_with(file, &editor, window, cx);
                 }
+                self.file_of_earlier_was_read(&editor, through_link, window, cx);
                 // Language servers may know the text from before the file grew. They do not get this one.
                 let was_known = editor.update(cx, |editor, _| {
                     editor.document.read_only().is_some() && editor.document.synced.take().is_some()

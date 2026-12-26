@@ -179,6 +179,7 @@ pub(crate) struct Highlighter {
     pub language: Language,
     /// `None` until the document has been read for the first time, and after a change with [`MANY_EDITS`] until it is read again.
     pub tree: Option<Tree>,
+    pub rust_tests: std::cell::OnceCell<Vec<crate::test_signs::LikelyTest>>,
     /// Up to where the tree belongs to the text as it is now, or `usize::MAX` if all of it does.
     read_until: usize,
     /// What was read around the carets since then, from top to bottom. Each piece has a tree of its own.
@@ -219,6 +220,7 @@ impl Highlighter {
         Self {
             language,
             tree: None,
+            rust_tests: Default::default(),
             read_until: 0,
             near: Vec::new(),
             newer: Vec::new(),
@@ -308,6 +310,7 @@ impl Highlighter {
     fn replace_tree(&mut self, tree: Tree) {
         (self.read_until, self.near) = (usize::MAX, Vec::new());
         self.newer.clear();
+        self.rust_tests.take();
         self.unneeded.extend(self.tree.replace(tree));
     }
 
@@ -320,6 +323,7 @@ impl Highlighter {
 
     /// Moves the tree along with a change. It is only roughly right until the document has been read again.
     pub fn follow(&mut self, change: &Change) {
+        self.rust_tests.take();
         self.read_until = self.read_until.min(change.edits.first().map_or(usize::MAX, |edit| edit.range.start));
         self.near.clear();
         self.newer.push(change.clone());

@@ -50,19 +50,20 @@ impl Workspace {
     /// Shows how the file of a document differs from its text, and gives the view the keyboard.
     pub(crate) fn compare(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = editor.read(cx).document.path().map(String::from) else { return };
-        if !self.is_compared(&path) {
+        let shows_it = |open: &Difference| open.path == path && matches!(open.source, Source::Disk(_));
+        if !self.difference.as_ref().is_some_and(shows_it) {
             let source = Source::Disk(OnDisk { shown: None, comparing: Task::ready(()) });
             self.replace_difference(path, source, "Reading the file…", window, cx);
         }
         self.activate(self.editors.len(), window, cx);
     }
 
-    /// Whether the view is there and compares this file with its document.
+    /// Whether the view is there and compares the text of this file's document with something: the file, or an earlier version.
     pub(crate) fn is_compared(&self, path: &str) -> bool {
-        self.difference.as_ref().is_some_and(|open| open.path == path && matches!(open.source, Source::Disk(_)))
+        self.difference.as_ref().is_some_and(|open| open.path == path && !matches!(open.source, Source::Git(_)))
     }
 
-    /// The document that is compared with its file, if that is what the window shows.
+    /// The document whose text is compared with something, if that is what the window shows.
     pub(crate) fn compared_in_front(&self, cx: &Context<Self>) -> Option<Entity<Editor>> {
         let path = &self.difference_in_front()?.path;
         let index = self.position(path, cx).filter(|_| self.is_compared(path))?;
@@ -72,15 +73,19 @@ impl Workspace {
     /// The document to save when the user presses the key for that in the view. That must show the file that would be replaced.
     pub(crate) fn compared_to_save(&self, cx: &Context<Self>) -> Option<Entity<Editor>> {
         let editor = self.compared_in_front(cx)?;
-        let Source::Disk(OnDisk { shown, .. }) = &self.difference.as_ref()?.source else { return None };
+        let Source::Disk(OnDisk { shown, .. }) = &self.difference.as_ref()?.source else {
+            return Some(editor); // An earlier version says nothing about the file.
+        };
         let is_shown = shown.as_ref().is_some_and(|shown| editor.read(cx).document.has_file(&shown.file));
         is_shown.then_some(editor)
     }
 
     /// Must be called whenever the view comes to the front, and when a text was edited or saved. If the file changes, it is read anyway.
     pub(crate) fn look_at_compared(&mut self, cx: &mut Context<Self>) {
-        if let Some(editor) = self.compared_in_front(cx) {
-            self.look(&editor, cx);
+        let Some(editor) = self.compared_in_front(cx) else { return };
+        match self.difference.as_ref().map(|open| &open.source) {
+            Some(Source::Disk(_)) => self.look(&editor, cx),
+            _ => self.compare_with_earlier(cx),
         }
     }
 
@@ -95,8 +100,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !matches!(&self.difference, Some(Difference { source: Source::Disk(_), .. })) {
+            return; // The view compares the text with an earlier version, which no news of the file changes.
+        }
         let (theirs, file) = match file {
-            Ok(Response::File { text, stamp }) => (Ok(text), Conflict::Changed(stamp)),
+            Ok(Response::File { text, stamp, .. }) => (Ok(text), Conflict::Changed(stamp)),
             Err(Failure::Failed(reason)) => (Err(reason.clone()), Conflict::Unreadable(Failure::Failed(reason))),
             _ => return self.close_difference(window, cx),
         };
@@ -108,7 +116,7 @@ impl Workspace {
             Task::ready(()) // Something else may have been compared in between.
         } else {
             let mine = editor.read(cx).document.text();
-            let compared = cx.background_spawn(async move { content(path, theirs, &mine) });
+            let compared = cx.background_spawn(async move { content(&path, theirs.as_deref(), &mine, &ON_DISK) });
             cx.spawn(async move |workspace, cx| {
                 let (content, edits) = compared.await;
                 let _ = workspace.update(cx, |workspace, cx| {
@@ -124,17 +132,28 @@ impl Workspace {
         }
     }
 
+    /// Does what the user wants in a view that compares something with the text of a document, unless it is one of the buttons.
+    /// Then it returns that document.
+    pub(crate) fn wished_of_document(
+        &mut self,
+        path: String,
+        wish: &Wish,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Editor>> {
+        let editor = self.compared_in_front(cx)?;
+        match *wish {
+            Wish::Open(line) => self.open_file(path, Some(Goal::Point(Point { line, utf16: 0 })), window, cx),
+            Wish::Undo => editor.update(cx, |editor, cx| editor.undo(&Undo, window, cx)),
+            Wish::Redo => editor.update(cx, |editor, cx| editor.redo(&Redo, window, cx)),
+            Wish::Change(_) | Wish::Whole(_) => return Some(editor),
+        }
+        None
+    }
+
     /// Does what the user wants in the view. Edits can be undone, and nothing but "Save mine" writes the file.
     pub(crate) fn wished_of_disk(&mut self, path: String, wish: &Wish, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.compared_in_front(cx) else { return };
-        match *wish {
-            Wish::Open(line) => {
-                return self.open_file(path, Some(Goal::Point(Point { line, utf16: 0 })), window, cx);
-            }
-            Wish::Undo => return editor.update(cx, |editor, cx| editor.undo(&Undo, window, cx)),
-            Wish::Redo => return editor.update(cx, |editor, cx| editor.redo(&Redo, window, cx)),
-            Wish::Change(_) | Wish::Whole(_) => {}
-        }
+        let Some(editor) = self.wished_of_document(path, wish, window, cx) else { return };
         let Some(Difference { source: Source::Disk(OnDisk { shown: Some(shown), .. }), .. }) = &self.difference else {
             return;
         };
@@ -163,31 +182,55 @@ impl Workspace {
     }
 }
 
-/// Says in rows or in words how a file differs from the text of its document. For each change, the edit that takes it from the file
-/// comes along.
-fn content(path: String, theirs: Result<String, String>, mine: &str) -> (Content, Vec<Edit>) {
-    let title = format!("- on disk, + your text: {path}");
+/// What a view calls the text that it compares with the one of a document, and the buttons that take from it.
+pub(crate) struct Names {
+    /// Such as `on disk`.
+    pub theirs: &'static str,
+    /// What there is to say if it cannot be read, before the reason, and if both texts are the same.
+    pub unreadable: &'static str,
+    pub same: &'static str,
+    pub change_button: &'static str,
+    /// The first takes all of the other text. The others are still there if that cannot be read.
+    pub whole_buttons: &'static [&'static str],
+    /// Whose lines these are, for a screen reader.
+    pub side: &'static str,
+}
+
+const ON_DISK: Names = Names {
+    theirs: "on disk",
+    unreadable: "There is nothing to compare, because the file cannot be read",
+    same: "The file on disk and your text are the same.",
+    change_button: "Take theirs",
+    whole_buttons: &[USE_THEIRS, SAVE_MINE],
+    side: "their",
+};
+
+/// Says in rows or in words how another text differs from the one of a document. For each change, the edit that takes it from the
+/// other text comes along.
+pub(crate) fn content(path: &str, theirs: Result<&str, &String>, mine: &str, names: &Names) -> (Content, Vec<Edit>) {
+    let title = format!("- {}, + your text: {path}", names.theirs);
     let theirs = match theirs {
         Ok(theirs) => theirs,
         Err(reason) => {
-            let instead = format!("There is nothing to compare, because the file cannot be read: {reason}");
-            return (Content::words(title, instead, vec![SAVE_MINE]), vec![]);
+            let instead = format!("{}: {reason}", names.unreadable);
+            return (Content::words(title, instead, names.whole_buttons[1..].to_vec()), vec![]);
         }
     };
-    let (hunks, edits) = compare(&theirs, mine);
+    let (hunks, edits) = compare(theirs, mine);
     if edits.is_empty() {
-        return (Content::words(title, "The file on disk and your text are the same.".into(), vec![]), vec![]);
+        return (Content::words(title, names.same.into(), vec![]), vec![]);
     }
     // For `rows`, only LF ends a line, as for Git.
     let end = |line: &str| if line.ends_with('\r') { "\n" } else { "" };
     let by_lines: String = lines(mine).flat_map(|line| [line, end(line)]).collect();
     let content = Content {
         title,
-        rows: rows(&hunks, &path, Some(&by_lines)),
+        rows: rows(&hunks, path, Some(&by_lines)),
         instead: too_much(),
-        change_button: Some("Take theirs"),
-        whole_buttons: vec![USE_THEIRS, SAVE_MINE],
-        sides: ["their", "your"],
+        change_button: Some(names.change_button),
+        whole_buttons: names.whole_buttons.to_vec(),
+        sides: [names.side, "your"],
+        has_file: true,
     };
     (content, edits)
 }

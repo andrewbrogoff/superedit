@@ -9,13 +9,13 @@
 //! Links to folders inside the open folder are not followed. A link to a file gets the stamp of the file it leads to, but only when
 //! the link itself changes.
 
-use crate::files::{failed, read_start};
+use crate::files::{failed, read_with_stamp};
 use crate::history::{self, Work};
 use crate::language::Language;
 use ::git::Repo;
 use notify::event::{EventKind, ModifyKind};
 use notify::{Config, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
-use protocol::{Event, Response, Stamp, ToUi, ToolState};
+use protocol::{Event, Response, ToUi, ToolState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -297,8 +297,8 @@ impl Watch {
         let mut changed = Vec::new();
         // A folder is told before the files in it, because the set is sorted.
         for file in files {
-            let stamp = match read_start(&file) {
-                Ok(bytes) => Some(Stamp::of(&bytes)),
+            let stamp = match read_with_stamp(&file) {
+                Ok((_, stamp)) => Some(stamp),
                 Err(_) if !file.exists() || file.is_dir() => None,
                 // Something that is not a file, or that we may not read. There is no content to report.
                 Err(_) => continue,

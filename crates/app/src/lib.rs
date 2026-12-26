@@ -22,4 +22,4 @@ pub use connection::{connect, finish_cleanup};
 pub use mcp::serve_agent;
 #[cfg(target_os = "linux")]
 pub use startup::restart_with_memory_setting;
-pub use startup::{folder_to_open, state_folder};
+pub use startup::{folder_to_open, state_folder, window_to_open};

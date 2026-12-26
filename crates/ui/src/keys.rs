@@ -15,6 +15,7 @@ pub(crate) const ADDING_CARETS: &str = "AddingCarets";
 pub(crate) const TREE: &str = "Tree";
 pub(crate) const PROBLEMS: &str = "Problems";
 pub(crate) const CHANGES: &str = "Changes";
+pub(crate) const HISTORY: &str = "History";
 pub(crate) const COMMIT: &str = "Commit";
 pub(crate) const OUTPUT: &str = "Output";
 pub(crate) const DIFFERENCES: &str = "Differences";
@@ -28,6 +29,7 @@ pub(crate) const PICKER: &str = "Picker";
 pub(crate) const FIND: &str = "Find";
 pub(crate) const DEBUG: &str = "Debug";
 pub(crate) const TESTS: &str = "Tests";
+pub(crate) const SEARCH: &str = "Search";
 // What a program has printed. It cannot be changed, so it has only some of the keys of the editor.
 pub(crate) const PRINTOUT: &str = "Printout";
 // The whole window has this name too while a program is paused.
@@ -45,14 +47,16 @@ actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
-actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath]);
-actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
+actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash]);
+actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, HistoryPanel]);
+actions!(workspace, [NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
 actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(terminal, [TerminalPanel, NewTerminal, CloseTerminal]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
+actions!(find, [SearchFiles, SearchPanel]);
 actions!(question, [NextAnswer, PreviousAnswer, NoAnswer]);
 
 /// Moves every caret.
@@ -112,7 +116,7 @@ pub fn bind_keys(cx: &mut App) {
     bind_editor_keys(cx);
     bind_workspace_keys(cx);
 
-    for panel in [TREE, PROBLEMS, CHANGES, OUTPUT, DEBUG, TESTS] {
+    for panel in [TREE, PROBLEMS, CHANGES, HISTORY, OUTPUT, DEBUG, TESTS, SEARCH] {
         bind_in(panel, "up", SelectAbove, cx);
         bind_in(panel, "down", SelectBelow, cx);
         bind_in(panel, "enter", OpenSelected, cx);
@@ -132,6 +136,8 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(&format!("{field} > {EDITOR}"), "shift-enter", OpenSelected, cx);
     }
 
+    // From a field of the panel to its list. A field has no line below.
+    bind_in(&format!("{SEARCH} > {EDITOR}"), "down", SelectBelow, cx);
     let in_find = format!("{FIND} > {EDITOR}");
     bind_in(&in_find, "enter", OpenSelected, cx);
     bind_in(&in_find, "shift-enter", PreviousMatch, cx);
@@ -150,6 +156,7 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(tree, "left", CloseFolder, cx);
     }
     bind_in(TREE, "shift-f6", Rename, cx);
+    bind_in(TREE, if cx.platform_info().is_mac() { "cmd-backspace" } else { "delete" }, MoveToTrash, cx);
     bind_in(WORKSPACE, "secondary-shift-c", CopyPath, cx);
     bind_in(WORKSPACE, "secondary-alt-shift-c", CopyRelativePath, cx);
     bind_in(DEBUG, "secondary-c", Copy, cx);
@@ -336,16 +343,19 @@ fn bind_workspace_keys(cx: &mut App) {
     for context in [WORKSPACE, TERMINAL] {
         bind_in(context, &format!("{held}-1"), FilesPanel, cx);
         bind_in(context, &format!("{held}-0"), ChangesPanel, cx);
+        bind_in(context, &format!("{held}-3"), SearchPanel, cx);
         bind_in(context, &format!("{held}-4"), TestPanel, cx);
         bind_in(context, &format!("{held}-5"), DebugPanel, cx);
         bind_in(context, &format!("{held}-6"), ProblemsPanel, cx);
         bind_in(context, &format!("{held}-7"), TerminalPanel, cx);
+        bind_in(context, &format!("{held}-9"), HistoryPanel, cx);
         bind_in(context, "ctrl-tab", NextTab, cx);
         bind_in(context, "ctrl-shift-tab", PreviousTab, cx);
     }
     bind_in(TERMINAL, "ctrl-shift-t", NewTerminal, cx);
     // This comes after Cmd+W for the document, so it wins inside the panel.
     bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-w" } else { "ctrl-shift-w" }, CloseTerminal, cx);
+    bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-c" } else { "ctrl-shift-c" }, Copy, cx);
     bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-v" } else { "ctrl-shift-v" }, Paste, cx);
     if !cx.platform_info().is_mac() {
         bind_in(TERMINAL, "shift-insert", Paste, cx);
@@ -361,6 +371,7 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(WORKSPACE, "secondary-s", Save, cx);
     bind_in(WORKSPACE, "secondary-k", WriteMessage, cx);
     bind_in(WORKSPACE, "secondary-f", FindText, cx);
+    bind_in(WORKSPACE, "secondary-shift-f", SearchFiles, cx);
     bind_in(WORKSPACE, "secondary-r", ReplaceText, cx);
     bind_in(WORKSPACE, "f2", NextProblem, cx);
     bind_in(WORKSPACE, "secondary-f1", ShowProblem, cx);
