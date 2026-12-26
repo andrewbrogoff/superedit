@@ -36,6 +36,15 @@ const SHORTCUTS: &[Shortcut] = &[
         &["+alt -alt +alt alt-down -alt"],
         "tree, a [b] c: 1/!2/!3",
     ),
+    // The expression `.` finds each of the three signs.
+    ("next match", &["ctrl-f alt-x . escape f3"], &["cmd-f cmd-alt-x . escape cmd-g"], "tree, a [b] c: 1/2/!"),
+    (
+        "previous match",
+        &["ctrl-f alt-x . escape shift-f3"],
+        &["cmd-f cmd-alt-x . escape cmd-shift-g"],
+        "tree, a [b] c: !/2/3",
+    ),
+    ("replace", &["ctrl-r 2 tab x enter escape"], &["cmd-r 2 tab x enter escape"], "tree, a [b] c: 1/x!/3"),
     (
         "nothing",
         &["ctrl-n", "ctrl-0", "ctrl-up", "ctrl-down", "ctrl-alt-up", "ctrl-alt-down", "shift-escape"],

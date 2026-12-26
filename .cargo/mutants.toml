@@ -16,6 +16,10 @@ exclude_re = [
     'Tree::is_listed',
     # The window of the tests is drawn after each change, so no click can meet a list that is not drawn yet.
     'Workspace::is_complete',
+    # Then more of the text than needed is read for a key. That takes longer, but nothing goes wrong.
+    'replace && with \|\| in Highlighter::read_near_carets$',
+    # That only differs when the clock shows exactly the limit.
+    'replace > with >= in wait_until$',
     # On Linux, where the breaks are tried, this is always so.
     'replace Watch::is_watched_already -> bool with false$',
     # The test windows of GPUI cannot make the dialog for a new file fail.

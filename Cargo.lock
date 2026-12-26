@@ -5517,6 +5517,7 @@ name = "text"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "regex",
  "ropey",
  "serde",
  "unicode-segmentation",

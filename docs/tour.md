@@ -173,10 +173,24 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
    `Line::paint` draws a box for those.
    If the editor has `wraps` set, as the commit message has, [`Wrap::breaks`](../crates/ui/src/wrap.rs) says where a long line goes on in another row. Each `Row` holds
    its part of the line, and everything after this step looks at rows only.
-3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, selections, text,
+3. The result is a `Screen`. `paint` draws it: the background of the line with the caret, line numbers, marked matches, selections, text,
    boxes around the bracket beside the caret and its other one, which `brackets_at` in [`typing`](../crates/ui/src/typing.rs) finds in the tree, and then the carets.
 4. The `Screen` is kept. When the user clicks, [`mouse`](../crates/ui/src/mouse.rs) looks there for the character under the mouse.
    If the text was edited since, the window is drawn again first, because the places in the old `Screen` are no longer right.
+
+## Finding and replacing
+
+1. Ctrl+F calls `open_find` in [`find`](../crates/ui/src/find.rs), which shows the bar. `searched_editor` says what is searched: the document in front, or what a program has printed.
+2. Each edit of the field changes the `Query`, and `search` starts a thread that copies the text and searches it. A search for something else takes the place of the last one.
+   In [`search`](../crates/text/src/search.rs), `Pattern` looks at each line by itself.
+3. If the text was edited in the meantime, `search_has_ended` moves all that was found along with the edits, which are in `found_since`. If one of them
+   touches the line of the match to go to, it searches again. Steps that the user asked for in the meantime are the next search.
+   The first matches become `found` in the `Editor`, and `drawing` gives them a background.
+   If the user has done nothing since, the match that they wanted to go to is selected.
+4. If the text changes, the marks move along at first. The next drawing calls `keep_searching`, which sees that the text is another one and searches again, but only once
+   the running search has ended. Otherwise a program that prints all the time would keep every search from ending.
+5. For "Replace all", `Pattern::replacements` makes the edits on the other thread, or says that the text would get too large. They are one step for `Buffer::edit`.
+   With very many matches, those near each other are in one edit, unless there is a caret, a mark or a breakpoint between them. These are the `kept_places`.
 
 ## Showing the problems in the code
 
@@ -457,7 +471,9 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
 3. Only after registration may the child go on. It restores the terminal settings and checks the folder again.
    It then becomes the shell or another program, keeping its process number. The arguments stay separate.
 4. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
-   the program. It can still read the last output after exit. The system keeps the process number reserved until
+   the program. It can still read the last output after exit.
+   Once every program has closed the terminal, that is the end: what one of them prints after opening it again is lost.
+   The system keeps the process number reserved until
    the worker lets go of the terminal. Before writing the first key it remembers the numbers and start times of the
    prompt's helpers. `Running` skips those and the shell. A helper started later counts as a running program.
 5. On Stop or shell exit, [`end_sessions`](../crates/backend/src/terminal/session.rs) finds all jobs in the session,
@@ -489,7 +505,7 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
    If it did not work, `save_error` in the `Document` keeps the reason, and a line in the window shows it with two buttons. "Retry" saves the text as it is now.
    "Save as" opens the dialog of step 1, also for a document that has a file. Once the user has chosen, `forget_place` makes it a new document,
    so what is known about the old file stays there, also its breakpoints, and then it is saved like any other new one. The dialog does not open during a save. While it is open, the text is not saved, the line says so, and no program starts. The text stays unsaved, with its journal, until a save works.
-8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts. "Save mine" is a new save that expects
+8. After a `Conflict`, the interface reads the file again and lets the user choose between the two texts, or [compare them](#comparing-with-the-file-on-disk). "Save mine" is a new save that expects
    what the file holds now, so a third version is not overwritten either. If the user cancels, a new document loses its place, and the next save asks for another one.
 9. If a tab or the window waits for the save before it closes, `go_on_closing` closes it now. Any edit, any failure, any other answer
    of the user and a new question about closing end that in `stop_closing`.
@@ -511,7 +527,22 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
    a save if there is one under way. If a save was sent while the file was being read, it is read once more, because the answer may be the text from
    before the save. So it does not matter if news is late or repeated, or says for a moment that a file is gone.
 6. `Document::file_was_read` compares. A text without unsaved edits follows the file as a single edit, which Undo takes back. Otherwise there is a
-   conflict, and the user chooses.
+   conflict, and the user chooses. From then on the text never follows by itself, even if Undo makes it the saved one again, because Redo would lose the rest.
+
+## Comparing with the file on disk
+
+1. "Compare", in the line about a conflict and in its question, calls `compare` in [`two_texts`](../crates/ui/src/two_texts.rs). It shows the same tab
+   as for [what Git says](#staging-part-of-a-file). Its `Source` tells the two apart, and there is one such tab for both.
+2. `look_at_compared` has the file read again when that tab comes to the front, and after each edit and each save. News of the file does the same as always.
+   So each answer passes through `Document::file_was_read` first, which ends the conflict once both texts are the same.
+3. The answer then goes to `compare_with`. On another thread, `compare` finds the lines that differ. It makes hunks of them, as if they came from Git, and for each
+   one the edit that brings the text of the file into the document.
+4. The view says which button was pressed, and `wished_of_disk` does it. "Take theirs" makes the edit, as typing would, so Undo works. "Use all of theirs" and
+   "Save mine" do what the answers of the question do. If the text has changed since it was compared, or `has_file` says that the file has, nothing happens,
+   because the view is about to show something else. A save names the file that was shown, so one that nobody has heard of yet is not overwritten either.
+   Ctrl+S does the same as in the document, under the same condition for the file.
+5. The tab goes when its document is closed or loses its place, in `leave_file`. It also goes when the file is too large or no text any more, because then
+   there is no whole text to take, and a save would be refused. Each time its document comes to the front, and a line about the file says why.
 
 ## Asking a language server
 

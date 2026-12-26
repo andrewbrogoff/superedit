@@ -67,6 +67,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "replacement"
+path = "fuzz_targets/replacement.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "dap_reply"
 path = "fuzz_targets/dap_reply.rs"
 test = false

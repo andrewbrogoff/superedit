@@ -272,7 +272,12 @@ impl Workspace {
                     return self.look(&editor, cx);
                 }
                 let was_new = editor.read(cx).document.is_new;
+                let compared =
+                    self.compared_in_front(cx).filter(|compared| *compared == editor).map(|_| result.clone());
                 editor.update(cx, |editor, cx| editor.file_was_read(result, cx));
+                if let Some(file) = compared {
+                    self.compare_with(file, &editor, window, cx);
+                }
                 // Language servers may know the text from before the file grew. They do not get this one.
                 let was_known = editor.update(cx, |editor, _| {
                     editor.document.read_only().is_some() && editor.document.synced.take().is_some()

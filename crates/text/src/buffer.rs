@@ -79,6 +79,12 @@ impl Buffer {
         self.text.to_string()
     }
 
+    /// Copies the whole text when the returned function is called, on whichever thread that is. Nothing is copied before.
+    pub fn text_later(&self) -> impl FnOnce() -> String + Send + use<> {
+        let text = self.text.clone(); // Cheap: the two share their pieces.
+        move || text.to_string()
+    }
+
     /// Part of the text, or `None` if the range is not inside the text or cuts a character in half.
     pub fn slice(&self, range: Range<usize>) -> Option<String> {
         self.text.get_byte_slice(range).map(String::from)

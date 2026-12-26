@@ -13,7 +13,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 const SIZE: WindowSize = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 16 };
@@ -31,6 +31,7 @@ pub fn run() {
         after_an_update(&root);
         slow_reader(&root);
         full_in_both_directions(&root);
+        sleeps_when_the_program_has_gone(&root);
         dropping_does_not_wait(&root);
         unread_output(&root);
         suspended_job(&root);
@@ -307,6 +308,23 @@ fn full_in_both_directions(root: &Path) {
     assert!(output[..131072].iter().all(|&byte| byte == 0));
     assert_eq!(&output[131072..262144], bytes.as_bytes());
     assert_eq!(&output[262144..], b"40 120\n");
+}
+
+/// With input that nobody takes any more, and no room for output, only a command may wake the worker.
+fn sleeps_when_the_program_has_gone(root: &Path) {
+    let mut session = Session::open(root, "exit 0");
+    while session.code.is_none() {
+        session.advance(0, &mut &[][..]);
+    }
+    let mut input = &b"late"[..];
+    session.advance(0, &mut input); // This sees the hangup, once.
+    let mut sender = session.sender.try_clone().unwrap();
+    // If the wait is right, it is still waiting then, however slow the computer is.
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        sender.write_all(b"!").unwrap();
+    });
+    assert!(session.advance(0, &mut input).control, "it woke up with nothing to report");
 }
 
 fn dropping_does_not_wait(root: &Path) {

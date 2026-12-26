@@ -58,8 +58,7 @@ impl Workspace {
     ) {
         let Some(editor) = self.find(spot.editor) else { return };
         let is_same_text = editor.read(cx).document.version() == spot.version;
-        let is_in_the_way =
-            self.renaming.is_some() || self.popup.as_ref().is_some_and(|popup| popup.waits_for_key_in(spot.editor));
+        let is_in_the_way = self.is_busy_with(spot.editor);
         let result = match answer {
             Ok(Response::Edits(edits)) if is_same_text => editor.read(cx).formatting(edits),
             Ok(_) => Err(Failure::Stale),

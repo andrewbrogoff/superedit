@@ -31,8 +31,8 @@ use std::{env, fs};
 
 const CHANGES: &str = "SUPEREDIT_TERMINAL_ENV";
 
-/// What the backend and the starter tell each other. In no words that the system may print first, as about a missing library, and a
-/// terminal that repeats its input shows it as `^F`.
+/// What the backend and the starter tell each other. A control byte, because the system may print text first, for example about a missing
+/// library. A terminal that echoes its input shows it as `^F`, so an echo is no answer.
 const READY: u8 = 6;
 
 /// The user's shell. Never look for it in the project, even when PATH includes the current folder.

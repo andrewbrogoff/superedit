@@ -114,6 +114,7 @@ impl Terminal {
             activity.exit = status(Pid::from_child(self.device().child()))?;
         }
         if events.intersects(PollFlags::HUP.union(PollFlags::ERR)) {
+            // Nobody takes input any more, and only a read tells whether output is left.
             self.remaining.remove(PollFlags::OUT);
             events = interest.intersection(PollFlags::IN);
         }
