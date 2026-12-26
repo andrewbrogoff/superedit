@@ -5,6 +5,7 @@ use crate::files::read_start;
 use crate::tools::find_tool;
 use protocol::{Failure, ToolCommand};
 use semver::Version;
+use std::env::consts::EXE_SUFFIX;
 use std::path::Path;
 
 pub(super) fn zig(server: &ToolCommand, check: &Check<'_>) -> Result<(Environment, Option<String>), Failure> {
@@ -25,8 +26,8 @@ pub(super) fn zig(server: &ToolCommand, check: &Check<'_>) -> Result<(Environmen
     {
         environment.variables.push(("PATH", path));
     }
-    // A name such as zig-0.16 would never be found by searching PATH for zig.
-    if program.file_stem().is_none_or(|name| name != "zig") {
+    // A name such as zig-0.16 or zig.sh would never be found by searching PATH for zig.
+    if program.file_name().is_none_or(|name| name != format!("zig{EXE_SUFFIX}").as_str()) {
         environment.options = Some(serde_json::json!({ "zig_exe_path": compiler.program }));
     }
     let warning = match versions(&compiler, server, check) {

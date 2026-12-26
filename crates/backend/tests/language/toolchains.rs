@@ -252,7 +252,7 @@ fn only_the_projects_own_minimum_counts_even_across_lines() {
 #[test]
 fn zig_uses_the_configured_compiler_and_distinguishes_development_from_release() {
     let mut editor = Editor::start("zig development", &["zls"]);
-    let zig = Fake::install(&editor.place, "zig-custom");
+    let zig = Fake::install(&editor.place, "zig.custom");
     configure(&editor, json!({ "zig": [zig] }));
     editor.write("version", "0.17.0-dev.123");
     editor.interface.open(&editor.folder.clone(), true);
