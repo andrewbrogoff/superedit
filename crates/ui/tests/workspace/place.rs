@@ -243,7 +243,10 @@ fn the_tabs_are_the_recent_files() {
 fn wait_for_writes(screen: &mut Screen, state_dir: &Path) {
     let theme = state_dir.join("theme.json");
     let _ = fs::remove_file(&theme);
-    let button = ["button:Theme: Slate", "button:Theme: Paper"].into_iter().find(|name| screen.sees(name)).unwrap();
+    let button = ["button:Theme: Slate", "button:Theme: Paper", "button:Theme: Dusk"]
+        .into_iter()
+        .find(|name| screen.sees(name))
+        .unwrap();
     screen.click(button);
     wait_for_file(&theme, "");
 }
@@ -391,6 +394,20 @@ fn the_tab_that_was_in_front_still_is_after_a_window_that_closed_before_it_was_b
     wait_for_writes(&mut screen, &state_dir);
     leave(screen, &state_dir);
     assert!(fake.open(&state_dir).type_text("typed").sees("●:b"));
+}
+
+/// The unsaved text is there at once, but nobody has chosen it.
+#[test]
+fn the_tab_that_was_in_front_still_is_after_a_short_look_at_an_unsaved_text() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    let mut screen = open(&fake, &["a", "b"], &state_dir);
+    screen.click("tab:a").type_text("typed").click("tab:b");
+    leave(screen, &state_dir);
+    let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
+    assert!(screen.sees("front:a") && !screen.sees("tab:b"));
+    leave(screen, &state_dir);
+    assert!(fake.open(&state_dir).sees("front:b"));
 }
 
 #[test]
@@ -702,6 +719,13 @@ fn two_folders(state_dir: &Path) -> (Fake, [PathBuf; 2]) {
 fn without_a_folder_the_last_one_opens() {
     let state_dir = empty_folder("place");
     let (fake, [first, last]) = two_folders(&state_dir);
+    // Older versions did not note when a folder was opened, but had them in the same order.
+    let file = state_dir.join(FOLDERS);
+    let mut folders: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    for folder in folders.as_array_mut().unwrap() {
+        assert!(folder.as_object_mut().unwrap().remove("opened").is_some_and(|opened| opened.is_object()));
+    }
+    fs::write(&file, folders.to_string()).unwrap();
     let mut screen = open_last(&fake, &state_dir);
     fake.bring_back(&mut screen);
     assert_eq!(screen.text(), last.to_str().unwrap());
@@ -733,6 +757,50 @@ fn with_two_windows_the_last_folder_is_the_one_that_was_opened_last() {
     let mut screen = open_last(&fake, &state_dir);
     fake.bring_back(&mut screen);
     assert_eq!(screen.text(), folders[1].to_str().unwrap());
+}
+
+/// The disk was full when the first one opened, and there is room again only after the second one.
+#[test]
+fn a_folder_that_could_only_be_written_later_is_not_the_last_one() {
+    let state_dir = empty_folder("place");
+    let (fake, folders) = two_folders(&state_dir);
+    let open = |folder: &Path| {
+        let mut screen = Screen::open(fake.connect(), &state_dir, folder.to_str().unwrap());
+        fake.bring_back(&mut screen);
+        screen
+    };
+    let obstacle = state_dir.join(format!("{FOLDERS}.new"));
+    fs::create_dir(&obstacle).unwrap();
+    let mut first = open(&folders[0]);
+    first.wait_until_sees("button:Dismiss", true);
+    fs::remove_dir(&obstacle).unwrap();
+    let mut last = open(&folders[1]);
+    wait_for_writes(&mut last, &state_dir);
+    last.kill();
+    leave(first, &state_dir);
+    let mut screen = open_last(&fake, &state_dir);
+    fake.bring_back(&mut screen);
+    assert_eq!(screen.text(), folders[1].to_str().unwrap());
+}
+
+/// The older window of a folder must not take back that a newer one has opened it since.
+#[test]
+fn a_folder_that_was_opened_again_is_the_last_one() {
+    let state_dir = empty_folder("place");
+    let (fake, [first, last]) = two_folders(&state_dir);
+    let [mut older, other, newer] = [&first, &last, &first].map(|folder| {
+        let mut screen = Screen::open(fake.connect(), &state_dir, folder.to_str().unwrap());
+        fake.bring_back(&mut screen);
+        wait_for_writes(&mut screen, &state_dir);
+        screen
+    });
+    newer.kill();
+    other.kill();
+    older.press("alt-0");
+    leave(older, &state_dir);
+    let mut screen = open_last(&fake, &state_dir);
+    fake.bring_back(&mut screen);
+    assert_eq!(screen.text(), first.to_str().unwrap());
 }
 
 #[test]

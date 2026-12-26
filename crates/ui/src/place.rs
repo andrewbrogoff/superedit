@@ -22,12 +22,14 @@ use gpui::{
 };
 use protocol::{Failure, Request, Response, Stamp};
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::mem;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 const FOLDERS: &str = "folders.json";
 const WINDOW: &str = "window.json";
@@ -48,6 +50,8 @@ const BORDER: Pixels = px(32.0);
 #[serde(default)]
 struct Folder {
     path: String,
+    /// When a window opened it for the last time. Older versions did not note that.
+    opened: Option<SystemTime>,
     tabs: Vec<Tab>,
     /// The path of the tab in front.
     front: Option<String>,
@@ -165,16 +169,18 @@ impl OnDisk {
         Ok(())
     }
 
-    /// The folders of other windows stay as they are. The one that was opened last is the first.
+    /// The folders of other windows stay as they are.
     fn write_folder(&mut self, state_dir: &Path, folder: Folder) -> io::Result<()> {
         if self.folder.as_ref() == Some(&folder) {
             return Ok(());
         }
-        let was_opened = self.folder.is_none();
         state_file::change(state_dir, FOLDERS, |folders: &mut Vec<Folder>| {
-            let before = folders.iter().position(|known| known.path == folder.path);
-            before.map(|index| folders.remove(index));
-            folders.insert(before.filter(|_| !was_opened).unwrap_or(0), folder.clone());
+            let mut folder = folder.clone();
+            for known in folders.extract_if(.., |known| known.path == folder.path) {
+                folder.opened = folder.opened.max(known.opened); // Another window can have opened it since.
+            }
+            folders.push(folder);
+            folders.sort_by_key(|folder| Reverse(folder.opened));
             folders.truncate(MOST_FOLDERS);
         })?;
         self.folder = Some(folder);
@@ -187,8 +193,10 @@ pub(crate) struct Place {
     on_disk: Arc<Mutex<OnDisk>>,
     /// Where the window is now. The sizes of the panels in it are those from the start.
     frame: Frame,
-    /// The files of the tabs that the last window left, in their order. `None` if nothing of this folder is to be kept, as in `--smoke`.
-    order: Option<Vec<String>>,
+    /// When this window opened its folder. `None` if nothing of the folder is to be kept, as in `--smoke`.
+    opened: Option<SystemTime>,
+    /// The files of the tabs that the last window left, in their order.
+    order: Vec<String>,
     /// Those of the tabs that are not back yet, first the one that was in front. Until then they are kept as they were.
     waiting: Vec<Tab>,
     /// Whether it is known if the last start went well. No tab comes back before that.
@@ -209,7 +217,8 @@ impl Place {
         Self {
             on_disk: Arc::new(Mutex::new(OnDisk { folder: None, frame: frame.clone(), mark: None })),
             frame,
-            order: None,
+            opened: None,
+            order: Vec::new(),
             waiting: Vec::new(),
             is_marked: false,
             seen: Bounds::new(window.bounds().origin, window.viewport_size()),
@@ -226,7 +235,7 @@ impl Place {
 
     /// Which one a tab was the last time.
     fn rank(&self, path: &str) -> Option<usize> {
-        self.order.as_ref()?.iter().position(|known| known == path)
+        self.order.iter().position(|known| known == path)
     }
 
     /// The width of the panel at the side and the height of the one below, as the user left them.
@@ -355,7 +364,7 @@ impl Workspace {
     pub(crate) fn bring_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.tree.root.clone();
         let left = folders(&self.state_dir).into_iter().find(|left| left.path == folder);
-        self.place.order = Some(Vec::new());
+        self.place.opened = Some(SystemTime::now());
         if let Some(left) = left {
             self.wait_for_tabs(left, window, cx);
         }
@@ -377,7 +386,7 @@ impl Workspace {
         self.problems.is_shown = left.lower_panel == LowerPanel::Problems;
         self.debug_panel.is_shown = left.lower_panel == LowerPanel::Debug;
 
-        self.place.order = Some(left.tabs.iter().map(|tab| tab.path.clone()).collect());
+        self.place.order = left.tabs.iter().map(|tab| tab.path.clone()).collect();
         let front = left.front.as_ref();
         left.tabs.sort_by_key(|tab| Some(&tab.path) != front);
         self.files.recent = left.tabs.iter().map(|tab| tab.path.clone()).collect();
@@ -529,7 +538,7 @@ impl Workspace {
 
     /// The open folder as the next start should find it. Tabs that are not back yet are among it.
     fn folder_now(&self, cx: &App) -> Option<Folder> {
-        self.place.order.as_ref()?;
+        let opened = Some(self.place.opened?);
         let panel = match (self.tree.is_shown, self.changes.is_shown) {
             (true, _) => Panel::Files,
             (_, true) => Panel::Changes,
@@ -548,8 +557,11 @@ impl Workspace {
         }
         tabs.truncate(MOST_TABS);
         let front = self.editor().and_then(|editor| editor.read(cx).document.path());
-        let front = front.or(waiting.first().map(|tab| &*tab.path)).map(String::from);
-        Some(Folder { path: self.tree.root.clone(), tabs, front, panel, lower_panel })
+        let mut coming = waiting.iter().map(|tab| &*tab.path);
+        // The one that was in front stays it until the user chooses another one, also behind an unsaved text that is there already.
+        let wanted = self.wanted.as_ref().and_then(|(wanted, _)| coming.clone().find(|path| path == wanted));
+        let front = wanted.or(front).or(coming.next()).map(String::from);
+        Some(Folder { path: self.tree.root.clone(), opened, tabs, front, panel, lower_panel })
     }
 
     /// Tells the user that a write has failed, but only once. The next one comes two seconds later.
