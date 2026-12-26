@@ -12,6 +12,7 @@ use crate::keys::{
 };
 use crate::panel::LEAST_TEXT_HEIGHT;
 use crate::staging::Difference;
+use crate::test_signs::test_signs;
 use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
@@ -93,6 +94,7 @@ impl Render for Workspace {
         self.tree.input.take_if(|input| !input.field.read(cx).focus.is_focused(window));
         self.close_old_picker(window, cx);
         self.note_front(cx);
+        self.follow_front(window, cx);
         self.note_environment(cx);
         self.keep_searching(window, cx);
         self.keep_history_fresh(cx);
@@ -101,6 +103,7 @@ impl Render for Workspace {
         let has_content = self.editor().is_some() || self.difference_in_front().is_some();
         let theme = theme(cx);
         let mut context = KeyContext::default();
+        self.note_terminal_focus(window);
         let are_terminals_seen = self.are_terminals_seen(window, cx);
         context.add(if self.terminals.takes_keys(window) { keys::TERMINAL } else { keys::WORKSPACE });
         if self.looks_paused() {
@@ -174,6 +177,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::run_all_tests))
+            .on_action(cx.listener(Self::run_test))
             .on_action(cx.listener(Self::debug_panel))
             .on_action(cx.listener(Self::test_panel))
             .on_action(cx.listener(|workspace, _: &Resume, _, cx| workspace.step(Step::Continue, cx)))
@@ -280,7 +284,10 @@ impl Workspace {
             });
             let place = div().flex_1().min_h(LEAST_TEXT_HEIGHT);
             let content = match editor {
-                Some(editor) => self.with_popup(place.pt(px(6.0)).child(editor), cx).into_any_element(),
+                Some(editor) => {
+                    let signs = test_signs(editor.clone(), cx);
+                    self.with_popup(place.pt(px(6.0)).child(editor).child(signs), cx).into_any_element()
+                }
                 None => place.children(difference).into_any_element(),
             };
             return column.child(bar).children(self.render_find(false, window, cx)).child(content);

@@ -17,6 +17,7 @@ backend.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std", "executor"] }
 process-wrap = { workspace = true, features = ["creation-flags", "job-object", "kill-on-drop", "process-session"] }
 protocol.workspace = true
+same-file = "1"
 serde.workspace = true
 serde_json.workspace = true
 ui.workspace = true

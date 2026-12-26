@@ -53,6 +53,12 @@ pub struct State {
     pub received: Vec<ToBackend>,
     /// Refuses all saves for this reason.
     pub save_failure: Option<Failure>,
+    /// The names that Git ignores in every folder.
+    pub ignored: BTreeSet<String>,
+    /// Refuses to move anything to the trash for this reason.
+    pub trash_failure: Option<Failure>,
+    /// Refuses to say what is at a path.
+    pub identity_failure: Option<Failure>,
     /// What each file held when the interface was last told its text.
     pub told: BTreeMap<String, String>,
     /// The path and the text of each file that a save replaced.
@@ -222,7 +228,9 @@ impl Fake {
     pub fn take_messages(&self) -> bool {
         const LAST: ToBackend = ToBackend::Close { path: String::new() };
         let mut state = self.state();
-        let State { running: Some(running), disk, walks, programs, is_stuck, .. } = &mut *state else { return false };
+        let State { running: Some(running), disk, walks, programs, is_stuck, ignored, .. } = &mut *state else {
+            return false;
+        };
         // `next` waits if there is nothing, so this makes sure that there is something.
         running.outbox.push(LAST);
         let mut received = Vec::new();
@@ -238,6 +246,9 @@ impl Fake {
                     let paths = inside.map(|file| file.to_str().unwrap().replace(MAIN_SEPARATOR_STR, "/")).collect();
                     let done = ToUi::Response { id: *id, result: Ok(Response::Paths { more: false }) };
                     running.from_watcher.extend([ToUi::Event(Event::Paths { id: *id, paths }), done]);
+                } else if matches!(body, Request::Ignored { .. }) {
+                    let result = Ok(Response::Ignored(ignored.clone()));
+                    running.from_watcher.push_back(ToUi::Response { id: *id, result });
                 } else if let Request::Language { at, ask } = body {
                     running.questions.push_back((*id, at.clone(), ask.clone()));
                 } else if let Request::Debug(request) = body {
@@ -289,9 +300,14 @@ impl Fake {
                 state.moved = Some(to.clone());
                 (to, Ok(Response::Done))
             }
+            Request::Trash { path, identity } => {
+                let is_same = state.identity(&path) == Ok(Response::Identity(Some(identity)));
+                let result = if is_same { state.trash(&path) } else { Err(Failure::Failed("it was replaced".into())) };
+                (path, result)
+            }
             Request::Identity { path } => {
-                let identity = if Some(&path) == state.moved.as_ref() { "original" } else { "other" };
-                (path, Ok(Response::Identity(identity.into())))
+                let identity = state.identity(&path);
+                (path, identity)
             }
             Request::Create { path, .. } | Request::Move { to: path, .. } => (path, Err(Failure::Conflict)),
             Request::ReadDir { path } => (path.clone(), list(&state.disk, &path)),
@@ -626,6 +642,34 @@ impl State {
         self.change(temporary.to_str().unwrap().into(), None);
         self.change(path, Some(text));
         saved
+    }
+
+    /// The files at this path and below it.
+    fn inside(&self, path: &str) -> Vec<String> {
+        self.disk.keys().filter(|file| Path::new(file).starts_with(path)).cloned().collect()
+    }
+
+    /// Enough to tell a file from a folder that took its place.
+    fn identity(&self, path: &str) -> Result<Response, Failure> {
+        if let Some(failure) = &self.identity_failure {
+            return Err(failure.clone());
+        }
+        let identity = match self.disk.contains_key(path) {
+            _ if self.moved.as_deref() == Some(path) => Some("original"),
+            true => Some("file"),
+            false => (!self.inside(path).is_empty()).then_some("folder"),
+        };
+        Ok(Response::Identity(identity.map(String::from)))
+    }
+
+    fn trash(&mut self, path: &str) -> Result<Response, Failure> {
+        if let Some(failure) = &self.trash_failure {
+            return Err(failure.clone());
+        }
+        for file in self.inside(path) {
+            self.change(file, None);
+        }
+        Ok(Response::Done)
     }
 
     fn change(&mut self, path: String, text: Option<String>) {

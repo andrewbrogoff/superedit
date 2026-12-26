@@ -5,8 +5,8 @@ use crate::picture::{Glyph, ICON, Picture};
 use crate::screen::{Screen, empty_folder, on_this_system};
 use crate::themes::Window;
 use gpui::{
-    Bounds, EntityInputHandler, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels, Point, Rgba, point, px,
-    size,
+    Bounds, ClipboardItem, EntityInputHandler, Keystroke, Modifiers, MouseButton, OperatingSystem, Pixels, Point, Rgba,
+    point, px, size,
 };
 use protocol::{ChangeKind, Event, Failure, FileStatus, Request, Response, TerminalAction, TerminalSize, ToBackend};
 use std::collections::HashMap;
@@ -17,7 +17,7 @@ use ui::CellColour::{self, Default, Numbered};
 use ui::terminal::possible;
 use ui::{Choice, Mode, NoTerminals, ThemeName, cell_colours, terminal_colours};
 
-const TEXT: &str = "text";
+pub const TEXT: &str = "text";
 /// Longer than this only takes something that hangs.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -26,11 +26,11 @@ pub fn started() -> Result<Response, Failure> {
 }
 
 /// A window in a trusted folder with an open document.
-struct Story {
-    fake: Fake,
-    screen: Screen,
+pub struct Story {
+    pub fake: Fake,
+    pub screen: Screen,
     /// How many bytes each terminal has printed.
-    printed: HashMap<u64, u64>,
+    pub printed: HashMap<u64, u64>,
 }
 
 impl Story {
@@ -43,7 +43,7 @@ impl Story {
     }
 
     /// Opens the panel, and the first shell in it runs. Returns the number of the terminal.
-    fn with_shell() -> (Self, u64) {
+    pub fn with_shell() -> (Self, u64) {
         let mut story = Self::new();
         story.screen.press("alt-7");
         let id = story.answer(started());
@@ -73,7 +73,7 @@ impl Story {
     }
 
     /// Answers the start that was asked for last.
-    fn answer(&mut self, result: Result<Response, Failure>) -> u64 {
+    pub fn answer(&mut self, result: Result<Response, Failure>) -> u64 {
         let id = *self.fake.terminals().last().expect("no terminal was asked for");
         self.fake.respond(id, result);
         self.screen.cx.run_until_parked();
@@ -86,13 +86,13 @@ impl Story {
         self.fake.work(&mut self.screen);
     }
 
-    fn say(&mut self, event: Event) {
+    pub fn say(&mut self, event: Event) {
         self.fake.say(event, &mut self.screen);
     }
 
     /// Prints something, and waits until the terminal has read it.
     #[track_caller]
-    fn print(&mut self, id: u64, text: &str) {
+    pub fn print(&mut self, id: u64, text: &str) {
         let printed = self.printed.entry(id).or_default();
         *printed += text.len() as u64;
         let read = ToBackend::Terminal { id, action: TerminalAction::Parsed { through: *printed } };
@@ -113,12 +113,12 @@ impl Story {
         fields.into_iter().find(|[role, ..]| role == "Terminal").expect("the terminal is shown")[2].clone()
     }
 
-    fn sees(&mut self, name: &str) -> bool {
+    pub fn sees(&mut self, name: &str) -> bool {
         self.screen.sees(name)
     }
 
     /// What the program in a terminal has got from the keyboard.
-    fn typed(&self, terminal: u64) -> String {
+    pub fn typed(&self, terminal: u64) -> String {
         let input = |action| if let TerminalAction::Input(bytes) = action { bytes } else { Vec::new() };
         String::from_utf8(self.fake.told(terminal).into_iter().flat_map(input).collect()).unwrap()
     }
@@ -132,7 +132,7 @@ impl Story {
     }
 
     #[track_caller]
-    fn until(&mut self, what: &str, is_so: impl Fn(&mut Self) -> bool) {
+    pub fn until(&mut self, what: &str, is_so: impl Fn(&mut Self) -> bool) {
         let start = Instant::now();
         while !is_so(self) {
             assert!(start.elapsed() < PATIENCE, "this did not happen: {what}");
@@ -388,79 +388,6 @@ fn after_the_end_of_the_backend_nothing_starts_by_itself() {
     assert_eq!(fake.terminals().len(), 3);
 }
 
-/// What each key sends, as `infocmp -x xterm-256color` lists it.
-const KEYS: [(&str, &str); 56] = [
-    ("enter", "\r"),
-    ("tab", "\t"),
-    ("shift-tab", "\x1b[Z"),
-    ("backspace", "\x7f"),
-    ("escape", "\x1b"),
-    ("up", "\x1b[A"),
-    ("down", "\x1b[B"),
-    ("right", "\x1b[C"),
-    ("left", "\x1b[D"),
-    ("home", "\x1b[H"),
-    ("end", "\x1b[F"),
-    ("insert", "\x1b[2~"),
-    ("delete", "\x1b[3~"),
-    ("pageup", "\x1b[5~"),
-    ("pagedown", "\x1b[6~"),
-    ("f1", "\x1bOP"),
-    ("f2", "\x1bOQ"),
-    ("f3", "\x1bOR"),
-    ("f4", "\x1bOS"),
-    ("f5", "\x1b[15~"),
-    ("f6", "\x1b[17~"),
-    ("f7", "\x1b[18~"),
-    ("f8", "\x1b[19~"),
-    ("f9", "\x1b[20~"),
-    ("f10", "\x1b[21~"),
-    ("f11", "\x1b[23~"),
-    ("f12", "\x1b[24~"),
-    ("shift-up", "\x1b[1;2A"),
-    ("ctrl-right", "\x1b[1;5C"),
-    ("ctrl-shift-left", "\x1b[1;6D"),
-    ("ctrl-f4", "\x1b[1;5S"),
-    ("shift-f10", "\x1b[21;2~"),
-    ("ctrl-delete", "\x1b[3;5~"),
-    ("ctrl-a", "\x01"),
-    ("ctrl-c", "\x03"),
-    ("ctrl-d", "\x04"),
-    ("ctrl-s", "\x13"),
-    ("ctrl-w", "\x17"),
-    ("ctrl-z", "\x1a"),
-    ("ctrl-@", "\0"),
-    ("ctrl-[", "\x1b"),
-    ("ctrl-\\", "\x1c"),
-    ("ctrl-]", "\x1d"),
-    ("ctrl-^", "\x1e"),
-    ("ctrl-_", "\x1f"),
-    ("ctrl-/", "\x1f"),
-    ("ctrl-space", "\0"),
-    ("ctrl-1", ""),
-    ("ctrl-.", ""),
-    ("ctrl-shift-c", ""),
-    ("alt-right", ""),
-    ("cmd-c", ""),
-    ("cmd-up", ""),
-    ("space", " "),
-    ("shift-a", "A"),
-    ("ß", "ß"),
-];
-
-#[test]
-fn every_key_goes_to_the_program_and_none_to_the_window() {
-    let (mut story, id) = Story::with_shell();
-    let mut before = String::new();
-    for (key, sent) in KEYS {
-        story.screen.press_exactly(key);
-        before += sent;
-        assert_eq!(story.typed(id), before, "{key}");
-    }
-    assert!(story.sees("lower panel") && story.sees("front:a") && !story.sees("picker"));
-    assert_eq!((story.screen.text(), story.fake.saves().len()), (TEXT.into(), 0));
-}
-
 #[test]
 fn the_keys_of_the_panels_work_in_a_terminal_and_the_panels_share_a_place() {
     let (mut story, id) = Story::with_shell();
@@ -625,39 +552,6 @@ fn a_program_that_starts_does_not_hide_a_waiting_message() {
     assert_eq!(story.typed(id), "ls");
 }
 
-/// The text of a composition is not for the program until the user has chosen.
-#[test]
-fn an_input_method_sends_what_is_chosen() {
-    let (mut story, id) = Story::with_shell();
-    let workspace = story.screen.workspace.clone();
-    story.screen.cx.update(|window, cx| {
-        workspace.update(cx, |system, cx| {
-            assert_eq!(system.marked_text_range(window, cx), None);
-            system.replace_and_mark_text_in_range(None, "nǐ𝄞", None, window, cx);
-            assert_eq!(system.marked_text_range(window, cx), Some(0..4));
-            assert_eq!(system.selected_text_range(false, window, cx).unwrap().range, 4..4);
-            system.replace_text_in_range(Some(0..4), "你", window, cx);
-            assert_eq!(system.marked_text_range(window, cx), None);
-            system.replace_and_mark_text_in_range(None, "x", None, window, cx);
-            system.replace_text_in_range(Some(0..1), "", window, cx);
-            assert_eq!(system.marked_text_range(window, cx), None);
-            system.replace_and_mark_text_in_range(None, "x", None, window, cx);
-            system.unmark_text(window, cx);
-            assert_eq!(system.marked_text_range(window, cx), None);
-        });
-    });
-    let sent = story.fake.told(id).into_iter().filter(|action| matches!(action, TerminalAction::Input(_)));
-    assert_eq!(sent.collect::<Vec<_>>(), [TerminalAction::Input("你".into())]);
-}
-
-#[test]
-fn input_that_nobody_reads_is_told() {
-    let (mut story, id) = Story::with_shell();
-    story.say(Event::InputRefused { id });
-    let message = "notice:bash did not get what you typed last. Its program has not read what came before.";
-    assert!(story.sees(message));
-}
-
 #[test]
 fn a_terminal_has_as_many_whole_cells_as_there_is_room_for() {
     let (mut story, first) = Story::with_shell();
@@ -789,6 +683,14 @@ impl Drawn {
         }
     }
 
+    /// Prints something while an input method composes this.
+    fn compose(&mut self, text: &str, output: &str) -> Cells {
+        self.window.with_workspace(|workspace, window, cx| {
+            workspace.replace_and_mark_text_in_range(None, text, None, window, cx);
+        });
+        self.print(output)
+    }
+
     /// The colours of the letters and of what is behind them.
     fn colours(&mut self, letters: CellColour, behind: CellColour) -> (u32, u32) {
         self.window.with_app(|cx| cell_colours(letters, behind, false, false, false, cx))
@@ -886,6 +788,27 @@ fn each_character_is_in_its_own_cell() {
     assert_eq!(drawn.print(&row).letters(), expected);
 }
 
+/// So that `l` and `1` cannot be mistaken for each other.
+#[test]
+fn commands_are_shown_in_the_font_of_the_code() {
+    let mut drawn = Drawn::new();
+    drawn.window.with_app(|cx| cx.write_to_clipboard(ClipboardItem::new_string("ls\n".into())));
+    drawn.window.press(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" });
+    let start = Instant::now();
+    // The terminal is still empty, so these stand in the question.
+    let glyphs = loop {
+        drawn.window.settle();
+        let glyphs = drawn.window.picture().glyphs;
+        if glyphs.iter().any(|glyph| glyph.is_code) {
+            break glyphs;
+        }
+        assert!(start.elapsed() < PATIENCE, "the question was never painted");
+        thread::sleep(Duration::from_millis(5));
+    };
+    let code = glyphs.iter().filter(|glyph| glyph.is_code).map(|glyph| glyph.character);
+    assert_eq!(code.collect::<String>(), "ls");
+}
+
 #[test]
 fn a_program_chooses_how_its_text_looks() {
     let mut drawn = Drawn::new();
@@ -940,6 +863,57 @@ fn the_cursor_is_where_the_program_wants_it() {
     drawn.window.settle();
     let left = drawn.window.picture().places;
     assert!(!left.iter().any(|(_, colour)| number(*colour) == caret), "nothing can be typed any more");
+}
+
+/// The user sees what the input method has made so far, where it will go. The program knows nothing of it.
+#[test]
+fn what_is_composed_is_drawn_at_the_cursor_with_a_line_below() {
+    let mut drawn = Drawn::new();
+    let (caret, (letters, background)) = (drawn.caret(), drawn.colours(Default, Default));
+    let line = |column, count| {
+        let start = cells(0, column, count).bottom_left() - point(px(0.0), px(4.0));
+        Bounds::new(start, size(CELL.width * count as f32, px(1.0)))
+    };
+    // Many programs hide the cursor, and it is still the place.
+    let shown = drawn.compose("nx名", "\x1b[?25l\x1b[41mabcdefgh\x1b[1;3H");
+    for sign in [(0, 2, 'n'), (0, 3, 'x'), (0, 4, '名')] {
+        assert!(shown.letters().contains(&sign), "{sign:?}");
+    }
+    let from_the_left = |colour| {
+        let mut boxes = shown.boxes_in(colour);
+        boxes.sort_by_key(|place| place.origin.x);
+        boxes
+    };
+    assert_near(&from_the_left(letters), &[line(2, 1), line(3, 1), line(4, 2)], "the line");
+    assert_near(&from_the_left(background), &[cells(0, 2, 1), cells(0, 3, 1), cells(0, 4, 2)], "nothing shows through");
+    assert_near(&drawn.compose("n", "\x1b[?25h").boxes_in(caret), &[], "instead of the cursor");
+
+    // At the end of the row, all of it can still be read. If it is longer than the row, its end can.
+    let columns = drawn.window.fake.told(drawn.id).into_iter().rev().find_map(|action| match action {
+        TerminalAction::Resize(size) => Some(usize::from(size.columns)),
+        _ => None,
+    });
+    let columns = columns.unwrap();
+    let end = format!("\x1b[1;{columns}H");
+    let mut shown = drawn.compose("名x", &end).letters();
+    shown.sort();
+    assert_eq!(shown, [(0, columns - 3, '名'), (0, columns - 1, 'x')]);
+    let mut shown = drawn.compose(&("ab".to_string() + &"名".repeat(columns / 2)), &end).letters();
+    shown.sort();
+    assert_eq!((shown[0], shown.len()), ((0, 0, 'b'), 1 + columns / 2), "there are {columns} columns");
+    assert_near(&drawn.compose("", "").boxes_in(caret), &[cells(0, 0, 1)], "nothing is composed any more");
+
+    // The input method shows its list at the start of what is composed.
+    let mut place_of = |text, sign| {
+        drawn.compose(text, &format!("{sign}{end}"));
+        let mut place = Bounds::default();
+        drawn.window.with_workspace(|workspace, window, cx| {
+            place = workspace.bounds_for_range(0..0, place, window, cx).unwrap();
+        });
+        let first = drawn.window.picture().glyphs.into_iter().find(|glyph| glyph.character == sign).unwrap().place;
+        ((place.origin.x - first.x) / CELL.width).round() as usize
+    };
+    assert_eq!([place_of("", 'Q'), place_of("名x", 'Q')], [columns - 1, columns - 3]);
 }
 
 /// Lines and corners reach the edges of their cells, and go only to the sides where a neighbour goes on.

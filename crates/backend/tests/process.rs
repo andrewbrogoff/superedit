@@ -15,6 +15,8 @@ mod ignored;
 mod support;
 mod test_run;
 mod together;
+#[cfg(target_os = "linux")]
+mod trash;
 
 use protocol::{
     DebugRequest, Event, Failure, GitRequest, HistoryRequest, LanguageAsk, Place, Request, Response, ToBackend, frame,
@@ -76,6 +78,8 @@ fn run_tests() {
     if cfg!(target_os = "linux") {
         tests.push(("the_interface_hears_that_changes_were_missed", missed_changes));
     }
+    #[cfg(target_os = "linux")]
+    tests.extend(trash::TESTS);
     #[cfg(target_os = "linux")]
     tests.push(("a_file_whose_group_cannot_be_kept_opens_to_nobody_new", foreign_group));
     // All at once. A failure ends the program with an error when the scope ends.

@@ -2,13 +2,15 @@
 
 use crate::typist::{screen::Screen, until};
 use crate::{empty_folder, roles, superedit::Superedit};
+use gpui::ClipboardItem;
 use std::io::Write;
 use std::{env, fs};
 
 /// What the shell prints once its settings have started the helper. Before that, the first key would be too early.
 const SETTINGS_READ: &str = "settings read";
 
-/// Runs a command, and goes on once its output can be read in the window. Then the shell ends, and the window says how.
+/// Runs a command, and goes on once its output can be read in the window. Then the shell ends, and the window says how. What is pasted runs
+/// only when the user wants it.
 /// After that, tabs and the window close, and the window asks only if that ends a program.
 pub fn user() {
     let mut test = roles::report("interface");
@@ -39,10 +41,28 @@ pub fn user() {
         screen.type_text(text).press("enter");
         until(screen, |screen| shown(screen, &format!("{text}\n{text}")));
     };
+    // That of macOS is too old to ask for marks.
+    if cfg!(target_os = "linux") {
+        screen.type_text("PS1='bash> ' bash --norc").press("enter");
+        until(&mut screen, |screen| shown(screen, "\nbash>"));
+        paste(&mut screen, "echo first\necho $((40 + 2))\n");
+        until(&mut screen, |screen| shown(screen, "echo $((40 + 2))"));
+        assert!(!shown(&mut screen, "\nfirst"), "nothing runs before Enter");
+        screen.press("enter");
+        until(&mut screen, |screen| shown(screen, "\nfirst\n42\nbash>"));
+        screen.type_text("exit").press("enter");
+    }
     // Until the shell has let go of the keyboard, Enter would end no line for `cat`.
     screen.type_text("echo ready; cat").press("enter");
     until(&mut screen, |screen| shown(screen, "\nready"));
     echoes(&mut screen, "one");
+    paste(&mut screen, "three\nfour\n");
+    screen.click("button:Cancel");
+    paste(&mut screen, "five\nsix\n");
+    assert!(screen.sees("question:Paste 2 lines into sh?"));
+    screen.click("button:Paste");
+    until(&mut screen, |screen| shown(screen, "\nsix\nsix") || shown(screen, "\nsix\nfive\nsix"));
+    assert!(!shown(&mut screen, "three"), "the user has said no");
     screen.click("button:Close sh");
     until(&mut screen, |screen| screen.sees("question:End cat in sh?"));
     screen.click("button:Cancel");
@@ -53,6 +73,11 @@ pub fn user() {
     assert!(!screen.is_open());
     writeln!(test, "1").unwrap();
     ::superedit::finish_cleanup();
+}
+
+fn paste(screen: &mut Screen, text: &str) {
+    screen.cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    screen.press_exactly(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" });
 }
 
 pub fn test() {

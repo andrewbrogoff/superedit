@@ -23,7 +23,7 @@
 //!    ```ignore
 //!    if client.must_restart_before_rename() {
 //!        client.stop();
-//!        client = Client::start("clangd", &command, &folder, &variables, None, send.clone())?;
+//!        client = Client::start("clangd", &command, &folder, &variables, None, send.clone(), false)?;
 //!        for snapshot in open_documents.values() {
 //!            client.sync(snapshot);
 //!        }
@@ -74,6 +74,7 @@ impl Client {
     /// The name is given, because the program can be another one that only starts the server, as in `uv run ty server`.
     ///
     /// The first message carries `options` as `initializationOptions` when provided.
+    /// An agent waits through slow starts and needs a report tied to its exact snapshot.
     /// The failure is `Unsupported` if the program itself is at fault, so that it may help to install it again.
     pub fn start(
         name: &str,
@@ -82,6 +83,7 @@ impl Client {
         variables: &Variables,
         options: Option<serde_json::Value>,
         send: SyncSender<ToUi>,
+        agent: bool,
     ) -> Result<Self, Failure> {
         let program = &command.program;
         let server = Server::from_name(name)
@@ -94,7 +96,7 @@ impl Client {
         let (inputs, received) = sync_channel(QUEUE);
         let process = Process::start(command, root, variables, &inputs)
             .map_err(|error| Failure::Unsupported(format!("{program} could not be started: {error}")))?;
-        let session = Session::new(server, real_root, process, send, received);
+        let session = Session::new(server, real_root, process, send, received, agent);
         Ok(Self { server, inputs, session: Some(thread::spawn(move || session.run(&address, options))) })
     }
 

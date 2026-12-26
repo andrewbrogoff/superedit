@@ -85,6 +85,10 @@ pub(crate) enum Asked {
     List {
         path: String,
     },
+    /// What Git ignores in a folder.
+    Ignored {
+        path: String,
+    },
     /// A file for a new tab.
     Open {
         path: String,
@@ -133,6 +137,7 @@ impl Asked {
             Self::Open { path } | Self::Tab { path } | Self::Debug(DebugAsk::Source { path, .. }) => Some(path),
             Self::OpenFolder
             | Self::List { .. }
+            | Self::Ignored { .. }
             | Self::Look { .. }
             | Self::Files
             | Self::Environment
@@ -311,6 +316,7 @@ impl Workspace {
             | Asked::Environment
             | Asked::OpenFolder
             | Asked::List { .. }
+            | Asked::Ignored { .. }
             | Asked::Save { .. }
             | Asked::Closed { .. }
             | Asked::Tab { .. }
@@ -328,6 +334,7 @@ impl Workspace {
             }
             ToUi::Event(Event::FileChanged { path, stamp }) => {
                 self.look_at_tests(&path, stamp, cx);
+                self.look_at_rules(&path, cx);
                 self.file_changed(&path, stamp, cx);
             }
             ToUi::Event(Event::DirChanged { path }) => self.folder_changed(path, cx),
@@ -386,6 +393,7 @@ impl Workspace {
                 self.try_move(cx);
             }
             Asked::List { path } => self.folder_was_listed(path, result, window, cx),
+            Asked::Ignored { path } => self.rules_were_read(path, result, cx),
             Asked::Open { path } => self.show_file(path, result, window, cx),
             Asked::Tab { path } => self.tab_came(&path, result, window, cx),
             Asked::Look { id, path, saves } => {

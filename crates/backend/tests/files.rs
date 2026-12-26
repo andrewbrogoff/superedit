@@ -643,8 +643,43 @@ fn a_file_whose_name_is_not_unicode_is_shown_and_opening_it_explains_why_not() {
     let name = "caf\u{fffd}.txt".to_string();
     let entries = vec![Entry { name: name.clone(), is_dir: false }];
     assert_eq!(interface.ask(Request::ReadDir { path: text_of(&folder) }), Ok(Response::Entries(entries)));
-    let answer = read(&mut interface, &folder.join(name));
-    assert!(is_failure_about(&answer, "not valid Unicode"), "{answer:?}");
+    // Its twin has the name that is shown. The user could mean either.
+    for twin in [false, true] {
+        let path = text_of(&folder.join(&name));
+        if twin {
+            fs::write(&path, "twin").unwrap();
+        }
+        interface.open(&folder, false);
+        for request in [
+            Request::ReadFile { path: path.clone() },
+            Request::ReadDir { path: path.clone() },
+            Request::Identity { path: path.clone() },
+            Request::Move { from: path.clone(), to: text_of(&folder.join("new")), open: vec![] },
+        ] {
+            let answer = interface.ask(request);
+            assert!(is_failure_about(&answer, "not valid Unicode"), "{answer:?}");
+        }
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1 + usize::from(twin));
+    }
+}
+
+/// The interface closes the tabs of what is gone, so it must not take anything else for that.
+#[cfg(unix)]
+#[test]
+fn only_what_is_missing_in_a_folder_that_can_be_read_is_gone() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = empty_folder("gone");
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    fs::create_dir(folder.join("closed")).unwrap();
+    fs::write(folder.join("closed/file"), "").unwrap();
+    let mut ask = |name: &str| interface.ask(Request::Identity { path: text_of(&folder.join(name)) });
+    assert!(matches!(ask("closed/file"), Ok(Response::Identity(Some(_)))));
+    assert_eq!(ask("closed/missing"), Ok(Response::Identity(None)));
+    assert!(ask("missing/file").is_err());
+    fs::set_permissions(folder.join("closed"), fs::Permissions::from_mode(0o0)).unwrap();
+    assert!(is_failure_about(&ask("closed/file"), "denied"));
+    fs::set_permissions(folder.join("closed"), fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 /// Python, for one, opens files in a way that stops others from replacing them.
@@ -692,7 +727,7 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
     assert_eq!(names_in(&root.join("src")), ["A"]);
     let identity = backend.ask(Request::Identity { path: path("src/A") }).unwrap();
     assert!(backend.news.iter().any(|event| matches!(event, protocol::Event::Moving { id: of, identity: old }
-        if *of == id && identity == Response::Identity(old.clone()))));
+        if *of == id && identity == Response::Identity(Some(old.clone())))));
     assert_ne!(backend.ask(Request::Identity { path: path("b") }).unwrap(), identity);
     assert!(is_failure_about(&backend.ask(rename("src", "src/inside")), "into itself"));
     for name in ["", "../outside", "a/../../outside", "a\0b"] {

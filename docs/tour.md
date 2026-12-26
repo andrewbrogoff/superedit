@@ -57,6 +57,17 @@ They talk through two pipes, one for each direction. The interface does everythi
    this text. If an open file grows that large, its tab becomes such a one, unless it has unsaved text. That is a conflict, and both texts stay as they are.
    When the file is small enough again, its text can be changed again. Undo does not go back past that, see `Buffer::forget_history`.
 
+## Finding a file in the tree
+
+1. `follow_front` in [`tree`](../crates/ui/src/tree.rs) runs before each drawing, as `note_front` does. If another file has come to the front,
+   `reveal` chooses it and lists the closed folders around it. Nothing else calls for that, so a folder that the user closes stays closed.
+   While the tree or its field for a name has the keyboard, it waits until the user leaves.
+2. `type_letter` goes to the next row whose name begins with the letters that came quickly one after another.
+3. With each list of a folder, `folder_changed` also asks which names Git ignores. `ignored` in [`walk`](../crates/backend/src/walk.rs) says so. It is
+   the walk of "go to file" from the open folder on, but only as far as this folder, so both always agree. It has a thread of its own, so
+   neither the list nor a save waits for it. `add_rows` passes the colour on to what is inside such a folder. A change of a `.gitignore` asks again for the folders below it. Changes of Git's other files with rules show when
+   the window gets the keyboard back. Git itself is not asked, so a file that it tracks against the rules is faint too.
+
 ## Creating and renaming files
 
 1. In Files, [`file_commands`](../crates/ui/src/file_commands.rs) puts a field above the list so scrolling cannot take the keyboard away.
@@ -79,6 +90,19 @@ They talk through two pipes, one for each direction. The interface does everythi
    If creation fails, the move stops. Otherwise one rename replaces the reservation. A crash in between can leave the empty entry beside the original.
    The backend checks the reservation before replacing it or cleaning up after a failure. Another program can still change the destination
    between that check and the call. A writer that can bypass the permissions and open the reservation can lose writes through that handle.
+5. The trash is a move without a new name: it waits, and others wait for it, as for a rename. `ask_to_trash` first asks the backend what is at
+   the path, and only then the user, unless they have gone on. If something else is there after the answer, it stays. A save changes what is
+   there, so the backend looks on the thread that saves. `trashed` closes the tabs without unsaved text. The others notice that
+   their file is gone, as when another program deletes it. After a disconnect, `check_move` only asks what is at the path now. Tabs close
+   if there is nothing, and stay if that cannot be told.
+6. [`trash`](../crates/backend/src/trash.rs) never copies or deletes. On Linux it renames into the trash of the same disk: the user's own, or
+   else one at the top of that disk. The top is where the disk is mounted, because desktops look for a trash only there. So a project that is
+   mounted itself gets a `.Trash-1000`, with the number of the user. A folder in which something is mounted stays, because emptying the trash
+   would delete that too. That also counts if it is only seen at another path of the same disk. Before the rename, it writes the note that
+   says where the file was, which also takes the name. If that disk has no trash that the user can write to, a line says why
+   and the file stays. If the rename fails, the note goes away again. Windows and macOS do it themselves, and refuse too.
+7. A name that is not Unicode is shown with replacement marks, and another file can really have that name. So `exact` in
+   [`files`](../crates/backend/src/files.rs) refuses to open, rename or move anything by such a name.
 
 ## Starting the backend
 
@@ -113,17 +137,33 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 ## Answering an agent
 
-A program that runs an AI agent, such as T3 Code, can start `superedit mcp` in the folder that the agent works in. This opens no window and starts
-no backend. So far it has one tool, `folder`, which names that folder. It shows whether superedit was started in the right place.
+A host such as T3 Code starts `superedit mcp` in the agent's working folder, or passes that folder as the next argument.
+On Linux, if the window uses a custom `XDG_STATE_HOME`, set it in the host's environment for this command too.
+Some hosts drop it. Without the same state folder the agent cannot see the same trust decisions and tool choices.
+Diagnostics can quote source text, including secrets, and the host may send them on.
 
-1. `main` calls [`serve_agent`](../crates/app/src/mcp.rs). `real_folder` in [`trust`](../crates/ui/src/trust.rs) follows links to the real folder,
-   as the window does. From then on no message can choose another one.
-2. `read_messages` takes one line after the other from the standard input, with [`read_line`](../crates/protocol/src/line.rs). `receive` answers at once what needs no tool, and puts the calls of a tool into
-   a queue, `Calls`. If that is full, the call is refused.
-3. `answer_calls`, on the main thread, takes the calls in their order. For each one it asks `is_trusted`, which reads the answers that the user gave in the
-   window. Without trust, the agent hears only what the user can do about it.
-4. If the agent cancels a call, `receive` takes it out of the queue, and it gets no answer.
-5. When the input ends, the calls that still wait are answered, and the program ends. It also ends as soon as an answer cannot be written.
+1. [`serve_agent`](../crates/app/src/mcp.rs) opens no window. It keeps a handle to the original folder.
+   `read_messages` takes one line at a time from standard input, answers simple requests and queues tool calls in order.
+   Cancellation removes a call, including one already waiting for a server. Only protocol messages go to standard output.
+2. [`Agent`](../crates/app/src/agent.rs) checks [trust](../crates/ui/src/trust.rs) and the folder's identity before each call,
+   every two seconds while running tools and before returning results. Without trust every tool gives the same advice.
+   `folder` names the folder. Only `problems` needs one of four file locks shared by all this user's agent processes.
+3. `connect_for` starts a private backend with the window's environment choices and no local history.
+   [`ReadSource`](../crates/backend/src/agent.rs) checks the relative path, the working copy and Git's ignore rules.
+   A missing file and an ignored one get the same refusal. Tracked files still count if they match an ignore rule.
+   It accepts whole UTF-8 sources up to 8 MiB. The agent sends that saved text as a `Sync` and waits for each language server.
+   Before passing it on, [`Server`](../crates/backend/src/language/server.rs) checks the folder for changes the watcher
+   has yet to report, including edits to imports. The same check runs on every retry. If nothing changed, the server
+   can finish the previous check. If it was interrupted, the agent still sees problems already reported for this version,
+   with a note that the check was incomplete.
+   Rust compiler errors often arrive later without a version, so the answer advises running `cargo check`.
+   ZLS 0.17.1 gives no version at all, so Zig is reported as unchecked.
+4. The backend reads the file again. A different stamp gets one retry. A refused file leaves the servers running.
+   Large answers continue with a cursor tied to the whole report. A changed file or a replaced report starts a new check.
+   After 30 seconds a slow check stays open for the next call.
+   The backend closes the document when done or switching files.
+5. After ten minutes without a tool call, loss of trust, replacement of the folder or the end of input,
+   `finish_cleanup` stops the backend and its tools before the lock is released.
 
 ## Pressing a shortcut
 
@@ -563,15 +603,18 @@ What the program prints arrives as `Event::Output`. [`Printout`](../crates/ui/sr
 A program can print faster than the window reads. So `start_backend` in [`backend`](../crates/ui/src/backend.rs) rests for a millisecond after four of work,
 and keys and drawing get their turn. The pipe is full meanwhile, and the program waits.
 
-## Running all tests
+## Running tests
 
 The tests take the place of a debugged program, in the window and in the backend. So there is one Stop, one output, and one of the two at a time.
 
-1. Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
+1. A `TestScope` says which tests are to run: all, those of a file, or what has a name in a file.
+   Shift+F10 or the button calls `run_all_tests` in [`test_run`](../crates/ui/src/test_run.rs). `suits` compares the names at the top of the folder with what each
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
+   A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
+   `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`, and refuses a path outside the open folder or one that pytest would misread.
 3. The tests are a `Group`, like a commit, so that all they start can be ended with them. One thread passes on what they print, and another waits for their end or for Stop.
    It tells `DebugEnded` only after everything else, so nothing about these tests comes later.
    News goes to the window as for a program: `DebugStarted`, `Output`, `DebugEnded`. If Python says that it has no pytest, a line with the name of that Python is added.
@@ -584,15 +627,24 @@ The tests take the place of a debugged program, in the window and in the backend
    there were too many.
 5. For Cargo, the thread that passes on the output is `read_cargo`, and [`cargo_tests`](../crates/backend/src/cargo_tests.rs) reads the results out of it. Cargo prints
    its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
-   summary, they are sent as `Event::Tests`, with a `Found` for just these. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
+   summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
-6. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
+6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
+   checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
+   [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
+   the parents' names before each test. The final summary also counts files passed without tests. These get their own rows.
+   A file pass cannot confirm a case that started but never finished. The results must agree with the final summary and, when Node
+   uses workers, the file summaries too, before the reporter writes `End`.
+7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
    `add_test_results` keeps the chosen line where it is on the screen.
    `Debugger::is_testing` says whether the tests or a program were started last. The results stay when a program is debugged after them.
-7. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
+8. `TestRun::end` puts the counts, or else the exit code, and the time into words, and `has_passed` alone decides about the tick. `look_at_tests` hears of each
    changed file, during the run and later. If it is neither as it was at the start nor something that the tools write themselves, the result is out of date.
    `look_at_edit` does the same for each edit, except in a file that was left out, and `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes`
    puts what the user has to know in order, with that reason first.
+8. [`test_signs`](../crates/ui/src/test_signs.rs) draws the signs beside the text. In each frame, `likely_tests` finds the tests in view in the tree that colours the text, and
+   `TestRun::became` looks each up by its file and name. So no place is stored that an edit could make wrong. `became` knows nothing about a file in `changed`. It calls
+   a single test good at once, and a class or a test with several cases only if all of it was asked for and pytest came to its end. `can_be` compares the line that pytest tells, because a file can have several tests of one name.
 
 ## Inside the backend
 
@@ -692,8 +744,15 @@ If the settings make `PATH` or one of the two names read-only, all of them stay 
 ## Typing into a terminal and reading from it
 
 While a program takes the keys, `takes_keys` gives the whole window the name `Terminal` in place of `Workspace`, so [`keys`](../crates/ui/src/keys.rs) finds only the few
-shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and Ctrl with a letter or a sign such as `[`, into what xterm
-sends for them. Text comes from the system through `replace_text_in_range`, as in the editor. Both end in `type_in_terminal`, which sends `Input`.
+shortcuts that work there. All other keys go to [`typing`](../crates/ui/src/terminal_panel/typing.rs). `bytes_of` turns those with a name, and those with Ctrl or Alt, into what xterm
+sends for them. A program can ask for other bytes. The thread that keeps the rows reads that, and `Terminal::mode` says it.
+Text comes from the system through `replace_text_in_range`, as in the editor. Until an input method commits it, `composing` holds it and
+[`drawing`](../crates/ui/src/terminal_panel/drawing.rs) shows it at the cursor. The input method knows nothing of tabs, so it stays there when another tab comes to the front.
+`paste_in_terminal` in [`pasting`](../crates/ui/src/terminal_panel/pasting.rs) puts the marks around a text if the program has asked for them, and otherwise asks the user about line breaks.
+The program may have asked in output that is not read yet, so `Terminal::newest_mode` waits until it is. Nothing else on the window's thread waits for that of a terminal. It usually takes
+about a millisecond, because the backend sends only 256 KiB ahead, and never more than `LONGEST_WAIT`. After that nothing is pasted, and a question says so, which also catches an Enter that was meant for the text. A key that comes meanwhile waits in the queue of the system.
+All of them end in `type_in_terminal`, which sends one `Input` for each key or paste.
+At each drawing, `note_terminal_focus` tells every terminal whether it has the keyboard. A program that has asked hears of a change in an `Answer`.
 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
 then wait for the next thing. The dispatcher queues commands and wakes the worker through a Unix socket or a Windows channel.

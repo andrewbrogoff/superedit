@@ -5,6 +5,7 @@
 
 use crate::Stamp;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use text::Point;
 
 /// A message from the interface to the backend.
@@ -113,6 +114,18 @@ pub enum Request {
         /// recorded, which is for windows only: a backend that works for an AI agent must not do it.
         history: Option<String>,
     },
+    /// Open a trusted folder for an agent. No history and no guesses about which text a report belongs to.
+    OpenAgentFolder {
+        /// The real folder.
+        path: String,
+        /// The same choices as in the window.
+        chosen: Vec<(String, String)>,
+    },
+    /// Read a saved source for an agent, after checking the path and the working copy.
+    ReadSource {
+        /// The full path.
+        path: String,
+    },
     /// Create a file or folder and missing folders above it. Never replace anything.
     Create {
         /// The new path.
@@ -129,14 +142,28 @@ pub enum Request {
         /// Files open or opening below the source, whose links must not redirect a later save.
         open: Vec<String>,
     },
-    /// Identify a file or folder after an interrupted rename.
+    /// Move a file or folder to the trash of the system. Never delete it, and never repeat this after a disconnect.
+    Trash {
+        /// The path of what goes. Of a link, it is only the link.
+        path: String,
+        /// What was there when the user was asked. If it is something else by now, it stays.
+        identity: String,
+    },
+    /// Ask what is at a path: before a question about it, and after an interrupted rename or move to the trash. Earlier saves come first.
     Identity {
-        /// The proposed new path.
+        /// The path of a file or folder. Of a link, it is the link itself.
         path: String,
     },
     /// List one folder. Answered with `Entries`.
     ReadDir {
         /// The folder's path.
+        path: String,
+    },
+    /// Ask which names in one folder `ListFiles` leaves out. Answered with `Ignored`, which can take longer than the list.
+    Ignored {
+        /// The path of the open folder, where `ListFiles` begins.
+        root: String,
+        /// The path of that folder or of one below it.
         path: String,
     },
     /// Find all files in a folder and the folders below it, except those that Git ignores. They come in some [`Event::Paths`], and then
@@ -205,10 +232,13 @@ pub enum Request {
 pub enum Response {
     /// It worked, and there is nothing to report.
     Done,
-    /// The volume and file number, independent of the name and contents.
-    Identity(String),
+    /// The volume, the file number and, except on Windows, the time it was made. Name and contents play no part. `None` if its folder is there and has
+    /// nothing of this name.
+    Identity(Option<String>),
     /// What a folder contains.
     Entries(Vec<Entry>),
+    /// The names that Git ignores there, and what tools keep for themselves, such as `.git`. It does not say whether the folder itself is ignored.
+    Ignored(BTreeSet<String>),
     /// All paths were sent.
     Paths {
         /// Whether the folder has more files, which are left out because the list would get too long.
@@ -375,6 +405,17 @@ pub enum Event {
         /// if the file is not open.
         version: Option<u64>,
         /// The problems.
+        items: Vec<Diagnostic>,
+    },
+    /// A server could not finish checking this document for an agent.
+    Unchecked {
+        /// Which server.
+        tool: String,
+        /// The open document.
+        path: String,
+        /// Which snapshot was waiting.
+        version: u64,
+        /// Problems already published for this version before the request failed.
         items: Vec<Diagnostic>,
     },
     /// An outside tool started, stopped or could not be found. This also comes after each recording of the `local history`: `Ready` if it
@@ -797,8 +838,8 @@ pub enum DebugRequest {
     /// Start a program under the debugger. Answered with `Done` once it runs. Refused while another one runs, so to start it again,
     /// send `Stop` first. Nobody has to wait for the answer to that.
     Launch(Launch),
-    /// Run all tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
-    RunTests(TestRunner),
+    /// Run tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
+    RunTests(TestRunner, TestScope),
     /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
     Breakpoints {
         /// The file's path.
@@ -843,6 +884,22 @@ pub enum TestRunner {
     Node,
 }
 
+/// Which tests are to run. A part of them can only be run with pytest so far.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestScope {
+    /// Those that the tool finds in the open folder by itself.
+    All,
+    /// Those of a file, which is its path.
+    File(String),
+    /// What has a name in a file: a class, a test with all its cases, or one of the cases.
+    Named {
+        /// The path of the file.
+        path: String,
+        /// The name as in [`TestResult::name`].
+        name: String,
+    },
+}
+
 /// What a tool tells about the tests that it runs. If it tells nothing, nobody knows how many ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestNews {
@@ -861,7 +918,7 @@ pub enum TestNews {
 pub struct TestResult {
     /// What it belongs to: the path of a file, or a package and its target.
     pub group: String,
-    /// Its name in there. It is empty if this is about the whole group.
+    /// Its name in there. It is empty if this is about the whole group. A name of more than 1000 characters has lost its middle.
     pub name: String,
     /// How it ended.
     pub outcome: TestOutcome,
@@ -892,6 +949,8 @@ pub enum TestOutcome {
     Unreadable,
     /// It ran, but its output does not say which tests there were.
     NotCounted,
+    /// Node passed the file but reported no tests from it.
+    NoTests,
 }
 
 /// The program to debug.

@@ -9,7 +9,10 @@ use crate::tools::find_or_explain;
 use dap::{Adapter, PYTHON_HINT, Python, Session};
 use protocol::{DebugRequest, Failure, Response, ToUi};
 use std::path::{Path, PathBuf};
+use std::sync::Weak;
 use std::sync::mpsc::{Receiver, SyncSender};
+
+pub type Work = Option<(u64, PathBuf, DebugRequest, Weak<()>)>;
 
 enum Running {
     Program(Session),
@@ -30,14 +33,14 @@ impl Running {
 ///
 /// A start while something runs is refused, because the user may be in the middle of looking at that one. To start it again, the
 /// interface sends `Stop` and then `Launch`, without waiting in between.
-pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, chosen: &Chosen, send: SyncSender<ToUi>) {
+pub fn run(requests: Receiver<Work>, chosen: &Chosen, send: SyncSender<ToUi>) {
     let mut running: Option<Running> = None;
     for request in requests {
-        let Some((id, folder, request)) = request else {
+        let Some((id, folder, request, wanted)) = request else {
             running = None;
             continue;
         };
-        let is_start = matches!(request, DebugRequest::Launch(_) | DebugRequest::RunTests(_));
+        let is_start = matches!(request, DebugRequest::Launch(_) | DebugRequest::RunTests(..));
         if is_start && running.as_ref().is_some_and(Running::has_ended) {
             // This waits until the end of the old one is told. Then the start of the new one cannot overtake it.
             running = None;
@@ -53,11 +56,13 @@ pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, chosen: &Ch
                 continue;
             }
             (_, Some(Running::Tests(_))) if is_start => Err(Failure::Failed("the tests are still running".into())),
-            (DebugRequest::RunTests(runner), None) => {
-                TestRun::start(&folder, runner, chosen, &send).map(|(tests, command)| {
-                    running = Some(Running::Tests(tests));
-                    Response::TestsStarted { command }
-                })
+            (DebugRequest::RunTests(runner, scope), None) => {
+                TestRun::start(&folder, runner, &scope, chosen, &|| wanted.strong_count() == 0, &send).map(
+                    |(tests, command)| {
+                        running = Some(Running::Tests(tests));
+                        Response::TestsStarted { command }
+                    },
+                )
             }
             (DebugRequest::Launch(launch), None) => match find_adapter(&folder, Path::new(&launch.program), chosen) {
                 Ok(adapter) => {

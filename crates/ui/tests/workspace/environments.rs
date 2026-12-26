@@ -4,7 +4,7 @@ use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use gpui::OperatingSystem;
-use protocol::{DebugRequest, Event, Failure, Offer, Request, Response, TestRunner, ToBackend};
+use protocol::{DebugRequest, Event, Failure, Offer, Request, Response, TestRunner, TestScope, ToBackend};
 use std::fs;
 use std::path::Path;
 
@@ -242,7 +242,11 @@ fn nothing_starts_with_a_chosen_python_that_cannot_be_used() {
     }
     screen.press("shift-f10");
     fake.work(&mut screen);
-    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Pytest)], "nothing is known about it yet");
+    assert_eq!(
+        fake.debugging(),
+        [DebugRequest::RunTests(TestRunner::Pytest, TestScope::All)],
+        "nothing is known about it yet"
+    );
 }
 
 #[test]

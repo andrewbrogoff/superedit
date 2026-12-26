@@ -41,12 +41,12 @@ pub(crate) const QUESTION: &str = "Question";
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
-actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, DebugPanel, TestPanel]);
+actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, RunTest, DebugPanel, TestPanel]);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(moving, [GoToFile, GoToLine, ShiftTwice, ChooseTools]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
-actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath]);
+actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath, MoveToTrash]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, HistoryPanel]);
 actions!(workspace, [NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
@@ -152,6 +152,7 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(tree, "left", CloseFolder, cx);
     }
     bind_in(TREE, "shift-f6", Rename, cx);
+    bind_in(TREE, if cx.platform_info().is_mac() { "cmd-backspace" } else { "delete" }, MoveToTrash, cx);
     bind_in(WORKSPACE, "secondary-shift-c", CopyPath, cx);
     bind_in(WORKSPACE, "secondary-alt-shift-c", CopyRelativePath, cx);
     bind_in(DEBUG, "secondary-c", Copy, cx);
@@ -225,6 +226,11 @@ fn leave_alt_codes_to_windows(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Whether the key that is pressed now is for Windows.
+pub(crate) fn is_in_alt_code(cx: &App) -> bool {
+    cx.try_global::<InAltCode>().is_some_and(|code| code.0)
 }
 
 /// Letting go of Alt ends the code, so Alt+Insert is a shortcut again.
@@ -308,6 +314,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "cmd-l", GoToLine, cx);
         bind_in(WORKSPACE, "cmd-,", ChooseTools, cx);
         bind_in(WORKSPACE, "ctrl-d", StartDebugging, cx);
+        bind_in(WORKSPACE, "ctrl-shift-r", RunTest, cx);
         bind_in(WORKSPACE, "cmd-g", NextMatch, cx);
         bind_in(WORKSPACE, "cmd-shift-g", PreviousMatch, cx);
     } else {
@@ -323,6 +330,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "ctrl-g", GoToLine, cx);
         bind_in(WORKSPACE, "ctrl-alt-s", ChooseTools, cx);
         bind_in(WORKSPACE, "shift-f9", StartDebugging, cx);
+        bind_in(WORKSPACE, "ctrl-shift-f10", RunTest, cx);
         bind_in(WORKSPACE, "f3", NextMatch, cx);
         bind_in(WORKSPACE, "shift-f3", PreviousMatch, cx);
     }
@@ -342,6 +350,10 @@ fn bind_workspace_keys(cx: &mut App) {
     bind_in(TERMINAL, "ctrl-shift-t", NewTerminal, cx);
     // This comes after Cmd+W for the document, so it wins inside the panel.
     bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-w" } else { "ctrl-shift-w" }, CloseTerminal, cx);
+    bind_in(TERMINAL, if cx.platform_info().is_mac() { "cmd-v" } else { "ctrl-shift-v" }, Paste, cx);
+    if !cx.platform_info().is_mac() {
+        bind_in(TERMINAL, "shift-insert", Paste, cx);
+    }
     bind_in(TERMINAL, "shift-escape", HidePanel, cx);
     bind_in(WORKSPACE, "shift-f10", RunAllTests, cx);
     bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);

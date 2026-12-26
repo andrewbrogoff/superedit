@@ -1,12 +1,14 @@
 //! A terminal in the window's process: everything but its place in the window. What programs print goes to a thread of its own, which keeps
-//! the [`Screen`] and makes a [`Picture`] of it to draw. So the window never waits, however much is printed.
+//! the [`Screen`] and makes a [`Picture`] of it to draw. So the window does not wait,
+//! however much is printed. Only a paste does, for at most `LONGEST_WAIT`.
 
 mod screen;
 
-pub use screen::{Colours, Cursor, CursorShape, Picture, Run, Screen, Style, possible};
+pub use screen::{Colours, Cursor, CursorShape, Picture, Run, Screen, Style, TermMode, possible};
 
 use futures::channel::mpsc as signal;
 use protocol::{Outbox, TerminalAction, TerminalSize, ToBackend};
+use std::mem::replace;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -39,12 +41,19 @@ enum Order {
     Finish,
     /// Something in `Shared` is new.
     Look,
+    /// Asks for the mode after all output so far.
+    Mode(Sender<TermMode>),
 }
+
+/// How long a paste may keep the window waiting. After that it is refused.
+const LONGEST_WAIT: Duration = Duration::from_millis(200);
 
 /// Of these, only the newest counts. Nobody holds the lock for longer than it takes to copy them.
 struct Shared {
     size: TerminalSize,
     colours: Colours,
+    has_focus: bool,
+    mode: TermMode,
     picture: Arc<Picture>,
     /// Whether the window has taken the picture. Before that, another one would be made for nothing.
     is_taken: bool,
@@ -59,7 +68,9 @@ impl Terminal {
     pub fn new(id: u64, size: TerminalSize, colours: Colours, outbox: Arc<Outbox>) -> (Self, signal::Receiver<()>) {
         let (orders, receive) = channel();
         let (changed, signals) = signal::channel(0);
-        let shared = Arc::new(Mutex::new(Shared { size, colours, picture: Arc::default(), is_taken: true }));
+        let (picture, mode) = (Arc::default(), TermMode::default());
+        let shared = Shared { size, colours, has_focus: false, mode, picture, is_taken: true };
+        let shared = Arc::new(Mutex::new(shared));
         let worker = Worker { id, outbox, orders: receive, shared: Arc::clone(&shared), changed };
         thread::spawn(move || worker.run(size, colours));
         (Self { orders, shared, end: None }, signals)
@@ -93,6 +104,29 @@ impl Terminal {
     pub fn set_colours(&self, colours: Colours) {
         lock(&self.shared).colours = colours;
         self.order(Order::Look);
+    }
+
+    /// Says whether the keys go to this terminal.
+    pub fn set_focus(&self, has_focus: bool) {
+        if replace(&mut lock(&self.shared).has_focus, has_focus) != has_focus {
+            self.order(Order::Look);
+        }
+    }
+
+    /// What the program has asked for in all that the thread has read.
+    pub fn mode(&self) -> TermMode {
+        lock(&self.shared).mode
+    }
+
+    /// The same, once the thread has read all that has arrived until now. If a program holds back a picture that is not finished, and with it
+    /// what it has asked for since, that is shown early.
+    ///
+    /// This waits for the thread, which nothing else does. The backend sends at most 256 KiB ahead, so it usually takes about a millisecond.
+    /// `None` if it takes longer than anyone should wait, as after a resize or output that is slow to read on a busy machine.
+    pub fn newest_mode(&self) -> Option<TermMode> {
+        let (answer, mode) = channel();
+        self.order(Order::Mode(answer));
+        mode.recv_timeout(LONGEST_WAIT).ok()
     }
 
     /// The picture that was made last. Only taking it has the next one made, if something has changed. So take that of a hidden terminal
@@ -153,6 +187,17 @@ impl Worker {
                 }
                 Order::Finish => screen.finish(),
                 Order::Look => {}
+                Order::Mode(answer) => {
+                    screen.end_update();
+                    let mode = screen.mode();
+                    lock(&self.shared).mode = mode; // So a key that comes after the answer finds it too.
+                    let _ = answer.send(mode); // Nobody listens if the time is up.
+                }
+            }
+            {
+                let mut shared = lock(&self.shared);
+                screen.set_focus(shared.has_focus);
+                shared.mode = screen.mode();
             }
             let answers = screen.take_answers();
             if !answers.is_empty() {
