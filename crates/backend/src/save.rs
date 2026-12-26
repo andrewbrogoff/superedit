@@ -133,6 +133,7 @@ fn create_temporary(target: &Path, replaces_a_file: bool) -> io::Result<(PathBuf
     // Systems allow 255 bytes for a name. Fifty characters take at most 200, which leaves room for the rest.
     let start: String = name.chars().take(50).collect();
     let mut number = 0_u32;
+    // The local history knows these names, and leaves them out: see `is_of_a_save` in the crate `git`.
     loop {
         let temporary = target.with_file_name(format!(".{start}.superedit-{number}"));
         match options.open(&temporary) {

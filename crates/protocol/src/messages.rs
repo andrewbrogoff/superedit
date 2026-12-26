@@ -762,9 +762,18 @@ pub enum HistoryRequest {
         text: Option<String>,
     },
     /// Which files are gone? Answered with `Versions`: the last one of each file, and first the file that was deleted last.
+    /// A link is not among them, nor a file that only got another name.
     Deleted,
     /// What was in this version? Answered with `File`. It is `Unsupported` if that is no text.
     Read {
+        /// The [`Version::at`].
+        at: String,
+        /// The [`Version::path`].
+        path: String,
+    },
+    /// Write a file that is gone back to its place, text or not, with its right to be run. Answered with `Done`. It is
+    /// `Unsupported` if something has its name or its folder's by now, or if a folder on the way there is a link: nothing is written over.
+    PutBack {
         /// The [`Version::at`].
         at: String,
         /// The [`Version::path`].

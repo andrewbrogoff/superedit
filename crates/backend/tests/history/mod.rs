@@ -119,6 +119,11 @@ fn every_occasion() {
     let request = HistoryRequest::Read { at: at.clone(), path: path.clone() };
     let answer = interface.ask(Request::History(request));
     assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("picture")), "{answer:?}");
+    // It is no text, and comes back all the same, but only once.
+    let mut put_back =
+        || interface.ask(Request::History(HistoryRequest::PutBack { at: at.clone(), path: path.clone() }));
+    assert_eq!((put_back(), fs::read(&picture).unwrap()), (Ok(Response::Done), b"\0".to_vec()));
+    assert!(matches!(put_back(), Err(Failure::Unsupported(why)) if why.contains("has its name")));
 
     // What was recorded before a rule left the file out is still listed.
     fs::write(project.join(".gitignore"), "picture\n").unwrap();

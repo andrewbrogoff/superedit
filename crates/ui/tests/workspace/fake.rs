@@ -275,6 +275,7 @@ impl Fake {
         let Some(running) = state.running.as_mut().filter(|_| !state.history_waits) else { return false };
         let Some((id, request)) = running.history_work.pop_front() else { return false };
         let kept = |path: &str| state.history.get(path).into_iter().flatten();
+        let mut put_back = None;
         let result = state.history_says.pop_front().unwrap_or_else(|| match request {
             HistoryRequest::Versions { path, text } => {
                 let others = kept(&path).rev().filter(|(_, kept)| Some(kept) != text.as_ref());
@@ -283,12 +284,30 @@ impl Fake {
                 Ok(Response::Versions { versions: others.map(version).collect(), bytes: state.history_bytes })
             }
             HistoryRequest::Read { at, path } => match kept(&path).find(|(time, _)| time.to_string() == at) {
+                Some((_, text)) if text == NOT_TEXT => Err(Failure::Unsupported("only text can be opened".into())),
                 Some((_, text)) => Ok(Response::File { text: text.clone(), stamp: stamp(text), through_link: false }),
                 None => Err(Failure::Unsupported("it is no longer kept".into())),
             },
-            HistoryRequest::Deleted => panic!("nothing asks for this yet"),
+            // Whatever is kept of a file that is not on the disk. The time of its last version is when it went.
+            HistoryRequest::Deleted => {
+                let gone = state.history.iter().filter(|(path, _)| !state.disk.contains_key(*path));
+                let last = gone.filter_map(|(path, kept)| Some((path, kept.last()?.0)));
+                let mut versions: Vec<_> =
+                    last.map(|(path, time)| Version { at: time.to_string(), time, path: path.clone() }).collect();
+                versions.sort_by_key(|version| std::cmp::Reverse(version.time));
+                Ok(Response::Versions { versions, bytes: state.history_bytes })
+            }
+            HistoryRequest::PutBack { at, path } => {
+                let text = kept(&path).find(|(time, _)| time.to_string() == at).map(|(_, text)| text.clone());
+                put_back = text.filter(|_| !state.disk.contains_key(&path)).map(|text| (path, text));
+                let refusal = || Failure::Unsupported("something has its name by now".into());
+                put_back.as_ref().map(|_| Response::Done).ok_or_else(refusal)
+            }
         });
         let _ = running.send.try_send(ToUi::Response { id, result });
+        if let Some((path, text)) = put_back {
+            state.change(path, Some(text));
+        }
         true
     }
 

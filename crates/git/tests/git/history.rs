@@ -109,6 +109,96 @@ fn earlier_versions_and_deleted_files_come_back() {
     });
 }
 
+#[test]
+fn a_file_that_got_another_name_and_a_link_are_not_listed_as_deleted() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("old", "text\n");
+        sandbox.write("changed", "one\n");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("old", sandbox.root.join("link")).unwrap();
+        sandbox.record();
+        fs::rename(sandbox.root.join("old"), sandbox.root.join("new")).unwrap();
+        // With another text, nobody knows that it is the same file.
+        fs::remove_file(sandbox.root.join("changed")).unwrap();
+        sandbox.write("renamed and changed", "two\n");
+        let _ = fs::remove_file(sandbox.root.join("link"));
+        sandbox.record();
+        assert_eq!(sandbox.deleted(), [sandbox.path("changed")]);
+        // Under its new name it can go.
+        fs::remove_file(sandbox.root.join("new")).unwrap();
+        sandbox.record();
+        assert_eq!(sandbox.deleted(), [sandbox.path("new"), sandbox.path("changed")]);
+    });
+}
+
+#[test]
+fn a_deleted_file_is_put_back_where_it_was_and_never_over_something() {
+    isolated("", &[], |sandbox| {
+        let (script, picture) = (sandbox.root.join("deep/in/script"), sandbox.root.join("picture"));
+        sandbox.write("deep/in/script", "#!/bin/sh\n");
+        sandbox.write("picture", [0, 159, 146, 150]);
+        #[cfg(unix)]
+        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        sandbox.record();
+        fs::remove_dir_all(sandbox.root.join("deep")).unwrap();
+        fs::remove_file(&picture).unwrap();
+        sandbox.record();
+        let history = sandbox.history();
+        let deleted = history.deleted().unwrap();
+        for file in &deleted {
+            history.put_back(&file.at, &file.path).unwrap();
+        }
+        assert_eq!(
+            (fs::read(&script).unwrap(), fs::read(&picture).unwrap()),
+            (b"#!/bin/sh\n".to_vec(), vec![0, 159, 146, 150])
+        );
+        #[cfg(unix)]
+        {
+            let runs =
+                |file| std::os::unix::fs::PermissionsExt::mode(&fs::metadata(file).unwrap().permissions()) & 0o111;
+            assert_eq!((runs(&script) != 0, runs(&picture)), (true, 0), "only the script may be run");
+        }
+        assert_eq!(sandbox.deleted(), [""; 0]);
+
+        // Whatever is there by now stays.
+        fs::write(&script, "newer\n").unwrap();
+        let Version { at, path, .. } = deleted.iter().find(|file| file.path.ends_with("script")).unwrap();
+        let refused = Err(Failure::Unsupported("something has its name or the name of its folder by now".into()));
+        assert_eq!(history.put_back(at, path), refused);
+        assert_eq!(fs::read(&script).unwrap(), b"newer\n");
+        fs::remove_dir_all(sandbox.root.join("deep/in")).unwrap();
+        fs::write(sandbox.root.join("deep/in"), "a file where its folder was\n").unwrap();
+        assert_eq!(history.put_back(at, path), refused);
+        // A link on the way could lead anywhere, and a link is not made again as a file.
+        #[cfg(unix)]
+        {
+            fs::remove_file(sandbox.root.join("deep/in")).unwrap();
+            std::os::unix::fs::symlink(&sandbox.home, sandbox.root.join("deep/in")).unwrap();
+            std::os::unix::fs::symlink("picture", sandbox.root.join("link")).unwrap();
+            sandbox.record();
+            let link = history.versions(&sandbox.path("link"), None).unwrap().remove(0);
+            fs::remove_file(sandbox.root.join("link")).unwrap();
+            for (at, path) in [(at, path), (&link.at, &link.path)] {
+                assert!(matches!(history.put_back(at, path), Err(Failure::Unsupported(_))), "{path}");
+            }
+            assert!(!sandbox.home.join("script").exists() && !sandbox.root.join("link").exists());
+        }
+    });
+}
+
+/// A recording can run while a save is on its way, and that can take a while on a slow disk.
+#[test]
+fn what_a_save_of_ours_writes_on_its_way_is_not_recorded() {
+    isolated("", &[], |sandbox| {
+        let mine = [".area.py.superedit-", ".area.py.superedit-01", ".area.py.superedit-x", "area.py.superedit-0"];
+        for name in [".area.py.superedit-0", "deep/.area.py.superedit-12"].into_iter().chain(mine) {
+            sandbox.write(name, "text\n");
+        }
+        sandbox.record();
+        assert_eq!(sandbox.recorded(), mine, "names that only look similar are the user's own");
+    });
+}
+
 /// Then the first entry of the list always shows something.
 #[test]
 fn versions_that_hold_the_text_in_the_window_are_left_out() {
@@ -1209,21 +1299,30 @@ fn every_recorded_state_comes_back() {
                     states.push(state);
                 }
             }
-            let mut deleted = BTreeMap::new();
+            let found = history.deleted().unwrap().into_iter();
+            let found: BTreeMap<_, _> =
+                found.map(|file| (file.path.clone(), history.read(&file.at, &file.path).unwrap())).collect();
             for name in states.iter().flat_map(BTreeMap::keys).collect::<std::collections::BTreeSet<_>>() {
                 // A file that becomes a link is a change, even if it holds the same bytes.
                 let changes = states.windows(2).filter(|pair| pair[0].get(name) != pair[1].get(name));
                 let mut versions: Vec<_> = changes.filter_map(|pair| Some(pair[1].get(name)?.1.clone())).collect();
                 versions.reverse();
                 prop_assert_eq!(&sandbox.contents_in(&history, name), &versions, "{:?}", name);
-                if !states[states.len() - 1].contains_key(name) {
-                    deleted.insert(sandbox.path(name), versions[0].clone());
+                // What is gone is listed with its last content, unless it was a link. If the same content came under a new name in
+                // the recording in which it went, Git may take that for the file.
+                let is_gone = !states[states.len() - 1].contains_key(name);
+                let went = states.windows(2).rev().find(|pair| is_gone && pair[0].contains_key(name));
+                let last = went.map(|pair| (&pair[0][name], pair));
+                let listed = found.get(&sandbox.path(name));
+                match last {
+                    Some(((false, content), pair)) => {
+                        let has_new_name =
+                            pair[1].iter().any(|(new, file)| !pair[0].contains_key(new) && file.1 == *content);
+                        prop_assert!(listed == Some(content) || has_new_name && listed.is_none(), "{:?}", name);
+                    }
+                    _ => prop_assert_eq!(listed, None, "{:?}", name),
                 }
             }
-            let found = history.deleted().unwrap().into_iter();
-            let found: BTreeMap<_, _> =
-                found.map(|file| (file.path.clone(), history.read(&file.at, &file.path).unwrap())).collect();
-            prop_assert_eq!(found, deleted);
             Ok(())
         });
         result.unwrap();

@@ -55,7 +55,7 @@ impl Difference {
             Source::Git(FromGit { side: Side::Staged, .. }) => "staged",
             Source::Git(_) => "changes",
             Source::Disk(_) => "on disk",
-            Source::History(_) => "earlier",
+            Source::History(earlier) => earlier.kind(),
         };
         format!("{} ({source})", name_of(Some(&self.path)))
     }

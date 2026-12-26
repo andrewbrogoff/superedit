@@ -141,7 +141,7 @@ impl History {
         if text.is_some() && (file.is_symlink() || self.real.link_above(&file).is_some()) {
             return Ok(Vec::new());
         }
-        let mut versions = self.log("%H", "--diff-filter=d", &["--", &self.name(path)])?;
+        let mut versions = self.log("%H", &["--no-renames", "--diff-filter=d", "--", &self.name(path)])?;
         // If this was a folder once, Git also lists what was in it.
         versions.retain(|(_, version)| version.path == path);
         let text = text.map(|text| self.git(&["hash-object", "--stdin"], text.as_bytes())).transpose()?;
@@ -202,15 +202,16 @@ impl History {
         self.weight().map(|(_, size)| size)
     }
 
-    /// The last version of each file that is gone, with the one that was deleted last at the top.
+    /// The last version of each file that is gone, with the one that was deleted last at the top. A link is no file. Nor is one
+    /// listed that only got another name, which Git sees if nothing else about it changed in the same recording.
     pub fn deleted(&self) -> Result<Vec<Version>, Failure> {
         self.check_place()?;
-        let files = self.log("%P", "--diff-filter=D", &[])?;
-        let mut files: Vec<_> = files.into_iter().map(|(_, file)| file).collect();
+        let files = self.log("%P", &["--find-renames=100%", "--diff-filter=DR"])?;
         let mut seen = HashSet::new();
-        files.retain(|file| {
-            // One look at the disk for each file is enough, however often it was deleted.
-            if !seen.insert(file.path.clone()) {
+        // `:120000 000000 <content before> <content after> D` for a link, and `R100` for another name.
+        let is_gone = |(change, file): &(String, Version)| {
+            // The last time that a name went counts, and one look at the disk is enough for it.
+            if !seen.insert(file.path.clone()) || change.contains(":120000") || change.contains(" R") {
                 return false;
             }
             // It may only be ignored by now. If a folder has its name, the file is gone all the same.
@@ -218,8 +219,36 @@ impl History {
             let is_folder = fs::symlink_metadata(&path).is_ok_and(|found| found.is_dir());
             let is_nowhere = matches!(self.real.is_there(&path), Ok(false));
             is_folder || is_nowhere
-        });
-        Ok(files)
+        };
+        Ok(files.into_iter().filter(is_gone).map(|(_, file)| file).collect())
+    }
+
+    /// Writes a file that is gone back to its place, as it was in the recording `at`, with its right to be run. Folders that are
+    /// missing are made. Nothing is ever written over: it is `Unsupported` if something has the name by now, or if a folder on the
+    /// way is a link, which can lead out of the opened folder.
+    pub fn put_back(&self, at: &str, path: &str) -> Result<(), Failure> {
+        let content = self.read(at, path)?;
+        let name = self.name(path);
+        // `100755 blob <content><Tab><name>`
+        let entry = self.git(&["ls-tree", at, "--", &name], b"")?;
+        let target = self.real.root.join(&name);
+        if !entry.starts_with(b"100") || self.real.link_above(&target).is_some() {
+            return Err(Failure::Unsupported("it was a link, or a folder on the way to it is one by now".into()));
+        }
+        let taken = |error: io::Error| match error.kind() {
+            io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => {
+                Failure::Unsupported("something has its name or the name of its folder by now".into())
+            }
+            _ => failed(error),
+        };
+        fs::create_dir_all(target.parent().unwrap_or(&target)).map_err(taken)?;
+        let mut options = File::options();
+        options.write(true).create_new(true);
+        // The system takes away what the user's settings never give a new file.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, if entry.starts_with(b"100755") { 0o777 } else { 0o666 });
+        let mut file = options.open(target).map_err(taken)?;
+        file.write_all(&content).and_then(|()| file.sync_all()).map_err(failed)
     }
 
     /// The content of a file as it was in the recording `at`. Of a link, that is where it leads. It is `Unsupported` if the recording
@@ -324,6 +353,7 @@ impl History {
             let folder = path.parent().map(Path::to_path_buf);
             let mut folders = path.ancestors().skip(1).take_while(|folder| folder != root);
             is_file
+                && !is_of_a_save(&path)
                 && !path.starts_with(&self.real_state)
                 && !*is_elsewhere.entry(folder).or_insert_with(|| folders.any(is_foreign))
         });
@@ -478,12 +508,12 @@ impl History {
     }
 
     /// Lists changes, the newest first, each with what Git says about it. `at` is Git's letter for the recording to name: `%H` is the
-    /// one with the change, `%P` the one before.
-    fn log(&self, at: &str, filter: &str, paths: &[&str]) -> Result<Vec<(String, Version)>, Failure> {
+    /// one with the change, `%P` the one before. `which` chooses the changes, and can end with `--` and the names of files.
+    fn log(&self, at: &str, which: &[&str]) -> Result<Vec<(String, Version)>, Failure> {
         // With `--branches`, it is no failure if there is no recording yet.
         let format = format!("--format=/{at} %ct");
-        let options = ["log", "--branches", "-z", "--no-renames", "--raw", "--no-abbrev", filter, &format];
-        let listing = self.git(&[&options, paths].concat(), b"")?;
+        let options = ["log", "--branches", "-z", "--raw", "--no-abbrev", &format];
+        let listing = self.git(&[&options, which].concat(), b"")?;
         let (mut at, mut time, mut versions) = (String::new(), 0, Vec::new());
         // `/<hash> <time>`, and then for each file what changed about it and its name.
         let mut fields = entries(&listing);
@@ -493,8 +523,12 @@ impl History {
                 let (hash, seconds) = recording.split_once(' ').unwrap_or_default();
                 (at, time) = (hash.into(), seconds.parse().unwrap_or_default());
             } else if let Some(name) = fields.next() {
-                let version = Version { at: at.clone(), time, path: self.opened.full_path(name) };
-                versions.push((String::from_utf8_lossy(field).into_owned(), version));
+                let change = String::from_utf8_lossy(field).into_owned();
+                // A file that got another name is listed under the old one, and the new one follows.
+                if change.contains(" R") {
+                    fields.next();
+                }
+                versions.push((change, Version { at: at.clone(), time, path: self.opened.full_path(name) }));
             }
         }
         Ok(versions)
@@ -558,6 +592,15 @@ fn real_path(path: &Path) -> Result<PathBuf, Failure> {
         return Ok(text.replacen(r"\\?\UNC\", r"\\", 1).trim_start_matches(r"\\?\").into());
     }
     Ok(real)
+}
+
+/// Whether a file has the name that the backend gives a text on its way to the disk, such as `.main.rs.superedit-0`: see its
+/// `save.rs`. A recording can run just then, and on a slow disk the file is there for a while. It is none of the user's.
+fn is_of_a_save(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let number = name.strip_prefix('.').and_then(|rest| rest.rsplit_once(".superedit-"));
+    // `01` and `+1` are numbers too, but no save counts like that.
+    number.is_some_and(|(_, number)| number.parse::<u32>().is_ok_and(|parsed| parsed.to_string() == number))
 }
 
 /// Whether Git does not list what is in a folder: it is a link, or a repository of its own, and Git does not know what that one ignores.

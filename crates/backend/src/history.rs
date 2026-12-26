@@ -148,6 +148,7 @@ impl Recorder {
                 let stamp = Stamp::of(&bytes);
                 Ok(Response::File { text: files::to_unicode(bytes)?, stamp, through_link: false })
             }
+            HistoryRequest::PutBack { at, path } => history.put_back(&at, &path).map(|()| Response::Done),
         }
     }
 

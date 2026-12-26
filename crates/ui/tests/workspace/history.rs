@@ -1,7 +1,7 @@
 //! The panel "History": the earlier versions of the file in front, comparing one with the text, and putting it back.
 
 use crate::buttons::hears;
-use crate::fake::{FOLDER, Fake, LARGE, path};
+use crate::fake::{FOLDER, Fake, LARGE, NOT_TEXT, path};
 use crate::screen::{Screen, empty_folder};
 use gpui::{Modifiers, OperatingSystem};
 use protocol::{Event, Failure, HistoryRequest, Request, ToBackend, ToolState};
@@ -552,6 +552,114 @@ fn the_ages_go_on_while_the_panel_is_shown() {
     record(&fake, &mut screen);
     sees(&mut screen, &["version:just now"]);
     screen.wait_until_sees("version:1 min ago", true);
+}
+
+/// A backend that also keeps three files which are gone. Two of them went in the same recording.
+fn with_deleted() -> (Fake, Screen) {
+    let fake = fake_with(&KEPT);
+    let gone = [("also.rs", 5 * MINUTE, "also\n"), ("deep/gone.rs", 5 * MINUTE, "last\n"), ("picture", DAY, NOT_TEXT)];
+    let time = now() - 20;
+    for (name, age, text) in gone {
+        fake.state().history.insert(path(name), vec![(time - age - HOUR, "first\n".into()), (time - age, text.into())]);
+    }
+    let mut screen = fake.open(&empty_folder("history"));
+    screen.press("alt-9").click("button:Deleted files");
+    fake.work(&mut screen);
+    (fake, screen)
+}
+
+#[test]
+fn files_that_are_gone_are_listed_shown_and_put_back() {
+    let (fake, mut screen) = with_deleted();
+    let deep = path("deep/gone.rs").replace(&format!("{FOLDER}{}", std::path::MAIN_SEPARATOR), "");
+    sees(
+        &mut screen,
+        &["deleted:also.rs", &format!("deleted:{deep}"), "deleted:picture", &format!("{FOOT} 0 MB used.")],
+    );
+    sees_none(&mut screen, &["deleted:a.rs", "deleted:b.rs"]);
+    assert!(screen.place("deleted:also.rs").unwrap().y < screen.place("deleted:picture").unwrap().y, "the last first");
+    let rows = hears(&mut screen, "ListBoxOption");
+    assert_eq!(rows[2]["label"], "picture, deleted 1 day ago");
+    // Two of them went in the same recording, and still each is a line of its own.
+    screen.press("down down");
+    sees(&mut screen, &[&format!("keyboard:{deep}"), "deleted:also.rs"]);
+    screen.press("enter");
+    fake.work(&mut screen);
+    let title = format!("compared:deleted: {deep}");
+    sees(&mut screen, &["front:gone.rs (deleted)", &title, "row:deleted line 1: last", "button:Put back file"]);
+    sees_none(&mut screen, &["button:Put back", "button:Put back all"]);
+
+    // Until the backend has answered, a second press has nothing to hit.
+    fake.state().history_waits = true;
+    screen.click("button:Put back file");
+    fake.work(&mut screen);
+    sees(&mut screen, &["instead:Putting the file back…"]);
+    sees_none(&mut screen, &["button:Put back file"]);
+    fake.state().history_waits = false;
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:gone.rs"]);
+    sees_none(&mut screen, &["behind:gone.rs (deleted)"]);
+    assert_eq!((screen.texts(), fake.read("deep/gone.rs")), (vec!["last\n".to_owned()], Some("last\n".into())));
+    record(&fake, &mut screen);
+    sees(&mut screen, &["deleted:also.rs"]);
+    sees_none(&mut screen, &[&format!("deleted:{deep}")]);
+
+    // What is no text is put back all the same, and not opened.
+    screen.double_click("deleted:picture");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:picture (deleted)", "instead:This file cannot be shown: only text can be opened"]);
+    screen.click("button:Put back file");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:gone.rs", "notice:picture is back in its place."]);
+    assert_eq!(fake.read("picture").unwrap(), NOT_TEXT);
+    screen.check_keyboard();
+}
+
+/// Its tab can still be there, such as after another branch was checked out.
+#[test]
+fn a_file_whose_tab_is_still_open_is_put_back_under_it() {
+    let (fake, mut screen) = open(&KEPT);
+    fake.write("a.rs", None);
+    fake.work(&mut screen);
+    screen.click("button:Deleted files");
+    fake.work(&mut screen);
+    screen.double_click("deleted:a.rs");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs (deleted)", "row:deleted line 6: 6"]);
+    screen.click("button:Put back file");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs"]);
+    sees_none(&mut screen, &["behind:a.rs (deleted)"]);
+    assert_eq!((screen.texts(), fake.read("a.rs")), (vec![NOW.to_owned()], Some(NOW.into())));
+    screen.check_keyboard();
+}
+
+#[test]
+fn a_file_is_not_put_back_over_what_has_its_name_by_now() {
+    let (fake, mut screen) = with_deleted();
+    screen.double_click("deleted:also.rs");
+    fake.work(&mut screen);
+    // "Open file" says that there is none, as in the view of a file that Git has as deleted.
+    screen.click("button:Open file");
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:also.rs (deleted)"]);
+    fake.write("also.rs", Some("newer"));
+    fake.work(&mut screen);
+    screen.click("button:Put back file");
+    fake.work(&mut screen);
+    sees(&mut screen, &["instead:This file cannot be put back: something has its name by now", "button:Put back file"]);
+    assert_eq!(fake.read("also.rs").unwrap(), "newer");
+
+    // The other list is one click away, and each says so if it is empty.
+    screen.click("button:This file");
+    fake.work(&mut screen);
+    sees(&mut screen, &["history says:Open a file to see its earlier versions."]);
+    for name in ["deep/gone.rs", "picture"] {
+        fake.state().history.remove(&path(name));
+    }
+    screen.click("button:Deleted files");
+    fake.work(&mut screen);
+    sees(&mut screen, &["history says:No file that was deleted in this folder is kept."]);
 }
 
 #[test]
