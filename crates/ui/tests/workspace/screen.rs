@@ -149,13 +149,18 @@ impl Screen {
         self.cx.update(|window, cx| {
             window.dispatch_keystroke(key, cx);
             // GPUI draws only after everything that waits is done, and this comes right after the key.
-            window.defer(cx, move |window, cx| {
-                let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
-                let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
-                window.dispatch_event(press.to_platform_input(), cx);
-                let release = MouseUpEvent { position, button, modifiers, click_count };
-                window.dispatch_event(release.to_platform_input(), cx);
-            });
+            window.defer(cx, move |window, cx| click_at(position, window, cx));
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Clicks a second time before the window is drawn again.
+    #[track_caller]
+    pub fn click_twice_at_once(&mut self, name: &str) {
+        let position = self.place(name).unwrap_or_else(|| panic!("{name} is not on the screen"));
+        self.cx.update(|window, cx| {
+            click_at(position, window, cx);
+            click_at(position, window, cx);
         });
         self.cx.run_until_parked();
     }
@@ -246,6 +251,14 @@ impl Screen {
     pub fn is_open(&self) -> bool {
         !self.cx.windows().is_empty()
     }
+}
+
+fn click_at(position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+    let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+    window.dispatch_event(press.to_platform_input(), cx);
+    let release = MouseUpEvent { position, button, modifiers, click_count };
+    window.dispatch_event(release.to_platform_input(), cx);
 }
 
 /// The key that does here what `key` does on Linux.

@@ -1,6 +1,7 @@
 //! The bar on top of the window: the name of the open folder, the branch it is on, and at its right end what starts and stops a program.
 
 use crate::document::name_of;
+use crate::font::with_keycaps;
 use crate::git::Status;
 use crate::icon::{BRANCH, icon};
 use crate::theme::theme;
@@ -18,7 +19,7 @@ impl Workspace {
             .min_w_0()
             .truncate()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(folder);
+            .child(with_keycaps(folder));
         let branch =
             self.git.status.as_ref().and_then(|status| status.as_ref().ok()).map(|Status { branch, .. }| {
                 let name =

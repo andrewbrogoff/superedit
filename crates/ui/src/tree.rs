@@ -4,8 +4,9 @@
 //! size opens at once.
 
 use crate::backend::Asked;
-use crate::button::choosable;
+use crate::button::{choosable, line_id};
 use crate::document::{explain, name_of};
+use crate::font::with_keycaps;
 use crate::icon::{ARROW_DOWN, ARROW_RIGHT, icon};
 use crate::keys::{
     self, CloseFolder, FilesPanel, HidePanel, LeavePanel, OpenFolder, OpenSelected, SelectAbove, SelectBelow,
@@ -82,8 +83,12 @@ impl Tree {
         }
     }
 
+    fn index_of(&self, path: &str) -> Option<usize> {
+        self.rows.iter().position(|row| row.path == path)
+    }
+
     fn chosen_index(&self) -> Option<usize> {
-        self.rows.iter().position(|row| Some(&row.path) == self.chosen.as_ref())
+        self.index_of(self.chosen.as_ref()?)
     }
 
     fn choose(&mut self, index: usize) {
@@ -267,6 +272,7 @@ impl Workspace {
         let is_open = self.tree.open.contains_key(path);
         let is_chosen = self.tree.chosen.as_ref() == Some(path);
         let has_keyboard = is_chosen && self.tree.focus.is_focused(window);
+        let (clicked, turned) = (path.clone(), path.clone());
         let arrow = div().id("arrow").debug_selector(|| format!("arrow:{name}"));
         let arrow = arrow.w(px(18.0)).h_full().flex_none().flex().items_center();
         let arrow = arrow.when(*is_dir, |arrow| {
@@ -275,11 +281,13 @@ impl Workspace {
                 move |workspace, _, window, cx| {
                     cx.stop_propagation(); // Or the second of two quick clicks would also count as one on the name.
                     window.focus(&workspace.tree.focus, cx);
-                    workspace.use_row(index, window, cx);
+                    if let Some(index) = workspace.tree.index_of(&turned) {
+                        workspace.use_row(index, window, cx);
+                    }
                 },
             ))
         });
-        choosable(div().id(index), is_chosen, cx)
+        choosable(div().id(line_id(index, path)), is_chosen, cx)
             .debug_selector(|| format!("tree:{name}"))
             .role(Role::TreeItem)
             .aria_label(name.clone())
@@ -300,10 +308,12 @@ impl Workspace {
                 div()
                     .debug_selector(|| format!("{}:{name}", if has_keyboard { "keyboard" } else { "name" }))
                     .truncate()
-                    .child(name.clone()),
+                    .child(with_keycaps(name.clone())),
             )
             .on_click(cx.listener(move |workspace, event: &ClickEvent, window, cx| {
                 window.focus(&workspace.tree.focus, cx);
+                // The list can have changed since it was drawn.
+                let Some(index) = workspace.tree.index_of(&clicked) else { return };
                 workspace.tree.choose(index);
                 // The system counts on, so the fourth of some quick clicks ends a second double click.
                 if event.click_count().is_multiple_of(2) {

@@ -4,8 +4,9 @@
 //! document has a [`Mark`] for each of its problems, which moves along with every edit until the tool reports again. `drawing` draws
 //! the marks. What the tools said last is kept too, because a file without a tab has no marks.
 
-use crate::button::{choosable, floating};
+use crate::button::{choosable, floating, line_id};
 use crate::editor::Editor;
+use crate::font::with_keycaps;
 use crate::keys::{
     self, HidePanel, LeavePanel, NextProblem, OpenSelected, PreviousProblem, ProblemsPanel, SelectAbove, SelectBelow,
     ShowProblem,
@@ -416,14 +417,15 @@ impl Workspace {
         let how_bad = how_bad(*severity);
         // Ruff puts an empty line before its advice.
         let lines: Vec<_> = message.lines().filter(|line| !line.trim().is_empty()).collect();
-        let (path, point) = (row.path.clone(), row.place);
+        let found = row.found.clone();
         let place = format!("{}:{}", self.path_inside(&row.path), row.place.line + 1);
+        let label = format!("{how_bad}: {message}, {tool}, {place}");
         let is_chosen = index == self.problems.chosen;
         let has_keyboard = is_chosen && self.problems.focus.is_focused(window);
-        choosable(div().id(index), is_chosen, cx)
+        choosable(div().id(line_id(index, &label)), is_chosen, cx)
             .debug_selector(|| format!("problem:{how_bad}:{message}:{tool}:{place}"))
             .role(Role::ListBoxOption)
-            .aria_label(format!("{how_bad}: {message}, {tool}, {place}"))
+            .aria_label(label)
             .aria_selected(is_chosen)
             .w_full()
             .px_2()
@@ -449,12 +451,15 @@ impl Workspace {
                     .flex_none()
                     .max_w(relative(0.5)) // Some rules have long names.
                     .text_color(rgb(theme.faint_text))
-                    .child(format!("{tool}  {place}")),
+                    .child(with_keycaps(format!("{tool}  {place}"))),
             )
-            // The list can have changed since it was drawn, so this opens what the user saw.
             .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                workspace.choose_problem(index, cx);
-                workspace.open_file(path.to_string(), Some(Goal::Point(point)), window, cx);
+                // The list can have changed since it was drawn.
+                let is_clicked = |row: &Row| Rc::ptr_eq(&row.found, &found);
+                if let Some(index) = workspace.problem_rows(cx).iter().position(is_clicked) {
+                    workspace.choose_problem(index, cx);
+                    workspace.open_problem(&OpenSelected, window, cx);
+                }
             }))
     }
 }

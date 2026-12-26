@@ -1,6 +1,6 @@
 //! Questions, lasting warnings, and a backend that keeps ending.
 
-use crate::fake::{FOLDER, Fake, path};
+use crate::fake::{FOLDER, Fake, NOT_TEXT, path};
 use crate::screen::{Screen, empty_folder};
 use protocol::{Request, ToBackend};
 use std::fs;
@@ -52,6 +52,25 @@ fn a_folder_is_asked_about_once() {
     assert!(Screen::open(fake.connect(), &state_dir, &path("other")).sees("button:Trust"));
     fs::write(state_dir.join("trusted-folders.json"), "{\"").unwrap();
     assert!(Screen::open(fake.connect(), &state_dir, FOLDER).sees("button:Trust"));
+}
+
+/// The second click comes before the window is drawn again.
+#[test]
+fn a_notice_that_is_dismissed_twice_takes_no_other_along() {
+    let names = ["a", "b", "c"];
+    let fake = Fake::with_files(&names.map(|name| (name, NOT_TEXT)));
+    let mut screen = fake.open(&empty_folder("notices"));
+    for name in names {
+        screen.double_click(&format!("tree:{name}"));
+        fake.work(&mut screen);
+    }
+    let count = |screen: &mut Screen| {
+        let notice = |name| format!("notice:{} cannot be opened: only text can be opened", path(name));
+        names.into_iter().filter(|name| screen.sees(&notice(name))).count()
+    };
+    assert_eq!(count(&mut screen), 3);
+    screen.click_twice_at_once("button:Dismiss");
+    assert_eq!(count(&mut screen), 2);
 }
 
 #[test]

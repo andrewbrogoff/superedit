@@ -8,6 +8,7 @@
 
 use crate::button::{button, choosable, sign_button, tooltip};
 use crate::document::{explain, name_of};
+use crate::font::with_keycaps;
 use crate::git::{Status, kind_on};
 use crate::icon::{MINUS, PLUS, icon};
 use crate::keys::{self, ChangesPanel, HidePanel, LeavePanel, OpenSelected, SelectAbove, SelectBelow, StageSelected};
@@ -352,7 +353,7 @@ impl Workspace {
         let is_chosen = self.changes.chosen == Some(index);
         let has_keyboard = is_chosen && self.changes.focus.is_focused(window);
         let group = if *side == Side::Staged { "Staged" } else { "Changes" };
-        let faint = |text: String| div().text_color(rgb(theme.faint_text)).child(text);
+        let faint = |text| div().text_color(rgb(theme.faint_text)).child(with_keycaps(text));
         let (name, label, parts) = match content {
             Content::Title(count) => {
                 let title = div().flex_none().font_weight(FontWeight::SEMIBOLD).child(group);
@@ -366,7 +367,8 @@ impl Workspace {
                 let (letter, word, colour) = letter(*kind, theme);
                 let names = (format!("change:{group}:{inside}:{letter}"), format!("{inside}, {word}, {group}"));
                 // The folder makes room before the name does.
-                let place = div().flex_1().min_w_0().flex().gap_2().child(div().min_w_0().truncate().child(name));
+                let place =
+                    div().flex_1().min_w_0().flex().gap_2().child(div().min_w_0().truncate().child(with_keycaps(name)));
                 let place = place.child(faint(folder).flex_1().min_w_0().truncate());
                 let place = place.id("place").tooltip(move |_, cx| tooltip(inside.clone(), cx));
                 let parts = vec![

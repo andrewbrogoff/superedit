@@ -92,7 +92,7 @@ pub(crate) struct Shown {
 /// A line of the tree of variables.
 #[derive(Clone)]
 pub(crate) struct Row {
-    key: Key,
+    pub key: Key,
     pub depth: usize,
     pub name: String,
     pub value: String,

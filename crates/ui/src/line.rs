@@ -2,9 +2,11 @@
 //!
 //! GPUI's own [`ShapedLine`] does most of this, but it does not know tabs. So a line is cut at its tabs into pieces.
 
-use crate::font::SIGNS;
+use crate::font::{SIGNS, after_keycap, is_blank};
+use crate::theme::theme;
 use gpui::{
-    App, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window, font, px, rgb,
+    App, BorderStyle, Bounds, Hsla, Pixels, Point, ShapedLine, TextAlign, TextRun, TextStyle, UnderlineStyle, Window,
+    font, outline, point, px, rgb,
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -95,8 +97,33 @@ impl Line {
         for piece in &self.pieces {
             let origin = Point { x: origin.x + piece.x, y: origin.y };
             let line_height = window.line_height();
+            piece.paint_boxes(origin, window, cx);
             // It fails if a character cannot be put into the graphics memory. The others are still painted next time.
             let _ = piece.shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
+        }
+    }
+}
+
+impl Piece {
+    /// Shows a box for each sign that GPUI leaves out, so that the user sees that something is there.
+    fn paint_boxes(&self, origin: Point<Pixels>, window: &mut Window, cx: &App) {
+        let size = self.shaped.font_size;
+        let signs = self.shaped.runs.iter().flat_map(|run| run.glyphs.iter().map(|sign| (run.font_id, sign)));
+        let mut signs: Vec<_> =
+            signs.map(|(font, sign)| (sign.position.x, is_blank(font, sign, size, window, cx))).collect();
+        // GPUI starts a line of Hebrew or Arabic at its right end.
+        if signs.first() > signs.last() {
+            signs.reverse();
+        }
+        let ends = signs.iter().skip(1).map(|&(x, _)| x).chain([self.shaped.width()]);
+        for (&(start, is_blank), end) in signs.iter().zip(ends) {
+            if is_blank {
+                let top = (window.line_height() - size) / 2.0;
+                let place = Bounds::from_corners(point(start, top), point(end, top + size)) + origin;
+                // The gap at each side keeps two boxes apart.
+                let place = place.inset(px(1.0));
+                window.paint_quad(outline(place, rgb(theme(cx).faint_text), BorderStyle::Solid));
+            }
         }
     }
 }
@@ -140,10 +167,4 @@ fn run(look: Look, is_keycap: bool, style: &TextStyle) -> TextRun {
         run.font = font(signs);
     }
     run
-}
-
-/// What follows if a text starts with a keycap, such as `1\u{fe0f}\u{20e3}`.
-fn after_keycap(text: &str) -> Option<&str> {
-    let marks = text.strip_prefix(|key| "0123456789#*".contains(key))?;
-    marks.strip_prefix('\u{fe0f}').unwrap_or(marks).strip_prefix('\u{20e3}')
 }
