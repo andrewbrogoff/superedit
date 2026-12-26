@@ -4,8 +4,8 @@ An open source (GPL 3.0) alternative to the JetBrains suite, in Rust. Editor she
 Languages: Python, JavaScript, HTML, CSS, Rust; plus strong mistake-catching for C, C++, Zig and unsafe Rust.
 The project's own work is the editor and the layer joining existing tools: one findings list from every checker.
 
-**Type safety means safety inside one language**, above all in those that do not ask for types themselves: ty checks Python, TypeScript checks plain JavaScript,
-and superedit says where a type is not known, so that nothing was checked. Nothing is type checked or linked from one language to another.
+**Type safety means safety inside one language**, above all in those that do not ask for types themselves: ty checks Python, from phase 2 on TypeScript checks plain JavaScript,
+and in phase 3 superedit says where a type is not known, so that nothing was checked. Nothing is type checked or linked from one language to another.
 The one exception is small: class names and IDs in HTML, CSS and JavaScript are linked, to go from one to the other. At first nothing renames them by itself.
 
 ## Reuse

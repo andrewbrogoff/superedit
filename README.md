@@ -14,17 +14,17 @@ As of 26 December 2026, in Python, JavaScript, Rust, C, C++ and Zig:
 | | |
 | --- | --- |
 | Editing | Tabs, many carets, undo, brackets and comments that help while typing, find and replace, go to a file by a few letters. Colours for these languages, HTML and CSS. Three themes, each dark and light |
-| Your text | Unsaved text comes back after a crash. A file that another program has changed is compared, and never overwritten without asking |
+| Your text | Unsaved text is brought back after a crash, up to the last moment before it. If another program has changed a file that you were changing too, you can compare both and choose |
 | Language servers | Problems, completion, go to definition, rename, reformatting. The tools are ty, Ruff, TypeScript, rust-analyzer, clangd and ZLS, which you install yourself |
 | Git | What has changed, staging one change alone, commits |
 | Debugger | Breakpoints, steps, variables and output |
-| AI agents | `superedit mcp` is the way in for them, only in folders that you trust. Its tools come with the next parts |
+| AI agents | `superedit mcp` is the way in for them, only in folders that you trust. So far it only tells an agent which folder it works in |
 
 Nothing in a folder runs until you say that you trust it.
 
 **What is being worked on:** the [open pull requests](https://github.com/andrewbrogoff/superedit/pulls) are built and wait for their last checks. They bring
-new files and renaming in the tree, moving to the trash, local history with deleted files, searching the whole project, a terminal,
-running all tests or one, the choice of Python, Rust and Zig, long lines, and the first tool for agents.
+new files and renaming in the tree, moving to the trash, local history with deleted files, searching the whole project, a terminal on Linux and macOS,
+running all tests or one, the choice of Python, Rust and Zig, long lines, and `problems`, a tool that tells an agent what is wrong in a file.
 
 ## What comes when
 
