@@ -49,7 +49,9 @@ fn the_nearest_match_is_selected_while_the_user_types() {
     assert_eq!(selected(&screen), 8..11, "the user stays there");
     screen.press("backspace ctrl-a").type_text("two");
     assert_eq!(selected(&screen), 4..7, "there is none behind the caret, so it is the first");
+    assert!(!screen.sees("hint:Find"), "it would stand on the text");
     screen.press("ctrl-a backspace");
+    assert!(screen.sees("hint:Find"));
     says(&mut screen, "");
     screen.shows(WORDS);
 }
@@ -147,12 +149,16 @@ fn a_step_never_ends_at_something_else_than_a_match() {
 
 /// The first `cat` is still there, but it is no whole word any more.
 #[test]
-fn a_step_does_not_end_in_a_line_that_has_changed_behind_the_match() {
-    for _ in 0..10 {
-        let (fake, mut screen) = open("a cat\ncat\n");
-        screen.press("ctrl-f alt-w").type_text("cat").press("escape ctrl-home");
-        step_while_it_changes(&fake, &mut screen, "a cats\ncat\n");
-        assert_eq!((screen.text().as_str(), selected(&screen)), ("a cats\ncat\n", 7..10));
+fn a_step_does_not_end_in_a_line_that_has_changed_beside_the_match() {
+    for (before, caret, after, place) in
+        [("a cat\ncat\n", "ctrl-home", "a cats\ncat\n", 7..10), ("cat\ncat\n", "ctrl-end", "scat\ncat\n", 5..8)]
+    {
+        for _ in 0..10 {
+            let (fake, mut screen) = open(before);
+            screen.press("ctrl-f alt-w").type_text("cat").press("escape").press(caret);
+            step_while_it_changes(&fake, &mut screen, after);
+            assert_eq!((screen.text().as_str(), selected(&screen)), (after, place.clone()));
+        }
     }
 }
 
@@ -296,9 +302,11 @@ fn a_match_is_replaced_and_the_next_one_selected() {
 
 #[test]
 fn up_to_ten_thousand_matches_are_counted() {
-    let (_fake, mut screen) = open(&"a\n".repeat(10_000));
-    screen.press("ctrl-f").type_text("a");
-    says(&mut screen, "1 of 10,000");
+    for (count, text) in [(100, "1 of 100"), (10_000, "1 of 10,000")] {
+        let (_fake, mut screen) = open(&"a\n".repeat(count));
+        screen.press("ctrl-f").type_text("a");
+        says(&mut screen, text);
+    }
 }
 
 #[test]
@@ -608,6 +616,8 @@ fn what_a_program_has_printed_is_searched_too() {
     screen.press("alt-5 ctrl-f alt-5");
     assert!(!screen.sees("find"), "the bar goes with the panel");
     screen.check_keyboard();
+    screen.press("alt-5");
+    assert!(screen.sees("printout") && !screen.sees("find"), "and does not come back with it");
 }
 
 #[test]
