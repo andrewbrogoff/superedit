@@ -113,10 +113,13 @@ fn a_real_window_opens_its_folder_and_finds_the_text_that_a_crash_left_there() {
 fn the_window_has_a_setting_for_its_memory_unless_the_user_limits_that() {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("memory");
     fs::create_dir_all(&home).unwrap();
+    let typed = home.join("typed");
+    let _ = fs::remove_file(&typed);
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_superedit"), &typed).unwrap();
     let setting = "GLIBC_TUNABLES=glibc.malloc.arena_max=";
     for (limit, has_setting) in [("", true), ("ulimit -v 100000000;", false), ("export MALLOC_ARENA_MAX=2;", false)] {
         let mut command = Command::new("sh");
-        command.args(["-c", &format!("{limit} exec \"$0\" \"$1\""), env!("CARGO_BIN_EXE_superedit")]).arg(&home);
+        command.args(["-c", &format!("{limit} exec \"$0\" \"$1\"")]).args([&typed, &home]);
         command.env_remove("GLIBC_TUNABLES").env_remove("MALLOC_ARENA_MAX");
         command.env("HOME", &home).env("XDG_STATE_HOME", &home);
         let mut window = command.stdin(Stdio::null()).spawn().unwrap();
@@ -131,8 +134,10 @@ fn the_window_has_a_setting_for_its_memory_unless_the_user_limits_that() {
         }
         let variables = |id: &str| fs::read_to_string(format!("/proc/{}/environ", id.trim()));
         let (of_window, of_backend) = (variables(&parent), variables(&backend));
+        let name = fs::read_to_string(format!("/proc/{parent}/cmdline"));
         window.kill().unwrap();
         window.wait().unwrap();
+        assert!(name.unwrap().starts_with(typed.to_str().unwrap()), "{limit}");
         assert_eq!(of_window.unwrap().contains(setting), has_setting, "{limit}");
         assert!(!of_backend.unwrap().contains("GLIBC_TUNABLES"), "{limit}");
     }

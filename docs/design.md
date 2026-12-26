@@ -493,6 +493,8 @@ that a thread has freed stays with it, and a new tree is built in the holes of t
 instead of 850. The C library of Linux must also give each thread an area of memory of its own. By default it makes as many as there are processors, so some
 reading thread shares one with the window, and the space of its tree stays: 100 to 400 MB after some rests. So on Linux `superedit` starts itself again,
 in the same process, with a setting for more areas. That takes 2 ms. The backend and what it starts do not get the setting.
+Nor may the window free anything that a reading thread allocated: it would keep those few bytes, and with them the space of the tree before them. So that
+thread waits for work at a channel of the standard library, not at one of GPUI, where the sender frees what the waiting thread wrote.
 A result for a closed tab has nowhere to go. Only the nodes in and around the visible lines are queried. A crash in a C grammar
 would end the interface; the journal means that at most the last moment of typing is lost, or what was typed while the disk is stuck.
 

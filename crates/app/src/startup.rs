@@ -51,7 +51,10 @@ pub fn restart_with_memory_setting() {
         && let Ok(program) = env::current_exe()
     {
         // This only comes back if it fails. Then the window works too, but may need more memory.
-        let _ = std::process::Command::new(program).args(env::args_os().skip(1)).env(name, value).exec();
+        let mut again = std::process::Command::new(program);
+        // Lists of programs go on showing the name that the user typed.
+        again.arg0(env::args_os().next().unwrap_or_default());
+        let _ = again.args(env::args_os().skip(1)).env(name, value).exec();
     }
 }
 

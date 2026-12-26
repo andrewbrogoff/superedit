@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     ops::Range,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 use text::{Buffer, Change, Edit, Group, MAX_BYTES, Motion, Point, Selection};
@@ -287,9 +288,9 @@ impl Editor {
     }
 
     /// The thread that may still be reading for them ends when it is done.
-    fn forget_colours(&mut self, cx: &mut App) {
+    fn forget_colours(&mut self, _: &mut App) {
         if let Some(highlighter) = self.highlighter.take() {
-            highlighter.close(cx);
+            highlighter.close();
         }
     }
 
@@ -308,10 +309,13 @@ impl Editor {
         let old_tree = if afresh { None } else { highlighter.tree.clone() };
         let is_used = highlighter.reader.is_some();
         let (language, version, text) = (highlighter.language, self.document.version(), self.document.text());
-        let parsed = highlighter.some_reader(cx).run(move || {
+        // This kind of channel has its place for the tree from the start. The other kind would allocate it in the reader.
+        let (sender, tree) = mpsc::sync_channel(1);
+        highlighter.some_reader().run(move || {
             let text_from = |offset| text.as_bytes().get(offset..).unwrap_or_default();
-            language.parse(text_from, old_tree.as_ref())
+            let _ = sender.send(language.parse(text_from, old_tree.as_ref()));
         });
+        let parsed = cx.background_executor().spawn(async move { tree.recv().ok().flatten() });
         cx.spawn(async move |editor, cx| {
             let tree = parsed.await;
             // It fails if the editor was closed in the meantime. Then nobody needs the colours.
@@ -326,10 +330,7 @@ impl Editor {
                     tree => highlighter.unneeded.extend(tree),
                 }
                 let unneeded = std::mem::take(&mut highlighter.unneeded);
-                match last_reader {
-                    Some(reader) => reader.end(unneeded, cx),
-                    None => highlighter.some_reader(cx).run(|| drop(unneeded)).detach(),
-                }
+                last_reader.as_ref().unwrap_or(highlighter.some_reader()).run(|| drop(unneeded));
                 editor.parse(false, cx);
                 editor.rest = is_used.then(|| {
                     cx.spawn(async |editor, cx| {

@@ -9,9 +9,10 @@
 
 use crate::editor::{clip, range_of};
 use crate::walk::Walk;
-use gpui::{App, DedicatedExecutor, Task};
 use std::ops::Range;
-use std::{cmp::Reverse, iter, path::Path, sync::OnceLock};
+use std::sync::OnceLock;
+use std::sync::mpsc::{self, Sender};
+use std::{cmp::Reverse, iter, path::Path, thread};
 use text::{Buffer, Change, CommentSigns};
 use tree_sitter::{InputEdit, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
 
@@ -149,30 +150,26 @@ impl Language {
     }
 }
 
-/// The thread that reads one document for its colours, and takes its old trees apart.
+/// The thread that reads one document for its colours, and takes its old trees apart. It ends when this is dropped and all is done.
 ///
 /// A tree can take 100 MB. What a thread has freed is kept for the same thread, until that ends. So if the threads for all kinds of work
 /// took turns, each of them would soon keep that much.
-pub(crate) struct Reader(DedicatedExecutor);
+///
+/// Nothing that this thread has allocated may be freed by one that lives long, such as the window's. That one would keep it, and a few bytes
+/// behind a tree are enough that the system does not get the tree's memory back. So this is not a `DedicatedExecutor` of GPUI: whoever gives
+/// that one more work frees a note that it wrote while it waited.
+pub(crate) struct Reader(Sender<Box<dyn FnOnce() + Send>>);
 
 impl Reader {
-    fn new(cx: &App) -> Self {
-        Self(DedicatedExecutor::new(&cx.background_executor().scheduler_executor()))
+    fn new() -> Self {
+        let (sender, work) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        thread::spawn(move || work.into_iter().for_each(|work| work()));
+        Self(sender)
     }
 
-    pub fn run<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> Task<T> {
-        self.0.spawn(async { work() })
-    }
-
-    /// Ends the thread when it has taken these trees apart.
-    pub fn end(self, unneeded: Vec<Tree>, cx: &App) {
-        let last = self.run(|| drop(unneeded));
-        cx.background_executor()
-            .spawn(async move {
-                last.await;
-                drop(self);
-            })
-            .detach();
+    /// Does some work after all that came before.
+    pub fn run(&self, work: impl FnOnce() + Send + 'static) {
+        self.0.send(Box::new(work)).expect("the thread lives as long as this");
     }
 }
 
@@ -219,15 +216,15 @@ impl Highlighter {
     }
 
     /// The reader, or a new one if there is none.
-    pub fn some_reader(&mut self, cx: &App) -> &Reader {
-        self.reader.get_or_insert_with(|| Reader::new(cx))
+    pub fn some_reader(&mut self) -> &Reader {
+        self.reader.get_or_insert_with(Reader::new)
     }
 
     /// Must be called when the document is closed.
-    pub fn close(mut self, cx: &App) {
+    pub fn close(mut self) {
         self.unneeded.extend(self.tree);
         if let Some(reader) = self.reader {
-            reader.end(self.unneeded, cx);
+            reader.run(|| drop(self.unneeded));
         }
     }
 
