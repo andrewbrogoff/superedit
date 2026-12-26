@@ -492,16 +492,17 @@ impl Editor {
     /// Makes the edits that replace one match or all.
     fn replace(&mut self, edits: Vec<Edit>, all: bool, window: &mut Window, cx: &mut Context<Self>) {
         let reveal = self.reveal;
-        let end = edits.first().map_or(0, |edit| edit.range.start + edit.insert.len());
-        let change = self.document.edit(|buffer| buffer.edit(edits, Group::New).ok());
+        let change = self.document.edit(|buffer| {
+            if !all {
+                return buffer.replace(edits, Group::New).ok();
+            }
+            // What is selected was a match. The next letter must not replace it again.
+            let carets = buffer.selections().iter().map(|one| caret(range_of(one).end)).collect();
+            buffer.select_and_edit(carets, edits).ok()
+        });
         self.finish_single_edit(change, window, cx);
         if all {
-            // What is selected was a match. The next letter must not replace it again.
-            let carets = self.document.selections().iter().map(|one| caret(range_of(one).end)).collect();
-            self.select(carets);
             self.reveal = reveal; // The view stays where it was.
-        } else {
-            self.select(vec![caret(end)]);
         }
     }
 

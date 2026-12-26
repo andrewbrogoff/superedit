@@ -284,6 +284,7 @@ fn a_match_is_replaced_and_the_next_one_selected() {
     screen.click("text").press("ctrl-end").click("button:Replace").shows("catcat catcat dog\n");
     assert_eq!(selected(&screen), 0..3);
     screen.press("ctrl-z").shows("catcat cat dog\n");
+    screen.press("ctrl-shift-z").type_text("!").shows("catcat catcat! dog\n");
     screen.press("ctrl-f");
     assert!(!screen.sees("button:Replace"));
 }
@@ -352,6 +353,7 @@ fn undo_after_replacing_everything_takes_that_back() {
     // Typing goes on behind the first of them, which was selected, and does not replace it.
     screen.press("ctrl-home ctrl-r").type_text("one").click("button:Replace all").type_text("x");
     screen.shows("1x two\n1 three\n1\nst1\n").press("ctrl-z ctrl-z").shows(WORDS);
+    screen.press("ctrl-shift-z").type_text("x").shows("1x two\n1 three\n1\nst1\n").press("ctrl-z ctrl-z").shows(WORDS);
     // Nothing was replaced, so the user goes on in the bar.
     screen.press("ctrl-f").type_text("no").press("ctrl-r").click("button:Replace all").type_text("t");
     assert!(screen.sees("Find:t"));
