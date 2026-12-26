@@ -56,7 +56,10 @@ fn the_best_file_comes_first() {
         ("mn", &["a/mn", "b/mn"]),
         // The start of the name counts more than any other word, and the whole name the most.
         ("readme", &["docs/of/the/whole/project/README.md", "ChatMessageToolCallBlockReadMedia.svelte"]),
-        ("events", &["crates/core/src/events.rs", "analyze_events.rs"]),
+        ("event", &["crates/core/src/events.rs", "analyze_events.rs"]),
+        ("Aspect", &["core/src/main/java/org/Aspect.java", "AspectTests.java"]),
+        ("main.rs", &["source/of/it/main.rs", "main.rs.old"]),
+        ("src/", &["src/a.rs", "src/.hidden"]),
         ("events.rs", &["crates/core/src/events.rs", "core/tests/analyze_events.rs"]),
         ("utils.ts", &["web/source/shared/Utils.ts", "utils.tsx"]),
         ("shared/utils.ts", &["web/source/shared/utils.ts", "shared/utils.tsx"]),
@@ -73,6 +76,10 @@ fn the_best_file_comes_first() {
         ("main.rs:\n", &["ui/main.rs"]),
         ("ui main", &["ui/main.rs"]),
         ("ui main.rs", &["source/ui/main.rs", "quite/main.rs"]),
+        ("ui main.rs:12", &["source/ui/main.rs", "a/main.rs"]),
+        ("at run (ui/main.rs:2:3)", &["ui/main.rs"]),
+        ("in \"ui/main.rs:2", &["ui/main.rs"]),
+        ("at (group)/main.rs:2", &["(group)/main.rs"]),
     ] {
         let mut names = best_first.to_vec();
         names.extend(["zzz"]);
@@ -209,6 +216,13 @@ fn what_is_chosen_during_a_search_is_what_opens() {
     fake.work(&mut screen);
     assert!(screen.sees("front:alphabet"));
 
+    // Also if the last letter does not fit it, because it was there as the chosen one when Enter was pressed.
+    let (fake, mut screen) = open(&names);
+    screen.type_text("alph");
+    press_at_once(&["x", "down", "enter"], &mut screen);
+    fake.work(&mut screen);
+    assert!(screen.sees("front:alphabet"));
+
     // It does not fit any more, and nobody has chosen another one.
     let (fake, mut screen) = open(&names);
     screen.type_text("alp");
@@ -261,6 +275,49 @@ fn enter_waits_for_the_first_list() {
     let next = fake.state().walks.as_ref().unwrap()[1];
     fake.list(next, &["alphax"], COMPLETE, &mut screen);
     assert!(screen.sees("picker") && screen.sees("chosen:alphax:"));
+}
+
+/// The files that were open are offered at once, but the one that is meant can be missing among them.
+#[test]
+fn a_recent_file_does_not_open_instead_of_one_that_is_still_to_come() {
+    let names = ["main.rs", "main.rs.old", "b"];
+    for (keys_before, keys_after, front) in [
+        ("m a i n . r s : 1 enter", "", "main.rs"),
+        ("m a i n . r s : 1", "enter", "main.rs"),
+        ("m a i n . r s : 1 up enter", "", "main.rs.old"),
+        ("enter", "", "main.rs.old"),
+    ] {
+        let fake = Fake::with_files(&names.map(|name| (name, "")));
+        fake.state().walks = Some(Vec::new());
+        let mut screen = fake.open(&empty_folder("go to"));
+        for name in ["tree:main.rs.old", "tree:b"] {
+            screen.double_click(name);
+            fake.work(&mut screen);
+        }
+        screen.press("ctrl-e").press(keys_before);
+        let opens_at_once = front == "main.rs.old";
+        assert_eq!(screen.sees("picker"), !opens_at_once, "{keys_before}");
+        let id = fake.state().walks.as_ref().unwrap()[0];
+        fake.list(id, &names, COMPLETE, &mut screen);
+        if !keys_after.is_empty() {
+            screen.press(keys_after);
+        }
+        fake.work(&mut screen);
+        assert!(screen.sees(&format!("front:{front}")) && !screen.sees("picker"), "{keys_before}");
+    }
+}
+
+/// No path is that long, and trying each end of a whole log would take very long.
+#[test]
+fn a_path_is_not_looked_for_at_the_end_of_a_very_long_text() {
+    for (words, is_found) in [(100, true), (30_000, false)] {
+        let (fake, mut screen) = open(&["ui/main.rs"]);
+        let pasted = "word ".repeat(words) + "ui/main.rs:2";
+        screen.cx.write_to_clipboard(gpui::ClipboardItem::new_string(pasted));
+        screen.press("ctrl-v");
+        fake.work(&mut screen);
+        assert_eq!(screen.sees("chosen:main.rs:ui"), is_found, "{words}");
+    }
 }
 
 /// Then the files that were open are all there is.
@@ -442,13 +499,18 @@ fn shift_held_for_the_mouse_does_not_open_the_box() {
 }
 
 #[test]
-fn a_line_alone_is_one_of_the_file_in_front() {
+fn a_line_alone_is_one_of_the_document_in_front() {
     let (fake, mut screen) = open(&["a", "b"]);
     screen.press("escape");
     go("a", &fake, &mut screen);
     go("b", &fake, &mut screen);
     go(":3", &fake, &mut screen);
     assert!(screen.sees("front:b") && screen.sees("caret:3:1"));
+    // Also if that has no file.
+    screen.press("alt-insert").type_text("one").press("enter").type_text("two");
+    screen.press("ctrl-shift-n").type_text(":1:2");
+    assert!(!screen.sees("chosen:b:") && !screen.sees("chosen:a:"));
+    screen.press("enter").type_text("!").shows("o!ne\ntwo");
 }
 
 #[test]

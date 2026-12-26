@@ -21,6 +21,9 @@ use std::{iter, mem};
 /// How many files count as open lately.
 const MOST_RECENT: usize = 50;
 
+/// How long the part of a pasted line before the place can be, in bytes, so that a path is looked for at its end. Each word there takes time.
+const LONGEST_LINE: usize = 1000;
+
 /// All files of the open folder, by their paths in it with `/` on every system.
 #[derive(Default)]
 pub(crate) struct Files {
@@ -175,12 +178,12 @@ impl Workspace {
         let Some(open) = self.picking.as_ref().filter(|open| open.is_for_file) else { return };
         let text = open.view.read(cx).text(cx);
         let typed = self.typed_paths(&text);
-        let is_line_here = typed[0].is_empty() && split(&text).1.is_some(); // Such as `:12`, which means the file in front.
-        let front = self.front_path(cx).filter(|_| !is_line_here);
+        let front = self.front_path(cx);
         let recent = self.files.recent.iter().filter(|path| Some(*path) != front.as_ref());
         let recent: Vec<_> = recent.map(|path| self.path_inside(path).replace(MAIN_SEPARATOR, "/")).collect();
         if typed[0].is_empty() {
-            return self.show_found(recent, true, window, cx);
+            let offered = if line_alone(&text).is_some() { Vec::new() } else { recent };
+            return self.show_found(offered, true, window, cx);
         }
         let listed = self.files.listed.clone().unwrap_or_default();
         let found = cx.background_spawn(async move { best(&typed, &recent, &listed) });
@@ -194,17 +197,19 @@ impl Workspace {
     }
 
     /// The path to look for. Compilers write a place as `./src/main.rs:12:5` or with the whole path, and there can be words before it,
-    /// such as `panicked at src/main.rs:12:5`. So all ends of the text follow that can be the path.
+    /// such as `panicked at src/main.rs:12:5` or `at run (src/main.rs:12:5)`. So all ends of the text follow that can be the path.
     fn typed_paths(&self, text: &str) -> Vec<String> {
         let (path, goal) = split(text);
         let path = path.trim().trim_end_matches(':');
-        let blanks = path.match_indices(char::is_whitespace).filter(|_| goal.is_some());
-        let ends = blanks.map(|(start, blank)| path[start + blank.len()..].trim_start());
+        let starts = path.match_indices(|sign: char| sign.is_whitespace() || "([\"'`".contains(sign));
+        let starts = starts.filter(|_| goal.is_some() && path.len() < LONGEST_LINE);
+        let ends = starts.map(|(start, sign)| path[start + sign.len()..].trim_start());
         iter::once(path).chain(ends).map(|end| self.path_inside(end).trim_start_matches("./").into()).collect()
     }
 
     fn show_found(&mut self, found: Vec<String>, are_recent: bool, window: &mut Window, cx: &mut Context<Self>) {
         let news = self.news_of_files(are_recent || !found.is_empty());
+        let more_come = !are_recent && self.first_list_comes();
         let Some(open) = &mut self.picking else { return };
         open.search = None;
         let row = |path: &String| {
@@ -213,9 +218,13 @@ impl Workspace {
         };
         let rows = found.iter().map(row).collect();
         open.found = found;
-        if open.view.update(cx, |view, cx| view.show(rows, news, cx)) {
+        if open.view.update(cx, |view, cx| view.show(rows, news, more_come, cx)) {
             self.take_picked(window, cx);
         }
+    }
+
+    fn first_list_comes(&self) -> bool {
+        self.files.listed.is_none() && self.files.coming.is_some()
     }
 
     /// What the user has to know about the list.
@@ -232,10 +241,16 @@ impl Workspace {
 
     /// Goes to the chosen file or the typed line.
     fn take_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let first_comes = self.files.listed.is_none() && self.files.coming.is_some();
+        let first_comes = self.first_list_comes();
         let Some(open) = &self.picking else { return };
         let text = open.view.read(cx).text(cx);
-        if open.is_for_file {
+        let goal = if open.is_for_file { line_alone(&text) } else { place(&text) };
+        if let Some((goal, editor)) = goal.zip(self.editor().cloned()) {
+            self.way_back.extend(self.here(cx));
+            self.close_picker(window, cx);
+            self.focus_document(window, cx); // The box can have been opened from a panel.
+            editor.update(cx, |editor, cx| editor.go_to_place(goal, cx));
+        } else if open.is_for_file {
             let one_comes = first_comes || open.search.is_some();
             let taken = open.view.update(cx, |view, _| view.take(one_comes));
             let Some(path) = taken.map(|index| &open.found[index]) else { return };
@@ -243,11 +258,6 @@ impl Workspace {
             let path = Path::new(&self.tree.root).join(path.replace('/', MAIN_SEPARATOR_STR));
             self.close_picker(window, cx);
             self.leave_for(path.display().to_string(), split(&text).1, window, cx);
-        } else if let Some((goal, editor)) = place(&text).zip(self.editor().cloned()) {
-            self.way_back.extend(self.here(cx));
-            self.close_picker(window, cx);
-            self.focus_document(window, cx); // The box can have been opened from a panel.
-            editor.update(cx, |editor, cx| editor.go_to_place(goal, cx));
         }
     }
 }
@@ -256,6 +266,12 @@ impl Workspace {
 fn split(text: &str) -> (&str, Option<Goal>) {
     let colon = text.match_indices(':').find_map(|(colon, _)| Some((colon, place(&text[colon + 1..])?)));
     colon.map_or((text, None), |(colon, goal)| (&text[..colon], Some(goal)))
+}
+
+/// Reads a place without a file, such as `:12`. It is one in the document in front.
+fn line_alone(text: &str) -> Option<Goal> {
+    let (path, goal) = split(text);
+    goal.filter(|_| path.trim().is_empty())
 }
 
 /// Writes 1234 as `1,234`.

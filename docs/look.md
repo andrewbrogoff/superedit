@@ -104,9 +104,10 @@ Rules for all of it:
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
 - "Go to a file" opens a box at the top of the window. A file fits if its path has the typed letters in that order. It comes first if they follow each
-  other, start words or are in its name. A path that is typed as it is comes before all others. The list has at most 100 files.
+  other, start words or are in its name. A path that is typed as it is comes before all others, and then a whole name, with or without its ending.
+  The list has at most 100 files.
   An empty box lists the last files, so Ctrl+E and Enter switch between two. If Enter comes before the list does, the box waits for it.
-  A line of a compiler such as `panicked at src/main.rs:12:5` can be pasted there, and leads to that place. `:12` alone means the file in front.
+  A line of a compiler such as `panicked at src/main.rs:12:5` can be pasted there, and leads to that place. `:12` alone means the document in front.
   `\` counts as `/`. Shift twice does not count if the mouse was used with it, and does nothing in the open box.
   Up and Down choose, Enter or Tab opens, and Escape or a click elsewhere closes the box. `Go back` leads back from the file or the line.
   Known limits: an accent that is a character of its own in the name of a file is not found by a letter that has it, and the other way round.

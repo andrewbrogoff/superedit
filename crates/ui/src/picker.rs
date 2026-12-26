@@ -37,7 +37,7 @@ pub(crate) enum Picked {
 enum Next {
     /// The chosen line stays chosen. If it is gone, no line is, because nobody has asked for another one.
     Keeps,
-    /// The text has changed, so the first line is chosen.
+    /// The text has changed, so the first line is chosen, whichever that is once the list has everything.
     Begins,
     /// The same, and the user has pressed Enter already.
     Takes,
@@ -74,14 +74,16 @@ impl Picker {
     }
 
     /// Which line the user takes. If that is not known before the next list, and `one_comes` is set, they take the first line of that one.
+    /// A line that they have chosen is taken at once, also if they typed on before that and it does not fit any more: it is what they see.
     pub fn take(&mut self, one_comes: bool) -> Option<usize> {
         let is_known = self.next == Next::Keeps && !self.rows.is_empty();
         self.next = if one_comes && !is_known { Next::Takes } else { Next::Keeps };
         self.chosen.filter(|_| self.next == Next::Keeps)
     }
 
-    /// Shows other lines, and returns whether the user has pressed Enter before they were there.
-    pub fn show(&mut self, rows: Vec<Row>, news: Option<String>, cx: &mut Context<Self>) -> bool {
+    /// Shows other lines, and returns whether the user has pressed Enter before they were there. `more_come` says that the best line can
+    /// still be missing.
+    pub fn show(&mut self, rows: Vec<Row>, news: Option<String>, more_come: bool, cx: &mut Context<Self>) -> bool {
         let chosen = if self.next == Next::Keeps && !self.rows.is_empty() {
             self.chosen.and_then(|old| rows.iter().position(|row| *row == self.rows[old]))
         } else {
@@ -90,7 +92,7 @@ impl Picker {
         (self.rows, self.news) = (rows, news);
         self.choose(chosen, cx);
         let takes = self.next == Next::Takes;
-        if !takes {
+        if !takes && !more_come {
             self.next = Next::Keeps;
         }
         takes

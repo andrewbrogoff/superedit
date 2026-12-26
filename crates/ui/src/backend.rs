@@ -34,7 +34,7 @@ pub(crate) struct Backend {
     listening: Task<()>,
     /// The requests that were not answered yet, by their number.
     asked: HashMap<u64, Asked>,
-    pub last_id: u64,
+    last_id: u64,
     /// When it was started again lately.
     restarts: Vec<Instant>,
     /// Why the last start failed.

@@ -4,6 +4,7 @@
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
 /// The list shows no more. Whoever does not find a file among so many types one more letter.
@@ -16,19 +17,24 @@ const WORD: i32 = 4;
 const NAME: i32 = 3;
 const START: i32 = 5;
 
-/// The best of all paths, the best one first. That is the typed one itself, if it is there. Then come those whose whole name was typed.
-/// For the others, blanks do not count. If two are equally good, one that was open lately comes first, and then the shorter one.
+/// The best of all paths, the best one first. That is the typed one itself, if it is there. Then come those whose whole name was typed,
+/// and those whose name without its ending was. For the others, blanks do not count. If two are equally good, one that was open lately
+/// comes first, and then the shorter one.
 ///
 /// A program can have written more before a path. So `typed` has the whole text and then its shorter ends, and the first one that is there
-/// counts, or else the whole text.
+/// counts, or else the whole text. The words before a name can also be a part of the path, so files that they fit come before others with
+/// this name.
 pub(crate) fn best(typed: &[String], recent: &[String], listed: &[Arc<Vec<String>>]) -> Vec<String> {
     let all = || recent.iter().chain(listed.iter().flat_map(|part| part.iter()));
     let is_there = |typed: &&String| {
         let whole: Vec<char> = typed.chars().map(plain).collect();
         all().any(|path| ends_with(path, &whole))
     };
+    let letters_of =
+        |text: &str| -> Vec<char> { text.chars().filter(|letter| !letter.is_whitespace()).map(plain).collect() };
+    let all_letters = letters_of(&typed[0]);
     let typed = typed.iter().find(is_there).unwrap_or(&typed[0]);
-    let letters: Vec<char> = typed.chars().filter(|letter| !letter.is_whitespace()).map(plain).collect();
+    let letters = letters_of(typed);
     let typed = typed.replace('\\', "/");
     let whole: Vec<char> = typed.chars().map(plain).collect();
     let mut points = Points::default();
@@ -39,8 +45,11 @@ pub(crate) fn best(typed: &[String], recent: &[String], listed: &[Arc<Vec<String
     let mut found: Vec<_> = recent
         .chain(others)
         .filter_map(|(age, path)| {
-            let points = points.of(path, &letters)?;
-            Some((*path != typed, !ends_with(path, &whole), Reverse(points), age, path.len(), path))
+            let worth = points.of(path, &letters)?;
+            let stem = Path::new(path).extension().map_or(&path[..], |ending| &path[..path.len() - ending.len() - 1]);
+            let name = [path, stem].iter().position(|name| ends_with(name, &whole)).unwrap_or(2);
+            let fits_all = name < 2 && points.of(path, &all_letters).is_some(); // For the others it would only take time.
+            Some((*path != typed, name, !fits_all, Reverse(worth), age, path.len(), path))
         })
         .collect();
     if found.len() > MOST {
@@ -82,6 +91,9 @@ impl Points {
     /// the `g` gets `START` too. `xgxtxf` has 12, because its letters are only in the name. `gtf` itself has 13 + 9 + 9 = 31: the last two
     /// start no word, but get `RUN`.
     fn of(&mut self, path: &str, letters: &[char]) -> Option<i32> {
+        if letters.len() > path.len() {
+            return None; // Such as a long text that was pasted.
+        }
         let Self { anywhere, newest } = self;
         anywhere.clear();
         anywhere.resize(letters.len() + 1, 0);
