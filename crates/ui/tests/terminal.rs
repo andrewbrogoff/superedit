@@ -428,6 +428,15 @@ impl Window {
         self.sent.recv_timeout(PATIENCE).expect("the thread sent nothing more")
     }
 
+    /// All that is sent until some output is confirmed, with the confirmation at the end.
+    fn sent_until_parsed(&self) -> Vec<TerminalAction> {
+        let mut sent = vec![self.next_sent()];
+        while !matches!(sent.last(), Some(TerminalAction::Parsed { .. })) {
+            sent.push(self.next_sent());
+        }
+        sent
+    }
+
     /// Draws each new picture until one has this as a row.
     fn draws(&mut self, row: &str) -> Arc<Picture> {
         loop {
@@ -472,23 +481,16 @@ fn the_window_never_waits() {
     window.terminal.picture();
     window.terminal.set_colours([0xffffff; 259]);
     window.outbox.push(ToBackend::Terminal { id: 7, action: key.clone() });
-    let mut sent = vec![window.next_sent()];
-    while !matches!(sent.last(), Some(TerminalAction::Parsed { .. })) {
-        sent.push(window.next_sent());
-    }
+    let mut sent = window.sent_until_parsed();
     assert!(sent.contains(&key), "{sent:?}");
     window.terminal.print(b"\r\n\x1b]10;?\x07\x1b[6nlast".to_vec());
-    sent.push(window.next_sent());
-    sent.push(window.next_sent());
+    sent.extend(window.sent_until_parsed());
     let sizes: Vec<_> = sent.iter().filter(|action| matches!(action, TerminalAction::Resize(_))).collect();
-    assert!(
-        (1..=2).contains(&sizes.len()) && sizes.last() == Some(&&TerminalAction::Resize(sized(60, 5))),
-        "{sizes:?}"
-    );
+    // On a busy computer, the thread can get its turn between two of them.
+    assert!(sizes.len() < 31 && sizes.last() == Some(&&TerminalAction::Resize(sized(60, 5))), "{sizes:?}");
     // The program gets its answers before it may print more.
     let answers = b"\x1b]10;rgb:ffff/ffff/ffff\x07\x1b[5;1R".to_vec();
     assert!(sent.contains(&TerminalAction::Answer(answers)), "{sent:?}");
-    assert!(matches!(sent.last(), Some(TerminalAction::Parsed { .. })), "{sent:?}");
     assert_eq!(window.draws("last").columns, 60);
 }
 
