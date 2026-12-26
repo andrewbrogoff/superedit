@@ -382,6 +382,22 @@ fn both_ways_to_start_wait_for_the_saves_that_are_under_way() {
     }
 }
 
+/// The tests read only what is on disk, so typing changes nothing for them there.
+#[test]
+fn a_file_that_was_left_out_makes_the_result_out_of_date_only_when_it_is_saved() {
+    let (fake, mut screen) = open(&["Cargo.toml", "a.rs"]);
+    screen.type_text("x").press(RUN).click("button:Run saved files");
+    runs(&fake, &mut screen);
+    screen.type_text("y");
+    fake.say(Event::DebugEnded { exit: Some(0) }, &mut screen);
+    screen.type_text("z");
+    assert!(screen.sees(ENDED));
+    screen.press("ctrl-s");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), "xyzone\n");
+    assert!(screen.sees(OUTDATED) && screen.sees("note:Out of date: a.rs has changed since the start."));
+}
+
 /// A conflict is one of the unsaved texts that the user can leave out. Without that choice, nothing would start.
 #[test]
 fn a_file_in_conflict_can_be_left_out() {
@@ -435,7 +451,7 @@ fn without_a_file_watcher_every_result_is_out_of_date() {
     say("ty", stopped(), &mut screen);
     say("file watcher", ToolState::Ready, &mut screen);
     assert!(screen.sees(ENDED));
-    let reason = "note:Out of date: the file watcher has stopped, so changes may be missed.";
+    let reason = "note:Out of date: the file watcher may miss changes.";
     say("file watcher", stopped(), &mut screen);
     assert!(screen.sees(OUTDATED) && screen.sees(reason));
     run_once(&fake, &mut screen);

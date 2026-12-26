@@ -75,7 +75,8 @@ impl TestRun {
         [outdated, Some(command.clone()), left_out, uncounted].into_iter().flatten().collect()
     }
 
-    /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended.
+    /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended. It remembers that Cargo has made
+    /// its lock file, because that is ignored only once.
     fn may_ignore(&mut self, path: &Path, stamp: Option<Stamp>, is_over: bool) -> bool {
         let name = path.to_string_lossy();
         // Cargo and pytest give a new folder another name first, so that is gone when we hear of it.
@@ -178,29 +179,30 @@ impl Workspace {
 
     /// Must be called when the backend was asked to start something. The result of tests can be out of date from the start.
     pub(crate) fn look_at_new_tests(&mut self, cx: &mut Context<Self>) {
-        let Some(left_out) = self.debugger.tests.as_ref().map(|tests| tests.left_out.clone()) else { return };
+        if self.debugger.tests.is_none() {
+            return;
+        }
         if self.tools.has_stopped(FILE_WATCHER) {
             self.watcher_has_stopped(cx);
         }
         // The user can have typed something while the files were being saved.
         for editor in self.editors.clone() {
-            let path = editor.read(cx).document.path().map(|path| self.path_inside(path)).unwrap_or_default();
-            if !left_out.contains(&path) {
-                self.look_at_edit(&editor, cx);
-            }
+            self.look_at_edit(&editor, cx);
         }
     }
 
-    /// Must be called after each edit.
+    /// Must be called after each edit. The tests never saw the text of a file that was left out, so there only a save counts.
     pub(crate) fn look_at_edit(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let document = &editor.read(cx).document;
-        if let Some(path) = document.path().filter(|_| document.is_unsaved()) {
-            self.tests_are_outdated(&format!("{} has changed since the start.", self.path_inside(path)), cx);
+        if let Some(path) = document.path().filter(|_| document.is_unsaved()).map(|path| self.path_inside(path))
+            && !self.debugger.tests.as_ref().is_some_and(|tests| tests.left_out.contains(&path))
+        {
+            self.tests_are_outdated(&format!("{path} has changed since the start."), cx);
         }
     }
 
     pub(crate) fn watcher_has_stopped(&mut self, cx: &mut Context<Self>) {
-        self.tests_are_outdated("the file watcher has stopped, so changes may be missed.", cx);
+        self.tests_are_outdated("the file watcher may miss changes.", cx);
     }
 
     /// Must be called for each file that has changed on disk.

@@ -44,7 +44,7 @@ From top to bottom:
   For tests the same panel has the title "Tests", and only "Stop" and the output. Above the output are the command and, once they have ended, the exit code and the time.
   Results are not counted yet, and the panel says so after exit code 0. It never says that all tests have passed.
   If a file of the project changes during the run or after it, also by an edit that is not saved, the result is called out of date, and the first line says why.
-  Without the watcher that notices changes, every result is out of date. What tests write themselves, such as reports of coverage, does not count.
+  If the file watcher may miss changes, every result is out of date, also if only one folder cannot be watched. What tests write themselves, such as reports of coverage, does not count.
   In a narrow window, the names in the bar give way to the result.
 - **Status bar**: the path, the caret and the line ending, then the theme and the mode. If there is little room, the path is cut first.
 
@@ -119,6 +119,7 @@ Rules for all of it:
 - What is directly in the open folder says which tool runs the tests: `Cargo.toml` means Cargo, `package.json` means `node --test`, and a Python file, `pyproject.toml`, `pytest.ini`,
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
+  Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
   Only one program, or the tests, can run at a time. Stop ends everything that the tests have started. On Linux and macOS it gets five seconds to tidy up, as after Ctrl+C.
   Until all of it is gone, the bar says "Stopping…", also for a program.
   When the tests end by themselves, what they have left running ends too.
