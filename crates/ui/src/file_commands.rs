@@ -164,7 +164,13 @@ impl Workspace {
                         .child(input.field.clone())
                         .when(empty, |field| {
                             field.child(
-                                div().absolute().top_0().left_1().text_color(rgb(theme(cx).faint_text)).child(hint),
+                                div()
+                                    .debug_selector(|| format!("hint:{hint}"))
+                                    .absolute()
+                                    .top_0()
+                                    .left_1()
+                                    .text_color(rgb(theme(cx).faint_text))
+                                    .child(hint),
                             )
                         }),
                 ),

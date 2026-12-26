@@ -119,7 +119,10 @@ jobs:
       matrix:
         part: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ubuntu-26.04
-    timeout-minutes: 240 # Usually less than 120. A slow runner that gets several breaks that hang needs more than 150.
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 350 # Usually less than 120. The slowest runner needed more than 240 for 159 breaks. GitHub allows 360.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,18 +136,28 @@ jobs:
       - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-mutants@27.1.0
-      - run: git diff "origin/$BASE...HEAD" > changes.diff
+      # In a stack of pull requests, `github.base_ref` is the base of the whole stack. Then the changes of all those below would be
+      # broken here again.
+      - run: |
+          base=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .base.ref)
+          git diff "origin/$base...HEAD" > changes.diff
         env:
-          BASE: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
       # Exit code 3 means a break made a test hang, which is a way of noticing it. That code also hides unnoticed breaks,
       # so the list of those is checked separately.
       # One failed test is enough. Stopping there is an unfinished feature of the test runner, which RUSTC_BOOTSTRAP allows.
       # A hanging test is stopped after twice the time of the first run, not five times. That is enough, because the first run has the tests
       # of all changed crates, and a break faces only those of its own.
       # Every break is named as soon as it is done, so that the log shows how far a job came whose computer went away.
-      # Some breaks fill the memory without end. With a limit of 8 GB for each program only the test ends, and not the computer.
+      # Some breaks fill the memory or start programs without end. All of this step together gets less than the computer has, so only the
+      # test ends, and GitHub does not lose the computer.
       - run: |
-          ulimit -d $((8 << 20))
+          wall=/sys/fs/cgroup/breaks
+          sudo mkdir "$wall"
+          echo 12G | sudo tee "$wall/memory.max"
+          echo 4000 | sudo tee "$wall/pids.max"
+          echo $$ | sudo tee "$wall/cgroup.procs"
           xvfb-run -a cargo mutants --in-diff changes.diff --in-place \
             --shard ${{ matrix.part }}/8 --sharding round-robin --timeout-multiplier 2 --caught --unviable \
             -- -- -Z unstable-options --fail-fast || test $? -eq 3
