@@ -144,7 +144,7 @@ impl Fake {
     pub fn bring_back(&self, screen: &mut Screen) {
         let start = Instant::now();
         self.work(screen);
-        while !screen.cx.read(|cx| screen.workspace.read(cx).is_back()) {
+        while !screen.cx.read(|cx| screen.workspace.read(cx).is_back(cx)) {
             assert!(start.elapsed().as_secs() < 60, "the tabs never came back");
             thread::sleep(Duration::from_millis(1));
             self.work(screen);

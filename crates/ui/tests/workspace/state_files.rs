@@ -24,7 +24,11 @@ pub fn wait_for_file(file: &Path, words: &str) {
 /// seconds, which a disk with much to do does not always keep.
 pub fn leave(screen: Screen, state_dir: &Path) {
     screen.kill();
-    // The last thing that is written is that all went well.
+    wait_until_unmarked(state_dir);
+}
+
+/// Waits until it is written that all went well. This is the last thing of each write.
+pub fn wait_until_unmarked(state_dir: &Path) {
     let start = Instant::now();
     while marks(state_dir).iter().any(|mark| fs::metadata(mark).unwrap().len() > 0) {
         assert!(start.elapsed().as_secs() < 60, "the last write never came");

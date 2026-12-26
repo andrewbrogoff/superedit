@@ -24,7 +24,7 @@ They talk through two pipes, one for each direction. The interface does everythi
 3. The window holds one [`Workspace`](../crates/ui/src/workspace.rs). `open_folder` brings back unsaved text of an earlier crash, starts a
    backend, and asks once whether the user trusts the folder. Without a folder, `open_last_folder` takes the one that was open last, and
    asks for one if that is gone. `bring_back` opens the tabs of the last time, the one in front first. Before the first of them is shown,
-   the folder is marked as "opening" in a small file, which stays locked until all are there. A start that finds this mark without a lock
+   the folder is marked as "opening" in a small file, which stays locked until all are there in colour. A start that finds this mark without a lock
    leaves the tabs closed, because one of them may have ended the program.
 4. GPUI asks the views what to draw, now and after each change. [`tabs`](../crates/ui/src/tabs.rs) puts the parts together: the
    [`bar`](../crates/ui/src/bar.rs) with the folder and the branch, the [`panel`](../crates/ui/src/panel.rs) with the [`tree`](../crates/ui/src/tree.rs)
@@ -35,7 +35,8 @@ They talk through two pipes, one for each direction. The interface does everythi
    except in full screen.
 5. Closing the window ends the program, but first the user is asked about unsaved text. Then `Workspace::finish` closes the outbox of
    the backend, which asks it to end, and waits up to five seconds until the journals and what the state folder should keep are written.
-   What the next start finds again is among that. While the window is open, `keep_place` looks every two seconds whether it has changed.
+   What the next start finds again is among that. While the window is open, `keep_place` hands it over every two
+   seconds. `OnDisk`, on the thread that writes, compares it with what it has written last.
    Last, `finish_cleanup` waits until each backend has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
 ## Opening a file

@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, LARGE, NOT_TEXT, path};
 use crate::screen::{Screen, empty_folder};
-use crate::state_files::{leave, marks, wait_for_file};
+use crate::state_files::{leave, marks, wait_for_file, wait_until_unmarked};
 use gpui::{
     Bounds, DEFAULT_WINDOW_SIZE, DisplayId, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, Size,
     WindowBounds, point, px, size,
@@ -11,7 +11,7 @@ use proptest::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Barrier;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{mem, thread};
 use ui::{Monitor, was_moved, window_options};
 
@@ -154,8 +154,11 @@ fn what_is_older_than_two_seconds_survives_a_crash() {
     let state_dir = empty_folder("place");
     let fake = files();
     let mut screen = open(&fake, &["a", "b"], &state_dir);
-    screen.click("tab:a").wait(2000);
-    wait_for_file(&state_dir.join(FOLDERS), "\"tabs\":");
+    screen.click("tab:a");
+    wait_for_writes(&mut screen, &state_dir);
+    screen.wait(2000);
+    wait_for_file(&state_dir.join(FOLDERS), &format!("\"front\":{}", serde_json::to_string(&path("a")).unwrap()));
+    wait_until_unmarked(&state_dir); // This process goes on, so the next window could not tell.
     mem::forget(screen);
     let screen = fake.open(&state_dir);
     assert_eq!((tabs(&screen), screen.text().contains("a 1")), (vec!["a".into(), "b".into()], true));
@@ -201,6 +204,24 @@ fn in_a_file_that_got_shorter_the_caret_is_at_the_end() {
     let mut screen = fake.open(&state_dir);
     assert_eq!(screen.caret(), 7);
     assert_eq!(top_line(&mut screen), 0);
+}
+
+/// Then nothing is in front that the next window could open. What the user types must still go somewhere.
+#[test]
+fn if_a_new_empty_tab_was_in_front_the_first_file_gets_the_keyboard() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    let mut screen = open(&fake, &["a", "b"], &state_dir);
+    screen.press("alt-insert");
+    leave(screen, &state_dir);
+    let mut screen = fake.open(&state_dir);
+    screen.type_text("typed");
+    assert!(screen.sees("front:a") && screen.text().starts_with("typed"));
+    // But an unsaved text keeps it.
+    screen.press("ctrl-s").press("alt-insert").type_text("new").press("alt-insert");
+    fake.work(&mut screen);
+    leave(screen, &state_dir);
+    assert_eq!(fake.open(&state_dir).type_text("!").text(), "!new");
 }
 
 /// Nobody can read what was opened last in a new window without a tab. The box for files knows it.
@@ -365,14 +386,11 @@ fn a_window_that_closes_before_the_tabs_are_back_does_not_forget_them() {
 fn the_tab_that_was_in_front_still_is_after_a_window_that_closed_before_it_was_back() {
     let state_dir = empty_folder("place");
     let fake = files();
-    leave(open(&fake, &["a"], &state_dir), &state_dir);
-    let screen = Screen::open(fake.connect(), &state_dir, FOLDER);
-    let [mark] = &marks(&state_dir)[..] else { panic!("there is one folder") };
-    while fs::metadata(mark).unwrap().len() == 0 {
-        thread::sleep(Duration::from_millis(5)); // Windows lets nobody read a locked file.
-    }
+    leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
+    let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
+    wait_for_writes(&mut screen, &state_dir);
     leave(screen, &state_dir);
-    assert!(fake.open(&state_dir).type_text("typed").text().starts_with("typed"));
+    assert!(fake.open(&state_dir).type_text("typed").sees("●:b"));
 }
 
 #[test]
@@ -420,6 +438,21 @@ fn a_tab_that_the_user_has_closed_meanwhile_does_not_come_back() {
     assert_eq!(tabs(&screen), ["b"]);
 }
 
+#[test]
+fn a_tab_that_comes_late_leaves_a_new_document_alone_that_was_saved_there() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    leave(open(&fake, &["a", "b"], &state_dir), &state_dir);
+    let (mut screen, other_window) = open_behind_another_write(&fake, &state_dir);
+    screen.press("alt-insert").type_text("abcd").press("ctrl-s");
+    let place = path("a");
+    screen.cx.simulate_new_path_selection(move |_| Some(place.into()));
+    fake.work(&mut screen);
+    other_window.unlock().unwrap();
+    fake.bring_back(&mut screen);
+    screen.type_text("e").shows("abcde");
+}
+
 /// Without a click, because that would give the keyboard to the text.
 #[test]
 fn if_the_file_in_front_is_gone_the_next_tab_gets_the_keyboard() {
@@ -437,6 +470,43 @@ fn if_the_file_in_front_is_gone_the_next_tab_gets_the_keyboard() {
     fake.write("b", None);
     let mut screen = fake.open(&state_dir);
     assert_eq!(screen.type_text("!").text(), "!new");
+}
+
+/// The question takes the keyboard, and the window waits for no file any more.
+#[test]
+fn a_question_about_the_folder_leaves_the_front_tab_as_it_was() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    leave(open(&fake, &["a", "b", "c"], &state_dir), &state_dir);
+    fs::remove_file(state_dir.join("trusted-folders.json")).unwrap();
+    let mut screen = Screen::open(fake.connect(), &state_dir, FOLDER);
+    assert!(screen.sees("button:Trust"));
+    fake.bring_back(&mut screen);
+    assert!(screen.sees("front:c") && tabs(&screen) == ["a", "b", "c"]);
+    leave(screen, &state_dir);
+    assert!(fake.open(&state_dir).sees("front:c"));
+}
+
+/// The colours come from another thread, and a text that ends the program there would do that at each start.
+#[test]
+fn a_tab_is_not_back_before_it_has_its_colours() {
+    let state_dir = empty_folder("place");
+    let fake = Fake::with_files(&[("a.rs", "fn main() {}")]);
+    leave(open(&fake, &["a.rs"], &state_dir), &state_dir);
+    let screen = Screen::open(fake.connect(), &state_dir, FOLDER);
+    let start = Instant::now();
+    while screen.texts().is_empty() {
+        assert!(start.elapsed().as_secs() < 60, "the tab never came");
+        // One step at a time, so that nothing else happens after the tab is there.
+        if !screen.cx.executor().tick() {
+            let _ = fake.take_messages() | fake.do_file_work() | fake.tell(true);
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let is_back = |screen: &Screen| screen.cx.read(|cx| screen.workspace.read(cx).is_back(cx));
+    assert!(!is_back(&screen));
+    screen.cx.run_until_parked();
+    assert!(is_back(&screen));
 }
 
 /// The first backend ends before it has read them, and there is no other one for a while.
@@ -503,6 +573,7 @@ fn what_could_not_be_written_is_written_when_there_is_room_again() {
     let mut names = vec!["a", "b"];
     for (file, waits) in [("c", 0), ("sub/a", 2000)] {
         let mut screen = fake.open(&state_dir);
+        wait_for_writes(&mut screen, &state_dir);
         let obstacle = state_dir.join(format!("{FOLDERS}.new"));
         fs::create_dir(&obstacle).unwrap();
         screen.press("ctrl-e").type_text(file).press("enter");
@@ -516,6 +587,55 @@ fn what_could_not_be_written_is_written_when_there_is_room_again() {
         assert!(tabs(&screen) == names && !screen.sees("button:Dismiss"));
         leave(screen, &state_dir);
     }
+}
+
+/// Closes the window. The next one must not have the tab of `b`.
+fn leave_without_b(screen: Screen, fake: &Fake, state_dir: &Path) {
+    leave(screen, state_dir);
+    let is_in_file = || fs::read_to_string(state_dir.join(FOLDERS)).unwrap().contains(&*path("b"));
+    let start = Instant::now();
+    while is_in_file() && start.elapsed().as_secs() < 60 {
+        thread::sleep(Duration::from_millis(5)); // The window waits only five seconds for a slow disk.
+    }
+    assert_eq!(tabs(&fake.open(state_dir)), ["a"]);
+}
+
+#[test]
+fn a_tab_that_is_closed_during_a_write_stays_closed_and_a_new_size_counts() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    let mut screen = open(&fake, &["a"], &state_dir);
+    screen.wait(2000);
+    wait_for_writes(&mut screen, &state_dir);
+    let other_window = fs::File::create(state_dir.join(format!("{FOLDERS}.lock"))).unwrap();
+    other_window.lock().unwrap();
+    screen.double_click("tree:b");
+    fake.work(&mut screen);
+    screen.wait(2000).press("ctrl-f4");
+    assert_eq!(tabs(&screen), ["a"]);
+    let last = size(px(1000.0), px(500.0));
+    screen.cx.simulate_resize(last);
+    screen.wait(2000);
+    other_window.unlock().unwrap();
+    leave_without_b(screen, &fake, &state_dir);
+    assert_eq!(next_place(&[], &state_dir).size, last);
+}
+
+/// The two files can fail without each other.
+#[test]
+fn a_tab_stays_closed_also_if_the_size_of_the_window_could_not_be_written() {
+    let state_dir = empty_folder("place");
+    let fake = files();
+    let mut screen = open(&fake, &["a"], &state_dir);
+    screen.wait(2000);
+    wait_for_writes(&mut screen, &state_dir);
+    fs::create_dir(state_dir.join(format!("{WINDOW}.new"))).unwrap();
+    drag(&mut screen, "edge of the panel", 50.0, 0.0);
+    screen.double_click("tree:b");
+    fake.work(&mut screen);
+    screen.wait_until_sees("button:Dismiss", true);
+    screen.click("tab:b").press("ctrl-f4");
+    leave_without_b(screen, &fake, &state_dir);
 }
 
 #[test]
@@ -599,16 +719,17 @@ fn without_a_folder_the_last_one_opens() {
 fn with_two_windows_the_last_folder_is_the_one_that_was_opened_last() {
     let state_dir = empty_folder("place");
     let (fake, folders) = two_folders(&state_dir);
-    let screens = folders.each_ref().map(|folder| {
+    let [mut first, mut last] = folders.each_ref().map(|folder| {
         let mut screen = Screen::open(fake.connect(), &state_dir, folder.to_str().unwrap());
         fake.bring_back(&mut screen);
-        screen.wait(2000);
+        wait_for_writes(&mut screen, &state_dir); // But not for the regular ones, which come later.
         screen
     });
-    for mut screen in screens.into_iter().rev() {
-        screen.press("alt-0"); // So that there is something new to write.
-        leave(screen, &state_dir);
-    }
+    // So that both have something new to write.
+    first.press("alt-0");
+    last.press("alt-0");
+    last.kill();
+    leave(first, &state_dir);
     let mut screen = open_last(&fake, &state_dir);
     fake.bring_back(&mut screen);
     assert_eq!(screen.text(), folders[1].to_str().unwrap());
@@ -842,6 +963,23 @@ fn full_screen_is_no_place_and_a_window_that_nobody_moved_has_none() {
     leave(screen, &state_dir);
     assert!(fs::read_to_string(state_dir.join(WINDOW)).unwrap().contains("\"panel_width\":224"), "it was 176");
     assert_eq!(next_place(&screens, &state_dir), first);
+}
+
+#[test]
+fn a_window_that_nobody_changes_leaves_the_size_of_another_one_alone() {
+    let state_dir = empty_folder("place");
+    let [mut first, second] = [2200.0, 2400.0].map(|width| {
+        let mut screen = open(&files(), &[], &state_dir);
+        wait_for_writes(&mut screen, &state_dir);
+        screen.cx.simulate_resize(size(px(width), px(600.0)));
+        screen.wait(2000);
+        wait_for_file(&state_dir.join(WINDOW), &format!("\"width\":{width:?}"));
+        screen
+    });
+    leave(second, &state_dir);
+    first.wait(2000);
+    leave(first, &state_dir);
+    assert_eq!(next_place(&[], &state_dir).size.width, px(2400.0));
 }
 
 /// The user drags an edge, and closes the window at once.

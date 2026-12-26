@@ -592,7 +592,7 @@ impl Workspace {
         if let Some(outbox) = self.backend.outbox.take() {
             outbox.close();
         }
-        drop(self.write_place(cx)); // There is no window left to tell the user of an error.
+        drop(self.hand_over_place(true, cx)); // There is no window left to tell the user of an error.
         let end = Instant::now() + LAST_WRITES;
         let patience = || end.saturating_duration_since(Instant::now());
         if let Some(store) = &self.store {
@@ -761,6 +761,7 @@ impl Workspace {
                     }
                     Some(path) => {
                         workspace.forget_place(&editor, window, cx);
+                        workspace.place.stop_waiting_for(&path);
                         editor.update(cx, |editor, cx| editor.set_path(path, cx));
                         workspace.save(&editor, window, cx);
                     }

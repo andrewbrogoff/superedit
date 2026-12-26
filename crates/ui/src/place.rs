@@ -2,10 +2,11 @@
 //! the window.
 //!
 //! Two small files in the state folder keep this, see `state_file`. `folders.json` has the folders that were opened last, the newest
-//! first. `window.json` has what belongs to no folder. Every two seconds, and at its end, the window writes what has changed.
+//! first. `window.json` has what belongs to no folder. When a folder opens, every two seconds and at its end, the window hands over what
+//! the next start should find. The thread that writes knows best what is on the disk, so it finds out what of that is new.
 //!
 //! A tab can be the reason for a crash, and the next start would open it again. So each folder has a small file that says "opening" from
-//! before the first of its tabs comes back until all of them could be seen. Meanwhile the window locks it. A start that finds the word
+//! before the first of its tabs comes back until all of them have their colours. Meanwhile the window locks it. A start that finds the word
 //! without a lock knows that nobody is opening the folder any more, and leaves the tabs closed.
 
 use crate::backend::Asked;
@@ -124,29 +125,74 @@ impl Frame {
     }
 }
 
-/// What the next start should find.
-#[derive(Clone, PartialEq)]
-pub(crate) struct Kept {
+/// What this window has written, or read when it opened. Only the thread that writes uses it.
+struct OnDisk {
+    /// `None` until the folder was written for the first time.
     folder: Option<Folder>,
     frame: Frame,
+    /// The locked file that says "opening".
+    mark: Option<File>,
+}
+
+impl OnDisk {
+    /// Marks a folder as "opening", unless another window is opening it too. Returns whether a window has left the mark there that ended
+    /// before all was well. The system lets go of the locks of a program that ends.
+    fn mark(&mut self, state_dir: &Path, folder: &str) -> io::Result<bool> {
+        let marks = state_dir.join("opening");
+        fs::create_dir_all(&marks)?;
+        let name = format!("{:016x}", Stamp::of(folder.as_bytes()));
+        let mut mark = File::options().write(true).create(true).truncate(false).open(marks.join(name))?;
+        if mark.try_lock().is_err() {
+            return Ok(false);
+        }
+        let was_left = mark.metadata()?.len() > 0;
+        mark.write_all(b"opening")?; // This only has to outlive the program, so nobody waits until it is on the disk.
+        self.mark = Some(mark);
+        Ok(was_left)
+    }
+
+    fn unmark(&mut self) -> io::Result<()> {
+        self.mark.as_ref().map_or(Ok(()), |mark| mark.set_len(0))?;
+        self.mark = None;
+        Ok(())
+    }
+
+    fn write_frame(&mut self, state_dir: &Path, frame: Frame) -> io::Result<()> {
+        if self.frame != frame {
+            state_file::change(state_dir, WINDOW, |kept| *kept = frame.clone())?;
+            self.frame = frame;
+        }
+        Ok(())
+    }
+
+    /// The folders of other windows stay as they are. The one that was opened last is the first.
+    fn write_folder(&mut self, state_dir: &Path, folder: Folder) -> io::Result<()> {
+        if self.folder.as_ref() == Some(&folder) {
+            return Ok(());
+        }
+        let was_opened = self.folder.is_none();
+        state_file::change(state_dir, FOLDERS, |folders: &mut Vec<Folder>| {
+            let before = folders.iter().position(|known| known.path == folder.path);
+            before.map(|index| folders.remove(index));
+            folders.insert(before.filter(|_| !was_opened).unwrap_or(0), folder.clone());
+            folders.truncate(MOST_FOLDERS);
+        })?;
+        self.folder = Some(folder);
+        Ok(())
+    }
 }
 
 /// What a [`Workspace`] knows about its place.
 pub(crate) struct Place {
-    /// What this window has surely written, or read when it opened. All else is still to be written. It has no folder before the first time.
-    written: Kept,
-    /// Whether something is being written, and nobody knows yet how that ends.
-    is_writing: bool,
+    on_disk: Arc<Mutex<OnDisk>>,
     /// Where the window is now. The sizes of the panels in it are those from the start.
     frame: Frame,
     /// The files of the tabs that the last window left, in their order. `None` if nothing of this folder is to be kept, as in `--smoke`.
     order: Option<Vec<String>>,
-    /// Those of the tabs that are not back yet. Until then they are kept as they were.
+    /// Those of the tabs that are not back yet, first the one that was in front. Until then they are kept as they were.
     waiting: Vec<Tab>,
     /// Whether it is known if the last start went well. No tab comes back before that.
     is_marked: bool,
-    /// The locked file that says "opening". Only the thread that writes uses it.
-    mark: Arc<Mutex<Option<File>>>,
     /// Where the window was when it was last looked at.
     seen: Bounds<Pixels>,
     /// Whether nobody has looked yet.
@@ -161,13 +207,11 @@ impl Place {
     pub fn new(state_dir: &Path, window: &Window) -> Self {
         let frame = Frame::read(state_dir);
         Self {
-            written: Kept { folder: None, frame: frame.clone() },
-            is_writing: false,
+            on_disk: Arc::new(Mutex::new(OnDisk { folder: None, frame: frame.clone(), mark: None })),
             frame,
             order: None,
             waiting: Vec::new(),
             is_marked: false,
-            mark: Arc::default(),
             seen: Bounds::new(window.bounds().origin, window.viewport_size()),
             is_new: true,
             has_failed: false,
@@ -175,7 +219,7 @@ impl Place {
         }
     }
 
-    /// The user has opened this file, so it needs not come back. If they close it again, it must not.
+    /// The user has this file in a tab, so it needs not come back. If they close that, it must not.
     pub fn stop_waiting_for(&mut self, path: &str) {
         self.waiting.retain(|tab| tab.path != path);
     }
@@ -268,36 +312,13 @@ fn folders(state_dir: &Path) -> Vec<Folder> {
     state_file::read(state_dir, FOLDERS)
 }
 
-/// Writes what is known about one folder. Those of other windows stay as they are. The last one that was opened is the first.
-fn write_folder(state_dir: &Path, folder: Folder, was_opened: bool) -> io::Result<()> {
-    state_file::change(state_dir, FOLDERS, |folders: &mut Vec<Folder>| {
-        let before = folders.iter().position(|known| known.path == folder.path);
-        before.map(|index| folders.remove(index));
-        folders.insert(before.filter(|_| !was_opened).unwrap_or(0), folder);
-        folders.truncate(MOST_FOLDERS);
-    })
-}
-
-/// Marks a folder as "opening". Returns the mark, unless another window is opening the folder too, and whether a window has left it there
-/// that ended before all was well. The system lets go of the locks of a program that ends.
-fn mark(state_dir: &Path, folder: &str) -> io::Result<(Option<File>, bool)> {
-    let marks = state_dir.join("opening");
-    fs::create_dir_all(&marks)?;
-    let name = format!("{:016x}", Stamp::of(folder.as_bytes()));
-    let mut mark = File::options().write(true).create(true).truncate(false).open(marks.join(name))?;
-    if mark.try_lock().is_err() {
-        return Ok((None, false));
-    }
-    let was_left = mark.metadata()?.len() > 0;
-    mark.write_all(b"opening")?; // This only has to outlive the program, so nobody waits until it is on the disk.
-    Ok((Some(mark), was_left))
-}
-
 /// Coming back.
 impl Workspace {
-    /// Whether all tabs of the last time are open again, except for those that cannot be.
-    pub fn is_back(&self) -> bool {
-        self.place.is_marked && self.place.waiting.is_empty()
+    /// Whether all tabs of the last time are open again, except for those that cannot be. Reading a text for its colours can end the
+    /// program too, so they need those.
+    pub fn is_back(&self, cx: &App) -> bool {
+        let is_open = self.place.is_marked && self.place.waiting.is_empty();
+        is_open && self.editors.iter().all(|editor| editor.read(cx).is_coloured())
     }
 
     /// Opens the folder that was opened last. If there is none any more, the user is asked for one.
@@ -339,36 +360,34 @@ impl Workspace {
             self.wait_for_tabs(left, window, cx);
         }
 
-        let place = self.place.mark.clone();
-        let marked = self.state_writer.run(move |state_dir| {
-            let (mark, was_left) = mark(state_dir, &folder)?;
-            *place.lock().unwrap() = mark;
-            Ok(was_left)
-        });
+        let on_disk = self.place.on_disk.clone();
+        let marked = self.state_writer.run(move |state_dir| on_disk.lock().unwrap().mark(state_dir, &folder));
         cx.spawn(async move |workspace, cx| {
             let marked = marked.await;
             workspace.update(cx, |workspace, cx| workspace.folder_was_marked(marked, cx))
         })
         .detach();
+        self.write_place(false, cx); // From now on, this is the last folder.
     }
 
     /// Shows the panels that the last window left open, and notes which tabs must be read again.
-    fn wait_for_tabs(&mut self, left: Folder, window: &mut Window, cx: &mut Context<Self>) {
+    fn wait_for_tabs(&mut self, mut left: Folder, window: &mut Window, cx: &mut Context<Self>) {
         self.tree.is_shown = left.panel == Panel::Files;
         self.changes.is_shown = left.panel == Panel::Changes;
         self.problems.is_shown = left.lower_panel == LowerPanel::Problems;
         self.debug_panel.is_shown = left.lower_panel == LowerPanel::Debug;
 
-        let order: Vec<_> = left.tabs.iter().map(|tab| tab.path.clone()).collect();
-        self.files.recent = order.clone();
-        self.files.recent.sort_by_key(|path| Some(path) != left.front.as_ref());
-        self.place.order = Some(order);
-        match left.front.map(|front| (self.position(&front, cx), front)) {
-            Some((Some(index), _)) => self.activate(index, window, cx),
-            Some((None, front)) => self.wanted = Some((front, None)),
-            None => {}
+        self.place.order = Some(left.tabs.iter().map(|tab| tab.path.clone()).collect());
+        let front = left.front.as_ref();
+        left.tabs.sort_by_key(|tab| Some(&tab.path) != front);
+        self.files.recent = left.tabs.iter().map(|tab| tab.path.clone()).collect();
+        if let Some(index) = front.and_then(|front| self.position(front, cx)) {
+            self.activate(index, window, cx);
         }
         self.place.waiting = left.tabs.into_iter().filter(|tab| !self.go_back_to(tab, cx)).collect();
+        // If there was no file in front, the first one gets the keyboard, unless an unsaved text has it.
+        let next = self.place.waiting.first().filter(|tab| Some(&tab.path) == front || self.editors.is_empty());
+        self.wanted = next.map(|tab| (tab.path.clone(), None));
         self.arrange_tabs(cx);
     }
 
@@ -393,9 +412,7 @@ impl Workspace {
         if !self.place.is_marked {
             return;
         }
-        let mut paths: Vec<_> = self.place.waiting.iter().map(|tab| tab.path.clone()).collect();
-        paths.sort_by_key(|path| self.wanted.as_ref().is_none_or(|(wanted, _)| wanted != path));
-        for path in paths {
+        for Tab { path, .. } in self.place.waiting.clone() {
             self.ask(Request::ReadFile { path: path.clone() }, Asked::Tab { path }, cx);
         }
     }
@@ -452,24 +469,14 @@ impl Workspace {
 impl Workspace {
     /// Writes what has changed since the last time. This is called every two seconds.
     pub(crate) fn keep_place(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.place.is_writing || !self.is_back() {
+        if !self.is_back(cx) {
             return;
         }
         self.note_window(window, cx);
-        let Some((kept, written)) = self.write_place(cx) else { return };
-        self.place.is_writing = true;
-        cx.spawn(async move |workspace, cx| {
-            let written = written.await;
-            workspace.update(cx, |workspace, cx| {
-                workspace.place.is_writing = false;
-                match written {
-                    Ok(Ok(())) => workspace.place.written = kept,
-                    Ok(Err(error)) => workspace.tell_not_kept(&error, cx),
-                    Err(Canceled) => {}
-                }
-            })
-        })
-        .detach();
+        // While a write waits for the disk, no other has to queue up behind it. The next one brings what is new by then.
+        if Arc::strong_count(&self.place.on_disk) == 1 {
+            self.write_place(true, cx);
+        }
     }
 
     /// Notes where the window is. It is asked for before the window closes too.
@@ -494,33 +501,30 @@ impl Workspace {
         }
     }
 
-    /// Has written what is not surely on the disk, and returns that with what will come of it. What fails is new again the next time.
-    pub(crate) fn write_place(&self, cx: &App) -> Option<(Kept, oneshot::Receiver<io::Result<()>>)> {
-        let written = &self.place.written;
-        let (panel_width, lower_height) = (self.tree.width, self.lower_height);
-        let kept = Kept {
-            folder: self.folder_now(cx),
-            frame: Frame { panel_width, lower_height, ..self.place.frame.clone() },
-        };
-        if kept == *written {
-            return None;
-        }
-        let was_opened = written.folder.is_none();
-        let folder = kept.folder.clone().filter(|now| written.folder.as_ref() != Some(now));
-        let frame = Some(kept.frame.clone()).filter(|now| written.frame != *now);
-        let mark = self.place.mark.clone();
-        let result = self.state_writer.run(move |state_dir| {
-            // One can fail without the others. The mark goes last, but always, because all went well.
-            let frame = frame.map_or(Ok(()), |frame| state_file::change(state_dir, WINDOW, |kept| *kept = frame));
-            let folder = folder.map_or(Ok(()), |folder| write_folder(state_dir, folder, was_opened));
-            let mut mark = mark.lock().unwrap();
-            let unmarked = mark.as_ref().map_or(Ok(()), |mark| mark.set_len(0));
-            if unmarked.is_ok() {
-                *mark = None;
+    /// Has written what is new, and tells the user if that fails.
+    fn write_place(&self, is_well: bool, cx: &mut Context<Self>) {
+        let written = self.hand_over_place(is_well, cx);
+        cx.spawn(async move |workspace, cx| {
+            if let Ok(Err(error)) = written.await {
+                let _ = workspace.update(cx, |workspace, cx| workspace.tell_not_kept(&error, cx));
             }
+        })
+        .detach();
+    }
+
+    /// Gives what the next start should find to the thread that writes. If `is_well`, the folder is not "opening" any more.
+    pub(crate) fn hand_over_place(&self, is_well: bool, cx: &App) -> oneshot::Receiver<io::Result<()>> {
+        let folder = self.folder_now(cx);
+        let frame = Frame { panel_width: self.tree.width, lower_height: self.lower_height, ..self.place.frame.clone() };
+        let on_disk = self.place.on_disk.clone();
+        self.state_writer.run(move |state_dir| {
+            let mut on_disk = on_disk.lock().unwrap();
+            // One can fail without the others. The mark goes last.
+            let frame = on_disk.write_frame(state_dir, frame);
+            let folder = folder.map_or(Ok(()), |folder| on_disk.write_folder(state_dir, folder));
+            let unmarked = if is_well { on_disk.unmark() } else { Ok(()) };
             frame.and(folder).and(unmarked)
-        });
-        Some((kept, result))
+        })
     }
 
     /// The open folder as the next start should find it. Tabs that are not back yet are among it.
@@ -544,8 +548,7 @@ impl Workspace {
         }
         tabs.truncate(MOST_TABS);
         let front = self.editor().and_then(|editor| editor.read(cx).document.path());
-        let next = self.wanted.as_ref().filter(|(wanted, _)| waiting.iter().any(|tab| tab.path == *wanted));
-        let front = next.map(|(next, _)| next.as_str()).or(front).map(String::from);
+        let front = front.or(waiting.first().map(|tab| &*tab.path)).map(String::from);
         Some(Folder { path: self.tree.root.clone(), tabs, front, panel, lower_panel })
     }
 
