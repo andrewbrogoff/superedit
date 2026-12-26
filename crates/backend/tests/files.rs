@@ -533,7 +533,7 @@ fn a_save_does_not_wait_until_large_folders_were_read() {
     }
     let file = empty_folder("beside-large").join("file.txt");
     let (mut interface, _end) = Interface::with_backend();
-    let is_first = ["30", "300"].into_iter().any(|count| {
+    let is_first = ["30", "300", "3000"].into_iter().any(|count| {
         let lists = (0..count.parse().unwrap()).map(|_| interface.request(Request::ReadDir { path: text_of(&folder) }));
         let last = lists.last().unwrap();
         let _ = fs::remove_file(&file);

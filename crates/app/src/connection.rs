@@ -8,7 +8,7 @@ use crate::cleanup::{Groups, NEVER_POISONED};
 use futures::channel::mpsc::{Sender, channel};
 use futures::{SinkExt, executor::block_on};
 use process_wrap::std::{ChildWrapper, CommandWrap};
-use protocol::{Outbox, ToUi, frame};
+use protocol::{Event, Outbox, TerminalAction, ToBackend, ToUi, frame};
 use std::io::{self, Read, Write};
 use std::process::Stdio;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -52,6 +52,7 @@ pub fn finish_cleanup() {
 /// started right away.
 pub fn connect() -> io::Result<Link> {
     let mut backend = start_backend()?;
+    let number = backend.id();
     let input = backend.stdin().take().expect("the input is a pipe");
     let output = backend.stdout().take().expect("the output is a pipe");
     let outbox = Arc::new(Outbox::new());
@@ -68,8 +69,9 @@ pub fn connect() -> io::Result<Link> {
     GUARDS.lock().expect(NEVER_POISONED).push((Arc::clone(&outbox), guard));
     let messages = Arc::clone(&outbox);
     thread::Builder::new().spawn(move || write_messages(input, &messages))?;
+    let replies = Arc::clone(&outbox);
     thread::Builder::new().spawn(move || {
-        read_messages(output, send, &groups);
+        read_messages(output, send, &groups, number, &replies);
         drop(reader_is_alive);
     })?;
     Ok(Link { outbox, receive })
@@ -112,9 +114,16 @@ fn write_messages(mut input: impl Write, outbox: &Outbox) {
 }
 
 /// Passes on messages until the backend ends or says something that cannot be understood.
-fn read_messages(mut output: impl Read, mut send: Sender<ToUi>, groups: &Groups) {
+fn read_messages(mut output: impl Read, mut send: Sender<ToUi>, groups: &Groups, backend: u32, replies: &Outbox) {
     while let Ok(Some(message)) = frame::read_frame(&mut output) {
-        groups.note(&message);
+        let recorded = groups.note(&message, backend);
+        if let ToUi::Event(Event::TerminalSession { id, .. }) = message {
+            let action = if recorded.is_ok() { TerminalAction::Registered } else { TerminalAction::Stop };
+            replies.push(ToBackend::Terminal { id, action });
+        }
+        if recorded.is_err() {
+            continue;
+        }
         // This fails once the link is dropped. Reading goes on, so that the backend can finish its work.
         let _ = block_on(send.send(message));
     }
@@ -142,12 +151,19 @@ impl Guard {
         if was_let_go {
             // The backend was asked to end, and ends everything else before itself. So there is nothing more to wait for then.
             let asked = Instant::now();
-            while !self.ends_soon() && asked.elapsed() <= PATIENCE {}
+            while asked.elapsed() < PATIENCE && !self.ends_soon() {
+                // A frozen backend must leave time for a whole sweep within the same wait.
+                #[cfg(unix)]
+                if asked.elapsed() + backend::terminal::SWEEP >= PATIENCE {
+                    self.groups.end_terminals();
+                }
+            }
             self.groups.kill(self.backend.id());
         } else {
             // The debugged program and a commit must go in any case. Soon their numbers could belong to strangers.
+            let start = Instant::now();
             self.groups.kill(self.backend.id());
-            thread::sleep(GRACE);
+            thread::sleep(GRACE.saturating_sub(start.elapsed()));
         }
         // This ends the whole group or job. It fails if that is empty, which is what we want.
         let _ = self.backend.start_kill();

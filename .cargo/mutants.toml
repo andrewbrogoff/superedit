@@ -22,6 +22,11 @@ exclude_re = [
     'replace > with >= in wait_until$',
     # On Linux, where the breaks are tried, this is always so.
     'replace Watch::is_watched_already -> bool with false$',
+    # There are two, and only the one for macOS can be broken like this. The breaks are tried on Linux.
+    'terminal/unix\.rs.*replace watch ->',
+    # Linux does not compile these either.
+    'terminal/(process|session)\.rs.* ps( |$)',
+    'replace == with != in Session::record$',
     # The test windows of GPUI cannot make the dialog for a new file fail.
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
     # Nor can they be moved or maximised.

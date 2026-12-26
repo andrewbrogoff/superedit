@@ -2,7 +2,7 @@
 
 use crate::support::{PATIENCE, empty_folder, text_of};
 use alacritty_terminal::tty;
-use backend::terminal::{Activity, Terminal, WindowSize, start};
+use backend::terminal::{Activity, Launch, Terminal, WindowSize, start};
 use protocol::ToolCommand;
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::process::{Pid, WaitId, WaitIdOptions, getsid, waitid};
@@ -24,6 +24,15 @@ pub fn run() {
     thread::spawn(move || {
         let root = empty_folder("terminal");
         let before = open_files();
+        wrong_identity(&root);
+        replaced_shell(&root);
+        startup_exec(&root);
+        #[cfg(target_os = "linux")]
+        updated_shell(&root);
+        direct_program(&root);
+        many_jobs(&root);
+        #[cfg(target_os = "linux")]
+        renamed_thread(&root);
         shell_choice();
         cancelled_or_replaced(&root);
         command_and_environment(&root);
@@ -33,6 +42,8 @@ pub fn run() {
         full_in_both_directions(&root);
         sleeps_when_the_program_has_gone(&root);
         dropping_does_not_wait(&root);
+        unread_output(&root);
+        suspended_job(&root);
         for _ in 0..50 {
             let mut session = Session::open(&root, "printf done");
             session.finish(&[], 0);
@@ -43,6 +54,10 @@ pub fn run() {
             assert!(Instant::now() < limit, "started with {before} open files, now {}", open_files());
             thread::yield_now();
         }
+        #[cfg(target_os = "linux")]
+        no_list_at_the_first_key(&root);
+        #[cfg(target_os = "linux")]
+        no_descriptors(&root);
         done.send(()).unwrap();
     });
     end.recv_timeout(PATIENCE).expect("terminal tests did not finish");
@@ -84,7 +99,7 @@ fn cancelled_or_replaced(parent: &Path) {
     let mut command = script("touch \"$0\"");
     command.args.push(text_of(&marker));
     let attempt = |register: &mut dyn FnMut(u32) -> io::Result<()>| {
-        start(root, &folder, command.clone(), HashMap::new(), SIZE, register)
+        start(root, &folder, Launch::Shell(command.clone()), HashMap::new(), SIZE, register)
     };
     symlink(root.parent().unwrap(), &folder).unwrap();
     assert!(attempt(&mut |_| panic!("outside the project")).is_err());
@@ -143,7 +158,7 @@ struct Session {
 
 impl Session {
     fn open(root: &Path, text: &str) -> Self {
-        Self::new(start(root, root, script(text), HashMap::new(), SIZE, |_| Ok(())).unwrap())
+        Self::new(start(root, root, Launch::Shell(script(text)), HashMap::new(), SIZE, |_| Ok(())).unwrap())
     }
 
     fn new(terminal: Terminal) -> Self {
@@ -191,7 +206,7 @@ fn command_and_environment(root: &Path) {
     );
     command.args.extend(["name", "$(touch bad) ' ☀", ""].map(String::from));
     let changes = HashMap::from([("NAME".into(), Some("a value".into())), ("HOME".into(), None)]);
-    let mut session = Session::new(start(root, &folder, command, changes, SIZE, |_| Ok(())).unwrap());
+    let mut session = Session::new(start(root, &folder, Launch::Shell(command), changes, SIZE, |_| Ok(())).unwrap());
     let leader = session.terminal.leader();
     while !session.output.ends_with(b"24 80\r\n") {
         assert!(!session.end);
@@ -210,9 +225,10 @@ fn command_and_environment(root: &Path) {
 
     let mut command = script("");
     command.program = "sh".into();
-    assert!(start(root, root, command.clone(), HashMap::new(), SIZE, |_| Ok(())).is_err());
+    assert!(start(root, root, Launch::Shell(command.clone()), HashMap::new(), SIZE, |_| Ok(())).is_err());
     command.program = text_of(&root.join("missing"));
-    let mut session = Session::new(start(root, root, command.clone(), HashMap::new(), SIZE, |_| Ok(())).unwrap());
+    let mut session =
+        Session::new(start(root, root, Launch::Shell(command.clone()), HashMap::new(), SIZE, |_| Ok(())).unwrap());
     session.finish(&[], 1);
     assert!(String::from_utf8(session.output).unwrap().contains(&format!("Cannot start {}:", command.program)));
 }
@@ -244,6 +260,37 @@ fn after_an_update(root: &Path) {
             Command::new(&program).arg("--deleted").arg(root).env("LD_PRELOAD", "/missing.so").output().unwrap();
         assert!(output.status.success(), "{output:?}");
     }
+}
+
+#[cfg(target_os = "linux")]
+fn updated_shell(root: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join("long-shell-name-for-update");
+    fs::copy("/bin/sh", &path).unwrap();
+    let job = root.join("job");
+    fs::write(&job, "#!/bin/sh\nprintf J; read line").unwrap();
+    fs::set_permissions(&job, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut shell = script("stty -echo; printf R; read line; printf B; read line; exec ./job");
+    shell.program = text_of(&path);
+    let launch = Launch::Shell(shell.clone());
+    let mut session = Session::new(start(root, root, launch, HashMap::new(), SIZE, |_| Ok(())).unwrap());
+    let mut program =
+        Session::new(start(root, root, Launch::Program(shell), HashMap::new(), SIZE, |_| Ok(())).unwrap());
+    for running in [&mut session, &mut program] {
+        running.advance(1, &mut &[][..]);
+        let mut key = &b"\n"[..];
+        while !running.output.ends_with(b"B") {
+            running.advance(1, &mut key);
+        }
+    }
+    fs::remove_file(path).unwrap();
+    assert!(session.terminal.programs().unwrap().is_empty());
+    assert_eq!(program.terminal.programs().unwrap(), ["long-shell-name-for-update"]);
+    let mut key = &b"\n"[..];
+    while !session.output.ends_with(b"J") {
+        session.advance(1, &mut key);
+    }
+    assert_eq!(session.terminal.programs().unwrap(), ["job"]);
 }
 
 pub fn deleted(root: &Path) {
@@ -339,4 +386,175 @@ fn dropping_does_not_wait(root: &Path) {
     // The shell cannot finish until we close the pipe, even after the hangup.
     drop(session);
     drop(release);
+}
+
+/// No reader comes back after Stop. The open-file check also catches a stuck destructor thread.
+fn unread_output(root: &Path) {
+    let mut session = Session::open(root, "trap '' HUP; printf READY%02000d 1; exec /bin/sleep 8");
+    while session.output.is_empty() {
+        session.advance(1, &mut &[][..]);
+    }
+    let pid = Pid::from_raw(session.terminal.leader() as i32).unwrap();
+    drop(session);
+    let start = Instant::now();
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+    while waitid(WaitId::Pid(pid), options).is_ok() {
+        thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+fn suspended_job(root: &Path) {
+    let mut session = Session::open(
+        root,
+        r#"
+        trap 'trap "" HUP; /bin/sleep 8 & echo $! > saved; wait' HUP
+        kill -STOP $$
+    "#,
+    );
+    let pid = Pid::from_raw(session.terminal.leader() as i32).unwrap();
+    waitid(WaitId::Pid(pid), WaitIdOptions::STOPPED).unwrap();
+    assert!(session.terminal.stop().unwrap().is_empty());
+    // The HUP handler must have run and its new child must have gone too.
+    let late = fs::read_to_string(root.join("saved")).unwrap();
+    let status = Command::new("/bin/ps").args(["-p", late.trim(), "-o", "state="]).output().unwrap();
+    let state = String::from_utf8(status.stdout).unwrap();
+    assert!(state.is_empty() || state.trim().starts_with('Z'), "{state}");
+}
+
+fn replaced_shell(root: &Path) {
+    let mut session = Session::open(root, "stty -echo; /bin/sleep 8 & printf R; read line; exec /bin/cat");
+    while session.output.is_empty() {
+        session.advance(1, &mut &[][..]);
+    }
+    assert!(session.terminal.programs().unwrap().is_empty());
+    let mut keys = &b"\nhello\n"[..];
+    while !session.output.ends_with(b"hello\r\n") {
+        session.advance(128, &mut keys);
+    }
+    assert_eq!(session.terminal.programs().unwrap(), ["cat"]);
+}
+
+fn startup_exec(root: &Path) {
+    for (program, expected) in
+        [("/bin/bash -c 'printf R; read line; read line'", &[][..]), ("/bin/cat /dev/fd/3 -", &["cat"])]
+    {
+        // Whatever takes the place of the shell prints the letter, so by then it is there.
+        let mut session = Session::open(root, &format!("exec 3<<EOF\nR\nEOF\nexec {program}"));
+        while session.output.is_empty() {
+            session.advance(1, &mut &[][..]);
+        }
+        assert_eq!(session.terminal.programs().unwrap(), expected, "{program}");
+        session.advance(0, &mut &b"\n"[..]);
+        assert_eq!(session.terminal.programs().unwrap(), expected, "{program}");
+    }
+}
+
+fn direct_program(root: &Path) {
+    let program = ToolCommand { program: "/bin/cat".into(), args: vec![] };
+    let mut terminal = start(root, root, Launch::Program(program), HashMap::new(), SIZE, |_| Ok(())).unwrap();
+    let until = Instant::now() + PATIENCE;
+    while terminal.programs().unwrap() != ["cat"] {
+        assert!(Instant::now() < until, "direct program missing before the first key");
+        thread::yield_now();
+    }
+    let start = Instant::now();
+    assert!(terminal.stop().unwrap().is_empty());
+    assert!(start.elapsed() < Duration::from_secs(5), "the program did not end in time");
+}
+
+#[cfg(target_os = "linux")]
+fn renamed_thread(root: &Path) {
+    let mut session = Session::open(
+        root,
+        r#"read line; node -e 'process.title="MainThread"; console.log("ready"); setInterval(()=>{},1000)' & wait"#,
+    );
+    let mut keys = &b"\n"[..];
+    while !session.output.ends_with(b"ready\r\n") {
+        assert!(!session.end);
+        session.advance(128, &mut keys);
+    }
+    assert_eq!(session.terminal.programs().unwrap(), ["node"]);
+}
+
+#[cfg(target_os = "linux")]
+fn no_list_at_the_first_key(root: &Path) {
+    use rustix::process::{Resource, setrlimit};
+    let mut session = Session::open(root, "/bin/sleep 8 & printf R; read line; read line; read line");
+    while session.output.is_empty() {
+        session.advance(1, &mut &[][..]);
+    }
+    let (files, limit) = use_up_descriptors();
+    let key = session.terminal.wait(&session.control, &mut [], b"\n");
+    drop(files);
+    setrlimit(Resource::Nofile, limit).unwrap();
+    assert_eq!(key.unwrap().written, 1);
+    session.advance(0, &mut &b"\n"[..]);
+    // Until it has started, it can still have the name of the shell.
+    assert_eq!(session.terminal.programs().unwrap().len(), 1);
+    assert!(session.terminal.stop().unwrap().is_empty());
+}
+
+/// Leaves enough for the folder `/proc`, but not for a file in it. Whoever drops the files sets the limit back too.
+#[cfg(target_os = "linux")]
+fn use_up_descriptors() -> (Vec<fs::File>, rustix::process::Rlimit) {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    setrlimit(Resource::Nofile, Rlimit { current: Some(64), ..limit }).unwrap();
+    let mut files = std::iter::from_fn(|| fs::File::open("/dev/null").ok()).collect::<Vec<_>>();
+    files.pop();
+    (files, limit)
+}
+
+#[cfg(target_os = "linux")]
+fn no_descriptors(root: &Path) {
+    use rustix::process::{Resource, setrlimit};
+    let mut session = Session::open(root, "trap '' HUP; printf R; exec /bin/sleep 8");
+    while session.output.is_empty() {
+        session.advance(1, &mut &[][..]);
+    }
+    let (files, limit) = use_up_descriptors();
+    let result = session.terminal.stop();
+    // Keep the next sweep from sending HUP for its first 400 ms.
+    let start = Instant::now();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(400));
+        drop(files);
+    });
+    let retry = session.terminal.stop();
+    let elapsed = start.elapsed();
+    release.join().unwrap();
+    setrlimit(Resource::Nofile, limit).unwrap();
+    assert_eq!(result.unwrap_err().raw_os_error(), Some(nix::libc::EMFILE));
+    assert!(retry.unwrap().is_empty());
+    assert!(elapsed >= Duration::from_millis(1400), "only {elapsed:?} including the failed scans");
+}
+
+fn many_jobs(root: &Path) {
+    let mut session = Session::open(
+        root,
+        r#"
+        trap '' HUP
+        i=0
+        while test $i -lt 60; do /bin/sleep 12 & i=$((i+1)); done
+        printf R
+        wait
+    "#,
+    );
+    while session.output.is_empty() {
+        session.advance(1, &mut &[][..]);
+    }
+    assert!(session.terminal.stop().unwrap().is_empty());
+}
+
+fn wrong_identity(root: &Path) {
+    let mut session = Session::open(root, "printf R; read line; printf saved");
+    while session.output.is_empty() {
+        session.advance(1, &mut &[][..]);
+    }
+    let mut old = backend::terminal::Session::record(session.terminal.leader(), std::process::id()).unwrap();
+    old.start = "an earlier process".into();
+    assert!(backend::terminal::end_sessions(&[old]).unwrap().is_empty());
+    session.finish(b"\n", 0);
+    assert!(session.output.ends_with(b"saved"));
 }

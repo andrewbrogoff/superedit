@@ -310,7 +310,8 @@ impl Buffer {
     ///
     /// `text` is fitted to the document, see [`Buffer::with_line_endings`]. So Enter is always `"\n"`.
     pub fn insert(&mut self, text: &str, group: Group) -> Result<Change, EditError> {
-        // A paste can be far larger than any document. At least half of a text is left once its line endings are converted.
+        // A paste can be far larger than any document. At least half of a text is left once its line endings are converted, unless
+        // most of it are zero characters. Nobody needs such a text.
         check_size(text.len().div_ceil(2))?;
         let text = self.with_line_endings(text);
         let removed: usize = self.selections.iter().map(|selection| selection.range().len()).sum();
