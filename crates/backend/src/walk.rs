@@ -111,13 +111,12 @@ fn walker(folder: PathBuf) -> ignore::Walk {
 
 /// Whether this folder is one more working copy of a repository, as `git worktree add` makes it. All of its files would be found twice.
 ///
-/// Its `.git` is a file that names a folder such as `/project/.git/worktrees/copy`. That of a submodule names `.git/modules/sub`, or
-/// `.git/worktrees/copy/modules/sub` if the open folder is such a copy itself.
+/// Its `.git` is a file that names a folder such as `/project/.git/worktrees/copy`, in which `commondir` says where the rest is. That of a
+/// submodule is a file too, but there is no `commondir`.
 fn is_another_copy(folder: &Path) -> bool {
     let git = read_start(&folder.join(".git")).unwrap_or_default();
     let git = String::from_utf8_lossy(&git);
-    git.strip_prefix("gitdir:")
-        .is_some_and(|path| Path::new(path.trim()).parent().is_some_and(|parent| parent.ends_with("worktrees")))
+    git.strip_prefix("gitdir:").is_some_and(|path| folder.join(path.trim()).join("commondir").exists())
 }
 
 /// The path of a file from the open folder on, with `/` on every system. A link counts if it leads to a file.

@@ -78,7 +78,7 @@ fn copies_and_submodules() {
     let library = home.repository("library");
     let project = home.repository("project");
     let run = |folder: &Path, arguments: &str| home.git(folder, &arguments.split(' ').collect::<Vec<_>>());
-    run(&project, &format!("submodule --quiet add {} lib", text_of(&library)));
+    run(&project, &format!("submodule --quiet add {} worktrees/lib", text_of(&library)));
     fs::write(project.join(".gitignore"), "agents\n").unwrap();
     run(&project, "add .");
     run(&project, "commit --quiet --message=second");
@@ -86,7 +86,7 @@ fn copies_and_submodules() {
         run(&project, &format!("worktree add --quiet --detach {copy}"));
         run(&project.join(copy), "submodule --quiet update --init");
     }
-    let files = [".gitignore", ".gitmodules", "file", "lib/file"].map(String::from).to_vec();
+    let files = [".gitignore", ".gitmodules", "file", "worktrees/lib/file"].map(String::from).to_vec();
     let (child, mut interface) = home.backend();
     for folder in ["", "agents/one", "two"] {
         assert_eq!(interface.list(&project.join(folder)), (files.clone(), false), "{folder}");
