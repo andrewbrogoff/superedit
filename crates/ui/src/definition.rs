@@ -63,10 +63,14 @@ impl Workspace {
         }
     }
 
-    /// Goes to a definition, and notes the way back.
     pub(crate) fn go_to(&mut self, definition: Definition, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_for(definition.path, Some(Goal::Point(definition.place)), window, cx);
+    }
+
+    /// Goes to a file, and notes the way back.
+    pub(crate) fn leave_for(&mut self, path: String, goal: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
         self.way_back.extend(self.here(cx));
-        self.open_file(definition.path, Some(Goal::Point(definition.place)), window, cx);
+        self.open_file(path, goal, window, cx);
         cx.notify();
     }
 
@@ -83,7 +87,7 @@ impl Workspace {
     }
 
     /// The file and the place of the caret, if the document in front has a file.
-    fn here(&self, cx: &App) -> Option<(String, usize)> {
+    pub(crate) fn here(&self, cx: &App) -> Option<(String, usize)> {
         let editor = self.editor()?.read(cx);
         Some((editor.document.path()?.into(), editor.lead().head))
     }

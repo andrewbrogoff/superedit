@@ -606,6 +606,12 @@ fn a_stop_does_not_close_a_box_or_end_a_word_that_is_not_finished() {
     assert_eq!(story.fake.questions().remove(0).1, LanguageAsk::Rename { name: "new".into() });
 
     let mut story = Story::new();
+    story.screen.press("ctrl-e").wait(5000);
+    story.stop("breakpoint");
+    story.describe(frames(), vec![]);
+    assert!(story.sees("picker") && story.sees("front:a.py"));
+
+    let mut story = Story::new();
     let editor = story.screen.workspace.read_with(&story.screen.cx, |workspace, _| workspace.editor().unwrap().clone());
     story.screen.cx.update(|window, cx| {
         editor.update(cx, |editor, cx| editor.replace_and_mark_text_in_range(None, "ni", None, window, cx));

@@ -11,7 +11,7 @@ use protocol::{
 };
 use text::Point;
 
-const KEYS: [&str; 28] = [
+const KEYS: [&str; 31] = [
     "alt-0",
     "ctrl-k",
     "ctrl-enter",
@@ -40,6 +40,9 @@ const KEYS: [&str; 28] = [
     "pagedown",
     "ctrl-end",
     "home",
+    "ctrl-e",
+    "ctrl-g",
+    "escape",
 ];
 
 const PLACES: [&str; 28] = [

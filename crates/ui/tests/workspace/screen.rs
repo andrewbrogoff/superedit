@@ -148,13 +148,15 @@ impl Screen {
         let key = Keystroke::parse(key).unwrap();
         self.cx.update(|window, cx| {
             window.dispatch_keystroke(key, cx);
-            // GPUI draws only after everything that waits is done, and this comes right after the key.
+            // GPUI draws only after everything that waits is done, and this comes right after the key and what the key leads to.
             window.defer(cx, move |window, cx| {
-                let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
-                let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
-                window.dispatch_event(press.to_platform_input(), cx);
-                let release = MouseUpEvent { position, button, modifiers, click_count };
-                window.dispatch_event(release.to_platform_input(), cx);
+                window.defer(cx, move |window, cx| {
+                    let (button, modifiers, click_count) = (MouseButton::Left, Modifiers::none(), 1);
+                    let press = MouseDownEvent { position, button, modifiers, click_count, first_mouse: false };
+                    window.dispatch_event(press.to_platform_input(), cx);
+                    let release = MouseUpEvent { position, button, modifiers, click_count };
+                    window.dispatch_event(release.to_platform_input(), cx);
+                });
             });
         });
         self.cx.run_until_parked();

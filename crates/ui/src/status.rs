@@ -99,6 +99,14 @@ impl Editor {
         format!("{}:{}", line + 1, before.chars().count() + 1)
     }
 
+    /// The place of such a line and column, or the nearest one.
+    pub(crate) fn shown_place(&self, line: usize, column: usize) -> usize {
+        let line = self.whole_line(line.clamp(1, self.document.line_count()) as u32 - 1);
+        let text = self.document.slice(line.clone()).expect("the line is in the document");
+        let before = text.trim_end_matches(['\r', '\n']).chars().take(column.saturating_sub(1));
+        line.start + before.map(char::len_utf8).sum::<usize>()
+    }
+
     /// What Enter puts at the end of a line.
     fn line_ending(&self) -> &'static str {
         match self.document.with_line_endings("\n").as_str() {

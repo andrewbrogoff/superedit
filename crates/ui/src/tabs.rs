@@ -83,6 +83,8 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.close_old_popup(window, cx);
+        self.close_old_picker(window, cx);
+        self.note_front(cx);
         if !self.debug_panel.is_shown || self.output.is_some() {
             self.end_selecting(cx);
         }
@@ -121,6 +123,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(Self::go_to_file))
+            .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::stop_debugging))
@@ -166,6 +170,7 @@ impl Render for Workspace {
             )
             .child(self.render_notices(cx))
             .child(self.render_status(cx))
+            .children(self.picking.as_ref().map(|open| open.view.clone()))
             .children(resize_edges(window))
     }
 }

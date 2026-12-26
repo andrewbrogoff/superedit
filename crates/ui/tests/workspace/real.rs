@@ -132,6 +132,18 @@ fn a_new_file_appears_in_the_tree_and_an_edited_one_is_followed() {
     story.end();
 }
 
+#[test]
+fn a_file_that_was_made_just_now_is_gone_to() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs");
+    fs::create_dir(story.folder.join("src")).unwrap();
+    fs::write(story.folder.join("src/new.rs"), "new").unwrap();
+    story.screen.press("ctrl-e").type_text("new");
+    story.sees("chosen:new.rs:src").screen.press("enter");
+    story.shows("new");
+    story.end();
+}
+
 /// Tools name files by their real place, and must mean the same files as we do.
 #[cfg(unix)]
 #[test]

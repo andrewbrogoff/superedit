@@ -36,7 +36,7 @@ fn is_source_of_built(path: &str) -> bool {
 
 /// Choosing the program.
 impl Workspace {
-    fn front_path(&self, cx: &Context<Self>) -> Option<String> {
+    pub(crate) fn front_path(&self, cx: &Context<Self>) -> Option<String> {
         self.editor()?.read(cx).document.path().map(String::from)
     }
 

@@ -83,15 +83,22 @@ Rules for all of it:
 | Find, replace | Ctrl+F, Ctrl+R | Cmd+F, Cmd+R | find |
 | Next, previous match | F3, Shift+F3 | Cmd+G, Cmd+Shift+G | find |
 | Go to a file | Ctrl+Shift+N, or Shift twice | Cmd+Shift+O, or Shift twice | go to file |
+| Recent files (go to a file, with an empty box) | Ctrl+E | Cmd+E | go to file |
+| Go to a line | Ctrl+G | Cmd+L | go to file |
 
 - F9, F8, F7 and Shift+F8 work wherever the focus is, but only while a program is paused.
 - When a program pauses, its file comes to the front with the caret in the line. But not if the user has edited something in the last two seconds, or if
-  the box for a new name is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
+  the box for a new name, a file or a line is open. Then only the bar and the panel say it. The keyboard goes along only from a text or its differences. In a panel it
   stays where it is.
 - An error that the program does not handle pauses it too. Known limits: a program cannot ask for input yet, it only hears that there is none.
   In Rust, a panic that the program catches pauses it as well, and in JavaScript an error in a promise that the program handles only later.
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
   It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
+- "Go to a file" opens a box at the top of the window. A file fits if its path has the typed letters in that order. It comes first if they follow each
+  other, start words or are in its name. The list has at most 100 files. An empty box lists the last files, so Ctrl+E and Enter switch between two.
+  A line of a compiler such as `src/main.rs:12:5` can be pasted there, and leads to that place. `\` counts as `/`.
+  Up and Down choose, Enter or Tab opens, and Escape or a click elsewhere closes the box. `Go back` leads back from the file or the line.
+  Known limit: an accent that is a character of its own in the name of a file is not found by a letter that has it, and the other way round.
 - F7 means "step into" everywhere else. Only where changes are shown, and nobody steps through a program, does it go to the next one. The two signs above the
   changes do the same.
 - Shift+Escape in the commit message hides the panel, as in its list. Escape only goes back to the text.
@@ -189,6 +196,7 @@ one colour, that of the text. The coloured emoji font of some systems, such as F
 | go to file | look | The list has the files that Git would list, also in a folder without Git or without trust. Saving works while a large folder is read |
 
 The last three can be built beside the panels. "Go to file" walks the folder with the `ignore` crate, the one that ripgrep uses, on a thread of its own, because the file
-worker also saves. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files and says so.
+worker also saves. One walk runs at a time, links to folders are not followed, and it stops at 100,000 files or 32 MiB of paths and says so.
+Another copy of the repository below the open folder, as `git worktree add` makes it, is left out. Otherwise each file would be there once for each copy.
 A file that Git tracks although a rule ignores it is missing from the list, but not from the tree.
 Searching the contents of files comes after it, see [plan.md](plan.md).

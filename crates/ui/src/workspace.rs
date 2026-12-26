@@ -18,6 +18,7 @@ use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Typed};
 use crate::git::Git;
+use crate::go_to::{Files, Picking};
 use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, Save};
 use crate::notice::show_questions;
@@ -101,6 +102,9 @@ pub struct Workspace {
     pub(crate) renamed: Vec<EntityId>,
     /// All documents that the last rename changed.
     pub(crate) last_rename: Vec<LastRename>,
+    pub(crate) files: Files,
+    /// The box for going to a file or a line.
+    pub(crate) picking: Option<Picking>,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     pub(crate) tools: Tools,
@@ -117,6 +121,11 @@ pub struct Workspace {
 pub(crate) enum Goal {
     Point(Point),
     Offset(usize),
+    /// As the status bar shows it: both count from one, and a column is a character.
+    Shown {
+        line: usize,
+        column: usize,
+    },
 }
 
 /// Opening.
@@ -196,6 +205,8 @@ impl Workspace {
             closed_while_renaming: Vec::new(),
             renamed: Vec::new(),
             last_rename: Vec::new(),
+            files: Files::default(),
+            picking: None,
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
@@ -327,14 +338,7 @@ impl Workspace {
         self.closing.retain(|closing| *closing != id);
         self.activate(index, window, cx);
         if let Some(place) = place {
-            self.editors[index].update(cx, |editor, cx| {
-                let document = &editor.document;
-                let offset = match place {
-                    Goal::Point(point) => document.offset(point),
-                    Goal::Offset(offset) => document.point(offset).map(|_| offset),
-                };
-                editor.go_to(offset.unwrap_or(document.len()), cx);
-            });
+            self.editors[index].update(cx, |editor, cx| editor.go_to_place(place, cx));
         }
     }
 

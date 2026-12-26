@@ -34,7 +34,7 @@ pub(crate) struct Backend {
     listening: Task<()>,
     /// The requests that were not answered yet, by their number.
     asked: HashMap<u64, Asked>,
-    last_id: u64,
+    pub last_id: u64,
     /// When it was started again lately.
     restarts: Vec<Instant>,
     /// Why the last start failed.
@@ -80,6 +80,10 @@ pub(crate) enum Asked {
     Look {
         id: EntityId,
         path: String,
+    },
+    /// All files of the open folder. Request `id` asks for them.
+    Files {
+        id: u64,
     },
     Save(EntityId),
     /// A file without a tab that has breakpoints, because it may have changed.
@@ -160,6 +164,7 @@ impl Workspace {
         }
         // Before it answers `OpenFolder`, it goes through the whole project. That can take seconds, and the tree must not wait.
         self.list_folders(cx);
+        self.list_files(cx);
         cx.notify();
     }
 
@@ -206,6 +211,7 @@ impl Workspace {
                     editor.update(cx, |editor, _| editor.document.reading = false);
                 }
             }
+            Asked::Files { .. } => self.no_files_come(),
             Asked::Debug(DebugAsk::Launch { run }) => {
                 self.launch_was_answered(run, Err(Failure::Failed("the backend ended".into())), cx);
             }
@@ -231,6 +237,7 @@ impl Workspace {
             ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {
                 self.problems_were_found(tool, path, version, items, cx);
             }
+            ToUi::Event(Event::Paths { id, paths }) => self.files_came(id, paths),
             ToUi::Event(Event::GitChanged) => self.git_changed(cx),
             ToUi::Event(event) => self.debugger_said(event, cx),
         }
@@ -254,7 +261,10 @@ impl Workspace {
             Asked::List { path } => self.folder_was_listed(path, result, cx),
             Asked::Open { path } => match result {
                 Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, window, cx),
-                Err(failure) => self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx),
+                Err(failure) => {
+                    self.forget_recent(&path);
+                    self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx);
+                }
                 Ok(_) => {}
             },
             Asked::Look { id, path } => {
@@ -273,6 +283,7 @@ impl Workspace {
                 }
                 self.go_on_starting(window, cx);
             }
+            Asked::Files { id } => self.files_are_complete(id, result, window, cx),
             Asked::Save(id) => {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);

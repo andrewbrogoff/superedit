@@ -58,6 +58,8 @@ pub struct State {
     pub repo: Option<Repo>,
     /// Lets all requests to Git wait, as behind a commit with a slow hook.
     pub git_waits: bool,
+    /// The numbers of the requests for all files, if the test answers them itself.
+    pub walks: Option<Vec<u64>>,
 }
 
 #[derive(Clone, Default)]
@@ -184,7 +186,7 @@ impl Fake {
     pub fn take_messages(&self) -> bool {
         const LAST: ToBackend = ToBackend::Close { path: String::new() };
         let mut state = self.state();
-        let Some(running) = &mut state.running else { return false };
+        let State { running: Some(running), disk, walks, .. } = &mut *state else { return false };
         // `next` waits if there is nothing, so this makes sure that there is something.
         running.outbox.push(LAST);
         let mut received = Vec::new();
@@ -193,6 +195,13 @@ impl Fake {
                 if matches!(body, Request::OpenFolder { .. }) {
                     running.changed = Some(BTreeSet::new());
                     running.from_watcher.push_back(ToUi::Response { id: *id, result: Ok(Response::Done) });
+                } else if let (Request::ListFiles { .. }, Some(walks)) = (body, &mut *walks) {
+                    walks.push(*id);
+                } else if let Request::ListFiles { path } = body {
+                    let inside = disk.keys().filter_map(|file| Path::new(file).strip_prefix(path).ok());
+                    let paths = inside.map(|file| file.to_str().unwrap().replace(MAIN_SEPARATOR_STR, "/")).collect();
+                    let done = ToUi::Response { id: *id, result: Ok(Response::Paths { more: false }) };
+                    running.from_watcher.extend([ToUi::Event(Event::Paths { id: *id, paths }), done]);
                 } else if let Request::Language { at, ask } = body {
                     running.questions.push_back((*id, at.clone(), ask.clone()));
                 } else if let Request::Debug(request) = body {
@@ -305,6 +314,13 @@ impl Fake {
     /// The same, for a window that is not a [`Screen`].
     pub fn send(&self, event: Event) {
         self.state().running.as_mut().unwrap().send.try_send(ToUi::Event(event)).unwrap();
+    }
+
+    /// Answers a request for all files.
+    pub fn list(&self, id: u64, paths: &[&str], result: Result<Response, Failure>, screen: &mut Screen) {
+        self.say(Event::Paths { id, paths: paths.iter().map(|path| path.to_string()).collect() }, screen);
+        self.state().running.as_mut().unwrap().send.try_send(ToUi::Response { id, result }).unwrap();
+        screen.cx.run_until_parked();
     }
 
     /// The questions for a language server that were not answered yet.

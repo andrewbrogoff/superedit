@@ -193,6 +193,19 @@ Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks i
 calls `open_file`, which also opens a file without a tab. The place then waits in `wanted`, as "Opening a file" says. If there are several, the
 small window lists them. Each edit moves the places on the way back along with their text, in `keep_way_back`.
 
+## Going to a file
+
+1. When a folder is opened, and each time the box opens, `list_files` in [`go_to`](../crates/ui/src/go_to.rs) asks the backend for all files.
+   [`walk`](../crates/backend/src/walk.rs) finds them on a thread of its own, so a save never waits for it. It sends them in `Paths` events of at most 256 KiB,
+   because all of them can be too large for one message, and other answers get their turn in between. A new request ends the walk before.
+2. `files_came` collects the parts. The old list serves until `files_are_complete` puts the new one in its place.
+3. The box is a [`Picker`](../crates/ui/src/picker.rs): a field, a list and a line of news. It knows nothing about files, and reports what the user does as `Picked`.
+   Going to a line uses the same box without a list.
+4. With each letter, `search_files` has [`best`](../crates/ui/src/fit.rs) find the files that fit, on another thread. A newer search ends the one before.
+   Without a letter, the list has the files that were in front lately, which `note_front` collects before each drawing.
+5. Enter calls `take_picked`. If the search is still running, that happens when it ends. It notes the way back and calls `open_file`.
+   After a click elsewhere, `close_old_picker` closes the box before the next drawing.
+
 ## Renaming something
 
 1. Shift+F6 calls `start_rename` in [`rename`](../crates/ui/src/rename.rs). The box is a second [`Editor`](../crates/ui/src/editor.rs), whose `Document` is a field:
