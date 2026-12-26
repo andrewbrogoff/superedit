@@ -185,7 +185,10 @@ impl Dispatcher {
             Request::Running { .. } => self.files.run(id, || Ok(Response::Running { programs: Vec::new() })),
             Request::OpenFolder { path, trusted, history } => self.open_folder(id, path, trusted, history),
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
-            Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
+            Request::ReadFile { path } => {
+                let folder = self.trusted_folder.clone();
+                self.files.run(id, move || files::read_file(&path, folder.as_deref()));
+            }
             Request::ListFiles { path } => self.walk = Some(walk::start(id, path, SyncSender::clone(&self.send))),
             Request::Save { snapshot, expected } => {
                 let (language, history) = (Arc::clone(&self.language), self.history_listener());

@@ -245,7 +245,7 @@ pub(crate) async fn ask(
     let read = Request::ReadFile { path: path.clone() };
     let file = workspace.update(cx, |workspace, cx| workspace.request(read, cx)).ok()?.await;
     let file = match file {
-        Ok(Response::File { text, stamp }) => Ok((text, stamp)),
+        Ok(Response::File { text, stamp, .. }) => Ok((text, stamp)),
         Ok(Response::Start { .. }) => Err(Failure::TooLarge),
         Err(failure) => Err(failure),
         Ok(_) => return None,

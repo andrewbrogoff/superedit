@@ -45,7 +45,7 @@ impl Known {
     fn read(path: &Path) -> Option<Self> {
         let state = state_of(path)?;
         let whole = read_start(path).ok().filter(|bytes| bytes.len() <= MAX_BYTES);
-        Some(Self { state, stamp: whole.map(|bytes| Stamp::of(&bytes)) })
+        Some(Self { state, stamp: whole.map(|bytes| Stamp::of_file(path, &bytes)) })
     }
 }
 

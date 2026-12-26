@@ -298,7 +298,7 @@ impl Watch {
         // A folder is told before the files in it, because the set is sorted.
         for file in files {
             let stamp = match read_start(&file) {
-                Ok(bytes) => Some(Stamp::of(&bytes)),
+                Ok(bytes) => Some(Stamp::of_file(&file, &bytes)),
                 Err(_) if !file.exists() || file.is_dir() => None,
                 // Something that is not a file, or that we may not read. There is no content to report.
                 Err(_) => continue,

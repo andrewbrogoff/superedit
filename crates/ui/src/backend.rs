@@ -270,7 +270,7 @@ impl Workspace {
             }
             Asked::List { path } => self.folder_was_listed(path, result, cx),
             Asked::Open { path } => match result {
-                Ok(Response::File { text, stamp }) => self.show_file(path, &text, stamp, true, window, cx),
+                Ok(Response::File { text, stamp, .. }) => self.show_file(path, &text, stamp, true, window, cx),
                 Ok(Response::Start { text, stamp }) => self.show_file(path, &text, stamp, false, window, cx),
                 Err(failure) => {
                     self.forget_recent(&path);

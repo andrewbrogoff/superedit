@@ -35,7 +35,10 @@ pub fn save(snapshot: &Snapshot, expected: Option<Stamp>) -> Result<Response, Fa
     let start = Instant::now();
     loop {
         match write(Path::new(&snapshot.path), text, expected) {
-            Ok(true) => return Ok(Response::Saved { version: snapshot.version, stamp: Stamp::of(text) }),
+            Ok(true) => {
+                let stamp = Stamp::of_file(Path::new(&snapshot.path), text);
+                return Ok(Response::Saved { version: snapshot.version, stamp });
+            }
             Ok(false) => return Err(Failure::Conflict),
             Err(error) if start.elapsed().as_secs() > 0 => {
                 return Err(Failure::Failed(reason(&error, Path::new(&snapshot.path))));
@@ -67,14 +70,14 @@ fn reason(error: &io::Error, path: &Path) -> String {
 /// After an error this starts from nothing, because whoever blocked the file may have changed anything about it.
 fn write(path: &Path, text: &[u8], expected: Option<Stamp>) -> io::Result<bool> {
     let target = follow_links(path)?;
-    if let Some(answer) = look(&target, text, expected)? {
+    if let Some(answer) = look(path, &target, text, expected)? {
         return Ok(answer);
     }
     // Replacing a file needs no permission to write to it. So ask for that here, or we would overwrite read-only files.
     let old = expected.map(|_| open_regular(&target, OpenOptions::new().write(true))).transpose()?;
     let (temporary, file) = create_temporary(&target, old.is_some())?;
     // Look again, because writing a large text takes time.
-    let result = fill(file, old, text).and_then(|()| look(&target, text, expected)).and_then(|answer| {
+    let result = fill(file, old, text).and_then(|()| look(path, &target, text, expected)).and_then(|answer| {
         if answer.is_none() {
             replace(&temporary, &target)?;
         }
@@ -88,7 +91,7 @@ fn write(path: &Path, text: &[u8], expected: Option<Stamp>) -> io::Result<bool> 
 }
 
 /// Looks at the file on disk. Returns the answer of [`write()`] if there is one already, or `None` if the file is to be replaced.
-fn look(target: &Path, text: &[u8], expected: Option<Stamp>) -> io::Result<Option<bool>> {
+fn look(path: &Path, target: &Path, text: &[u8], expected: Option<Stamp>) -> io::Result<Option<bool>> {
     let disk = match read_start(target) {
         // A new document has no file yet.
         Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -101,7 +104,8 @@ fn look(target: &Path, text: &[u8], expected: Option<Stamp>) -> io::Result<Optio
     if disk.as_ref().is_some_and(|disk| disk.len() > MAX_BYTES) {
         return Err(io::Error::other("the file has grown past the size superedit can change"));
     }
-    Ok((disk.as_deref().map(Stamp::of) != expected).then_some(false))
+    // The stamp says through which links the file was read. Through others, it is not the file that the user has seen.
+    Ok((disk.as_deref().map(|disk| Stamp::of_file(path, disk)) != expected).then_some(false))
 }
 
 /// Finds the real file, so that saving through a link changes the file and keeps the link.

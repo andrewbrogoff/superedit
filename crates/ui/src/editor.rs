@@ -237,7 +237,7 @@ impl Editor {
         }
         let is_whole = matches!(result, Ok(Response::File { .. }));
         match result {
-            Ok(Response::File { text, stamp } | Response::Start { text, stamp }) => {
+            Ok(Response::File { text, stamp, .. } | Response::Start { text, stamp }) => {
                 if let Some(change) = self.document.file_was_read(&text, stamp, is_whole)
                     && !change.edits.is_empty()
                 {

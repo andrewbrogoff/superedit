@@ -281,7 +281,7 @@ impl Fake {
                 Ok(Response::Versions { versions: others.map(version).collect(), bytes: state.history_bytes })
             }
             HistoryRequest::Read { at, path } => match kept(&path).find(|(time, _)| time.to_string() == at) {
-                Some((_, text)) => Ok(Response::File { text: text.clone(), stamp: stamp(text) }),
+                Some((_, text)) => Ok(Response::File { text: text.clone(), stamp: stamp(text), through_link: false }),
                 None => Err(Failure::Unsupported("it is no longer kept".into())),
             },
             HistoryRequest::Deleted => panic!("nothing asks for this yet"),
@@ -499,7 +499,7 @@ impl State {
         match self.disk.get(path) {
             Some(text) if is_large(text) => Ok(Response::Start { text: LARGE.into(), stamp: stamp(text) }),
             Some(text) if text == NOT_TEXT => Err(Failure::Unsupported("only text can be opened".into())),
-            Some(text) => Ok(Response::File { text: text.clone(), stamp: stamp(text) }),
+            Some(text) => Ok(Response::File { text: text.clone(), stamp: stamp(text), through_link: false }),
             None => Err(Failure::Failed(format!("{path}: no such file"))),
         }
     }

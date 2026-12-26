@@ -104,7 +104,7 @@ impl Workspace {
             return; // The view compares the text with an earlier version, which no news of the file changes.
         }
         let (theirs, file) = match file {
-            Ok(Response::File { text, stamp }) => (Ok(text), Conflict::Changed(stamp)),
+            Ok(Response::File { text, stamp, .. }) => (Ok(text), Conflict::Changed(stamp)),
             Err(Failure::Failed(reason)) => (Err(reason.clone()), Conflict::Unreadable(Failure::Failed(reason))),
             _ => return self.close_difference(window, cx),
         };

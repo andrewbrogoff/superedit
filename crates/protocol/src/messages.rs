@@ -144,8 +144,11 @@ pub enum Response {
     File {
         /// The whole text.
         text: String,
-        /// The stamp of the file's bytes, to pass to a later save.
+        /// The stamp of the file, to pass to a later save.
         stamp: Stamp,
+        /// Whether the file is a link, or a folder between the open folder and it is one. Only a folder that the user trusts is
+        /// looked at: elsewhere nothing has earlier versions, which must not be put back through a link.
+        through_link: bool,
     },
     /// The first [`text::MAX_BYTES`] of a file that has more. It must never be saved, because the rest would be lost.
     Start {

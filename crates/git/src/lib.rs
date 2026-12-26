@@ -278,7 +278,10 @@ impl Repo {
         if fs::read(path).map_err(failed)? != text {
             return Err(Failure::Stale);
         }
-        Ok(Response::ChangedLines { stamp: Some(Stamp::of(&text)), changes: patch.hunks.iter().map(change).collect() })
+        Ok(Response::ChangedLines {
+            stamp: Some(Stamp::of_file(Path::new(path), &text)),
+            changes: patch.hunks.iter().map(change).collect(),
+        })
     }
 
     /// Runs `git diff` for one file.

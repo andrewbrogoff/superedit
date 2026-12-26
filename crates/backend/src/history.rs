@@ -146,7 +146,7 @@ impl Recorder {
             HistoryRequest::Read { at, path } => {
                 let bytes = history.read(&at, &path)?;
                 let stamp = Stamp::of(&bytes);
-                Ok(Response::File { text: files::to_unicode(bytes)?, stamp })
+                Ok(Response::File { text: files::to_unicode(bytes)?, stamp, through_link: false })
             }
         }
     }

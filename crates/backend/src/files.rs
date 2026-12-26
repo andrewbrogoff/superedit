@@ -26,10 +26,14 @@ pub fn read_dir(path: &str) -> Result<Response, Failure> {
     Ok(Response::Entries(entries))
 }
 
-/// Reads a text file, or the start of a large one.
-pub fn read_file(path: &str) -> Result<Response, Failure> {
-    let mut bytes = read_start(Path::new(path)).map_err(|error| failed(path, error))?;
-    let stamp = Stamp::of(&bytes);
+/// Reads a text file, or the start of a large one. It also says whether a link leads to it from the folder that the user trusts.
+pub fn read_file(path: &str, trusted_folder: Option<&Path>) -> Result<Response, Failure> {
+    let file = Path::new(path);
+    let mut bytes = read_start(file).map_err(|error| failed(path, error))?;
+    let stamp = Stamp::of_file(file, &bytes);
+    let through_link = trusted_folder.is_some_and(|folder| {
+        file.starts_with(folder) && file.ancestors().take_while(|part| *part != folder).any(Path::is_symlink)
+    });
     let is_whole = bytes.len() <= MAX_BYTES;
     if !is_whole {
         bytes.truncate(MAX_BYTES);
@@ -41,7 +45,7 @@ pub fn read_file(path: &str) -> Result<Response, Failure> {
         }
     }
     let text = to_unicode(bytes)?;
-    Ok(if is_whole { Response::File { text, stamp } } else { Response::Start { text, stamp } })
+    Ok(if is_whole { Response::File { text, stamp, through_link } } else { Response::Start { text, stamp } })
 }
 
 /// Gives the text in these bytes, or says why there is none.

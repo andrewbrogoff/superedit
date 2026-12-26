@@ -1054,7 +1054,7 @@ fn read_file(path: &str) -> Result<Source, Failure> {
     if bytes.len() > text::MAX_BYTES {
         return Err(Failure::TooLarge);
     }
-    let base = Base::Disk(Stamp::of(&bytes));
+    let base = Base::Disk(Stamp::of_file(Path::new(path), &bytes));
     let text = String::from_utf8(bytes).map_err(|_| Failure::Failed(format!("{path} is not UTF-8 text.")))?;
     Ok(Source { path: path.to_owned(), text, base, number: None })
 }

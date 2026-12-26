@@ -63,7 +63,7 @@ fn versions_of(interface: &mut Interface, request: HistoryRequest) -> Vec<Versio
 fn texts(interface: &mut Interface, file: &Path) -> Vec<String> {
     let versions = versions_of(interface, HistoryRequest::Versions { path: text_of(file), text: None });
     let read = |Version { at, path, .. }| match interface.ask(Request::History(HistoryRequest::Read { at, path })) {
-        Ok(Response::File { text, stamp: its_stamp }) => {
+        Ok(Response::File { text, stamp: its_stamp, .. }) => {
             assert_eq!(its_stamp, stamp(&text));
             text
         }

@@ -168,6 +168,7 @@ Paths are absolute UTF-8 strings. A frame is a little-endian `u32` length then J
 ```rust
 pub struct Stamp(u64);                               // FNV-1a of the content; detects change, not attackers
 impl Stamp { pub fn of(bytes: &[u8]) -> Self; }
+impl Stamp { pub fn of_file(path: &Path, bytes: &[u8]) -> Self; } // behind a link: also of the real place, so a save cannot go elsewhere
 pub struct Snapshot { pub path: String, pub version: u64, pub text: String }
 pub enum ToBackend { Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request } }
 pub enum Request {
@@ -199,7 +200,7 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Entries(Vec<Entry>), Paths { more: bool }, File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Done, Entries(Vec<Entry>), Paths { more: bool }, File { text: String, stamp: Stamp, through_link: bool }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out

@@ -404,12 +404,33 @@ fn a_folder_opened_through_a_link_is_watched_but_links_inside_it_are_not_followe
     // macOS may call the link itself new, because it was just made.
     let is_the_link = |path: &str| cfg!(target_os = "macos") && Path::new(path) == link.join("inside");
     let news = interface.wait_for(|event| matches!(event, Event::FileChanged { path, .. } if !is_the_link(path)));
-    assert_eq!(news, Event::FileChanged { path: text_of(&last), stamp: Some(stamp("")) });
+    assert_eq!(news, Event::FileChanged { path: text_of(&last), stamp: Some(Stamp::of_file(&last, b"")) });
 
     fs::write(folder.join("elsewhere/file"), "text").unwrap();
     let file_link = text_of(&link.join("to-a-file"));
     symlink("../elsewhere/file", &file_link).unwrap();
-    interface.wait_for(|event| *event == Event::FileChanged { path: file_link.clone(), stamp: Some(stamp("text")) });
+    let stamp = Some(Stamp::of_file(Path::new(&file_link), b"text"));
+    interface.wait_for(|event| *event == Event::FileChanged { path: file_link.clone(), stamp });
+}
+
+/// The window must hear of it. Otherwise it would save into a file that the user has never seen.
+#[cfg(unix)]
+#[test]
+fn a_file_that_became_a_link_to_an_equal_file_is_reported_as_changed() {
+    let folder = empty_folder("became-a-link");
+    let file = folder.join("file");
+    for name in ["file", "other"] {
+        fs::write(folder.join(name), "same").unwrap();
+    }
+    let (mut interface, _end) = Interface::with_backend();
+    interface.open(&folder, false);
+    fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("other", &file).unwrap();
+    let is_there =
+        |event: &Event| matches!(event, Event::FileChanged { path, stamp: Some(_) } if Path::new(path) == file);
+    let news = interface.wait_for(is_there);
+    assert_eq!(news, Event::FileChanged { path: text_of(&file), stamp: Some(Stamp::of_file(&file, b"same")) });
+    assert_ne!(Stamp::of_file(&file, b"same"), stamp("same"));
 }
 
 /// On some systems `/home` is a link, so this is where all projects are.
@@ -425,7 +446,8 @@ fn a_folder_below_a_link_is_watched() {
     for name in ["file", "a/file"] {
         let path = text_of(&project.join(name));
         fs::write(&path, "text").unwrap();
-        interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp: Some(stamp("text")) });
+        let stamp = Some(Stamp::of_file(Path::new(&path), b"text"));
+        interface.wait_for(|event| *event == Event::FileChanged { path: path.clone(), stamp });
     }
 }
 
