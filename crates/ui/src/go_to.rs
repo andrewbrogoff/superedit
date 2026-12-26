@@ -7,6 +7,7 @@
 
 use crate::backend::Asked;
 use crate::document::explain;
+use crate::find::with_commas;
 use crate::fit::best;
 use crate::keys::{GoToFile, GoToLine, ShiftTwice};
 use crate::picker::{Picked, Picker, Row};
@@ -133,7 +134,7 @@ impl Workspace {
 
     pub(crate) fn go_to_line(&mut self, _: &GoToLine, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor() {
-            let hint = format!("1 to {}", grouped(editor.read(cx).document.line_count()));
+            let hint = format!("1 to {}", with_commas(editor.read(cx).document.line_count()));
             self.open_picker(false, "Go to a line", hint, window, cx);
         }
     }
@@ -234,7 +235,7 @@ impl Workspace {
             return Some(files.problem.clone().unwrap_or("Still reading the folder…".into()));
         };
         let count = || listed.iter().map(|part| part.len()).sum::<usize>();
-        let limit = || format!("Only the first {} files of this folder are listed.", grouped(count()));
+        let limit = || format!("Only the first {} files of this folder are listed.", with_commas(count()));
         let nothing = || "No file fits. Those that Git ignores are not listed.".into();
         files.problem.clone().or_else(|| files.more.then(limit)).or_else(|| (!has_found).then(nothing))
     }
@@ -272,11 +273,6 @@ fn split(text: &str) -> (&str, Option<Goal>) {
 fn line_alone(text: &str) -> Option<Goal> {
     let (path, goal) = split(text);
     goal.filter(|_| path.trim().is_empty())
-}
-
-/// Writes 1234 as `1,234`.
-fn grouped(number: usize) -> String {
-    if number < 1000 { number.to_string() } else { format!("{},{:03}", grouped(number / 1000), number % 1000) }
 }
 
 /// Reads a line, or a line and a column, such as `12:5`. Some compilers write more right behind that, such as `12:5 - error`.

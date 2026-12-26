@@ -621,7 +621,7 @@ fn a_very_large_difference_is_not_shown() {
     let (_, mut screen) = open(lines(100_000));
     sees(&mut screen, &["row:new line 1: x"]);
     let (_, mut screen) = open(lines(100_001));
-    let text = "This is more than 100000 lines, too much to show. You can still use the button for the whole file.";
+    let text = "This is more than 100000 lines, too much to show. The buttons above still work.";
     sees(&mut screen, &[&format!("instead:{text}"), "button:Stage file"]);
 }
 

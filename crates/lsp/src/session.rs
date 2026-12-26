@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 /// How long a server may take to stop by itself.
 const PATIENCE_AT_END: Duration = Duration::from_secs(2);
 
-/// How long a rename waits for the project to load, and then how long any answer may take. So a rename can take twice this.
+/// How long a question may wait for the project to load, and then how long any answer may take. So a rename can take twice this.
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// How long to wait before a definition is asked for again that was not found while the project loads. rust-analyzer can find many long
@@ -579,7 +579,7 @@ impl Session {
         for mut question in std::mem::take(&mut self.waiting) {
             let may_be_early = match question.ask_again_at {
                 Some(time) => Instant::now() >= time,
-                None => !question.is_rename(),
+                None => !question.waits_for_project(self.server),
             };
             let ready = may_be_early || self.server.is_ready(&self.loading, question.project.is_some(), all_checked);
             // Only the preparation makes ZLS load.
@@ -946,8 +946,8 @@ impl Session {
         let deadline = match &purpose {
             Purpose::Shutdown => Some(Instant::now() + PATIENCE_AT_END),
             Purpose::Prepare(question) => Some(question.deadline()),
-            // It may have been asked before. Only a rename has waited for the project first.
-            Purpose::Answer(question) if !question.is_rename() => Some(question.deadline()),
+            // It may have been asked before. The others have waited for the project first.
+            Purpose::Answer(question) if !question.waits_for_project(self.server) => Some(question.deadline()),
             Purpose::Problems(_) => None,
             _ => Some(Instant::now() + PATIENCE),
         };
@@ -980,6 +980,12 @@ impl Question {
         matches!(self.ask, LanguageAsk::Rename { .. })
     }
 
+    /// Whether the answer would be wrong as long as the server loads the project. Until then, rust-analyzer does not know the edition of
+    /// the code, and rustfmt refuses what is new in it.
+    fn waits_for_project(&self, server: Server) -> bool {
+        self.is_rename() || (server == Server::RustAnalyzer && matches!(self.ask, LanguageAsk::Format { .. }))
+    }
+
     /// The address of a file that does not exist, in the same folder. See [`Session::prepare`].
     fn made_up_file(&self) -> String {
         format!("{}.{}.made-up", self.address, std::process::id())
@@ -999,6 +1005,10 @@ impl Question {
             LanguageAsk::Rename { name } => {
                 params["newName"] = name.as_str().into();
                 "textDocument/rename"
+            }
+            LanguageAsk::Format { tab, spaces } => {
+                params["options"] = json!({ "tabSize": tab, "insertSpaces": spaces });
+                "textDocument/formatting"
             }
         };
         (method, params)

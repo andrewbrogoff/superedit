@@ -273,6 +273,26 @@ fn a_text_whose_folder_is_gone_finds_another_place() {
 }
 
 #[test]
+fn a_change_by_another_program_is_compared_and_taken_in_part() {
+    let mut story = Story::begin();
+    story.sees("tree:main.rs").screen.double_click("tree:main.rs");
+    story.shows(CODE).screen.type_text("// mine ");
+    fs::write(story.folder.join("main.rs"), "use std::fs;\n\nfn main() {}\n").unwrap();
+    story.sees("button:Compare").screen.click("button:Compare");
+    story.sees("row:your line 1: // mine fn main() {}").screen.press("space");
+    story.sees("instead:The file on disk and your text are the same.").shows("use std::fs;\n\nfn main() {}\n");
+
+    story.screen.click("tab:main.rs").press("ctrl-end").type_text("// mine");
+    fs::write(story.folder.join("main.rs"), "use std::io;\n\nfn main() {}\n").unwrap();
+    story.sees("button:Compare").screen.click("button:Compare");
+    story.sees("keyboard:Change 1 of 2, line 1").screen.press("space");
+    story.sees("keyboard:Change 1 of 1, line 4").screen.click("button:Save mine");
+    story.until("saved", |screen| !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs"));
+    assert_eq!(story.read("main.rs"), "use std::io;\n\nfn main() {}\n// mine");
+    story.end();
+}
+
+#[test]
 fn a_swapped_folder_leaves_an_equal_file_alone() {
     let mut story = Story::begin();
     let (old, new) = (story.folder.join("old"), story.folder.join("src"));

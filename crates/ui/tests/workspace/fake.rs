@@ -385,7 +385,15 @@ impl Fake {
         screen.cx.run_until_parked();
     }
 
-    /// The same, for a window that is not a [`Screen`].
+    /// Answers the last of them.
+    #[track_caller]
+    pub fn answer_newest(&self, result: Result<Response, Failure>, screen: &mut Screen) {
+        self.take_messages();
+        self.state().running.as_mut().unwrap().questions.rotate_right(1);
+        self.answer(result, screen);
+    }
+
+    /// Like [`Self::answer`], for a window that is not a [`Screen`].
     #[track_caller]
     pub fn send_answer(&self, result: Result<Response, Failure>) {
         self.take_messages();

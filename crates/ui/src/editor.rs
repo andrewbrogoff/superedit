@@ -20,8 +20,8 @@ use crate::theme::theme;
 use crate::workspace::Goal;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
-    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, WeakFocusHandle, Window, div,
-    prelude::*, px, rgb,
+    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Role, Subscription, Task, WeakFocusHandle, Window,
+    div, prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,11 @@ pub struct Editor {
     pub(crate) drag: Option<Drag>,
     /// The problems of this document.
     pub(crate) marks: Vec<Mark>,
+    /// The places with the text that the user looks for, from top to bottom.
+    pub(crate) found: Vec<Range<usize>>,
+    /// The edits since the running search has copied the text, one after the other: what each took away, and the length of what it put
+    /// there. `None` without a search, or if there were too many.
+    pub(crate) found_since: Option<Vec<(Range<usize>, usize)>>,
     pub(crate) breakpoints: Vec<Breakpoint>,
     pub(crate) earlier: Earlier,
     /// The state of the text that the debugged program was started with, see [`Buffer::state`].
@@ -85,6 +90,10 @@ pub struct Editor {
     pub(crate) reported: BTreeMap<String, Option<u64>>,
     /// `None` as long as Git has not said it.
     pub(crate) changed_lines: Option<ChangedLines>,
+    /// Waits for the text to be reformatted. Dropping it means that nobody wants that any more.
+    pub(crate) reformatting: Option<Task<()>>,
+    /// What screen readers call it, if it is a field.
+    pub(crate) name: Option<&'static str>,
 }
 
 /// Tells the workspace that the text of an editor has changed, and how.
@@ -150,6 +159,8 @@ impl Editor {
             screen: Screen::default(),
             drag: None,
             marks: Vec::new(),
+            found: Vec::new(),
+            found_since: None,
             breakpoints: Vec::new(),
             earlier: Earlier::default(),
             started_with: None,
@@ -157,9 +168,16 @@ impl Editor {
             follows_end: None,
             reported: BTreeMap::new(),
             changed_lines: None,
+            reformatting: None,
+            name: None,
         };
         editor.parse(cx);
         editor
+    }
+
+    /// A field for something short.
+    pub(crate) fn field(name: &'static str, text: &str, cx: &mut Context<Self>) -> Self {
+        Self { name: Some(name), ..Self::new(Document::field(text), None, cx) }
     }
 
     /// The text and its carets.
@@ -191,6 +209,7 @@ impl Editor {
                 highlighter.follow(&change);
             }
             self.marks.retain_mut(|mark| mark.follow(&change.edits));
+            self.found_follow(&change);
             self.breakpoints_follow(&change);
             self.parse(cx);
             cx.emit(Edited(change));
@@ -312,9 +331,13 @@ impl Editor {
 
     /// Puts the caret at a place that is far from where the user was.
     pub(crate) fn go_to(&mut self, offset: usize, cx: &mut Context<Self>) {
-        self.select(vec![caret(offset)]);
-        if self.screen.place_of(offset).is_none() {
-            self.top = f64::from(self.line_of(offset)) - LINES_ABOVE;
+        self.go_to_selection(caret(offset), cx);
+    }
+
+    pub(crate) fn go_to_selection(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.select(vec![selection]);
+        if self.screen.place_of(selection.head).is_none() {
+            self.top = f64::from(self.line_of(selection.head)) - LINES_ABOVE;
         }
         self.moved(cx);
     }
@@ -350,6 +373,9 @@ impl Editor {
     }
 
     fn keep_one_caret(&mut self, _: &keys::KeepOneCaret, _: &mut Window, cx: &mut Context<Self>) {
+        if self.document.selections().len() == 1 {
+            cx.propagate(); // The window may have something to close.
+        }
         self.select(vec![self.lead()]);
         self.moved(cx);
     }
@@ -451,7 +477,7 @@ impl Editor {
         }
     }
 
-    fn redo(&mut self, _: &keys::Redo, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn redo(&mut self, _: &keys::Redo, _: &mut Window, cx: &mut Context<Self>) {
         match self.document.edit(Buffer::redo) {
             Some(change) => self.changed(change, cx),
             None => self.say_if_read_only(cx),
@@ -609,14 +635,18 @@ impl Focusable for Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut context = KeyContext::default();
         context.add(if self.follows_end.is_some() { keys::PRINTOUT } else { keys::EDITOR });
         if self.adding_carets.is_some() {
             context.add(keys::ADDING_CARETS);
         }
+        let role = if self.wraps { Role::MultilineTextInput } else { Role::TextInput };
         div()
+            .id("text")
             .debug_selector(|| "text".into())
+            .when_some(self.name, |field, name| field.role(role).aria_label(name))
+            .when(self.name.is_some() && window.is_a11y_active(), |field| field.aria_value(self.document.text()))
             .size_full()
             .overflow_hidden() // The first line can be partly scrolled out, and would then cover the tabs.
             .bg(rgb(theme(cx).background))

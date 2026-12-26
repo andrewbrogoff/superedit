@@ -3,7 +3,6 @@
 //! It knows nothing about what it lists. Whoever opens it hears what the user does as a [`Picked`], and gives it the lines to show.
 
 use crate::button::{floating, line_id};
-use crate::document::Document;
 use crate::editor::{Edited, Editor};
 use crate::keys::{self, LeavePanel, OpenSelected, SelectAbove, SelectBelow};
 use crate::popup::{MOST_ROWS, ROW, list_row};
@@ -63,7 +62,7 @@ impl EventEmitter<Picked> for Picker {}
 impl Picker {
     /// `name` is for screen readers.
     pub fn new(name: &'static str, hint: String, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| Editor::new(Document::field(""), None, cx));
+        let field = cx.new(|cx| Editor::field(name, "", cx));
         cx.subscribe(&field, |picker, _, _: &Edited, cx| picker.field_changed(cx)).detach();
         let scroll = UniformListScrollHandle::new();
         Self { name, field, hint, rows: Vec::new(), chosen: None, next: Next::Begins, news: None, scroll }

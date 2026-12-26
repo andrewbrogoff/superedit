@@ -87,6 +87,11 @@ impl Popup {
         }
     }
 
+    /// Whether the next key of the user is for this window, which stands over the text of this editor.
+    fn waits_for_key_in(&self, editor: EntityId) -> bool {
+        self.spot.editor == editor && (self.count() > 0 || matches!(self.content, Content::NewName { .. }))
+    }
+
     /// The text of a line, and more about it.
     pub fn row(&self, index: usize) -> Option<(&str, &str)> {
         match &self.content {
@@ -164,6 +169,11 @@ impl Workspace {
     pub(crate) fn is_at(&self, spot: Spot, window: &Window, cx: &App) -> bool {
         let has_keyboard = self.editor().is_some_and(|editor| editor.read(cx).focus.is_focused(window));
         has_keyboard && self.spot(cx).is_some_and(|now| now.is_same_place(spot))
+    }
+
+    /// Whether a late edit of this text would disturb the user: a box or a list over it waits for a key, or a new name for its answer.
+    pub(crate) fn is_busy_with(&self, editor: EntityId) -> bool {
+        self.renaming.is_some() || self.popup.as_ref().is_some_and(|popup| popup.waits_for_key_in(editor))
     }
 
     /// Whether the user has done nothing since they were there. After Escape, or after a step to the right and back, they do not

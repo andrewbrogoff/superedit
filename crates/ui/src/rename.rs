@@ -8,7 +8,7 @@
 //! user can look at everything first, and saving is the normal save, which never overwrites the work of another program.
 
 use crate::completion::{is_in_name, last_name};
-use crate::document::{Document, edit_of, explain, name_of};
+use crate::document::{edit_of, explain, name_of};
 use crate::editor::Editor;
 use crate::keys::{Rename, Undo};
 use crate::popup::{Content, Popup};
@@ -51,7 +51,7 @@ impl Workspace {
             return self.note(spot, "There is no name here.".into(), cx);
         }
         let old = editor.read(cx).document.slice(name.clone()).expect("the name is in the document");
-        let field = cx.new(|cx| Editor::new(Document::field(&old), None, cx));
+        let field = cx.new(|cx| Editor::field("New name", &old, cx));
         field.update(cx, |field, _| field.select(vec![Selection { anchor: 0, head: old.len() }]));
         window.focus(&field.focus_handle(cx), cx);
         self.popup = Some(Popup::new(spot, name.start, Content::NewName { old, field }));
@@ -167,6 +167,14 @@ impl Editor {
         let behind = after.trim_start_matches(is_in_name);
         caret - last_name(&before).len()..caret + after.len() - behind.len()
     }
+
+    /// Makes edits as one step for Undo, and does not scroll to the caret, because the user may have scrolled away from it.
+    pub(crate) fn edit_in_place(&mut self, edits: Vec<Edit>, window: &mut Window, cx: &mut Context<Self>) {
+        let reveal = self.reveal;
+        let change = self.document.edit(|buffer| buffer.edit(edits, Group::New).ok());
+        self.finish_single_edit(change, window, cx);
+        self.reveal = reveal;
+    }
 }
 
 /// Changing the texts.
@@ -194,9 +202,9 @@ impl Workspace {
                 }
                 // The same tab as before. One that was closed and opened again can have another text with the same version.
                 (Some(editor), Base::Version(version), _) if before.contains(&(editor.clone(), version)) => {
-                    check(&editor.read(cx).document.text(), edits)?
+                    check(&editor.read(cx).document.text(), edits)?.0
                 }
-                (None, Base::Disk(_), Some((text, _))) => check(text, edits)?,
+                (None, Base::Disk(_), Some((text, _))) => check(text, edits)?.0,
                 _ => return Err(Failure::Stale),
             };
             // Also none if they would put in what is there already. Undo would then take back something else.
@@ -213,12 +221,7 @@ impl Workspace {
                 (None, Some((text, stamp))) => self.add_file(path, &text, stamp, true, window, cx),
                 (None, None) => unreachable!("a file without a tab was read"),
             };
-            editor.update(cx, |editor, cx| {
-                let reveal = editor.reveal;
-                let change = editor.document.edit(|buffer| buffer.edit(edits, Group::New).ok());
-                editor.finish_single_edit(change, window, cx);
-                editor.reveal = reveal; // The user may have scrolled away from the caret.
-            });
+            editor.update(cx, |editor, cx| editor.edit_in_place(edits, window, cx));
             let id = editor.entity_id();
             let was_renamed = self.renamed.contains(&id);
             if !was_renamed {
@@ -277,15 +280,16 @@ pub(crate) fn files(count: usize) -> String {
     if count == 1 { "1 file".into() } else { format!("{count} files") }
 }
 
-/// Makes some edits in a copy of the text, and returns them in our own form if that worked. If nothing changes, there are none.
-fn check(text: &str, edits: Vec<TextEdit>) -> Result<Vec<Edit>, Failure> {
+/// Makes some edits in a copy of the text, and returns them in our own form if that worked, with the new text. If nothing changes,
+/// there are no edits.
+pub(crate) fn check(text: &str, edits: Vec<TextEdit>) -> Result<(Vec<Edit>, String), Failure> {
     let mut copy = Buffer::new(text).map_err(|_| Failure::TooLarge)?;
     let edits: Option<Vec<_>> = edits.into_iter().map(|edit| edit_of(&copy, edit)).collect();
     let edits = edits.ok_or(Failure::Stale)?;
-    match copy.edit(edits, Group::New) {
-        Ok(_) if copy.text() == text => Ok(vec![]),
-        Ok(change) => Ok(change.edits),
-        Err(text::EditError::TooLarge) => Err(Failure::TooLarge),
-        Err(_) => Err(Failure::Stale),
-    }
+    let change = copy.edit(edits, Group::New).map_err(|error| match error {
+        text::EditError::TooLarge => Failure::TooLarge,
+        _ => Failure::Stale,
+    })?;
+    let new = copy.text();
+    Ok((if new == text { vec![] } else { change.edits }, new))
 }

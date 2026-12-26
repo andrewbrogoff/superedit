@@ -6,23 +6,34 @@
 //! exception is a new file that is too large to open: it is staged as it is by then. Staging from the list is another matter, see
 //! `changes`.
 //!
-//! There is one such view, with a tab behind all documents. Opening another file shows that one in it.
+//! There is one view of differences, with a tab behind all documents. Opening another file shows that one in it. What it shows can also
+//! come from elsewhere, see [`Source`].
 
-use crate::compared::rows;
+use crate::compared::{rows, too_much};
 use crate::differences::{Content, Differences, Wish};
 use crate::document::{explain, name_of};
 use crate::git::Status;
+use crate::two_texts::OnDisk;
 use crate::workspace::{Goal, Workspace};
 use gpui::{AsyncApp, Context, Entity, WeakEntity, Window, prelude::*};
-use protocol::{
-    ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, MOST_SHOWN_LINES, Request, Response, Side, Stamp,
-};
+use protocol::{ChangeKind, Failure, GitRequest, Hunk, HunkLine, LineKind, Request, Response, Side, Stamp};
 use text::Point;
 
 pub(crate) struct Difference {
     pub view: Entity<Differences>,
     pub path: String,
-    pub side: Side,
+    pub source: Source,
+}
+
+/// Where the two versions in the view come from, and what is known about them.
+pub(crate) enum Source {
+    Git(FromGit),
+    /// The file on disk, and the text of its document.
+    Disk(OnDisk),
+}
+
+pub(crate) struct FromGit {
+    side: Side,
     /// What the view shows: the diff, unless Git failed, the text of the file, and what happened to the file if there is no diff.
     shown: Option<(Option<Stamp>, Option<Stamp>, Option<ChangeKind>)>,
     /// The stamp of the status that Git gave just before that.
@@ -37,8 +48,20 @@ pub(crate) struct Difference {
 impl Difference {
     /// The name on the tab.
     pub fn title(&self) -> String {
-        let side = if self.side == Side::Staged { "staged" } else { "changes" };
-        format!("{} ({side})", name_of(Some(&self.path)))
+        let source = match &self.source {
+            Source::Git(FromGit { side: Side::Staged, .. }) => "staged",
+            Source::Git(_) => "changes",
+            Source::Disk(_) => "on disk",
+        };
+        format!("{} ({source})", name_of(Some(&self.path)))
+    }
+
+    fn git(&self) -> Option<&FromGit> {
+        if let Source::Git(git) = &self.source { Some(git) } else { None }
+    }
+
+    fn git_mut(&mut self) -> Option<&mut FromGit> {
+        if let Source::Git(git) = &mut self.source { Some(git) } else { None }
     }
 }
 
@@ -51,35 +74,50 @@ impl Workspace {
     /// Whether the view in front shows something older than the status with this stamp. It is asked about only while it is in front, and
     /// that can fail.
     pub(crate) fn shows_older_than(&self, status: Stamp) -> bool {
-        self.difference_in_front().is_some_and(|view| view.shown.is_some() && view.as_of != Some(status))
+        let git = self.difference_in_front().and_then(Difference::git);
+        git.is_some_and(|git| git.shown.is_some() && git.as_of != Some(status))
     }
 
     /// Shows what changed in a file on one side, and gives the view the keyboard.
     pub(crate) fn open_difference(&mut self, path: String, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        if self.difference.as_ref().is_none_or(|difference| difference.path != path || difference.side != side) {
-            let title = self.path_inside(&path);
+        let is_it = |open: &Difference| open.path == path && open.git().is_some_and(|git| git.side == side);
+        if !self.difference.as_ref().is_some_and(is_it) {
             let instead = if self.commit.started.is_some() {
                 "Git is still making the commit. The changes are shown after that."
             } else {
                 "Asking Git…"
             };
-            let content =
-                Content { title, rows: vec![], instead: instead.into(), change_button: None, whole_button: None };
-            let view = cx.new(|cx| Differences::new(content, cx));
-            cx.subscribe_in(&view, window, Self::wished).detach();
-            self.difference =
-                Some(Difference { view, path, side, shown: None, as_of: None, newer: vec![], is_moving: false });
+            let git = FromGit { side, shown: None, as_of: None, newer: vec![], is_moving: false };
+            self.replace_difference(path, Source::Git(git), instead, window, cx);
         }
         self.activate(self.editors.len(), window, cx);
     }
 
+    /// Makes the view for another file or source. Until its content is there, it says `instead`.
+    pub(crate) fn replace_difference(
+        &mut self,
+        path: String,
+        source: Source,
+        instead: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let content = Content::words(self.path_inside(&path), instead.into(), vec![]);
+        let view = cx.new(|cx| Differences::new(content, cx));
+        cx.subscribe_in(&view, window, Self::wished).detach();
+        self.difference = Some(Difference { view, path, source });
+    }
+
+    /// Closes the view. If it was in front, the document that it compared comes next, or else the last one.
     pub(crate) fn close_difference(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was_in_front = self.difference_in_front().is_some();
+        let compared = self.compared_in_front(cx);
         let Some(Difference { view, .. }) = self.difference.take() else { return };
         let had_keyboard =
             [&view.read(cx).focus, &view.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         if was_in_front {
-            self.active = self.active.saturating_sub(1);
+            let compared = self.editors.iter().position(|editor| Some(editor) == compared.as_ref());
+            self.active = compared.unwrap_or(self.active.saturating_sub(1));
             self.git_changed(cx);
         }
         if had_keyboard {
@@ -89,26 +127,31 @@ impl Workspace {
     }
 
     fn wished(&mut self, _: &Entity<Differences>, wish: &Wish, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Difference { path, side, shown, newer, .. }) = &self.difference else { return };
-        let (path, side) = (path.clone(), *side);
+        let Some(Difference { path, source, .. }) = &self.difference else { return };
+        let path = path.clone();
+        let FromGit { side, shown, newer, .. } = match source {
+            Source::Git(git) => git,
+            Source::Disk(_) => return self.wished_of_disk(path, wish, window, cx),
+        };
+        let side = *side;
         let shows_conflict = shown.is_some_and(|(.., kind)| kind == Some(ChangeKind::Conflicted));
         match *wish {
             Wish::Change(hunk) => self.move_seen(Some(hunk), cx),
             // The view shows no lines of it, and there may be a question to ask.
-            Wish::Whole if shows_conflict => self.move_files(side, Some(path), window, cx),
-            Wish::Whole => self.move_seen(None, cx),
+            Wish::Whole(_) if shows_conflict => self.move_files(side, Some(path), window, cx),
+            Wish::Whole(_) => self.move_seen(None, cx),
             Wish::Open(line) => {
                 let line = follow(line, newer);
                 self.open_file(path, Some(Goal::Point(Point { line, utf16: 0 })), window, cx);
             }
+            Wish::Undo | Wish::Redo => {} // What was staged is unstaged on the other side.
         }
     }
 
     /// Moves one change to the other side, or all of them, if the view still shows what there is.
     fn move_seen(&mut self, hunk: Option<usize>, cx: &mut Context<Self>) {
-        let Some(Difference { path, side, shown: Some((Some(diff), ..)), is_moving, .. }) = &mut self.difference else {
-            return;
-        };
+        let Some(Difference { path, source: Source::Git(git), .. }) = &mut self.difference else { return };
+        let FromGit { side, shown: Some((Some(diff), ..)), is_moving, .. } = git else { return };
         if std::mem::replace(is_moving, true) {
             return;
         }
@@ -165,8 +208,8 @@ pub(crate) async fn ask(
     cx: &mut AsyncApp,
 ) -> Option<()> {
     let asked = workspace.update(cx, |workspace, cx| {
-        let Difference { path, side, view, .. } = workspace.difference_in_front()?;
-        let (path, side, view) = (path.clone(), *side, view.clone());
+        let difference = workspace.difference_in_front()?;
+        let (path, side, view) = (difference.path.clone(), difference.git()?.side, difference.view.clone());
         let request = Request::Git(GitRequest::Diff { path: path.clone(), side });
         Some((path, side, view, workspace.request(request, cx)))
     });
@@ -207,7 +250,7 @@ pub(crate) async fn ask(
         if !is_same || hunks.is_err() && workspace.git.is_outdated {
             return None; // Another file was opened, or this is asked again anyway.
         }
-        let difference = workspace.difference.as_mut()?;
+        let difference = workspace.difference.as_mut()?.git_mut()?;
         difference.newer = newer;
         let shown = (stamp, file.as_ref().ok().map(|(_, stamp)| *stamp), kind);
         if hunks.is_ok() && difference.shown == Some(shown) {
@@ -222,7 +265,8 @@ pub(crate) async fn ask(
     let content = cx.background_spawn(async move { content(title, side, hunks, file, kind) }).await;
     workspace
         .update(cx, |workspace, cx| {
-            if let Some(difference) = workspace.difference.as_mut().filter(|difference| difference.view == view) {
+            let difference = workspace.difference.as_mut().filter(|difference| difference.view == view);
+            if let Some(difference) = difference.and_then(Difference::git_mut) {
                 // At the same moment, so that no press on a change ever comes with the stamp of another diff.
                 (difference.shown, difference.as_of, difference.is_moving) = (Some(shown), as_of, false);
                 view.update(cx, |view, cx| view.show(content, cx));
@@ -240,16 +284,10 @@ fn content(
     kind: Option<ChangeKind>,
 ) -> Content {
     let (change, whole) = if side == Side::Staged { ("Unstage", "Unstage file") } else { ("Stage", "Stage file") };
-    let words = |instead: String, whole_button| Content {
-        title: title.clone(),
-        rows: vec![],
-        instead,
-        change_button: None,
-        whole_button,
-    };
+    let words = |instead: String, whole_buttons| Content::words(title.clone(), instead, whole_buttons);
     let hunks = match hunks {
         Ok(hunks) => hunks,
-        Err(failure) => return words(explain(failure), None),
+        Err(failure) => return words(explain(failure), vec![]),
     };
     if hunks.is_empty() {
         let instead = match (kind, &file) {
@@ -258,21 +296,13 @@ fn content(
             (Some(ChangeKind::Deleted), _) => "This file is gone. It was empty, or not a text.".into(),
             (Some(ChangeKind::Modified), _) => "This file is not a text, or only what kind of file it is has changed. So there are no lines to compare.".into(),
             (Some(ChangeKind::Conflicted), _) => "A merge left this file in conflict. Open it, choose what to keep, and then stage it.".into(),
-            (None, _) if side == Side::Staged => return words("Nothing of this file is staged.".into(), None),
-            (None, _) => return words("Everything in this file is staged or committed.".into(), None),
+            (None, _) if side == Side::Staged => return words("Nothing of this file is staged.".into(), vec![]),
+            (None, _) => return words("Everything in this file is staged or committed.".into(), vec![]),
         };
-        return words(instead, Some(whole));
-    }
-    let count: usize = hunks.iter().map(|hunk| hunk.lines.len()).sum();
-    if count > MOST_SHOWN_LINES {
-        return words(
-            format!(
-                "This is more than {MOST_SHOWN_LINES} lines, too much to show. You can still use the button for the whole file."
-            ),
-            Some(whole),
-        );
+        return words(instead, vec![whole]);
     }
     // For what is staged, the file can hold newer changes. Then `rows` does without it.
     let rows = rows(&hunks, &title, file.as_deref().ok());
-    Content { title, rows, instead: String::new(), change_button: Some(change), whole_button: Some(whole) }
+    let sides = ["old", "new"];
+    Content { title, rows, instead: too_much(), change_button: Some(change), whole_buttons: vec![whole], sides }
 }

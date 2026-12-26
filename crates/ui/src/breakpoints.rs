@@ -132,6 +132,15 @@ impl Editor {
         cx.notify();
     }
 
+    /// The breakpoints and the ends of their lines. They stay where they are as long as no edit goes over one of these.
+    pub(crate) fn places_of_breakpoints(&self) -> impl Iterator<Item = usize> {
+        let places = self.breakpoints.iter().map(|breakpoint| breakpoint.place).chain(self.paused_at);
+        places.flat_map(|place| {
+            let line = self.whole_line(self.line_of(place));
+            [line.start, place, line.end]
+        })
+    }
+
     /// Must be called after each change of the text.
     pub(crate) fn breakpoints_follow(&mut self, change: &Change) {
         let now = self.document.state();
@@ -336,9 +345,11 @@ impl<'a> Moves<'a> {
             let has_break = [removed, &edit.insert].iter().any(|text| text.contains(BREAKS));
             has_break && edit.range.start >= place && line_of(moved(edit.range.start, edits, false), self.text) == line
         };
-        let is_replaced = edits.iter().any(|edit| edit.range.contains(&place));
-        let line = if is_replaced || edits.iter().zip(&self.change.removed).any(changes_lines) {
-            self.compared.get_or_init(|| self.compare()).follow(place)?
+        let replaced = edits.iter().zip(&self.change.removed).find(|(edit, _)| edit.range.contains(&place));
+        let line = if replaced.is_some() || edits.iter().zip(&self.change.removed).any(changes_lines) {
+            // An edit inside the line leaves the line where it is, also if it replaces the first letter.
+            let stays = |(edit, removed): (&Edit, &String)| !edit.insert.contains(BREAKS) && !removed.contains(BREAKS);
+            self.compared.get_or_init(|| self.compare()).follow(place, replaced.is_none_or(stays).then_some(line))?
         } else {
             line
         };
@@ -404,8 +415,8 @@ struct Compared {
 }
 
 impl Compared {
-    /// Returns the line where an old place is now.
-    fn follow(&self, place: usize) -> Option<u32> {
+    /// Returns the line where an old place is now. `kept` is the line where the edits have left its letter, unless they replaced it.
+    fn follow(&self, place: usize, kept: Option<u32>) -> Option<u32> {
         let index = line_of(place - self.start, &self.old) as usize;
         let step = self.steps.iter().find(|step| step.old_range().contains(&index))?;
         let same_place = step.new_range().start + index - step.old_range().start;
@@ -418,9 +429,10 @@ impl Compared {
         } else {
             with_text.min_by_key(|line| line.abs_diff(same_place))
         };
-        // Otherwise it was changed itself, if there is still a line in its place.
-        let line = found.or(Some(same_place).filter(|line| step.new_range().contains(line)))?;
-        Some(self.first_line + line as u32)
+        // Otherwise it was changed itself, as when a formatter makes several lines of it, or it is gone.
+        let kept = kept.map(|line| (line - self.first_line) as usize);
+        let same_place = Some(same_place).filter(|line| step.new_range().contains(line));
+        Some(self.first_line + found.or(kept).or(same_place)? as u32)
     }
 }
 

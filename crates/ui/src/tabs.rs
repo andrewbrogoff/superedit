@@ -9,6 +9,7 @@ use crate::keys::{
     self, CloseTab, FilesPanel, GoBack, NextButton, NextTab, PreviousButton, PreviousTab, Resume, StepInto, StepOut,
     StepOver,
 };
+use crate::panel::LEAST_TEXT_HEIGHT;
 use crate::staging::Difference;
 use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
@@ -47,6 +48,7 @@ impl Workspace {
         self.focus_document(window, cx);
         self.tabs_scroll.scroll_to_item(index);
         self.git_changed(cx);
+        self.look_at_compared(cx);
         cx.notify();
     }
 
@@ -85,6 +87,7 @@ impl Render for Workspace {
         self.close_old_popup(window, cx);
         self.close_old_picker(window, cx);
         self.note_front(cx);
+        self.keep_searching(window, cx);
         if !self.debug_panel.is_shown || self.output.is_some() {
             self.end_selecting(cx);
         }
@@ -141,6 +144,12 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::shift_twice))
             .on_action(cx.listener(Self::start_rename))
+            .on_action(cx.listener(Self::reformat))
+            .on_action(cx.listener(Self::find_text))
+            .on_action(cx.listener(Self::replace_text))
+            .on_action(cx.listener(Self::next_match))
+            .on_action(cx.listener(Self::previous_match))
+            .on_action(cx.listener(Self::close_find_from_text))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::debug_panel))
@@ -166,10 +175,10 @@ impl Render for Workspace {
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .overflow_hidden() // In a very low window, what does not fit must not cover the status bar.
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_h_0()
                                     .flex()
                                     .children(self.render_panel(window, cx))
                                     .child(self.render_documents(window, cx)),
@@ -236,12 +245,12 @@ impl Workspace {
                 let back = sign_button("back", "Go back", Some(&GoBack), sign, false, cx).size(px(26.0)).rounded_md();
                 bar.child(back.on_click(cx.listener(|workspace, _, window, cx| workspace.go_back(&GoBack, window, cx))))
             });
-            let place = div().flex_1().min_h_0();
+            let place = div().flex_1().min_h(LEAST_TEXT_HEIGHT);
             let content = match editor {
                 Some(editor) => self.with_popup(place.pt(px(6.0)).child(editor), cx).into_any_element(),
                 None => place.children(difference).into_any_element(),
             };
-            return column.child(bar).child(content);
+            return column.child(bar).children(self.render_find(false, window, cx)).child(content);
         }
         let is_open = self.store.is_some();
         let hint = match (is_open, self.tree.is_shown) {

@@ -419,7 +419,7 @@ fn a_text_that_is_to_replace_the_file_is_not_saved_while_another_place_is_chosen
 /// The question stays while the text goes to another place. Its answer is not about the file there, even if that holds the same text.
 #[test]
 fn an_answer_about_one_file_does_not_count_for_another_one() {
-    for answer in ["Use theirs", "Save mine", "Cancel"] {
+    for answer in ["Compare", "Use theirs", "Save mine", "Cancel"] {
         let (fake, mut screen) = fail_to_save();
         screen.click("button:Save as");
         for name in ["a.txt", "b.txt"] {
@@ -433,6 +433,7 @@ fn an_answer_about_one_file_does_not_count_for_another_one() {
         fake.work(&mut screen);
         assert_eq!(fake.read("b.txt").unwrap(), "theirs", "{answer}");
         assert!(screen.shows("1old").sees("name taken:b.txt"), "{answer}");
+        assert!(!screen.sees("differences"), "{answer}");
     }
 }
 

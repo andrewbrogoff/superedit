@@ -21,6 +21,10 @@ protocol.workspace = true
 serde_json.workspace = true
 text.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+alacritty_terminal = { version = "=0.26.0", default-features = false }
+rustix = { workspace = true, features = ["event", "fs", "termios"] }
+
 [dev-dependencies]
 proptest = "1"
 
@@ -38,3 +42,8 @@ name = "backend-or-fake-server"
 path = "tests/language/program.rs"
 test = false
 doc = false
+
+# Also plays the starter, and counts open files without other tests opening any.
+[[test]]
+name = "terminal"
+harness = false

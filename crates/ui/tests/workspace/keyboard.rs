@@ -11,7 +11,11 @@ use protocol::{
 };
 use text::Point;
 
-const KEYS: [&str; 31] = [
+const KEYS: [&str; 35] = [
+    "ctrl-f",
+    "ctrl-r",
+    "f3",
+    "alt-x",
     "alt-0",
     "ctrl-k",
     "ctrl-enter",
@@ -45,7 +49,10 @@ const KEYS: [&str; 31] = [
     "escape",
 ];
 
-const PLACES: [&str; 28] = [
+const PLACES: [&str; 31] = [
+    "button:Close search",
+    "button:Replace",
+    "button:Replace all",
     "button:Commit",
     "button:Stage all",
     "change:Changes:a.py:M",
@@ -126,7 +133,7 @@ fn step() -> impl Strategy<Value = Step> {
     let file = || prop::sample::select(&["a.py", "b.py"][..]);
     prop_oneof![
         12 => prop::sample::select(&KEYS[..]).prop_map(Step::Press),
-        6 => prop::sample::select(&["ctrl-space", "ctrl-b", "shift-f6", "shift-f6 x enter"][..]).prop_map(Step::Press),
+        6 => prop::sample::select(&["ctrl-space", "ctrl-b", "shift-f6", "shift-f6 x enter", "ctrl-alt-l"][..]).prop_map(Step::Press),
         4 => Just(Step::Press("escape")),
         5 => prop::sample::select(&PLACES[..]).prop_map(Step::Click),
         2 => Just(Step::Scroll),
@@ -157,6 +164,7 @@ fn answer(fake: &Fake, (at, ask): &(Place, LanguageAsk), which: usize) -> Result
             let one = |label: &str| Completion { label: label.into(), detail: None, edits: vec![edit(label)] };
             Response::Completions([vec![one("xx"), one("other")], vec![one("x")], vec![]][which].clone())
         }
+        LanguageAsk::Format { .. } => Response::Edits([vec![edit("new")], vec![], vec![]][which].clone()),
         LanguageAsk::Rename { .. } => {
             let here = FileEdits { path: at.path.clone(), base: Base::Version(at.version), edits: vec![edit("new")] };
             let there = fake.read("b.py").filter(|_| at.path != path("b.py")).map(|text| {

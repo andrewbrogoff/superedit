@@ -13,7 +13,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Editor | One window, one folder, lazy file tree, new file, tabs, mouse and keyboard editing, multiple cursors, clipboard, input methods, atomic save, syntax highlighting |
 | Look and feel | A window and shortcuts that are familiar from other IDEs, three themes of our own, find in the file, go to a file by its name. See [look.md](look.md) |
 | Backend | Second process for files, watching and tools; restart without losing text |
-| Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig. Python also gets the problems that Ruff finds, and nothing else from it |
+| Languages | Diagnostics, completion, go to definition, rename, reformat. Python, JavaScript, Rust, C/C++, Zig. Python also gets the problems that Ruff finds, and is reformatted by it |
 | Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
@@ -125,6 +125,7 @@ impl Buffer {
     pub fn line_count(&self) -> usize;
     pub fn line(&self, index: usize) -> Option<String>;          // without its ending
     pub fn text(&self) -> String;
+    pub fn text_later(&self) -> impl FnOnce() -> String + Send;  // copies it on another thread
     pub fn slice(&self, range: Range<usize>) -> Option<String>;
     pub fn point(&self, offset: usize) -> Option<Point>;
     pub fn offset(&self, point: Point) -> Option<usize>;         // clamps past line end; None inside a surrogate pair
@@ -143,6 +144,17 @@ impl Buffer {
     pub fn cancel(&mut self) -> Option<Change>;      // undo that cannot be redone, for a cancelled composition
     pub fn mark_saved(&mut self, state: u64);        // the state of an older text than the current one leaves the buffer dirty
     pub fn is_dirty(&self) -> bool;                  // by history position, so undoing to the saved state is clean
+}
+
+pub struct Query { pub text: String, pub case: bool, pub words: bool, pub regex: bool }
+impl Pattern {                                       // looks at each line by itself, and is too slow for the interface to wait for
+    pub fn new(query: &Query) -> Result<Self, String>;           // the reason is for the user
+    pub fn find(&self, text: &str, is_wanted: &impl Fn() -> bool) -> impl Iterator<Item = Range<usize>>; // ends early if not
+    /// The edits that replace all matches or only one, and their number. None if the text would get larger than `most`.
+    /// One edit may replace several matches and what is between them, but none of the `kept` places, such as a caret.
+    pub fn replacements(
+        &self, text: &str, only: Option<&Range<usize>>, with: &str, most: usize, kept: &[usize],
+    ) -> Option<(Vec<Edit>, usize)>;
 }
 ```
 
@@ -167,7 +179,7 @@ pub enum Request {
     StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
-pub enum LanguageAsk { Complete, Definition, Rename { name: String } }
+pub enum LanguageAsk { Complete, Definition, Rename { name: String }, Format { tab: u32, spaces: bool } }
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
@@ -313,6 +325,7 @@ impl Repo {
 - **ZLS names no text**, so its report counts for the newest one. After quick typing this can be wrong for a few milliseconds, until the next report.
   Its reports cannot be counted instead: it sends one for each text, but one more when it has built a project whose `build.zig` has a `check` step.
 - **Python has two servers.** `language_servers` in `protocol` lists the servers of each kind of file. All of them get the texts, and only the first one is asked questions.
+  The last one reformats, because ty cannot.
   Ruff runs no other program for this, only its own rules with the user's configuration. A syntax error that both find is shown twice, each with the name of its tool. ty alone is not enough:
   it can be missing, and reports nothing for a file that its configuration leaves out.
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore
@@ -466,6 +479,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Interface | `gpui` and `gpui_platform` =0.3.0, `futures` (already in GPUI's tree) |
 | Text | `ropey` 1.6.1 without default features, plus `cr_lines` and `simd`, so its lines are exactly LSP's |
 | Cursor movement | `unicode-segmentation` 1 |
+| Finding text | `regex` 1 (already in GPUI's tree). It has no expression that takes forever, but the time can grow with the square of the length of a line: `,(.*zzz)?` took 2.9 s on one line of 256 KiB. So it runs off the window's thread, and a search that nobody waits for ends at the next line or match |
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
 | Messages | `serde` 1, `serde_json` 1 |

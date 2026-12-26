@@ -532,6 +532,31 @@ fn a_text_with_a_line_ending_stays_a_single_line() {
     assert!(screen.press("home").type_text("c/").sees("chosen:a b:c"));
 }
 
+#[test]
+fn the_box_and_the_bar_that_finds_take_turns_with_the_keyboard() {
+    let (fake, mut screen) = open(&["a"]);
+    screen.type_text("a").press("enter");
+    fake.work(&mut screen);
+    // Escape ends only the box, and the bar has the keyboard again.
+    screen.press("ctrl-f").type_text("t");
+    for keys in ["ctrl-e", "ctrl-g"] {
+        assert!(screen.press(keys).sees("picker"));
+        assert!(!screen.press("escape").sees("picker") && screen.sees("Find:t"));
+    }
+    press_shift(&mut screen);
+    press_shift(&mut screen);
+    assert!(screen.sees("picker"));
+    screen.press("escape").type_text("w");
+    assert!(screen.sees("Find:tw"));
+    // The bar takes the place of the box.
+    screen.press("ctrl-g").type_text("3").press("ctrl-f");
+    assert!(!screen.sees("picker") && screen.sees("Find:tw"));
+    // The document gets the keyboard, and the bar stays.
+    screen.press("ctrl-g").type_text("3").press("enter").type_text("!").shows("one\ntwo\n!three");
+    assert!(screen.sees("Find:tw"));
+    assert!(!screen.press("escape").sees("find"));
+}
+
 /// The list comes from the backend whenever it has it.
 #[test]
 fn a_new_list_replaces_the_old_one_when_it_is_complete() {
