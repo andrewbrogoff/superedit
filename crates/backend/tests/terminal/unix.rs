@@ -221,7 +221,8 @@ fn slow_reader(root: &Path) {
     }
     assert!(session.output.iter().all(|&byte| byte == 0));
     let mut input = &b"\n"[..];
-    while session.code.is_none() {
+    // The end of the program comes before its last output is read. But macOS keeps a program until then.
+    while !input.is_empty() || session.code.is_none() && cfg!(not(target_os = "macos")) {
         assert!(session.advance(0, &mut input).read.is_none());
     }
     assert!(input.is_empty());
