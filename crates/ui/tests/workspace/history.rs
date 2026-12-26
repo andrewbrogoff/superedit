@@ -715,16 +715,21 @@ fn a_folder_stands_behind_the_name_of_its_file_if_there_is_room() {
     }
     screen.click("button:This file").click("button:Deleted files");
     fake.work(&mut screen);
-    let mut folder_in_line = |name: &String| {
+    // Whether the folder is in the line, and whether the age is.
+    let mut in_line = |name: &String| {
         let inside = path(name).replace(&format!("{FOLDER}{}", std::path::MAIN_SEPARATOR), "");
         let mut part = |part: &str| screen.cx.debug_bounds(format!("{part} of:{inside}").leak());
-        let (name, folder) = (part("name").unwrap(), part("folder"));
-        let folder = folder.filter(|folder| folder.top() < name.bottom())?;
-        assert!(name.right() <= folder.left() && folder.size.width >= gpui::px(40.0), "{name:?} before {folder:?}");
-        Some(folder)
+        let (name, folder, age) = (part("name").unwrap(), part("folder"), part("age"));
+        let [folder, age] = [folder, age].map(|part| part.filter(|part| part.top() < name.bottom()));
+        if let Some(folder) = folder {
+            assert!(name.right() <= folder.left() && folder.size.width >= gpui::px(40.0), "{name:?} before {folder:?}");
+        }
+        (folder.is_some(), age.is_some())
     };
-    let in_line: Vec<bool> = names.iter().map(|name| folder_in_line(name).is_some()).collect();
-    assert!(in_line[0] && !in_line[9], "{in_line:?}");
+    let in_line: Vec<(bool, bool)> = names.iter().map(&mut in_line).collect();
+    assert!(in_line[0] == (true, true) && in_line[9] == (false, false), "{in_line:?}");
+    // Files with the same name differ in their folders, so the age gives way first.
+    assert!(in_line.contains(&(true, false)) && !in_line.contains(&(false, true)), "{in_line:?}");
 }
 
 /// The file is written whatever the user looks at meanwhile, so the answer is told beside the other view, which stays.

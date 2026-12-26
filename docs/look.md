@@ -54,6 +54,8 @@ From top to bottom:
   each with when it went. Enter or two clicks show the last text of one, and "Put back file" writes it to its place, also if it is no text.
   Each line shows the name of the file first, and its folder after it if all of it or a useful part fits there. A dot or two of it
   would say nothing, so then it is left out. The whole path appears when the mouse rests there. The list of changed files does the same.
+  When the file went stands at the right. In a short line it gives way before the folder does, because files with the same name
+  differ only in their folders.
   Nothing is written over: if something has the name by now, a line in the window says so, and the tab keeps the text.
   The file opens when it is back, unless the user went on to something else meanwhile: then nothing moves. A line in the window says
   that it is back. A file comes back for the user alone, with its right to be run, because who else could read it before is not kept.

@@ -648,10 +648,11 @@ impl Workspace {
             None => ("version", when.clone(), format!("Version of {when}")),
         };
         let name = format!("{}:{shown}", if has_keyboard { "keyboard" } else { kind });
-        // A file that is gone shows its name, then its folder, and when it went at the right.
+        // A file that is gone shows its name, then its folder, and when it went at the right. That is the last in the line, so
+        // it gives way first: files with the same name differ in their folders.
         let place = gone.as_ref().map(|inside| {
-            let went = div().flex_none().px_1().text_color(faint).child(when.clone());
-            vec![name_before_folder(inside, cx), went]
+            let went = div().debug_selector(|| format!("age of:{inside}")).flex_none().px_1().text_color(faint);
+            vec![name_before_folder(inside, cx).child(went.child(when.clone()))]
         });
         let age = || vec![div().flex_1().min_w_0().truncate().child(when.clone())];
         let (pressed, clicked) = (key.clone(), key.clone());
