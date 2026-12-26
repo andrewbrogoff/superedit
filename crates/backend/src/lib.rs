@@ -46,7 +46,21 @@ const STOP_LIMIT: Duration = Duration::from_secs(3);
 /// Input that cannot be understood ends the backend in the same way, and gives an error.
 ///
 /// Every message for the interface goes to `output`, which writes it to the pipe. The caller can thus see what passes.
-pub fn run(mut input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()> {
+pub fn run(input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static) -> io::Result<()> {
+    run_with_terminals(
+        input,
+        output,
+        #[cfg(unix)]
+        terminal::Terminals::default(),
+    )
+}
+
+/// Like [`run`], with terminal workers already waiting for registration.
+pub fn run_with_terminals(
+    mut input: impl Read,
+    output: impl FnMut(&ToUi) -> io::Result<()> + Send + 'static,
+    #[cfg(unix)] terminals: terminal::Terminals,
+) -> io::Result<()> {
     let (send, messages) = mpsc::sync_channel(WAITING_MESSAGES);
     let (writer_is_alive, writer_ended) = mpsc::channel::<()>();
     thread::spawn(move || {
@@ -54,7 +68,11 @@ pub fn run(mut input: impl Read, output: impl FnMut(&ToUi) -> io::Result<()> + S
         drop(writer_is_alive);
     });
 
-    let mut dispatcher = Dispatcher::new(send);
+    let mut dispatcher = Dispatcher::new(
+        send,
+        #[cfg(unix)]
+        terminals,
+    );
     let result = loop {
         match frame::read_frame(&mut input) {
             Ok(Some(message)) => dispatcher.handle(message),
@@ -88,6 +106,8 @@ fn write_messages(mut output: impl FnMut(&ToUi) -> io::Result<()>, messages: Rec
 
 /// Gives each message to the thread that does the work. It never waits for one of them.
 struct Dispatcher {
+    #[cfg(unix)]
+    terminals: terminal::Terminals,
     files: Worker,
     saves: Worker,
     git: Worker,
@@ -104,11 +124,13 @@ struct Dispatcher {
 }
 
 impl Dispatcher {
-    fn new(send: SyncSender<ToUi>) -> Self {
+    fn new(send: SyncSender<ToUi>, #[cfg(unix)] terminals: terminal::Terminals) -> Self {
         let (debug, debug_requests) = mpsc::channel();
         let debug_send = send.clone();
         thread::spawn(move || debug::run(debug_requests, debug_send));
         Self {
+            #[cfg(unix)]
+            terminals,
             files: Worker::start(send.clone()),
             saves: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
@@ -127,11 +149,19 @@ impl Dispatcher {
             ToBackend::Sync(snapshot) => self.language.sync(&snapshot),
             ToBackend::Close { path } => self.language.close(&path),
             ToBackend::Request { id, body } => self.request(id, body),
+            #[cfg(unix)]
+            ToBackend::Terminal { id, action } => self.terminals.tell(id, action),
+            #[cfg(windows)]
+            ToBackend::Terminal { .. } => {}
         }
     }
 
     fn request(&mut self, id: u64, body: Request) {
         match body {
+            #[cfg(unix)]
+            Request::Running { terminals } => self.files.run(id, self.terminals.running(terminals)),
+            #[cfg(windows)]
+            Request::Running { .. } => self.files.run(id, || Ok(Response::Running { programs: Vec::new() })),
             Request::OpenFolder { path, trusted } => self.open_folder(id, path, trusted),
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),

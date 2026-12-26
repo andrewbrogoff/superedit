@@ -21,14 +21,12 @@ serde_json.workspace = true
 text.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+nix.workspace = true
 alacritty_terminal = { version = "=0.26.0", default-features = false }
 rustix = { workspace = true, features = ["event", "fs", "termios"] }
 
 [dev-dependencies]
 proptest = "1"
-
-[target.'cfg(unix)'.dev-dependencies]
-nix.workspace = true
 
 # A plain program instead of a list of tests, because it also plays the backend process that it kills.
 [[test]]

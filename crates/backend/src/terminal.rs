@@ -1,9 +1,14 @@
 //! Start a program on a Unix terminal. The starter is this same executable, so it can check its own working
 //! directory and wait for registration before any code from the project runs. The worker reads through `unix`.
 
+mod control;
+mod process;
+mod session;
 mod unix;
 
 pub use alacritty_terminal::event::WindowSize;
+pub use control::{Control, Terminals};
+pub use session::{Session, end_sessions};
 pub use unix::{Activity, Terminal};
 
 use alacritty_terminal::tty;
@@ -78,7 +83,7 @@ pub fn start(
         env: HashMap::from([(CHANGES.into(), serde_json::to_string(&changes)?)]),
         ..Default::default()
     };
-    let terminal = Terminal::open(&options, size)?;
+    let mut terminal = Terminal::open(&options, size)?;
     terminal.ready()?;
     register(terminal.leader())?;
     if root.canonicalize()? != project

@@ -32,6 +32,8 @@ pub fn run() {
         slow_reader(&root);
         full_in_both_directions(&root);
         dropping_does_not_wait(&root);
+        unread_output(&root);
+        suspended_job(&root);
         for _ in 0..50 {
             let mut session = Session::open(&root, "printf done");
             session.finish(&[], 0);
@@ -321,4 +323,40 @@ fn dropping_does_not_wait(root: &Path) {
     // The shell cannot finish until we close the pipe, even after the hangup.
     drop(session);
     drop(release);
+}
+
+/// No reader comes back after Stop. The open-file check also catches a stuck destructor thread.
+fn unread_output(root: &Path) {
+    let mut session = Session::open(root, "trap '' HUP; printf READY%02000d 1; exec /bin/sleep 8");
+    while session.output.is_empty() {
+        session.advance(1, &mut &[][..]);
+    }
+    let pid = Pid::from_raw(session.terminal.leader() as i32).unwrap();
+    drop(session);
+    let start = Instant::now();
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+    while waitid(WaitId::Pid(pid), options).is_ok() {
+        thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+fn suspended_job(root: &Path) {
+    let mut session = Session::open(
+        root,
+        r#"
+        trap 'trap "" HUP; /bin/sleep 8 & echo $! > saved; wait' HUP
+        kill -STOP $$
+    "#,
+    );
+    let pid = Pid::from_raw(session.terminal.leader() as i32).unwrap();
+    waitid(WaitId::Pid(pid), WaitIdOptions::STOPPED).unwrap();
+    let start = Instant::now();
+    assert!(session.terminal.stop().unwrap().is_empty());
+    assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+    // The HUP handler must have run and its new child must have gone too.
+    let late = fs::read_to_string(root.join("saved")).unwrap();
+    let status = Command::new("/bin/ps").args(["-p", late.trim(), "-o", "state="]).output().unwrap();
+    let state = String::from_utf8(status.stdout).unwrap();
+    assert!(state.is_empty() || state.trim().starts_with('Z'), "{state}");
 }

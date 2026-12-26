@@ -78,5 +78,11 @@ path = "fuzz_targets/lsp_reply.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "terminal_process"
+path = "fuzz_targets/terminal_process.rs"
+test = false
+doc = false
+
 # Fuzzing needs special compiler settings, so it stays out of the main workspace.
 [workspace]

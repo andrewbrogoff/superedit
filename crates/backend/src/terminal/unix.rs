@@ -1,12 +1,13 @@
 //! Wait for terminal traffic, worker commands and program exit together. Exit and end of output can come
 //! in either order. Keep the leader unreaped until the owner has finished with the session number.
 
-use super::{READY, WindowSize, wait_until_ready};
+use super::{READY, Session, WindowSize, end_sessions, wait_until_ready};
 use alacritty_terminal::tty::{self, ToWinsize};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::{Errno, retry_on_intr};
 use rustix::process::{Pid, WaitId, WaitIdOptions, WaitIdStatus, waitid};
 use rustix::termios::tcsetwinsize;
+use std::collections::HashMap;
 use std::io::{self, Error, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -15,6 +16,8 @@ use std::thread;
 /// A nonblocking pseudo terminal. Drop after both exit and end of output, or to abandon the session.
 pub struct Terminal {
     device: Option<tty::Pty>,
+    session: Option<Session>,
+    helpers: Option<HashMap<i32, String>>,
     exit: Option<OwnedFd>,
     remaining: PollFlags,
 }
@@ -37,7 +40,13 @@ impl Terminal {
         check_size(size)?;
         let device = tty::new(options, size, 0)?;
         let leader = Pid::from_child(device.child());
-        let mut terminal = Self { device: Some(device), exit: None, remaining: PollFlags::IN.union(PollFlags::OUT) };
+        let mut terminal = Self {
+            device: Some(device),
+            session: None,
+            helpers: None,
+            exit: None,
+            remaining: PollFlags::IN.union(PollFlags::OUT),
+        };
         terminal.exit = Some(watch(leader)?);
         Ok(terminal)
     }
@@ -46,8 +55,28 @@ impl Terminal {
         self.device.as_ref().expect("only taken on drop")
     }
 
-    pub(super) fn ready(&self) -> io::Result<()> {
-        wait_until_ready(self.device().file())
+    pub(super) fn ready(&mut self) -> io::Result<()> {
+        wait_until_ready(self.device().file())?;
+        self.session = Some(Session::record(self.leader(), std::process::id())?);
+        Ok(())
+    }
+
+    /// Programs to name before closing. Until the first input, only the prompt has started anything.
+    pub fn programs(&self) -> io::Result<Vec<String>> {
+        let (Some(session), Some(helpers)) = (&self.session, &self.helpers) else { return Ok(Vec::new()) };
+        Ok(session
+            .members()?
+            .into_iter()
+            .filter(|p| p.number as u32 != self.leader() && helpers.get(&p.number) != Some(&p.start))
+            .map(|p| p.name)
+            .collect())
+    }
+
+    /// End all jobs before reporting that the terminal ended. Keep the device for any last output.
+    pub fn stop(&mut self) -> io::Result<Vec<String>> {
+        let left = end_sessions(self.session.as_slice())?;
+        self.session = None;
+        Ok(left)
     }
 
     pub(super) fn go(&self) -> io::Result<()> {
@@ -102,6 +131,11 @@ impl Terminal {
             }
         }
         if events.contains(PollFlags::OUT) {
+            if self.helpers.is_none()
+                && let Some(session) = &self.session
+            {
+                self.helpers = Some(session.members()?.into_iter().map(|p| (p.number, p.start)).collect());
+            }
             match rustix::io::write(self.device().file(), input) {
                 Ok(count) => activity.written = count,
                 Err(Errno::AGAIN | Errno::INTR) => (),
@@ -133,7 +167,21 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         // The library sends HUP and waits for the child, which may still be running.
         let device = self.device.take();
-        thread::spawn(move || drop(device));
+        let session = self.session.take();
+        thread::spawn(move || {
+            let _ = end_sessions(session.as_slice());
+            #[cfg(target_os = "macos")]
+            if let Some(device) = &device {
+                // macOS may hold the last close of the slave until the master takes the pending output.
+                // A detached job might keep writing, so only take what fits in the terminal's queue.
+                for _ in 0..128 {
+                    if !matches!(rustix::io::read(device.file(), &mut [0; 8192]), Ok(1..)) {
+                        break;
+                    }
+                }
+            }
+            drop(device);
+        });
     }
 }
 

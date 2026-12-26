@@ -69,7 +69,7 @@ If it is the backend:
 2. `read_messages` in [`connection`](../crates/app/src/connection.rs) reaches the end, so the interface's messages end. The interface can start a new backend at once.
    If something keeps it from the end, `Guard` still notices, because it asks the system four times a second whether the backend is alive.
 3. `Guard` kills the group of the debugged program at once, if there is one, and that of a commit. Both processes learn their numbers from the news that passes
-   through them, in `Groups::note`. The other tools get two seconds. Then `Guard` kills what is left of the backend's own group.
+   through them, in `Groups::note`. The same list holds whole terminal sessions, described below. The other tools get two seconds. Then `Guard` kills what is left of the backend's own group.
 4. If the user closes the window during that time, `main` waits for it in `finish_cleanup`.
 5. On Windows, `Guard` ends the whole job at once.
 
@@ -451,11 +451,20 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
 
 1. `start` checks that the folder is inside the project and holds it open. The child enters it, checks its name and
    file number, turns off echo and says it is ready. The worker gives the session number to `register`.
-2. Only after registration may the child go on. It restores the terminal settings and checks the folder again.
+2. [`Control::register`](../crates/backend/src/terminal/control.rs) sends `TerminalSession`. Both processes check that
+   the starter is a child of this backend and leads its own session. They keep its start time and, on Linux, a handle
+   to the process. The interface's reading thread sends `Registered` before handing the message to the window.
+3. Only after registration may the child go on. It restores the terminal settings and checks the folder again.
    It then becomes the shell or another program, keeping its process number. The arguments stay separate.
-3. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
-   the program. Even after the program ends, the worker keeps reading until the terminal has given up its last byte.
-   The system keeps the process number reserved until the worker lets go of the terminal.
+4. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
+   the program. It can still read the last output after exit. The system keeps the process number reserved until
+   the worker lets go of the terminal. Before writing the first key it remembers the numbers and start times of the
+   prompt's helpers. `Running` skips those and the shell. A helper started later counts as a running program.
+5. On Stop or shell exit, [`end_sessions`](../crates/backend/src/terminal/session.rs) finds all jobs in the session,
+   even those in other groups. It sends HUP and CONT so a suspended editor can save. After a second it kills what
+   remains, looks again for new children and reports any survivors by name. `TerminalEnded` removes the record.
+   If either process dies first, the other does this for all recorded sessions together. A program that starts a
+   session of its own with `setsid` stays alive.
 
 ## Saving a file
 
