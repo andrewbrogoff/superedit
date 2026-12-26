@@ -97,7 +97,7 @@ impl Server {
         self.stop();
     }
 
-    fn handle(&mut self, news: News) {
+    fn handle(&mut self, mut news: News) {
         let was_opened = news.folder.is_some();
         if let Some((folder, trusted, agent)) = news.folder {
             self.agent = agent;
@@ -117,6 +117,23 @@ impl Server {
                 self.stop();
             }
         }
+        // An agent often edits an import and asks about its user before the watcher catches up.
+        if self.agent
+            && !news.texts.is_empty()
+            && let (Some(files), Some(folder)) = (&self.files, &self.folder)
+        {
+            match files.look(folder, true) {
+                Ok(changes) => news.changed.extend(changes),
+                Err(last_error) => {
+                    self.stop();
+                    self.files = None;
+                    self.documents.clear();
+                    let state = ToolState::Stopped { last_error };
+                    self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));
+                    return;
+                }
+            }
+        }
         // A server keeps the environment that it was started with. For another one it takes another server.
         if !news.changed.is_empty()
             && let Some(running) = &self.running
@@ -133,9 +150,13 @@ impl Server {
         };
         if let Some(Running { client, .. }) = &self.running {
             news.closed.iter().for_each(|path| client.close(path));
+            // An agent needs imports before the question. A window announces its own save before the disk change.
+            if self.agent && !changed.is_empty() {
+                client.changed_on_disk(&changed);
+            }
             news.texts.values().for_each(|snapshot| client.sync(snapshot));
             news.saved.iter().for_each(|path| client.saved(path));
-            if !changed.is_empty() {
+            if !self.agent && !changed.is_empty() {
                 client.changed_on_disk(&changed);
             }
         }
@@ -188,7 +209,10 @@ impl Server {
         }
         // Before a new server starts, because clangd and ZLS do not listen to what we would tell them later.
         let changed = match (&mut self.files, &self.folder) {
-            (Some(files), Some(folder)) => Arc::make_mut(files).look(folder),
+            (Some(files), Some(folder)) => {
+                let paths = files.look(folder, false).expect("only agents have a limit");
+                Arc::make_mut(files).update(&paths)
+            }
             _ => Vec::new(),
         };
         self.start_if_needed();
@@ -274,7 +298,7 @@ impl Server {
         self.show_environment_warning(warning);
         // Before the server reads them, or a file that goes away in between would never be missed.
         if self.files.is_none() {
-            self.files = Some(Arc::new(KnownFiles::list(folder, self.agent)?));
+            self.files = Some(Arc::new(KnownFiles::list(folder, self.agent).map_err(Failure::Failed)?));
         }
         // Only now, because a large folder takes a while.
         if self.inbox.wants_another_start() {

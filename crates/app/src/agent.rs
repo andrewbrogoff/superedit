@@ -14,9 +14,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 use ui::{Link, chosen_environments, is_trusted};
 
+/// Notice revoked trust promptly without reading the settings on every server message.
 pub const RECHECK: Duration = Duration::from_secs(2);
+/// Keep servers warm across a short break, but return the slot if the host forgets to disconnect.
 const IDLE: Duration = Duration::from_secs(600);
 
+/// One connection to the host, bound to the folder it opened even if something replaces it.
 pub struct Agent<'a> {
     folder: &'a Path,
     state: &'a Path,
@@ -25,6 +28,9 @@ pub struct Agent<'a> {
     backend: Option<Backend>,
 }
 
+/// Leave time for a cold project to load and still reply before a host with a one-minute timeout gives up.
+const PATIENCE: Duration = Duration::from_secs(30);
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Problems {
@@ -32,13 +38,19 @@ pub struct Problems {
     cursor: Option<String>,
 }
 
+/// The agent keeps one slot for all its language servers, across calls.
 struct Backend {
     chosen: Vec<(String, String)>,
     next: u64,
+    /// Keep just the path and stamp of the document that a slow server is still checking.
     open: Option<(String, Stamp)>,
+    /// The number of the read that supplied this text. A late report cannot match a later check.
     version: u64,
+    /// Each expected server gives either the problems of this version or the reason it could not check.
     reports: BTreeMap<String, Result<Vec<Diagnostic>, String>>,
+    /// Trouble with the watcher or an environment can affect several calls.
     warnings: BTreeMap<String, String>,
+    /// Only the last report can be continued. Another check may have different results for the same text.
     more: Option<Pages>,
     link: Link,
     _slot: File,
@@ -75,7 +87,7 @@ impl<'a> Agent<'a> {
             self.backend = None;
         }
         if let Some(backend) = &mut self.backend {
-            // Sustained file changes must still leave time to check trust and take calls.
+            // Drain up to four full queues of 16, then check for calls even if file changes keep coming.
             for _ in 0..64 {
                 let Ok(message) = backend.link.receive.try_recv() else { break };
                 backend.note(message);
@@ -135,9 +147,15 @@ impl<'a> Agent<'a> {
             }
             Ok(())
         };
-        let result = backend.problems(folder, path, arguments, &mut keep)?;
-        self.backend = Some(backend);
-        Ok(result)
+        let result = backend.problems(folder, path, arguments, &mut keep);
+        // A refused file must not cost the next call all the time it took to load the project.
+        if backend.version != 0 && wanted() && !backend.link.outbox.is_closed() {
+            if result.is_err() {
+                backend.close();
+            }
+            self.backend = Some(backend);
+        }
+        result
     }
 }
 
@@ -167,22 +185,16 @@ type Keep<'a> = &'a mut dyn FnMut() -> Result<(), String>;
 
 impl Backend {
     fn problems(&mut self, folder: &str, path: String, arguments: &Problems, keep: Keep) -> Result<String, String> {
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + PATIENCE;
         let (mut text, mut stamp) = self.read(&path, keep)?;
         let cursor = arguments.cursor.as_deref();
-        if let Some(cursor) = cursor
-            && let Some(pages) = &mut self.more
+        if let Some(pages) = self.more.take()
             && pages.path == path
             && pages.stamp == stamp
-            && pages.cursor() == cursor
+            && cursor == Some(pages.cursor().as_str())
         {
-            let page = pages.take();
-            if pages.offset == pages.answer.len() {
-                self.more = None;
-            }
-            return Ok(page);
+            return Ok(self.page(pages));
         }
-        self.more = None;
         for _ in 0..2 {
             if self.open.as_ref().is_none_or(|(old, saved)| old != &path || *saved != stamp) {
                 self.close();
@@ -192,27 +204,44 @@ impl Backend {
                 keep()?;
                 self.link.outbox.push(ToBackend::Sync(snapshot));
             }
-            let tools = language_servers(&path);
-            let ready = |backend: &Self| tools.iter().all(|tool| backend.reports.contains_key(*tool));
-            while !ready(self) && Instant::now() < until {
-                self.receive(keep)?;
-            }
+            self.wait_for_reports(&path, until, keep)?;
             let (now, saved) = self.read(&path, keep)?;
             if saved == stamp {
-                let answer = self.summary(folder, &arguments.file, stamp, cursor.is_some());
-                if ready(self) {
+                let answer = self.summary(folder, &arguments.file, cursor.is_some());
+                if self.ready(&path) {
                     self.close();
                 }
-                let mut pages = Pages { path, stamp, answer, offset: 0 };
-                let page = pages.take();
-                if pages.offset < pages.answer.len() {
-                    self.more = Some(pages);
+                if answer.len() <= PAGE_BYTES {
+                    return Ok(answer);
                 }
-                return Ok(page);
+                let report = Stamp::of(answer.as_bytes());
+                return Ok(self.page(Pages { path, stamp, report, answer, offset: 0 }));
             }
             (text, stamp) = (now, saved);
         }
         Err("The file changed twice during the check. Ask again after saving.".into())
+    }
+
+    fn ready(&self, path: &str) -> bool {
+        language_servers(path).iter().all(|tool| self.reports.contains_key(*tool))
+    }
+
+    fn wait_for_reports(&mut self, path: &str, until: Instant, keep: Keep) -> Result<(), String> {
+        while !self.ready(path) && Instant::now() < until {
+            self.receive(keep)?;
+        }
+        Ok(())
+    }
+
+    fn page(&mut self, mut pages: Pages) -> String {
+        let end = pages.answer.floor_char_boundary(pages.offset + PAGE_BYTES);
+        let mut part = pages.answer[pages.offset..end].to_owned();
+        if end < pages.answer.len() {
+            pages.offset = end;
+            write!(part, "\nMore. Repeat with cursor {}", pages.cursor()).unwrap();
+            self.more = Some(pages);
+        }
+        part
     }
 
     fn close(&mut self) {
@@ -226,17 +255,21 @@ impl Backend {
         self.next += 1;
         let body = Request::ReadSource { path: path.into() };
         self.link.outbox.push(ToBackend::Request { id: self.next, body });
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + PATIENCE;
         while Instant::now() < until {
             if let Some(result) = self.receive(keep)? {
                 return match result {
                     Ok(Response::File { text, stamp }) => Ok((text, stamp)),
                     Ok(Response::Start { .. }) => Err("Choose a file of at most 8 MiB.".into()),
                     Err(Failure::Unsupported(reason) | Failure::Failed(reason)) => Err(reason),
-                    _ => Err("The working copy changed. Check the folder and ask again.".into()),
+                    _ => {
+                        self.link.outbox.close();
+                        Err("The working copy changed. Check the folder and ask again.".into())
+                    }
                 };
             }
         }
+        self.link.outbox.close();
         Err("Checking the saved file took too long. Check the disk and Git, then ask again.".into())
     }
 
@@ -259,7 +292,12 @@ impl Backend {
                 self.reports.insert(tool, Ok(items));
             }
             Event::Unchecked { tool, path, version } if here(&path) && version == self.version => {
-                self.reports.insert(tool, Err("no report for this version. Check the file in superedit.".into()));
+                let reason = if tool == "zls" {
+                    "ZLS did not identify the text it checked. Check the saved file with Zig."
+                } else {
+                    "No report for this version. Check the file in superedit."
+                };
+                self.reports.insert(tool, Err(reason.into()));
             }
             Event::Tool { name, state } => {
                 let reason = match &state {
@@ -282,13 +320,13 @@ impl Backend {
         }
     }
 
-    fn summary(&self, folder: &str, file: &str, stamp: Stamp, restart: bool) -> String {
+    fn summary(&self, folder: &str, file: &str, restart: bool) -> String {
         let mut answer = String::new();
         if restart {
             answer.push_str("The previous page expired or the file changed. Starting again.\n");
         }
-        writeln!(answer, "Saved {file} in {folder} (FNV-1a 64 {stamp:016x}).").unwrap();
-        answer.push_str("0 lines omitted. Excludes unsaved edits, builds and unversioned reports.\n");
+        writeln!(answer, "Saved {file} in {folder}.").unwrap();
+        answer.push_str("Excludes unsaved edits and unversioned reports.\n");
         for (name, reason) in &self.warnings {
             if name == "file watcher"
                 || language_servers(file).contains(&if name == "Rust" { "rust-analyzer" } else { "zls" })
@@ -300,7 +338,13 @@ impl Backend {
             match self.reports.get(tool) {
                 None => writeln!(answer, "{tool} unchecked. Still loading, ask again.").unwrap(),
                 Some(Err(reason)) => writeln!(answer, "{tool} unchecked. {reason}").unwrap(),
-                Some(Ok(items)) if items.is_empty() => writeln!(answer, "{tool} reports no problems.").unwrap(),
+                Some(Ok(items)) if items.is_empty() => match tool {
+                    "rust-analyzer" => write!(answer, "{tool} returned an empty list. ").unwrap(),
+                    "clangd" | "zls" => {
+                        writeln!(answer, "{tool} reports no problems so far, but more may follow.").unwrap()
+                    }
+                    _ => writeln!(answer, "{tool} reports no problems.").unwrap(),
+                },
                 Some(Ok(items)) => {
                     writeln!(answer, "{tool} (line and UTF-16 column from 1, end excluded)").unwrap();
                     for item in items {
@@ -322,12 +366,20 @@ impl Backend {
                 }
             }
         }
-        answer.pop();
+        if language_servers(file) == ["rust-analyzer"] {
+            answer.push_str("This excludes compiler errors without a version, so run `cargo check`.");
+        } else {
+            answer.pop();
+        }
         answer
     }
 }
 
+// Even if JSON uses six bytes per character, there is room for the envelope, id and cursor.
+const PAGE_BYTES: usize = 32 << 10;
+
 struct Pages {
+    report: Stamp,
     path: String,
     stamp: Stamp,
     answer: String,
@@ -336,17 +388,6 @@ struct Pages {
 
 impl Pages {
     fn cursor(&self) -> String {
-        format!("{:016x}-{}", self.stamp, self.offset)
-    }
-
-    fn take(&mut self) -> String {
-        // Even if JSON uses six bytes for each character, there is room for the envelope, id and cursor.
-        let end = self.answer.floor_char_boundary(self.offset + (32 << 10));
-        let mut part = self.answer[self.offset..end].to_owned();
-        self.offset = end;
-        if end < self.answer.len() {
-            write!(part, "\nMore. Repeat with cursor {}", self.cursor()).unwrap();
-        }
-        part
+        format!("{:016x}-{}", self.report, self.offset)
     }
 }

@@ -17,7 +17,8 @@ impl Copy {
         let file = Path::new(path);
         let refused = || {
             Failure::Unsupported(
-                "Choose a regular source file in this folder, without links or another working copy.".into(),
+                "Choose a regular source file that exists in this folder, without links or another working copy."
+                    .into(),
             )
         };
         check(root, file).map_err(|_| refused())?;
@@ -34,7 +35,9 @@ impl Copy {
             None => {
                 // Even outside Git, honour .gitignore as the file picker does.
                 if ignored(root, file).map_err(|_| refused())? {
-                    return Err(Failure::Unsupported("Git ignores this file. Choose another file.".into()));
+                    return Err(Failure::Unsupported(
+                        "This file matches a Git ignore rule. Choose another file.".into(),
+                    ));
                 }
                 None
             }

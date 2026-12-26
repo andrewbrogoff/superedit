@@ -117,7 +117,7 @@ impl Repo {
         command.args(["check-ignore", "--no-index", "-q", "--"]).arg(relative);
         match command.output().map_err(not_started)?.status.code() {
             Some(1) => Ok([self.root.clone(), self.git_folder()?]),
-            Some(0) => Err(Failure::Unsupported("Git ignores this file. Choose another file.".into())),
+            Some(0) => Err(Failure::Unsupported("This file matches a Git ignore rule. Choose another file.".into())),
             _ => Err(Failure::Failed("Cannot check Git's ignore rules. Check the working copy.".into())),
         }
     }

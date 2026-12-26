@@ -193,7 +193,8 @@ fn tools() -> Value {
     }, {
         "name": "problems",
         "description": "Reports language server problems in one saved source file relative to this folder. \
-            Unsaved edits are excluded. For more, repeat with the returned cursor.",
+            Excludes unsaved edits and reports without a version, including Zig with ZLS 0.17.1. \
+            For Rust compiler errors, run cargo check. For more, repeat with the returned cursor.",
         "inputSchema": { "type": "object", "required": ["file"], "additionalProperties": false,
             "properties": { "file": {"type": "string"}, "cursor": {"type": "string"} } },
         "annotations": { "readOnlyHint": true },

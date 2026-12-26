@@ -53,13 +53,14 @@ impl Project {
         let no_backend = || Err(io::Error::other("not needed"));
         let mut screen = Screen::open(no_backend, &self.state(), self.folder.to_str().unwrap());
         screen.click("button:Trust");
-        screen.kill();
-        // The window does not wait for a slow disk for ever, but the answer is written all the same.
+        // Let the window handle the answer before closing it, even if the disk is busy.
         let start = Instant::now();
-        while !self.answers().exists() {
+        while !ui::is_trusted(&self.state(), &self.folder) {
+            screen.wait(0);
             assert!(start.elapsed() < LIMIT, "the answer was not written");
             thread::sleep(Duration::from_millis(10));
         }
+        screen.kill();
     }
 
     fn superedit(&self) -> Command {

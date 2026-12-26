@@ -1,7 +1,7 @@
 //! A real agent connection, with real language servers or one whose replies the test controls.
 
 use super::*;
-use protocol::{Stamp, content_length};
+use protocol::content_length;
 use std::net::{TcpListener, TcpStream};
 
 impl Project {
@@ -44,7 +44,13 @@ impl Project {
 
 impl Agent {
     fn problems(&mut self, file: &str) -> String {
-        self.page(json!({"file":file}))
+        let start = Instant::now();
+        loop {
+            let answer = self.page(json!({"file":file}));
+            if !answer.contains("Still loading, ask again") || start.elapsed() >= LIMIT {
+                return answer;
+            }
+        }
     }
 
     fn page(&mut self, arguments: Value) -> String {
@@ -116,7 +122,7 @@ fn nothing_about_a_file_before_trust_or_outside_the_copy() {
         let answer = agent.problems(file);
         assert!(answer.contains("Choose a regular"), "{file}: {answer}");
     }
-    assert!(agent.problems("sub/private.js").contains("Git ignores"));
+    assert!(agent.problems("sub/private.js").contains("matches a Git ignore rule"));
     project.write("bad.js", [0xff]);
     assert!(agent.problems("bad.js").contains("UTF-8"));
     assert!(agent.problems("./ok.js").contains("missing-server"));
@@ -137,7 +143,7 @@ fn nothing_about_a_file_before_trust_or_outside_the_copy() {
     project.write("sub/nested.js", "");
     let mut agent = Agent::start(project.superedit().env("GIT_CEILING_DIRECTORIES", &project.home));
     for ignored in ["sub/private.js", "sub/nested.js"] {
-        assert!(agent.problems(ignored).contains("Git ignores"));
+        assert!(agent.problems(ignored).contains("matches a Git ignore rule"));
     }
     assert!(agent.problems("ok.js").contains("missing-server"));
     assert!(agent.end().is_empty());
@@ -206,10 +212,11 @@ struct Server(BufReader<TcpStream>);
 impl Server {
     fn start(project: &Project) -> (Agent, Self) {
         const FORWARD: &str = r#"
-import socket, sys, threading
+import os, socket, sys, threading
 connection = socket.create_connection(('127.0.0.1', int(sys.argv[1])))
 def send():
-    while data := sys.stdin.buffer.read1():
+    # A buffered read holds a lock that Python needs when the test disconnects.
+    while data := os.read(sys.stdin.fileno(), 65536):
         connection.sendall(data)
 threading.Thread(target=send, daemon=True).start()
 while data := connection.recv(65536):
@@ -287,9 +294,8 @@ fn a_changed_file_is_checked_again_once_and_long_messages_continue_without_loss(
     server.report(&saved, &long);
     let answer = agent.next();
     assert_eq!(answer["id"], 1);
-    let stamp = Stamp::of(b"saved\r\n");
     let text = answer["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains(&format!("{stamp:016x}")));
+    assert!(!text.contains("stamp"));
     let (start, cursor) = text.split_once("\nMore. Repeat with cursor ").unwrap();
     for id in (2..=10).filter(|id| *id != 5) {
         assert_eq!(agent.next()["id"], id);
@@ -335,8 +341,9 @@ fn loading_goes_on_after_the_first_call_and_unversioned_reports_are_unchecked() 
     server.report(&document, "unconfirmed");
     let answer = agent.next().to_string();
     assert!(answer.contains("unchecked") && !answer.contains("unconfirmed"), "{answer}");
-    drop(server);
     agent.check(3);
+    server.until("textDocument/didOpen");
+    drop(server);
     assert!(agent.next().to_string().contains("stopped"));
     assert!(agent.end().is_empty());
 }
@@ -361,7 +368,9 @@ fn revocation_cancellation_and_a_killed_agent_end_a_stuck_server() {
         match ending {
             "revoked" => {
                 fs::remove_file(project.answers()).unwrap();
-                assert_eq!(agent.next(), tool_answer(1, NOT_TRUSTED, true));
+                // A final trust check after the 30 second timeout would give the same answer too late.
+                let answer = agent.answers.recv_timeout(Duration::from_secs(15)).unwrap();
+                assert_eq!(answer, tool_answer(1, NOT_TRUSTED, true));
             }
             "cancelled" => {
                 agent.cancel(1);
@@ -375,4 +384,114 @@ fn revocation_cancellation_and_a_killed_agent_end_a_stuck_server() {
         }
         server.gone();
     }
+}
+
+#[test]
+fn the_first_call_after_an_import_changes_sees_the_new_type() {
+    let project = Project::trusted("imports");
+    project.write("a.py", "from lib import get\n\nx: str = get()\n");
+    project.write("lib.py", "def get() -> str: return 'yes'\n");
+    let mut agent = project.agent();
+    assert!(agent.problems("a.py").contains("ty reports no problems"));
+    project.write("lib.py", "def get() -> int: return 42\n");
+    let answer = agent.problems("a.py");
+    assert!(answer.contains("invalid-assignment"), "{answer}");
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn a_rust_answer_explains_which_errors_are_missing() {
+    let project = Project::trusted("compiler");
+    project.write("Cargo.toml", "[package]\nname = \"x\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n");
+    project.write("src/lib.rs", "pub fn broken() -> u32 { missing_name }\n");
+    let mut agent = project.agent();
+    let answer = agent.problems("src/lib.rs");
+    let last = answer.lines().last().unwrap();
+    assert!(last.contains("compiler errors") && last.ends_with("run `cargo check`."), "{answer}");
+    if !answer.contains("missing_name") {
+        assert!(last.contains("rust-analyzer returned an empty list"), "{answer}");
+    }
+    assert!(!answer.contains("0 lines omitted"));
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn an_empty_push_does_not_mean_the_server_is_done() {
+    let project = Project::trusted("push");
+    project.write("a.c", "int x = 0;\n");
+    let mut agent = project.agent();
+    let answer = agent.problems("a.c");
+    assert!(answer.lines().any(|line| line.contains("clangd") && line.contains("more may follow")), "{answer}");
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn a_versioned_push_counts_beside_an_empty_pull_only_for_its_own_text() {
+    let project = Project::trusted("mixed");
+    let (mut agent, mut server) = Server::start(&project);
+    let init = server.until("initialize");
+    server.send(json!({"id":init["id"], "result":{"capabilities":{"diagnosticProvider":{}}}}));
+    for id in 1..=2 {
+        if id == 2 {
+            agent.check(id);
+        }
+        let mut document = server.until("textDocument/didOpen")["params"]["textDocument"].take();
+        let pull = server.until("textDocument/diagnostic");
+        if id == 1 {
+            server.report(&document, "for this version");
+        }
+        document["version"] = json!(0);
+        server.report(&document, "stale");
+        document["version"] = Value::Null;
+        server.report(&document, "unversioned");
+        server.send(json!({"id":pull["id"],"result":{"kind":"full","items":[]}}));
+        let answer = agent.next().to_string();
+        assert_eq!(answer.contains("for this version"), id == 1, "{answer}");
+        assert!(!answer.contains("stale") && !answer.contains("compiler (no rule): unversioned"), "{answer}");
+        assert_eq!(answer.contains("tsc reports no problems"), id == 2, "{answer}");
+    }
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn the_same_file_can_have_two_different_reports() {
+    let project = Project::trusted("cursors");
+    let (mut agent, mut server) = Server::start(&project);
+    let first = server.open();
+    server.report(&first, &"a".repeat(35000));
+    let answer = agent.next();
+    let (_, cursor) = answer["result"]["content"][0]["text"].as_str().unwrap().split_once("cursor ").unwrap();
+    agent.check(2);
+    let second = server.until("textDocument/didOpen")["params"]["textDocument"].take();
+    server.report(&second, &"b".repeat(35000));
+    let next = agent.next();
+    let (_, other) = next["result"]["content"][0]["text"].as_str().unwrap().split_once("cursor ").unwrap();
+    assert_ne!(cursor, other);
+    agent.send(
+        json!({"method":"tools/call","id":3,"params":{"name":"problems","arguments":{"file":"a.js","cursor":cursor}}}),
+    );
+    let again = server.until("textDocument/didOpen")["params"]["textDocument"].take();
+    server.report(&again, "third report");
+    let answer = agent.next().to_string();
+    assert!(answer.contains("Starting again") && answer.contains("third report"), "{answer}");
+    assert!(agent.end().is_empty());
+}
+
+#[test]
+fn refusing_a_file_does_not_lose_the_running_server() {
+    let project = Project::trusted("warm");
+    project.write("tracked.js", "");
+    project.git(&["add", "tracked.js"]);
+    project.write(".gitignore", "tracked.js\n");
+    let (mut agent, mut server) = Server::start(&project);
+    let first = server.open();
+    server.report(&first, "before refusal");
+    assert!(agent.next().to_string().contains("before refusal"));
+    assert!(agent.problems("missing.js").contains("exist"));
+    assert!(agent.problems("tracked.js").contains("matches a Git ignore rule"));
+    agent.check(2);
+    let second = server.until("textDocument/didOpen")["params"]["textDocument"].take();
+    server.report(&second, "still here");
+    assert!(agent.next().to_string().contains("still here"));
+    assert!(agent.end().is_empty());
 }

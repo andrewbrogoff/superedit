@@ -127,9 +127,13 @@ Diagnostics can quote source text, including secrets, and the host may send them
 3. `connect_for` starts a private backend with the window's environment choices and no local history.
    [`ReadSource`](../crates/backend/src/agent.rs) checks the relative path, the working copy and Git's ignore rules.
    It accepts whole UTF-8 sources up to 8 MiB. The agent sends that saved text as a `Sync` and waits for each language server.
-   A report without a known version cannot give a clean bill of health. A separate build report is left out.
-4. The backend reads the file again. A different stamp gets one retry. Large answers continue with a cursor,
-   which starts over if the file changed. After 30 seconds a slow check stays open for the next call.
+   Before passing it on, [`Server`](../crates/backend/src/language/server.rs) checks the folder for changes the watcher
+   has yet to report, including edits to imports. A server's own reports join the ones requested only for this version.
+   Rust compiler errors often arrive later without a version, so the answer advises running `cargo check`.
+   ZLS 0.17.1 gives no version at all, so Zig is reported as unchecked.
+4. The backend reads the file again. A different stamp gets one retry. A refused file leaves the servers running.
+   Large answers continue with a cursor tied to the whole report. A changed file or a replaced report starts a new check.
+   After 30 seconds a slow check stays open for the next call.
    The backend closes the document when done or switching files.
 5. After ten minutes without a tool call, loss of trust, replacement of the folder or the end of input,
    `finish_cleanup` stops the backend and its tools before the lock is released.

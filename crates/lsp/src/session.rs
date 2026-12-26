@@ -369,7 +369,10 @@ impl Session {
                 }
                 !is_over
             });
-            if Path::new(path).exists() {
+            if self.agent {
+                // A later check of this path gets its own pushes, even when the file has not changed.
+                self.problems.remove(&address);
+            } else if Path::new(path).exists() {
                 self.change_problems(&address, |problems| problems.asked.clear());
             } else {
                 self.forget_problems(&address);
@@ -495,12 +498,11 @@ impl Session {
             if let Some(address) = address {
                 if self.agent {
                     let Some(document) = self.documents.get(&address) else { return Ok(()) };
-                    // A push beside a pull can be about a different build. Only the pull answers our question.
-                    if self.reports_when_asked {
-                        return Ok(());
-                    }
-                    if published.version.is_none() {
-                        self.unchecked(document);
+                    // A build may finish long after its text has changed. Only join pushes for this exact version.
+                    if published.version != Some(document.number) {
+                        if !self.reports_when_asked && published.version.is_none() {
+                            self.unchecked(document);
+                        }
                         return Ok(());
                     }
                 }
@@ -522,7 +524,7 @@ impl Session {
                     return Ok(());
                 }
                 // A server that is asked sends only what an outside tool found in the saved text.
-                let is_about_saved_text = self.reports_when_asked && !found.is_empty();
+                let is_about_saved_text = !self.agent && self.reports_when_asked && !found.is_empty();
                 let saved_text = is_about_saved_text.then(|| saved_text(&address)).flatten();
                 self.change_problems(&address, |problems| (problems.sent, problems.saved_text) = (found, saved_text));
             }
