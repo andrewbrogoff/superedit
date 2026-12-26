@@ -6,7 +6,7 @@
 
 use crate::button::sign_button;
 use crate::debugger::{DebugAsk, Started, State};
-use crate::document::name_of;
+use crate::document::{Document, name_of};
 use crate::editor::{Editor, LastEdit};
 use crate::highlight::Language;
 use crate::icon::{START, STOP, icon};
@@ -159,7 +159,11 @@ impl Workspace {
             return;
         }
         let documents = || self.editors.iter().map(|editor| &editor.read(cx).document);
-        if let Some(document) = documents().find(|document| document.conflict().is_some()) {
+        // While the user chooses another place for a text, it is not saved, and the program would run the old one.
+        let is_kept_back = |document: &&Document| {
+            document.conflict().is_some() || document.path().is_some() && document.choosing_place
+        };
+        if let Some(document) = documents().find(is_kept_back) {
             let name = name_of(document.path()).to_owned();
             return self.give_up_starting(&name, cx);
         }

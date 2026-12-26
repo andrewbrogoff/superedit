@@ -445,6 +445,7 @@ fn a_window_takes_away_only_its_own_message() {
     first.press("ctrl-k").type_text("first");
     wait_for_file(&state_dir.join("commit-messages.json"), "first"); // Whoever writes last has the place.
     second.press("ctrl-k").type_text("second");
+    wait_for_file(&state_dir.join("commit-messages.json"), "second");
     second.kill();
     first.press("ctrl-enter");
     fake.settle(&mut first);
@@ -455,6 +456,7 @@ fn a_window_takes_away_only_its_own_message() {
     message(second.press("alt-0"), "second");
     // It came from there, so it is this window's own now.
     second.press("ctrl-k ctrl-a backspace");
+    wait_for_file(&state_dir.join("commit-messages.json"), "{}");
     second.kill();
     message(other.open(&state_dir).press("alt-0"), "");
 }
@@ -474,6 +476,7 @@ fn a_message_that_could_not_be_kept_does_not_leave_an_old_one_behind() {
     screen.wait_until_sees("button:Dismiss", true);
     fs::remove_dir(&in_the_way).unwrap();
     screen.press("ctrl-a backspace");
+    wait_for_file(&state_dir.join("commit-messages.json"), "{}");
     screen.kill();
     message(fake.open(&state_dir).press("alt-0"), "");
 }
@@ -665,6 +668,7 @@ fn the_message_is_there_after_the_panel_the_window_or_the_program_was_closed() {
     let mut screen = fake.open(&state_dir);
     screen.press("ctrl-k").type_text("half a mess").press("shift-escape alt-0 alt-0 alt-1 ctrl-k").type_text("age");
     message(&mut screen, "half a message");
+    wait_for_file(&state_dir.join("commit-messages.json"), "half a message");
     screen.kill();
     let mut other = Screen::open(fake.connect(), &state_dir, &path("folder"));
     other.click("button:Trust").press("ctrl-k");
@@ -678,6 +682,7 @@ fn the_message_is_there_after_the_panel_the_window_or_the_program_was_closed() {
     screen.press("ctrl-k ctrl-end").type_text("!").press("ctrl-enter");
     fake.settle(&mut screen);
     assert_eq!(commits(&fake), ["half a message!"]);
+    wait_for_file(&state_dir.join("commit-messages.json"), "{}");
     screen.kill();
     message(fake.open(&state_dir).press("alt-0"), "");
 }

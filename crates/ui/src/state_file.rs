@@ -1,7 +1,8 @@
 //! Small files in the state folder, which keep what the user answered or chose. What is missing or damaged counts as never written.
 //!
-//! The window never waits for the disk: [`StateWriter`] has a thread that writes, one thing after the other. [`change`] writes a whole
-//! new file beside the old one, and then gives it the old one's name. So a crash or a full disk leaves the old answers as they were.
+//! While the user works, the window does not wait for the disk: [`StateWriter`] has a thread that writes, one thing after the other. The
+//! window only waits for [`read`] when it opens, and for [`StateWriter::finish`] at its end. [`change`] writes a whole new file beside the
+//! old one, and then gives it the old one's name. So a crash or a full disk leaves the old answers as they were.
 //!
 //! Several windows can change the same file. They take turns by locking a file beside it that is never replaced. A lock on the file
 //! itself would go away with the old one, and on Windows it would be in the way of the new one.

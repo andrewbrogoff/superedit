@@ -52,7 +52,11 @@ impl Workspace {
                     }));
                 let save_as = button(("save as", id), "Save as", cx)
                     .on_click(cx.listener(move |workspace, _, window, cx| workspace.ask_for_path(&moved, window, cx)));
-                add(text, vec![retry, save_as]);
+                if document.choosing_place {
+                    add(format!("{text}. Choose a place for it in the dialog that is open, or close it."), vec![]);
+                } else {
+                    add(text, vec![retry, save_as]);
+                }
             }
             if let Some(error) = document.journal_error() {
                 let name = name_of(document.path());

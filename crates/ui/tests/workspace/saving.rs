@@ -380,10 +380,12 @@ fn a_text_that_cannot_be_saved_can_go_to_another_place() {
 #[test]
 fn nothing_changes_before_another_place_is_chosen() {
     let (fake, mut screen) = fail_to_save();
-    screen.click("button:Save as").click("button:Save as").press("ctrl-s").click("button:Retry");
+    screen.click("button:Save as").press("ctrl-s");
+    assert!(!screen.sees("button:Retry") && !screen.sees("button:Save as"), "they would do nothing");
     fake.work(&mut screen);
     assert_eq!(fake.saves().len(), 1, "it is not saved while the user chooses");
     screen.cx.simulate_new_path_selection(|_| None);
+    screen.cx.run_until_parked();
     assert!(!screen.cx.did_prompt_for_new_path(), "there is a second dialog");
     assert!(screen.sees("●:a.txt") && screen.sees("notice:a.txt was not saved: the disk is full"));
 
@@ -393,6 +395,25 @@ fn nothing_changes_before_another_place_is_chosen() {
     fake.work(&mut screen);
     assert_eq!(fake.read("a.txt").unwrap(), "1old");
     assert!(!screen.sees("●:a.txt") && !screen.sees("button:Choose"));
+}
+
+/// The dialog is a window of the system, so the user can still answer here.
+#[test]
+fn a_text_that_is_to_replace_the_file_is_not_saved_while_another_place_is_chosen() {
+    let (fake, mut screen) = fail_to_save();
+    screen.click("button:Save as");
+    fake.write("a.txt", Some("theirs"));
+    fake.work(&mut screen);
+    screen.click("button:Choose").click("button:Save mine");
+    let reason = "a.txt was not saved: the disk is full";
+    let line = format!("notice:{reason}. Choose a place for it in the dialog that is open, or close it.");
+    assert!(screen.sees(&line) && !screen.sees("button:Choose"));
+    screen.cx.simulate_new_path_selection(|_| None);
+    screen.cx.run_until_parked();
+    assert!(!screen.sees(&line) && screen.sees(&format!("notice:{reason}")));
+    screen.click("button:Retry");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.txt").unwrap(), "1old");
 }
 
 /// The answer to the save would count for the other place, where no file is.

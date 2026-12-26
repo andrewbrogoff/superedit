@@ -685,6 +685,7 @@ impl Workspace {
         if editor.update(cx, |editor, _| std::mem::replace(&mut editor.document.choosing_place, true)) {
             return; // The answer to the dialog that is open will do.
         }
+        cx.notify(); // The line about a failed save says that the dialog is open.
         let name = editor.read(cx).document.path().map(|path| name_of(Some(path)));
         let chosen = cx.prompt_for_new_path(Path::new(&self.tree.root), name);
         let editor = editor.clone();
@@ -692,6 +693,7 @@ impl Workspace {
             let chosen = chosen.await;
             let _ = workspace.update_in(cx, |workspace, window, cx| {
                 editor.update(cx, |editor, _| editor.document.choosing_place = false);
+                cx.notify();
                 let path = match chosen {
                     Ok(Ok(Some(path))) => {
                         let place =
@@ -753,6 +755,7 @@ impl Workspace {
             move |workspace, answer, window, cx| {
                 if answer == 2 {
                     editor.update(cx, |editor, _| editor.document.keep_mine(&conflict));
+                    cx.notify(); // It is not saved now if the user is choosing another place.
                     return workspace.save(&editor, window, cx);
                 }
                 workspace.stop_closing();
