@@ -129,9 +129,14 @@ pub enum Request {
         /// Files open or opening below the source, whose links must not redirect a later save.
         open: Vec<String>,
     },
-    /// Identify a file or folder after an interrupted rename.
+    /// Move a file or folder to the trash of the system. Never delete it, and never repeat this after a disconnect.
+    Trash {
+        /// The path of what goes. Of a link, it is only the link.
+        path: String,
+    },
+    /// Identify a file or folder after an interrupted rename or move to the trash.
     Identity {
-        /// The proposed new path.
+        /// Where it should be now, or should not be any more.
         path: String,
     },
     /// List one folder. Answered with `Entries`.

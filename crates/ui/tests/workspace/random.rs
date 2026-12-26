@@ -7,6 +7,7 @@
 
 use crate::fake::{FOLDER, Fake, LARGE, path};
 use crate::screen::{Screen, empty_folder};
+use crate::trash::TRASH;
 use gpui::EntityId;
 use proptest::prelude::*;
 use protocol::Failure;
@@ -22,6 +23,8 @@ enum Step {
     Press(&'static str),
     /// Clicks a file in the tree.
     Open(&'static str),
+    /// Moves a file from the tree to the trash.
+    Trash(&'static str),
     /// Clicks one of these, if there is such a question.
     Answer(&'static [&'static str]),
     /// Compares a text with its file, or takes over something from there.
@@ -66,6 +69,7 @@ fn step() -> impl Strategy<Value = Step> {
         3 => Just(Step::Press("ctrl-z")),
         3 => prop::sample::select(keys).prop_map(Step::Press),
         2 => prop::sample::select(&["tree:one.txt", "tree:two.txt"][..]).prop_map(Step::Open),
+        1 => prop::sample::select(&["tree:one.txt", "tree:two.txt"][..]).prop_map(Step::Trash),
         8 => prop::sample::select(answers.to_vec()).prop_map(Step::Answer),
         4 => prop::sample::select(&["Compare", "Take theirs", "Use all of theirs"][..]).prop_map(Step::Compare),
         3 => file().prop_map(Step::Write),
@@ -135,7 +139,11 @@ impl World {
             Step::Type => drop(self.screen.type_text(&new)),
             Step::Press(keys) => drop(self.screen.press(keys)),
             Step::Open(row) if self.screen.sees(row) => drop(self.screen.double_click(row)),
-            Step::Open(_) => {}
+            Step::Trash(row) if self.screen.sees(row) => {
+                self.screen.click(row).press(TRASH);
+                self.click("button:Move to trash");
+            }
+            Step::Open(_) | Step::Trash(_) => {}
             Step::Answer(answers) => self.answer(answers),
             Step::Compare(name) => self.compare(name),
             Step::CloseWindow => self.close_window(),

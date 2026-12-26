@@ -8,6 +8,7 @@
 //!
 //! - one reads files and folders (`files.rs`);
 //! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
+//! - one moves something to the trash and then ends (`names.rs`), because a trash on another disk gets a copy;
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
 //!   (`debug.rs`);
@@ -186,10 +187,11 @@ impl Dispatcher {
                 *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
                 self.open_folder(id, path, trusted, history);
             }
-            Request::Create { .. } | Request::Move { .. } | Request::Identity { .. } => {
+            Request::Create { .. } | Request::Move { .. } | Request::Trash { .. } | Request::Identity { .. } => {
                 let folder = self.folder.clone();
                 let send = SyncSender::clone(&self.send);
-                self.files.run(id, move || {
+                let own = matches!(body, Request::Trash { .. }).then(|| Worker::start(send.clone()));
+                own.as_ref().unwrap_or(&self.files).run(id, move || {
                     names::change(folder.as_deref(), body, |identity| {
                         let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));
                     })

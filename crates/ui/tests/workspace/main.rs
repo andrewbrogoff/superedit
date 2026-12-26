@@ -53,4 +53,5 @@ mod test_run;
 mod themes;
 mod title_bar;
 mod tools;
+mod trash;
 mod tree;

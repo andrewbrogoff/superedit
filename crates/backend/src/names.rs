@@ -1,4 +1,5 @@
-//! Names in the file tree. Even in an untrusted project these operations run no tools and ask the system for an unused name.
+//! Names in the file tree, and the way to the trash. Even in an untrusted project these operations run no tools and ask the system for an
+//! unused name.
 
 use crate::files::failed;
 use protocol::{Failure, Request, Response};
@@ -44,12 +45,31 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
             moving(old.identity().map_err(|error| failed(&from, error))?);
             old.rename(&new).map_err(|error| failed(&to, error))?;
         }
+        Request::Trash { path } => {
+            place(&path, false)?;
+            move_to_trash(&path)?;
+        }
         Request::Identity { path } => {
             return place(&path, false)?.identity().map(Response::Identity).map_err(|error| failed(&path, error));
         }
         _ => unreachable!(),
     }
     Ok(Response::Done)
+}
+
+/// If there is no trash for this disk, it stays where it is.
+fn move_to_trash(path: &str) -> Result<(), Failure> {
+    #[allow(unused_mut, reason = "only a Mac has a choice")]
+    let mut trash = trash::TrashContext::new();
+    // The other way asks the Finder, which needs a permission of the user.
+    #[cfg(target_os = "macos")]
+    trash::macos::TrashContextExtMacos::set_delete_method(&mut trash, trash::macos::DeleteMethod::NsFileManager);
+    trash.delete(path).map_err(|error| match error {
+        #[cfg(not(any(windows, target_os = "macos")))]
+        trash::Error::FileSystem { path, source } => failed(&path.to_string_lossy(), source),
+        trash::Error::Os { description, .. } | trash::Error::Unknown { description } => Failure::Failed(description),
+        error => Failure::Failed(error.to_string()),
+    })
 }
 
 /// The system would only say that something was not found.

@@ -51,6 +51,8 @@ pub struct State {
     pub received: Vec<ToBackend>,
     /// Refuses all saves for this reason.
     pub save_failure: Option<Failure>,
+    /// Refuses to move anything to the trash for this reason.
+    pub trash_failure: Option<Failure>,
     /// What each file held when the interface was last told its text.
     pub told: BTreeMap<String, String>,
     /// The path and the text of each file that a save replaced.
@@ -271,6 +273,13 @@ impl Fake {
                 state.change(to.clone(), Some(text));
                 state.moved = Some(to.clone());
                 (to, Ok(Response::Done))
+            }
+            Request::Trash { path } => {
+                let result = state.trash(&path);
+                (path, result)
+            }
+            Request::Identity { path } if state.inside(&path).is_empty() => {
+                (path, Err(Failure::Failed("no such file".into())))
             }
             Request::Identity { path } => {
                 let identity = if Some(&path) == state.moved.as_ref() { "original" } else { "other" };
@@ -565,6 +574,21 @@ impl State {
         self.change(temporary.to_str().unwrap().into(), None);
         self.change(path, Some(text));
         saved
+    }
+
+    /// The files at this path and below it.
+    fn inside(&self, path: &str) -> Vec<String> {
+        self.disk.keys().filter(|file| Path::new(file).starts_with(path)).cloned().collect()
+    }
+
+    fn trash(&mut self, path: &str) -> Result<Response, Failure> {
+        if let Some(failure) = &self.trash_failure {
+            return Err(failure.clone());
+        }
+        for file in self.inside(path) {
+            self.change(file, None);
+        }
+        Ok(Response::Done)
     }
 
     fn change(&mut self, path: String, text: Option<String>) {

@@ -24,6 +24,7 @@ semver = "1"
 protocol.workspace = true
 serde_json.workspace = true
 text.workspace = true
+trash = "5.4.2"
 
 [target.'cfg(unix)'.dependencies]
 nix.workspace = true

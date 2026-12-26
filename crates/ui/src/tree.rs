@@ -112,6 +112,16 @@ impl Tree {
         Some((&row.path, row.is_dir))
     }
 
+    /// Leaves a row that goes away, for the next one in its folder. After the last one, it is the one before, or the folder.
+    pub fn choose_beside(&mut self, path: &str) {
+        let Some(index) = self.index_of(path) else { return };
+        let depth = self.rows[index].depth;
+        let (above, below) = (&self.rows[..index], &self.rows[index + 1..]);
+        let next = below.iter().position(|row| row.depth <= depth).filter(|next| below[*next].depth == depth);
+        let before = || above.iter().rposition(|row| row.depth <= depth);
+        self.choose(next.map(|next| index + 1 + next).or_else(before).unwrap_or(index));
+    }
+
     fn choose(&mut self, index: usize) {
         if let Some(row) = self.rows.get(index) {
             self.chosen = Some(row.path.clone());
@@ -290,6 +300,7 @@ impl Workspace {
             .track_focus(&self.tree.focus)
             .on_action(cx.listener(|workspace, _: &keys::NewFile, window, cx| workspace.new_entry(window, cx)))
             .on_action(cx.listener(|workspace, _: &keys::Rename, window, cx| workspace.rename_entry(window, cx)))
+            .on_action(cx.listener(|workspace, _: &keys::MoveToTrash, window, cx| workspace.ask_to_trash(window, cx)))
             .on_action(cx.listener(Self::hide_tree))
             .on_action(cx.listener(Self::leave_tree))
             .on_action(cx.listener(Self::select_above))

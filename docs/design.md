@@ -181,6 +181,7 @@ pub enum Request {
     OpenFolder { path: String, trusted: bool, chosen: Vec<(String, String)>, history: Option<String> },
     // chosen: the tools of a language, as in ChooseEnvironment. history: the state folder, if local history is to be recorded there
     ReadDir { path: String }, ReadFile { path: String },
+    Trash { path: String },                          // never repeated: afterwards, Identity says whether the path is still there
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
@@ -533,6 +534,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Comparing two texts | `similar` 3 without default features. It needs no other crate, and stops looking after a given time. `ui` uses it too, to find the lines of breakpoints again |
 | File addresses | `url` 2 |
 | Finding files | `ignore` 0.4, which reads the rules of Git without Git |
+| Moving files to the trash | `trash` 5.4 (MIT). The standard library cannot do it, and each system has its own way. Its authors have ended the work on it with 5.4.2 |
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
 | Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |

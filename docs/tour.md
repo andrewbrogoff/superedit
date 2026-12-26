@@ -78,6 +78,11 @@ They talk through two pipes, one for each direction. The interface does everythi
    If creation fails, the move stops. Otherwise one rename replaces the reservation. A crash in between can leave the empty entry beside the original.
    The backend checks the reservation before replacing it or cleaning up after a failure. Another program can still change the destination
    between that check and the call. A writer that can bypass the permissions and open the reservation can lose writes through that handle.
+5. The trash is a move without a new name: `ask_to_trash` starts it, and it waits, and others wait for it, as for a rename. A trash on
+   another disk gets a copy before the original goes, so a save in between would be lost. The backend does it on a thread of its own,
+   because a copy can take minutes. `trashed` closes the tabs without unsaved text. The others notice that their file is gone, as
+   when another program deletes it. After a disconnect, `check_move` only asks whether the path is still there.
+   If the system has no trash for the disk, it says why, and nothing is deleted. `move_to_trash` has no other way.
 
 ## Starting the backend
 

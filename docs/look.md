@@ -27,6 +27,8 @@ From top to bottom:
   to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
   the entry into another existing folder. The field above the list says which name or folder is meant. Enter confirms and Escape cancels.
   If the system refuses a name, it stays in the field for correction unless the user has gone on.
+  Moving to the trash asks first, with the whole path. Its tabs close, but one with unsaved text stays. Nothing is ever deleted for good:
+  where there is no trash, a line says why, and all stays as it was.
 - **Changes** in the same place: what is staged, what else has changed, and the message for the next commit at the bottom. Each file has a letter: A is new, M is
   changed, D is gone, and ! is in conflict. A file can be in both groups. Two clicks show what has changed in it, as a tab behind all documents.
   A change is a run of lines that were removed or added together. One unchanged line is enough to make two changes, and each has its own button.
@@ -141,6 +143,7 @@ Rules for all of it:
 | Redo | Ctrl+Shift+Z | Cmd+Shift+Z | keys |
 | New file or folder in Files, untitled tab elsewhere | Alt+Insert | Cmd+N | names |
 | Rename or move in Files | Shift+F6 | Shift+F6 | names |
+| Move to the trash in Files | Delete | Cmd+Backspace | names |
 | Copy the full path | Ctrl+Shift+C | Cmd+Shift+C | names |
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |
