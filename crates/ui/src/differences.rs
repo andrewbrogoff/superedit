@@ -292,8 +292,9 @@ impl Differences {
             .on_click(cx.listener(|view, _, window, cx| view.previous_change(&PreviousChange, window, cx)));
         let next = sign_button("next", "Next change", Some(&NextChange), sign(ARROW_DOWN), false, cx)
             .on_click(cx.listener(|view, _, window, cx| view.next_change(&NextChange, window, cx)));
-        let whole = self.content.whole_buttons.iter().enumerate().map(|(index, name)| {
-            button(("whole", index), *name, cx).on_click(cx.listener(|view, _, _, cx| {
+        let whole = self.content.whole_buttons.iter().map(|name| {
+            // The id is the name, so that the keyboard does not go on to another button which takes the place of this one.
+            button(*name, *name, cx).on_click(cx.listener(|view, _, _, cx| {
                 if view.is_as_pressed() {
                     cx.emit(Wish::Whole(name));
                 }

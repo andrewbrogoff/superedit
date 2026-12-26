@@ -95,14 +95,14 @@ impl Workspace {
                 return self.close_difference(window, cx);
             }
         };
-        let document = &editor.read(cx).document;
-        let (version, mine) = (document.version(), document.text());
+        let version = editor.read(cx).document.version();
         let Some(Difference { view, path, source: Source::Disk(disk) }) = &self.difference else { return };
         let is_same = disk.shown.as_ref().is_some_and(|shown| shown.version == version && shown.file == file);
         let (view, path) = (view.clone(), self.path_inside(path));
         let comparing = if is_same {
             Task::ready(()) // Something else may have been compared in between.
         } else {
+            let mine = editor.read(cx).document.text();
             let compared = cx.background_spawn(async move { content(path, theirs, &mine) });
             cx.spawn(async move |workspace, cx| {
                 let (content, edits) = compared.await;
@@ -133,8 +133,9 @@ impl Workspace {
         let Some(Difference { source: Source::Disk(OnDisk { shown: Some(shown), .. }), .. }) = &self.difference else {
             return;
         };
-        if shown.version != editor.read(cx).document.version() {
-            return; // The view is about to show another text.
+        let document = &editor.read(cx).document;
+        if shown.version != document.version() || !document.has_file(&shown.file) {
+            return; // The view is about to show something else.
         }
         match *wish {
             Wish::Change(index) => {

@@ -297,6 +297,94 @@ fn a_new_document_is_compared_as_long_as_it_wants_that_place() {
     assert!(!screen.sees("tab:b.txt (on disk)"));
 }
 
+/// Undo reads the file again, because the view shows the text. The text as it was opened must not be replaced by that.
+#[test]
+fn what_was_undone_can_be_made_again() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    let still_differs = |screen: &mut Screen, theirs: &str| {
+        let line = format!("row:their line {theirs}");
+        sees(screen, &["changed on disk:a.rs", &line, "row:your line 1: x", "button:Take theirs"]);
+        assert_eq!(screen.texts(), ["x"]);
+    };
+    screen.press("ctrl-z");
+    fake.work(&mut screen);
+    still_differs(&mut screen, "2: TWO");
+    // Another program goes on, and the user has still not chosen.
+    fake.write("a.rs", Some("later"));
+    fake.work(&mut screen);
+    still_differs(&mut screen, "1: later");
+    screen.press("ctrl-shift-z");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [MINE]);
+
+    // The text as it was opened is not in the file, so closing asks.
+    screen.press("ctrl-z").click("close:a.rs");
+    sees(&mut screen, &["question:Save the changes in a.rs?"]);
+    screen.click("button:Cancel");
+    fake.work(&mut screen);
+    screen.click("button:Use all of theirs");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), ["later"]);
+    sees(&mut screen, &[SAME]);
+
+    // Without a conflict, the text follows its file again.
+    fake.write("a.rs", Some("last"));
+    fake.work(&mut screen);
+    assert!(!screen.sees("changed on disk:a.rs") && screen.texts() == ["last"]);
+}
+
+/// Then nothing is left to choose, and what was undone is still not lost.
+#[test]
+fn undo_can_end_the_conflict_and_redo_goes_on() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.press("ctrl-z");
+    fake.write("a.rs", Some("x"));
+    fake.work(&mut screen);
+    sees(&mut screen, &[SAME]);
+    assert!(!screen.sees("changed on disk:a.rs") && !screen.sees("●:a.rs"));
+    screen.press("ctrl-shift-z");
+    fake.work(&mut screen);
+    assert_eq!(screen.texts(), [MINE]);
+    sees(&mut screen, &["●:a.rs", "row:their line 1: x"]);
+}
+
+/// The view was behind while the file went back to what it was when it was opened. So there is no conflict any more that would stop
+/// a save.
+#[test]
+fn my_text_replaces_only_the_file_that_is_shown() {
+    let (fake, mut screen) = compare(THEIRS, MINE);
+    screen.click("tab:a.rs");
+    fake.write("a.rs", Some("x"));
+    fake.work(&mut screen);
+    screen.click("tab:a.rs (on disk)");
+    sees(&mut screen, &["row:their line 2: TWO"]);
+    screen.click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), "x");
+    sees(&mut screen, &["row:their line 1: x"]);
+    screen.click("button:Save mine");
+    fake.work(&mut screen);
+    assert_eq!(fake.read("a.rs").unwrap(), MINE);
+}
+
+/// Without the file, "Save mine" takes the place of the button that has the keyboard.
+#[test]
+fn the_keyboard_does_not_go_from_one_button_to_another() {
+    for (is_gone, expected) in [(false, THEIRS), (true, MINE)] {
+        let (fake, mut screen) = compare(THEIRS, MINE);
+        screen.press("tab tab tab"); // "Use all of theirs" is behind the two arrows.
+        if is_gone {
+            fake.write("a.rs", None);
+            fake.work(&mut screen);
+            sees(&mut screen, &["button:Save mine"]);
+        }
+        screen.press_button();
+        fake.work(&mut screen);
+        assert_eq!((screen.texts(), fake.saves().len()), (vec![expected.to_owned()], 0));
+        screen.check_keyboard();
+    }
+}
+
 /// The document of a file belongs there, whatever the user answers.
 #[test]
 fn no_answer_leaves_the_comparison_as_it_is() {
@@ -430,9 +518,7 @@ fn a_file_that_grew_unseen_is_neither_compared_nor_replaced() {
     screen.click("tab:a.rs");
     grown(&mut screen, &fake);
     screen.click("tab:a.rs (on disk)").click("button:Save mine");
-    sees(&mut screen, &["question:The file of a.rs cannot be read", "button:Close the tab"]);
     fake.work(&mut screen);
-    screen.click("button:Cancel");
     assert!(screen.sees("front:a.rs") && !screen.sees("differences"));
     screen.check_keyboard();
 
