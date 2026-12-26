@@ -56,12 +56,14 @@ fn a_program_gets_the_colour_that_it_names() {
     in_all_themes(|draw| {
         let colours = [0, 1, 2, 3, 4, 5, 6, 7].map(|number| draw(Numbered(number), Default, false, false));
         let bytes = colours.map(|(letters, _)| letters.to_be_bytes());
-        let [_, red, green, yellow, blue, magenta, cyan, _] = bytes;
+        let [_, red, green, yellow, blue, magenta, cyan, white] = bytes;
         assert!(red[1] > red[2].max(red[3]) && red[2] < yellow[2], "{red:?} {yellow:?}");
         assert!(green[2] > green[1].max(green[3]), "{green:?}");
+        assert!(yellow[3] < yellow[1].min(yellow[2]), "{yellow:?}");
         assert!(blue[3] > blue[1].max(blue[2]), "{blue:?}");
         assert!(magenta[2] < magenta[1].min(magenta[3]), "{magenta:?}");
         assert!(cyan[1] < cyan[2].min(cyan[3]), "{cyan:?}");
+        assert_eq!(white, draw(Default, Default, false, false).0.to_be_bytes());
         for (number, colour) in (8..).zip(colours) {
             let bright = draw(Numbered(number), Default, false, false);
             // Shells suggest the rest of a command in 8, which must not stand out.
