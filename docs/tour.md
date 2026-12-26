@@ -481,10 +481,10 @@ The tests take the place of a debugged program, in the window and in the backend
    at the start nor something that the tools write themselves, the result is out of date. `look_at_edit` does the same for each edit, except in a file that was left out, and
    `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes` puts what the user has to know in order, with that reason first.
 
-[`cargo_tests`](../crates/backend/src/cargo_tests.rs) can check a run made with `--color never --message-format=json`. Its `read` takes the one pipe for both
-streams. It passes on compiler messages and ordinary text, and matches the programs in Cargo's build records to the headings above their tests.
-Each target has to account for its tests in full, including the names below a failure. Only `finish`, with the exit code, can say whether the run passed.
-The window still gets the output and exit code alone.
+For Cargo, `read_cargo` uses [`cargo_tests`](../crates/backend/src/cargo_tests.rs) on the one pipe for both streams.
+Cargo prints the diagnostics itself and gives the names of the programs in JSON. `read` matches them to the headings above their tests.
+When a target's tests agree with its summary, the reader passes them on as `Event::Tests`. `finish` checks the exit code before the backend sends
+`TestNews::End`. If that code contradicts the results, `TestNews::Discard` takes them back.
 
 ## Inside the backend
 

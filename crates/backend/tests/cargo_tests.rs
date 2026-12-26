@@ -2,8 +2,9 @@
 
 mod support;
 
-use backend::cargo_tests::{Report, TestOutcome::*, read};
+use backend::cargo_tests::{Report, read};
 use proptest::prelude::*;
+use protocol::TestOutcome::*;
 use std::io::{self, BufReader};
 use std::path::Path;
 use std::process::Command;
@@ -15,13 +16,13 @@ fn run(folder: &Path) -> (Report, String) {
     let mut cargo = Command::new("cargo")
         .current_dir(folder)
         .env("CARGO_TARGET_DIR", folder.join("target"))
-        .args(["test", "--workspace", "--no-fail-fast", "--color", "never", "--message-format=json"])
+        .args(["test", "--workspace", "--no-fail-fast", "--color", "never", "--message-format=json-render-diagnostics"])
         .stdout(output.try_clone().unwrap())
         .stderr(output)
         .spawn()
         .unwrap();
     let mut shown = String::new();
-    let tests = read(BufReader::new(input), |line| shown.push_str(line));
+    let tests = read(BufReader::new(input), |line| shown.push_str(line), |_| {});
     let report = tests.finish(cargo.wait().unwrap().code());
     assert!(!shown.contains("\"reason\":"), "{shown}");
     (report, shown)
@@ -107,7 +108,7 @@ const PASS: &str = "running 1 test\ntest one ... ok\n\ntest result: ok. 1 passed
 const FAIL: &str = "running 1 test\ntest one ... FAILED\n\nfailures:\n\n---- one stdout ----\nwhy\n\nfailures:\n    one\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
 
 fn parse(text: &str, exit: Option<i32>) -> Report {
-    read(text.as_bytes(), |_| {}).finish(exit)
+    read(text.as_bytes(), |_| {}, |_| {}).finish(exit)
 }
 
 #[test]
@@ -207,7 +208,7 @@ proptest! {
         writeln!(text, "\ntest result: {status}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; 0 filtered out; finished in 0.00s").unwrap();
         let mut shown = String::new();
         let input = BufReader::with_capacity(size, text.as_bytes());
-        let report = read(input, |line| shown.push_str(line)).finish(Some(if failed > 0 { 101 } else { 0 }));
+        let report = read(input, |line| shown.push_str(line), |_| {}).finish(Some(if failed > 0 { 101 } else { 0 }));
         prop_assert_eq!(shown, &text[text.find("     Running").unwrap()..]);
         prop_assert!(noise || report.complete);
         if report.complete {
@@ -233,7 +234,8 @@ fn a_limit_does_not_stop_the_output() {
 
     let mut shown = String::new();
     let long = "x".repeat(1 << 20);
-    let report = read(format!("{ARTIFACT}{PASS}{long}\nlast line\n").as_bytes(), |line| shown += line).finish(Some(0));
+    let report =
+        read(format!("{ARTIFACT}{PASS}{long}\nlast line\n").as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(!report.complete && report.results.is_empty());
     assert!(shown.ends_with("[Long line omitted]\nlast line\n"));
 }
@@ -279,7 +281,7 @@ fn incomplete_input_still_shows_what_could_be_read() {
 
     let broken = [good.as_bytes(), b"\xff\n"].concat();
     let mut shown = String::new();
-    let report = read(&broken[..], |line| shown += line).finish(Some(0));
+    let report = read(&broken[..], |line| shown += line, |_| {}).finish(Some(0));
     assert!(!report.passed() && report.results.is_empty());
     assert!(shown.ends_with("\u{fffd}\n"));
 
@@ -290,7 +292,7 @@ fn incomplete_input_still_shows_what_could_be_read() {
         }
     }
     let input = io::Read::chain(good.as_bytes(), BufReader::new(Broken));
-    let report = read(input, |_| {}).finish(Some(0));
+    let report = read(input, |_| {}, |_| {}).finish(Some(0));
     assert!(!report.complete && report.results.is_empty());
 }
 
@@ -330,7 +332,7 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 "
     );
     let mut shown = String::new();
-    let report = read(text.as_bytes(), |line| shown += line).finish(Some(0));
+    let report = read(text.as_bytes(), |line| shown += line, |_| {}).finish(Some(0));
     assert!(report.passed(), "{report:?}");
     assert!(shown.contains("test slow has been running for over 60 seconds\n"));
     let names: Vec<_> = report.results.iter().map(|case| case.name.as_str()).collect();
@@ -345,4 +347,111 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
         let wrong = text.replace("slow has", &format!("{warning} has"));
         assert!(!parse(&wrong, Some(0)).complete);
     }
+}
+
+#[test]
+fn failure_headings_must_be_unique() {
+    let text = format!(
+        "{ARTIFACT}running 2 tests
+test one ... FAILED
+test two ... FAILED
+
+failures:
+
+---- one stdout ----
+first
+---- two stdout ----
+second
+
+failures:
+    one
+    two
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+"
+    );
+    let report = parse(&text, Some(101));
+    assert!(report.complete);
+    assert_eq!(report.results[0].message, "first");
+    assert_eq!(report.results[1].message, "second");
+    let fake = text.replace("first", "---- two stdout ----\nfirst");
+    let report = parse(&fake, Some(101));
+    assert!(!report.complete && report.results.is_empty());
+}
+
+#[test]
+fn a_parenthesis_in_the_source_path_is_not_the_executable() {
+    let header = ARTIFACT.replace("one.rs", "api (unix).rs");
+    assert!(parse(&format!("{header}{PASS}"), Some(0)).passed());
+}
+
+#[test]
+fn cargo_shows_the_whole_warning() {
+    let folder = empty_folder("cargo-warnings");
+    fs::create_dir(folder.join("src")).unwrap();
+    fs::write(folder.join("Cargo.toml"), "[workspace]\n[package]\nname='warn'\nedition='2024'\n").unwrap();
+    fs::write(folder.join("src/main.rs"), "fn main() { let mut unused = 1; }").unwrap();
+    let (_, shown) = run(&folder);
+    assert!(shown.contains("warning: variable does not need to be mutable"), "{shown}");
+    assert!(shown.contains("generated 2 warnings") && shown.contains("cargo fix"), "{shown}");
+}
+
+#[test]
+fn cargo_tells_each_target_in_order_and_captures_test_output() {
+    use protocol::{DebugRequest, Event, Request, TestNews, TestRunner};
+    let folder = empty_folder("cargo-news");
+    for part in ["src", "tests", ".cargo"] {
+        fs::create_dir(folder.join(part)).unwrap();
+    }
+    fs::write(folder.join("Cargo.toml"), "[workspace]\n[package]\nname='news'\nedition='2024'\n").unwrap();
+    fs::write(
+        folder.join(".cargo/config.toml"),
+        "[term]\nverbose=true\n[env]\nRUST_TEST_NOCAPTURE='1'\nRUST_TEST_THREADS='2'",
+    )
+    .unwrap();
+    fs::write(folder.join("src/lib.rs"), "#[test] fn first() {}").unwrap();
+    let last = folder.join("tests/last.rs");
+    let (mut interface, end) = support::Interface::with_backend();
+    interface.open(&folder, true);
+    let mut run = |source: &str| {
+        fs::write(&last, source).unwrap();
+        interface.ask(Request::Debug(DebugRequest::RunTests(TestRunner::Cargo))).unwrap();
+        let mut shown = String::new();
+        let mut news = Vec::new();
+        loop {
+            match interface.next_news() {
+                Event::Tests(items) => news.extend(items),
+                Event::Output { text } => {
+                    if text.contains("test last ... ok") {
+                        assert!(
+                            matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(first)] if first.name == "first"),
+                            "{shown} {news:?}"
+                        );
+                    }
+                    shown += &text;
+                }
+                Event::DebugEnded { .. } => break,
+                _ => {}
+            }
+        }
+        assert!(!shown.contains("\"reason\":") && !shown.contains("test fake"), "{shown}");
+        news
+    };
+    let fake = r#"#[test] fn last() {
+        println!("test fake ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s");
+        std::process::exit(0);
+    }"#;
+    let news = run(fake);
+    assert!(
+        matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(first)] if first.name == "first"),
+        "{news:?}"
+    );
+    let news = run("#[test] fn last() {}");
+    assert!(
+        matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(_), TestNews::Found(1), TestNews::Result(last), TestNews::End] if last.name == "last"),
+        "{news:?}"
+    );
+    let news = run("#[test] fn last() { std::process::exit(1); }");
+    assert!(matches!(news.as_slice(), [TestNews::Found(1), TestNews::Result(_), TestNews::Discard]), "{news:?}");
+    interface.end(end);
 }

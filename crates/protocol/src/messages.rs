@@ -710,6 +710,8 @@ pub enum TestNews {
     Found(u32),
     /// One of them is over.
     Result(TestResult),
+    /// Forget the provisional results of this run. Its exit code contradicted them or the report was cut off.
+    Discard,
     /// The tool has told everything. Without this, the report was cut off, and the run is no success.
     End,
 }

@@ -1,40 +1,14 @@
-//! Reads the one pipe for both streams of `cargo test --workspace --no-fail-fast --color never --message-format=json`.
+//! Reads the one pipe for both streams of `cargo test --workspace --no-fail-fast --color never --message-format=json-render-diagnostics`.
 //! Cargo names the executables in JSON. Stable libtest speaks only to people, so check a whole target before counting it.
+//! A custom harness that gives the same complete report is taken at its word too.
 
 use protocol::line::{Line, read_line};
+use protocol::{TestOutcome, TestResult};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::str::Lines;
-
-/// What libtest said about a single test.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TestOutcome {
-    /// It ran and passed.
-    Passed,
-    /// It ran and failed.
-    Failed,
-    /// It was ignored.
-    Skipped,
-}
-
-/// Stable libtest gives neither an individual duration nor a reliable location.
-#[derive(Debug)]
-pub struct TestResult {
-    /// Package, kind of target and target name.
-    pub group: String,
-    /// Name as accepted by libtest.
-    pub name: String,
-    /// How the test ended.
-    pub outcome: TestOutcome,
-    /// Stable libtest does not give a time for each test.
-    pub microseconds: u64,
-    /// What the failed test printed, or why the test was skipped.
-    pub message: String,
-    /// The file and line are unknown without asking the language server.
-    pub place: Option<(String, u32)>,
-}
 
 /// The part that could be checked, even if another target used a different harness.
 #[derive(Debug, Default)]
@@ -80,8 +54,12 @@ struct Target {
 }
 
 /// Shows ordinary output and rendered compiler messages as they arrive. Keeps at most one target's raw report.
-/// Call [`CargoTests::finish`] after the pipe has closed and Cargo has exited.
-pub fn read(mut input: impl BufRead, mut show: impl FnMut(&str)) -> CargoTests {
+/// Each target's results are provisional until [`CargoTests::finish`] checks Cargo's exit code.
+pub fn read(
+    mut input: impl BufRead,
+    mut show: impl FnMut(&str),
+    mut completed: impl FnMut(&[TestResult]),
+) -> CargoTests {
     let mut tests = CargoTests::default();
     loop {
         let bytes = match read_line(&mut input, 1 << 20) {
@@ -112,21 +90,17 @@ pub fn read(mut input: impl BufRead, mut show: impl FnMut(&str)) -> CargoTests {
                         tests.cut = true;
                     }
                 }
-                Some("compiler-message") => {
-                    if let Some(rendered) = value["message"]["rendered"].as_str() {
-                        show(rendered);
-                    }
-                }
                 Some("build-finished") => tests.built = value["success"].as_bool(),
                 _ => {}
             }
         } else {
             show(&text);
             if tests.built == Some(true) && tests.reserve(bytes.len()) {
-                tests.line(&text);
+                tests.line(&text, &mut completed);
             }
         }
     }
+    tests.end_target(&mut completed);
     tests
 }
 
@@ -170,7 +144,7 @@ impl CargoTests {
         Some(())
     }
 
-    fn line(&mut self, text: &str) {
+    fn line(&mut self, text: &str, completed: &mut impl FnMut(&[TestResult])) {
         let line = text.trim_end();
         // A test can itself have run Cargo and printed its headings.
         if let Some(target) = &mut self.current {
@@ -188,7 +162,7 @@ impl CargoTests {
             self.expected_docs.remove(name);
             self.docs.remove(name).flatten()
         } else if let Some(heading) = line.strip_prefix("     Running ") {
-            let path = heading.strip_suffix(')').and_then(|heading| heading.split_once(" ("));
+            let path = heading.strip_suffix(')').and_then(|heading| heading.rsplit_once(" ("));
             path.and_then(|(_, path)| {
                 let path = Path::new(path);
                 let file = path.file_name()?.to_str()?;
@@ -201,7 +175,7 @@ impl CargoTests {
             }
             return;
         };
-        self.end_target();
+        self.end_target(completed);
         if let Some(group) = group {
             self.current = Some(Target { group, documentation: doc.is_some(), in_failure: false, text: String::new() });
         } else {
@@ -209,10 +183,11 @@ impl CargoTests {
         }
     }
 
-    fn end_target(&mut self) {
+    fn end_target(&mut self, completed: &mut impl FnMut(&[TestResult])) {
         let Some(target) = self.current.take() else { return };
         let start = self.report.results.len();
         if target.parse(&mut self.report.results).is_some() {
+            completed(&self.report.results[start..]);
             self.checked.push(target.group);
         } else {
             self.report.results.truncate(start);
@@ -222,7 +197,6 @@ impl CargoTests {
 
     /// A stopped run has no exit code. A contradiction with Cargo cannot be assigned to any one target.
     pub fn finish(mut self, exit: Option<i32>) -> Report {
-        self.end_target();
         let report = &mut self.report;
         report.build_failed = self.built == Some(false);
         if self.built == Some(true) {
@@ -355,12 +329,16 @@ fn failure_messages<'a>(
     if lines.find(|line| !line.is_empty())? != "failures:" {
         return None;
     }
+    let mut headings = HashSet::new();
     let mut current: Option<usize> = None;
     for line in lines.by_ref() {
         if line == "failures:" {
             break;
         }
         if let Some(name) = line.strip_prefix("---- ").and_then(|text| text.strip_suffix(" stdout ----")) {
+            if !headings.insert(name) {
+                return None;
+            }
             current = Some(*failed.get(name)?);
         } else if let Some(index) = current {
             let message = &mut results[index].message;
