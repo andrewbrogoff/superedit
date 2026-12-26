@@ -373,7 +373,7 @@ fn letters_beside_plain_characters_go_on_evenly_in_the_next_piece_with_real_font
         "Π.Δ. 12/2020, Φ.Ε.Κ. Α' 5, Τ.Κ. 10431, Α.Φ.Μ. ",
         "t('Αποθήκευση'),t('Ακύρωση'),",
         "Τ,Υ,Ρ,Γ,",
-        "Τésté,ΥЖ,Τ\t",
+        "Τésté,ΥЖ, aΤΥΡΓΤΥ\t",
         "Η Αθήνα είναι η πρωτεύουσα της Ελλάδας. ",
     ];
     for unit in UNITS {
