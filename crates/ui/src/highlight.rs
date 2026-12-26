@@ -214,7 +214,8 @@ impl Highlighter {
     }
 
     /// The part of the text that must be read to know what is code in the lines of `part`: these lines, and if one end of them is in a
-    /// string or a comment, or between tags, all of those too. `None` if that is too long, so that the old tree must do.
+    /// string or a comment, or between tags, all of those too. If that is too long, it is left out as far as `part` ends in code. `None` if
+    /// `part` ends in such a long text itself, so that the old tree must do.
     fn piece_around(&self, buffer: &Buffer, part: Range<usize>) -> Option<Range<usize>> {
         let is_line_break = |sign: &char| *sign == '\n';
         let before = buffer.characters_before(part.start).take(LINE).take_while(|sign| !is_line_break(sign));
@@ -227,10 +228,19 @@ impl Highlighter {
             }
         }
         let mut walk = Walk::new(self);
-        let mut text_around = |place: usize| walk.outer_text_around(place.checked_sub(1)?..place);
-        let start = text_around(start).map_or(start, |text| text.start_byte());
-        let end = text_around(end).map_or(end, |text| text.end_byte());
-        (end - start <= NEAR).then_some(start..end)
+        let mut text_around = |place: usize| Some(walk.outer_text_around(place.checked_sub(1)?..place)?.byte_range());
+        let (before, behind) = (text_around(start), text_around(end));
+        let whole = before.as_ref().map_or(start, |text| text.start)..behind.as_ref().map_or(end, |text| text.end);
+        if whole.len() <= NEAR {
+            return Some(whole);
+        }
+        let caret = part.end;
+        let is_code = walk.text_around(caret.saturating_sub(1)..caret + 1).is_none();
+        is_code.then(|| {
+            // A text that ends before the caret is known already, and one that begins behind it does not matter.
+            let start = before.filter(|text| text.end <= caret).map_or(start, |text| text.end);
+            start..behind.filter(|text| text.start >= caret).map_or(end, |text| text.start)
+        })
     }
 
     /// The tree that knows what is at a place.

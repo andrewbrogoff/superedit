@@ -45,7 +45,10 @@ impl<'tree> Walk<'tree> {
 
     /// Goes to the smallest node that all of `part` is in.
     fn go(&mut self, part: Range<usize>) {
-        let Some(tree) = self.known.tree_at(part.start) else { return };
+        let Some(tree) = self.known.tree_at(part.start) else {
+            (self.now, self.texts) = (None, Vec::new());
+            return;
+        };
         if self.now.as_ref().is_none_or(|(before, _)| !std::ptr::eq(*before, tree)) {
             let cursor = tree.walk();
             self.texts = vec![text_of(cursor.node(), None)];

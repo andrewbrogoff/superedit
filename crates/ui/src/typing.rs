@@ -119,7 +119,8 @@ impl Highlighter {
     /// Finds two brackets that belong together, if one of them is at `place`. They are parts of the same piece of code.
     fn pair_around(&self, place: usize, signs: &str) -> Option<[Node<'_>; 2]> {
         let (opening, closing) = signs.split_at(1);
-        let mut cursor = self.tree.as_ref()?.walk();
+        // Not the tree near the caret, which ends too soon. But there can be no other one.
+        let mut cursor = self.tree.as_ref().or(self.tree_at(place))?.walk();
         while cursor.goto_first_child_for_byte(place).is_some() {}
         cursor.goto_parent();
         let code = cursor.node();
@@ -205,10 +206,15 @@ impl Highlighter {
         if typed == 0 && in_line > 0 {
             opened.truncate(in_line);
         }
-        if opened.len() + typed <= closing.len() {
-            return if has_start || near.start == 0 { Partner::There } else { Partner::Unknown };
+        // What is too far away to be searched for, the tree can know.
+        let needed = opened.len() + typed;
+        if needed <= closing.len() {
+            let is_free =
+                |place: &&usize| self.pair_around(**place, pair).is_none_or(|[one, _]| one.start_byte() >= near.start);
+            let is_there =
+                has_start || near.start == 0 || closing.iter().filter(is_free).take(needed).count() == needed;
+            return if is_there { Partner::There } else { Partner::Unknown };
         }
-        // Too far away to be searched for, but the tree can know it.
         let is_closed =
             |opening: &usize| self.pair_around(*opening, pair).is_some_and(|[_, closing]| !closing.is_missing());
         if !has_end && opened.get(closing.len()).is_some_and(is_closed) { Partner::Unknown } else { Partner::Missing }
@@ -399,7 +405,7 @@ impl Highlighter {
     /// nothing like it in the tree, and its start counts as code.
     fn is_behind_loose_start(&self, buffer: &Buffer, caret: usize) -> bool {
         let starts: &[&str] = match self.language {
-            Language::Python | Language::Html | Language::Zig => &[],
+            Language::Python | Language::Html | Language::Zig => return false,
             Language::Rust => &["/*", "r\"", "#\""],
             _ => &["/*"],
         };

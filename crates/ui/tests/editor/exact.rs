@@ -550,7 +550,9 @@ fn the_other_bracket_can_be_far_away() {
     check(Rust, &format!("b {{\n{far}|}}"), &["", "}"], &format!("b {{\n{far}}}|"));
     check(Rust, &format!("b(c, (|)); {far}"), &["", ")"], &format!("b(c, ()|); {far}"));
     check(Rust, &format!("a;\nb |\n{far}}}"), &["", "{"], &format!("a;\nb {{|}}\n{far}}}"));
-    check(Rust, &format!("b {{\n{far}a |\n}}"), &["", "{"], &format!("b {{\n{far}a {{|}}\n}}"));
+    for (language, start) in [(Rust, "fn b() {"), (C, "int b() {"), (JavaScript, "function b() {")] {
+        check(language, &format!("{start}\n{far}a |\n}}"), &["", "{"], &format!("{start}\n{far}a {{|}}\n}}"));
+    }
     let near = "a;\n".repeat(5_000);
     check(Rust, &format!("b {{\n{near}  |"), &["", "}"], &format!("b {{\n{near}}}|"));
     check(Rust, &format!("b {{\n{far}  |"), &["", "}"], &format!("b {{\n{far}  }}|"));
@@ -569,6 +571,14 @@ fn the_other_bracket_can_be_far_away() {
     let function = |line| format!("def f():\n    y = {line}\n{inside}");
     check(Python, &function("foo(bar(1|)"), &["", ")"], &function("foo(bar(1)|)"));
     check(JavaScript, &format!("y = foo(bar(1|);\n{far}"), &["", ")"], &format!("y = foo(bar(1)|);\n{far}"));
+    // The start of the document is far away, but a closing bracket that nothing there has opened is still free.
+    check(Python, &format!("{lines}def read|():\n    x\n"), &["delete", "("], &format!("{lines}def read(|):\n    x\n"));
+    for language in [Rust, C, JavaScript] {
+        let block = |line| format!("{far}{line}\n  a(b);\n  if (c) {{ d; }}\n}}\n{far}");
+        check(language, &block("f() |{"), &["delete", "{"], &block("f() {|"));
+        let inside = |line| format!("a {{\n{far}{line}\n  a(b);\n}}\n}}\n");
+        check(language, &inside("f() |{"), &["delete", "{"], &inside("f() {|"));
+    }
     // Many carets behave like one.
     let ten = |line: &str| format!("{line}\n{near}").repeat(10);
     check(JavaScript, &ten("y = foo(bar(1|);"), &["", ")"], &ten("y = foo(bar(1)|);"));
@@ -643,6 +653,20 @@ fn quick_typing_between_many_lines_sees_what_is_around_it() {
         &[("", "f(\"x\", '')")],
         "a = <div>\n    {f(\"x\", '')|}\n</div>;",
     );
+    // Or it is in a text that is too long to be read for a key.
+    let long = |line: &str| line.repeat(900);
+    let tags = |line| format!("a = <div>\n{0}    {{{line}}}\n{0}</div>;", long("    <i>value</i>\n"));
+    check(JavaScript, &tags("|"), &[("", "f(\"x\", '')")], &tags("f(\"x\", '')|"));
+    let string = |line| format!("f\"\"\"a\n{0}{{{line}}}\n{0}\"\"\"", long("some value or other\n"));
+    check(Python, &string("|"), &[("", "f(d['k'], \"\")")], &string("f(d['k'], \"\")|"));
+    let comments = |line| format!("/*\n{0}*/ {line}; /*\n{0}*/", long("a comment (with \"some\n"));
+    check(C, &comments("|"), &[("", "f(\"x\", ')')")], &comments("f(\"x\", ')')|"));
+    check(
+        C,
+        &comments("a").replacen("with", "|with", 1),
+        &[("", "(\"")],
+        &comments("a").replacen("with", "(\"|with", 1),
+    );
     check(JavaScript, "a = `b\n${|}`;", &[("", "f(\"x\")")], "a = `b\n${f(\"x\")|}`;");
     check(Python, "f\"\"\"a\n{|}\"\"\"", &[("", "d['k']")], "f\"\"\"a\n{d['k']|}\"\"\"");
 }
@@ -655,6 +679,17 @@ fn quick_typing_between_many_lines_works_with_several_carets() {
     let mut screen = Screen::with(&text(""), Some(Rust), size(px(800.0), px(10.0 * LINE)));
     do_quickly(&mut screen, &[("", "f(\"(\", ')', g(1))")]);
     assert!(screen.marked() == text("f(\"(\", ')', g(1))"), "{}", &screen.marked()[far.len()..far.len() + 100]);
+}
+
+/// So many changes at once are too much for a tree. Until the document is read again, each caret only knows its own line.
+#[test]
+fn quick_typing_with_a_thousand_carets_comes_out_as_it_was_typed() {
+    for language in [Python, JavaScript, Rust] {
+        let text = |typed: &str| format!("delta = f({typed}| - MAX_REQUEST_TIMEOUT)\n").repeat(1_000);
+        let mut screen = Screen::with(&text(""), Some(language), size(px(800.0), px(10.0 * LINE)));
+        do_quickly(&mut screen, &[("", "now(\")\")")]);
+        assert!(screen.marked() == text("now(\")\")"), "{language:?} {}", &screen.marked()[..100]);
+    }
 }
 
 /// While the other thread reads, the user goes on typing. Its tree still says that the line begins in a text.

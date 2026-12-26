@@ -121,7 +121,8 @@ Rules for all of it:
   - After `{`, `(` or `[`, Enter and a line of code, the closing sign typed in a new line comes on top of the one that is there already. Typed in the line of that one, it does not.
   - In scripts and styles of a page, and in files without colours, nothing is closed.
   - 20,000 characters before and behind the caret are searched for the other bracket, or with several carets, each its part of them.
-    If it is farther away, an opening one gets a new one.
+    If it is farther away, an opening one gets a new one. In a very long piece of code that cannot be read because of a mistake, a closing one
+    near the caret counts as free, although it can belong to one far above.
   - A quote or accent that a dead key makes closes nothing.
   - Some very large files, such as a list of 100,000 lines, take a fraction of a second to read again after each bracket, quote or Enter. Until then
     only the code near the caret is known as it is now. With several carets, a text over several lines that was begun a moment ago is only known at the first one.
