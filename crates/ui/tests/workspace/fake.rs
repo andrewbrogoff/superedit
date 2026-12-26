@@ -51,6 +51,8 @@ pub struct State {
     pub received: Vec<ToBackend>,
     /// Refuses all saves for this reason.
     pub save_failure: Option<Failure>,
+    /// The names that Git ignores in every folder.
+    pub ignored: BTreeSet<String>,
     /// Refuses to move anything to the trash for this reason.
     pub trash_failure: Option<Failure>,
     /// What each file held when the interface was last told its text.
@@ -209,7 +211,9 @@ impl Fake {
     pub fn take_messages(&self) -> bool {
         const LAST: ToBackend = ToBackend::Close { path: String::new() };
         let mut state = self.state();
-        let State { running: Some(running), disk, walks, programs, is_stuck, .. } = &mut *state else { return false };
+        let State { running: Some(running), disk, walks, programs, is_stuck, ignored, .. } = &mut *state else {
+            return false;
+        };
         // `next` waits if there is nothing, so this makes sure that there is something.
         running.outbox.push(LAST);
         let mut received = Vec::new();
@@ -225,6 +229,9 @@ impl Fake {
                     let paths = inside.map(|file| file.to_str().unwrap().replace(MAIN_SEPARATOR_STR, "/")).collect();
                     let done = ToUi::Response { id: *id, result: Ok(Response::Paths { more: false }) };
                     running.from_watcher.extend([ToUi::Event(Event::Paths { id: *id, paths }), done]);
+                } else if matches!(body, Request::Ignored { .. }) {
+                    let result = Ok(Response::Ignored(ignored.clone()));
+                    running.from_watcher.push_back(ToUi::Response { id: *id, result });
                 } else if let Request::Language { at, ask } = body {
                     running.questions.push_back((*id, at.clone(), ask.clone()));
                 } else if let Request::Debug(request) = body {

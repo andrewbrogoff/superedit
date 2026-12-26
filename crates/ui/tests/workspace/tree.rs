@@ -2,7 +2,9 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+use crate::state_files::leave;
+use crate::trash::TRASH;
+use gpui::{Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
 use protocol::{Request, ToBackend};
 use std::path::PathBuf;
 
@@ -689,4 +691,140 @@ fn a_new_file_gets_its_tab_before_the_folder_moves() {
     assert!(fake.state().received.iter().any(|message| {
         matches!(message, ToBackend::Request { body: Request::Move { open, .. }, .. } if open == &[path("src/b")])
     }));
+}
+
+#[test]
+fn the_file_that_comes_to_the_front_is_chosen_where_the_tree_can_be_seen() {
+    let fake = Fake::with_files(FILES);
+    for number in 0..100 {
+        fake.write(&format!("file{number}"), Some(""));
+    }
+    let mut screen = fake.open(&empty_folder("follow"));
+    let go_to = |screen: &mut Screen, name: &str| {
+        screen.press("ctrl-e").type_text(name).press("enter");
+        fake.work(screen);
+    };
+    go_to(&mut screen, "file99");
+    assert!(screen.sees("tree:file99") && !screen.sees("tree:src"));
+    listed(&fake);
+    go_to(&mut screen, "two.rs");
+    assert!(screen.sees("tree:two.rs") && !screen.sees("tree:file99"));
+    assert_eq!(listed(&fake), [path("src/parts"), path("src")], "the others are known");
+    screen.type_text("!").shows("!two").press("alt-1");
+    assert!(screen.sees("keyboard:two.rs"));
+
+    screen.press("left left escape");
+    fake.work(&mut screen);
+    assert!(screen.sees("tree:parts") && !screen.sees("tree:two.rs"), "the user has just closed it");
+    go_to(&mut screen, "a.txt");
+    assert!(!screen.sees("tree:two.rs"));
+    screen.click("tab:two.rs");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:two.rs") && screen.sees("tree:two.rs"));
+}
+
+#[test]
+fn after_a_restart_the_file_in_front_is_chosen() {
+    let fake = Fake::with_files(FILES);
+    let state_dir = empty_folder("follow");
+    let mut screen = fake.open(&state_dir);
+    screen.press("ctrl-e").type_text("two.rs").press("enter");
+    fake.work(&mut screen);
+    leave(screen, &state_dir);
+    let mut screen = fake.open(&state_dir);
+    fake.work(&mut screen);
+    assert!(screen.sees("front:two.rs") && screen.sees("tree:two.rs"));
+    screen.press("alt-1");
+    assert!(screen.sees("keyboard:two.rs"));
+}
+
+#[test]
+fn the_tree_does_not_jump_while_somebody_uses_it() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = fake.open(&empty_folder("follow"));
+    screen.double_click("tree:b.txt").click("tree:src");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:b.txt") && screen.sees("keyboard:src"));
+    screen.press(TRASH).press("escape");
+    assert!(screen.sees("keyboard:src"), "a question does not end that");
+    screen.press("escape alt-1");
+    assert!(screen.sees("keyboard:b.txt"), "they had left it");
+
+    screen.press("escape ctrl-f4").double_click("tree:a.txt").click("tree:b.txt").press("shift-f6");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:a.txt"));
+    screen.type_text("new").press("enter");
+    fake.work(&mut screen);
+    assert!(screen.sees("keyboard:new.txt"));
+}
+
+#[test]
+fn a_tab_whose_folder_is_gone_comes_to_the_front_without_a_word_about_the_folder() {
+    let fake = Fake::with_files(&[("src/a", "a"), ("b", "b")]);
+    let mut screen = fake.open(&empty_folder("follow"));
+    for row in ["tree:src", "tree:a", "tree:b"] {
+        screen.double_click(row);
+        fake.work(&mut screen);
+    }
+    screen.press("ctrl-tab").type_text("1").press("ctrl-tab");
+    fake.write("src/a", None);
+    fake.work(&mut screen);
+    screen.press("ctrl-tab");
+    fake.work(&mut screen);
+    assert!(screen.shows("1a").sees("not on disk:a"));
+    assert!(!screen.sees(&format!("notice:{} cannot be listed: no such folder", path("src"))));
+}
+
+#[test]
+fn typing_in_the_tree_goes_to_the_next_name_that_begins_so() {
+    let fake = Fake::with_files(&[("Bob", ""), ("alpha", ""), ("be", ""), ("bea", ""), ("été", "")]);
+    let mut screen = fake.open(&empty_folder("letters"));
+    // A name that goes on with the letters wins, then one that begins with the last of them.
+    for (typed, chosen) in [
+        ("b", "Bob"),
+        ("b", "be"),
+        ("ea", "bea"),
+        ("x", "bea"),
+        ("b", "Bob"),
+        ("O", "Bob"),
+        ("a", "alpha"),
+        ("é", "été"),
+    ] {
+        screen.type_text(typed);
+        assert!(screen.sees(&format!("keyboard:{chosen}")), "{typed}");
+    }
+    screen.wait(1000).type_text("b").wait(1000).type_text("b");
+    assert!(screen.sees("keyboard:be"), "after Bob");
+    screen.wait(999).type_text("a");
+    assert!(screen.sees("keyboard:alpha"), "nothing begins with ba");
+    screen.wait(1000).type_text("b").wait(999).type_text("e");
+    assert!(screen.sees("keyboard:be"));
+    screen.type_text("b").wait(1000).type_text("o");
+    assert!(screen.sees("keyboard:bea"), "this is a new name, and there is none with o");
+    let alt_b = Keystroke { modifiers: Modifiers::alt(), key: "b".into(), key_char: Some("b".into()) };
+    screen.cx.update(|window, cx| window.dispatch_keystroke(alt_b, cx));
+    assert!(screen.sees("keyboard:bea"), "this is no letter");
+}
+
+#[test]
+fn new_rules_are_read_for_the_folders_below_them() {
+    let fake = Fake::with_files(FILES);
+    let mut screen = fake.open(&empty_folder("rules"));
+    for row in ["tree:src", "tree:parts"] {
+        screen.double_click(row);
+        fake.work(&mut screen);
+    }
+    for (file, folders) in
+        [("src/.gitignore", &["src", "src/parts"][..]), (".gitignore", &["", "src", "src/parts"]), ("a.txt", &[])]
+    {
+        fake.state().received.clear();
+        fake.say(protocol::Event::FileChanged { path: path(file), stamp: None }, &mut screen);
+        fake.take_messages();
+        let asked = |message: &ToBackend| match message {
+            ToBackend::Request { body: Request::Ignored { path }, .. } => Some(PathBuf::from(path)),
+            _ => None,
+        };
+        let asked: Vec<_> = fake.state().received.iter().filter_map(asked).collect();
+        assert_eq!(asked, folders.iter().map(|folder| PathBuf::from(path(folder))).collect::<Vec<_>>(), "{file}");
+    }
 }

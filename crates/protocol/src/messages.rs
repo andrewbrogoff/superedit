@@ -5,6 +5,7 @@
 
 use crate::Stamp;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use text::Point;
 
 /// A message from the interface to the backend.
@@ -144,6 +145,11 @@ pub enum Request {
         /// The folder's path.
         path: String,
     },
+    /// Ask which names in one folder Git ignores. Answered with `Ignored`, which can take longer than the list.
+    Ignored {
+        /// The folder's path.
+        path: String,
+    },
     /// Find all files in a folder and the folders below it, except those that Git ignores. They come in some [`Event::Paths`], and then
     /// it is answered with `Paths`. The next request of this kind ends it, and then the answer is `Stale`.
     ListFiles {
@@ -214,6 +220,8 @@ pub enum Response {
     Identity(String),
     /// What a folder contains.
     Entries(Vec<Entry>),
+    /// The names that Git ignores there, and `.git`. It does not say whether the folder itself is ignored.
+    Ignored(BTreeSet<String>),
     /// All paths were sent.
     Paths {
         /// Whether the folder has more files, which are left out because the list would get too long.

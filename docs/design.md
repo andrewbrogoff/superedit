@@ -182,6 +182,7 @@ pub enum Request {
     // chosen: the tools of a language, as in ChooseEnvironment. history: the state folder, if local history is to be recorded there
     ReadDir { path: String }, ReadFile { path: String },
     Trash { path: String },                          // never repeated: afterwards, Identity says whether the path is still there
+    Ignored { path: String },                        // which names in one folder does Git ignore? ReadDir does not wait for that
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
@@ -211,7 +212,7 @@ pub struct Launch { pub program: String, pub args: Vec<String>, pub cwd: String,
 
 pub enum ToUi { Response { id: u64, result: Result<Response, Failure> }, Event(Event) }
 pub enum Response {
-    Done, Entries(Vec<Entry>), Paths { more: bool }, File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
+    Done, Entries(Vec<Entry>), Ignored(BTreeSet<String>), Paths { more: bool }, File { text: String, stamp: Stamp }, Start { text: String, stamp: Stamp }, Saved { version: u64, stamp: Stamp },
     Completions(Vec<Completion>), Locations(Vec<Location>),
     Rename { files: Vec<FileEdits>, warning: Option<String> },   // warning: why other files may have been missed
     Status { branch: String, files: Vec<FileStatus>, stamp: Stamp }, // branch: the short commit if none is checked out

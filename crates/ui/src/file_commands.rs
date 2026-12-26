@@ -481,11 +481,7 @@ impl Workspace {
     }
 
     pub(crate) fn show_entry(&mut self, path: &str, cx: &mut Context<Self>) {
-        let root = Path::new(&self.tree.root);
-        for parent in Path::new(path).ancestors().skip(1).take_while(|parent| *parent != root) {
-            self.tree.open.entry(parent.to_str().unwrap().into()).or_default();
-        }
-        self.tree.chosen = Some(path.into());
+        self.reveal(path, cx);
         self.list_folders(cx);
         self.git_changed(cx);
     }

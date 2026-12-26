@@ -1,4 +1,4 @@
-//! Finds all files of a folder for "go to file", and leaves out what Git would.
+//! Finds all files of a folder for "go to file", and leaves out what Git would. The tree asks what that is in one folder.
 //!
 //! The `ignore` crate reads the rules, not Git itself. So this also works without Git, and in a folder that the user does not trust. It
 //! can take seconds, so each walk has a thread of its own and never holds up a save.
@@ -7,6 +7,7 @@ use crate::files::{failed, read_start};
 use crate::watch::is_ignored;
 use ignore::{DirEntry, WalkBuilder};
 use protocol::{Event, Failure, Response, ToUi};
+use std::collections::HashSet;
 use std::fs::{self, Metadata};
 use std::mem;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
@@ -96,9 +97,30 @@ impl Walk {
     }
 }
 
+/// The names in a folder that Git ignores.
+pub fn ignored(folder: &str) -> Result<Response, Failure> {
+    // They are listed first. Otherwise a file that is made meanwhile would look like one that was left out.
+    let names: Vec<_> = fs::read_dir(folder).map_err(|error| failed(folder, error))?.flatten().collect();
+    let walk = with_rules(Path::new(folder)).max_depth(Some(1)).build();
+    let kept: HashSet<_> = walk.flatten().map(|entry| entry.file_name().to_owned()).collect();
+    let names = names.iter().map(fs::DirEntry::file_name).filter(|name| name == ".git" || !kept.contains(name));
+    Ok(Response::Ignored(names.map(|name| name.to_string_lossy().into_owned()).collect()))
+}
+
 /// Goes through everything that is not left out.
 fn walker(folder: PathBuf) -> ignore::Walk {
-    let mut builder = WalkBuilder::new(&folder);
+    let mut builder = with_rules(&folder);
+    builder.filter_entry(move |entry| {
+        let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
+        !is_ignored(&folder, entry.path())
+            && !(is_folder && (is_another_copy(entry.path()) || has_too_many_rules(entry.path())))
+    });
+    builder.build()
+}
+
+/// Leaves out what the rules of Git say.
+fn with_rules(folder: &Path) -> WalkBuilder {
+    let mut builder = WalkBuilder::new(folder);
     // Outside a repository, the `.gitignore` files in the folder still say what is not worth finding. But one above it, such as in the
     // home folder, was meant for something else.
     let is_in_repository = folder.ancestors().any(|above| above.join(".git").exists());
@@ -107,12 +129,7 @@ fn walker(folder: PathBuf) -> ignore::Walk {
     builder.hidden(false).ignore(false);
     let has_rules = !folder.ancestors().any(has_too_many_rules);
     builder.git_ignore(has_rules).git_exclude(has_rules);
-    builder.filter_entry(move |entry| {
-        let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-        !is_ignored(&folder, entry.path())
-            && !(is_folder && (is_another_copy(entry.path()) || has_too_many_rules(entry.path())))
-    });
-    builder.build()
+    builder
 }
 
 /// Whether the rules of this folder could use up the memory, or reading them might never end. The `ignore` crate reads whatever is there,

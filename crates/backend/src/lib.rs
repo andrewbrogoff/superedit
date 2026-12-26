@@ -10,6 +10,7 @@
 //! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
 //! - one moves something to the trash and then ends (`names.rs`), because a trash on another disk gets a copy;
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
+//! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
 //!   (`debug.rs`);
 //! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
@@ -116,6 +117,7 @@ struct Dispatcher {
     questions: Option<Worker>,
     files: Worker,
     saves: Worker,
+    rules: Worker,
     git: Worker,
     /// Stops the last commit when set. Each commit has its own, so that a late stop never reaches the next one.
     stop_commit: Arc<AtomicBool>,
@@ -151,6 +153,7 @@ impl Dispatcher {
             questions: None,
             files: Worker::start(send.clone()),
             saves: Worker::start(send.clone()),
+            rules: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
             stop_commit: Arc::default(),
             environments: Worker::start(send.clone()),
@@ -198,6 +201,7 @@ impl Dispatcher {
                 });
             }
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
+            Request::Ignored { path } => self.rules.run(id, move || walk::ignored(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
             Request::ListFiles { path } => self.walk = Some(walk::start(id, path, SyncSender::clone(&self.send))),
             Request::Save { snapshot, expected } => {

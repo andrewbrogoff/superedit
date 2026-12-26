@@ -23,6 +23,8 @@ From top to bottom:
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
 - **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Tests`, `Debug`, `Problems` and `Terminal` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.
+  The file in front is chosen here whenever another one comes to the front, and the folders around it open. While the keyboard is in Files, nothing moves by itself.
+  Typing goes to the next name that begins with these letters. What Git ignores, and `.git`, is faint.
   Right-click a row for its commands. New files go in the selected folder or beside the selected file. Enter a path like `src/main.rs`
   to make missing folders too, or end with `/` for a folder alone. A new file opens. Rename selects up to the last dot and can move
   the entry into another existing folder. The field above the list says which name or folder is meant. Enter confirms and Escape cancels.
@@ -144,6 +146,7 @@ Rules for all of it:
 | New file or folder in Files, untitled tab elsewhere | Alt+Insert | Cmd+N | names |
 | Rename or move in Files | Shift+F6 | Shift+F6 | names |
 | Move to the trash in Files | Delete | Cmd+Backspace | names |
+| Go to the next name in Files that begins so | letters | letters | names |
 | Copy the full path | Ctrl+Shift+C | Cmd+Shift+C | names |
 | Copy the path from the project, with the line if open | Ctrl+Alt+Shift+C | Cmd+Option+Shift+C | names |
 | Caret above, below | Ctrl twice and hold, then Up or Down | Option twice and hold, then Up or Down | keys |

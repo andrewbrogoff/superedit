@@ -983,3 +983,31 @@ fn places_of(sign: &str, window: &mut Window) -> impl FnMut(&mut Window) -> Vec<
         glyphs.iter().filter(|glyph| glyph.character == sign).map(|glyph| glyph.place).collect()
     }
 }
+
+/// Also what is in such a folder, and the row that is chosen.
+#[test]
+fn what_git_ignores_is_faint_in_the_tree_but_easy_to_read() {
+    for choice in all_themes() {
+        let mut window = Window::open(choice);
+        window.press("escape down right down");
+        window.settle();
+        let mut colours = |ignored: &[&str]| {
+            window.fake.state().ignored = ignored.iter().map(|name| name.to_string()).collect();
+            window.fake.send(Event::FileChanged { path: path(".gitignore"), stamp: None });
+            window.settle();
+            let mut glyphs = window.picture().glyphs;
+            glyphs.retain(|glyph| (44.0..220.0).contains(&glyph.place.x.as_f32()));
+            ["src", "lib.rs", "a.rs"].map(|name| {
+                let is_here = |glyphs: &&[Glyph]| glyphs.iter().map(|glyph| glyph.character).eq(name.chars());
+                let glyph = &glyphs.windows(name.len()).find(is_here).unwrap()[0];
+                assert!(contrast(glyph.colour.unwrap(), glyph.behind) >= 4.5, "{glyph:?}");
+                glyph.colour
+            })
+        };
+        let [normal, inside, other] = colours(&[]);
+        assert!(normal == inside && normal == other);
+        let [folder, inside, other] = colours(&["src"]);
+        assert!(folder != normal && folder == inside && other == normal);
+        assert_eq!(colours(&["lib.rs"]), [normal, folder, normal]);
+    }
+}

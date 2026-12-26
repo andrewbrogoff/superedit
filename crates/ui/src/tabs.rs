@@ -92,6 +92,7 @@ impl Render for Workspace {
         self.tree.input.take_if(|input| !input.field.read(cx).focus.is_focused(window));
         self.close_old_picker(window, cx);
         self.note_front(cx);
+        self.follow_front(window, cx);
         self.note_environment(cx);
         self.keep_searching(window, cx);
         let drawn = self.drawn_printout();
