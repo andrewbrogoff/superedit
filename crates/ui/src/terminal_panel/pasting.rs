@@ -20,45 +20,14 @@ fn cleaned(text: &str) -> String {
     text.replace(|character: char| character.is_control() && !matches!(character, '\r' | '\t'), "")
 }
 
-/// What waits behind a paste.
-pub(super) enum Input {
-    Typed(String),
-    Pasted { text: String, is_confirmed: bool },
-}
-
 impl Workspace {
     pub(super) fn paste_from_clipboard(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) =
             cx.read_from_clipboard().as_ref().and_then(ClipboardItem::text).filter(|text| !text.is_empty())
         {
             let id = self.terminals.tabs[self.terminals.active].id;
-            self.paste(id, cleaned(&text), false, window, cx);
+            self.paste_in_terminal(id, cleaned(&text), false, window, cx);
         }
-    }
-
-    /// Whether the lines would run depends on what the program has asked for last, so the output that has arrived is read first.
-    fn paste(&mut self, id: u64, text: String, is_confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep_terminal(id); // If it was about to close, the question would come too late.
-        let Some(tab) = self.terminals.find(id) else { return };
-        if let Some(waiting) = &mut tab.after_paste {
-            return waiting.push(Input::Pasted { text, is_confirmed });
-        }
-        tab.after_paste = Some(Vec::new());
-        let mode = tab.terminal.newest_mode();
-        cx.spawn_in(window, async move |workspace, cx| {
-            let Ok(mode) = mode.await else { return }; // The terminal is closed.
-            let _ = workspace.update_in(cx, |workspace, window, cx| {
-                let waiting = workspace.terminals.find(id).and_then(|tab| tab.after_paste.take());
-                workspace.paste_in_terminal(id, text, mode, is_confirmed, window, cx);
-                for input in waiting.into_iter().flatten() {
-                    match input {
-                        Input::Typed(text) => workspace.type_in_terminal(id, text),
-                        Input::Pasted { text, is_confirmed } => workspace.paste(id, text, is_confirmed, window, cx),
-                    }
-                }
-            });
-        })
-        .detach();
     }
 
     /// All of it goes out at once, or nothing.
@@ -66,14 +35,16 @@ impl Workspace {
         &mut self,
         id: u64,
         text: String,
-        mode: TermMode,
         is_confirmed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.keep_terminal(id); // If it was about to close, the question would come too late.
         let is_composing = !self.terminals.composing.is_empty();
         let Some(tab) = self.terminals.find(id) else { return };
-        let (name, has_marks) = (tab.name.clone(), mode.contains(TermMode::BRACKETED_PASTE));
+        // Whether the lines would run depends on what the program has asked for last. If that is not known in time, they could.
+        let has_marks = tab.terminal.newest_mode().is_some_and(|mode| mode.contains(TermMode::BRACKETED_PASTE));
+        let name = tab.name.clone();
         let must_ask = !has_marks && !is_confirmed && text.contains('\r');
         let input = if has_marks { format!("\x1b[200~{text}\x1b[201~") } else { text.clone() };
         let problem = if !tab.takes_input() {
@@ -107,7 +78,7 @@ impl Workspace {
         self.ask_user(&question, &detail, &["Cancel", "Paste"], window, cx, move |workspace, answer, window, cx| {
             let _ = is_answered.send(());
             if answer == 1 {
-                workspace.paste(id, text, true, window, cx);
+                workspace.paste_in_terminal(id, text, true, window, cx);
             }
         });
         cx.spawn(async move |workspace, cx| {

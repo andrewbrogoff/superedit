@@ -3,7 +3,7 @@
 //! Keys with a name become the bytes that a program knows from xterm. Text comes from the system, as in the editor (see `input.rs`), so dead
 //! keys and input methods work. A program keeps its text to itself, so the system can only add to it, and never replace a part.
 
-use super::{Tab, pasting::Input};
+use super::Tab;
 use crate::keys::is_in_alt_code;
 use crate::terminal::TermMode;
 use crate::workspace::Workspace;
@@ -126,9 +126,6 @@ impl Workspace {
 
     pub(super) fn type_in_terminal(&mut self, id: u64, text: String) {
         self.keep_terminal(id);
-        if let Some(waiting) = self.terminals.find(id).and_then(|tab| tab.after_paste.as_mut()) {
-            return waiting.push(Input::Typed(text));
-        }
         self.tell_terminal(id, TerminalAction::Input(text.into()));
     }
 }

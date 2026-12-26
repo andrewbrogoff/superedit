@@ -72,8 +72,6 @@ struct Tab {
     name: String,
     state: State,
     terminal: Terminal,
-    /// What the user types and pastes while a paste waits for the newest output. It goes to the program after that.
-    after_paste: Option<Vec<pasting::Input>>,
     /// Has the window drawn when there is a new picture.
     _drawing: Task<()>,
 }
@@ -214,7 +212,7 @@ impl Workspace {
                 }
             }
         });
-        Some(Tab { id, name, state: State::Starting, terminal, after_paste: None, _drawing: drawing })
+        Some(Tab { id, name, state: State::Starting, terminal, _drawing: drawing })
     }
 
     /// Starts another shell in place of the one that has ended.

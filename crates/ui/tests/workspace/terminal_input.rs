@@ -122,20 +122,16 @@ impl Story {
         self.fake.told(id).into_iter().filter_map(input).collect()
     }
 
-    fn paste(&mut self, id: u64, text: &str) {
-        self.press_paste(text);
-        self.catch_up(id);
-    }
-
-    fn press_paste(&mut self, text: &str) {
+    fn paste(&mut self, text: &str) {
         self.screen.cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
         self.screen.press_exactly(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-shift-v" });
     }
 
-    /// A paste waits until the terminal has read what came before it. This waits for that too.
-    fn catch_up(&mut self, id: u64) {
-        self.print(id, "\x1b[m");
-        self.screen.cx.run_until_parked();
+    /// Prints something, and does not wait until the terminal has read it. That takes a few milliseconds.
+    fn print_much(&mut self, id: u64, end: &str) {
+        let output = "x".repeat(200_000) + end;
+        *self.printed.entry(id).or_default() += output.len() as u64;
+        self.say(Event::TerminalOutput { id, bytes: output.into() });
     }
 
     fn compose(&mut self, text: &str) {
@@ -380,23 +376,22 @@ fn a_program_that_asks_gets_a_paste_with_marks_and_no_control_characters() {
             pieces.iter().map(|index| part(&PIECES[*index]).to_string() + " ").collect::<String>()
         };
         let mut story = shared.borrow_mut();
-        story.paste(id, &join(|piece| piece.0));
+        story.paste(&join(|piece| piece.0));
         prop_assert_eq!(story.inputs(id).pop().unwrap(), format!("\x1b[200~{}\x1b[201~", join(|piece| piece.1)));
     });
     let mut story = shared.into_inner();
     // Without the mark in the middle, another one would be left.
-    story.paste(id, "a\x1b[20\x1b[201~1~\nb");
+    story.paste("a\x1b[20\x1b[201~1~\nb");
     assert_eq!(story.inputs(id).pop().unwrap(), "\x1b[200~a[201~\rb\x1b[201~");
     let count = story.inputs(id).len();
-    story.paste(id, "\x1b");
+    story.paste("\x1b");
     assert_eq!(story.inputs(id).len(), count);
     assert!(story.sees("notice:bash did not get the text. It has only control characters."));
-    story.paste(id, "first\nsecond");
+    story.paste("first\nsecond");
     story.screen.type_text("x");
     assert_eq!(story.inputs(id)[count..], ["\x1b[200~first\rsecond\x1b[201~", "x"]);
     if !cfg!(target_os = "macos") {
         story.screen.press_exactly("shift-insert");
-        story.catch_up(id);
         assert_eq!(story.inputs(id).pop().unwrap(), "\x1b[200~first\rsecond\x1b[201~");
     }
 }
@@ -404,27 +399,26 @@ fn a_program_that_asks_gets_a_paste_with_marks_and_no_control_characters() {
 #[test]
 fn lines_are_shown_before_a_shell_without_marks_runs_them() {
     let (mut story, id) = Story::with_shell();
-    story.paste(id, "echo a\tb");
+    story.paste("echo a\tb");
     assert_eq!(story.inputs(id), ["echo a\tb"], "it only stands there");
     let detail = "detail:Each line break is like Enter, so commands run at once.";
-    story.paste(id, "ls\r\n");
+    story.paste("ls\r\n");
     assert!(story.sees("question:Paste 1 line into bash?") && story.sees(&format!("{detail}\n\nls\n")));
     story.screen.press_button();
     assert!(!story.sees("question:Paste 1 line into bash?"));
-    story.paste(id, "ls\nrm \x1bx");
+    story.paste("ls\nrm \x1bx");
     assert!(story.sees("question:Paste 2 lines into bash?") && story.sees(&format!("{detail}\n\nls\nrm x")));
     story.screen.press("escape").type_text("y");
     assert_eq!(story.inputs(id)[1..], ["y"]);
-    story.paste(id, "ls\nrm x");
+    story.paste("ls\nrm x");
     story.screen.click("button:Paste").type_text("z");
-    story.catch_up(id);
     assert_eq!(story.inputs(id)[2..], ["ls\rrm x", "z"]);
 
     // A long text says how much of it cannot be seen.
-    story.paste(id, &("界\n".repeat(500)));
+    story.paste(&("界\n".repeat(500)));
     assert!(story.sees(&format!("{detail}\n\n{}", "界\n".repeat(500))));
     story.screen.press("escape");
-    story.paste(id, &("界\n".repeat(500) + "ab"));
+    story.paste(&("界\n".repeat(500) + "ab"));
     assert!(story.sees("question:Paste 501 lines into bash?"));
     assert!(
         story.sees(&format!("{detail} Only the first 1000 of 1002 characters are shown.\n\n{}", "界\n".repeat(500)))
@@ -433,39 +427,46 @@ fn lines_are_shown_before_a_shell_without_marks_runs_them() {
     // While the question is open, the program can begin to ask for marks, or end.
     story.print(id, "\x1b[?2004h");
     story.screen.click("button:Paste");
-    story.catch_up(id);
     assert!(story.inputs(id).pop().unwrap().starts_with("\x1b[200~界\r"));
     story.print(id, "\x1b[?2004l");
-    story.paste(id, "a\nb");
+    story.paste("a\nb");
     story.say(Event::TerminalEnded { id, code: Some(0), reason: String::new() });
     story.screen.click("button:Paste");
-    story.catch_up(id);
     assert_eq!(story.inputs(id).len(), 5);
     assert!(story.sees("notice:bash did not get the text. No shell runs there."));
     assert!(!story.sees("notice:bash did not get the text, because another question came up."));
 }
 
-/// The program has gone back to a shell without marks, but the window has not heard of it yet.
+/// The program has asked for something else, but the window has not heard of it yet.
 #[test]
-fn a_paste_waits_for_the_output_before_it() {
+fn a_paste_reads_the_output_before_it_first() {
     let (mut story, id) = Story::with_shell();
     story.print(id, "\x1b[?2004h");
     story.print(id, "\x1b[?2026h\x1b[?2004l"); // The picture is not finished, so all after it is held back.
-    story.paste(id, "ls\nrm x");
-    assert!(story.sees("question:Paste 2 lines into bash?") && story.inputs(id).is_empty());
+    story.paste("ls\nrm x");
+    assert!(story.sees("question:Paste 2 lines into bash?"));
     story.screen.press("escape");
     assert_eq!(story.inputs(id), [""; 0]);
 
-    // What comes after a paste does not overtake it.
-    let output = "x".repeat(200_000) + "\x1b[?2004h";
-    *story.printed.get_mut(&id).unwrap() += output.len() as u64;
-    story.say(Event::TerminalOutput { id, bytes: output.into() });
-    story.press_paste("a\nb");
-    story.screen.type_text("1");
-    story.press_paste("c\nd");
-    story.screen.type_text("2").press("enter");
-    story.until("all of it goes out", |story| story.inputs(id).len() == 5);
-    assert_eq!(story.inputs(id), ["\x1b[200~a\rb\x1b[201~", "1", "\x1b[200~c\rd\x1b[201~", "2", "\r"]);
+    story.print_much(id, "\x1b[?2004h\x1b[?1h");
+    story.paste("a\nb");
+    story.screen.press("up").type_text("1");
+    story.paste("c\nd");
+    let expected = ["\x1b[200~a\rb\x1b[201~", "\x1bOA", "1", "\x1b[200~c\rd\x1b[201~"];
+    assert_eq!(story.inputs(id), expected, "in this order, and at once");
+}
+
+/// If the question came late, Enter would run what stands there already.
+#[test]
+fn a_key_after_a_paste_meets_the_question() {
+    let (mut story, id) = Story::with_shell();
+    story.screen.type_text("echo early > before");
+    story.print_much(id, "");
+    story.paste("paste.txt\n");
+    story.screen.press_button();
+    story.print(id, "done"); // By now, all has happened that could.
+    assert!(!story.sees("question:Paste 1 line into bash?"), "Enter was for Cancel");
+    assert_eq!(story.typed(id), "echo early > before");
 }
 
 /// The question would take the keyboard, and what is composed would be lost.
@@ -473,9 +474,9 @@ fn a_paste_waits_for_the_output_before_it() {
 fn a_question_does_not_interrupt_a_composition() {
     let (mut story, id) = Story::with_shell();
     story.compose("ni");
-    story.paste(id, "ls\nrm x");
+    story.paste("ls\nrm x");
     assert!(story.sees("notice:bash did not get the text. Finish what you are composing first."));
-    story.paste(id, "ls");
+    story.paste("ls");
     assert_eq!(story.inputs(id), ["ls"]);
     assert_eq!(story.with_system(|system, window, cx| system.marked_text_range(window, cx)), Some(0..2));
 }
@@ -485,10 +486,9 @@ fn a_question_does_not_interrupt_a_composition() {
 fn a_terminal_does_not_close_under_a_paste() {
     let (mut story, id) = Story::with_shell();
     story.screen.click("button:Close bash");
-    story.paste(id, "ls\nrm x");
+    story.paste("ls\nrm x");
     story.fake.settle(&mut story.screen);
     story.screen.click("button:Paste");
-    story.catch_up(id);
     assert!(story.sees("terminal front:bash"));
     assert_eq!(story.inputs(id), ["ls\rrm x"]);
 }
@@ -496,12 +496,12 @@ fn a_terminal_does_not_close_under_a_paste() {
 #[test]
 fn a_question_that_loses_its_place_to_another_is_told() {
     let (mut story, id) = Story::with_shell();
-    story.paste(id, "ls\nrm x");
+    story.paste("ls\nrm x");
     story.screen.cx.update(|window, cx| drop(window.prompt(PromptLevel::Info, "Other?", None, &["Yes"], cx)));
     story.screen.cx.run_until_parked();
     assert!(story.sees("notice:bash did not get the text, because another question came up."));
     story.screen.press("escape");
-    story.paste(id, "ls\n");
+    story.paste("ls\n");
     story.screen.press("escape");
     assert!(story.sees("terminal") && story.inputs(id).is_empty());
 }
@@ -511,23 +511,22 @@ fn a_paste_that_cannot_arrive_is_told() {
     let (mut story, id) = Story::with_shell();
     let refused = "notice:bash did not get the text. It is longer than a megabyte.";
     let most = "x".repeat(MOST_TERMINAL_INPUT);
-    story.paste(id, &most);
+    story.paste(&most);
     assert!(story.inputs(id) == [&*most] && !story.sees(refused));
-    story.paste(id, &(most.clone() + "x"));
+    story.paste(&(most.clone() + "x"));
     assert!(story.sees(refused) && story.inputs(id).len() == 1);
     story.print(id, "\x1b[?2004h");
-    story.paste(id, &most[12..]);
+    story.paste(&most[12..]);
     assert_eq!(story.inputs(id).pop().unwrap().len(), MOST_TERMINAL_INPUT);
-    story.paste(id, &most[11..]);
+    story.paste(&most[11..]);
     assert_eq!(story.inputs(id).len(), 2);
 
     story.screen.press_exactly("ctrl-shift-t");
-    let starting = *story.fake.terminals().last().unwrap();
-    story.paste(starting, "a\nb");
+    story.paste("a\nb");
     assert!(story.sees("notice:shell did not get the text. Its shell is still starting."));
     let second = story.answer(started());
     story.say(Event::TerminalEnded { id: second, code: Some(0), reason: String::new() });
-    story.paste(second, "a");
+    story.paste("a");
     assert!(story.sees("notice:bash 2 did not get the text. No shell runs there."));
     assert_eq!(story.inputs(second), [""; 0]);
 }

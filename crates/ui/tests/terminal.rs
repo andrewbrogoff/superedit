@@ -556,3 +556,17 @@ fn the_last_picture_stays_after_the_end() {
         while signals.recv_timeout(PATIENCE) != Err(mpsc::RecvTimeoutError::Disconnected) {}
     }
 }
+
+/// A paste waits for the answer, on the thread of the window.
+#[test]
+fn the_newest_mode_is_known_soon_or_not_at_all() {
+    let window = Window::open(SIZE);
+    window.terminal.print(b"\x1b[?2026h\x1b[?2004h".to_vec());
+    assert!(window.terminal.newest_mode().unwrap().contains(TermMode::BRACKETED_PASTE));
+    assert!(window.terminal.mode().contains(TermMode::BRACKETED_PASTE), "a key right after it finds the same");
+    // The backend would never send so much at once.
+    window.terminal.print(vec![b'x'; 50_000_000]);
+    let start = Instant::now();
+    assert_eq!(window.terminal.newest_mode(), None);
+    assert!(start.elapsed() < Duration::from_secs(5));
+}

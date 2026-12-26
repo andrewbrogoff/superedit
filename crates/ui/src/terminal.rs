@@ -5,7 +5,7 @@ mod screen;
 
 pub use screen::{Colours, Cursor, CursorShape, Picture, Run, Screen, Style, TermMode, possible};
 
-use futures::channel::{mpsc as signal, oneshot};
+use futures::channel::mpsc as signal;
 use protocol::{Outbox, TerminalAction, TerminalSize, ToBackend};
 use std::mem::replace;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -40,9 +40,12 @@ enum Order {
     Finish,
     /// Something in `Shared` is new.
     Look,
-    /// Something that needs the screen as it is after all output so far.
-    Do(Box<dyn FnOnce(&mut Screen) + Send>),
+    /// Asks for the mode after all output so far.
+    Mode(Sender<TermMode>),
 }
+
+/// How long a paste may keep the window waiting. Only a machine that is very busy needs more than a few milliseconds.
+const LONGEST_WAIT: Duration = Duration::from_millis(200);
 
 /// Of these, only the newest counts. Nobody holds the lock for longer than it takes to copy them.
 struct Shared {
@@ -116,13 +119,13 @@ impl Terminal {
 
     /// The same, once the thread has read all that has arrived until now. If a program holds back a picture that is not finished, and with it
     /// what it has asked for since, that is shown early.
-    pub fn newest_mode(&self) -> oneshot::Receiver<TermMode> {
-        let (send, mode) = oneshot::channel();
-        self.order(Order::Do(Box::new(|screen| {
-            screen.end_update();
-            let _ = send.send(screen.mode()); // The window can be closed by now.
-        })));
-        mode
+    ///
+    /// This waits for the thread, which nothing else does. The backend sends at most 256 KiB ahead, so it takes only a few milliseconds.
+    /// `None` if it takes longer than anyone should wait.
+    pub fn newest_mode(&self) -> Option<TermMode> {
+        let (answer, mode) = channel();
+        self.order(Order::Mode(answer));
+        mode.recv_timeout(LONGEST_WAIT).ok()
     }
 
     /// The picture that was made last. Only taking it has the next one made, if something has changed. So take that of a hidden terminal
@@ -183,7 +186,12 @@ impl Worker {
                 }
                 Order::Finish => screen.finish(),
                 Order::Look => {}
-                Order::Do(act) => act(&mut screen),
+                Order::Mode(answer) => {
+                    screen.end_update();
+                    let mode = screen.mode();
+                    lock(&self.shared).mode = mode; // So a key that comes after the answer finds it too.
+                    let _ = answer.send(mode); // Nobody listens if the time is up.
+                }
             }
             {
                 let mut shared = lock(&self.shared);
