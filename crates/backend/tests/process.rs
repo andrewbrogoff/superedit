@@ -44,7 +44,7 @@ fn run_tests() {
         ("the_end_of_the_backend_ends_the_debugged_program", debug::end_of_the_backend),
         ("a_missing_debugger_is_explained", debug::missing_debuggers),
         ("a_breakpoint_stops_in_all_six_languages", debug::all_six_languages),
-        ("a_python_program_runs_in_the_nearest_environment", debug::python_environments),
+        ("a_python_program_runs_in_the_environment_of_the_folder", debug::python_environments),
         ("a_javascript_program_ends_even_if_its_debugger_is_lost", debug::lost_js_debug),
         ("tools_are_refused_until_the_open_folder_is_trusted", tools_need_trust),
         ("the_backend_ends_within_five_seconds_even_if_its_workers_are_stuck", stuck_workers),

@@ -20,7 +20,8 @@ fn main() {
     let port: u16 = env::var("FAKE_SERVER_PORT").unwrap().parse().unwrap();
     let mut from_test = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut to_test = from_test.try_clone().unwrap();
-    let hello = (name, arguments.collect::<Vec<_>>(), env::current_dir().unwrap());
+    let variables = ["VIRTUAL_ENV", "PATH", "CONDA_PREFIX"].map(|name| env::var(name).ok());
+    let hello = (name, arguments.collect::<Vec<_>>(), env::current_dir().unwrap(), variables);
     content_length::write_frame(&mut to_test, &hello).unwrap();
     thread::spawn(move || forward(&mut io::stdin(), &mut to_test));
     let _ = forward(&mut from_test, &mut io::stdout());

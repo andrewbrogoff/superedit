@@ -21,6 +21,8 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_backend-or-fake-server");
 /// Starts a backend that finds programs only in `path`, or where it always does.
 pub fn start_backend(path: Option<&Path>, change: impl FnOnce(&mut Command)) -> (Child, Interface) {
     let mut command = Command::new(PROGRAM);
+    // The one who runs the tests may use an environment of their own.
+    command.env_remove("VIRTUAL_ENV").env_remove("CONDA_PREFIX");
     if let Some(path) = path {
         // A home without settings, so that those of the user do not count.
         command.env("PATH", path).env("HOME", path).env("USERPROFILE", path);
@@ -165,6 +167,36 @@ impl Editor {
         while name == "-STOP" && !threads().all(is_frozen) {}
     }
 
+    /// Changes files that matter to nobody, until the servers must have heard of the first one. Returns what the interface heard meanwhile.
+    pub fn change_other_files(&mut self) -> Vec<Event> {
+        let mut news = Vec::new();
+        for name in ["first.txt", "second.txt"] {
+            self.write(name, "");
+            let file = self.path(name);
+            self.interface.wait_for(|event| {
+                news.push(event.clone());
+                matches!(event, Event::FileChanged { path, .. } if *path == file)
+            });
+        }
+        news
+    }
+
+    /// Makes a Python environment in the open folder by hand, or makes it again. Nobody runs its Python.
+    pub fn make_environment(&self, version: &str) {
+        let python = self.python();
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(python, "").unwrap();
+        // In one step, so that nobody sees a half of it.
+        let settings = self.place.join("pyvenv.cfg");
+        fs::write(&settings, format!("home = {}\nversion = {version}\n", text_of(&self.place))).unwrap();
+        fs::rename(settings, self.folder.join(".venv/pyvenv.cfg")).unwrap();
+    }
+
+    /// The Python of that environment.
+    pub fn python(&self) -> PathBuf {
+        self.folder.join(if cfg!(windows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" })
+    }
+
     /// Waits until the interface hears that a server ended by itself.
     pub fn wait_for_end_of(&mut self, server: &str) {
         self.interface.wait_for(
@@ -177,7 +209,7 @@ impl Editor {
         self.interface.close();
         assert!(self.backend.wait().unwrap().success());
         // Connections arrive in order, so all servers have arrived once this one has.
-        let hello = ("nobody", Vec::<String>::new(), "");
+        let hello = ("nobody", Vec::<String>::new(), "", [None::<String>, None, None]);
         content_length::write_frame(&mut TcpStream::connect(self.address).unwrap(), &hello).unwrap();
         let names = std::iter::from_fn(|| Some(self.connections.recv().expect("a server said nothing").name));
         self.started.extend(names.take_while(|name| name != "nobody"));
@@ -191,6 +223,8 @@ pub struct Fake {
     pub args: Vec<String>,
     /// The folder it was started in.
     pub folder: PathBuf,
+    /// Its `VIRTUAL_ENV`, its `PATH` and its `CONDA_PREFIX`.
+    pub variables: [Option<String>; 3],
     input: BufReader<TcpStream>,
     output: TcpStream,
 }
@@ -206,8 +240,8 @@ impl Fake {
     fn new(output: TcpStream) -> Self {
         output.set_read_timeout(Some(PATIENCE)).unwrap();
         let mut input = BufReader::new(output.try_clone().unwrap());
-        let (name, args, folder) = content_length::read_frame(&mut input).unwrap().unwrap();
-        Self { name, args, folder, input, output }
+        let (name, args, folder, variables) = content_length::read_frame(&mut input).unwrap().unwrap();
+        Self { name, args, folder, variables, input, output }
     }
 
     pub fn begin(&mut self) {
@@ -279,6 +313,12 @@ impl Fake {
         let result = self.output.peek(&mut [0]);
         self.output.set_nonblocking(false).unwrap();
         result.is_err_and(|error| error.kind() == ErrorKind::WouldBlock)
+    }
+
+    /// Waits until the backend stops this server, and lets it end.
+    #[track_caller]
+    pub fn expect_stop(mut self) {
+        self.expect("shutdown");
     }
 
     /// Reads until the program is gone. It does not go by itself, so it must be killed.

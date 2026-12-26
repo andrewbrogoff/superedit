@@ -285,7 +285,7 @@ Each converts an outside tool's output into `protocol` types. Each request gets 
 ```rust
 // lsp
 impl Client {
-    pub fn start(name: &str, command: &ToolCommand, root: &Path, send: SyncSender<ToUi>) -> Result<Client, Failure>;
+    pub fn start(name: &str, command: &ToolCommand, root: &Path, variables: &Variables, send: SyncSender<ToUi>) -> Result<Client, Failure>;
     pub fn sync(&self, snapshot: &Snapshot);         // opens on first sight, then full-text change
     pub fn saved(&self, path: &str);
     pub fn changed_on_disk(&self, paths: &[String]);
@@ -300,7 +300,7 @@ impl Session {
     pub fn request(&self, id: u64, request: DebugRequest);
     pub fn stop(self);                               // terminate the program and what it started, then the adapter
 }
-pub enum Adapter { Debugpy(ToolCommand, Option<String>), JsDebug(ToolCommand), Lldb(ToolCommand) }
+pub enum Adapter { Debugpy(ToolCommand, Option<Python>), JsDebug(ToolCommand), Lldb(ToolCommand) }
 // git: blocking, run on a worker thread
 impl Repo {
     pub fn find(folder: &Path) -> Result<Option<Repo>, Failure>;
@@ -438,10 +438,17 @@ and `ChangesMissed` makes the interface read everything that is open again. It a
 says nothing at all about some disks in the network.
 If the system's watch limit is reached, a lasting warning says outside changes may be missed.
 Tools are found on `PATH` (including `.cmd` files on Windows), or through an optional `tools.json` in the user's own settings folder,
-never the opened folder. That is also so for debugpy, but the Python program itself runs in the environment in which
-superedit was started (`VIRTUAL_ENV`), or else in the nearest `.venv` between its folder and the open one. If that has lost its Python, the user is told,
-and no other one is used.
+never the opened folder. That is also so for debugpy and ty.
 macOS apps do not inherit the shell's `PATH`, and js-debug is not on it.
+
+**Environments.** `environment.rs` alone decides which Python belongs to the open folder: that of the environment in which superedit was started
+(`VIRTUAL_ENV`, if it is absolute), or else of `.venv` in the open folder, or else the user's own. A `.venv` further down does not count, so another tab never means other tools.
+The debugged program runs in that Python, and it and ty get `VIRTUAL_ENV` and a `PATH` that begins with the environment's programs. debugpy itself stays in its own Python.
+Ruff gets nothing, because it neither runs Python nor looks for libraries. If the environment is broken, the user is told, and ty and the program do not start:
+another Python would only fail later, for a reason that is hard to see. Only files are looked at. No program is started to find out.
+An environment that conda made has no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one, so for that one the variable is `CONDA_PREFIX`.
+ty is started again if `.venv` comes or goes, or if its `pyvenv.cfg` or the real folder of its libraries is another one, also behind a link. ty looks for that folder only when it starts.
+If the same environment is made again so fast that nobody saw it gone, ty hears of the new files, and that is enough. A program that runs keeps what it has.
 
 ### ui (3,000) and app (300)
 

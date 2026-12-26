@@ -13,6 +13,7 @@
 //! - one writes all answers and news to the interface.
 
 mod debug;
+mod environment;
 mod files;
 mod git;
 mod language;
@@ -22,6 +23,7 @@ pub mod terminal;
 mod tools;
 mod watch;
 
+pub use environment::home_of;
 pub use tools::find_tool;
 
 use language::Language;
