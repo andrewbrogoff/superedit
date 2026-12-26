@@ -32,6 +32,7 @@ const EDGES: Pixels = px(18.0);
 const EDGES_ABOVE_AND_BELOW: Pixels = px(10.0);
 
 /// What the small window says about a place.
+#[derive(Clone)]
 pub(crate) struct Known {
     pub problems: Vec<Rc<Diagnostic>>,
     /// The documentation, or why there is none. `None` if it was not asked for, or as long as no answer is there.
@@ -47,7 +48,7 @@ impl Workspace {
         let Some(editor) = self.editor().map(|editor| editor.read(cx)) else { return };
         let caret = spot.selection.head;
         let (at, problems) = (editor.name_at(caret).start, editor.problems_at(caret));
-        self.ask_about(spot, at, problems, false, window, cx);
+        self.ask_about(spot, at, Known { problems, documentation: None, by_mouse: false }, window, cx);
     }
 
     /// Must be called when the mouse moves, unless it is over something that lies above the window, such as the small window itself.
@@ -68,8 +69,12 @@ impl Workspace {
     }
 
     fn mouse_rests(&mut self, place: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let is_from_key = |popup: &Popup| !matches!(&popup.content, Content::Known(known) if known.by_mouse);
-        if self.popup.as_ref().is_some_and(is_from_key) {
+        // One that a key has opened is none of its business. And a selection can end outside of the window, and is still to be copied.
+        let is_kept = |popup: &Popup| match &popup.content {
+            Content::Known(known) => !known.by_mouse || known.selected(cx).is_some(),
+            _ => true,
+        };
+        if self.popup.as_ref().is_some_and(is_kept) {
             return;
         }
         let Some(spot) = self.spot(cx) else { return };
@@ -82,32 +87,18 @@ impl Workspace {
             popup.at == name.start && matches!(&popup.content, Content::Known(known) if known.problems == problems)
         };
         if !self.popup.as_ref().is_some_and(is_shown) {
-            self.ask_about(spot, name.start, problems, true, window, cx);
+            let known = Known { problems, documentation: None, by_mouse: true };
+            self.ask_about(spot, name.start, known, window, cx);
         }
     }
 
     /// Shows what is wrong at a place, and what the language server says about it as soon as that has come.
-    fn ask_about(
-        &mut self,
-        spot: Spot,
-        at: usize,
-        problems: Vec<Rc<Diagnostic>>,
-        by_mouse: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let known = Known { problems: problems.clone(), documentation: None, by_mouse };
-        self.popup = (!problems.is_empty()).then(|| Popup::new(spot, at, Content::Known(known)));
+    fn ask_about(&mut self, spot: Spot, at: usize, known: Known, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = (!known.problems.is_empty()).then(|| Popup::new(spot, at, Content::Known(known.clone())));
         cx.notify();
         let Some(answer) = self.ask_language_at(at, LanguageAsk::Hover, cx) else {
             let reason = self.why_not_asked(cx);
-            return self.documentation_came(
-                spot,
-                at,
-                Known { problems, documentation: None, by_mouse },
-                Err(reason),
-                cx,
-            );
+            return self.documentation_came(spot, at, known, Err(reason), cx);
         };
         cx.spawn_in(window, async move |workspace, cx| {
             let documentation = match answer.await {
@@ -116,13 +107,12 @@ impl Workspace {
                 Err(failure) => Err(explain(failure)),
             };
             let _ = workspace.update_in(cx, |workspace, window, cx| {
-                let is_wanted = if by_mouse {
+                let is_wanted = if known.by_mouse {
                     workspace.mouse_waits(spot, at, window, cx)
                 } else {
                     workspace.is_waiting(spot, window, cx)
                 };
                 if is_wanted {
-                    let known = Known { problems, documentation: None, by_mouse };
                     workspace.documentation_came(spot, at, known, documentation, cx);
                 }
             });
@@ -188,10 +178,8 @@ impl Workspace {
     /// Copies what is selected in the documentation. If nothing is, the key does what it does without the window.
     pub(crate) fn copy_documentation(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let Some(popup) = &mut self.popup else { return };
-        let Content::Known(Known { documentation: Some(Ok(editor)), .. }) = &popup.content else { return };
-        if range_of(&editor.read(cx).lead()).is_empty() {
-            return;
-        }
+        let Content::Known(known) = &popup.content else { return };
+        let Some(editor) = known.selected(cx) else { return };
         editor.update(cx, |editor, cx| editor.copy_places(cx));
         popup.spot.acts = self.acts; // This key alone does not close the window.
         cx.stop_propagation();
@@ -240,6 +228,12 @@ impl Editor {
 }
 
 impl Known {
+    /// The documentation, if something is selected in it.
+    fn selected(&self, cx: &App) -> Option<&Entity<Editor>> {
+        let editor = self.documentation.as_ref()?.as_ref().ok()?;
+        (!range_of(&editor.read(cx).lead()).is_empty()).then_some(editor)
+    }
+
     /// Fills the small window. If there is too little room, the messages and the documentation can be scrolled, each by itself.
     pub fn render(&self, frame: Div, room: Pixels, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
         let view = window.viewport_size();

@@ -369,7 +369,11 @@ fn a_part_of_the_documentation_can_be_copied() {
         let end = start + point(px(7.8 * 13.0), px(0.0));
         page.screen.cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
         page.screen.cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        // The hand goes on, out of the window.
+        let outside = page.place(0, 20);
         page.screen.cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        page.move_to(outside);
+        page.screen.wait(600);
         assert_eq!(copied(&mut page).as_deref(), Some("copy **this**"));
         assert!(page.documentation().is_some(), "it is still open");
         // The keyboard has always been in the text.
