@@ -231,7 +231,12 @@ fn busy_and_idle() {
     let mut window = Window::open("two-shells");
     let idle = window.start("'ASKING'; $line = [Console]::ReadLine(); Write-Output ('<' + $line + '>'); exit 3");
     window.read_until(idle, "ASKING");
-    let flood = window.start("& $env:TEST_TOOL --flood");
+    // The second console's helper must not appear alongside the user's programs.
+    let flood = window.start(
+        "Start-Process -WindowStyle Hidden $env:TEST_TOOL -ArgumentList '--tree'
+         while (!(Test-Path ids)) { Start-Sleep -Milliseconds 10 }
+         & $env:TEST_TOOL --flood",
+    );
     window.fill(flood);
     let tool = env::current_exe().unwrap();
     let name = tool.file_name().unwrap().to_str().unwrap().to_owned();

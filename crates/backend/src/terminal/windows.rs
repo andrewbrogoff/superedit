@@ -89,6 +89,10 @@ fn check_place(root: &Path) -> io::Result<()> {
     {
         let path = real.to_string_lossy().replacen(r"\\?\UNC\", r"\\", 1);
         let path = path.trim_start_matches(r"\\?\");
+        // A disk mounted without a drive letter has the mount folder as its real name.
+        if Path::new(path) == root || real == root {
+            return Ok(());
+        }
         return Err(Error::other(format!("the folder is reached through a link. Open {path} instead")));
     }
     Err(Error::other("the open folder was moved or replaced. Open it again"))
@@ -222,7 +226,6 @@ fn connect(
         job: Some(job),
         host: child.id(),
         leader,
-        leader_start: creation(leader),
         pipe: Some(pipe),
         resize: None,
         exited: false,
@@ -240,7 +243,6 @@ pub struct Terminal {
     job: Option<Job>,
     host: u32,
     leader: u32,
-    leader_start: Option<u64>,
     pipe: Option<ChildStdin>,
     resize: Option<[u16; 2]>,
     exited: bool,
@@ -450,15 +452,12 @@ impl Terminal {
                 Err(co::ERROR::INSUFFICIENT_BUFFER) => format!("process {id}"),
                 Err(error) => return Err(Error::other(error)),
             };
-            let name = path.rsplit('\\').next().unwrap();
-            // The console is created before the shell. A later program with its name is still a job.
+            // A program may have opened a console of its own since the prompt.
+            let (folder, name) = path.rsplit_once('\\').unwrap_or(("", &path));
             if (name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("OpenConsole.exe"))
-                && id != self.leader
+                && folder.eq_ignore_ascii_case(&GetSystemDirectory().map_err(Error::other)?)
             {
-                let start = u64::from(process.GetProcessTimes().map_err(Error::other)?.0);
-                if self.leader_start.is_none_or(|shell| start <= shell) {
-                    continue;
-                }
+                continue;
             }
             names.push(name.to_owned());
         }

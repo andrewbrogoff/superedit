@@ -521,8 +521,8 @@ The Rust of the project is left to rustup, which looks at its pin at each call. 
    `--terminal-host` in the installation folder. The host waits on a private pipe. The backend puts it in a new
    Windows job inside its own job. The interface need not register a session. Stop can cancel the start before the launch
    message goes out and while the backend waits for the answer.
-2. The backend holds the approved folder and any separate working folder open through launch. A link or junction
-   in either path cancels the start and the message names the real folder to open. A mapped drive keeps its letter.
+2. The backend holds the approved folder and any separate working folder open through launch. If a link redirects either
+   path, the message names the real folder to open. A mounted disk keeps its folder and a mapped drive keeps its letter.
    The host starts Windows PowerShell from the system directory or runs the requested program directly.
    Only that program gets the project settings. Alacritty quotes its arguments.
 3. `Terminal::wait` can request one read and one write at a time. A thread wakes the host for these requests and

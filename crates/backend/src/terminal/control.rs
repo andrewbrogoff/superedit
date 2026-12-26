@@ -264,7 +264,6 @@ impl Control {
             }
         };
         self.shared.takes_input.store(false, Relaxed);
-        self.input.clear();
         self.finish(terminal, exit)
     }
 
