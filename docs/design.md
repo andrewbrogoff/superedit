@@ -56,7 +56,7 @@ One binary. `superedit` runs the interface and starts `superedit --backend`, tal
 | Failure | Why no text is lost |
 | --- | --- |
 | Backend dies | Buffers are untouched. The interface restarts it, reopens the folder and resends current text. Unanswered requests fail visibly, except saves, which are retried |
-| Interface dies | Each accepted edit goes to a thread that appends it to that document's journal. While the disk works, it is in the kernel within 50 ms. While the disk is stuck, what was typed since then and in the 50 ms before can be lost, and a line in the window says so within three seconds |
+| Interface dies | Each accepted edit goes to a thread that appends it to that document's journal. While the disk works, it is in the kernel within 50 ms. While the disk is stuck, what was typed since then and in the 50 ms before can be lost, and a line in the window says so within three seconds. If more than 32 MiB of changes come at once, what found no room is written up to two seconds later |
 | Power loss | A thread calls `fsync` on changed journals about once a second. This is a target, not a promise: a slow disk can take longer |
 
 **Saving.** Each document has at most one save in flight. The interface keeps that exact snapshot and expected stamp, so a retry

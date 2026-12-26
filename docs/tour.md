@@ -29,9 +29,9 @@ They talk through two pipes, one for each direction. The interface does everythi
    All buttons are made in [`button`](../crates/ui/src/button.rs), and the icons are drawn in [`icon`](../crates/ui/src/icon.rs).
    Where the system draws no title bar, such as GNOME on Wayland, [`title_bar`](../crates/ui/src/title_bar.rs) adds a row for it on top,
    except in full screen.
-5. Closing the window ends the program, but first the user is asked about unsaved text. Then `Workspace::finish` waits up to
-   five seconds until the journals are written. Last, `finish_cleanup` closes the outbox of each backend, which
-   asks it to end, and waits until it has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
+5. Closing the window ends the program, but first the user is asked about unsaved text. Then `Workspace::finish` closes the outbox of
+   the backend, which asks it to end, and waits up to five seconds until the journals are written. Last, `finish_cleanup` waits until
+   each backend has ended or has been killed. On macOS the program ends before that, and the backend cleans up by itself.
 
 ## Opening a file
 
@@ -102,7 +102,7 @@ includes itself. On Windows the system does this when it closes the job of the d
 6. The edit goes on the undo list as a `Step`. If it belongs to the last step, `join` first makes one change out of the two.
 7. `insert` returns the `Change`. All this happened inside [`Document::edit`](../crates/ui/src/document.rs), the only way to change a text, which now
    gives a copy of the `Change` to the journal. A thread writes it, so typing goes on even if the disk is stuck. While the disk
-   works, that takes a few milliseconds at most, and then the text survives if superedit dies. If it takes long, a line in the window says so.
+   works, that usually takes less than a millisecond, and then the text survives if superedit dies. If it takes long, a line in the window says so.
    A power cut can still take the last second or so.
 8. `Editor::changed` passes the `Change` on to the syntax colours, and asks GPUI for a new drawing.
 9. The `Workspace` hears of it too. When nothing was typed for 50 ms, `sync_now` sends the whole text to the backend.

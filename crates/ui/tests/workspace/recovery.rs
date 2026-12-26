@@ -281,7 +281,10 @@ fn open_full(state_dir: &Path) -> (Fake, Screen, PathBuf, PathBuf) {
     screen.type_text("1");
     let pipe = make_stuck(state_dir);
     screen.click("tab:b").type_text("1");
-    let is_of_b = |folder: &PathBuf| folder.join("0").exists() && !pipe.starts_with(folder);
+    // It has to be complete, because until then it takes room itself.
+    let is_of_b = |folder: &PathBuf| {
+        fs::metadata(folder.join("0")).is_ok_and(|file| file.len() > LARGE as u64) && !pipe.starts_with(folder)
+    };
     let start = std::time::Instant::now();
     let folder = std::iter::repeat_with(|| fs::read_dir(state_dir.join("journals")).unwrap())
         .take_while(|_| start.elapsed().as_secs() < 60)
