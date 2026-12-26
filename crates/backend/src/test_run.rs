@@ -54,8 +54,8 @@ impl TestRun {
             {
                 let text = format!(
                     "\npytest is missing in the Python that was used, {python}.\n\
-                     Install pytest there, or in a Python environment\n\
-                     with the name .venv in the open folder.\n"
+                     Install pytest there, or choose a Python environment\n\
+                     that has it: click Python in the bar on top.\n"
                 );
                 tell(&send, Event::Output { text });
             }

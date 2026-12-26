@@ -14,9 +14,11 @@ From top to bottom:
   found, each with its version. Below the list stand the whole path of the chosen line and why it would be taken. Typing filters by
   name and version, and the line with exactly the typed name comes first. A path can be typed or pasted instead: a whole one, one
   from the open folder, or one that begins with `~`. A choice counts at once, also for the next tests, program and terminal, and is
-  kept for the folder, outside the project. Taking the one that is used already changes nothing. If a choice cannot be used later,
-  the bar says so with a mark and the box says why. Nothing else is taken in its place. Without trust nothing is looked for, and the
-  box says that. If the file of the choices cannot be read, a line above the bar says so.
+  kept for the folder, outside the project. Rust is the exception: Cargo's tests and the terminal get the toolchain that rustup
+  finds for the folder, because a name given to a shell would go with it into the next project, and a Cargo that is not rustup's
+  would ignore it without a word. Taking the one that is used already changes nothing. If a choice cannot be used later, the bar
+  says so with a mark and the box says why. Nothing else is taken in its place. Without trust nothing is looked for, and the box
+  says that. If the file of the choices cannot be read, a line above the bar says so.
   The system draws the title bar above it. GNOME on Wayland draws none for us, so there we draw a row with the title and the buttons.
 - **Stripe** at the left edge: one icon for each panel, `Files` and `Changes` above, `Debug` and `Problems` below. The open ones have a filled shape behind them. An icon comes with its panel.
 - **Files** beside the stripe: a title with "+" for a new file, the tree, and an edge to drag. One click selects, two open.

@@ -475,7 +475,7 @@ An environment that conda made has no `pyvenv.cfg`, and ty refuses a `VIRTUAL_EN
 ty is started again if `.venv` comes or goes, or if its `pyvenv.cfg` or the real folder of its libraries is another one, also behind a link. ty looks for that folder only when it starts.
 If the same environment is made again so fast that nobody saw it gone, ty hears of the new files, and that is enough. A program that runs keeps what it has.
 What the user chose in the bar comes first, for Python, Rust and Zig: a Python environment by its folder or its `python`, a Rust toolchain by the name that rustup
-knows, a Zig by its path. A path that is not whole counts from the open folder, and `~` is the user's own folder. A chosen `python` is used exactly as named, and
+knows, a Zig by its path. A path that is not whole counts from the open folder, and `~` is the user's own folder. A chosen `python` is used exactly as named once it says that it is a Python, and
 a Zig that cannot be asked for its version is not handed to ZLS. No program is run to name a Python environment: without one, the server and the debugger each
 find a Python of their own, so the bar says "no environment". The interface keeps the choice by folder and language in `environments.json` of its state folder
 and sends it with the open folder. A choice that cannot be used is never replaced: the server and the program do not start, and the reason says how to choose again.

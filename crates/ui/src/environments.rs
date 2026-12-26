@@ -150,8 +150,10 @@ impl Workspace {
 impl Workspace {
     pub(crate) fn choose_tools(&mut self, _: &ChooseTools, window: &mut Window, cx: &mut Context<Self>) {
         let Some(language) = self.tools_language(cx) else { return };
-        let hint = "A part of a name, or a path".into();
-        self.open_picker(Purpose::Tools(language), "Choose the tools", hint, window, cx);
+        // rustup finds the toolchain for Cargo and for a shell. See `for_terminal` in the backend.
+        let only_server = "A part of a name. Tests and the terminal do not follow this choice";
+        let hint = if language == "Rust" { only_server } else { "A part of a name, or a path" };
+        self.open_picker(Purpose::Tools(language), "Choose the tools", hint.into(), window, cx);
         self.ask_environment(language, cx);
         self.show_offers(window, cx);
     }
@@ -200,9 +202,12 @@ impl Workspace {
         // The choice is marked here, because it counts before the backend has answered.
         let chosen = self.environments.chosen.get(language);
         let mark = |offer: &Offer| if offer.choice.as_ref() == chosen { " · current" } else { "" };
+        // Two with the same name say where they are.
+        let is_alone = |offer: &Offer| known.iter().filter(|other| other.name == offer.name).count() < 2;
         let rows = offers.into_iter().map(|offer| Row {
+            key: offer.choice.clone().unwrap_or_default(),
             detail: format!("{}{}", offer.detail, mark(&offer)).trim_start_matches(" · ").into(),
-            label: offer.name,
+            label: offer.choice.clone().filter(|_| !is_alone(&offer)).unwrap_or(offer.name),
             about: offer.about,
         });
         let more_come = self.is_looking(language);

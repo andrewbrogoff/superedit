@@ -18,17 +18,12 @@ use text::{Edit, Group};
 /// A line of the list: its name, and more about it.
 #[derive(Clone)]
 pub(crate) struct Row {
+    /// What the line stands for. The chosen line stays chosen while a new list has one for the same, whatever else is new about it.
+    pub key: String,
     pub label: String,
     pub detail: String,
     /// Stands below the list while the line is chosen, where it has room for more than one line.
     pub about: String,
-}
-
-/// A line that the user chose stays chosen when more is known about it.
-impl PartialEq for Row {
-    fn eq(&self, other: &Self) -> bool {
-        (&self.label, &self.detail) == (&other.label, &other.detail)
-    }
 }
 
 /// What the user did in the box.
@@ -93,7 +88,7 @@ impl Picker {
     /// still be missing.
     pub fn show(&mut self, rows: Vec<Row>, news: Option<String>, more_come: bool, cx: &mut Context<Self>) -> bool {
         let chosen = if self.next == Next::Keeps && !self.rows.is_empty() {
-            self.chosen.and_then(|old| rows.iter().position(|row| *row == self.rows[old]))
+            self.chosen.and_then(|old| rows.iter().position(|row| row.key == self.rows[old].key))
         } else {
             (!rows.is_empty()).then_some(0)
         };
@@ -143,7 +138,7 @@ impl Picker {
         list_row(id, &drawn.label, &drawn.detail, self.chosen == Some(index), cx).on_click(cx.listener(
             move |picker, _, _, cx| {
                 // Another list can have come since the last drawing.
-                if picker.rows.get(index) == Some(&drawn) {
+                if picker.rows.get(index).is_some_and(|row| row.key == drawn.key) {
                     picker.next = Next::Keeps;
                     picker.choose(Some(index), cx);
                     cx.emit(Picked::Taken);

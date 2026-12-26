@@ -56,9 +56,9 @@ fn row(name: &str, detail: &str, about: &str) -> [String; 3] {
 fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_it_is_gone() {
     let mut editor = Editor::start("chosen python", &["ty"]);
     let other = editor.place.join("other one");
-    let python = other.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
-    fs::create_dir_all(python.parent().unwrap()).unwrap();
-    fs::write(&python, "").unwrap();
+    let programs = other.join(if cfg!(windows) { "Scripts" } else { "bin" });
+    fs::create_dir_all(&programs).unwrap();
+    let (python, git) = (Fake::install(&programs, "python"), text_of(&Fake::install(&programs, "git")));
     fs::write(other.join("pyvenv.cfg"), format!("home = {}\nversion_info = 3.12.1\n", text_of(&editor.place))).unwrap();
     let (other, local) = (text_of(&other), editor.path(".venv"));
     let rule = "The environment that VIRTUAL_ENV named when superedit was started, or else .venv in the open folder, \
@@ -100,6 +100,11 @@ fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_i
     choose(&mut editor, "Python", Some(&missing));
     ty.expect_stop();
     assert!(refusal(&mut editor, "ty").starts_with(&format!("{missing} is not there.")));
+    // Nor is a program beside it that does not say that it is a Python.
+    choose(&mut editor, "Python", Some(&git));
+    let told = refusal(&mut editor, "ty");
+    assert!(told.starts_with(&format!("{git} gave no version when asked: git version 2.56.1")), "{told}");
+    assert_eq!(offers(&mut editor, "Python").0, Err(told.trim_end_matches(WAY_OUT).into()));
     choose(&mut editor, "Python", None);
     ty = started(&mut editor, "ty");
     let python = text_of(&python);
@@ -112,6 +117,17 @@ fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_i
         (used, &rows[1..]),
         (Ok("other one".into()), &[row(".venv", "3.13", &rows[1][2]), chosen_row(&python)][..])
     );
+
+    // With conda on Windows, the Python lies in the environment's own folder.
+    let conda = editor.place.join("conda");
+    editor.write("../conda/conda-meta/history", "");
+    if cfg!(not(windows)) {
+        editor.write("../conda/bin/python", "");
+    }
+    choose(&mut editor, "Python", Some(&text_of(&Fake::install(&conda, "python"))));
+    ty.expect_stop();
+    ty = started(&mut editor, "ty");
+    assert_eq!(ty.variables[2], Some(text_of(&conda)));
 
     let no_environment = "is neither a Python environment nor the Python of one.";
     for (choice, reason) in [(&*other, "is not there."), (&*text_of(&editor.folder), no_environment)] {
@@ -132,7 +148,7 @@ fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_i
         assert_eq!(ty.variables[0].as_ref(), Some(&local));
     }
     drop(ty);
-    assert_eq!(editor.end(), ["ty"; 9]);
+    assert_eq!(editor.end(), ["ty"; 10]);
 }
 
 #[test]
@@ -244,15 +260,16 @@ fn a_chosen_zig_is_the_one_that_zls_is_told() {
     assert!(zls.expect("initialize")["params"]["initializationOptions"].is_null());
     assert_eq!(first(&zls), Path::new(&usual).parent().unwrap());
 
-    // Nor is ZLS told to use a file that cannot be run, one that is gone, or a folder.
+    // Nor is ZLS told to use a file that cannot be run, one that is gone, a folder, or another program.
     drop(zls);
     fs::remove_file(&custom).unwrap();
     fs::write(&custom, "no program").unwrap();
-    let folder = text_of(&editor.place);
+    let (folder, git) = (text_of(&editor.place), text_of(&Fake::install(&editor.place, "git")));
     let wrong = [
         (&custom, format!("Cannot check {custom}: ")),
         (&custom, format!("{custom} is not there.")),
         (&folder, format!("{folder} is a folder, and not the program zig.")),
+        (&git, format!("{git} gave no version when asked: git version 2.56.1")),
     ];
     for (choice, wrong) in wrong {
         choose(&mut editor, "Zig", Some(choice));

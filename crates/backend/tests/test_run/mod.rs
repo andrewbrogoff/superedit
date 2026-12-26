@@ -151,7 +151,8 @@ fn without_pytest() {
     let interpreter = command.strip_suffix(" -m pytest").unwrap();
     assert!(Path::new(interpreter).starts_with(project.join(".venv")), "{command}");
     let (output, exit) = result(&mut interface);
-    let explanation = format!("pytest is missing in the Python that was used, {interpreter}.\nInstall pytest there");
+    let explanation =
+        format!("pytest is missing in the Python that was used, {interpreter}.\nInstall pytest there, or choose");
     assert!(output.contains(&explanation), "{output}");
     assert_eq!(exit, Some(1));
 

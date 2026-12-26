@@ -68,7 +68,7 @@ pub fn for_server(
 ) -> Result<(Environment, Option<String>), Failure> {
     let check = Check { folder, cancelled, tell, toolchain: None };
     match name {
-        "ty" => Ok((python(folder, chosen)?, None)),
+        "ty" => Ok((asked_python(&check, chosen)?, None)),
         "rust-analyzer" => rust::rust(command, &Check { toolchain: choice(chosen, "Rust").as_deref(), ..check }),
         "zls" => zig::zig(command, choice(chosen, "Zig").as_deref(), &check),
         _ => Ok((Environment::default(), None)),
@@ -86,7 +86,7 @@ pub fn offers(
     let choice = choice(chosen, language);
     let check = Check { folder, cancelled, tell, toolchain: None };
     let (rule, used, found) = match language {
-        "Python" => python_offers(folder, chosen),
+        "Python" => python_offers(&check, chosen),
         "Rust" => rust::offers(&Check { toolchain: choice.as_deref(), ..check }),
         "Zig" => zig::offers(&check, choice.as_deref()),
         _ => return Err(Failure::Unsupported(format!("superedit chooses no tools for {language}"))),
@@ -228,6 +228,31 @@ impl Check<'_> {
         }
         Ok(text.into())
     }
+
+    /// What a program says its version is, after the name that it puts before it. A file that is something else says none, so
+    /// nobody takes it for the program.
+    fn version(&self, tool: &ToolCommand, option: &str, name: &str) -> Result<String, Failure> {
+        let answer = self.run(tool, &[option])?;
+        let number = answer.strip_prefix(name).and_then(|rest| rest.split_whitespace().next());
+        number.filter(|number| number.starts_with(|first: char| first.is_ascii_digit())).map(String::from).ok_or_else(
+            || {
+                let said = answer.lines().next().unwrap_or_default();
+                Failure::Failed(format!("{} gave no version when asked: {said}", tool.program))
+            },
+        )
+    }
+}
+
+/// The Python for those who may ask it. A file that the user chose has to say that it is a Python, or `activate` beside it would do
+/// as well. The debugger and the tests do not ask, because a slow answer would hold up Stop. There such a file fails when it starts.
+fn asked_python(check: &Check<'_>, chosen: &Chosen) -> Result<Environment, Failure> {
+    let environment = python(check.folder, chosen)?;
+    let named =
+        choice(chosen, "Python").map(|choice| chosen_path(&choice, check.folder).to_string_lossy().into_owned());
+    if let Some(program) = named.filter(|named| environment.interpreter.as_ref() == Some(named)) {
+        check.version(&ToolCommand { program, args: Vec::new() }, "--version", "Python ").map_err(with_way_out)?;
+    }
+    Ok(environment)
 }
 
 fn read_pipe(pipe: impl Read + Send + 'static, too_long: Arc<AtomicBool>) -> thread::JoinHandle<io::Result<String>> {
@@ -250,15 +275,17 @@ pub fn python(folder: &Path, chosen: &Chosen) -> Result<Environment, Failure> {
     if let Some(choice) = &choice(chosen, "Python") {
         let typed = &*chosen_path(choice, folder);
         let is_environment = |place: &&Path| place.join("pyvenv.cfg").is_file() || place.join("conda-meta").is_dir();
-        // `which python` names the Python of an environment, which is two folders further in. Then that very program runs.
-        let place = if typed.is_file() { typed.ancestors().nth(2) } else { Some(typed) };
-        let place = place.filter(is_environment).ok_or_else(|| {
+        // `which python` names the Python of an environment: two folders further in, or with conda on Windows in its own folder.
+        // Then that very program runs.
+        let is_file = typed.is_file();
+        let place = typed.ancestors().skip(is_file.into()).take(1 + usize::from(is_file)).find(is_environment);
+        let place = place.ok_or_else(|| {
             let what =
                 if typed.exists() { "is neither a Python environment nor the Python of one" } else { "is not there" };
             Failure::Failed(format!("{} {what}.", typed.display()))
         });
         let mut environment = place.and_then(|place| python_at(place.to_owned())).map_err(with_way_out)?;
-        if typed.is_file() {
+        if is_file {
             environment.interpreter = Some(typed.to_string_lossy().into_owned());
         }
         return Ok(environment);
@@ -284,7 +311,7 @@ fn python_places(folder: &Path) -> [Option<PathBuf>; 2] {
     [active, local]
 }
 
-fn python_offers(folder: &Path, chosen: &Chosen) -> (&'static str, Result<String, Failure>, Vec<Offer>) {
+fn python_offers(check: &Check<'_>, chosen: &Chosen) -> (&'static str, Result<String, Failure>, Vec<Offer>) {
     let rule = "The environment that VIRTUAL_ENV named when superedit was started, or else .venv in the open folder, \
                 or else your own Python.";
     let reasons = ["VIRTUAL_ENV named it when superedit was started", "in the open folder"];
@@ -301,9 +328,9 @@ fn python_offers(folder: &Path, chosen: &Chosen) -> (&'static str, Result<String
             about: format!("{path} · {reason}"),
         }
     };
-    let places = python_places(folder).into_iter().zip(reasons);
+    let places = python_places(check.folder).into_iter().zip(reasons);
     let found = places.filter_map(|(place, reason)| Some((place?, reason))).map(offer).collect();
-    let used = python(folder, chosen).map(|environment| match environment.variables.first() {
+    let used = asked_python(check, chosen).map(|environment| match environment.variables.first() {
         // The first variable names the environment.
         Some((_, place)) => name_of(Path::new(place)),
         // ty and the debugger each find a Python of their own then, so no version would be true for both.

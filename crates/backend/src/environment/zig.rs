@@ -58,9 +58,9 @@ fn chosen(choice: &str, folder: &Path) -> Result<ToolCommand, Failure> {
 
 pub(super) fn offers(check: &Check<'_>, choice: Option<&str>) -> (&'static str, Result<String, Failure>, Vec<Offer>) {
     let rule = "The zig that tools.json names, or else the one on PATH.";
-    let version = |compiler: ToolCommand| check.run(&compiler, &["version"]).map_err(with_way_out);
+    let version = |compiler: ToolCommand| check.version(&compiler, "version", "");
     let automatic = find_tool("zig", &[]);
-    let of_automatic = automatic.clone().and_then(|compiler| check.run(&compiler, &["version"]));
+    let of_automatic = automatic.clone().and_then(version);
     let offer = |compiler: &ToolCommand| Offer {
         choice: Some(compiler.program.clone()),
         name: name_of(Path::new(&compiler.program)),
@@ -70,7 +70,8 @@ pub(super) fn offers(check: &Check<'_>, choice: Option<&str>) -> (&'static str, 
     let found = automatic.iter().map(offer).collect();
     // The one that is found anyway was asked already.
     let other = choice.filter(|choice| !automatic.is_ok_and(|compiler| compiler.program == *choice));
-    let used = other.map_or(of_automatic, |choice| chosen(choice, check.folder).and_then(version));
+    let used =
+        other.map_or(of_automatic, |choice| chosen(choice, check.folder).and_then(version).map_err(with_way_out));
     (rule, used, found)
 }
 
@@ -87,7 +88,7 @@ pub(super) fn for_terminal(choice: Option<&str>, folder: &Path) -> Option<PathBu
 
 fn versions(compiler: &ToolCommand, server: &ToolCommand, check: &Check<'_>) -> Result<Option<String>, Failure> {
     let version = |tool: &ToolCommand, option| {
-        let answer = check.run(tool, &[option])?;
+        let answer = check.version(tool, option, "")?;
         Version::parse(&answer).map_err(|_| Failure::Failed(format!("Cannot read the version of {}.", tool.program)))
     };
     let zig = version(compiler, "version")?;

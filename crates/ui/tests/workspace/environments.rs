@@ -124,6 +124,9 @@ fn the_bar_names_what_the_language_in_front_uses() {
     fake.respond(asked(&fake)[5].0, Err(Failure::Stale), &mut screen);
     assert_eq!(asked(&fake)[6].1, "Rust");
     assert!(screen.sees("environment:Rust") && !screen.sees("environment:Rust · cannot be used"));
+    // Only this choice ends at the language server, and the box says so.
+    screen.press("ctrl-alt-s");
+    assert!(screen.sees("hint:A part of a name. Tests and the terminal do not follow this choice"));
 }
 
 #[test]
@@ -189,6 +192,29 @@ fn a_choice_counts_at_once_and_is_kept_for_the_folder() {
     next.open_folder(path("src"));
     next_fake.work(&mut next);
     assert_eq!(told_with_folder(&next_fake)[2..], [vec![]]);
+}
+
+/// Two environments can have one name and one version. Each line says where it is, and the one that the user went to is taken, also when
+/// the list comes again and says something else about it.
+#[test]
+fn environments_of_one_name_are_told_apart_and_the_chosen_one_stays() {
+    let (fake, mut screen) = open(&empty_folder("environments-one-name"));
+    let mut known = offers();
+    (known[2].name, known[2].detail) = (".venv".into(), "3.13.1".into());
+    let respond = |known: &[Offer], screen: &mut Screen| {
+        let (id, _) = *asked(&fake).last().unwrap();
+        fake.respond(id, Ok(Response::Environment { used: Ok(".venv".into()), offers: known.to_vec() }), screen);
+    };
+    screen.press("ctrl-alt-s");
+    respond(&known, &mut screen);
+    screen.press("down down");
+    assert!(screen.sees(&format!("chosen:{OTHER}:3.13.1")) && screen.sees(&format!("choice:{}:3.13.1", path(".venv"))));
+    fake.say(Event::FileChanged { path: path(".venv"), stamp: None }, &mut screen);
+    known[2].detail = "3.13.2".into();
+    respond(&known, &mut screen);
+    assert!(screen.sees(&format!("chosen:{OTHER}:3.13.2")));
+    screen.press("enter");
+    assert_eq!(choices(&fake), [("Python".into(), Some(OTHER.into()))]);
 }
 
 #[test]

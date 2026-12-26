@@ -82,6 +82,8 @@ fn main() {
             println!("rustc {version}");
             return;
         }
+        "python" if arguments == ["--version"] => return println!("Python 3.12.1 :: Anaconda, Inc."),
+        "git" => return println!("git version 2.56.1"),
         // Windows runs `zig.custom.exe`, and only `.exe` is taken off there.
         "zig" | "zig.custom" => {
             assert_eq!(arguments, ["version"]);

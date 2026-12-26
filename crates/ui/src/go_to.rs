@@ -231,7 +231,7 @@ impl Workspace {
         open.search = None;
         let row = |path: &String| {
             let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-            Row { label: name.into(), detail: folder.into(), about: String::new() }
+            Row { key: path.clone(), label: name.into(), detail: folder.into(), about: String::new() }
         };
         let rows = found.iter().map(row).collect();
         open.found = found;
