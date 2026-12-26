@@ -110,6 +110,8 @@ fn no_byte_is_changed_whatever_the_settings_say() {
 [filter \"shout\"]
     clean = tr a-z A-Z
     required = true
+[diff]
+    orderFile = /missing
 ";
     let variables = [
         ("GIT_CONFIG_COUNT", "1"),
