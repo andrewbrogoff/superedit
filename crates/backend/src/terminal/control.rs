@@ -1,14 +1,16 @@
 //! Commands for terminal workers. Stop wakes the worker even when neither side of its pseudo terminal
 //! has any room left. The same queues and flow limits apply to both systems.
 
+#[cfg(unix)]
+use super::can_read;
 use super::flow::{Flow, MOST_IN_PIECE};
-use super::{Activity, Launch, Terminal, WindowSize, check_place, shell, start};
+use super::{Activity, Launch, Terminal, WindowSize, shell, start};
 use crate::environment;
 use protocol::{Event, Failure, MOST_TERMINAL_INPUT, Response, TerminalAction, TerminalSize, ToUi};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Error};
 #[cfg(unix)]
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Read, Write};
 #[cfg(unix)]
 use std::net::Shutdown;
 #[cfg(unix)]
@@ -217,14 +219,10 @@ impl Control {
     fn start_shell(&mut self, folder: &Path, size: TerminalSize) -> io::Result<(String, Terminal)> {
         let shell = shell()?;
         let program = shell.program.clone();
-        // Already now, because the project's tools are asked in there.
-        check_place(folder)?;
+        let changes = environment::for_terminal(folder)
+            .into_iter()
+            .filter_map(|(name, value)| Some((name.into(), Some(value.into_string().ok()?))));
         let cancelled = self.cancelled();
-        let variables = environment::for_terminal(folder, &cancelled, &|event| {
-            let _ = self.send.send(ToUi::Event(event));
-        });
-        let changes =
-            variables.into_iter().filter_map(|(name, value)| Some((name.into(), Some(value.into_string().ok()?))));
         #[cfg(unix)]
         let register = |leader| self.register(leader);
         // The outer job already covers this host if the backend dies.
@@ -245,19 +243,13 @@ impl Control {
     #[cfg(unix)]
     pub fn register(&mut self, leader: u32) -> io::Result<()> {
         let _ = self.send.send(ToUi::Event(Event::TerminalSession { id: self.id, leader }));
-        let end = Instant::now() + Duration::from_secs(10);
-        loop {
-            // Zero is not allowed.
-            let rest = end.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
-            self.socket.set_read_timeout(Some(rest))?;
-            // Before Registered nothing else is sent.
-            match self.socket.read(&mut [0]) {
-                Ok(_) => return self.socket.set_nonblocking(true),
-                // Some program of ours has ended, for example the starter, which waits no longer than this either.
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                Err(_) => return Err(Error::other("the window did not register the terminal in ten seconds")),
-            }
+        // Before Registered nothing else is sent. The starter waits no longer than this either.
+        if !can_read(&self.socket, Instant::now() + Duration::from_secs(10))? {
+            return Err(Error::other("the window did not register the terminal in ten seconds"));
         }
+        self.socket.set_nonblocking(true)?;
+        let _ = self.socket.read(&mut [0]);
+        Ok(())
     }
 
     /// Serves the terminal until all of it is over, and says so. That finishes the registration even if the folder changed or the

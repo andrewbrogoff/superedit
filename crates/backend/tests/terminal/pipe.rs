@@ -33,7 +33,7 @@ const SHELL: &str = "#!/bin/sh\n: > ran\nstty -echo\nprintf R\nread -r line\neva
 
 #[cfg(unix)]
 pub fn run() {
-    let tests: [(&str, fn()); 22] = [
+    let tests: [(&str, fn()); 21] = [
         ("flow", flow),
         ("cancelled_after_registration", cancelled_after_registration),
         ("numbers", numbers),
@@ -48,10 +48,9 @@ pub fn run() {
         ("cancelled_starts", cancelled_starts),
         ("lost_trust_and_another_folder", lost_trust_and_another_folder),
         ("environment", environment),
-        ("rust_toolchain", rust_toolchain),
-        ("hanging_tool", hanging_tool),
         ("link_in_place_of_the_folder", link_in_place_of_the_folder),
         ("too_early", too_early),
+        ("too_late", too_late),
         ("all_bytes", all_bytes),
         ("killed_shell", killed_shell),
         ("bad_data", bad_data),
@@ -447,21 +446,26 @@ fn job_after_the_shell() {
     );
     assert_eq!(window.finish(id), ended(5));
     assert!(window.folder.join("saved").exists());
-    assert_eq!(window.shells[&id].output.len(), 128 << 10);
+    // macOS takes the terminal away from it when the shell ends.
+    assert_eq!(window.shells[&id].output.len(), if cfg!(target_os = "macos") { 0 } else { 128 << 10 });
     window.close();
 }
 
 #[cfg(unix)]
 fn never_registered() {
     let mut window = Window::open("never-registered");
-    let (id, _) = window.begin();
-    let start = Instant::now();
-    let reason = "the window did not register the terminal in ten seconds".to_string();
-    assert_eq!(window.interface.answer(id), Err(Failure::Failed(reason.clone())));
-    // The starter ends first. The ten seconds must not begin again then.
-    assert!(start.elapsed() < Duration::from_secs(19));
-    assert_eq!(window.finish(id), (None, reason));
-    assert!(!window.has_run());
+    let mut wait = || {
+        let (id, _) = window.begin();
+        let start = Instant::now();
+        let reason = "the window did not register the terminal in ten seconds".to_string();
+        assert_eq!(window.interface.answer(id), Err(Failure::Failed(reason.clone())));
+        let time = start.elapsed();
+        assert_eq!(window.finish(id), (None, reason));
+        assert!(!window.has_run());
+        time
+    };
+    // The starter ends first. If the ten seconds began again then, this would take twenty every time. A busy computer is not always so slow.
+    assert!((0..3).any(|_| wait() < Duration::from_secs(19)));
     window.close();
 }
 
@@ -525,7 +529,8 @@ fn lost_trust_and_another_folder() {
     window.close();
 }
 
-/// The project's Python comes first, then the user's own Zig, though that has a Python beside it.
+/// The project's Python comes first, then the user's own Zig, though that has a Python beside it. rustup finds the Rust of a project by
+/// itself. If we chose one, that would also count in the next project the user goes to.
 #[cfg(unix)]
 fn environment() {
     let mut window = Window::open("environment");
@@ -534,73 +539,27 @@ fn environment() {
     for program in [&python, &zig, &zig.with_file_name("python"), &window.home("bin/zig")] {
         install(program, "");
     }
+    install(&window.home("bin/rustup"), "#!/bin/sh\necho mine\n");
     fs::create_dir(window.home(".config")).unwrap();
     fs::create_dir(window.home(".config/superedit")).unwrap();
     fs::write(window.home(".config/superedit/tools.json"), format!("{{\"zig\": [\"{}\"]}}", zig.display())).unwrap();
     let mut show = || {
-        let id = window.start("echo \"<$VIRTUAL_ENV>\"; command -v python; command -v zig; exit 0");
+        let id = window
+            .start("echo \"<${RUSTUP_TOOLCHAIN-none}><$VIRTUAL_ENV>\"; command -v python; command -v zig; exit 0");
         assert_eq!(window.finish(id), ended(0));
         String::from_utf8(window.shells[&id].output.clone()).unwrap().replace("\r\n", "\n")
     };
     // It is broken without its settings, and the user needs a terminal to repair it.
-    assert_eq!(show(), format!("<>\n{}\n{}\n", zig.with_file_name("python").display(), zig.display()));
+    assert_eq!(show(), format!("<none><>\n{}\n{}\n", zig.with_file_name("python").display(), zig.display()));
     fs::write(place.join("pyvenv.cfg"), "home = /usr/bin\n").unwrap();
-    assert_eq!(show(), format!("<{}>\n{}\n{}\n", place.display(), python.display(), zig.display()));
+    assert_eq!(show(), format!("<none><{}>\n{}\n{}\n", place.display(), python.display(), zig.display()));
     window.close();
 }
 
-#[cfg(unix)]
-fn rust_toolchain() {
-    let mut window = Window::open("rust-toolchain");
-    // The default would count more than the pin of the next project the user goes to.
-    for (answer, expected) in [("mine (overridden by '/a/rust-toolchain')", "mine"), ("stable (default)", "none")] {
-        install(&window.home("bin/rustup"), &format!("#!/bin/sh\necho \"{answer}\"\n"));
-        let id = window.start("echo \"<${RUSTUP_TOOLCHAIN-none}><${RUSTUP_AUTO_INSTALL-none}>\"; exit 0");
-        assert_eq!(window.finish(id), ended(0));
-        assert_eq!(String::from_utf8_lossy(&window.shells[&id].output), format!("<{expected}><none>\r\n"));
-    }
-    window.close();
-}
-
-/// It gets three seconds, and then the shell starts without its answer. Stop and less trust do not wait for that.
-#[cfg(unix)]
-fn hanging_tool() {
-    let mut window = Window::open("hanging-tool");
-    let folder = window.folder.clone();
-    install(&window.home("bin/rustup"), "#!/bin/sh\nexec /bin/sleep 100\n");
-    for loses_trust in [false, true] {
-        let mut cancel = || {
-            window.interface.open(&folder, true);
-            let id = window.interface.request(Request::StartTerminal { size: SIZE });
-            window.shells.insert(id, Shell::default());
-            window.interface.wait_for(|event| matches!(event, Event::GroupStarted { .. }));
-            let start = Instant::now();
-            if loses_trust {
-                window.interface.open(&folder, false);
-            } else {
-                window.tell(id, TerminalAction::Stop);
-            }
-            let reason = "the terminal start was cancelled".to_string();
-            assert_eq!(window.interface.answer(id), Err(Failure::Failed(reason.clone())));
-            let time = start.elapsed();
-            assert_eq!(window.finish(id), (None, reason));
-            assert!(!window.has_run());
-            time
-        };
-        // A busy computer can be that slow by itself, but not every time.
-        assert!((0..5).any(|_| cancel() < Duration::from_secs(2)));
-    }
-    window.interface.open(&folder, true);
-    let id = window.start("exit 6");
-    assert_eq!(window.finish(id), ended(6));
-    window.close();
-}
-
-/// Another program renames the trusted folder and puts a link to a strange one there. Nothing runs in that, not even rustup.
+/// Another program renames the trusted folder and puts a link to a strange one there. Nothing runs in that.
 #[cfg(unix)]
 fn link_in_place_of_the_folder() {
     let mut window = Window::open("replaced-by-link");
-    install(&window.home("bin/rustup"), "#!/bin/sh\n: > ran\n");
     let strange = empty_folder("strange").canonicalize().unwrap();
     let moved = window.folder.with_extension("moved");
     let _ = fs::remove_dir_all(&moved);
@@ -634,6 +593,23 @@ fn too_early() {
     window.read_until(id, "R");
     window.tell(id, TerminalAction::Input(b"exit 3\n".to_vec()));
     assert_eq!(window.finish(id), ended(3));
+    window.close();
+}
+
+/// What the shell has not read when it ends was not meant for the jobs it leaves behind. One of them reads all it can get.
+#[cfg(unix)]
+fn too_late() {
+    let mut window = Window::open("too-late");
+    let id = window.start(
+        "stty raw; exec 3<&0; (trap 'trap \"\" HUP; test $(head -c 100000 <&3 | wc -c) -ge 100000 && : > stolen' HUP; : > ready; while :; do :; done) & while ! test -e ready; do :; done; printf R; while ! test -e go; do :; done; exit 5",
+    );
+    window.read_until(id, "R");
+    window.tell(id, TerminalAction::Input(vec![b'x'; MOST_TERMINAL_INPUT]));
+    // The answer shows that the worker has the input. The system takes only a small part of it.
+    assert!(window.interface.ask(Request::Running { terminals: vec![id] }).is_ok());
+    fs::write(window.folder.join("go"), "").unwrap();
+    assert_eq!(window.finish(id), ended(5));
+    assert!(!window.folder.join("stolen").exists());
     window.close();
 }
 

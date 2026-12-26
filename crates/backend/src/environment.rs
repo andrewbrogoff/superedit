@@ -56,12 +56,10 @@ pub fn for_server(
 }
 
 /// What the user's shell gets in this folder. Nothing here can refuse a terminal, because the user may need this very one to repair what
-/// is broken. `cancelled` ends the wait for a tool that hangs.
-pub fn for_terminal(folder: &Path, cancelled: &dyn Fn() -> bool, tell: &dyn Fn(Event)) -> Variables {
+/// is broken. The Rust of the project is left to rustup, which looks at its pin each time. A choice made here would count more, also after a
+/// change of the pin and in the next project the user goes to.
+pub fn for_terminal(folder: &Path) -> Variables {
     let mut variables = python(folder).unwrap_or_default().variables;
-    if let Some(toolchain) = rust::for_terminal(&Check { folder, cancelled, tell }) {
-        variables.push(("RUSTUP_TOOLCHAIN", toolchain));
-    }
     if let Some(zig) = zig::for_terminal() {
         // Behind the project's Python, which can be in the folder of this Zig too, and before the rest.
         let inherited = env::var_os("PATH").unwrap_or_default();

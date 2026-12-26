@@ -177,13 +177,19 @@ fn prepare(command: &mut Command, folder: &Path, expected: &OsStr) -> io::Result
     io::stderr().write_all(&[READY])
 }
 
+/// Waits until there is something to read, or until `end`. The news that some program of ours has ended interrupts this, but then the
+/// time does not begin again. Unlike a time limit of the socket itself, this also works on a Mac after the other side was closed.
+fn can_read(file: &impl AsFd, end: Instant) -> io::Result<bool> {
+    let rest = || Timespec::try_from(end.saturating_duration_since(Instant::now())).ok();
+    Ok(retry_on_intr(|| poll(&mut [PollFd::new(file, PollFlags::IN)], rest().as_ref()))? > 0)
+}
+
 /// Reads single bytes, so that nothing of the program's own input or output is taken.
 fn wait_until_ready(file: &impl AsFd) -> io::Result<()> {
     let end = Instant::now() + Duration::from_secs(10);
     let mut byte = [0];
     while byte != [READY] {
-        let rest = Timespec::try_from(end.saturating_duration_since(Instant::now())).map_err(Error::other)?;
-        if retry_on_intr(|| poll(&mut [PollFd::new(file, PollFlags::IN)], Some(&rest)))? == 0 {
+        if !can_read(file, end)? {
             return Err(Error::new(ErrorKind::TimedOut, "the terminal took too long to start"));
         }
         if !matches!(retry_on_intr(|| rustix::io::read(file, &mut byte)), Ok(1)) {

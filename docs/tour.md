@@ -486,9 +486,9 @@ The window does not offer a terminal yet. The tests talk to the backend over the
 `check_place` makes sure that no link to another folder has taken the place of the one that the user trusts.
 
 `for_terminal` in [`environment`](../crates/backend/src/environment.rs) says what the shell gets: the folders of the project's Python and of the user's own Zig at
-the start of `PATH`, and the Rust that rustup chooses for this folder. A broken Python environment is left out here, though a language server would refuse it,
+the start of `PATH`. A broken Python environment is left out here, though a language server would refuse it,
 because the user may need this very shell to repair it. The user's own settings, such as `.bashrc`, are read after this and can put another Python first.
-rustup gets three seconds, and without its answer the shell starts too. Until then the terminal is only starting, and Stop, another folder or less trust ends the wait.
+The Rust of the project is left to rustup, which looks at its pin at each call. A choice in `RUSTUP_TOOLCHAIN` would also count after a change of the pin.
 
 ### On Unix
 
@@ -546,9 +546,9 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
    never waits for a slow window.
 3. The window says with `Parsed` how far it has got. [`Flow`](../crates/backend/src/terminal/flow.rs) counts what it has not confirmed. At 256 KiB or 16 messages the
    worker stops reading, and the program has to wait. Nothing is lost. Input, a new size and Stop still work.
-4. On Windows the worker reads to the end before closing the job after a normal exit. On Unix `Terminal::stop` ends the other jobs first.
-   The Unix worker goes on reading meanwhile, because an editor that saves its work at
-   the end can only do so if somebody takes what it prints. After Stop that is thrown away.
+4. When the shell ends, the worker stops writing input. On Windows it reads the remaining output before closing the job.
+   On Unix it reads while ending the session, since a program that saves its work may need to print. After Stop that output is discarded.
+   On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
 5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a Unix session of its own still holds the terminal open, the output ends once it
    has been quiet for a quarter of a second. Time in which the window was behind does not count.
    Such a program can also print without end. After 1 MiB the rest is left out, and the reason says so. It also names a signal that has ended the shell.
