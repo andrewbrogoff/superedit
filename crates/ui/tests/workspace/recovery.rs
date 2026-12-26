@@ -2,6 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
+use crate::state_files::leave;
 use gpui::Keystroke;
 use protocol::ToBackend;
 use std::fs;
@@ -12,6 +13,7 @@ fn unsaved_text_comes_back_with_everything_that_was_done_to_it() {
     let state_dir = empty_folder("recovery");
     let fake = Fake::with_files(&[("a", "one two"), ("b", "b"), ("c", "c")]);
     let mut screen = fake.open(&state_dir);
+    fake.bring_back(&mut screen);
     for name in ["tree:a", "tree:b", "tree:c"] {
         screen.double_click(name);
         fake.work(&mut screen);
@@ -27,23 +29,25 @@ fn unsaved_text_comes_back_with_everything_that_was_done_to_it() {
     screen.press("ctrl-v alt-insert").type_text("new");
     let texts = screen.texts();
     assert_eq!(texts, ["0 one two two", "b", "xc", "new"]);
-    screen.kill();
+    leave(screen, &state_dir);
 
     let mut screen = fake.open(&state_dir);
-    let mut found = screen.texts();
-    found.sort();
-    assert_eq!(found, ["0 one two two", "new"]);
-    assert!(screen.sees("●:a") && screen.sees("●:Untitled"));
+    assert_eq!(screen.texts(), ["new", "0 one two two", "b", "xc"]);
+    assert!(screen.sees("●:a") && screen.sees("●:Untitled") && !screen.sees("●:b") && !screen.sees("●:c"));
     // The journal goes on from there, also after a second crash.
     screen.click("tab:a").type_text("!");
     let text = screen.text();
-    screen.kill();
+    leave(screen, &state_dir);
     let mut screen = fake.open(&state_dir);
     screen.click("tab:a").shows(&text).press("ctrl-s");
     fake.work(&mut screen);
     assert_eq!(fake.read("a").unwrap(), text);
-    screen.kill();
-    assert_eq!(fake.open(&state_dir).texts(), ["new"]);
+    leave(screen, &state_dir);
+    // A journal that was left behind would show the text that was saved, and not this.
+    for (name, text) in [("a", "1"), ("b", "2"), ("c", "3")] {
+        fake.write(name, Some(text));
+    }
+    assert_eq!(fake.open(&state_dir).texts(), ["new", "1", "2", "3"]);
 }
 
 /// The window dies when the save is on disk, but before the interface knows. More was typed since.
@@ -52,22 +56,24 @@ fn a_crash_during_a_save_loses_nothing() {
     let state_dir = empty_folder("recovery");
     let fake = Fake::with_files(&[("a", "a")]);
     let mut screen = fake.open(&state_dir);
+    fake.bring_back(&mut screen);
     screen.double_click("tree:a");
     fake.work(&mut screen);
     screen.type_text("1").press("ctrl-s").type_text("2");
     fake.take_messages();
     fake.do_file_work();
-    screen.kill();
+    leave(screen, &state_dir);
     let mut screen = fake.open(&state_dir);
     assert!(screen.shows("12a").sees("changed on disk:a"), "the journal cannot know that this was our own save");
-    screen.kill();
+    leave(screen, &state_dir);
 
     // Without the typing, the disk holds exactly the text that comes back.
     fake.write("a", Some("12a"));
     let mut screen = fake.open(&state_dir);
     assert!(!screen.shows("12a").sees("●:a") && !screen.sees("changed on disk:a"));
-    screen.kill();
-    assert!(fake.open(&state_dir).texts().is_empty());
+    leave(screen, &state_dir);
+    fake.write("a", Some("other"));
+    assert_eq!(fake.open(&state_dir).texts(), ["other"], "nothing is left of the journal");
 }
 
 #[test]

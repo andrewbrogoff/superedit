@@ -88,6 +88,10 @@ pub(crate) enum Asked {
     Open {
         path: String,
     },
+    /// The file of a tab that was open the last time.
+    Tab {
+        path: String,
+    },
     /// The file of an open document, because it may have changed.
     Look {
         id: EntityId,
@@ -122,7 +126,7 @@ impl Asked {
     /// Only reads that can supply the text of a new tab. Creating a file asks for such a read afterwards.
     fn opening_path(&self) -> Option<&str> {
         match self {
-            Self::Open { path } | Self::Debug(DebugAsk::Source { path, .. }) => Some(path),
+            Self::Open { path } | Self::Tab { path } | Self::Debug(DebugAsk::Source { path, .. }) => Some(path),
             Self::OpenFolder
             | Self::List { .. }
             | Self::Look { .. }
@@ -152,6 +156,8 @@ impl Workspace {
         match opening {
             // Even if the program runs on, the user still gets the tab.
             Some(Asked::Debug(DebugAsk::Source { also_open, .. })) => *also_open = true,
+            // The user wants it in front now, and wants to hear if it cannot be opened.
+            Some(tab @ Asked::Tab { .. }) => *tab = Asked::Open { path },
             Some(_) => (),
             None => {
                 self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
@@ -232,6 +238,7 @@ impl Workspace {
         // Before it answers `OpenFolder`, it goes through the whole project. That can take seconds, and the tree must not wait.
         self.list_folders(cx);
         self.list_files(cx);
+        self.read_tabs(cx);
         cx.notify();
     }
 
@@ -297,6 +304,7 @@ impl Workspace {
             | Asked::List { .. }
             | Asked::Save { .. }
             | Asked::Closed { .. }
+            | Asked::Tab { .. }
             | Asked::Once(_) => {}
         }
     }
@@ -364,6 +372,7 @@ impl Workspace {
             }
             Asked::List { path } => self.folder_was_listed(path, result, window, cx),
             Asked::Open { path } => self.show_file(path, result, window, cx),
+            Asked::Tab { path } => self.tab_came(&path, result, window, cx),
             Asked::Look { id, path, saves } => {
                 let Some(editor) = self.find(id) else { return };
                 if editor.read(cx).document.path() != Some(&path) {

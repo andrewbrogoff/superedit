@@ -41,6 +41,7 @@ mod output;
 mod panel;
 mod paused;
 mod picker;
+mod place;
 mod popup;
 mod printout;
 mod problems;
@@ -68,15 +69,13 @@ pub use editor::Editor;
 pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
+pub use place::{LEAST_SIZE, Monitor, was_moved, window_options};
 pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance, terminal_colours};
 pub use trust::{is_trusted, real_folder};
 pub use workspace::Workspace;
 
 use futures::channel::mpsc::Receiver;
-use gpui::{
-    App, Bounds, Context, DEFAULT_WINDOW_SIZE, Pixels, QuitMode, Size, Window, WindowBounds, WindowOptions, prelude::*,
-    px, size,
-};
+use gpui::{App, Context, QuitMode, Window, prelude::*};
 use protocol::{Outbox, ToUi};
 use std::{fmt::Display, io, path::PathBuf, sync::Arc};
 
@@ -90,7 +89,7 @@ pub struct Link {
 
 /// How to start the interface.
 pub struct Options {
-    /// The folder to open, as an absolute path.
+    /// The folder to open, as an absolute path. Without one, it is the last one.
     pub folder: Option<PathBuf>,
     /// Where to keep what must survive a crash, above all the journals of unsaved text.
     pub state_dir: PathBuf,
@@ -98,26 +97,6 @@ pub struct Options {
     ///
     /// Automated tests use this to check that a real window works, and to take a picture of it.
     pub smoke: bool,
-}
-
-/// How small the user can make the window. The files, and beside them a few lines of text, still fit.
-pub const LEAST_SIZE: Size<Pixels> = size(px(420.0), px(240.0));
-
-/// What the title bar and the borders of the system may add at each side of the window. GPUI does not count them.
-const BORDER: Pixels = px(32.0);
-
-/// Where the window starts: in the middle of `visible`, which is the part of the screen that no taskbar covers.
-///
-/// GPUI's own choice can be as large as the whole screen. The title bar is then above its upper edge.
-fn first_place(visible: Bounds<Pixels>) -> Bounds<Pixels> {
-    let room = visible.inset(BORDER).size;
-    Bounds::centered_at(visible.center(), DEFAULT_WINDOW_SIZE.min(&room))
-}
-
-/// What the system must know before it opens the window. Wayland names no screen, and places windows by itself.
-pub fn window_options(visible: Option<Bounds<Pixels>>) -> WindowOptions {
-    let window_bounds = visible.map(|visible| WindowBounds::Windowed(first_place(visible)));
-    WindowOptions { window_bounds, window_min_size: Some(LEAST_SIZE), ..Default::default() }
 }
 
 /// Opens the window and stays here until it is closed.
@@ -137,14 +116,14 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options) {
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         bind_keys(cx);
         load_fonts(fonts, cx);
-        let visible = cx.primary_display().map(|display| display.visible_bounds());
-        let window = cx.open_window(window_options(visible), move |window, cx| {
+        let place = window_options(&Monitor::all(cx), &options.state_dir);
+        let window = cx.open_window(place, move |window, cx| {
             cx.new(|cx| {
                 let mut workspace = Workspace::new(connect, options.state_dir, window, cx);
                 match options.folder {
                     _ if options.smoke => show_code(&mut workspace, window, cx),
                     Some(folder) => workspace.open_folder(&folder, window, cx),
-                    None => workspace.choose_folder(window, cx),
+                    None => workspace.open_last_folder(window, cx),
                 }
                 workspace
             })
