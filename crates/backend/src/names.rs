@@ -257,6 +257,19 @@ impl Place {
     }
 
     fn rename(&self, new: &Self) -> io::Result<()> {
+        // MoveFileEx can remove the old name when the destination is another hard link to the same file.
+        let mut entry = winsafe::WIN32_FIND_DATA::default();
+        let (_, exists) = winsafe::HFINDFILE::FindFirstFile(&new.path, &mut entry).map_err(io::Error::other)?;
+        if exists {
+            let from = Path::new(&self.path);
+            let to = Path::new(&new.path);
+            if from == to
+                || self.path.to_lowercase() != new.path.to_lowercase()
+                || from != to.with_file_name(entry.cFileName())
+            {
+                return Err(io::Error::other(co::ERROR::ALREADY_EXISTS));
+            }
+        }
         winsafe::MoveFileEx(&self.path, Some(&new.path), Default::default()).map_err(io::Error::other)
     }
 }

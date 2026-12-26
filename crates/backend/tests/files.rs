@@ -585,7 +585,10 @@ fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
     fs::write(path("src/a"), "mine").unwrap();
     fs::hard_link(path("src/a"), path("link")).unwrap();
     for (from, to) in [("src/a", "link"), ("src/a", "b"), ("src", "empty")] {
-        assert!(backend.ask(rename(from, to)).is_err());
+        let answer = backend.ask(rename(from, to));
+        assert!(answer.is_err(), "{from} to {to}: {answer:?}");
+        #[cfg(windows)]
+        assert!(is_failure_about(&answer, &winsafe::co::ERROR::ALREADY_EXISTS.to_string()), "{answer:?}");
     }
     assert_eq!(fs::read(path("b")).unwrap(), b"");
     assert_eq!(fs::read(path("link")).unwrap(), b"mine");
