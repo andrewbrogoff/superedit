@@ -70,7 +70,7 @@ pub struct Control {
     send: Sender<ToUi>,
     /// What the program has not taken yet.
     input: VecDeque<u8>,
-    flow: Flow,
+    pub(super) flow: Flow,
 }
 
 impl Terminals {
@@ -146,7 +146,8 @@ impl Terminals {
             }
             action => {
                 if let Some(worker) = self.0.get_mut(&id)
-                    && worker.shared.registered.load(Relaxed)
+                    && (worker.shared.registered.load(Relaxed)
+                        || cfg!(windows) && matches!(action, TerminalAction::Resize(_)))
                     && (worker.shared.takes_input.load(Relaxed) || !matches!(action, TerminalAction::Input(_)))
                     && worker.actions.send(action).is_ok()
                 {

@@ -31,6 +31,7 @@ pub(super) fn configure(command: &mut Command, home: &Path) {
         .env("LOCALAPPDATA", home)
         .env("PATH", system)
         .env("SUPEREDIT_TEST_HOST_GATE", home)
+        .env("TEST_NODE", backend::find_tool("node", &[]).unwrap().program)
         .env("TEST_TOOL", env::current_exe().unwrap())
         .env_remove("RUSTUP_AUTO_INSTALL");
 }
@@ -97,9 +98,12 @@ fn starts() {
             "stop" => window.tell(id, TerminalAction::Stop),
             "distrust" => window.interface.open(&folder, false),
             _ => {
+                for columns in [90, 120] {
+                    window.tell(id, TerminalAction::Resize(TerminalSize { columns, ..SIZE }));
+                }
                 assert!(window.interface.ask(Request::ReadDir { path: text_of(&folder) }).is_ok());
                 fs::remove_file(window.home("pause")).unwrap();
-                window.run(id, "exit 6");
+                window.run(id, "if ([Console]::WindowWidth -eq 120) { exit 6 }; exit 1");
                 assert_eq!(window.finish(id), ended(6));
                 continue;
             }
@@ -182,11 +186,24 @@ fn slow_window() {
     window.close();
 }
 
+fn save_on_hangup(window: &Window) {
+    fs::write(
+        window.folder.join("save.js"),
+        "const fs = require('fs');
+         process.on('SIGHUP', () => { fs.writeFileSync('saved', 'yes'); process.exit() });
+         setInterval(() => { if (process.argv[2]) console.log('TICK') }, 25);
+         fs.writeFileSync('node', String(process.pid))",
+    )
+    .unwrap();
+}
+
 fn late_window() {
     let mut window = Window::open("late-window");
+    save_on_hangup(&window);
     let id = window.start(
         "Start-Process -NoNewWindow $env:TEST_TOOL -ArgumentList '--listen'
-         while (!(Test-Path listening)) { Start-Sleep -Milliseconds 10 }
+         Start-Process -NoNewWindow $env:TEST_NODE -ArgumentList 'save.js'
+         while (!(Test-Path listening) -or !(Test-Path node)) { Start-Sleep -Milliseconds 10 }
          [IO.File]::WriteAllText('pid', $PID)
          'PIDWRITTEN'
          [Console]::Write('x' * 400000)
@@ -197,8 +214,8 @@ fn late_window() {
     window.fill(id);
     let pid = fs::read_to_string(window.folder.join("pid")).unwrap().parse().unwrap();
     crate::windows::gone(&[pid]);
-    // Hold the receipt back past the host's quiet period.
-    thread::sleep(Duration::from_millis(600));
+    // Hold the receipt back longer than the time allowed for continuous printing.
+    thread::sleep(Duration::from_millis(1650));
     assert!(window.shells[&id].end.is_none());
     // The shell is gone. No more keys may reach the program it left behind.
     window.tell(id, TerminalAction::Input(b"late\r".to_vec()));
@@ -206,6 +223,7 @@ fn late_window() {
     assert_eq!(window.finish(id), ended(8));
     assert!(window.contains(id, "TAIL3141"));
     assert!(!window.folder.join("stolen").exists());
+    assert_eq!(fs::read_to_string(window.folder.join("saved")).unwrap(), "yes");
     window.close();
 }
 
@@ -296,24 +314,25 @@ fn job_after_shell() {
 
 fn printing_after_shell(paused: bool) {
     let mut window = Window::open(if paused { "paused-after-shell" } else { "printing-after-shell" });
+    save_on_hangup(&window);
     let id = window.start(
         "[IO.File]::WriteAllText('shell', $PID)
-         Start-Process -NoNewWindow $env:TEST_TOOL -ArgumentList '--ticker'
-         while (!(Test-Path ticker)) { Start-Sleep -Milliseconds 10 }
+         Start-Process -NoNewWindow $env:TEST_NODE -ArgumentList 'save.js tick'
+         while (!(Test-Path node)) { Start-Sleep -Milliseconds 10 }
          'LAST3141'
          exit 7",
     );
     window.read_until(id, "LAST3141");
     let pid = |file| fs::read_to_string(window.folder.join(file)).unwrap().parse::<u32>().unwrap();
-    let ticker = pid("ticker");
+    let ticker = pid("node");
     crate::windows::gone(&[pid("shell")]);
     window.shells.get_mut(&id).unwrap().output.clear();
     window.read_until(id, "TICK");
     let running = window.interface.ask(Request::Running { terminals: vec![id] });
     if paused {
-        // Cleanup must not need an acknowledgement from the window.
         window.fill(id);
-        crate::windows::gone(&[ticker]);
+        thread::sleep(Duration::from_millis(1650));
+        assert_eq!(window.interface.ask(Request::Running { terminals: vec![id] }), running);
         window.confirm(id);
     }
     let start = Instant::now();
@@ -322,11 +341,12 @@ fn printing_after_shell(paused: bool) {
         window.receive();
         window.confirm(id);
     }
-    let name = env::current_exe().unwrap().file_name().unwrap().to_str().unwrap().to_string();
+    let name = "node.exe".to_string();
     assert_eq!(running, Ok(Response::Running { programs: vec![(id, name.clone())] }));
     let (code, reason) = window.finish(id);
     assert_eq!(code, Some(7));
-    assert!(reason.contains(&name), "{reason}");
+    assert!(reason.contains(&name) && reason.contains("output may be missing"), "{reason}");
     crate::windows::gone(&[ticker]);
+    assert_eq!(fs::read_to_string(window.folder.join("saved")).unwrap(), "yes");
     window.close();
 }

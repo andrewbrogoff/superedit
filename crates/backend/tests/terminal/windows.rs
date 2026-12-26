@@ -46,13 +46,6 @@ pub fn run() -> ExitCode {
             assert!(now.elapsed() < Duration::from_secs(5));
             gone(&[host]);
         }
-        Some("--ticker") => {
-            fs::write("ticker", std::process::id().to_string()).unwrap();
-            loop {
-                println!("TICK");
-                thread::sleep(Duration::from_millis(25));
-            }
-        }
         Some("--mark") => fs::write("ran", "").unwrap(),
         Some("--flood") => {
             io::copy(&mut io::repeat(b'x'), &mut io::stdout()).unwrap();

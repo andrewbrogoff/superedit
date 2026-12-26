@@ -466,6 +466,8 @@ fn job_after_the_shell() {
 fn never_registered() {
     let mut window = Window::open("never-registered");
     let (id, _) = window.begin();
+    // A resize must not wake the Unix starter in place of registration.
+    window.tell(id, TerminalAction::Resize(SIZE));
     let start = Instant::now();
     // The ten seconds must not begin again each time, or they would never end.
     while !window.interface.is_answered(id) {

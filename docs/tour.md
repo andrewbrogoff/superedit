@@ -526,16 +526,16 @@ The Rust of the project is left to rustup, which looks at its pin at each call. 
    The host starts Windows PowerShell from the system directory or runs the requested program directly.
    Only that program gets the project settings. Alacritty quotes its arguments.
 3. `Terminal::wait` can request one read and one write at a time. A thread wakes the host for these requests and
-   for changes of size. The host sleeps between these, console activity and exit. A zero read can mean more is coming,
+   for changes of size. During startup the last resize takes effect when the shell is ready. Early keys are ignored.
+   The host sleeps between requests, console activity and exit. A zero read can mean more is coming,
    so after exit the host waits for 250 ms of quiet. Time with reads paused does not count.
 4. `programs` checks only this job. The first input records the prompt's helpers by number and start time.
    A program that has already ended can lose its name during the check and is left out.
 5. On Stop the host leaves first, so console programs get up to a second to save before the backend closes
    the job. If the backend dies, Windows closes the job immediately. If the interface dies, Windows ends the outer job too.
-6. When the shell exits, `Running` still answers while the worker reads the last output. If that takes more than
-   a second, the worker ends the remaining programs and names them. It checks membership again after opening each
-   process handle, so a reused number cannot point it at another terminal. The host and console stay alive to
-   deliver the remaining bytes. Only if cleanup fails does the worker limit further output to 1 MiB and say so.
+6. When the shell exits, `Running` still answers while the worker reads the last output. After each second of
+   reading, excluding pauses for the window, it checks for programs in the job. If any remain, it names them and
+   stops as above. Closing the console to let them save also ends reading, so the message warns of possible lost output.
 
 ## Typing into a terminal and reading from it
 
@@ -549,7 +549,7 @@ One wakeup is enough for all waiting commands. Closing the connection cancels th
    never waits for a slow window.
 3. The window says with `Parsed` how far it has got. [`Flow`](../crates/backend/src/terminal/flow.rs) counts what it has not confirmed. At 256 KiB or 16 messages the
    worker stops reading, and the program has to wait. Nothing is lost. Input, a new size and Stop still work.
-4. What still waits in the backend when it sees the end of the shell is never written. On Windows the worker reads the remaining output before closing the job.
+4. What still waits in the backend when it sees the end of the shell is never written. On Windows the worker reads until quiet unless it has to stop a program as above.
    On Unix it reads while ending the session, since a program that saves its work may need to print. After Stop that output is discarded.
    On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
 5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a Unix session of its own still holds the terminal open, the output ends once it

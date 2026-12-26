@@ -268,45 +268,37 @@ pub struct Activity {
 impl Control {
     fn finish(&mut self, mut terminal: Terminal, exit: io::Result<ExitStatus>) -> (Option<i32>, String) {
         let code = exit.as_ref().ok().and_then(|status| status.code());
-        let mut result = exit.map(drop);
-        let mut reasons = Vec::new();
-        let mut deadline = Some(Instant::now() + GRACE);
-        let mut left = None;
-        while result.is_ok() && !terminal.is_drained() {
-            let wait = deadline.map(|end| end.saturating_duration_since(Instant::now()));
-            if wait == Some(Duration::ZERO) {
-                // End the writers, keeping the host and console alive for the last output.
-                deadline = None;
-                match terminal.end_writers() {
-                    Ok(names) if !names.is_empty() => {
-                        reasons.push(format!("Ended {} after the shell exited", names.join(", ")))
-                    }
-                    Ok(_) => (),
-                    Err(error) => {
-                        // A program we cannot stop might print forever. Count bytes, not time waiting for the window.
-                        reasons.push(error.to_string());
-                        left = Some(1usize << 20);
-                    }
-                }
+        let reason = exit.and_then(|_| self.drain(&mut terminal)).unwrap_or_else(|error| error.to_string());
+        terminal.stop();
+        (code, reason)
+    }
+
+    fn drain(&mut self, terminal: &mut Terminal) -> io::Result<String> {
+        let mut left = GRACE;
+        loop {
+            let paused = self.flow.room() == 0;
+            let start = Instant::now();
+            let activity = self.step(terminal, None)?;
+            if terminal.is_drained() {
+                return Ok(String::new());
+            }
+            // A receipt already in the queue can let this step read again.
+            if paused && activity.read.is_none() {
                 continue;
             }
-            result = self.step(&mut terminal, wait).map(|activity| {
-                if let Some(bytes) = &mut left {
-                    *bytes = bytes.saturating_sub(activity.read.unwrap_or(0));
+            left = left.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                // The console can only send hangup by closing. With no writers we can read to the end.
+                let names = terminal.programs()?;
+                if !names.is_empty() {
+                    return Ok(format!(
+                        "Ended {} after the shell exited. Some output may be missing",
+                        names.join(", ")
+                    ));
                 }
-            });
-            if left == Some(0) {
-                reasons.push(
-                    "A program that goes on without the shell printed more than 1 MiB. The rest was left out".into(),
-                );
-                break;
+                left = GRACE;
             }
         }
-        terminal.stop();
-        if let Err(error) = result {
-            reasons.push(error.to_string());
-        }
-        (code, reasons.join(". "))
     }
 }
 
@@ -429,31 +421,6 @@ impl Terminal {
 
     /// Name work in this job alone. A direct launch counts even before its first input.
     pub fn programs(&self) -> io::Result<Vec<String>> {
-        self.inspect(false)
-    }
-
-    fn end_writers(&self) -> io::Result<Vec<String>> {
-        let end = Instant::now() + Duration::from_millis(250);
-        let mut names = Vec::new();
-        let mut empty = false;
-        loop {
-            let running = self.inspect(true)?;
-            if running.is_empty() && (empty || Instant::now() >= end) {
-                names.sort_unstable();
-                names.dedup();
-                return Ok(names);
-            }
-            empty = running.is_empty();
-            if !empty && Instant::now() >= end {
-                return Err(Error::other(format!("Still running: {}", running.join(", "))));
-            }
-            names.extend(running);
-            // Termination is asynchronous, and a writer may have started another one during the scan.
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    fn inspect(&self, ending: bool) -> io::Result<Vec<String>> {
         if !self.exited && self.prompt.is_none() {
             return Ok(vec![]);
         }
@@ -491,14 +458,6 @@ impl Terminal {
                 let start = u64::from(process.GetProcessTimes().map_err(Error::other)?.0);
                 if self.leader_start.is_none_or(|shell| start <= shell) {
                     continue;
-                }
-            }
-            if ending {
-                // A process number can be reused. Open the handle first, then verify membership again.
-                if let Ok(target) = HPROCESS::OpenProcess(co::PROCESS::TERMINATE, false, id)
-                    && self.members()?.contains(&id)
-                {
-                    let _ = target.TerminateProcess(1);
                 }
             }
             names.push(name.to_owned());
