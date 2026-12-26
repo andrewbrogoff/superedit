@@ -55,7 +55,7 @@ jobs:
       - run: >-
           sudo apt-get update && sudo apt-get install -y
           libfontconfig-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev
-          libvulkan1 mesa-vulkan-drivers xvfb fonts-dejavu-core imagemagick flatpak desktop-file-utils patchelf fuse3
+          libvulkan1 mesa-vulkan-drivers libegl1 xvfb fonts-dejavu-core imagemagick flatpak desktop-file-utils patchelf fuse3
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked --package superedit
@@ -74,6 +74,9 @@ jobs:
       - run: sudo apt-get remove -y libxkbcommon-x11-0 libxcb-xkb1
       - name: Try the AppImage
         timeout-minutes: 5
+        env: &opengl
+          # Without a graphics card, Vulkan of this old Ubuntu shows nothing on X11. README.md tells the users.
+          VK_ICD_FILENAMES: /none
         run: |
           xvfb-run -a -s "-screen 0 1280x800x24" python3 ci/picture.py packages/*.AppImage appimage.png
           # Nothing of the AppImage may reach the terminal of the user.
@@ -86,6 +89,7 @@ jobs:
       # It runs with the settings of the computer and not with those of a test, so it only gets these two.
       - name: Try the Flatpak
         timeout-minutes: 15
+        env: *opengl
         run: |
           flatpak install --user --noninteractive packages/*.flatpak
           program=~/.local/share/flatpak/exports/bin/io.github.andrewbrogoff.superedit
