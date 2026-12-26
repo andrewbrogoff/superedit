@@ -2,6 +2,7 @@
 //! Each window watches a private directory. Taking a request and withdrawing it compete to delete the same file.
 
 use crate::{Document, Workspace, workspace::Goal};
+use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, Task, Window, prelude::*};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, TryLockError};
@@ -12,9 +13,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 use text::{Buffer, Point};
 
-/// A quarter second is short enough to feel like opening a file, without keeping a laptop busy.
-const POLL: Duration = Duration::from_millis(250);
-/// Six chances for a busy window to answer. After that a fresh one is quicker.
+const POLL: Duration = Duration::from_millis(500);
+/// Three chances for a busy window to answer. After that a fresh one is quicker.
 const PATIENCE: Duration = Duration::from_millis(1500);
 /// Room for a Windows path even with JSON escapes.
 const LIMIT: u64 = 256 << 10;
@@ -33,6 +33,10 @@ pub struct OpenFile {
 
 fn random_name() -> String {
     format!("{:016x}", RandomState::new().hash_one(()))
+}
+
+fn window_name(name: &str) -> bool {
+    name.len() == 16 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn regular(path: &Path) -> bool {
@@ -71,50 +75,65 @@ impl Inbox {
         if !windows.symlink_metadata()?.is_dir() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
+        // Only a registering window clears unfinished starts. It must not meet one before it locks "lock".
+        let starting = File::options().read(true).append(true).create(true).open(state.join("windows.lock"))?;
+        starting.lock()?;
+        for entry in fs::read_dir(&windows)?.flatten() {
+            let path = entry.path();
+            if entry.file_name().to_str().and_then(|name| name.strip_suffix(".new")).is_some_and(window_name)
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                let _ = fs::remove_file(path.join("lock"));
+                let _ = fs::remove_file(path.join("folder"));
+                let _ = fs::remove_dir(path);
+            } else {
+                Self::find(entry);
+            }
+        }
         let directory = windows.join(random_name());
-        fs::create_dir(&directory)?;
-        let lock = File::create_new(directory.join("lock"))?;
+        let staging = directory.with_extension("new");
+        fs::create_dir(&staging)?;
+        let lock = File::create_new(staging.join("lock"))?;
         lock.try_lock()?;
-        File::create_new(directory.join("folder"))?.write_all(folder.as_os_str().as_encoded_bytes())?;
+        File::create_new(staging.join("folder"))?.write_all(folder.as_os_str().as_encoded_bytes())?;
+        fs::rename(staging, &directory)?;
         Ok(Self { directory, folder, _lock: lock })
     }
 
     fn find(entry: fs::DirEntry) -> Option<Self> {
+        if !window_name(entry.file_name().to_str()?) || !entry.file_type().ok()?.is_dir() {
+            return None;
+        }
         let directory = entry.path();
-        let name = entry.file_name();
-        let name = name.to_str()?;
-        if name.len() != 16 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) || !entry.file_type().ok()?.is_dir() {
-            return None;
-        }
-        let path = directory.join("lock");
-        if !regular(&path) {
-            return None;
-        }
-        let lock = File::options().read(true).write(true).open(path).ok()?;
-        let address = directory.join("folder");
-        let guard = || File::options().read(true).write(true).open(&address).ok();
+        let open =
+            |path: PathBuf| regular(&path).then(|| File::options().read(true).write(true).open(path).ok()).flatten();
+        let lock = open(directory.join("lock"))?;
+        let guard = open(directory.join("folder"))?;
         match lock.try_lock_shared() {
             Ok(()) => {
-                let other = if regular(&address) { Some(guard()?) } else { None };
-                if let Some(other) = &other {
-                    other.try_lock().ok()?;
-                }
-                for file in fs::read_dir(&directory).ok()?.flatten() {
-                    let _ = fs::remove_file(file.path());
-                }
-                drop((other, lock));
-                let _ = fs::remove_dir(directory);
-                return None;
+                Self::sweep(directory, lock, guard);
+                None
             }
-            Err(TryLockError::WouldBlock) => {}
-            Err(_) => return None,
+            Err(TryLockError::WouldBlock) => Self::living(directory, guard),
+            Err(_) => None,
         }
-        if !regular(&address) {
-            return None;
+    }
+
+    // A free "lock" means the window is gone. A free "folder" means no caller still waits for a deletion.
+    fn sweep(directory: PathBuf, lock: File, guard: File) {
+        if guard.try_lock().is_err() {
+            return;
         }
-        let guard = guard()?;
+        for file in fs::read_dir(&directory).into_iter().flatten().flatten() {
+            let _ = fs::remove_file(file.path());
+        }
+        drop((guard, lock));
+        let _ = fs::remove_dir(directory);
+    }
+
+    fn living(directory: PathBuf, guard: File) -> Option<Self> {
         guard.try_lock_shared().ok()?;
-        let folder = PathBuf::from(String::from_utf8(read(&address).ok()?).ok()?);
+        let folder = PathBuf::from(String::from_utf8(read(&directory.join("folder")).ok()?).ok()?);
         folder.is_absolute().then_some(Self { directory, folder, _lock: guard })
     }
 
@@ -126,19 +145,14 @@ impl Inbox {
         if bytes.len() as u64 > LIMIT {
             return Err(io::Error::other("the file name is too long"));
         }
-        let mut output = File::create_new(&writing)?;
-        let written = output.write_all(&bytes);
-        drop(output);
+        let written = File::create_new(&writing)?.write_all(&bytes);
         // No reader can have seen an unfinished request, so the caller can still open a window.
         if written.and_then(|()| fs::rename(&writing, &request)).is_err() {
             let _ = fs::remove_file(writing);
             return Ok(false);
         }
         let start = Instant::now();
-        while start.elapsed() < PATIENCE {
-            if !request.try_exists()? {
-                return Ok(true);
-            }
+        while start.elapsed() < PATIENCE && request.try_exists()? {
             thread::sleep(Duration::from_millis(15));
         }
         match fs::remove_file(request) {
@@ -150,28 +164,54 @@ impl Inbox {
 
     fn request(&self, path: &Path) -> io::Result<Option<(OpenFile, bool)>> {
         let file: Option<OpenFile> = serde_json::from_slice(&read(path)?)?;
-        file.map(|file| checked(&self.folder, file)).transpose()
+        file.map(|file| check(&self.folder, &file).map(|missing| (file, missing))).transpose()
     }
 
-    fn take(&self, files: &mut Vec<(OpenFile, bool)>) -> bool {
-        let mut activate = false;
-        if !self.directory.symlink_metadata().is_ok_and(|entry| entry.is_dir()) {
-            return false;
+    fn requests(directory: &Path) -> io::Result<impl Iterator<Item = PathBuf>> {
+        if !directory.symlink_metadata()?.is_dir() {
+            return Err(io::ErrorKind::InvalidInput.into());
         }
-        for entry in fs::read_dir(&self.directory).into_iter().flatten().flatten() {
+        Ok(fs::read_dir(directory)?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "request")))
+    }
+
+    // Only this thread wakes for an idle poll. The window has to answer before anyone can claim a request.
+    fn watch(inbox: Option<&Self>) -> mpsc::Receiver<()> {
+        let (mut wake, signals) = mpsc::channel(0);
+        let Some(inbox) = inbox else { return signals };
+        let directory = inbox.directory.clone();
+        thread::spawn(move || {
+            while !wake.is_closed() {
+                thread::sleep(POLL);
+                if Self::requests(&directory).is_ok_and(|mut paths| paths.next().is_some()) {
+                    let _ = wake.try_send(());
+                }
+            }
+        });
+        signals
+    }
+
+    fn take(&self, files: &mut Vec<(OpenFile, io::Result<bool>)>) -> bool {
+        let mut activate = false;
+        let Ok(requests) = Self::requests(&self.directory) else { return false };
+        for path in requests {
             if files.len() >= BATCH {
                 break;
             }
-            let path = entry.path();
-            if path.extension().is_none_or(|extension| extension != "request") {
+            let Ok(file) = self.request(&path) else {
+                // Deletion tells a caller we accepted. Clear damaged files only when no caller is waiting.
+                if let Ok(guard) = File::options().read(true).write(true).open(self.directory.join("folder"))
+                    && guard.try_lock().is_ok()
+                {
+                    let _ = fs::remove_file(path);
+                }
                 continue;
-            }
-            let request = self.request(&path);
+            };
             // The caller may have taken it back while we checked.
-            if fs::remove_file(path).is_ok()
-                && let Ok(file) = request
-            {
-                files.extend(file);
+            if fs::remove_file(path).is_ok() {
+                files.extend(file.map(|(file, missing)| (file, Ok(missing))));
                 activate = true;
             }
         }
@@ -187,20 +227,43 @@ pub fn send(state: &Path, folder: Option<&Path>, file: Option<&OpenFile>) -> io:
     if !windows.symlink_metadata().is_ok_and(|info| info.is_dir()) {
         return Ok(false);
     }
-    if folder.is_none() && file.is_none() {
-        return Ok(false);
-    }
+    let real = |folder: &Path| folder.canonicalize().map(|path| crate::disk_spelling(&path));
+    let exact = folder.map(real).transpose()?;
+    let target = match file {
+        Some(file) if Path::new(&file.path).is_absolute() => {
+            let path = Path::new(&file.path);
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return Ok(false) };
+            Some((real(parent)?, name, file.point))
+        }
+        Some(_) => return Ok(false),
+        None => None,
+    };
+    // Compare real folders, then use the spelling of the window's tree, including a Windows junction.
     let best = fs::read_dir(windows)?
         .flatten()
         .filter_map(Inbox::find)
-        .filter(|window| folder.is_none_or(|path| path == window.folder))
-        .filter(|window| file.is_none_or(|file| Path::new(&file.path).starts_with(&window.folder)))
-        .max_by_key(|window| window.folder.components().count());
-    let Some(window) = best else { return Ok(false) };
-    if let Some(file) = file {
-        check(&window.folder, file)?;
+        .filter_map(|window| {
+            let root = real(&window.folder).ok()?;
+            if exact.as_ref().map_or(target.is_none(), |wanted| wanted != &root) {
+                return None;
+            }
+            let file = if let Some((parent, name, point)) = &target {
+                let path = window.folder.join(parent.strip_prefix(&root).ok()?).join(name);
+                Some(OpenFile { path: path.into_os_string().into_string().ok()?, point: *point })
+            } else {
+                None
+            };
+            Some((root.components().count(), window, file))
+        })
+        .max_by_key(|(depth, ..)| *depth);
+    let Some((_, window, file)) = best else { return Ok(false) };
+    let Some(file) = file.as_ref() else { return window.post(None) };
+    check(&window.folder, file)?;
+    if window.post(Some(file))? {
+        return Ok(true);
     }
-    window.post(file)
+    check(&window.folder, file)?;
+    Ok(false)
 }
 
 /// The sender cannot vouch for the path. Check both its spelling and where it leads, including the parent of a new file.
@@ -214,15 +277,10 @@ fn check(folder: &Path, file: &OpenFile) -> io::Result<bool> {
         _ => return Err(io::ErrorKind::InvalidInput.into()),
     };
     let real = if missing { path.parent().unwrap() } else { path };
-    if !folder.symlink_metadata()?.is_dir() || !real.canonicalize()?.starts_with(folder.canonicalize()?) {
+    if !folder.is_dir() || !real.canonicalize()?.starts_with(folder.canonicalize()?) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(missing)
-}
-
-fn checked(folder: &Path, file: OpenFile) -> io::Result<(OpenFile, bool)> {
-    let missing = check(folder, &file)?;
-    Ok((file, missing))
 }
 
 impl Workspace {
@@ -233,42 +291,48 @@ impl Workspace {
         let root = self.tree.root.clone();
         cx.spawn_in(window, async move |workspace, cx| {
             let mut inbox = registered.await;
+            let mut signals = Inbox::watch(inbox.as_ref());
             let mut pending: Vec<_> = first.into_iter().collect();
-            loop {
+            while !pending.is_empty() || signals.next().await.is_some() {
                 let Ok(acts) = workspace.read_with(cx, |workspace, _| workspace.acts) else { break };
                 let folder = root.clone();
                 let (returned, activate, files) = cx
                     .background_spawn(async move {
-                        let mut files =
-                            pending.into_iter().filter_map(|file| checked(Path::new(&folder), file).ok()).collect();
+                        let mut files = pending
+                            .into_iter()
+                            .map(|file| {
+                                let result = check(Path::new(&folder), &file);
+                                (file, result)
+                            })
+                            .collect();
                         let activate = inbox.as_ref().is_some_and(|inbox| inbox.take(&mut files));
                         (inbox, activate, files)
                     })
                     .await;
                 inbox = returned;
                 pending = Vec::new();
-                if activate || !files.is_empty() {
-                    let result = workspace.update_in(cx, |workspace, window, cx| {
-                        if activate {
-                            window.activate_window();
-                        }
-                        // A prompt owns the keyboard. Recheck the paths after it goes away.
-                        if window.has_active_prompt() {
-                            pending.extend(files.into_iter().map(|(file, _)| file));
-                        } else {
-                            for (file, missing) in files {
-                                workspace.open_requested(file, missing, acts, window, cx);
+                let result = workspace.update_in(cx, |workspace, window, cx| {
+                    if activate {
+                        window.activate_window();
+                    }
+                    // A prompt owns the keyboard. Recheck the paths after it goes away.
+                    if window.has_active_prompt() {
+                        pending.extend(files.into_iter().map(|(file, _)| file));
+                    } else {
+                        for (file, missing) in files {
+                            match missing {
+                                Ok(missing) => workspace.open_requested(file, missing, acts, window, cx),
+                                Err(error) => workspace.tell(format!("{} cannot be opened: {error}", file.path), cx),
                             }
                         }
-                    });
-                    if result.is_err() {
-                        break;
                     }
-                }
-                if inbox.is_none() && pending.is_empty() {
+                });
+                if result.is_err() {
                     break;
                 }
-                cx.background_executor().timer(POLL).await;
+                if !pending.is_empty() {
+                    cx.background_executor().timer(POLL).await;
+                }
             }
         })
     }
@@ -282,8 +346,16 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let path = file.path;
-        let waiting = self.acts == acts && !self.quitting;
-        if self.position(&path, cx).is_none() && !self.reserved(&path) && !self.is_moving(&path) {
+        let position = self.position(&path, cx);
+        let typing = self.is_typing(window, cx);
+        let waiting = self.acts == acts && !self.quitting && !typing;
+        if typing {
+            if position == Some(self.active) {
+                return self.tell("You were typing, so the caret stayed in place.".into(), cx);
+            }
+            self.tell(format!("You were typing. Opening {path} in the background."), cx);
+        }
+        if position.is_none() && !self.reserved(&path) && !self.is_moving(&path) {
             if missing {
                 let store = self.store.clone().expect("the folder is open");
                 let mut document = Document::untitled(Buffer::new("").unwrap(), store);

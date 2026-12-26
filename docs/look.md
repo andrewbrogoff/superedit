@@ -108,11 +108,12 @@ From top to bottom:
 What the next start finds again:
 - `superedit` with no argument opens the last folder. If it is gone, a line says so, and the window asks for one.
 - `superedit src/main.rs:12` opens line 12. Add `:5` for column 5. Lines and UTF-16 columns start at one.
-  A name that exists wins over the numbers at its end. Use `superedit -- -notes` for a name starting with a dash.
-  A new file gets an empty tab and stays off disk until you save it.
+  A final colon as in `src/main.rs:12:5:` is optional. The longest existing name wins. Use `superedit -- -notes` for a name starting with a dash.
+  A new file gets an empty tab and stays off disk until you save it. When a new window opens, the shell waits until it closes.
 - If a window already has the folder open, it takes the file. A folder argument alone brings that window forward.
-  The command prints “opened in the running window”. Some desktops only mark the window in the taskbar.
-  A file waits for any question on the screen so your answer still goes to the question.
+  The command prints “opened in the running window” and ends at once. Some desktops only mark the window in the taskbar.
+  If two commands start before either window is ready, each may open its own window.
+  A file waits for any question on the screen so your answer still goes to the question. If you are typing, the tab opens in the background.
 - Of each of the last 30 folders: its tabs in their order, up to 100, the caret of each and how far it is scrolled, the tab in front, and which panels
   are open. If no file was in front, it is the first one. Unsaved texts come first. A file that is gone, or that cannot be read as text any more, is left out, and nothing is said. If the backend
   ends meanwhile, the next one reads the tabs that are missing.

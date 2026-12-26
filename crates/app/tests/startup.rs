@@ -104,10 +104,12 @@ fn a_place_must_be_at_the_end_and_counts_from_one() {
         ("a:12:b:3", "a:12:b", point(2, 0)),
         ("a:3:4 tail", "a:3:4 tail", None),
         ("a:", "a:", None),
-        ("a:2:", "a:2:", None),
+        ("a:2:", "a", point(1, 0)),
+        ("x.c:12:5:", "x.c", point(11, 4)),
+        ("a:2::", "a:2::", None),
         (":3", ":3", None),
     ] {
-        assert_eq!(protocol::file_place(name), (path, at));
+        assert_eq!(protocol::file_place(name, |_| false), (path, at));
     }
 }
 
@@ -127,6 +129,11 @@ fn opening_a_file_finds_its_working_copy_then_prefers_a_more_specific_recent_fol
     assert_eq!(Path::new(&file.path), path);
     assert_eq!(file.point, Some(text::Point { line: 3, utf16: 6 }));
     assert!(!path.exists());
+    fs::write(&path, "disk").unwrap();
+    let upper = parent.join("NAME");
+    if upper.exists() {
+        assert_eq!(Path::new(&open(&upper).file.unwrap().path), path);
+    }
     fs::create_dir(inner.join(".git")).unwrap();
     assert_eq!(open(&path).folder.as_ref(), Some(&inner));
     let recent = serde_json::json!([{"path":home},{"path":parent},{"path":inner}]);
@@ -138,7 +145,12 @@ fn opening_a_file_finds_its_working_copy_then_prefers_a_more_specific_recent_fol
         use std::os::unix::ffi::OsStrExt;
         let bad = parent.join(std::ffi::OsStr::from_bytes(b"\xff"));
         assert!(superedit::window_to_open(&bad, home.clone()).is_err());
+        let numbered = parent.join("name:4");
+        fs::write(&numbered, "").unwrap();
         let file = parent.join("name:4:7");
+        let request = open(&file).file.unwrap();
+        assert_eq!(Path::new(&request.path), numbered);
+        assert_eq!(request.point, Some(text::Point { line: 6, utf16: 0 }));
         fs::write(&file, "").unwrap();
         let chosen = open(&file).file.unwrap();
         assert_eq!(Path::new(&chosen.path), file);
@@ -149,4 +161,17 @@ fn opening_a_file_finds_its_working_copy_then_prefers_a_more_specific_recent_fol
         assert_eq!(options.folder, Some(folder));
         assert!(options.file.is_none());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_folder_is_resolved_but_a_link_keeps_the_name_of_its_tab() {
+    let home = ui::real_folder(&empty_folder("link"));
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join("file"), "disk").unwrap();
+    std::os::unix::fs::symlink("file", project.join("link")).unwrap();
+    std::os::unix::fs::symlink(&project, home.join("alias")).unwrap();
+    let options = superedit::window_to_open(&home.join("alias/link:5"), home.clone()).unwrap().unwrap();
+    assert_eq!(Path::new(&options.file.unwrap().path), project.join("link"));
 }

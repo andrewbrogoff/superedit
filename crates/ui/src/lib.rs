@@ -77,7 +77,7 @@ pub use environments::chosen_environments;
 pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
-pub use place::{LEAST_SIZE, Monitor, folder_for_file, was_moved, window_options};
+pub use place::{LEAST_SIZE, Monitor, disk_spelling, folder_for_file, was_moved, window_options};
 pub use terminal_panel::NoTerminals;
 pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance, terminal_colours};
 pub use trust::{is_trusted, real_folder};

@@ -20,7 +20,7 @@ pub fn folder_to_open(argument: &Path) -> Result<PathBuf, String> {
 pub fn window_to_open(argument: &Path, state_dir: PathBuf) -> Result<Option<ui::Options>, String> {
     let explain = |error: std::io::Error| format!("{} cannot be opened: {error}", argument.display());
     let name = argument.to_str().ok_or_else(|| format!("{} is not a Unicode name", argument.display()))?;
-    let (name, point) = if argument.exists() { (name, None) } else { protocol::file_place(name) };
+    let (name, point) = protocol::file_place(name, |name| Path::new(name).exists());
     let path = absolute(name).map_err(explain)?;
     let (folder, file) = if path.is_dir() {
         if point.is_some() {
@@ -38,18 +38,17 @@ pub fn window_to_open(argument: &Path, state_dir: PathBuf) -> Result<Option<ui::
     Ok(Some(ui::Options { folder, file, state_dir, smoke: false }))
 }
 
-/// Follow links before choosing a window. For a new file only the parent has to exist.
+/// Resolve the folder, but keep a link's own name so the command finds the same tab as a click in the tree.
 fn file_path(path: &Path) -> io::Result<String> {
-    let path = match path.symlink_metadata() {
-        Ok(_) if path.metadata()?.is_file() => ui::real_folder(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let parent = path.parent().filter(|parent| parent.is_dir()).ok_or(error)?;
-            protocol::tree_path(parent, path)?;
-            ui::real_folder(parent).join(path.file_name().unwrap())
-        }
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = protocol::tree_path(parent, path)?;
+    match path.symlink_metadata() {
+        Ok(_) if path.metadata()?.is_file() => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound && parent.is_dir() => {}
         Err(error) => return Err(error),
         _ => return Err(io::Error::other("choose a regular file")),
-    };
+    }
+    let path = ui::disk_spelling(&ui::real_folder(parent).join(name));
     path.into_os_string().into_string().map_err(|_| io::Error::other("the name is not Unicode"))
 }
 

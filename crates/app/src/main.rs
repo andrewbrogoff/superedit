@@ -14,6 +14,8 @@ const USAGE: &str = "usage: superedit [--] [folder | file[:line[:column]]]
 
   With no argument, the last folder opens again. Lines and columns start at 1.
   Use -- before a name that starts with a dash.
+  The command ends as soon as a running window takes the file or folder.
+  Otherwise it waits until the new window closes.
 
   mcp      answer an AI agent that works in this folder; the program that runs the agent starts this
   --smoke  show some code until the standard input ends (for automated tests)";

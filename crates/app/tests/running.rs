@@ -19,17 +19,21 @@ fn listening(name: &str) -> (PathBuf, PathBuf, File) {
     (state, inbox, lock)
 }
 
+fn requests(inbox: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(inbox)
+        .unwrap()
+        .flatten()
+        .map(|item| item.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "request"))
+}
+
 #[test]
 fn a_stuck_window_does_not_get_a_file_that_the_caller_has_taken_back() {
-    let (state, inbox, lock) = listening("running-stuck");
+    let (state, inbox, _lock) = listening("running-stuck");
     let now = Instant::now();
     assert!(!running::send(&state, Some(&state), None).unwrap());
     assert!(now.elapsed() >= Duration::from_millis(1500));
     assert_eq!(fs::read_dir(&inbox).unwrap().count(), 2);
-    drop(lock);
-    fs::write(inbox.join("orphan.request"), "broken").unwrap();
-    assert!(!running::send(&state, Some(&state), None).unwrap());
-    assert!(!inbox.exists());
 }
 
 #[test]
@@ -44,22 +48,34 @@ fn a_sweep_after_a_crash_cannot_take_a_request_away_from_its_sender() {
     let parent_lock = File::create_new(parent.join("lock")).unwrap();
     parent_lock.lock().unwrap();
     fs::write(parent.join("folder"), state.parent().unwrap().to_str().unwrap()).unwrap();
+    // A folder opened through a link keeps that name in the tree.
+    #[cfg(unix)]
+    let opened = {
+        let link = state.join("link");
+        std::os::unix::fs::symlink(&state, &link).unwrap();
+        fs::write(inbox.join("folder"), link.to_str().unwrap()).unwrap();
+        link
+    };
+    #[cfg(not(unix))]
+    let opened = state.clone();
     let inside = OpenFile { path: state.join("file").display().to_string(), point: None };
     thread::scope(|scope| {
         let sender = scope.spawn(|| running::send(&state, None, Some(&inside)).unwrap());
         let start = Instant::now();
-        while !fs::read_dir(&inbox)
-            .unwrap()
-            .flatten()
-            .any(|entry| entry.path().extension().is_some_and(|ext| ext == "request"))
-        {
-            assert!(start.elapsed() < Duration::from_secs(10));
+        loop {
+            if let Some(request) = requests(&inbox).next() {
+                let sent: OpenFile = serde_json::from_slice(&fs::read(request).unwrap()).unwrap();
+                assert_eq!(Path::new(&sent.path), opened.join("file"));
+                break;
+            }
+            assert!(!sender.is_finished() && start.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(2));
         }
         drop(lock);
         assert!(!running::send(&state, Some(&state), None).unwrap());
         assert!(!sender.join().unwrap());
     });
+    fs::write(inbox.join("orphan.request"), "broken").unwrap();
     assert!(!running::send(&state, Some(&state), None).unwrap());
     assert!(!inbox.exists());
 }
@@ -86,13 +102,14 @@ fn a_thousand_requests_while_a_window_exits() {
         let mut count = 0;
         while count < 500 {
             assert!(start.elapsed() < Duration::from_secs(60));
-            for item in fs::read_dir(&inbox).unwrap() {
-                let path = item.unwrap().path();
-                if path.extension().is_none_or(|extension| extension != "request") {
-                    continue;
-                }
-                let file: OpenFile = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for path in requests(&inbox) {
+                let Ok(bytes) = fs::read(&path) else { continue };
+                let file: OpenFile = serde_json::from_slice(&bytes).unwrap();
                 let id = Path::new(&file.path).file_name().unwrap().to_str().unwrap().parse::<usize>().unwrap();
+                if id == 0 {
+                    // Give this request back at the caller's deadline. Either deletion can win.
+                    thread::sleep(Duration::from_millis(1500));
+                }
                 if fs::remove_file(path).is_ok() {
                     assert!(!std::mem::replace(&mut accepted[id], true));
                     count += 1;

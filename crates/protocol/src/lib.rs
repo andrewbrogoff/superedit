@@ -92,8 +92,8 @@ pub fn source_path(relative: &std::path::Path) -> bool {
         })
 }
 
-/// Splits off a command-line place, such as `:12:5`. Unlike a compiler message, it must end at the last digit.
-pub fn file_place(argument: &str) -> (&str, Option<text::Point>) {
+/// Splits a command-line place such as `:12:5` or `:12:5:` after the longest existing name.
+pub fn file_place(argument: &str, exists: impl Fn(&str) -> bool) -> (&str, Option<text::Point>) {
     fn last(name: &str) -> Option<(&str, u32)> {
         let (path, digits) = name.rsplit_once(':')?;
         if path.is_empty() || digits.is_empty() || !digits.bytes().all(|digit| digit.is_ascii_digit()) {
@@ -101,8 +101,12 @@ pub fn file_place(argument: &str) -> (&str, Option<text::Point>) {
         }
         Some((path, digits.parse().unwrap_or(u32::MAX).saturating_sub(1)))
     }
-    let Some((path, number)) = last(argument) else { return (argument, None) };
-    match last(path) {
+    if exists(argument) {
+        return (argument, None);
+    }
+    let name = argument.strip_suffix(':').unwrap_or(argument);
+    let Some((path, number)) = last(name) else { return (argument, None) };
+    match last(path).filter(|_| !exists(path)) {
         Some((path, line)) => (path, Some(text::Point { line, utf16: number })),
         None => (path, Some(text::Point { line: number, utf16: 0 })),
     }

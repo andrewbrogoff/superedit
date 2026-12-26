@@ -44,14 +44,18 @@ They talk through two pipes, one for each direction. The interface does everythi
 ## Handing a file to an open window
 
 1. For `superedit src/main.rs:12:5`, `window_to_open` first looks for the whole name. Only if it is absent does
-   [`file_place`](../crates/protocol/src/lib.rs) take numbers off the end. The caller resolves the path.
+   [`file_place`](../crates/protocol/src/lib.rs) take numbers off the end. The caller resolves the folder and keeps
+   the file's name, so a link opened from the tree and the command has one tab.
+   Windows and macOS can accept several spellings. `disk_spelling` uses the names in the directory listings.
 2. [`running::send`](../crates/ui/src/running.rs) looks in the state folder under `windows`. Each window has a directory with
-   a random name. It locks `lock` and writes its path in `folder`. A caller chooses the deepest open folder containing the
+   a random name. Starts take turns on `windows.lock` and clear unfinished starts. A window holds `lock` and writes its path in
+   `folder` before renaming its temporary directory into view. A caller chooses the deepest open folder containing the
    file, or an exact match for a folder argument. The caller holds a shared lock on `folder` so that cleaning up a dead
    window cannot remove the request while the caller waits.
-3. The caller writes a small file and renames it into place. Every quarter second the window looks for requests off the window thread.
-   It checks each path against its own folder, including where links lead. It takes a request only if it can delete it.
-   After 1.5 seconds the caller tries the same deletion. If the caller wins it opens its own window. If the window dies after
+3. The caller writes a small file and renames it into place. One thread looks twice a second and wakes the window only for requests.
+   The window checks each path against its own folder, including where links lead. It takes a request only if it can delete it.
+   It leaves invalid requests alone while a caller waits. After 1.5 seconds the caller tries the same deletion.
+   If the caller wins it checks the path again before opening its own window. If the window dies after
    taking a request and before showing the tab, ask again.
 4. A question keeps the keyboard. The window checks the waiting paths again when the question closes. For an existing file,
    `open_file` handles the tab and the desired caret as below. A missing file in an existing folder gets an unsaved tab.
