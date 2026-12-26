@@ -39,7 +39,7 @@ module.exports = async function* report(source) {
     const flags = [process.env.NODE_OPTIONS, ...process.execArgv].join(' ').replaceAll('_', '-');
     const shared = /(?:^|\s)--(?:experimental-)?test-isolation[= ]none(?:\s|$)/.test(flags);
     const names = [];
-    let unfinished = 0;
+    const unfinished = new Map();
     const messages = new Map();
     let room = 1 << 20;
     let passed = 0, failed = 0, skipped = 0, todo = 0;
@@ -72,12 +72,14 @@ module.exports = async function* report(source) {
             names.push(shorten(data.name, 1000));
             return;
         }
-        // A test can start in an imported module. The file pass Node invents on exit names the importer.
-        if (type === 'test:dequeue') {
-            if (!file) unfinished++;
-            return;
+        // A cancellation can have no start, and a loop can start the same test more than once.
+        if (!file) {
+            const key = JSON.stringify([group, data.line, data.column, data.nesting, data.name]);
+            const count = (unfinished.get(key) || 0) + (type === 'test:dequeue' ? 1 : -1);
+            if (count > 0) unfinished.set(key, count);
+            else unfinished.delete(key);
         }
-        if (!file) unfinished--;
+        if (type === 'test:dequeue') return;
         const { error, duration_ms } = data.details;
         const suite = data.details.type === 'suite';
         if (suite && (!error || error.failureType === 'subtestsFailed')) return;
@@ -138,7 +140,7 @@ module.exports = async function* report(source) {
     }
 
     if (stopped || !total?.counts) return; // An incomplete report can never confirm a run.
-    if (unfinished > 0) return; // Node can count a whole file as passed despite an interrupted case.
+    if (unfinished.size) return; // Node can count a whole file as passed despite an interrupted case.
     const counts = total.counts;
     const reported = passed + failed + skipped + todo;
     // With no workers there are no file summaries. Only the final summary can confirm these cases.
