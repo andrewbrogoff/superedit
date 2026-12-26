@@ -7,12 +7,13 @@ use crate::files::{failed, read_start};
 use crate::watch::is_ignored;
 use ignore::{DirEntry, WalkBuilder};
 use protocol::{Event, Failure, Response, ToUi};
-use std::fs;
+use std::fs::{self, Metadata};
 use std::mem;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Weak};
 use std::thread;
+use text::MAX_BYTES;
 
 /// Nobody finds anything among more, and the interface keeps the whole list in memory.
 const MOST_FILES: usize = 100_000;
@@ -102,11 +103,23 @@ fn walker(folder: PathBuf) -> ignore::Walk {
     builder.require_git(is_in_repository).parents(is_in_repository);
     // Names with a dot at the start count, and files named `.ignore` are not Git's.
     builder.hidden(false).ignore(false);
+    let has_rules = !folder.ancestors().any(has_endless_rules);
+    builder.git_ignore(has_rules).git_exclude(has_rules);
     builder.filter_entry(move |entry| {
         let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-        !is_ignored(&folder, entry.path()) && !(is_folder && is_another_copy(entry.path()))
+        !is_ignored(&folder, entry.path())
+            && !(is_folder && (is_another_copy(entry.path()) || has_endless_rules(entry.path())))
     });
     builder.build()
+}
+
+/// Whether reading the rules of this folder might never end. The `ignore` crate reads whatever is there, and a cloned repository can bring
+/// a `.gitignore` that is a link to `/dev/zero`, or that is many gigabytes long.
+fn has_endless_rules(folder: &Path) -> bool {
+    [".gitignore", ".git", ".git/info/exclude"].iter().any(|name| {
+        let ends = |info: &Metadata| info.is_file() && (0..=MAX_BYTES as u64).contains(&info.len());
+        fs::metadata(folder.join(name)).is_ok_and(|info| !info.is_dir() && !ends(&info))
+    })
 }
 
 /// Whether this folder is one more working copy of a repository, as `git worktree add` makes it. All of its files would be found twice.

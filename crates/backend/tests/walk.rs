@@ -58,21 +58,40 @@ fn only_files_that_can_be_opened_are_found() {
     assert_eq!(interface.list(&folder), (["inside/file", "link"].map(String::from).to_vec(), false));
 }
 
-/// The rules in `stuck/.gitignore` can only be read once somebody writes them.
+/// A cloned repository can bring such a file as a link, and nobody has said yet that it can be trusted.
+#[cfg(unix)]
+#[test]
+fn rules_that_never_end_are_not_read() {
+    let folder = empty_folder("walk-endless");
+    for name in ["pipe", "huge"] {
+        fs::create_dir(folder.join(name)).unwrap();
+        fs::write(folder.join(name).join("left out"), "").unwrap();
+    }
+    fs::write(folder.join("file"), "").unwrap();
+    fs::File::create(folder.join("huge/.gitignore")).unwrap().set_len(text::MAX_BYTES as u64 + 1).unwrap();
+    // Reading a pipe that nobody writes to waits for ever.
+    let pipe = |path| assert!(process::Command::new("mkfifo").arg(path).status().unwrap().success());
+    pipe(folder.join("pipe/.gitignore"));
+    let (mut interface, _end) = Interface::with_backend();
+    assert_eq!(interface.list(&folder), (vec!["file".into()], false));
+    pipe(folder.join(".gitignore"));
+    assert_eq!(interface.list(&folder), (vec!["file".into()], false));
+}
+
+/// The open folder is another copy of a repository, and the file that says where the rest is can only be read once somebody writes it.
 #[cfg(unix)]
 #[test]
 fn a_long_walk_holds_up_no_save_and_a_new_one_ends_it() {
     let folder = empty_folder("walk-stuck");
-    fs::create_dir(folder.join("stuck")).unwrap();
-    fs::write(folder.join("stuck/file"), "").unwrap();
-    let rules = folder.join("stuck/.gitignore");
-    assert!(process::Command::new("mkfifo").arg(&rules).status().unwrap().success());
+    fs::write(folder.join(".git"), format!("gitdir: {}", text_of(&folder))).unwrap();
+    let rest = folder.join("commondir");
+    assert!(process::Command::new("mkfifo").arg(&rest).status().unwrap().success());
     let (mut interface, end) = Interface::with_backend();
     let first = interface.request(Request::ListFiles { path: text_of(&folder) });
     let other = empty_folder("walk-other");
     assert_eq!(interface.save(&other.join("new"), "text", None), support::saved("text"));
     // This returns when the walk begins to read, so it was not over yet.
-    let writer = fs::OpenOptions::new().write(true).open(&rules).unwrap();
+    let writer = fs::OpenOptions::new().write(true).open(&rest).unwrap();
     assert_eq!(interface.list(&other), (vec!["new".into()], false));
     assert!(!interface.is_answered(first));
     drop(writer);
