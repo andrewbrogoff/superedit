@@ -188,7 +188,7 @@ impl History {
         // also the user's own. It does not warn if it cannot read the settings that name that one, and nobody notices an ignore file
         // that is gone or half written for a moment. A `.gitignore` that is a link brings a warning too, but Git never uses one.
         let warnings = String::from_utf8_lossy(&warnings);
-        let is_unread = |line: &&str| line.contains("unable to access") && !line.contains("symbolic link");
+        let is_unread = |line: &&str| line.contains("unable to access") && !line.ends_with("symbolic links");
         if let Some(warning) = warnings.lines().find(is_unread) {
             let reason = warning.trim_start_matches("warning: ");
             return Err(failed(format!("Git cannot tell which files to ignore: {reason}")));
