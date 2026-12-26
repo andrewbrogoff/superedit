@@ -12,7 +12,7 @@ use std::io::{self, Error, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The settings of a shell can start another one in its place, for example bash can start fish. That is still a shell without work.
 const SHELLS: [&str; 14] =
@@ -198,7 +198,7 @@ impl Terminal {
         interest: PollFlags,
         limit: Option<Duration>,
     ) -> io::Result<(bool, bool, PollFlags)> {
-        let limit = limit.map(Timespec::try_from).transpose().map_err(Error::other)?;
+        let end = limit.map(|limit| Instant::now() + limit);
         // Even with no interest, a hung-up descriptor would wake us on every call.
         let mut descriptors = Vec::with_capacity(3);
         if let Some(control) = control {
@@ -210,7 +210,11 @@ impl Terminal {
         if !interest.is_empty() {
             descriptors.push(PollFd::new(self.device().file(), interest));
         }
-        retry_on_intr(|| poll(&mut descriptors, limit.as_ref()))?;
+        // The end of any program of ours interrupts this. Then only the rest of the time is left.
+        retry_on_intr(|| {
+            let rest = end.and_then(|end| Timespec::try_from(end.saturating_duration_since(Instant::now())).ok());
+            poll(&mut descriptors, rest.as_ref())
+        })?;
         let mut last =
             |is_there: bool| if is_there { descriptors.pop().unwrap().revents() } else { PollFlags::empty() };
         let (events, exit, control) = (last(!interest.is_empty()), last(self.exit.is_some()), last(control.is_some()));
