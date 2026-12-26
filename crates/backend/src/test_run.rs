@@ -301,13 +301,14 @@ fn tell_the_end(report: cargo_tests::Report, send: &SyncSender<ToUi>) {
     }
 }
 
-/// Sends what is printed until the end of it, and nothing after the end was told. Returns the first piece.
+/// Sends what is printed until the end of it, and nothing after the end was told. Returns the beginning, for [`lacks_pytest`].
 fn pass_on(output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> String {
     let mut start = String::new();
     let _ = pieces(output, |bytes| {
         let text = String::from_utf8_lossy(bytes).into_owned();
-        if start.is_empty() {
-            start.clone_from(&text);
+        // A longer one is not that single line, and there can be very much of it.
+        if start.len() < 1 << 13 {
+            start += &text;
         }
         if !is_over.load(SeqCst) {
             tell(send, Event::Output { text });
