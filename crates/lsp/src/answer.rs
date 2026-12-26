@@ -50,6 +50,7 @@ pub fn read(
         LanguageAsk::Complete => completions(answer, at.point, &find(&at.path)?),
         LanguageAsk::Definition => locations(answer, find),
         LanguageAsk::Rename { .. } => rename(answer, find),
+        LanguageAsk::Format { .. } => format(answer, &find(&at.path)?),
     }
 }
 
@@ -169,6 +170,13 @@ fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Resu
         return Err(failed("There is nothing to rename here.".into()));
     }
     Ok(Response::Rename { files: files.into_values().collect(), warning: None })
+}
+
+fn format(answer: Value, source: &Source) -> Result<Response, Refusal> {
+    let edits: Vec<Edit> = parse(answer)?.unwrap_or_default();
+    let edits = in_order(edits.into_iter().map(text_edit).collect())?;
+    check_points(&source.text, edits.iter().flat_map(both_ends))?;
+    Ok(Response::Edits(edits))
 }
 
 fn failed(reason: String) -> Refusal {

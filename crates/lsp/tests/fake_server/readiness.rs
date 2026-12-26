@@ -103,6 +103,27 @@ fn typescript_miscounts_after_a_byte_order_mark_so_such_a_file_must_be_open() {
     assert!(rename_b(&mut fake, 2).is_ok());
 }
 
+/// Before that, it takes the code for that of the first edition, and rustfmt refuses all that is newer. The others know no editions.
+#[test]
+fn only_rust_analyzer_loads_the_project_before_it_reformats() {
+    let format = LanguageAsk::Format { tab: 4, spaces: true };
+    let folder = Folder::with(&[("build.zig", ""), ("compile_commands.json", "[]")]);
+    for (server, file) in [("ruff", "a.py"), ("tsc", "a.js"), ("clangd", "a.c"), ("zls", "a.zig")] {
+        let mut fake = Fake::start(server, &folder);
+        fake.open(&folder.path(file), 1, "old");
+        fake.ask(1, &folder.path(file), (0, 0), format.clone());
+        fake.expect("textDocument/formatting");
+    }
+    let mut fake = Fake::start("rust-analyzer", &folder);
+    fake.open(&folder.path("a.rs"), 1, "old");
+    fake.ask(1, &folder.path("a.rs"), (0, 0), format);
+    assert!(is_silent(&mut fake));
+    fake.notify("experimental/serverStatus", json!({ "quiescent": true, "health": "ok" }));
+    let question = fake.expect("textDocument/formatting");
+    fake.reply(&question, Value::Null);
+    assert_eq!(fake.answer_to(1), Ok(Response::Edits(vec![])));
+}
+
 #[test]
 fn rust_analyzer_is_asked_once_it_is_quiet() {
     let folder = Folder::with(&[]);

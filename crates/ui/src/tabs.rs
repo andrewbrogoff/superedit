@@ -122,6 +122,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::start_rename))
+            .on_action(cx.listener(Self::reformat))
             .on_action(cx.listener(Self::start_debugging))
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::debug_panel))

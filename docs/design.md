@@ -13,7 +13,7 @@ In: milestones 1 to 7 of the spec, each at its smallest honest size.
 | Editor | One window, one folder, lazy file tree, new file, tabs, mouse and keyboard editing, multiple cursors, clipboard, input methods, atomic save, syntax highlighting |
 | Look and feel | A window and shortcuts that are familiar from other IDEs, three themes of our own, find in the file, go to a file by its name. See [look.md](look.md) |
 | Backend | Second process for files, watching and tools; restart without losing text |
-| Languages | Diagnostics, completion, go to definition, rename. Python, JavaScript, Rust, C/C++, Zig. Python also gets the problems that Ruff finds, and nothing else from it |
+| Languages | Diagnostics, completion, go to definition, rename, reformat. Python, JavaScript, Rust, C/C++, Zig. Python also gets the problems that Ruff finds, and is reformatted by it |
 | Git | Branch, changed files, marks at changed lines, unstaged and staged diff, stage or unstage a hunk or a whole file, commit |
 | Debugger | Launch, line breakpoints, continue, step over/into/out, stack, variables, stop. Python, JavaScript, Rust, C, C++, Zig |
 
@@ -154,7 +154,7 @@ pub enum Request {
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest),
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
-pub enum LanguageAsk { Complete, Definition, Rename { name: String } }
+pub enum LanguageAsk { Complete, Definition, Rename { name: String }, Format { tab: u32, spaces: bool } }
 pub enum GitRequest {
     Status, Diff { path: String, side: Side }, Commit { message: String, seen: Stamp }, // seen: from the Status on the screen
     ChangedLines { path: String },                   // the file on disk against the last commit, staged or not
@@ -296,6 +296,7 @@ impl Repo {
 - **ZLS names no text**, so its report counts for the newest one. After quick typing this can be wrong for a few milliseconds, until the next report.
   Its reports cannot be counted instead: it sends one for each text, but one more when it has built a project whose `build.zig` has a `check` step.
 - **Python has two servers.** `language_servers` in `protocol` lists the servers of each kind of file. All of them get the texts, and only the first one is asked questions.
+  The last one reformats, because ty cannot.
   Ruff runs no other program for this, only its own rules with the user's configuration. A syntax error that both find is shown twice, each with the name of its tool. ty alone is not enough:
   it can be missing, and reports nothing for a file that its configuration leaves out.
 - **Outside changes reach the servers**, or their answers about unopened files go stale after, say, a branch switch. ty and TypeScript ignore

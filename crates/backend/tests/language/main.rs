@@ -68,13 +68,15 @@ fn each_file_goes_to_the_servers_of_its_language() {
         }
     }
     editor.sync("notes.txt", 1, "text");
-    let answer = editor.ask("notes.txt", LanguageAsk::Complete);
-    assert!(matches!(&answer, Err(Failure::Unsupported(reason)) if reason.contains("notes.txt")), "{answer:?}");
+    for ask in [LanguageAsk::Complete, LanguageAsk::Format { tab: 4, spaces: true }] {
+        let answer = editor.ask("notes.txt", ask);
+        assert!(matches!(&answer, Err(Failure::Unsupported(reason)) if reason.contains("notes.txt")), "{answer:?}");
+    }
 }
 
-/// Python has two servers. Ruff is there for its problems, so it hears everything that ty does, and nobody asks it anything.
+/// Python has two servers. Ruff hears everything that ty does, but it is only asked to reformat.
 #[test]
-fn ruff_hears_what_happens_and_is_asked_nothing() {
+fn ruff_hears_what_happens_and_is_asked_only_to_reformat() {
     let mut editor = Editor::start("two", &["ty", "ruff"]);
     editor.interface.open(&editor.folder.clone(), false);
     editor.sync("a.py", 1, "one");
@@ -91,6 +93,8 @@ fn ruff_hears_what_happens_and_is_asked_nothing() {
         editor.request("a.py", ask);
         servers[0].expect(&format!("textDocument/{method}"));
     }
+    editor.request("a.py", LanguageAsk::Format { tab: 4, spaces: true });
+    servers[1].expect("textDocument/formatting");
     editor.sync("a.py", 2, "two");
     let path = editor.folder.join("a.py");
     servers.iter_mut().for_each(|server| assert_eq!(server.expect_text("textDocument/didChange").1, "two"));
