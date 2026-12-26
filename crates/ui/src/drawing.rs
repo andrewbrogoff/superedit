@@ -64,7 +64,7 @@ pub(crate) struct Row {
     /// Of the line.
     pub number: u32,
     is_first: bool,
-    /// Whether the line has more after this, in another row or out of view.
+    /// Whether the line has another row after this one.
     goes_on: bool,
     /// The offset of its first byte.
     pub start: usize,
@@ -275,9 +275,18 @@ impl Editor {
                 look.underlined = true;
             }
         }
-        if let Some(Part { bytes, left, cuts, goes_on }) = part {
+        if let Some(Part { bytes, left, cuts }) = part {
             let line = Line::with_cuts(text, &looks, &cuts, window);
-            return vec![Row { number, is_first: true, goes_on, start, line, end: bytes.end, top: px(0.0), left }];
+            return vec![Row {
+                number,
+                is_first: true,
+                goes_on: false,
+                start,
+                line,
+                end: bytes.end,
+                top: px(0.0),
+                left,
+            }];
         }
         let end = self.document.offset(text::Point { line: number, utf16: u32::MAX }).unwrap_or(start);
         let mut rows = Vec::new();

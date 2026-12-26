@@ -103,6 +103,16 @@ fn a_double_click_selects_a_word_and_a_triple_click_a_line() {
     }
 }
 
+/// Only a part of such a line is drawn, which begins somewhere in it.
+#[test]
+fn a_double_click_far_along_a_long_line_selects_the_word_there() {
+    let start = "word ".repeat(10_000);
+    let mut screen = Screen::open(&format!("{start}other| word"));
+    let (_, column) = screen.press("right left").carets()[0];
+    let place = screen.place(0, column as f32 - 2.0);
+    screen.clicks(place, 2).shows(&format!("{start}[other| word"));
+}
+
 #[test]
 fn dragging_after_a_double_click_selects_whole_words() {
     let mut screen = Screen::open("|one two three");

@@ -316,8 +316,18 @@ fn a_tab_has_a_width_and_ends_at_a_tab_stop_with_real_fonts() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_pieces_of_a_long_line_fit_together_with_real_fonts() {
-    for words in ["a => b != é漢字 ", "é\t漢 ", "नमस्ते दुनिया ", "a السلام ", "👩\u{200d}💻👍🏽🇩🇪 "]
-    {
+    const WORDS: &[&str] = &[
+        "a => b != é漢字 ",
+        "é\t漢 ",
+        "नमस्ते दुनिया ",
+        "a السلام ",
+        "λόγος ",
+        "Հայերեն ",
+        "か\u{3099}き ",
+        "1\u{fe0f}\u{20e3}#\u{fe0f}\u{20e3} ",
+        "👩\u{200d}💻👍🏽🇩🇪 ",
+    ];
+    for words in WORDS {
         // Not from the first word on, which is not as far from a tab stop as the others.
         let starts: Vec<_> = (1..12).map(|index| index * 100 * words.len()).collect();
         let places = real_places_in(400_000.0, &words.repeat(1200), &starts);
@@ -379,8 +389,16 @@ fn signs_and_emoji_are_drawn_with_real_fonts() {
 #[cfg(target_os = "linux")]
 #[test]
 fn no_piece_ends_inside_an_emoji() {
-    let (glyphs, ours) = real_glyphs(&"👩\u{200d}💻".repeat(400));
-    assert_eq!(glyphs.iter().filter(|glyph| glyph.character == ours).count(), 400);
+    for sign in ["👩\u{200d}💻", "🇩🇪"] {
+        let (_, ours) = real_glyphs(sign);
+        for start in ["", "a", "aaa", "aaaa"] {
+            let (glyphs, _) = real_glyphs(&format!("{start}{}", sign.repeat(550)));
+            assert_eq!(glyphs.iter().filter(|glyph| glyph.character == ours).count(), 550, "{sign} after {start}");
+        }
+        // Here the emoji begin in the second piece, and go on in the third.
+        let text = "a".repeat(4100) + &sign.repeat(550);
+        Screen::open(&format!("|{text}")).press("end").shows(&format!("{text}|"));
+    }
 }
 
 /// The font for signs has no shape for letters.

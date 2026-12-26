@@ -14,7 +14,7 @@ use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 /// How many bytes of a line are laid out at once. Most lines are shorter, so they are one piece.
 const PIECE: usize = 4096;
 
-/// So far back is looked for a place to cut. A line of nothing but flags would need all that is before.
+/// So far back is looked for a plain character to cut before.
 const LONGEST: usize = 1000;
 
 /// So many bytes of joined characters are measured as a whole. In more of them, such as a row of emoji, each visible character is.
@@ -41,8 +41,6 @@ pub(crate) struct Part {
     pub left: f64,
     /// Where each piece starts, from the start of the part, and how far it is from `left`.
     pub cuts: Vec<(usize, Pixels)>,
-    /// Whether the line has more text behind it.
-    pub goes_on: bool,
 }
 
 impl Measured {
@@ -69,48 +67,53 @@ impl Measured {
         let (start, x) = pieces[0];
         let left = x - x % f64::from(column_width(window) * TAB_COLUMNS);
         let cuts = pieces.iter().map(|(at, x)| (at - start, Pixels::from(x - left))).collect();
-        Part { bytes: start..behind.map_or(self.line.end, |(end, _)| *end), left, cuts, goes_on: behind.is_some() }
+        Part { bytes: start..behind.map_or(self.line.end, |(end, _)| *end), left, cuts }
     }
 }
 
-/// Finds a place at or before a byte where a line can be cut without a change to what is drawn.
-fn cut_before(text: &str, at: usize) -> usize {
+/// Finds a place at or before a byte where a line can be cut without a change to what is drawn. `last` is where it was cut before.
+fn cut_before(text: &str, last: usize, at: usize) -> usize {
     let at = text.floor_char_boundary(at);
-    let before = text.floor_char_boundary(at.saturating_sub(LONGEST));
+    let near = text.floor_char_boundary(at.saturating_sub(LONGEST));
     // A plain character is never joined with what is before it. Best is a letter: a piece that begins with an Arabic one would be drawn
     // from right to left.
-    let near = &text.as_bytes()[before..at];
-    let mut plain = [u8::is_ascii_alphabetic, u8::is_ascii].iter().filter_map(|kind| near.iter().rposition(kind));
+    let near_bytes = &text.as_bytes()[near..at];
+    let mut plain = [u8::is_ascii_alphabetic, u8::is_ascii].iter().filter_map(|kind| near_bytes.iter().rposition(kind));
     if let Some(plain) = plain.next() {
-        return before + plain;
+        return near + plain;
     }
-    let text = &text[before..];
-    let mut cursor = GraphemeCursor::new(at - before, text.len(), true);
+    // Two letters make a flag. Which ones belong together, only a known start tells.
+    let text = &text[last..];
+    let mut cursor = GraphemeCursor::new(at - last, text.len(), true);
     if cursor.is_boundary(text, 0) == Ok(true) {
         at
     } else {
-        before + cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
+        last + cursor.prev_boundary(text, 0).ok().flatten().unwrap_or(0)
     }
 }
 
-/// Whether others beside a character can change its width, such as the letters of an Arabic word, or the emoji that together are a family.
-/// Those of European languages, Chinese, Japanese and Korean are as wide as alone, or have no width.
-fn is_joined(character: char) -> bool {
-    !matches!(character, ..'\u{590}' | '\u{2e80}'..='\u{9fff}' | '\u{ac00}'..='\u{d7ff}' | '\u{20000}'..='\u{3ffff}')
+/// Whether a character is as wide beside others as alone: the letters of our own font, and those of Chinese, Japanese and Korean.
+///
+/// All others belong to the character before them. They can be joined with it, such as the letters of Arabic, accents, or the emoji that
+/// together are a family. Or their font sets them closer together, such as Greek. If Chinese were measured in words too, a line of 4 MB
+/// would take seconds, because almost all of its words are different.
+fn stands_alone(character: char) -> bool {
+    matches!(character, ..'\u{180}' | '\u{400}'..'\u{460}' | '\u{2e80}'..'\u{3099}' | '\u{309b}'..='\u{9fff}' | '\u{ac00}'..='\u{d7a3}'
+        | '\u{20000}'..='\u{3ffff}')
 }
 
 impl Widths {
     /// Finds the pieces of a line that starts at an offset. This takes some milliseconds if it is as long as a document can be.
     pub fn measure(&mut self, text: &str, start: usize, window: &Window) -> Measured {
-        // An empty line has a piece too.
-        let cuts = (0..text.len().max(1)).step_by(PIECE).map(|at| cut_before(text, at));
-        let ends = cuts.clone().skip(1).chain([text.len()]);
-        let mut width = 0.0;
-        let mut pieces = Vec::new();
-        for (from, to) in cuts.zip(ends) {
-            pieces.push((start + from, width));
-            width = self.end_of(&text[from..to], width, window);
+        let mut pieces = vec![(start, 0.0)];
+        let (mut last, mut width) = (0, 0.0);
+        for at in (PIECE..text.len()).step_by(PIECE) {
+            let cut = cut_before(text, last, at);
+            width = self.end_of(&text[last..cut], width, window);
+            pieces.push((start + cut, width));
+            last = cut;
         }
+        let width = self.end_of(&text[last..], width, window);
         Measured { line: start..start + text.len(), pieces, width }
     }
 
@@ -123,16 +126,17 @@ impl Widths {
         if plain == text.len() {
             return start + width * plain as f64;
         }
+        let is_joined = |character: char| !stands_alone(character);
         let mut x = start;
         let mut rest = text.chars();
         while let Some(character) = rest.next() {
+            let next = rest.as_str();
             x = match character {
-                ' '..='~' => x + width,
                 '\t' => tab_stop(x, column),
+                ' '..='~' if !next.starts_with(is_joined) => x + width,
                 _ => {
-                    let from = text.len() - rest.as_str().len() - character.len_utf8();
-                    let next = rest.as_str();
-                    let behind = if is_joined(character) { next.trim_start_matches(is_joined) } else { next };
+                    let from = text.len() - next.len() - character.len_utf8();
+                    let behind = next.trim_start_matches(is_joined);
                     rest = behind.chars();
                     let word = &text[from..text.len() - behind.len()];
                     x + match word.len() {
