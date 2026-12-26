@@ -2,7 +2,8 @@
 //!
 //! The backend reads the files and sends their lines in the order of the paths. So the list only grows at its end, and the row that
 //! the user has chosen stays where it is. A document with unsaved text is searched here, with the same [`Pattern`], because only the
-//! window has that text. Each search is known by the number of its request, and lines with another number are dropped.
+//! window has that text: the backend names it where its lines belong. Each search is known by the number of its request, and lines
+//! with another number are dropped.
 
 use crate::backend::Asked;
 use crate::button::{button, line_id, tooltip};
@@ -52,15 +53,24 @@ pub(crate) struct SearchPanel {
     /// Whether the rows are still those of the search before. They go when the next one has lines or has ended, so the list is
     /// never empty for a moment after each letter.
     are_old: bool,
-    /// What was found in the documents with unsaved text, by their paths from the folder on.
-    own: HashMap<String, Vec<Match>>,
-    /// Whether a file with rows has changed since it was searched.
-    has_changed: bool,
+    /// Whether the list has all the lines that it takes. The backend goes on to its own limit, and then says what it left out.
+    is_full: bool,
+    /// The documents with unsaved text as they were when the search began, by their paths from the folder on.
+    texts: HashMap<String, Text>,
+    /// The files that have changed since then, if they have rows or may still get some.
+    changed: HashSet<String>,
+    /// Whether changes of files were missed since then, so any of them may have changed.
+    missed: bool,
     /// Waits for the user to stop typing, and then for the answer.
     task: Task<()>,
-    /// Without this, the search of the unsaved texts stops at the next line.
+    /// Adds what was found to the list, one message after the other. In between, it waits for the search of an unsaved text.
+    adding: Task<()>,
+    /// Without this, the search of an unsaved text stops at the next line.
     wanted: Arc<()>,
 }
+
+/// Gives the text of a document, on whichever thread.
+type Text = Box<dyn FnOnce() -> String + Send>;
 
 enum State {
     /// Nothing is looked for.
@@ -97,9 +107,12 @@ impl SearchPanel {
             state: State::Idle,
             id: None,
             are_old: false,
-            own: HashMap::new(),
-            has_changed: false,
+            is_full: false,
+            texts: HashMap::new(),
+            changed: HashSet::new(),
+            missed: false,
             task: Task::ready(()),
+            adding: Task::ready(()),
             wanted: Arc::default(),
         }
     }
@@ -109,9 +122,15 @@ impl SearchPanel {
         if mem::take(&mut self.are_old) {
             self.rows.clear();
             self.files.clear();
-            (self.bytes, self.chosen, self.has_changed) = (0, 0, false);
+            (self.bytes, self.chosen, self.is_full) = (0, 0, false);
             self.list.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
+    }
+
+    /// Whether a file with rows is not what was searched any more.
+    fn has_changed(&self) -> bool {
+        let is_in_list = |path: &String| self.files.contains(path.as_str());
+        !self.are_old && (self.missed && !self.files.is_empty() || self.changed.iter().any(is_in_list))
     }
 
     fn line_count(&self) -> usize {
@@ -123,13 +142,10 @@ impl SearchPanel {
 impl Workspace {
     /// Shows the panel, with the selection or the word at the caret in its field. From the tree, it searches only in the chosen folder.
     pub(crate) fn search_in_files(&mut self, _: &SearchFiles, window: &mut Window, cx: &mut Context<Self>) {
-        let looked_for = self.looked_for(window, cx).map(|text| {
-            let mut query = self.search_panel.query.clone();
-            query.look_for(&text);
-            query
-        });
+        let looked_for = self.looked_for(window, cx);
         let chosen = self.tree.selected().filter(|(_, is_folder)| *is_folder && self.tree.focus.is_focused(window));
-        let folder = chosen.map(|(path, _)| self.path_inside(path).replace(MAIN_SEPARATOR_STR, "/"));
+        // With `/` at both ends, the backend takes it letter for letter: a folder can be named `[id]`.
+        let folder = chosen.map(|(path, _)| format!("/{}/", self.path_inside(path).replace(MAIN_SEPARATOR_STR, "/")));
         self.show_search(looked_for, folder, window, cx);
     }
 
@@ -141,8 +157,7 @@ impl Workspace {
         }
         let is_empty = self.search_panel.query.text.is_empty();
         let looked_for = self.looked_for(window, cx).filter(|_| is_empty);
-        let query = looked_for.map(|text| Query { text, ..self.search_panel.query.clone() });
-        self.show_search(query, None, window, cx);
+        self.show_search(looked_for, None, window, cx);
     }
 
     /// Shows the panel with the keyboard in its field, and searches if there is something else to look for than before.
@@ -173,8 +188,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What the document with the keyboard has selected, or the word at its caret, if that can be looked for.
-    fn looked_for(&self, window: &Window, cx: &App) -> Option<String> {
+    /// What the bar that finds text looks for, if the keyboard is there. Or else exactly what the document with the keyboard has
+    /// selected, or the word at its caret, if that can be looked for.
+    fn looked_for(&self, window: &Window, cx: &App) -> Option<Query> {
+        if let Some(typed) = self.find.typed(window, cx) {
+            return Some(typed);
+        }
         let editor = self.editor()?.read(cx);
         let lead = editor.lead();
         let place = match lead.anchor == lead.head {
@@ -182,7 +201,9 @@ impl Workspace {
             false => range_of(&lead),
         };
         let text = editor.document.slice(place).filter(|_| editor.focus.is_focused(window))?;
-        (text.len() <= MOST_LOOKED_FOR && !text.contains(['\n', '\r'])).then_some(text)
+        let mut query = self.search_panel.query.clone();
+        query.look_for(&text);
+        (text.len() <= MOST_LOOKED_FOR && !text.contains(['\n', '\r'])).then_some(query)
     }
 
     fn hide_search(&mut self, _: &HidePanel, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,10 +233,15 @@ impl Workspace {
 
     /// Starts a search that takes the place of the last one, after some time in which the user may type on.
     fn search_all(&mut self, delay: Duration, cx: &mut Context<Self>) {
-        let is_running = self.search_panel.id.take().is_some();
+        // The backend ends the one before at once. Later, nobody would know that it still runs.
+        if self.search_panel.id.take().is_some() {
+            let nothing =
+                Request::Search { path: String::new(), query: Query::default(), only: String::new(), unsaved: vec![] };
+            self.ask(nothing, Asked::Once(oneshot::channel().0), cx);
+        }
         let panel = &mut self.search_panel;
         panel.query.text = panel.field.read(cx).document.text();
-        panel.wanted = Arc::default();
+        (panel.wanted, panel.adding) = (Arc::default(), Task::ready(()));
         panel.are_old = true;
         panel.state = State::Searching;
         cx.notify();
@@ -223,120 +249,143 @@ impl Workspace {
             panel.forget_old();
             panel.state = State::Idle;
             panel.task = Task::ready(());
-            return self.end_search(is_running, cx);
+            return;
         }
         panel.task = cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(delay).await;
-            let Ok(own) = workspace.update(cx, |workspace, cx| workspace.search_unsaved(cx)) else { return };
-            let own = own.await;
-            let Ok(answer) = workspace.update(cx, |workspace, cx| workspace.ask_to_search(own, cx)) else { return };
+            let Ok(answer) = workspace.update(cx, |workspace, cx| workspace.ask_to_search(cx)) else { return };
             let result = answer.await.unwrap_or_else(|_| Err(Failure::Failed(ENDED.into())));
+            // The lines came before the answer, and are in the list before it counts.
+            let last = |workspace: &mut Self, _: &mut Context<Self>| {
+                mem::replace(&mut workspace.search_panel.adding, Task::ready(()))
+            };
+            let Ok(adding) = workspace.update(cx, last) else { return };
+            adding.await;
             let _ = workspace.update(cx, |workspace, cx| workspace.files_were_searched(result, cx));
         });
     }
 
-    /// Tells the backend to stop, if it searches. A search for nothing ends the one before and finds nothing.
-    fn end_search(&mut self, is_running: bool, cx: &mut Context<Self>) {
-        if is_running {
-            let nothing =
-                Request::Search { path: String::new(), query: Query::default(), only: String::new(), unsaved: vec![] };
-            self.ask(nothing, Asked::Once(oneshot::channel().0), cx);
-        }
-    }
-
-    /// Searches the documents with unsaved text, on another thread. A wrong expression finds nothing, and the backend says why.
-    fn search_unsaved(&self, cx: &mut Context<Self>) -> Task<HashMap<String, Vec<Match>>> {
+    /// Takes the unsaved texts as they are now, and sends the request. What changes from here on is not in the list.
+    fn ask_to_search(&mut self, cx: &mut Context<Self>) -> oneshot::Receiver<Result<Response, Failure>> {
         let text_of = |editor: &Entity<Editor>| {
             let document = &editor.read(cx).document;
             let path = Path::new(document.path().filter(|_| document.is_unsaved())?);
             let inside = path.strip_prefix(&self.tree.root).ok()?.to_str()?;
-            Some((inside.replace(MAIN_SEPARATOR_STR, "/"), document.text_later()))
+            let text: Text = Box::new(document.text_later());
+            Some((inside.replace(MAIN_SEPARATOR_STR, "/"), text))
         };
-        let texts: Vec<_> = self.editors.iter().filter_map(text_of).collect();
-        let query = self.search_panel.query.clone();
-        let wanted = Arc::downgrade(&self.search_panel.wanted);
-        cx.background_spawn(async move {
-            let Ok(pattern) = Pattern::new(&query) else { return HashMap::new() };
-            let is_wanted = || wanted.strong_count() > 0;
-            let lines = |text: String| pattern.lines(&text, &is_wanted).take(MOST_FOUND_LINES + 1).collect();
-            texts.into_iter().map(|(path, text)| (path, lines(text()))).collect()
-        })
-    }
-
-    fn ask_to_search(
-        &mut self,
-        own: HashMap<String, Vec<Match>>,
-        cx: &mut Context<Self>,
-    ) -> oneshot::Receiver<Result<Response, Failure>> {
+        let texts: HashMap<_, _> = self.editors.iter().filter_map(text_of).collect();
         let (send, answer) = oneshot::channel();
-        let panel = &self.search_panel;
+        let panel = &mut self.search_panel;
         let (query, only) = (panel.query.clone(), panel.only.read(cx).document.text());
-        let unsaved = own.keys().cloned().collect();
-        self.search_panel.own = own;
+        let unsaved = texts.keys().cloned().collect();
+        (panel.texts, panel.missed) = (texts, false);
+        panel.changed.clear();
         let request = Request::Search { path: self.tree.root.clone(), query, only, unsaved };
         self.search_panel.id = self.ask(request, Asked::Once(send), cx);
         answer
     }
 
-    /// The backend has found lines in some files. A file without lines is one with unsaved text, which was searched here.
+    /// The backend has found lines in some files. A file without lines is a document with unsaved text, which is searched now: by
+    /// naming it, the backend says that "Only in" does not leave it out, and where its lines belong.
     pub(crate) fn lines_were_found(&mut self, id: u64, files: Vec<FileMatches>, cx: &mut Context<Self>) {
         if self.search_panel.id != Some(id) {
             return;
         }
+        let before = mem::replace(&mut self.search_panel.adding, Task::ready(()));
+        self.search_panel.adding = cx.spawn(async move |workspace, cx| {
+            before.await;
+            for FileMatches { path, mut lines } in files {
+                if lines.is_empty() {
+                    let Ok(own) = workspace.update(cx, |workspace, cx| workspace.search_unsaved(&path, cx)) else {
+                        return;
+                    };
+                    lines = own.await;
+                }
+                let _ = workspace.update(cx, |workspace, cx| workspace.add_found(&path, lines, cx));
+            }
+        });
+    }
+
+    /// Searches one document on another thread, for as many lines as the list still takes and one more.
+    fn search_unsaved(&mut self, path: &str, cx: &mut Context<Self>) -> Task<Vec<Match>> {
+        let panel = &mut self.search_panel;
+        // The backend also names a document that was closed in the meantime.
+        let Some(text) = panel.texts.remove(path) else { return Task::ready(Vec::new()) };
+        let (query, wanted) = (panel.query.clone(), Arc::downgrade(&panel.wanted));
+        let room = MOST_FOUND_LINES + 1 - panel.line_count();
+        cx.background_spawn(async move {
+            let lines = |pattern: Pattern| pattern.lines(&text(), &|| wanted.strong_count() > 0).take(room).collect();
+            // The backend has built the same expression, so it is none that cannot be read.
+            Pattern::new(&query).map_or(Vec::new(), lines)
+        })
+    }
+
+    /// Adds the rows of one file, as long as they fit.
+    fn add_found(&mut self, inside: &str, lines: Vec<Match>, cx: &mut Context<Self>) {
         let panel = &mut self.search_panel;
         panel.forget_old();
         cx.notify();
-        for FileMatches { path, lines } in files {
-            let lines = if lines.is_empty() { panel.own.remove(&path).unwrap_or_default() } else { lines };
+        let path = Path::new(&self.tree.root).join(inside.replace('/', MAIN_SEPARATOR_STR));
+        let path: Rc<str> = path.to_string_lossy().into();
+        for line in lines {
+            // The lines of a file can come in several messages.
+            let is_new = panel.rows.last().is_none_or(|last| last.path != path);
             // The backend counts the bytes of the path from the folder on, so the same lines fit here.
-            let (inside, path_bytes) = (path.replace('/', MAIN_SEPARATOR_STR), path.len());
-            let path: Rc<str> = Path::new(&self.tree.root).join(inside).to_string_lossy().into();
-            for line in lines {
-                // The lines of a file can come in several messages.
-                let is_new = panel.rows.last().is_none_or(|last| last.path != path);
-                let bytes = panel.bytes + line.text.len() + if is_new { path_bytes } else { 0 };
-                if panel.line_count() == MOST_FOUND_LINES || bytes > MOST_FOUND_BYTES {
-                    // With the unsaved lines, there are more than the backend has counted.
-                    panel.state = State::Done { left_out: Vec::new(), more: true };
-                    panel.task = Task::ready(());
-                    let is_running = panel.id.take().is_some();
-                    return self.end_search(is_running, cx);
-                }
-                if is_new {
-                    panel.files.insert(path.clone());
-                    panel.rows.push(Row { path: path.clone(), line: None });
-                }
-                panel.bytes = bytes;
-                panel.rows.push(Row { path: path.clone(), line: Some(line) });
+            let bytes = panel.bytes + line.text.len() + if is_new { inside.len() } else { 0 };
+            // With the unsaved lines, there are more than the backend has counted.
+            panel.is_full |= panel.line_count() == MOST_FOUND_LINES || bytes > MOST_FOUND_BYTES;
+            if panel.is_full {
+                return;
             }
+            if is_new {
+                panel.files.insert(path.clone());
+                panel.rows.push(Row { path: path.clone(), line: None });
+            }
+            panel.bytes = bytes;
+            panel.rows.push(Row { path: path.clone(), line: Some(line) });
         }
     }
 
     fn files_were_searched(&mut self, result: Result<Response, Failure>, cx: &mut Context<Self>) {
         let panel = &mut self.search_panel;
         panel.forget_old();
-        panel.id = None;
+        (panel.id, panel.texts) = (None, HashMap::new());
         match result {
-            Ok(Response::Searched { left_out, more }) => panel.state = State::Done { left_out, more },
+            Ok(Response::Searched { left_out, more }) => {
+                panel.state = State::Done { left_out, more: more || panel.is_full };
+            }
             Err(failure) => panel.state = State::Failed(explain(failure)),
             Ok(_) => {}
         }
         cx.notify();
     }
 
-    /// The user has edited a document. If the list has lines of it, they may be wrong now.
+    /// The user has edited a document, or has closed it without saving its text.
     pub(crate) fn search_saw_edit(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
-        let path = editor.read(cx).document.path();
-        if path.is_some_and(|path| self.search_panel.files.contains(path)) {
-            self.search_panel.has_changed = true;
-            cx.notify();
+        if let Some(path) = editor.read(cx).document.path().map(String::from) {
+            self.search_saw(path, cx);
         }
     }
 
     /// Another program has changed a file. An open document follows its file, and then says so itself.
     pub(crate) fn search_saw_change(&mut self, path: &str, cx: &mut Context<Self>) {
-        if self.search_panel.files.contains(path) && self.position(path, cx).is_none() {
-            self.search_panel.has_changed = true;
+        if self.position(path, cx).is_none() {
+            self.search_saw(path.into(), cx);
+        }
+    }
+
+    /// The backend could not follow all changes, so each file of the list may have changed.
+    pub(crate) fn search_missed_changes(&mut self, cx: &mut Context<Self>) {
+        self.search_panel.missed = true;
+        cx.notify();
+    }
+
+    /// Notes that the lines of a file are not what is there now. A running search may have read it before, and shows its lines later.
+    fn search_saw(&mut self, path: String, cx: &mut Context<Self>) {
+        let panel = &mut self.search_panel;
+        if panel.files.contains(path.as_str()) || matches!(panel.state, State::Searching) {
+            panel.changed.insert(path);
             cx.notify();
         }
     }
@@ -376,6 +425,11 @@ impl Workspace {
 /// Such as `1 line` and `2,345 lines`.
 fn counted(count: usize, what: &str) -> String {
     format!("{} {what}{}", with_commas(count), if count == 1 { "" } else { "s" })
+}
+
+/// What the Search panel and the box that goes to a file say about what was not read.
+pub(crate) fn not_searched(count: usize) -> String {
+    format!("{} {} not searched", counted(count, "file"), if count == 1 { "was" } else { "were" })
 }
 
 /// The part of a line that a row shows, and where the match is in it. Space at the start is left out. If the match would be
@@ -420,12 +474,11 @@ impl Workspace {
             State::Done { .. } if lines == 0 => "No file has this text. Ignored files are not searched.".into(),
             State::Done { .. } => found,
         };
-        let faint = || div().flex_none().text_color(rgb(theme.faint_text));
+        // In a narrow window the words get shorter, and the button stays in sight.
+        let faint = || div().min_w_0().truncate().text_color(rgb(theme.faint_text));
         let left_out = match &panel.state {
             State::Done { left_out, .. } if !left_out.is_empty() => {
-                let count = left_out.iter().map(|(_, count)| *count as usize).sum();
-                let verb = if count == 1 { "was" } else { "were" };
-                let says = format!("{} {verb} not searched", counted(count, "file"));
+                let says = not_searched(left_out.iter().map(|(_, count)| *count as usize).sum());
                 let reasons: Vec<_> = left_out.iter().map(|(reason, count)| format!("{count} {reason}")).collect();
                 let reasons = reasons.join(", ");
                 let words = faint().id("left out").debug_selector(|| format!("left out:{says}:{reasons}"));
@@ -433,13 +486,14 @@ impl Workspace {
             }
             _ => None,
         };
-        let changed = panel.has_changed.then(|| {
+        let changed = panel.has_changed().then(|| {
             let again = button("search again", "Search again", cx)
+                .flex_none()
                 .on_click(cx.listener(|workspace, _, _, cx| workspace.search_all(Duration::ZERO, cx)));
             let words = faint().debug_selector(|| "files have changed".into());
             div()
                 .flex()
-                .flex_none()
+                .min_w_0()
                 .items_center()
                 .gap_2()
                 .child(words.child("Some of these files have changed"))
@@ -447,9 +501,12 @@ impl Workspace {
         });
         let title = div()
             .flex()
+            .flex_1()
+            .min_w_0()
             .items_center()
             .gap_3()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Search"))
+            .pr(px(10.0))
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child("Search"))
             .child(faint().debug_selector(|| format!("search says:{says}")).child(says))
             .children(left_out)
             .children(changed);
@@ -477,6 +534,10 @@ impl Workspace {
             .on_action(cx.listener(|workspace, _: &PreviousMatch, _, cx| workspace.search_all(Duration::ZERO, cx)))
             .on_action(cx.listener(|workspace, _: &SelectBelow, window, cx| {
                 window.focus(&workspace.search_panel.list.focus, cx);
+                // The first row is that of a file, and the user came for a line.
+                if workspace.search_panel.chosen == 0 {
+                    workspace.found_below(&SelectBelow, window, cx);
+                }
             }))
             .on_action(cx.listener(|workspace, _: &MatchCase, _, cx| {
                 workspace.turn_search_switch(|query| &mut query.case, cx);

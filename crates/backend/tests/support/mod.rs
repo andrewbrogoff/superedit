@@ -93,7 +93,7 @@ impl Interface {
     #[track_caller]
     pub fn list(&mut self, folder: &Path) -> (Vec<String>, bool) {
         let id = self.request(Request::ListFiles { path: text_of(folder) });
-        let Ok(Response::Paths { more }) = self.answer(id) else { panic!("{} is not listed", folder.display()) };
+        let Ok(Response::Paths { more, .. }) = self.answer(id) else { panic!("{} is not listed", folder.display()) };
         let mut found = Vec::new();
         self.news.retain(|event| match event {
             Event::Paths { id: of, paths } if *of == id => {

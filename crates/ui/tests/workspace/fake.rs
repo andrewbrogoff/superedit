@@ -221,7 +221,7 @@ impl Fake {
                 } else if let Request::ListFiles { path } = body {
                     let inside = disk.keys().filter_map(|file| Path::new(file).strip_prefix(path).ok());
                     let paths = inside.map(|file| file.to_str().unwrap().replace(MAIN_SEPARATOR_STR, "/")).collect();
-                    let done = ToUi::Response { id: *id, result: Ok(Response::Paths { more: false }) };
+                    let done = ToUi::Response { id: *id, result: Ok(Response::Paths { more: false, left_out: 0 }) };
                     running.from_watcher.extend([ToUi::Event(Event::Paths { id: *id, paths }), done]);
                 } else if let Request::Language { at, ask } = body {
                     running.questions.push_back((*id, at.clone(), ask.clone()));

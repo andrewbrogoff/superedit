@@ -13,7 +13,7 @@ use protocol::{Event, Failure, FileMatches, MOST_FOUND_BYTES, MOST_FOUND_LINES, 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Weak};
@@ -27,9 +27,10 @@ const WORKERS: usize = 4;
 const PART: usize = 255 << 10;
 
 /// A file and its list in a message, without the path and the lines: `{"path":,"lines":[]},`.
-const AROUND_FILE: usize = 22;
+const AROUND_FILE: usize = 21;
 
-/// Lines are sent at most this often, so the window draws a few times and not for every file.
+/// Lines that do not fill a message wait this long for more, so the window draws a few times and not for every file. A full message
+/// is sent at once.
 const INTERVAL: Duration = Duration::from_millis(100);
 
 /// A zero byte this near the start means that the file is no text, and the rest is not read.
@@ -69,6 +70,8 @@ struct Search {
 }
 
 impl Search {
+    /// It ends in one of three ways: the files run out, the lines reach a limit, which the answer calls `more`, or nobody holds the
+    /// [`Handle`] any more, which is answered with `Stale`.
     fn run(&mut self, folder: &str, query: &Query, only: &str, unsaved: &[String]) -> Result<Response, Failure> {
         let (mut left_out, mut more) = (BTreeMap::new(), false);
         if query.text.is_empty() {
@@ -82,7 +85,9 @@ impl Search {
         let is_over = AtomicBool::new(false);
         let wanted = self.wanted.clone();
         let goes_on = || wanted.strong_count() > 0 && !is_over.load(Relaxed);
-        let files = walker(folder.into()).flatten().take_while(|_| goes_on()).filter_map(|entry| {
+        let files = walker(folder.into()).take_while(|_| goes_on()).filter_map(|entry| {
+            // What the walk does not read has no path here, so it counts as not read.
+            let Some(entry) = entry else { return Some(Default::default()) };
             let name = file_in(Path::new(folder), &entry)?;
             (!only.matched(&name, false).is_ignore()).then(|| (name, entry.into_path()))
         });
@@ -193,15 +198,30 @@ fn size(json: serde_json::Result<String>) -> usize {
 
 /// Reads "Only in" as the `ignore` crate reads the patterns of a command line: those with `!` leave paths out, and if there are
 /// others, only what fits one of them is searched. A typed `\` is a `/`, and a name also stands for all that is in a folder of that name.
+///
+/// What starts with `/` and is there below the folder is meant letter for letter. The tree gives such a path, and a folder can be
+/// named `[id]`, `{x}`, `!top` or `a, b`.
 fn only_in(folder: &str, only: &str) -> Result<Override, Failure> {
-    let typed = only.split(',').map(|typed| typed.trim().replace('\\', "/"));
-    let mut typed: Vec<_> = typed.map(|typed| (typed.starts_with('!'), typed)).collect();
+    let is_there = |typed: &str| typed.strip_prefix('/').is_some_and(|path| Path::new(folder).join(path).exists());
+    // A comma in `*.{ts,tsx}` is part of the pattern.
+    let mut depth = 0;
+    let is_between = |sign: char| {
+        depth += i32::from(sign == '{') - i32::from(sign == '}');
+        sign == ',' && depth == 0
+    };
+    let typed = if is_there(only.trim()) { vec![only] } else { only.split(is_between).collect() };
+    let mut typed: Vec<_> =
+        typed.iter().map(|typed| typed.trim()).map(|typed| (typed.starts_with('!'), typed)).collect();
     // The last pattern that fits a path decides, and what is left out stays out wherever it was typed.
     typed.sort_by_key(|(leaves_out, _)| *leaves_out);
     let mut patterns = OverrideBuilder::new(folder);
-    for (leaves_out, typed) in &typed {
-        let not = if *leaves_out { "!" } else { "" };
-        let path = typed.trim_start_matches('!').trim_end_matches('/');
+    for (leaves_out, typed) in typed {
+        let (not, typed) = if leaves_out { ("!", &typed[1..]) } else { ("", typed) };
+        // As a shell completes it.
+        let typed = typed.strip_prefix("./").map_or(typed.into(), |rest| format!("/{rest}"));
+        let path =
+            if is_there(&typed) { literal(&typed.replace(MAIN_SEPARATOR, "/")) } else { typed.replace('\\', "/") };
+        let path = path.trim_end_matches('/');
         // With a `/` in it, a pattern counts from the searched folder on, and otherwise in every folder.
         let inside = if path.contains('/') { format!("{not}{path}/**") } else { format!("{not}**/{path}/**") };
         for pattern in [format!("{not}{path}"), inside].iter().filter(|_| !path.is_empty()) {
@@ -210,6 +230,12 @@ fn only_in(folder: &str, only: &str) -> Result<Override, Failure> {
         }
     }
     patterns.build().map_err(|error| Failure::Unsupported(error.to_string()))
+}
+
+/// A pattern that fits this path and nothing else.
+fn literal(path: &str) -> String {
+    let with_sign = |sign: char| r"\*?[]{}".contains(sign).then_some('\\').into_iter().chain([sign]);
+    path.chars().flat_map(with_sign).collect()
 }
 
 /// The lines of one file, up to the limit and one more, or why it is not searched. It ends early if the search does not go on.

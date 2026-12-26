@@ -596,7 +596,7 @@ fn everything_fits_in_a_narrow_window() {
     let (_fake, mut screen) = open(WORDS);
     screen.press("ctrl-r");
     screen.cx.simulate_resize(size(px(480.0), px(400.0)));
-    for name in ["Match case", "Next match", "Close search", "Replace", "Replace all"] {
+    for name in ["Match case", "Next match", "In all files", "Close search", "Replace", "Replace all"] {
         let place = screen.cx.debug_bounds(format!("button:{name}").leak()).unwrap();
         assert!(place.right() <= px(480.0), "{name} is at {place:?}");
     }

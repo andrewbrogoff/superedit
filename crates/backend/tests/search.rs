@@ -137,6 +137,11 @@ fn only_in_names_the_files_and_folders_to_search() {
         // As it is typed on Windows, and as a shell completes it.
         (r"crates\ui", &[names[1], names[2]]),
         ("crates/ui/", &[names[1], names[2]]),
+        ("./crates/ui", &[names[1], names[2]]),
+        ("/crates/ui/", &[names[1], names[2]]),
+        // A comma between `{` and `}` is part of the pattern.
+        ("*.{rs,txt}, !crates", &[names[5], names[6]]),
+        ("docs/{target,crates}", &[names[3], names[4]]),
         ("ui", &[names[1], names[2], names[3]]),
         ("!target", &[names[0], names[1], names[2], names[3], names[5]]),
         ("*.rs, !target", &[names[0], names[2], names[5]]),
@@ -158,6 +163,67 @@ fn only_in_names_the_files_and_folders_to_search() {
     let reason =
         "\u{201c}Only in\u{201d} cannot be read: error parsing glob '[': unclosed character class; missing ']'";
     assert_eq!(answer, Err(Failure::Unsupported(reason.into())));
+}
+
+/// The tree gives the folder that was chosen, and that folder is meant, whatever its name is.
+#[test]
+fn a_path_that_is_there_is_meant_letter_for_letter() {
+    let names = [
+        "!top/a",
+        "a, b/a",
+        "ab/a",
+        "app/[...slug]/a",
+        "app/[id]/a",
+        "app/a/a",
+        "app/a,b/a",
+        "app/d/a",
+        "app/i/a",
+        "app/x/a",
+        "app/{x}/a",
+        "packages/web/src/a",
+        "src/a",
+    ];
+    let folder = empty_folder("search-literal");
+    let but = |left_out: &str| names.iter().copied().filter(|name| *name != left_out).collect::<Vec<_>>();
+    for (only, expected) in [
+        ("/src/", vec!["src/a"]),
+        ("/app/[id]/", vec!["app/[id]/a"]),
+        (" /app/[id]", vec!["app/[id]/a"]),
+        ("/app/[id]/a", vec!["app/[id]/a"]),
+        ("/app/[...slug]/", vec!["app/[...slug]/a"]),
+        ("/app/{x}/", vec!["app/{x}/a"]),
+        ("/app/a,b/", vec!["app/a,b/a"]),
+        ("/a, b/", vec!["a, b/a"]),
+        ("/!top/", vec!["!top/a"]),
+        ("!/!top/", but("!top/a")),
+        ("!/app/[id]/", but("app/[id]/a")),
+        ("/app/[id]/, /src", vec!["app/[id]/a", "src/a"]),
+        // Without the `/` at its start, it is a pattern as before.
+        ("app/[id]", vec!["app/d/a", "app/i/a"]),
+        ("src", vec!["packages/web/src/a", "src/a"]),
+        ("/app/[a-z]", vec!["app/a/a", "app/d/a", "app/i/a", "app/x/a"]),
+    ] {
+        let expected: Vec<_> = expected.iter().map(|name| name.to_string()).collect();
+        assert_eq!(found_in(&folder, &names, only), (expected, all_searched()), "{only}");
+    }
+}
+
+/// Windows allows none of these signs in a name.
+#[cfg(unix)]
+#[test]
+fn a_path_with_any_sign_of_a_pattern_is_meant_letter_for_letter() {
+    let names = ["a/b/a", r"a\b/a", "end /a", "end/a", "st*r/a", "star/a", "wh?t/a", "what/a"];
+    let folder = empty_folder("search-signs");
+    for (only, expected) in [
+        ("/st*r/", "st*r/a"),
+        ("/wh?t/", "wh?t/a"),
+        (r"/a\b/", r"a\b/a"),
+        ("/end /", "end /a"),
+        // Typed as on Windows, it is the folder in the folder.
+        (r"a\b", "a/b/a"),
+    ] {
+        assert_eq!(found_in(&folder, &names, only), (vec![expected.to_string()], all_searched()), "{only}");
+    }
 }
 
 /// A working copy that `git worktree add` has made below the folder holds every line once more.
@@ -193,6 +259,18 @@ fn files_that_are_no_text_or_too_large_are_counted_and_not_searched() {
     assert_eq!(answer, Ok(Response::Searched { left_out, more: false }));
 }
 
+/// As the window has it: the mark is the first sign of the text, and the first line begins behind it.
+#[test]
+fn a_file_with_the_mark_of_utf_8_is_searched_from_behind_it() {
+    let folder = empty_folder("search-mark");
+    fs::write(folder.join("marked"), "\u{feff}needle\n").unwrap();
+    let (mut interface, _end) = Interface::with_backend();
+    let query = Query { text: "^needle".into(), regex: true, ..Query::default() };
+    let (messages, _) = search(&mut interface, request(&folder, query, ""));
+    let starts = |file: &FileMatches| file.lines.iter().map(|line| line.start.utf16).collect::<Vec<_>>();
+    assert_eq!(messages.concat().iter().flat_map(starts).collect::<Vec<_>>(), [1]);
+}
+
 /// Opening a pipe that nobody writes to waits for ever, and a device never ends.
 #[cfg(unix)]
 #[test]
@@ -205,9 +283,12 @@ fn only_files_that_can_be_opened_are_searched() {
     }
     fs::write(folder.join("closed"), "needle").unwrap();
     fs::set_permissions(folder.join("closed"), fs::Permissions::from_mode(0o000)).unwrap();
+    // A folder that the walk cannot read counts like a file.
+    fs::create_dir(folder.join("shut")).unwrap();
+    fs::set_permissions(folder.join("shut"), fs::Permissions::from_mode(0o000)).unwrap();
     let (found, answer) = found_in(&folder, &["text"], "");
     assert_eq!(found, ["link", "text"]);
-    assert_eq!(answer, Ok(Response::Searched { left_out: vec![("could not be read".into(), 1)], more: false }));
+    assert_eq!(answer, Ok(Response::Searched { left_out: vec![("could not be read".into(), 2)], more: false }));
 }
 
 #[test]
@@ -239,17 +320,19 @@ fn a_search_ends_at_10_000_lines() {
 fn a_search_ends_at_4_mib_of_lines() {
     let folder = empty_folder("search-bytes");
     let line = format!("{}\n", "é".repeat(300));
-    // The names of the files with lines count too, and with these the last line fits exactly.
-    let (first, second) = ("l".repeat(200), "m".repeat(104));
+    // The names of the files with lines count too: without the 304 bytes of the first two, another long line would fit. And with the
+    // two bytes of the third, its short lines fit exactly.
+    let (first, second, third) = ("l".repeat(200), "m".repeat(104), "nn".to_string());
+    let long = MOST_FOUND_BYTES - 200 - 5000 * 500 - 104 - 500;
+    assert_eq!(long % 500, 0);
     fs::write(folder.join(&first), line.repeat(5000)).unwrap();
-    fs::write(folder.join(&second), line.repeat(5000)).unwrap();
+    fs::write(folder.join(&second), line.repeat(long / 500)).unwrap();
+    fs::write(folder.join(&third), "é\n".repeat(1000)).unwrap();
     fs::write(folder.join("a".repeat(200)), "nothing").unwrap();
     let (mut interface, _end) = Interface::with_backend();
     let (messages, answer) = search(&mut interface, request(&folder, plain("é"), ""));
     assert_eq!(answer, Ok(Response::Searched { left_out: Vec::new(), more: true }));
-    let rest = MOST_FOUND_BYTES - 200 - 5000 * 500 - 104;
-    assert_eq!(rest % 500, 0);
-    assert_eq!(sizes(&messages, |line| line.text.len()), [(first, 5000 * 500), (second, rest)]);
+    assert_eq!(sizes(&messages, |line| line.text.len()), [(first, 5000 * 500), (second, long), (third, 498)]);
 }
 
 /// A sign like this needs six bytes in a message, so 250 of them make a line of 1.5 KiB.
@@ -260,7 +343,7 @@ fn many_lines_come_in_messages_of_at_most_256_kib() {
     let place = text::Point { line: 1000, utf16: 0 };
     let found = text::Match { start: place, end: text::Point { utf16: 1, ..place }, text: line.clone(), cut: 0 };
     // With `"b",` and what is around its lines, this many fill the 255 KiB that lines get in a message.
-    let fit = ((255 << 10) - 4 - 22) / (serde_json::to_string(&found).unwrap().len() + 1);
+    let fit = ((255 << 10) - 4 - 21) / (serde_json::to_string(&found).unwrap().len() + 1);
     fs::write(folder.join("a"), "\u{1}").unwrap();
     // The numbers of all its lines are as long.
     fs::write(folder.join("b"), "\n".repeat(1000) + &format!("{line}\n").repeat(2 * fit)).unwrap();

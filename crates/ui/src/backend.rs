@@ -334,6 +334,7 @@ impl Workspace {
             ToUi::Event(Event::ChangesMissed) => {
                 self.tests_are_outdated("some changes may have been missed.", cx);
                 self.look_at_everything(cx);
+                self.search_missed_changes(cx);
             }
             ToUi::Event(Event::Tool { name, state }) => self.tool_changed(name, state, cx),
             ToUi::Event(Event::Diagnostics { tool, path, version, items }) => {

@@ -982,6 +982,9 @@ impl Workspace {
         let had_keyboard =
             [&editor.read(cx).focus, &editor.read(cx).close_focus].iter().any(|focus| focus.is_focused(window));
         self.keep_breakpoints(editor, cx);
+        if editor.read(cx).document.is_unsaved() {
+            self.search_saw_edit(editor, cx); // The list may have lines of this text, which nobody has any more.
+        }
         editor.update(cx, |editor, _| editor.document.discard());
         if index < self.active || self.active == self.editors.len() {
             self.active = self.active.saturating_sub(1);

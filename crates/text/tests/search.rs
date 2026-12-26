@@ -114,6 +114,20 @@ fn letters_and_words_of_every_language_count() {
     }
 }
 
+/// Some programs on Windows write a mark at the start of a file in UTF-8. It stays in the text, but it is no letter of the first line.
+#[test]
+fn the_first_line_begins_behind_the_mark_of_utf_8() {
+    let text = "\u{feff}needle\n\u{feff}needle\nneedle";
+    let query = regex("^needle");
+    let pattern = Pattern::new(&query).unwrap();
+    assert_eq!(pattern.find(text, &|| true).collect::<Vec<_>>(), [3..9, 20..26]);
+    let lines: Vec<_> = pattern.lines(text, &|| true).collect();
+    let first = Match { start: point(1), end: point(7), text: "\u{feff}needle".into(), cut: 0 };
+    assert_eq!(lines[0], first);
+    assert_eq!(lines[1].start, Point { line: 2, utf16: 0 });
+    assert_eq!(replaced(&query, text, "x"), ("\u{feff}x\n\u{feff}needle\nx".into(), 2));
+}
+
 #[test]
 fn an_empty_match_is_none() {
     assert_eq!(found(&regex("a*"), "baab"), ["aa"]);

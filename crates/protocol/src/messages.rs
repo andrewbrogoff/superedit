@@ -231,6 +231,8 @@ pub enum Response {
     Paths {
         /// Whether the folder has more files, which are left out because the list would get too long.
         more: bool,
+        /// How many folders were not read: those of another user, and those whose rules never end or need too much memory.
+        left_out: u32,
     },
     /// A search has ended.
     Searched {

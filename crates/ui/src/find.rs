@@ -114,6 +114,11 @@ impl Find {
             replacing: None,
         }
     }
+
+    /// What the bar looks for, if the keyboard is in it.
+    pub(crate) fn typed(&self, window: &Window, cx: &App) -> Option<Query> {
+        self.focus.contains_focused(window, cx).then(|| self.query.clone())
+    }
 }
 
 /// Makes a field in which everything is selected.

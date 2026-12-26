@@ -82,7 +82,7 @@ impl Pattern {
     /// It asks before each line and after each match whether it `is_wanted`, and ends early if not.
     pub fn find(&self, text: &str, is_wanted: &impl Fn() -> bool) -> impl Iterator<Item = Range<usize>> {
         let in_line = |(start, line)| self.regex.find_iter(line).map(move |found| moved(found.range(), start));
-        let lines = lines(text).take_while(|_| is_wanted());
+        let lines = lines(text).take_while(|_| is_wanted()).map(after_mark);
         lines.flat_map(in_line).take_while(|_| is_wanted()).filter(|found| !found.is_empty())
     }
 
@@ -90,11 +90,12 @@ impl Pattern {
     pub fn lines(&self, text: &str, is_wanted: &impl Fn() -> bool) -> impl Iterator<Item = Match> {
         let mut number = 0;
         lines(text).take_while(|_| is_wanted()).filter_map(move |(start, line)| {
-            let found = self.regex.find_iter(line).take_while(|_| is_wanted()).find(|found| !found.is_empty());
+            let (after, rest) = after_mark((start, line));
+            let found = self.regex.find_iter(rest).take_while(|_| is_wanted()).find(|found| !found.is_empty());
             // The empty line between CR and LF is none.
             let own = number;
             number += u32::from(!(line.is_empty() && text[..start].ends_with('\r') && text[start..].starts_with('\n')));
-            let found = found?.range();
+            let found = moved(found?.range(), after - start);
             let units = |part: &str| part.encode_utf16().count() as u32;
             let is_long = line.char_indices().nth(MOST_SHOWN).is_some();
             let before = line[..found.start].char_indices().rev().nth(SHOWN_BEFORE - 1).filter(|_| is_long);
@@ -135,7 +136,7 @@ impl Pattern {
         let mut edits: Vec<Edit> = Vec::new();
         let (mut count, mut inserted, mut removed) = (0, 0, 0);
         let in_line = |(start, line)| self.regex.captures_iter(line).map(move |found| (start, found));
-        for (start, groups) in lines(text).flat_map(in_line) {
+        for (start, groups) in lines(text).map(after_mark).flat_map(in_line) {
             let found = moved(groups.get_match().range(), start);
             if found.is_empty() || only.is_some_and(|only| *only != found) {
                 continue;
@@ -228,6 +229,13 @@ fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
         next += line.len() + 1;
         (start, line)
     })
+}
+
+/// A line from where it can be searched. The mark that some programs write at the start of a file in UTF-8 is no part of the
+/// first line, so `^` fits behind it.
+fn after_mark((start, line): (usize, &str)) -> (usize, &str) {
+    let rest = line.strip_prefix('\u{feff}').filter(|_| start == 0).unwrap_or(line);
+    (start + line.len() - rest.len(), rest)
 }
 
 fn moved(range: Range<usize>, by: usize) -> Range<usize> {
