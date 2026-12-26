@@ -205,16 +205,23 @@ impl Window {
         }
     }
 
-    /// Types one line into a real shell, and returns how the shell ended. fish asks the terminal what it can do before it reads a
-    /// line, and waits ten seconds if nobody answers.
+    /// Types one line into a real shell, and returns how the shell ended. It waits until the shell reads keys, because a key that comes
+    /// while a shell prepares the terminal for that can be lost. Shells then turn on `?2004`, which marks pasted text, and only the old
+    /// bash of macOS does not. fish asks the terminal what it can do before it reads a line, and waits ten seconds if nobody answers.
     #[cfg(unix)]
     fn type_line(&mut self, line: &str) -> (Option<i32>, String) {
         let id = self.begin().0;
         self.started(id);
-        self.tell(id, TerminalAction::Input(format!("{line}\n").into()));
+        let mut line = Some(format!("{line}\n"));
         while self.shells[&id].end.is_none() {
             self.receive();
             self.confirm(id);
+            let output = &self.shells[&id].output;
+            if (output.windows(8).any(|part| part == b"\x1b[?2004h") || output.ends_with(b"$ "))
+                && let Some(line) = line.take()
+            {
+                self.tell(id, TerminalAction::Input(line.into()));
+            }
             let output = &mut self.shells.get_mut(&id).unwrap().output;
             if output.windows(4).any(|part| part == b"\x1b[0c") {
                 output.clear();

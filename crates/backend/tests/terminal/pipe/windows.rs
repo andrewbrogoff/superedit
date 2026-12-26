@@ -63,7 +63,12 @@ impl Window {
 
     fn run(&mut self, id: u64, program: &str) {
         let shell = terminal::shell().unwrap().program;
-        assert_eq!(self.interface.answer(id), Ok(Response::TerminalStarted { shell, left_out: None }));
+        let Ok(Response::TerminalStarted { shell: started, left_out }) = self.interface.answer(id) else {
+            panic!("no terminal");
+        };
+        // Only an environment that is broken is left out.
+        let place = self.folder.join(".venv");
+        assert_eq!((started, left_out.is_some()), (shell, place.exists() && !place.join("pyvenv.cfg").exists()));
         self.read_until(id, "PS ");
         // Keep the marker out of the command that the console echoes.
         let script = format!("script{id}");
