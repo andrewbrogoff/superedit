@@ -89,7 +89,7 @@ pub enum Request {
     /// Do something with Git.
     Git(GitRequest),
     /// Stop the last [`GitRequest::Commit`], which can wait for a hook that hangs. Answered with `Done`, also if it is over already. The
-    /// commit gets its own answer after a few seconds at most.
+    /// commit gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`, goes on.
     StopCommit,
     /// Do something with the debugger.
     Debug(DebugRequest),
@@ -140,7 +140,7 @@ pub enum Response {
     /// A commit was stopped by [`Request::StopCommit`].
     CommitStopped {
         /// Whether it was made all the same, because it can also be the hook after a commit that hangs. `None` if nobody can tell,
-        /// because the branch has changed in another way.
+        /// because the last commit is neither the one before nor surely ours.
         made: Option<bool>,
         /// The end of what Git and the hooks have printed.
         said: String,

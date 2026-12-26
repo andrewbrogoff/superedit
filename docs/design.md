@@ -361,10 +361,13 @@ impl Repo {
   failed, there is no commit, and everything is asked again.
 - **Between checking a stamp and Git's own lock, another program can still change what is staged.** The gap is one or two starts of Git: about 2 ms,
   and 3 to 4 ms with 20,000 files. A lock of our own would only stop our own program.
-- **A commit can be stopped.** Git and its hooks get a process group of their own, because ending only Git leaves the hook running. The group gets SIGTERM, and SIGKILL after
-  two seconds. Windows ends its job at once. The hook after a commit can hang too. So we look afterwards: the same branch and last commit mean that there is no new one. A last commit
-  that follows the old one and starts with our message is ours. For anything else nobody knows, because agents commit and switch branches meanwhile.
-  Git and the hooks write into one pipe, which is always read, and only the last MiB is kept.
+- **A commit can be stopped.** Git and its hooks get a process group of their own, because ending only Git leaves the hook running. The group gets SIGINT, and SIGKILL after
+  five seconds. SIGINT is what Ctrl+C sends: pre-commit and lint-staged then bring back the unstaged changes that they have put away, but not after SIGTERM. What a shell starts with `&`
+  ignores SIGINT, so a hook that leaves such a program behind takes all five seconds. A program with a session of its own (`setsid`) is not in the group and goes on. Windows ends its
+  job at once. The hook after a commit can hang too. So we look afterwards: the same branch and last commit mean that there is no new one. If the branch is the same, and its
+  last commit has the old one as its first parent and starts with our message, that is ours. For anything else nobody knows, because agents commit and switch branches meanwhile.
+  Git and the hooks write into one pipe, which is always read, and only the last MiB is kept. A stop in the moment in which Git makes a lock can leave an empty `index.lock` or
+  `HEAD.lock` behind, as Ctrl+C can (5 of 400 stops within the first 40 ms). On Windows, where Git cannot tidy up, any lock that it holds then stays. Git names the file the next time.
 - **A change is a run of removed and added lines.** Git puts edits with up to six unchanged lines between them into one hunk. We cut that hunk between
   the edits, for showing and for staging alike, so each can be staged alone. The unchanged lines between two edits go to the upper piece: Git takes a hunk
   that ends with its edit for the end of the file. It also takes a hunk with the old start 1 for the top, and refuses `-1,0`, which stands for lines that

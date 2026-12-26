@@ -162,18 +162,24 @@ impl Repo {
         if let Some((commit, branch)) = String::from_utf8_lossy(&said).split_once('\n') {
             return Ok((branch.into(), commit.into()));
         }
-        // Before the first commit everything is new, as if compared with an empty folder. This is Git's name for one.
+        // Before the first commit everything is new, as if compared with an empty folder.
         // If the branch is damaged, this fails, and then there is nothing to compare with.
         let branch = self.git(&["symbolic-ref", "--quiet", "HEAD"], b"")?;
-        let empty = self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?;
-        Ok((String::from_utf8_lossy(&branch).into(), first_line(&empty)?))
+        Ok((String::from_utf8_lossy(&branch).into(), self.empty_folder()?))
+    }
+
+    /// Git's name for an empty folder. It stands for the last commit where there is none yet.
+    fn empty_folder(&self) -> Result<String, Failure> {
+        first_line(&self.git(&["hash-object", "-t", "tree", "--stdin"], b"")?)
     }
 
     /// What differs between a commit and what is staged, in one of Git's formats, each part with a zero byte at its end.
     fn staged(&self, commit: &str, format: &[&str]) -> Result<Vec<u8>, Failure> {
+        // The monitor of the user says which files in the folder have changed. Nobody asks that here, and it can be slow or hang.
+        let options = ["-c", "core.fsmonitor=false"];
         // A file that Git was only told to expect is not in a commit yet.
-        let options = ["diff-index", "--cached", "-z", "--no-renames", "--ita-invisible-in-index", STAGED_REPOSITORIES];
-        self.git(&[&options, format, &[commit]].concat(), b"")
+        let command = ["diff-index", "--cached", "-z", "--no-renames", "--ita-invisible-in-index", STAGED_REPOSITORIES];
+        self.git(&[&options[..], &command, format, &[commit]].concat(), b"")
     }
 
     /// Asks for the branch and the files that changed.

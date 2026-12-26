@@ -1,7 +1,7 @@
 //! Committing, with the hooks and signing the user set up, and without ever waiting for a terminal.
 
 use crate::sandbox::{HOSTILE, Sandbox, isolated};
-use protocol::{ChangeKind, Event, Failure, GitRequest, Response, Side};
+use protocol::{ChangeKind, Event, Failure, GitRequest, Response, Side, Stamp};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -202,9 +202,13 @@ const HANGS: &str = "echo working; echo > started; sleep 60; echo > finished";
 
 /// Commits what is staged, and stops that as soon as the file `started` is there. Returns whether it was made, and what was said.
 fn stopped_commit(sandbox: &Sandbox) -> (Option<bool>, String) {
+    stopped_commit_of(sandbox, sandbox.stamp())
+}
+
+fn stopped_commit_of(sandbox: &Sandbox, seen: Stamp) -> (Option<bool>, String) {
     let _ = fs::remove_file(sandbox.path("started"));
     let (stop, events) = (AtomicBool::new(false), RefCell::new(Vec::new()));
-    let request = GitRequest::Commit { message: " my\n\n\nmessage ".into(), seen: sandbox.stamp() };
+    let request = GitRequest::Commit { message: " my\n\n\nmessage ".into(), seen };
     let answer = thread::scope(|scope| {
         scope.spawn(|| {
             let start = Instant::now();
@@ -213,7 +217,14 @@ fn stopped_commit(sandbox: &Sandbox) -> (Option<bool>, String) {
             }
             stop.store(true, Relaxed);
         });
-        sandbox.run_until(request, &stop, &|event| events.borrow_mut().push(event))
+        sandbox.run_until(request, &stop, &|event| {
+            // Otherwise nobody would notice if `exists` always said no.
+            #[cfg(unix)]
+            if let Event::GroupStarted { group } = event {
+                assert!(exists(&format!("-{group}")));
+            }
+            events.borrow_mut().push(event);
+        })
     });
     let events = events.into_inner();
     let [Event::GroupStarted { group }, Event::GroupEnded { group: ended }] = events[..] else { panic!("{events:?}") };
@@ -229,18 +240,20 @@ fn stopped_commit(sandbox: &Sandbox) -> (Option<bool>, String) {
     }
 }
 
-/// Whether a process exists, or a group if there is a minus before the number. One that was killed is there until the system has
-/// noted its end.
+/// Whether a process exists, or a group if there is a minus before the number.
+#[cfg(unix)]
+fn exists(process: &str) -> bool {
+    // The shell of Ubuntu does not understand `-0` together with `--`.
+    let script = "kill -s 0 -- \"$1\" 2> /dev/null";
+    std::process::Command::new("sh").args(["-c", script, "sh", process]).status().unwrap().success()
+}
+
+/// Whether it still exists after a moment. One that was killed is there until the system has noted its end.
 #[cfg(unix)]
 fn runs(process: &str) -> bool {
-    let exists = || {
-        let kill =
-            std::process::Command::new("sh").args(["-c", "kill -0 -- \"$1\" 2> /dev/null", "sh", process]).status();
-        kill.unwrap().success()
-    };
     (0..100).all(|_| {
         thread::sleep(Duration::from_millis(5));
-        exists()
+        exists(process)
     })
 }
 
@@ -248,17 +261,19 @@ fn runs(process: &str) -> bool {
 #[test]
 fn a_commit_whose_hook_hangs_can_be_stopped() {
     isolated("", &[], |sandbox| {
-        for (round, ignores) in ["", "trap '' TERM; "].into_iter().enumerate() {
-            for hook in ["pre-commit", "commit-msg", "post-commit"] {
-                sandbox.write("file", format!("{round} {hook}\n"));
-                sandbox.apply_file("file", Side::Unstaged);
-                sandbox.hook(hook, &format!("{ignores}{HANGS}"));
-                let is_after = hook == "post-commit";
-                assert_eq!(stopped_commit(&sandbox), (Some(is_after), "working".into()), "{ignores}{hook}");
-                fs::remove_file(sandbox.path(&format!(".git/hooks/{hook}"))).unwrap();
-                if !is_after {
-                    commit(&sandbox, "after all");
-                }
+        // The first one makes the first commit of all, and the last one does not listen.
+        let hooks = [("post-commit", ""), ("pre-commit", ""), ("commit-msg", ""), ("post-commit", "trap '' INT; ")];
+        for (round, (hook, ignores)) in hooks.into_iter().enumerate() {
+            sandbox.write("file", format!("{round}\n"));
+            sandbox.apply_file("file", Side::Unstaged);
+            sandbox.hook(hook, &format!("{ignores}{HANGS}"));
+            let is_after = hook == "post-commit";
+            let (made, said) = stopped_commit(&sandbox);
+            // If the tests run where Ctrl+C is ignored, such as in the background of a script, Git goes on and says that it has worked.
+            assert!(made == Some(is_after) && said.starts_with("working"), "{ignores}{hook}: {made:?} {said}");
+            fs::remove_file(sandbox.path(&format!(".git/hooks/{hook}"))).unwrap();
+            if !is_after {
+                commit(&sandbox, "after all");
             }
         }
         // A hook can also add lines to the message, and print without end.
@@ -271,19 +286,53 @@ fn a_commit_whose_hook_hangs_can_be_stopped() {
     });
 }
 
-/// It gets the time to tidy up, but only if it uses it. A hook that prints nothing gets it too.
-#[cfg(unix)]
+/// The time that a hook gets is a limit, and nobody waits for it without need. A slow machine gets some more tries.
 #[test]
-fn a_stopped_hook_can_tidy_up() {
+fn a_hook_that_ends_at_once_is_stopped_at_once() {
     isolated("", &[], |sandbox| {
         sandbox.write("file", "content\n");
         sandbox.apply_file("file", Side::Unstaged);
-        sandbox.hook(
-            "pre-commit",
-            "exec > /dev/null 2>&1; trap 'sleep 0.3; echo > tidy; exit' TERM; echo > started; sleep 60 & wait",
-        );
+        sandbox.hook("pre-commit", HANGS);
+        let is_quick = || {
+            stopped_commit(&sandbox);
+            let started = fs::metadata(sandbox.path("started")).unwrap().modified().unwrap();
+            started.elapsed().unwrap() < Duration::from_secs(4)
+        };
+        assert!((0..5).any(|_| is_quick()));
+    });
+}
+
+/// Git has ended well, and what the hook has left behind still prints. Whoever stops that has a commit, and sees what was printed.
+#[cfg(unix)]
+#[test]
+fn what_a_hook_leaves_behind_can_be_stopped_after_the_commit() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("file", "content\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        // Git is a zombie, with the state Z, until somebody asks how it has ended.
+        let wait_for_git = "until ps -o stat= -p $PPID | grep -q Z; do sleep 0.05; done";
+        sandbox.hook("post-commit", &format!("({wait_for_git}; {HANGS}) &"));
+        let (made, said) = stopped_commit(&sandbox);
+        assert!(made == Some(true) && said.ends_with("working"), "{made:?} {said}");
+    });
+}
+
+/// Managers of hooks put away what is not staged, so that the hooks see only what is committed. They bring it back after Ctrl+C, but not
+/// after other signals. That takes a moment, also if they print nothing meanwhile.
+#[cfg(unix)]
+#[test]
+fn a_stopped_hook_brings_back_what_it_has_put_away() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("file", "staged\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        sandbox.write("file", "staged\nnot staged\n");
+        let put_away = "git diff > .git/away; git checkout --quiet -- file";
+        let bring_back = "sleep 0.3; git apply .git/away; exit 1";
+        let hook = format!("exec > /dev/null 2>&1; {put_away}; trap '{bring_back}' INT; echo > started; sleep 60");
+        sandbox.hook("pre-commit", &hook);
         assert_eq!(stopped_commit(&sandbox), (Some(false), String::new()));
-        assert!(fs::exists(sandbox.path("tidy")).unwrap());
+        assert!(fs::metadata(sandbox.path(".git/away")).unwrap().len() > 0);
+        assert_eq!(fs::read_to_string(sandbox.path("file")).unwrap(), "staged\nnot staged\n");
     });
 }
 
@@ -309,17 +358,26 @@ fn nobody_claims_to_know_about_a_stopped_commit_if_the_branch_has_changed() {
         sandbox.commit("file", "old\n");
         let tree = sandbox.git(&["write-tree"]);
         let tree = str::from_utf8(&tree).unwrap().trim();
-        // The last commit but one has the same message as ours.
-        for message in ["my message", "later"] {
-            let new = sandbox.git(&["commit-tree", "-p", "HEAD", "-m", message, tree]);
-            sandbox.git(&["update-ref", "HEAD", str::from_utf8(&new).unwrap().trim()]);
-        }
+        let same = |parents: &[&str]| {
+            let new = sandbox.git(&[&["commit-tree", "-m", "my message"], parents, &[tree]].concat());
+            String::from_utf8(new).unwrap().trim().to_owned()
+        };
+        // All of these have the same message as ours: a first commit, the last but one, and two that follow the last one, one of them
+        // on another branch and one as a merge into something else.
+        let first = same(&[]);
+        sandbox.git(&["update-ref", "HEAD", &same(&["-p", "HEAD"])]);
+        sandbox.git(&["commit", "--quiet", "--allow-empty", "--message=later"]);
+        sandbox.git(&["update-ref", "refs/heads/ahead", &same(&["-p", "HEAD"])]);
+        let merge = same(&["-p", "HEAD~", "-p", "HEAD"]);
         sandbox.write("file", "mine\n");
         sandbox.apply_file("file", Side::Unstaged);
         for agent in [
             "git update-ref HEAD $(git commit-tree -p HEAD -m agent HEAD^{tree})",
             "git update-ref HEAD HEAD~",
             "git symbolic-ref HEAD refs/heads/other; git update-ref HEAD main",
+            "git symbolic-ref HEAD refs/heads/ahead",
+            &format!("git update-ref HEAD {first}"),
+            &format!("git update-ref HEAD {merge}"),
         ] {
             let before = String::from_utf8(sandbox.git(&["rev-parse", "HEAD"])).unwrap();
             sandbox.hook("pre-commit", &format!("{agent}; {HANGS}"));
@@ -330,17 +388,64 @@ fn nobody_claims_to_know_about_a_stopped_commit_if_the_branch_has_changed() {
     });
 }
 
-/// Other work of Git can take long, and the commit waits for that.
+/// A program of the user that tells Git which files have changed. The checks before the commit do not need it, and nobody could stop it
+/// there. On Windows, Git cannot tidy up when it is stopped, and here its lock would stay.
+#[cfg(unix)]
+#[test]
+fn a_monitor_that_hangs_can_be_stopped() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("file", "content\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        let seen = sandbox.stamp();
+        sandbox.script(".git/monitor", HANGS);
+        sandbox.git(&["config", "core.fsmonitor", ".git/monitor"]);
+        assert_eq!(stopped_commit_of(&sandbox, seen).0, Some(false));
+    });
+}
+
+/// Other work of Git can take long, and the commit waits for that. By then, something else can be staged.
 #[test]
 fn a_commit_that_is_stopped_before_it_starts_runs_no_hook() {
     isolated("", &[], |sandbox| {
         sandbox.write("file", "content\n");
         sandbox.apply_file("file", Side::Unstaged);
         sandbox.hook("pre-commit", "echo > started");
-        let request = GitRequest::Commit { message: "message".into(), seen: sandbox.stamp() };
+        let request = GitRequest::Commit { message: "message".into(), seen: Stamp::of(b"something else") };
         let answer = sandbox.run_until(request, &AtomicBool::new(true), &|event| panic!("{event:?}"));
         assert_eq!(answer, Ok(Response::CommitStopped { made: Some(false), said: String::new() }));
         assert!(!fs::exists(sandbox.path("started")).unwrap());
+    });
+}
+
+/// In the place of Git there is a script that holds up the check of what is staged until the commit was stopped.
+#[cfg(unix)]
+#[test]
+fn a_commit_that_is_stopped_during_the_checks_does_not_start() {
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/slow-git");
+    let _ = fs::remove_dir_all(folder); // If the last run has failed, its script would wait for ever.
+    let path = format!("{folder}:{}", std::env::var("PATH").unwrap());
+    isolated("", &[("PATH", &path)], |sandbox| {
+        sandbox.write("file", "content\n");
+        sandbox.apply_file("file", Side::Unstaged);
+        let request = GitRequest::Commit { message: "message".into(), seen: sandbox.stamp() };
+        let slow =
+            "case \"$*\" in *diff-index*) echo > \"$2/started\"; until test -e \"$2/go\"; do sleep 0.01; done;; esac";
+        sandbox.script("git", &format!("PATH=${{PATH#*:}}\n{slow}\nexec git \"$@\""));
+        fs::create_dir_all(folder).unwrap();
+        fs::rename(sandbox.path("git"), format!("{folder}/git")).unwrap();
+        let stop = AtomicBool::new(false);
+        let answer = thread::scope(|scope| {
+            scope.spawn(|| {
+                let start = Instant::now();
+                while !fs::exists(sandbox.path("started")).unwrap() && start.elapsed() < Duration::from_secs(60) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                stop.store(true, Relaxed);
+                fs::write(sandbox.path("go"), "").unwrap();
+            });
+            sandbox.run_until(request, &stop, &|event| panic!("{event:?}"))
+        });
+        assert_eq!(answer, Ok(Response::CommitStopped { made: Some(false), said: String::new() }));
     });
 }
 

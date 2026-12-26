@@ -220,7 +220,7 @@ impl Workspace {
         };
         self.show_output(title, if said.is_empty() { "Nothing was printed." } else { said }, cx);
         if made.is_none() {
-            let text = "Nobody knows whether the commit was made, because the branch has changed in another way meanwhile. \
+            let text = "Nobody knows whether the commit was made, because the last commit is not the one that was expected. \
                 Look at the last commit before you try again.";
             self.tell(text.into(), cx);
         }
