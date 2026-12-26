@@ -312,6 +312,16 @@ fn a_click_opens_a_problem_that_was_reported_again() {
     screen.type_text("!").shows("1\n!2");
 }
 
+/// Of two problems that look the same, the last one is clicked.
+#[test]
+fn a_click_chooses_its_own_line_of_two_that_are_the_same() {
+    let (fake, mut screen) = open(&[("a", "1\n2")]);
+    let twice = error(0, (0, 1), "twice");
+    report(&fake, &mut screen, "ty", "a", vec![twice.clone(), twice, error(1, (0, 1), "last")]);
+    screen.press("alt-6").click("problem:Error:twice:ty:a:1").press("alt-6 down");
+    assert!(screen.sees("keyboard:last"));
+}
+
 /// The tool reports again while the button is down, and another problem is under the mouse.
 #[test]
 fn a_click_that_began_on_another_problem_does_nothing() {

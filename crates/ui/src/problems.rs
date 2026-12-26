@@ -457,8 +457,10 @@ impl Workspace {
             )
             .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
                 // The list can have changed since it was drawn. Compared by value, because a tool often reports the same again.
-                let is_clicked = |row: &Row| row.path == path && row.found == found;
-                if let Some(index) = workspace.problem_rows(cx).iter().position(is_clicked) {
+                let rows = workspace.problem_rows(cx);
+                let is_clicked = |at: &usize| rows[*at].path == path && rows[*at].found == found;
+                // Some report the same twice, and then the nearest one is meant.
+                if let Some(index) = (0..rows.len()).filter(is_clicked).min_by_key(|at| at.abs_diff(index)) {
                     workspace.choose_problem(index, cx);
                     workspace.open_problem(&OpenSelected, window, cx);
                 }
