@@ -24,7 +24,7 @@ use protocol::{
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use std::{fs, thread};
+use std::{fs, iter, thread};
 use ui::Workspace;
 
 /// Most screens show 60 pictures in a second, which leaves this long for each.
@@ -337,14 +337,23 @@ fn twenty_thousand_results_do_not_slow_a_key_down() {
     assert!(fake.state().received.iter().any(is_open), "the keys have gone to the list");
 }
 
-/// Each line of the file is a test with two cases.
+/// Each line of the file is a test, in Python with two cases.
 #[test]
 #[ignore = "needs a quiet computer and a release build"]
 fn the_signs_of_ten_thousand_tests_do_not_slow_scrolling_down() {
-    let of_kind = |name: &str| (0..10_000).map(|number| format!("def {name}_{number}(): pass\n")).collect::<String>();
+    let python = |name: &str| (0..10_000).map(|number| format!("def {name}_{number}(): pass\n")).collect::<String>();
+    let node = |name: &str| {
+        let tests = (0..10_000).map(|number| format!("{name}('test_{number}', () => {{}});\n"));
+        iter::once("import test from 'node:test';\n".into()).chain(tests).collect::<String>()
+    };
     let mut without = Duration::ZERO;
-    for name in ["help", "test"] {
-        let fake = Fake::with_files(&[("test_a.py", &of_kind(name))]);
+    for (file, name, text) in [
+        ("test_a.py", "help", python("help")),
+        ("test_a.py", "test", python("test")),
+        ("test_a.js", "help", node("help")),
+        ("test_a.js", "test", node("test")),
+    ] {
+        let fake = Fake::with_files(&[(file, &text)]);
         let mut opened = open(&fake, &empty_folder("speed"));
         for key in ["down", "enter", "shift-f10"] {
             time_of(&[key], &fake, &mut opened);
@@ -354,7 +363,8 @@ fn the_signs_of_ten_thousand_tests_do_not_slow_scrolling_down() {
         fake.send(Event::Tests(vec![TestNews::Found(20_000)]));
         for part in 0..40 {
             let result = |number: usize| {
-                let (file, name) = (path("test_a.py"), format!("test_{}[{}]", number / 2, number % 2));
+                let case = if file == "test_a.py" { format!("[{}]", number % 2) } else { String::new() };
+                let (file, name) = (path(file), format!("test_{}{case}", number / 2));
                 let (outcome, message) = (TestOutcome::Passed, String::new());
                 TestNews::Result(TestResult { group: file, name, outcome, microseconds: 10, message, place: None })
             };
@@ -368,7 +378,7 @@ fn the_signs_of_ten_thousand_tests_do_not_slow_scrolling_down() {
         let mut times: Vec<_> =
             (0..60).map(|step| time_of(&[if step == 0 { "ctrl-end" } else { "pageup" }], &fake, &mut opened)).collect();
         times.sort();
-        println!("10,000 lines of {name}_: middle {:?}, slowest {:?}", times[30], times[59]);
+        println!("10,000 lines of {name} in {file}: middle {:?}, slowest {:?}", times[30], times[59]);
         assert!(times[57] < Duration::from_millis(10), "{times:?}");
         if name == "help" {
             without = times[30];
