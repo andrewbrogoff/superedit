@@ -93,7 +93,7 @@ impl Workspace {
             sign_button("new file", "New file", Some(&NewFile), icon(PLUS, ICON, theme.faint_text), false, cx)
                 .size(px(24.0))
                 .rounded_md()
-                .on_click(cx.listener(|workspace, _, window, cx| workspace.new_file(&NewFile, window, cx)))
+                .on_click(cx.listener(|workspace, _, window, cx| workspace.new_entry(window, cx)))
         });
         let title = if self.tree.is_shown { "Files" } else { "Changes" };
         let title = div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title);

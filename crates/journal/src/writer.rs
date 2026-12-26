@@ -265,7 +265,7 @@ impl Drop for Files {
     }
 }
 
-/// Creates a file that only this user can read, from the first moment.
+/// Creates a file that only this user can read, from the first moment. One that is there already is emptied, and keeps its rights.
 pub fn create_private(path: &Path) -> io::Result<File> {
     let mut options = File::options();
     options.write(true).create(true).truncate(true);

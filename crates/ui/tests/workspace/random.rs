@@ -212,7 +212,8 @@ impl World {
     fn answer(&mut self, answers: &[&str]) {
         let texts = self.texts_in_question();
         let Some(answer) = answers.iter().find(|answer| self.click(&format!("button:{answer}"))) else { return };
-        self.wants_to_quit &= ["Save", "Save mine", "Discard"].contains(answer);
+        // "Retry" can be about another text. Like Ctrl+S, it says nothing about closing.
+        self.wants_to_quit &= ["Save", "Save mine", "Discard", "Retry"].contains(answer);
         match *answer {
             "Use theirs" => self.given_up.extend(texts),
             "Save" | "Save mine" => self.to_save.extend(texts),

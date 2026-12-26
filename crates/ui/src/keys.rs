@@ -37,14 +37,15 @@ pub(crate) const QUESTION: &str = "Question";
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
-actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, DebugPanel]);
+actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, DebugPanel]);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(moving, [GoToFile, GoToLine, ShiftTwice]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
-actions!(tree, [OpenFolder, CloseFolder]);
+actions!(tree, [OpenFolder, CloseFolder, CopyPath, CopyRelativePath]);
 actions!(workspace, [Save, NewFile, CloseTab, NextTab, PreviousTab, FilesPanel, NextButton, PreviousButton]);
 actions!(differences, [NextChange, PreviousChange, TakeChange, PageAbove, PageBelow, ScrollLeft, ScrollRight]);
+actions!(differences, [MarkAbove, MarkBelow]);
 actions!(git, [ChangesPanel, StageSelected, WriteMessage, MakeCommit]);
 actions!(problems, [ProblemsPanel, NextProblem, PreviousProblem, ShowProblem]);
 actions!(find, [FindText, ReplaceText, NextMatch, PreviousMatch, MatchCase, WholeWords, RegularExpression]);
@@ -115,7 +116,7 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(panel, "shift-escape", HidePanel, cx);
     }
     // These come after the keys of the editor, so they win. The small window lets those through that it does not need.
-    for list in [POPUP, PICKER].map(|list| format!("{list} > {EDITOR}")) {
+    for list in [POPUP, PICKER, NEW_NAME].map(|list| format!("{list} > {EDITOR}")) {
         bind_in(&list, "up", SelectAbove, cx);
         bind_in(&list, "down", SelectBelow, cx);
         bind_in(&list, "enter", OpenSelected, cx);
@@ -144,6 +145,9 @@ pub fn bind_keys(cx: &mut App) {
         bind_in(tree, "right", OpenFolder, cx);
         bind_in(tree, "left", CloseFolder, cx);
     }
+    bind_in(TREE, "shift-f6", Rename, cx);
+    bind_in(WORKSPACE, "secondary-shift-c", CopyPath, cx);
+    bind_in(WORKSPACE, "secondary-alt-shift-c", CopyRelativePath, cx);
     bind_in(DEBUG, "secondary-c", Copy, cx);
     bind_in(CHANGES, "space", StageSelected, cx);
     bind_in(CHANGES, "secondary-enter", MakeCommit, cx);
@@ -157,6 +161,10 @@ pub fn bind_keys(cx: &mut App) {
 
     bind_in(DIFFERENCES, "up", SelectAbove, cx);
     bind_in(DIFFERENCES, "down", SelectBelow, cx);
+    bind_in(DIFFERENCES, "shift-up", MarkAbove, cx);
+    bind_in(DIFFERENCES, "shift-down", MarkBelow, cx);
+    bind_in(DIFFERENCES, "secondary-a", SelectAll, cx);
+    bind_in(DIFFERENCES, "secondary-c", Copy, cx);
     bind_in(DIFFERENCES, "pageup", PageAbove, cx);
     bind_in(DIFFERENCES, "pagedown", PageBelow, cx);
     bind_in(DIFFERENCES, "left", ScrollLeft, cx);
@@ -318,6 +326,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "f3", NextMatch, cx);
         bind_in(WORKSPACE, "shift-f3", PreviousMatch, cx);
     }
+    bind_in(WORKSPACE, "shift-f10", RunAllTests, cx);
     bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);
     if !cx.platform_info().is_mac() {
         // KDE keeps Ctrl+F2 for itself.

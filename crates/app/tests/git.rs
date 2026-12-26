@@ -268,11 +268,13 @@ fn nothing_of_a_folder_runs_until_the_user_trusts_it() {
     window.0.press("alt-1");
     window.sees("tree:later").press("alt-0");
     assert!(window.0.sees("changes say:Git is off until you trust this folder."));
-    assert!(!ran.exists());
+    let history = project.home.join("state/history");
+    assert!(!ran.exists() && !history.exists());
 
     window.0.click("button:Trust…");
     window.0.click("button:Trust");
     window.sees("change:Changes:file:M");
     assert!(ran.exists(), "this test would not notice anything");
+    window.until("the local history", |_| history.exists());
     window.0.kill();
 }

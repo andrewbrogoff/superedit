@@ -196,7 +196,8 @@ fn script(source: &str) {
 
     // Again, and now into it.
     story.screen.press("ctrl-f2");
-    assert!(story.screen.sees("program is:Stopped") && story.screen.paused_line().is_none());
+    assert!(story.screen.paused_line().is_none());
+    story.sees("program is:Stopped");
     nothing_is_left(&mut story);
     story.screen.press("shift-f9");
     story.sees("why:Stopped at a breakpoint").screen.press("f7");

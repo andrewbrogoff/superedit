@@ -47,9 +47,9 @@ pub(crate) fn best(typed: &[String], recent: &[String], listed: &[Arc<Vec<String
         .filter_map(|(age, path)| {
             let worth = points.of(path, &letters)?;
             let stem = Path::new(path).extension().map_or(&path[..], |ending| &path[..path.len() - ending.len() - 1]);
-            let name = [path, stem].iter().position(|name| ends_with(name, &whole)).unwrap_or(2);
-            let fits_all = name < 2 && points.of(path, &all_letters).is_some(); // For the others it would only take time.
-            Some((name, !fits_all, *path != typed, Reverse(worth), age, path.len(), path))
+            let name = [path, stem].iter().position(|name| ends_with(name, &whole));
+            let fits_all = name.is_some() && points.of(path, &all_letters).is_some(); // For the others it would only take time.
+            Some((name.unwrap_or(2), !fits_all, *path != typed, Reverse(worth), age, path.len(), path))
         })
         .collect();
     if found.len() > MOST {
@@ -68,10 +68,12 @@ fn ends_with(path: &str, letters: &[char]) -> bool {
 
 /// Letters count as the same if only their case differs, and so do the two signs between folders.
 fn plain(letter: char) -> char {
-    match letter {
-        '\\' => '/',
-        _ if letter.is_ascii() => letter.to_ascii_lowercase(), // The rest gives the same, but takes much longer.
-        _ => letter.to_lowercase().next().unwrap_or(letter),
+    if letter == '\\' {
+        '/'
+    } else if letter.is_ascii() {
+        letter.to_ascii_lowercase() // The rest gives the same, but takes much longer.
+    } else {
+        letter.to_lowercase().next().unwrap_or(letter)
     }
 }
 
@@ -87,8 +89,8 @@ struct Points {
 impl Points {
     /// How well a path fits, or `None` if it does not. It gets the most points that any way to find the letters in it gives.
     ///
-    /// For `gtf`, `go_to_file` has 29. All three letters are in the name and start a word, which gives 1 + `NAME` + `WORD` = 8 for each, and
-    /// the `g` gets `START` too. `xgxtxf` has 12, because its letters are only in the name. `gtf` itself has 13 + 9 + 9 = 31: the last two
+    /// For `gtf`, `go_to_file` has 26. All three letters are in the name and start a word, which gives `NAME` + `WORD` = 7 for each, and
+    /// the `g` gets `START` too. `xgxtxf` has 9, because its letters are only in the name. `gtf` itself has 12 + 8 + 8 = 28: the last two
     /// start no word, but get `RUN`.
     fn of(&mut self, path: &str, letters: &[char]) -> Option<i32> {
         if letters.len() > path.len() {
@@ -109,7 +111,7 @@ impl Points {
                     continue;
                 }
                 let starts_word = !before.is_alphanumeric() || before.is_lowercase() && letter.is_uppercase();
-                let own = 1 + if starts_word { WORD } else { 0 } + if index >= name { NAME } else { 0 };
+                let own = if starts_word { WORD } else { 0 } + if index >= name { NAME } else { 0 };
                 let own = own + if index == name { START } else { 0 };
                 let (points, end) = newest[count];
                 let run = if end == index { points + RUN } else { 0 };

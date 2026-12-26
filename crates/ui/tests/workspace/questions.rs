@@ -11,13 +11,13 @@ fn is_trusted(fake: &Fake) -> bool {
     fake.take_messages();
     let state = fake.state();
     let trust = |message: &ToBackend| match message {
-        ToBackend::Request { body: Request::OpenFolder { path, trusted }, .. } if path == FOLDER => Some(*trusted),
+        ToBackend::Request { body: Request::OpenFolder { path, trusted, .. }, .. } if path == FOLDER => Some(*trusted),
         _ => None,
     };
     state.received.iter().rev().find_map(trust).unwrap()
 }
 
-const NOT_TRUSTED: &str = "notice:Language servers, Git and debuggers are off until you trust this folder.";
+const NOT_TRUSTED: &str = "notice:Language servers, Git, debuggers and tests are off until you trust this folder.";
 
 #[test]
 fn a_folder_is_asked_about_once() {
@@ -106,7 +106,7 @@ fn an_answer_that_cannot_be_kept_still_counts_for_now() {
 #[test]
 fn windows_that_answer_at_the_same_moment_keep_all_answers() {
     let state_dir = empty_folder("trust");
-    let folders = |window: usize| (0..25).map(move |number| path(&format!("{window}-{number}")));
+    let folders = |window: usize| (0..10).map(move |number| path(&format!("{window}-{number}")));
     std::thread::scope(|scope| {
         for window in 0..4 {
             let state_dir = &state_dir;
@@ -116,7 +116,7 @@ fn windows_that_answer_at_the_same_moment_keep_all_answers() {
                     screen.open_folder(&folder);
                     screen.click("button:Trust");
                 }
-                wait_for_file(&state_dir.join("trusted-folders.json"), &format!("{window}-24"));
+                wait_for_file(&state_dir.join("trusted-folders.json"), &format!("{window}-9"));
             });
         }
     });

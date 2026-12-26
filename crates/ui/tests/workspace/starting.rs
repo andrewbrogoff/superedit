@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use protocol::{DebugRequest, Event, Failure, Launch, Response};
+use protocol::{DebugRequest, Event, Failure, Launch, Response, TestRunner};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -181,6 +181,9 @@ fn a_program_that_is_older_than_its_source_starts_only_if_the_user_wants_it() {
     screen.click("button:Cancel");
     assert_eq!(fake.debugging(), []);
     assert!(screen.sees("program is:Not started"));
+    screen.press("shift-f10").click("button:Rust: cargo test");
+    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo)], "tests do not need the program");
+    fake.answer_debugging(Err(Failure::Failed("no".into())), &mut screen);
     screen.press(START);
     assert!(screen.sees(question));
     screen.click("button:Start anyway");
@@ -324,10 +327,10 @@ fn stop_works_at_once_in_every_state() {
 
     // While it starts. Then the answers of both arrive, and it is not started again.
     screen.press(START).press(STOP);
-    assert!(screen.sees("program is:Stopped"));
+    assert!(screen.sees("program is:Stopping…"));
     assert_eq!(fake.debugging(), [launch_of("main.py", &[]), DebugRequest::Stop]);
     fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
-    assert!(screen.sees("program is:Stopped"));
+    assert!(screen.sees("program is:Stopping…"));
     fake.say(Event::DebugEnded { exit: Some(1) }, &mut screen);
     fake.answer_debugging(Err(Failure::Failed("the program was stopped".into())), &mut screen);
     fake.answer_debugging(Ok(Response::Done), &mut screen);
@@ -336,7 +339,7 @@ fn stop_works_at_once_in_every_state() {
     screen.press(START);
     runs(&fake, &mut screen);
     screen.press_exactly(if cfg!(target_os = "macos") { "cmd-f2" } else { "ctrl-2" });
-    assert!(screen.sees("program is:Stopped"));
+    assert!(screen.sees("program is:Stopping…"));
     assert_eq!(fake.debugging(), [DebugRequest::Stop]);
     // Again it does nothing.
     screen.press(STOP);
@@ -873,7 +876,7 @@ fn without_a_backend_nothing_starts() {
     fake.end(&mut screen);
     screen.type_text("x").press(START);
     assert!(screen.sees("notice:main.py was not started: the backend ended"));
-    assert!(screen.sees("program is:") && !screen.sees("lower panel"));
+    assert!(screen.sees("program is:Not started") && !screen.sees("lower panel"));
     fake.state().cannot_start = false;
     screen.click("button:Restart");
     fake.work(&mut screen);

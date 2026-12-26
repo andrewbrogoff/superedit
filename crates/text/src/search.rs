@@ -74,7 +74,7 @@ impl Pattern {
     /// line, `\t` a tab, `$$` one `$` and `\\` one `\`. Any other of these signs is just that sign.
     ///
     /// With very many matches, one edit replaces several of them and what is between them. But it never has one of the `kept` places
-    /// in it, which are sorted: a caret there could not stay with its text.
+    /// behind its start, which are sorted: a caret there could not stay with its text.
     ///
     /// Returns `None` if the text would then have more than `most` bytes. That is known before there is any text of that size.
     pub fn replacements(
@@ -89,7 +89,7 @@ impl Pattern {
         let is_many = only.is_none() && self.find(text, &|| true).nth(MOST_EDITS).is_some();
         let least = if is_many { text.len() / MOST_EDITS } else { 0 };
         let has_kept =
-            |from, to| kept.get(kept.partition_point(|place| *place < from)).is_some_and(|place| *place <= to);
+            |from, to| kept.get(kept.partition_point(|place| *place <= from)).is_some_and(|place| *place <= to);
         let mut edits: Vec<Edit> = Vec::new();
         let (mut count, mut inserted, mut removed) = (0, 0, 0);
         let in_line = |(start, line)| self.regex.captures_iter(line).map(move |found| (start, found));

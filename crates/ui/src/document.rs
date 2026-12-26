@@ -302,11 +302,23 @@ impl Document {
 
 /// Saving, and what other programs do to the file.
 impl Document {
-    /// Gives a document without a place its place.
+    /// Gives a document its first place or follows a rename without changing what counts as saved.
     pub(crate) fn set_path(&mut self, path: String) {
+        if self.path.is_none() {
+            self.buffer.mark_saved(NEVER); // Even an empty document is not on disk yet.
+        }
+        if let Some(save) = &mut self.saving {
+            save.snapshot.path.clone_from(&path);
+            if let Some(next) = &mut save.next {
+                next.path.clone_from(&path);
+            }
+        }
         self.path = Some(path);
-        self.buffer.mark_saved(NEVER); // Even an empty document is not on disk yet.
-        self.restart_journal();
+        self.synced = None;
+        self.reading = false;
+        if self.is_unsaved() {
+            self.restart_journal();
+        }
     }
 
     /// Makes it a new document, whatever file it belonged to. So the next save asks for a place.

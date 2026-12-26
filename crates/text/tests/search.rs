@@ -233,4 +233,6 @@ fn a_text_that_would_get_too_large_is_refused() {
     // What is inserted alone fits, but the rest of the text comes on top.
     assert_eq!((size("ccc", 9), size("ccc", 8)), (Some(2), None));
     assert_eq!(size("", 3), Some(2));
+    // Nothing of the old text is left.
+    assert_eq!(pattern.replacements("a", None, "ccc", 3, &[]).map(|(_, count)| count), Some(1));
 }

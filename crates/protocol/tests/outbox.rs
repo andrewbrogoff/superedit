@@ -64,7 +64,7 @@ fn seen_by_backend(messages: &[ToBackend]) -> Vec<(ToBackend, Vec<(String, u64)>
                 continue;
             }
             ToBackend::Close { path } => open.retain(|(open_path, _)| open_path != path),
-            ToBackend::Request { .. } => {}
+            ToBackend::Request { .. } | ToBackend::Terminal { .. } => {}
         }
         open.sort();
         seen.push((message.clone(), open.clone()));

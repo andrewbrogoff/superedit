@@ -2,7 +2,7 @@
 
 use crate::fake::{Fake, Repo, path};
 use crate::screen::{Screen, empty_folder};
-use gpui::Modifiers;
+use gpui::{Modifiers, px, size};
 use proptest::prelude::*;
 use protocol::{Failure, Response};
 
@@ -48,6 +48,7 @@ fn the_best_file_comes_first() {
     for (typed, best_first) in [
         // Letters that follow each other, that start words, and that are in the name.
         ("ree", &["ui/trees_and_more.rs", "ui/xrxexe.rs"][..]),
+        ("ree", &["ui/trees.rs", "trees/ui.rs"]),
         ("gtf", &["src/go_to_file.rs", "src/xgxtxf.rs"]),
         ("gtf", &["src/GoToFile.java", "src/digestfile.java"]),
         ("tree", &["ui/tree.rs", "tree/ui.rs"]),
@@ -311,7 +312,8 @@ fn a_recent_file_does_not_open_instead_of_one_that_is_still_to_come() {
 /// No path is that long, and trying each end of a whole log would take very long.
 #[test]
 fn a_path_is_not_looked_for_at_the_end_of_a_very_long_text() {
-    for (words, is_found) in [(100, true), (30_000, false)] {
+    // With 198 words, what is before the line number has 1,000 bytes.
+    for (words, is_found) in [(100, true), (198, true), (199, false), (30_000, false)] {
         let (fake, mut screen) = open(&["ui/main.rs"]);
         let pasted = "word ".repeat(words) + "ui/main.rs:2";
         screen.cx.write_to_clipboard(gpui::ClipboardItem::new_string(pasted));
@@ -375,10 +377,25 @@ fn a_path_that_is_exactly_there_comes_first() {
 #[test]
 fn the_list_ends_after_the_hundred_best_files() {
     let name = |number| format!("x{number:03}{}", if number < 50 { " and more" } else { "" });
-    let names: Vec<_> = (0..150).map(name).collect();
+    for (count, last) in [(100, "x049 and more"), (150, "x149")] {
+        let names: Vec<_> = (0..count).map(name).collect();
+        let (_, mut screen) = open(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        screen.type_text("x").press(&vec!["down"; 120].join(" "));
+        assert!(screen.sees(&format!("chosen:{last}:")), "{count}");
+    }
+}
+
+#[test]
+fn the_box_leaves_the_same_room_above_and_below_it_in_a_low_window() {
+    let names: Vec<_> = (0..12).map(|number| format!("x{number}")).collect();
     let (_, mut screen) = open(&names.iter().map(String::as_str).collect::<Vec<_>>());
-    screen.type_text("x").press(&vec!["down"; 120].join(" "));
-    assert!(screen.sees("chosen:x149:"));
+    screen.type_text("x");
+    let above = px(8.0);
+    for height in [200.0, 250.0] {
+        screen.cx.simulate_resize(size(px(1000.0), px(height)));
+        let place = screen.cx.debug_bounds("picker").unwrap();
+        assert_eq!((place.top(), place.bottom()), (above, px(height) - above));
+    }
 }
 
 /// Such as one of a library, where a definition was.
@@ -556,6 +573,15 @@ fn the_box_and_the_bar_that_finds_take_turns_with_the_keyboard() {
     screen.press("ctrl-g").type_text("3").press("enter").type_text("!").shows("one\ntwo\n!three");
     assert!(screen.sees("Find:tw"));
     assert!(!screen.press("escape").sees("find"));
+}
+
+#[test]
+fn only_a_search_without_a_result_says_that_no_file_fits() {
+    let (_, mut screen) = open(&["a"]);
+    let nothing_fits = "news:No file fits. Those that Git ignores are not listed.";
+    assert!(!screen.sees(nothing_fits), "nothing was typed yet, and no file was open before");
+    assert!(screen.type_text("a").sees("chosen:a:") && !screen.sees(nothing_fits));
+    assert!(screen.type_text("x").sees(nothing_fits));
 }
 
 /// The list comes from the backend whenever it has it.

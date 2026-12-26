@@ -10,6 +10,9 @@ use gpui::{App, Context};
 use protocol::{ToolState, language_servers};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The name of the one that notices what other programs do to the files.
+pub(crate) const FILE_WATCHER: &str = "file watcher";
+
 #[derive(Default)]
 pub(crate) struct Tools {
     /// What each tool said last, by its name.
@@ -40,6 +43,10 @@ impl Tools {
         self.problems().any(|(_, told)| told == reason)
     }
 
+    pub fn has_stopped(&self, name: &str) -> bool {
+        matches!(self.states.get(name), Some(ToolState::Stopped { .. }))
+    }
+
     pub fn is_starting(&self, name: &str) -> bool {
         self.states.get(name) == Some(&ToolState::Starting)
     }
@@ -55,6 +62,9 @@ impl Tools {
 impl Workspace {
     pub(crate) fn tool_changed(&mut self, name: String, state: ToolState, cx: &mut Context<Self>) {
         self.tools.states.insert(name, state);
+        if self.tools.has_stopped(FILE_WATCHER) {
+            self.watcher_has_stopped(cx);
+        }
         cx.notify();
     }
 

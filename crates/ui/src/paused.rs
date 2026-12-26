@@ -336,44 +336,43 @@ impl Workspace {
             self.choose_frame(index, cx);
             return self.go_to_paused_line(window, cx);
         }
+        if self.is_moving(&path) || self.reserved(&path) {
+            self.paused.notes.push("Wait for the rename to finish.".into());
+            return self.choose_frame(index, cx);
+        }
         self.paused.next_number();
-        let asked = DebugAsk::Source { number: self.paused.number, frame: index, by_user, acts: self.acts };
+        let asked = DebugAsk::Source {
+            path: path.clone(),
+            also_open: false,
+            number: self.paused.number,
+            frame: index,
+            by_user,
+            acts: self.acts,
+        };
         self.ask_about_stop(Request::ReadFile { path }, asked, cx);
     }
 
     /// `acts` counts what the user had done when the file was asked for.
     pub(crate) fn source_was_read(
         &mut self,
+        path: String,
         (frame, by_user, acts): (usize, bool, u64),
         result: Result<Response, Failure>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((path, _)) = self.paused.frames[frame].place.clone() else { return };
-        let is_whole = matches!(result, Ok(Response::File { .. }));
-        match result {
-            Ok(Response::File { text, stamp } | Response::Start { text, stamp }) => {
-                if self.position(&path, cx).is_none() {
-                    self.add_file(path, &text, stamp, is_whole, window, cx);
-                    self.sync_now(cx);
-                }
-                self.choose_frame(frame, cx);
-                if self.acts == acts {
-                    self.go_to_paused_line(window, cx);
-                }
+        if result.is_err() && !by_user {
+            // Such as a file of the language itself, on the computer that has built it.
+            for frame in &mut self.paused.frames {
+                frame.place.take_if(|(other, _)| *other == path);
             }
-            Err(failure) if by_user => {
-                self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx);
-                self.choose_frame(frame, cx);
-            }
-            Err(_) => {
-                // Such as a file of the language itself, on the computer that has built it.
-                for frame in &mut self.paused.frames {
-                    frame.place.take_if(|(other, _)| *other == path);
-                }
-                self.look_for_source(frame, window, cx);
-            }
-            Ok(_) => {}
+            return self.look_for_source(frame, window, cx);
+        }
+        let go_to_line = result.is_ok() && self.acts == acts;
+        self.show_file(path, result, window, cx);
+        self.choose_frame(frame, cx);
+        if go_to_line {
+            self.go_to_paused_line(window, cx);
         }
     }
 

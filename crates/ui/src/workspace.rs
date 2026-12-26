@@ -305,8 +305,9 @@ impl Workspace {
     pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = "Do you trust this folder?";
         let detail = format!(
-            "If you do, language servers, Git and debuggers can run code from it. \
-            Otherwise they stay off, and you can still read, edit and save files.\n\n{}",
+            "If you do, language servers, Git, debuggers and tests can run code from it. \
+            superedit then also keeps private copies of its files for 30 days, except of those that Git ignores. \
+            Otherwise all this is off, and you can still read, edit and save files.\n\n{}",
             self.tree.root
         );
         self.ask_user(question, &detail, &["Do not trust", "Trust"], window, cx, |workspace, answer, _, cx| {
@@ -339,13 +340,12 @@ impl Workspace {
     /// it has to wait before the call, such as for a language server to find a definition, it must check that the user still waits, see
     /// [`Self::is_waiting`].
     pub(crate) fn open_file(&mut self, path: String, place: Option<Goal>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reserved(&path) || self.is_moving(&path) && self.position(&path, cx).is_none() {
+            return self.tell("Wait for the rename to finish.".into(), cx);
+        }
         self.wanted = Some((path.clone(), place));
         let Some(index) = self.position(&path, cx) else {
-            // A second answer could come after the user has closed the tab again, and bring it back.
-            if !self.backend.is_opening(&path) {
-                self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
-            }
-            return;
+            return self.read_for_tab(path, cx);
         };
         // It may still wait for a save to end before it closes, but the user wants it again.
         let id = self.editors[index].entity_id();
@@ -360,15 +360,22 @@ impl Workspace {
     pub(crate) fn show_file(
         &mut self,
         path: String,
-        text: &str,
-        stamp: Stamp,
-        is_whole: bool,
+        result: Result<Response, Failure>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (text, stamp, is_whole) = match result {
+            Ok(Response::File { text, stamp }) => (text, stamp, true),
+            Ok(Response::Start { text, stamp }) => (text, stamp, false),
+            Err(failure) => {
+                self.forget_recent(&path);
+                return self.tell(format!("{path} cannot be opened: {}", explain(failure)), cx);
+            }
+            Ok(_) => return,
+        };
         // A new document that was saved there has a tab already.
         if self.position(&path, cx).is_none() {
-            self.add_file(path.clone(), text, stamp, is_whole, window, cx);
+            self.add_file(path.clone(), &text, stamp, is_whole, window, cx);
             self.sync_now(cx);
         }
         if let Some((_, place)) = self.wanted.take_if(|(wanted, _)| *wanted == path) {
@@ -431,6 +438,7 @@ impl Workspace {
         cx.subscribe(&editor, |workspace, editor, Edited(change), cx| {
             workspace.keep_way_back(editor.read(cx), &change.edits);
             workspace.look_for_return(&editor, cx);
+            workspace.look_at_edit(&editor, cx);
             // If the document only follows its file, there is still nothing to lose.
             if editor.read(cx).document.is_unsaved() {
                 workspace.stop_closing();
@@ -631,8 +639,12 @@ impl Workspace {
         }
     }
 
-    fn send_save(&mut self, editor: &Entity<Editor>, request: Request, cx: &mut Context<Self>) {
-        self.ask(request, Asked::Save(editor.entity_id()), cx);
+    pub(crate) fn send_save(&mut self, editor: &Entity<Editor>, request: Request, cx: &mut Context<Self>) {
+        let path = editor.read(cx).document.path().expect("only documents with a path are saved");
+        if self.is_moving(path) {
+            return;
+        }
+        self.ask(request, Asked::Save { id: editor.entity_id(), path: path.into() }, cx);
         cx.notify(); // What was said about the last save is over.
         cx.spawn(async move |workspace, cx| {
             cx.background_executor().timer(LONG_SAVE).await;
@@ -741,6 +753,10 @@ impl Workspace {
                 }
                 match path {
                     Some(path) if editor.read(cx).document.path() == Some(&path) => workspace.save(&editor, window, cx),
+                    Some(path) if workspace.reserved(&path) || workspace.is_moving(&path) => {
+                        workspace.stop_closing();
+                        workspace.tell("Wait for the rename to finish.".into(), cx);
+                    }
                     Some(path) if workspace.position(&path, cx).is_some() => {
                         workspace.stop_closing();
                         workspace.tell(format!("{path} is already open in another tab"), cx);
@@ -848,7 +864,9 @@ impl Workspace {
     pub(crate) fn look(&mut self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         let must_wait = editor.update(cx, |editor, _| {
             let document = &mut editor.document;
-            document.outdated = document.saving.is_some() || document.reading;
+            document.outdated = document.saving.is_some()
+                || document.reading
+                || document.path().is_some_and(|path| self.is_moving(path));
             document.outdated
         });
         let path = editor.read(cx).document.path().map(String::from);
@@ -942,7 +960,7 @@ impl Workspace {
     }
 
     /// Must be called before a document closes or loses its place. The backend forgets the file, and nothing is left to compare it with.
-    fn leave_file(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn leave_file(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
         let path = editor.read(cx).document.path().map(String::from);
         if path.as_ref().is_some_and(|path| self.is_compared(path)) {
             self.close_difference(window, cx);

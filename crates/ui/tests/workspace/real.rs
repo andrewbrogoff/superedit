@@ -174,7 +174,7 @@ fn a_folder_has_its_real_path_however_it_was_opened() {
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let state_dir = empty_folder("state");
     let mut story = Story::open(link.join("sub/.."), state_dir.clone(), "Do not trust");
-    story.screen.press("alt-insert").type_text("unsaved");
+    story.screen.press("shift-escape alt-insert").type_text("unsaved");
     crate::state_files::wait_for_file(&state_dir.join("trusted-folders.json"), "false");
     story.end();
     // It is the same folder, so its text comes back, and nobody is asked again whether they trust it.
@@ -190,7 +190,7 @@ fn a_file_saved_through_a_link_is_the_one_in_the_tree() {
     let mut story = Story::begin();
     let link = empty_folder("links").join("link");
     std::os::unix::fs::symlink(&story.folder, &link).unwrap();
-    story.screen.press("alt-insert").type_text("new").press("ctrl-s");
+    story.screen.press("shift-escape alt-insert alt-1 escape").type_text("new").press("ctrl-s");
     story.screen.cx.simulate_new_path_selection(|_| Some(link.join("new.txt")));
     story.sees("tree:new.txt").until("saved", |screen| !screen.sees("●:new.txt"));
     fs::write(story.folder.join("new.txt"), "theirs").unwrap();
@@ -339,5 +339,97 @@ fn text_survives_the_end_of_the_backend_and_of_the_window() {
         !screen.sees("●:main.rs") && !screen.sees("changed on disk:main.rs")
     });
     assert_eq!(story.read("main.rs"), format!("123{CODE}"));
+    story.end();
+}
+
+#[test]
+fn names_in_an_untrusted_empty_folder_and_a_crash_after_a_move() {
+    let folder = empty_folder("names").canonicalize().unwrap();
+    let state = empty_folder("names state");
+    let mut story = Story::open(folder.clone(), state.clone(), "Do not trust");
+    story.sees("empty folder");
+    story.screen.press("alt-insert").type_text("src/lib/").press("enter");
+    story.sees("tree:lib").screen.press("alt-insert").type_text("one.py").press("enter");
+    story.sees("front:one.py").screen.type_text("mine").press("ctrl-f8 alt-1 shift-f6").type_text("two").press("enter");
+    story.sees("front:two.py").screen.click("tree:src").press("shift-f6").type_text("code").press("enter");
+    story.sees("tree:code");
+    assert_eq!(story.screen.breakpoints(), [0]);
+    assert_eq!(story.read("code/lib/two.py"), "");
+    assert!(!folder.join("src").exists());
+    story.end();
+    let mut story = Story::open(folder, state, "Do not trust");
+    story.sees("front:two.py").screen.shows("mine").press("ctrl-s");
+    story.until("saved", |screen| !screen.has_unsaved_text());
+    assert_eq!(story.read("code/lib/two.py"), "mine");
+    story.end();
+}
+
+#[test]
+fn naming_a_folder_moves_open_folders_recent_files_the_way_back_and_closed_breakpoints() {
+    let folder = empty_folder("move folder");
+    for name in ["src", "z"] {
+        fs::create_dir_all(folder.join(name).join("lib")).unwrap();
+        fs::write(folder.join(name).join("lib/one"), "one\ntwo").unwrap();
+    }
+    fs::write(folder.join("other"), "other").unwrap();
+    let mut story = Story::open(folder.clone(), empty_folder("move state"), "Do not trust");
+    story.sees("tree:z").screen.double_click("tree:z");
+    story.sees("tree:lib").screen.double_click("tree:lib");
+    story.sees("tree:one").screen.double_click("tree:one");
+    story.shows("one\ntwo").screen.press("ctrl-f8 ctrl-f4").click("arrow:z");
+    fs::remove_dir_all(folder.join("z")).unwrap();
+    story.until("z went away", |screen| !screen.sees("tree:z")).screen.double_click("tree:src");
+    story.sees("tree:lib").screen.double_click("tree:lib");
+    story.sees("tree:one").screen.double_click("tree:one");
+    story.shows("one\ntwo").screen.press("down ctrl-f8 ctrl-e").type_text("other").press("enter");
+    story.shows("other").screen.click("close:one").click("tree:src").press("shift-f6 z enter");
+    story.sees("tree:z").sees("tree:one").screen.press("ctrl-e");
+    story.sees("chosen:one:z/lib");
+    assert!(!story.screen.sees("choice:one:z/lib"), "the old name of the deleted file is gone");
+    story.screen.press("escape ctrl-alt-left");
+    story.shows("one\ntwo");
+    assert_eq!(story.screen.breakpoints(), [1]);
+    assert_eq!(story.screen.caret(), 4);
+    story.end();
+}
+
+#[cfg(unix)]
+#[test]
+fn moving_a_folder_cannot_redirect_a_save_through_an_open_link() {
+    // The second link comes back into src, but only while src still has that name.
+    check_link_after_move("config");
+    check_link_after_move("src/config");
+}
+
+#[cfg(unix)]
+fn check_link_after_move(config: &str) {
+    let folder = empty_folder("move an open link").canonicalize().unwrap();
+    fs::create_dir(folder.join("src")).unwrap();
+    fs::create_dir_all(folder.join("other/src")).unwrap();
+    let redirected = format!("other/{config}");
+    fs::write(folder.join(config), "same").unwrap();
+    fs::write(folder.join(&redirected), "same").unwrap();
+    std::os::unix::fs::symlink(format!("../{config}"), folder.join("src/link")).unwrap();
+    let project = empty_folder("project links").join("project");
+    std::os::unix::fs::symlink(&folder, &project).unwrap();
+    let mut story = Story::open(project, empty_folder("link state"), "Do not trust");
+    story.sees("tree:src").screen.double_click("tree:src");
+    story.sees("tree:link").screen.double_click("tree:link");
+    story
+        .shows("same")
+        .screen
+        .type_text("my ")
+        .click("tree:src")
+        .press("shift-f6")
+        .type_text("other/moved")
+        .press("enter");
+    story.until("the move was answered", |screen| screen.sees("tree:moved") || screen.sees("naming:Rename src"));
+    story.screen.click("tab:link").press("ctrl-s");
+    story.until("saved", |screen| !screen.has_unsaved_text());
+    assert_eq!(story.read(&redirected), "same", "{config}");
+    assert_eq!(story.read(config), "my same");
+    story.screen.press("ctrl-f4").click("tree:src").press("shift-f6").type_text("other/moved").press("enter");
+    story.sees("tree:moved");
+    assert_eq!(story.read("other/moved/link"), "same");
     story.end();
 }

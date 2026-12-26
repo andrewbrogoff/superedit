@@ -182,7 +182,7 @@ impl Render for Picker {
             .gap_1()
             .shadow_md()
             .child(field.flex_none().when(is_empty, |field| field.child(hint)))
-            .when(count > 0, |frame| frame.child(list))
+            .when(!self.rows.is_empty(), |frame| frame.child(list))
             .children(news);
         div().absolute().top(above).left_0().w_full().flex().justify_center().child(frame)
     }
