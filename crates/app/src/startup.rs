@@ -43,18 +43,21 @@ pub(crate) const MEMORY_SETTING: (&str, &str) = ("GLIBC_TUNABLES", "glibc.malloc
 #[cfg(target_os = "linux")]
 pub fn restart_with_memory_setting() {
     use rustix::process::{Resource, getrlimit};
-    use std::os::unix::process::CommandExt;
+    use std::ffi::{CString, OsString};
+    use std::os::unix::ffi::OsStringExt;
     let (name, value) = MEMORY_SETTING;
     let is_limited = getrlimit(Resource::As).current.is_some() || env::var_os("MALLOC_ARENA_MAX").is_some();
     if env::var_os(name).is_none()
         && !is_limited
         && let Ok(program) = env::current_exe()
     {
-        // This only comes back if it fails. Then the window works too, but may need more memory.
-        let mut again = std::process::Command::new(program);
-        // Lists of programs go on showing the name that the user typed.
-        again.arg0(env::args_os().next().unwrap_or_default());
-        let _ = again.args(env::args_os().skip(1)).env(name, value).exec();
+        let text = |text: OsString| CString::new(text.into_vec()).expect("the system's texts end with their only zero");
+        let arguments: Vec<_> = env::args_os().map(text).collect();
+        let variables = env::vars_os().chain([(name.into(), value.into())]);
+        let variables: Vec<_> = variables.map(|(name, value)| text([name, value].join("=".as_ref()))).collect();
+        // This only comes back if it fails. Then the window works too, but may need more memory. The `exec` of the standard library would
+        // leave a changed signal behind, with which the window ends when it writes to a backend that has just died.
+        let _ = nix::unistd::execve(&text(program.into()), &arguments, &variables);
     }
 }
 
