@@ -53,7 +53,10 @@ impl Workspace {
                 let save_as = button(("save as", id), "Save as", cx)
                     .on_click(cx.listener(move |workspace, _, window, cx| workspace.ask_for_path(&moved, window, cx)));
                 if document.choosing_place {
-                    add(format!("{text}. Choose a place for it in the dialog that is open, or close it."), vec![]);
+                    add(
+                        format!("{text}. Choose a place for it in the dialog that is open, or close the dialog."),
+                        vec![],
+                    );
                 } else {
                     add(text, vec![retry, save_as]);
                 }

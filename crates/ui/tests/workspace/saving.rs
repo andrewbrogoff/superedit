@@ -406,7 +406,7 @@ fn a_text_that_is_to_replace_the_file_is_not_saved_while_another_place_is_chosen
     fake.work(&mut screen);
     screen.click("button:Choose").click("button:Save mine");
     let reason = "a.txt was not saved: the disk is full";
-    let line = format!("notice:{reason}. Choose a place for it in the dialog that is open, or close it.");
+    let line = format!("notice:{reason}. Choose a place for it in the dialog that is open, or close the dialog.");
     assert!(screen.sees(&line) && !screen.sees("button:Choose"));
     screen.cx.simulate_new_path_selection(|_| None);
     screen.cx.run_until_parked();

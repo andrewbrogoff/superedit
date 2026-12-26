@@ -482,13 +482,15 @@ fn the_choice_is_there_after_a_restart_unless_its_file_is_damaged() {
     let mut screen = open();
     assert!(screen.sees("button:Theme: Paper") && screen.sees("button:Mode: Dark"));
     let paper = screen.cx.update(|window, _| window.painted_quads()[0].background);
-    screen.click("button:Theme: Paper").click("button:Theme: Dusk").click("button:Theme: Slate");
+    for (now, next) in [("Paper", "Dusk"), ("Dusk", "Slate"), ("Slate", "Paper")] {
+        screen.click(&format!("button:Theme: {now}"));
+        wait_for_file(&file, next); // The last one must not come after the damage below.
+    }
     assert_eq!(
         screen.cx.update(|window, _| window.painted_quads()[0].background),
         paper,
         "it was Paper from the start"
     );
-    wait_for_file(&file, "Slate");
     screen.kill();
 
     for damaged in ["", "{\"theme\":\"Pap", "{\"theme\":\"Plaid\",\"mode\":\"Dark\"}", "7"] {
