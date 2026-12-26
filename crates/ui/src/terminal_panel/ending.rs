@@ -73,7 +73,7 @@ impl Workspace {
         let (question, detail, answers): (_, _, &[_]) = match answer {
             Ok(Response::Running { programs }) => {
                 let Some(programs) = self.in_words(programs) else { return self.end_now(ending, window, cx) };
-                let detail = "This also ends background jobs, even with nohup.";
+                let detail = "Everything that runs there ends, also background jobs with nohup.";
                 (format!("End {programs}?"), detail.into(), &["Cancel", "End"])
             }
             Ok(_) => return self.stop_closing(),
@@ -84,9 +84,12 @@ impl Workspace {
         };
         self.stop_closing(); // Or a save that ends now would close the window under the question.
         self.ask_user(&question, &detail, answers, window, cx, move |workspace, answer, window, cx| match answer {
-            1 => workspace.end_now(ending, window, cx),
+            1 => {
+                workspace.quitting = ending == Ending::Window; // So nobody waits for a save any more. It may never end.
+                workspace.end_now(ending, window, cx);
+            }
             2 => workspace.end(ending, window, cx),
-            _ => {}
+            _ => workspace.stop_closing(), // The user may have closed it again meanwhile.
         });
     }
 
@@ -102,8 +105,12 @@ impl Workspace {
     fn end_now(&mut self, ending: Ending, window: &mut Window, cx: &mut Context<Self>) {
         match ending {
             Ending::Tab(id) => self.remove_terminal(id, window, cx),
-            Ending::Window if self.may_lose_texts(window, cx) => window.remove_window(),
-            Ending::Window => {} // The question about the texts goes on from there.
+            Ending::Window => {
+                // Otherwise the question about the texts goes on from there.
+                if self.may_lose_texts(window, cx) {
+                    window.remove_window();
+                }
+            }
         }
     }
 }

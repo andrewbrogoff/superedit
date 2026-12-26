@@ -76,6 +76,16 @@ impl Story {
         self.screen.cx.run_until_parked();
     }
 
+    /// Starts a commit that does not end.
+    fn commit(&mut self) {
+        let staged = FileStatus { path: path("a"), staged: Some(ChangeKind::Modified), unstaged: None };
+        self.fake.state().repo = Some(Repo { files: vec![staged], ..Repo::default() });
+        self.fake.say(Event::GitChanged, &mut self.screen);
+        self.fake.settle(&mut self.screen);
+        self.fake.state().git_waits = true;
+        self.screen.press("alt-1 ctrl-k").type_text("message").press("ctrl-enter");
+    }
+
     fn was_stopped(&self, shell: usize) -> bool {
         self.fake.told(self.shells[shell]).contains(&TerminalAction::Stop)
     }
@@ -128,7 +138,7 @@ fn the_question_names_each_program_and_its_tab() {
     story.run(&[(0, "cargo"), (0, "rustc"), (1, "node")]);
     assert!(story.close(Some("button:Close bash 2")));
     assert!(story.screen.sees("question:End node in bash 2?"));
-    assert!(story.screen.sees("detail:This also ends background jobs, even with nohup."));
+    assert!(story.screen.sees("detail:Everything that runs there ends, also background jobs with nohup."));
     story.screen.click("button:End");
     assert!(story.was_stopped(1) && !story.was_stopped(0) && story.screen.sees("terminal front:bash"));
 
@@ -276,12 +286,7 @@ fn unsaved_texts_come_last() {
 fn a_commit_comes_first() {
     let mut story = Story::new();
     story.run(&[(0, "node")]);
-    let staged = FileStatus { path: path("a"), staged: Some(ChangeKind::Modified), unstaged: None };
-    story.fake.state().repo = Some(Repo { files: vec![staged], ..Repo::default() });
-    story.fake.say(Event::GitChanged, &mut story.screen);
-    story.fake.settle(&mut story.screen);
-    story.fake.state().git_waits = true;
-    story.screen.press("alt-1 ctrl-k").type_text("message").press("ctrl-enter");
+    story.commit();
     assert!(story.close(None) && story.screen.sees("question:A commit is still running"));
     story.screen.click("button:Close");
     assert!(story.work() && story.screen.sees("question:End node in bash?"));
@@ -319,6 +324,115 @@ fn a_save_does_not_close_the_window_under_the_question() {
     assert_eq!(story.fake.read("a").unwrap(), "1text");
     story.screen.click("button:Cancel").click("tab:a").press("ctrl-s");
     assert!(!story.work() && story.screen.is_open(), "nor does a later one");
+}
+
+/// What is lost must have been named. Here `b` is moved away while the question is about `a` alone.
+#[test]
+fn a_text_that_was_not_asked_about_is_not_discarded() {
+    let state_dir = empty_folder("ending");
+    let mut story = Story::at(&state_dir);
+    story.run(&[(0, "node")]);
+    story.screen.click("tab:a").type_text("1");
+    assert!(story.close(None));
+    story.screen.click("button:End");
+    assert!(story.screen.sees("question:Save the changes in a?"));
+    story.fake.write("b", None);
+    story.fake.work(&mut story.screen);
+    story.screen.click("button:Discard");
+    assert!(story.screen.is_open() && story.screen.sees("question:Save the changes in 2 files?"));
+    story.screen.click("button:Cancel");
+    assert!(story.screen.has_unsaved_text() && has_journals(&state_dir, 2));
+    assert!(story.close(None));
+    story.screen.click("button:End").click("button:Discard");
+    assert!(!story.screen.is_open() && has_journals(&state_dir, 0));
+}
+
+/// Whoever has said "End" has waited long enough, also for a save that never ends.
+#[test]
+fn a_save_that_is_stuck_does_not_keep_the_window_open() {
+    for end in ["button:End", "button:End anyway"] {
+        let mut story = Story::new();
+        story.screen.click("tab:a").type_text("1");
+        story.fake.state().is_stuck = true;
+        story.screen.press("ctrl-s");
+        assert!(!story.screen.cx.simulate_close());
+        if end == "button:End" {
+            story.answer_check(&[(0, "node")]);
+        } else {
+            story.screen.wait(2000);
+        }
+        story.screen.click(end);
+        assert!(story.screen.sees("question:Save the changes in a?"), "{end}");
+        story.screen.click("button:Discard");
+        assert!(!story.screen.is_open());
+    }
+}
+
+/// As many texts are unsaved as before, but another one.
+#[test]
+fn a_text_that_takes_the_place_of_a_saved_one_is_not_discarded() {
+    let mut story = Story::new();
+    story.screen.click("tab:a").type_text("1").press("ctrl-s");
+    story.fake.state().is_stuck = true;
+    assert!(!story.screen.cx.simulate_close());
+    story.answer_check(&[(0, "node")]);
+    story.screen.click("button:End");
+    assert!(story.screen.sees("question:Save the changes in a?"));
+    story.fake.write("b", None);
+    story.fake.work(&mut story.screen);
+    assert_eq!(story.fake.read("a").unwrap(), "1text");
+    story.screen.click("button:Discard");
+    assert!(story.screen.is_open() && story.screen.sees("question:Save the changes in b?"));
+}
+
+/// "End" and "Save" were said, but the window stays, and so do the programs.
+#[test]
+fn a_conflict_at_the_end_leaves_everything_running() {
+    let mut story = Story::new();
+    story.run(&[(0, "node")]);
+    story.screen.click("tab:a").type_text("1");
+    story.fake.write("a", Some("theirs"));
+    assert!(story.close(None));
+    story.screen.click("button:End").click("button:Save");
+    assert!(story.work() && story.screen.sees("button:Save mine"));
+    story.screen.press("escape");
+    assert!(!story.work() && story.screen.is_open());
+    assert!(!story.was_stopped(0) && !story.was_stopped(1));
+}
+
+#[test]
+fn the_end_of_a_tab_does_not_close_the_window_at_the_next_save() {
+    let mut story = Story::new();
+    story.run(&[(1, "node")]);
+    story.screen.click("tab:a").type_text("1");
+    assert!(story.close(Some("button:Close bash 2")));
+    story.screen.click("button:End").click("tab:a").press("ctrl-s");
+    assert!(!story.work() && story.screen.is_open());
+    assert_eq!(story.fake.read("a").unwrap(), "1text");
+}
+
+/// The user closes the window again while a question about that is open. "Cancel" is about both.
+#[test]
+fn cancel_ends_the_check_under_the_question_too() {
+    for is_committing in [false, true] {
+        let mut story = Story::new();
+        story.run(&[(0, "sleep")]);
+        if is_committing {
+            story.commit();
+        }
+        assert!(story.close(None));
+        if is_committing {
+            story.fake.state().git_waits = false;
+            story.fake.settle(&mut story.screen);
+        }
+        story.fake.state().is_stuck = true;
+        assert!(!story.screen.cx.simulate_close());
+        story.screen.press("escape");
+        story.answer_check(&[]);
+        assert!(story.screen.is_open(), "{is_committing}");
+        story.screen.wait(5000);
+        assert!(!story.screen.sees("words"), "{is_committing}");
+    }
 }
 
 /// The program was started after the backend was asked, so its answer knows nothing of it.

@@ -92,7 +92,9 @@ From top to bottom:
   and its tab says `bash (ended)`.
   Closing the last tab closes the panel.
   If closing a tab or superedit would end a program there, the user is asked once, with each program and its tab: "End cargo and rustc in bash and node in bash 2?" Cancel is chosen.
-  A shell that waits for a command closes at once, also with the helpers of its prompt. Unsaved files are asked about last, once nothing else keeps the window open.
+  "End" is about all that runs there, also what has started since.
+  A shell that waits for a command closes at once, also with the helpers of its prompt. Unsaved files are asked about last, once nothing else keeps the window open,
+  and once more if another one is unsaved by the time of "Discard".
   Typing in a terminal in the meantime means that it stays open, and the window with it.
   If it is not known within two seconds what runs, the question says why, with "Retry" and "End anyway". Known limit: what has cut itself off from the shell, as `setsid` or a tmux server does, is not
   named and goes on running.

@@ -129,7 +129,7 @@ pub struct Workspace {
     /// The tabs to close as soon as they are saved.
     closing: Vec<EntityId>,
     /// Whether to close the window as soon as everything is saved.
-    quitting: bool,
+    pub(crate) quitting: bool,
 }
 
 /// Where to go in a document. Whoever names the place may know another text, so it may not be there.
@@ -1020,8 +1020,9 @@ impl Workspace {
         let detail = "If the window closes now, Git and its hooks are stopped, and there may be no commit.";
         let answers = &["Keep the window open", "Close"];
         self.ask_user("A commit is still running", detail, answers, window, cx, |workspace, answer, window, cx| {
-            if answer == 1 {
-                workspace.end(Ending::Window, window, cx);
+            match answer {
+                1 => workspace.end(Ending::Window, window, cx),
+                _ => workspace.stop_closing(), // The user may have closed the window again meanwhile.
             }
         });
         false
@@ -1045,19 +1046,31 @@ impl Workspace {
             _ => format!("Save the changes in {} files?", unsaved.len()),
         };
         let detail = what_is_lost(unsaved.iter().any(|editor| editor.read(cx).document.saving.is_some()));
-        self.ask_user(&question, detail, SAVE_OR_DISCARD, window, cx, |workspace, answer, window, cx| match answer {
-            0 => {
-                workspace.quitting = true;
-                workspace.save_and_quit(window, cx);
-            }
-            1 => {
-                for editor in workspace.unsaved(cx) {
-                    editor.update(cx, |editor, _| editor.document.discard());
+        self.ask_user(
+            &question,
+            detail,
+            SAVE_OR_DISCARD,
+            window,
+            cx,
+            move |workspace, answer, window, cx| match answer {
+                0 => {
+                    workspace.quitting = true;
+                    workspace.save_and_quit(window, cx);
                 }
-                window.remove_window();
-            }
-            _ => workspace.stop_closing(),
-        });
+                1 if workspace.unsaved(cx).iter().all(|editor| unsaved.contains(editor)) => {
+                    for editor in unsaved {
+                        editor.update(cx, |editor, _| editor.document.discard());
+                    }
+                    window.remove_window();
+                }
+                // Another text is only here by now, because its file has gone. The question was not about that one.
+                1 => {
+                    workspace.quitting = true;
+                    workspace.may_lose_texts(window, cx);
+                }
+                _ => workspace.stop_closing(),
+            },
+        );
         false
     }
 
