@@ -38,25 +38,24 @@ impl TestRun {
         chosen: &Chosen,
         send: &SyncSender<ToUi>,
     ) -> Result<(Self, String), Failure> {
-        let (ToolCommand { program, args }, variables) = find_runner(folder, runner, chosen)?;
+        let (mut tool, variables) = find_runner(folder, runner, chosen)?;
+        let reporter = if runner == TestRunner::Node {
+            let reporter = environment::node_reporter(folder, &tool, &|event| tell(send, event));
+            tool.args.push("--test".into());
+            reporter
+        } else {
+            None
+        };
+        let ToolCommand { program, args } = tool;
         let shown = [slice::from_ref(&program), &args].concat().join(" ");
         let mut command = Command::new(&program);
-        // A config file can supply its own reporter destinations.
-        let compatible = |options: &str| {
-            let flags = options.replace('_', "-");
-            !flags.contains("--test-reporter") && !flags.contains("-config-file")
-        };
-        let node = runner == TestRunner::Node
-            && args.iter().all(|arg| compatible(arg))
-            && compatible(&env::var("NODE_OPTIONS").unwrap_or_default());
-        // Keep the configured command (for example, env TZ=UTC node) before the starter.
-        let (prefix, args) = args.split_at(if node { args.len() - 1 } else { 0 });
-        command.args(prefix);
-        let report = (runner == TestRunner::Pytest || node).then(|| TestReport::new(runner, &mut command)).transpose();
+        command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
+        let report = (runner == TestRunner::Pytest || reporter.is_some())
+            .then(|| TestReport::new(&mut command, reporter))
+            .transpose();
         let report = report.map_err(|error| {
             Failure::Failed(format!("there is no place for their results in {}: {error}", env::temp_dir().display()))
         })?;
-        command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
         if let Some(report) = &report
             && runner == TestRunner::Pytest
         {
@@ -135,7 +134,7 @@ impl Drop for TestRun {
     }
 }
 
-/// The whole command, and what it gets besides the variables of superedit itself.
+/// The command before any options for Node, and what it gets besides the variables of superedit itself.
 fn find_runner(folder: &Path, runner: TestRunner, chosen: &Chosen) -> Result<(ToolCommand, Variables), Failure> {
     let (mut tool, args, variables): (_, &[&str], _) = match runner {
         TestRunner::Cargo => {
@@ -150,7 +149,7 @@ fn find_runner(folder: &Path, runner: TestRunner, chosen: &Chosen) -> Result<(To
         }
         TestRunner::Node => {
             let hint = "It is part of Node.js, see https://nodejs.org";
-            (find_or_explain("node", &[], hint)?, &["--test"], Variables::default())
+            (find_or_explain("node", &[], hint)?, &[], Variables::default())
         }
         TestRunner::Pytest => {
             let Environment { interpreter, variables, .. } = environment::python(folder, chosen)?;

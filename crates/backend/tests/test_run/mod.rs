@@ -158,13 +158,14 @@ fn node_options() {
 
     #[cfg(unix)]
     {
-        home.set_tools(&json!({"node": ["env", "TZ=UTC", "node"]}));
-        let (child, mut interface) = crate::start(home.command().env("NODE_OPTIONS", "--require ./prepare.cjs"));
+        home.set_tools(&json!({"node": ["env", "TZ=UTC", "node", "--require", "./prepare.cjs"]}));
+        let (child, mut interface) = crate::start(home.command().env_remove("NODE_OPTIONS"));
         interface.open(&project, true);
         start(&mut interface, TestRunner::Node);
         let (output, exit) = result(&mut interface);
         assert_eq!(exit, Some(0), "{output}");
         assert!(output.contains("one"));
+        assert_eq!(fs::read_to_string(project.join("starts")).unwrap(), "x");
         end(child, interface);
     }
 
@@ -185,7 +186,7 @@ fn node_options() {
         if flag.contains("config") {
             assert!(news.is_empty() && output.lines().any(|line| line.trim() == "."), "{news:?} {output}");
         } else {
-            assert!(output.contains("one") && !news.contains(&TestNews::End), "{news:?} {output}");
+            assert!(output.contains("one") && news.contains(&TestNews::End), "{news:?} {output}");
         }
         end(child, interface);
     }

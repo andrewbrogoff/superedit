@@ -179,8 +179,7 @@ Rules for all of it:
   Known limits: if Cargo updates a `Cargo.lock` that is there already, the result of that run is out of date, and in a member of a workspace the whole workspace is tested.
   Results come from pytest 7 or newer, also with pytest-xdist and pytest-rerunfailures, from `cargo test` and from `node --test`.
   Node needs 22.15 or later in the 22 series, or 23.9 or newer. Older versions, a reporter of the user's own and a Node configuration file
-  keep their output without counts. Without process isolation, Node gives no file summaries,
-  so the counts cannot be confirmed.
+  keep their output without counts. Without process isolation, only the final summary confirms the counts.
   With pytest and Node there is room for more than
   100,000 tests and for 16 MB of messages. If there are more messages, the output can still have them. With Cargo, there is room for 50,000 tests and 16 MB of output.
   If there are more tests, the panel says that there are too many. If a full disk interrupts the report from Node or pytest, the tests still run and the panel

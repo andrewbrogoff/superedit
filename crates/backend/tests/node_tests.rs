@@ -127,20 +127,29 @@ fn an_empty_file_a_crash_and_an_error_after_the_test() {
         return;
     }
     let folder = empty_folder("node-failures");
-    fs::write(folder.join("package.json"), r#"{"scripts":{"test":"vitest"}}"#).unwrap();
+    let package = folder.join("package.json");
     let file = folder.join("a.test.cjs");
     fs::write(&file, "console.log('hello')").unwrap();
     let (mut interface, end) = Interface::with_backend();
     interface.open(&folder, true);
+    for script in ["echo no test specified && exit 1", "node --import tsx --test"] {
+        fs::write(&package, format!(r#"{{"scripts":{{"test":"{script}"}}}}"#)).unwrap();
+        assert!(!run(&mut interface, 0).1.contains("superedit runs only"));
+    }
+    fs::write(&package, r#"{"scripts":{"test":"vitest run"}}"#).unwrap();
     let (results, output) = run(&mut interface, 0);
     assert!(results.is_empty());
     assert!(output.contains("superedit runs only Node’s own test runner"), "{output}");
+    fs::write(&package, r#"{"devDependencies":{"jest":"*"}}"#).unwrap();
+    fs::write(&file, "describe('suite', () => {});").unwrap();
+    assert!(run(&mut interface, 1).1.contains("superedit runs only"));
     fs::write(
         &file,
         "const test=require('node:test'); test('first', () => setImmediate(() => test('late', () => {})));",
     )
     .unwrap();
-    let (results, _) = run(&mut interface, 1);
+    let (results, output) = run(&mut interface, 1);
+    assert!(!output.contains("superedit runs only"));
     assert_eq!(
         results.iter().map(|case| (case.name.as_str(), case.outcome)).collect::<Vec<_>>(),
         [("first", Passed), ("late", Failed)]

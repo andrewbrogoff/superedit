@@ -547,11 +547,12 @@ The tests take the place of a debugged program, in the window and in the backend
    its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
    summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
-6. Node shares the private folder, results file, limits and reader of pytest. [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) runs
-   `node --test` with the usual reporter and a second one for that file, if Node can tell suites from cases and the user has chosen no reporter.
+6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
+   checks the configured command's version. If supported, `TestReport` adds [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter.
    It follows the starts and results in declaration order to put the parents' names before each test. File summaries count real cases, while the
    final summary also counts a file that ran without tests. Node reports the same for a file that exits early. So each worker marks its
    natural exit in the private folder at `beforeExit`. Only when the counts agree with the results and the marks does the reporter write `End`.
+   Without workers only the final summary is available.
 7. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
    `add_test_results` keeps the chosen line where it is on the screen.
    `Debugger::is_testing` says whether the tests or a program were started last. The results stay when a program is debugged after them.

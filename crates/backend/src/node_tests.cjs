@@ -1,7 +1,5 @@
-// The starter chooses the options this Node understands. The workers mark a natural exit,
-// and only the second reporter's output goes to the private results file.
+// Workers mark a natural exit. The second reporter writes the results outside the project.
 const { resolve, join } = require('node:path');
-const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
 const { inspect } = require('node:util');
 
@@ -22,24 +20,6 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8' && require('node:worker_threads
     });
 }
 
-if (require.main === module) {
-    const args = [...process.execArgv, ...process.argv.slice(2)];
-    const [major, minor] = process.versions.node.split('.').map(Number);
-    // These are the versions on which we checked the event fields and summary counts.
-    const counts = major >= 24 || major === 23 && minor >= 9 || major === 22 && minor >= 15;
-    if (counts) {
-        args.push('--require=' + __filename,
-                  '--test-reporter=' + (major >= 23 ? 'spec' : 'tap'), '--test-reporter-destination=stdout',
-                  '--test-reporter=' + pathToFileURL(__filename).href, '--test-reporter-destination=stderr');
-    }
-    // A preload in NODE_OPTIONS must run only where it would with plain node --test.
-    if (process.env.SUPEREDIT_NODE_OPTIONS) process.env.NODE_OPTIONS = process.env.SUPEREDIT_NODE_OPTIONS;
-    delete process.env.SUPEREDIT_NODE_OPTIONS;
-    const child = require('node:child_process').spawnSync(process.execPath, args, { stdio: 'inherit' });
-    if (child.error) throw child.error;
-    process.exitCode = child.status ?? 1;
-}
-
 function textOf(value) {
     return typeof value === 'string' ? value : inspect(value);
 }
@@ -57,7 +37,7 @@ function anotherRunner() {
         const stat = fs.statSync(file);
         if (!stat.isFile() || stat.size > 1024 * 1024) return false;
         const { scripts, dependencies, devDependencies } = JSON.parse(fs.readFileSync(file, 'utf8'));
-        return (scripts?.test && !/\bnode\s+--test\b/.test(scripts.test)) ||
+        return /\b(jest|vitest|mocha|ava)\b/.test(scripts?.test) ||
             ['jest', 'vitest', 'mocha', 'ava'].some(name => dependencies?.[name] || devDependencies?.[name]);
     } catch {
         return false;
@@ -140,7 +120,7 @@ module.exports = async function* report(source) {
         }
         return {
             group,
-            name: file ? '' : shorten(names.slice(0, data.nesting + 1).join(' > '), 1000),
+            name: file ? '' : shorten([...names.slice(0, data.nesting), data.name].join(' > '), 1000),
             outcome,
             message: shorten(message, 20000),
             microseconds: Math.round(duration_ms * 1000),
@@ -164,13 +144,18 @@ module.exports = async function* report(source) {
 
     if (stopped || !total?.counts) return; // An incomplete report can never confirm a run.
     const counts = total.counts;
-    if (cases !== passed + failed + skipped + todo) return; // Only file summaries count real cases.
+    const reported = passed + failed + skipped + todo;
+    // With no workers there are no file summaries. Only the final summary can confirm these cases.
+    const flags = [process.env.NODE_OPTIONS, ...process.execArgv].join(' ').replaceAll('_', '-');
+    if (/(?:^|\s)--(?:experimental-)?test-isolation[= ]none(?:\s|$)/.test(flags)) cases = reported;
+    if (cases !== reported) return; // A worker reported more or fewer cases than we saw.
     if (counts.tests !== cases + filePasses + fileFailures) return; // Includes files, even interrupted ones.
-    if (counts.passed !== passed + filePasses || counts.failed + counts.cancelled !== failed + fileFailures ||
-        counts.skipped !== skipped || counts.todo !== todo) return; // All outcomes must agree too.
+    if (counts.passed !== passed + filePasses) return; // Empty files pass too.
+    if (counts.failed + counts.cancelled !== failed + fileFailures) return; // Cancelled cases emit test:fail.
+    if (counts.skipped !== skipped || counts.todo !== todo) return; // Both can look like passes.
     if (!total.success && !failed && !fileFailures && !suiteFailures) return; // An unexplained runner failure.
     try {
-        if (!cases && !fileFailures && anotherRunner()) console.log('superedit runs only Node’s own test runner.');
+        if (!cases && anotherRunner()) console.log('superedit runs only Node’s own test runner.');
         fs.appendFileSync(results, '"End"\n');
     } catch {
         // No End tells the reader to keep the results but leave the run unchecked.
