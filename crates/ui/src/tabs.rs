@@ -15,8 +15,8 @@ use crate::theme::{TabInFront, theme};
 use crate::title_bar::resize_edges;
 use crate::workspace::Workspace;
 use gpui::{
-    App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyContext, Pixels, Render, Role,
-    Stateful, Window, div, prelude::*, px, rgb,
+    App, ClickEvent, Context, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyContext, ModifiersChangedEvent,
+    Pixels, Render, Role, ScrollEvent, Stateful, Window, div, prelude::*, px, rgb,
 };
 use protocol::Step;
 use std::mem;
@@ -85,6 +85,8 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.close_old_popup(window, cx);
+        self.close_old_picker(window, cx);
+        self.note_front(cx);
         self.keep_searching(window, cx);
         if !self.debug_panel.is_shown || self.output.is_some() {
             self.end_selecting(cx);
@@ -108,7 +110,21 @@ impl Render for Workspace {
             // For Alt codes, see `keys.rs`. GPUI calls this first listener even if the key was stopped for shortcuts.
             .capture_key_down(|_, _, cx| cx.propagate())
             .on_modifiers_changed(keys::end_alt_code)
-            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| workspace.user_acted()))
+            .on_modifiers_changed(cx.listener(|workspace, event: &ModifiersChangedEvent, _, _| {
+                if event.modifiers.modified() {
+                    workspace.presses = workspace.presses.saturating_add(1);
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(|workspace, _, _, _| {
+                workspace.presses = 0;
+                workspace.user_acted();
+            }))
+            .on_scroll(cx.listener(|workspace, event: &ScrollEvent, _, _| {
+                // One that still turns by itself is not used.
+                if event.modifiers.modified() {
+                    workspace.presses = 0;
+                }
+            }))
             .on_action(cx.listener(Self::save_active))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::close_active))
@@ -124,6 +140,9 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::go_to_definition))
             .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(Self::go_to_file))
+            .on_action(cx.listener(Self::go_to_line))
+            .on_action(cx.listener(Self::shift_twice))
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::reformat))
             .on_action(cx.listener(Self::find_text))
@@ -175,6 +194,7 @@ impl Render for Workspace {
             )
             .child(self.render_notices(cx))
             .child(self.render_status(cx))
+            .children(self.picking.as_ref().map(|open| open.view.clone()))
             .children(resize_edges(window))
     }
 }

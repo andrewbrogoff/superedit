@@ -10,6 +10,7 @@ mod fake_debugger;
 #[path = "language/fake.rs"]
 mod fake_server;
 mod git;
+mod ignored;
 mod support;
 mod together;
 
@@ -52,6 +53,7 @@ fn run_tests() {
         ("another_folder_or_less_trust_waits_for_no_stuck_tool", together::other_folder),
     ];
     tests.extend(git::TESTS);
+    tests.extend(ignored::TESTS);
     if cfg!(unix) {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }

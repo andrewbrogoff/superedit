@@ -1,0 +1,130 @@
+//! Finding all files of a folder. What Git ignores is compared with Git itself in `process.rs`.
+
+mod support;
+
+#[cfg(unix)]
+use protocol::{Event, Response};
+use protocol::{Failure, Request};
+use std::{env, fs, process};
+use support::{Interface, empty_folder, text_of};
+
+/// Without a repository, `.gitignore` still counts, but not one above the open folder. The other tests are inside of superedit's own
+/// repository.
+#[test]
+fn a_folder_without_git_is_listed_by_the_same_rules() {
+    let outside = env::temp_dir().join(format!("superedit-walk-{}", process::id()));
+    let folder = outside.join("project");
+    for name in
+        ["src/main.rs", "node_modules/a.js", ".cache/b", "target/CACHEDIR.TAG", "target/c", "other/target/d", ".env"]
+    {
+        let file = folder.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "").unwrap();
+    }
+    fs::write(outside.join(".gitignore"), "*\n").unwrap();
+    fs::write(folder.join(".gitignore"), "node_modules\n").unwrap();
+    fs::write(folder.join(".ignore"), "src\n").unwrap();
+    let (mut interface, end) = Interface::with_backend();
+    let found = interface.list(&folder);
+    interface.end(end);
+    fs::remove_dir_all(outside).unwrap();
+    let names = [".env", ".gitignore", ".ignore", "other/target/d", "src/main.rs"];
+    assert_eq!(found, (names.map(String::from).to_vec(), false));
+}
+
+#[test]
+fn a_folder_that_is_not_there_cannot_be_listed() {
+    let (mut interface, _end) = Interface::with_backend();
+    let path = text_of(&empty_folder("walk-gone").join("gone"));
+    let answer = interface.ask(Request::ListFiles { path: path.clone() });
+    assert!(matches!(&answer, Err(Failure::Failed(reason)) if reason.starts_with(&path)), "{answer:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn only_files_that_can_be_opened_are_found() {
+    use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};
+    let folder = empty_folder("walk-links");
+    fs::create_dir(folder.join("inside")).unwrap();
+    fs::write(folder.join("inside/file"), "").unwrap();
+    for (target, link) in [("inside/file", "link"), ("inside", "folder"), ("nowhere", "broken"), (".", "endless")] {
+        symlink(target, folder.join(link)).unwrap();
+    }
+    let _socket = UnixListener::bind(folder.join("socket")).unwrap();
+    if cfg!(target_os = "linux") {
+        fs::write(folder.join(std::ffi::OsStr::from_bytes(b"not unicode \xff")), "").unwrap();
+    }
+    let (mut interface, _end) = Interface::with_backend();
+    assert_eq!(interface.list(&folder), (["inside/file", "link"].map(String::from).to_vec(), false));
+}
+
+/// The rules in `stuck/.gitignore` can only be read once somebody writes them.
+#[cfg(unix)]
+#[test]
+fn a_long_walk_holds_up_no_save_and_a_new_one_ends_it() {
+    let folder = empty_folder("walk-stuck");
+    fs::create_dir(folder.join("stuck")).unwrap();
+    fs::write(folder.join("stuck/file"), "").unwrap();
+    let rules = folder.join("stuck/.gitignore");
+    assert!(process::Command::new("mkfifo").arg(&rules).status().unwrap().success());
+    let (mut interface, end) = Interface::with_backend();
+    let first = interface.request(Request::ListFiles { path: text_of(&folder) });
+    let other = empty_folder("walk-other");
+    assert_eq!(interface.save(&other.join("new"), "text", None), support::saved("text"));
+    // This returns when the walk begins to read, so it was not over yet.
+    let writer = fs::OpenOptions::new().write(true).open(&rules).unwrap();
+    assert_eq!(interface.list(&other), (vec!["new".into()], false));
+    assert!(!interface.is_answered(first));
+    drop(writer);
+    assert_eq!(interface.answer(first), Err(Failure::Stale));
+    interface.end(end);
+}
+
+/// Makes a folder with many names, and says how it is listed: all messages with paths, and whether there are more.
+#[cfg(unix)]
+fn list_many(folder: &str, count: usize, name: impl Fn(usize) -> String) -> (Vec<Event>, bool) {
+    let folder = empty_folder(folder);
+    for start in (0..count).step_by(1000) {
+        let first = folder.join(name(start));
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        fs::write(&first, "").unwrap();
+        // One more name for a file is made faster than one more file.
+        (start + 1..count.min(start + 1000))
+            .for_each(|number| fs::hard_link(&first, folder.join(name(number))).unwrap());
+    }
+    let (mut interface, end) = Interface::with_backend();
+    let id = interface.request(Request::ListFiles { path: text_of(&folder) });
+    let answer = interface.answer(id);
+    let news = interface.news.drain(..).collect();
+    interface.end(end);
+    fs::remove_dir_all(folder).unwrap();
+    let Ok(Response::Paths { more }) = answer else { panic!("{answer:?}") };
+    (news, more)
+}
+
+/// Making so many files takes too long on Windows. Nothing here depends on the system.
+#[cfg(unix)]
+#[test]
+fn a_walk_ends_at_100_000_files() {
+    let (news, more) = list_many("walk-many", 100_001, |number| format!("{}/{number}", number / 1000));
+    let paths = |event| if let Event::Paths { paths, .. } = event { paths } else { Vec::new() };
+    let found: Vec<_> = news.into_iter().flat_map(paths).collect();
+    assert_eq!(
+        (found.len(), found.iter().collect::<std::collections::BTreeSet<_>>().len(), more),
+        (100_000, 100_000, true)
+    );
+}
+
+/// macOS allows no paths of this length.
+#[cfg(target_os = "linux")]
+#[test]
+fn long_paths_come_in_small_messages_up_to_a_limit() {
+    // Each of these characters needs six bytes in a message.
+    let above = format!("{0}/{0}", "\u{1}".repeat(250));
+    let (news, more) = list_many("walk-long", 12_000, |number| format!("{above}/{}/{number}", number / 1000));
+    let sizes = news.into_iter().map(|event| serde_json::to_vec(&protocol::ToUi::Event(event)).unwrap().len());
+    let sizes: Vec<_> = sizes.collect();
+    assert!(sizes.iter().all(|size| *size <= 256 << 10), "{sizes:?}");
+    let total: usize = sizes.iter().sum();
+    assert!(more && (31 << 20..33 << 20).contains(&total), "{total} bytes");
+}
