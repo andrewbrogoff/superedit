@@ -6,6 +6,7 @@
 //! [`cell_colours`] is for the terminal, which comes next: a program there asks for colours by their number and does not know the theme.
 
 use crate::highlight::Syntax;
+use crate::terminal::Colours;
 use gpui::{App, Global, Rgba, WindowAppearance, rgb};
 use protocol::Severity;
 use serde::{Deserialize, Serialize};
@@ -392,6 +393,17 @@ pub fn cell_colours(letters: CellColour, behind: CellColour, dim: bool, reverse:
         letters = fainter.find(|&letters| !is_ours || is_readable(letters)).unwrap_or(letters);
     }
     (letters, behind)
+}
+
+/// All colours that programs in the terminal can ask for.
+pub fn terminal_colours(cx: &App) -> Colours {
+    let theme = theme(cx);
+    from_fn(|number| match number {
+        0..256 => theme.numbered(number as u8),
+        256 => theme.text,
+        257 => theme.background,
+        _ => theme.caret,
+    })
 }
 
 /// The least contrast that the accessibility guidelines (WCAG 2, level AA) ask for.

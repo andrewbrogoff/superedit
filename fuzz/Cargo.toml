@@ -8,16 +8,18 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+alacritty_terminal = { version = "=0.26.0", default-features = false }
 backend = { path = "../crates/backend" }
 dap = { path = "../crates/dap" }
 git = { path = "../crates/git" }
 journal = { path = "../crates/journal" }
-libfuzzer-sys = "0.4"
+libfuzzer-sys = { version = "0.4", features = ["arbitrary-derive"] }
 lsp = { path = "../crates/lsp" }
 protocol = { path = "../crates/protocol" }
 serde_json = "1"
 text = { path = "../crates/text" }
 unicode-segmentation = "1"
+unicode-width = "0.2"
 
 [[bin]]
 name = "frame"
@@ -106,6 +108,12 @@ doc = false
 [[bin]]
 name = "terminal_flow"
 path = "fuzz_targets/terminal_flow.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "terminal_screen"
+path = "fuzz_targets/terminal_screen.rs"
 test = false
 doc = false
 

@@ -353,6 +353,7 @@ fn shell_and_sibling(root: &Path) {
         for num_cols in 81..=120 {
             terminal.resize(WindowSize { num_cols, ..SIZE }).unwrap();
         }
+        terminal.before_a_key();
         assert_eq!(terminal.wait(None, &mut [], b"\r", None).unwrap().written, 1);
     }
     let mut ids = tree(root);
