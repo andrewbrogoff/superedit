@@ -3,7 +3,7 @@
 //! The crate `dap` does the work. This file finds the right debugger for a program, and decides what happens to requests that come
 //! before, after and between programs.
 
-use crate::environment::{self, Environment};
+use crate::environment::{self, Chosen, Environment};
 use crate::tools::find_tool;
 use dap::{Adapter, PYTHON_HINT, Python, Session};
 use protocol::{DebugRequest, Failure, Response, ToUi};
@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, SyncSender};
 ///
 /// A start while a program runs is refused, because the user may be in the middle of looking at that one. To start it again, the
 /// interface sends `Stop` and then `Launch`, without waiting in between.
-pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, send: SyncSender<ToUi>) {
+pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, chosen: &Chosen, send: SyncSender<ToUi>) {
     let mut session: Option<Session> = None;
     for request in requests {
         let Some((id, folder, request)) = request else {
@@ -36,7 +36,7 @@ pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, send: SyncS
                 session.request(id, request);
                 continue;
             }
-            (DebugRequest::Launch(launch), None) => match find_adapter(&folder, Path::new(&launch.program)) {
+            (DebugRequest::Launch(launch), None) => match find_adapter(&folder, Path::new(&launch.program), chosen) {
                 Ok(adapter) => {
                     session = Some(Session::launch(id, adapter, launch, send.clone()));
                     continue;
@@ -50,7 +50,7 @@ pub fn run(requests: Receiver<Option<(u64, PathBuf, DebugRequest)>>, send: SyncS
 }
 
 /// Chooses the debugger by the ending of the program's name. If it is missing, the failure says how to get it.
-fn find_adapter(folder: &Path, program: &Path) -> Result<Adapter, Failure> {
+fn find_adapter(folder: &Path, program: &Path, chosen: &Chosen) -> Result<Adapter, Failure> {
     let find = |name, args: &[&str], hint| {
         find_tool(name, args).map_err(|failure| match failure {
             Failure::Unsupported(reason) => Failure::Unsupported(format!("{reason}. {hint}")),
@@ -59,10 +59,8 @@ fn find_adapter(folder: &Path, program: &Path) -> Result<Adapter, Failure> {
     };
     match program.extension().and_then(|ending| ending.to_str()) {
         Some("py") => {
-            // On Windows, `python3` can be a program that only opens the shop. Elsewhere, `python` can be missing or very old.
-            let name = if cfg!(windows) { "python" } else { "python3" };
-            let debugger = find(name, &["-P", "-m", "debugpy.adapter"], PYTHON_HINT)?;
-            let Environment { interpreter, variables, .. } = environment::python(folder)?;
+            let debugger = find(environment::PYTHON, &["-P", "-m", "debugpy.adapter"], PYTHON_HINT)?;
+            let Environment { interpreter, variables, .. } = environment::python(folder, chosen)?;
             Ok(Adapter::Debugpy(debugger, interpreter.map(|interpreter| Python { interpreter, variables })))
         }
         Some("js" | "mjs" | "cjs") => find("js-debug", &[], JS_DEBUG_HINT).map(Adapter::JsDebug),

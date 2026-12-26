@@ -50,6 +50,11 @@ pub(crate) fn read<T: DeserializeOwned + Default>(state_dir: &Path, name: &str) 
     fs::read(state_dir.join(name)).map(|content| parse(&content)).unwrap_or_default()
 }
 
+/// Whether a file is there and holds something that nobody can read. [`change`] would begin it again.
+pub(crate) fn is_damaged<T: DeserializeOwned>(state_dir: &Path, name: &str) -> bool {
+    fs::read(state_dir.join(name)).is_ok_and(|content| serde_json::from_slice::<T>(&content).is_err())
+}
+
 /// Changes what a file holds. This waits for the disk and for other windows.
 pub(crate) fn change<T: DeserializeOwned + Default + Serialize>(
     state_dir: &Path,

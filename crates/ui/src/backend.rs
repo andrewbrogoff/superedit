@@ -85,6 +85,8 @@ pub(crate) enum Asked {
     },
     /// All files of the open folder.
     Files,
+    /// The tools of a language.
+    Environment,
     Save(EntityId),
     /// A file without a tab that has breakpoints, because it may have changed.
     Closed {
@@ -174,7 +176,8 @@ impl Workspace {
 
     /// Says which folder is open, and whether tools may run its code.
     pub(crate) fn tell_folder(&mut self, cx: &mut Context<Self>) {
-        let request = Request::OpenFolder { path: self.tree.root.clone(), trusted: self.trusted == Some(true) };
+        let (path, chosen) = (self.tree.root.clone(), self.environments.for_backend());
+        let request = Request::OpenFolder { path, trusted: self.trusted == Some(true), chosen };
         self.ask(request, Asked::OpenFolder, cx);
         self.git_changed(cx);
         cx.notify();
@@ -221,6 +224,7 @@ impl Workspace {
                 self.launch_was_answered(run, Err(Failure::Failed("the backend ended".into())), cx);
             }
             Asked::Debug(_)
+            | Asked::Environment
             | Asked::OpenFolder
             | Asked::List { .. }
             | Asked::Save(_)
@@ -309,6 +313,7 @@ impl Workspace {
                 self.go_on_starting(window, cx);
             }
             Asked::Files => self.files_are_complete(id, result, window, cx),
+            Asked::Environment => self.environment_came(id, result, cx),
             Asked::Save(id) => {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);

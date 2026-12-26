@@ -130,7 +130,7 @@ pub fn any_order() {
     });
     let (child, interface, project) = start_backend("any-order", &tools, None);
     let interface = std::cell::RefCell::new(interface);
-    let open = Request::OpenFolder { path: text_of(&project), trusted: true };
+    let open = Request::OpenFolder { path: text_of(&project), trusted: true, chosen: Vec::new() };
     let step = Request::Debug(DebugRequest::Step { thread: 7, step: Step::Continue });
     let requests =
         [launch("program"), launch("program"), launch("a.js"), launch("a.py"), stop(), stack(), step, open.clone()];
@@ -288,6 +288,13 @@ pub fn python_environments() {
     make(&project);
     assert_eq!(run(&mut interface, &project), environment(&project));
     assert_eq!(run(&mut interface, &part), environment(&project));
+    // What the user chose comes before that, from the next start on.
+    let choose =
+        |choice: Option<&Path>| Request::ChooseEnvironment { language: "Python".into(), choice: choice.map(text_of) };
+    assert_eq!(interface.ask(choose(Some(&elsewhere.join(".venv")))), Ok(Response::Done));
+    assert_eq!(run(&mut interface, &project), environment(&elsewhere));
+    assert_eq!(interface.ask(choose(None)), Ok(Response::Done));
+    assert_eq!(run(&mut interface, &project), environment(&project));
 
     // As after an update that took the old Python away. The first is what remains on Windows.
     let broken = project.join(".venv");
@@ -350,12 +357,26 @@ pub fn python_environments() {
     let (child, mut interface) = start(home.command().env("VIRTUAL_ENV", elsewhere.join(".venv")));
     interface.open(&project, true);
     assert_eq!(run(&mut interface, &project), environment(&elsewhere));
+    assert_eq!(reasons(&mut interface), ["VIRTUAL_ENV named it when superedit was started", "in the open folder"]);
     // It may be the good environment of another project, so nobody is told to delete anything in this one.
     fs::remove_dir_all(elsewhere.join(".venv")).unwrap();
     let answer = interface.ask(launch(&text_of(&project.join("where.py"))));
     let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
     assert!(reason.contains("started with VIRTUAL_ENV") && !reason.contains("Delete"), "{reason}");
     end(child, interface);
+
+    // Mostly the user has activated the environment of this very folder. It is offered once.
+    let (child, mut interface) = start(home.command().env("VIRTUAL_ENV", project.join(".venv")));
+    interface.open(&project, true);
+    assert_eq!(reasons(&mut interface), ["VIRTUAL_ENV named it when superedit was started"]);
+    end(child, interface);
+}
+
+/// Why each Python environment that can be chosen was found.
+fn reasons(interface: &mut Interface) -> Vec<String> {
+    let answer = interface.ask(Request::Environment { language: "Python".into() });
+    let Ok(Response::Environment { offers, .. }) = answer else { panic!("{answer:?}") };
+    offers[1..].iter().map(|offer| offer.about.rsplit(" · ").next().unwrap().to_owned()).collect()
 }
 
 /// js-debug does not say which process it started, so when it is gone, nobody could end that by its number. Its program ignores

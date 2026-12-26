@@ -1,16 +1,20 @@
 //! Checks Zig before starting ZLS. A different release can give wrong answers, but the server can still be useful.
 
-use super::{Check, Environment, path_with};
+use super::{Check, Environment, name_of, path_with, with_way_out};
 use crate::files::read_start;
 use crate::tools::find_tool;
-use protocol::{Failure, ToolCommand};
+use protocol::{Failure, Offer, ToolCommand};
 use semver::Version;
 use std::env::consts::EXE_SUFFIX;
 use std::path::Path;
 
-pub(super) fn zig(server: &ToolCommand, check: &Check<'_>) -> Result<(Environment, Option<String>), Failure> {
+pub(super) fn zig(
+    server: &ToolCommand,
+    choice: Option<&str>,
+    check: &Check<'_>,
+) -> Result<(Environment, Option<String>), Failure> {
     let mut environment = Environment::default();
-    let compiler = match find_tool("zig", &[]) {
+    let compiler = match choice.map_or_else(|| find_tool("zig", &[]), chosen) {
         Ok(compiler) => compiler,
         Err(Failure::Unsupported(_)) => return Ok((environment, None)),
         Err(error) => return Err(error),
@@ -26,8 +30,9 @@ pub(super) fn zig(server: &ToolCommand, check: &Check<'_>) -> Result<(Environmen
     {
         environment.variables.push(("PATH", path));
     }
-    // A name such as zig-0.16 or zig.sh would never be found by searching PATH for zig.
-    if program.file_name().is_none_or(|name| name != format!("zig{EXE_SUFFIX}").as_str()) {
+    // A name such as zig-0.16 or zig.sh would never be found by searching PATH for zig. ZLS can also have a setting of its own, and
+    // what the user chose here comes before that.
+    if choice.is_some() || program.file_name().is_none_or(|name| name != format!("zig{EXE_SUFFIX}").as_str()) {
         environment.options = Some(serde_json::json!({ "zig_exe_path": compiler.program }));
     }
     let warning = match versions(&compiler, server, check) {
@@ -36,6 +41,29 @@ pub(super) fn zig(server: &ToolCommand, check: &Check<'_>) -> Result<(Environmen
         Err(other) => return Err(other),
     };
     Ok((environment, warning))
+}
+
+/// The Zig that the user chose. If it is gone, nothing else takes its place.
+fn chosen(program: &str) -> Result<ToolCommand, Failure> {
+    if !Path::new(program).is_file() {
+        return Err(with_way_out(Failure::Failed(format!("{program} is not there.")), program));
+    }
+    Ok(ToolCommand { program: program.into(), args: Vec::new() })
+}
+
+pub(super) fn offers(check: &Check<'_>, choice: Option<&str>) -> (&'static str, Result<String, Failure>, Vec<Offer>) {
+    let rule = "The zig that tools.json names, or else the one on PATH.";
+    let version = |compiler: &ToolCommand| check.run(compiler, &["version"]);
+    let automatic = find_tool("zig", &[]);
+    let offer = |compiler: &ToolCommand| Offer {
+        choice: Some(compiler.program.clone()),
+        name: name_of(Path::new(&compiler.program)),
+        detail: version(compiler).unwrap_or_default(),
+        about: format!("{} · named in tools.json, or found on PATH", compiler.program),
+    };
+    let found = automatic.iter().map(offer).collect();
+    let used = choice.map_or(automatic, chosen).and_then(|compiler| version(&compiler));
+    (rule, used, found)
 }
 
 fn versions(compiler: &ToolCommand, server: &ToolCommand, check: &Check<'_>) -> Result<Option<String>, Failure> {

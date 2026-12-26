@@ -87,6 +87,7 @@ impl Render for Workspace {
         self.close_old_popup(window, cx);
         self.close_old_picker(window, cx);
         self.note_front(cx);
+        self.note_environment(cx);
         self.keep_searching(window, cx);
         if !self.debug_panel.is_shown || self.output.is_some() {
             self.end_selecting(cx);
@@ -143,6 +144,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::shift_twice))
+            .on_action(cx.listener(Self::choose_tools))
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::reformat))
             .on_action(cx.listener(Self::find_text))

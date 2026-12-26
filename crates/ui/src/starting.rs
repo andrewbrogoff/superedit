@@ -320,6 +320,7 @@ impl Workspace {
         let doing = doing.flex_shrink(100.0);
         let row = div().flex_auto().min_w(px(120.0)).flex().justify_end().items_center().gap_1();
         row.text_color(rgb(theme.faint_text))
+            .children(self.render_environment(cx))
             .child(doing)
             .child(choose)
             .child(start)

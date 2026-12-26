@@ -313,7 +313,7 @@ fn commit_with_hook(name: &str, script: &str) -> Superedit {
     let mut superedit = Superedit::prepare();
     superedit.run_with("interface", &folder, "", |command| without_settings(command, &folder));
     let path = |path: &Path| path.to_str().unwrap().to_owned();
-    superedit.ask(Request::OpenFolder { path: path(&folder), trusted: true }).unwrap();
+    superedit.ask(Request::OpenFolder { path: path(&folder), trusted: true, chosen: Vec::new() }).unwrap();
     let paths = vec![path(&folder.join("file"))];
     superedit.ask(Request::Git(GitRequest::ApplyFiles { paths, side: Staged::Unstaged, solved: false })).unwrap();
     let Ok(Response::Status { stamp: seen, .. }) = superedit.ask(Request::Git(GitRequest::Status)) else {

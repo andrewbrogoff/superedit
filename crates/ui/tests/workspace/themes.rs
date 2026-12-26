@@ -850,13 +850,14 @@ fn nothing_of_the_text_is_painted_over_the_tabs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
-    let mut window = Window::show(Fake::with_files(&[("🎉.rs", "🎉\n")]), Studio::with_real_fonts());
+    // Not a file whose language the bar names: a glyph is known here by its number alone, and the R of "Rust" has this sign's.
+    let mut window = Window::show(Fake::with_files(&[("🎉.txt", "🎉\n")]), Studio::with_real_fonts());
     // No usual font for text has this one.
     let mut places = places_of("🎉", &mut window);
     window.press("escape down enter");
     let [_, _, in_text, _] = places(&mut window)[..] else { panic!("the tree, the tab, the text and the status bar") };
 
-    window.find_a_problem_in("🎉.rs", "no 🎉");
+    window.find_a_problem_in("🎉.txt", "no 🎉");
     assert_eq!(places(&mut window).len(), 6, "and in the list, the message and its place");
 
     window.point_at(in_text + point(px(2.0), px(2.0)));

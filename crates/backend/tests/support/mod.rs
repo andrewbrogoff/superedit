@@ -85,7 +85,10 @@ impl Interface {
     }
 
     pub fn open(&mut self, folder: &Path, trusted: bool) {
-        assert_eq!(self.ask(Request::OpenFolder { path: text_of(folder), trusted }), Ok(Response::Done));
+        assert_eq!(
+            self.ask(Request::OpenFolder { path: text_of(folder), trusted, chosen: Vec::new() }),
+            Ok(Response::Done)
+        );
     }
 
     /// All files that the backend finds in a folder, sorted, and whether there are more.

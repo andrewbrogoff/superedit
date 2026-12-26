@@ -604,6 +604,14 @@ A version warning leaves ZLS available.
 Each check gets three seconds and reports its process group for cleanup. It stops if the folder changes or loses trust.
 One failed start answers all questions that waited for it.
 
+What the user chose for a language comes before all of that. [`environments`](../crates/ui/src/environments.rs) in the interface keeps it
+for each folder in `environments.json` of the state folder, and sends it with every `OpenFolder`, so a backend that was started again never
+starts a server with other tools. The bar asks with `Environment` what the language of the file in front uses. `offers` in `environment`
+answers on a thread of its own: what is used, or why it cannot be, and what else there is. The box is the `Picker` of "Going to a file".
+`take_offer` writes the choice down and sends `ChooseEnvironment`. The `Dispatcher` puts it into `Chosen`, the map that the servers and the
+debugger read just before they start something, and `Language::chose` starts the server of that language again. An answer to an older
+question is dropped, because it may not know the newest choice. If what was chosen is gone, the failure says so and how to choose again.
+
 The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
 A change to `rust-toolchain` or `rust-toolchain.toml` in the open folder restarts rust-analyzer, and one to `build.zig.zon` restarts ZLS.

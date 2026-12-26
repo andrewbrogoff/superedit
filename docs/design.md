@@ -171,12 +171,14 @@ impl Stamp { pub fn of(bytes: &[u8]) -> Self; }
 pub struct Snapshot { pub path: String, pub version: u64, pub text: String }
 pub enum ToBackend { Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request } }
 pub enum Request {
-    OpenFolder { path: String, trusted: bool },
+    OpenFolder { path: String, trusted: bool, chosen: Vec<(String, String)> }, // chosen: the tools of a language, as in ChooseEnvironment
     ReadDir { path: String }, ReadFile { path: String },
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest),
     StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
+    Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
+    ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
 pub enum LanguageAsk { Complete, Definition, Rename { name: String }, Format { tab: u32, spaces: bool } }
@@ -206,6 +208,7 @@ pub enum Response {
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
+    Environment { used: Result<String, String>, offers: Vec<Offer> }, // used: a word for the bar, or why nothing can be used
 }
 pub enum Event {
     FileChanged { path: String, stamp: Option<Stamp> }, DirChanged { path: String },
@@ -223,6 +226,7 @@ pub enum Event {
 pub enum Failure { Untrusted, Stale, Conflict, TooLarge, Unsupported(String), Failed(String) }
 
 pub struct Entry { pub name: String, pub is_dir: bool }
+pub struct Offer { pub choice: Option<String>, pub name: String, pub detail: String, pub about: String } // None: found automatically
 pub struct TextEdit { pub start: Point, pub end: Point, pub insert: String }
 pub struct Completion { pub label: String, pub detail: Option<String>, pub edits: Vec<TextEdit> } // includes added imports
 pub struct Location { pub path: String, pub start: Point, pub end: Point }
@@ -452,6 +456,9 @@ A folder with a `:` in its name cannot be on `PATH`, so there a Python that the 
 An environment that conda made has no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one, so for that one the variable is `CONDA_PREFIX`.
 ty is started again if `.venv` comes or goes, or if its `pyvenv.cfg` or the real folder of its libraries is another one, also behind a link. ty looks for that folder only when it starts.
 If the same environment is made again so fast that nobody saw it gone, ty hears of the new files, and that is enough. A program that runs keeps what it has.
+What the user chose in the bar comes first, for Python, Rust and Zig: a Python environment by its folder or its `python`, a Rust toolchain by the name that rustup
+knows, a Zig by its path. The interface keeps it by folder and language in `environments.json` of its state folder and sends it with the open folder.
+A choice that cannot be used is never replaced: the server and the program do not start, and the reason says how to choose again.
 
 ### ui (3,000) and app (300)
 

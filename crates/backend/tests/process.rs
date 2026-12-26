@@ -132,7 +132,7 @@ fn tools_need_trust() {
 fn stuck_workers() {
     let home = git::Home::new("stuck", "");
     let folder = home.repository("project");
-    let mut requests = vec![Request::OpenFolder { path: text_of(&folder), trusted: true }];
+    let mut requests = vec![Request::OpenFolder { path: text_of(&folder), trusted: true, chosen: Vec::new() }];
     for _ in 0..100 {
         requests.extend(tool_requests());
         // The answers repeat the path, so together they are more than a pipe holds.

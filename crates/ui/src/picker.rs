@@ -20,6 +20,8 @@ use text::{Edit, Group};
 pub(crate) struct Row {
     pub label: String,
     pub detail: String,
+    /// Stands below the list while the line is chosen, where it has room for more than one line.
+    pub about: String,
 }
 
 /// What the user did in the box.
@@ -157,7 +159,8 @@ impl Render for Picker {
         let count = self.rows.len();
         let list = uniform_list("rows", count, rows).size_full().track_scroll(&self.scroll);
         let list = div().id("list").role(Role::ListBox).min_h_0().h(ROW * count.min(MOST_ROWS) as f32).child(list);
-        let news = self.news.clone().map(|news| {
+        let about = || self.chosen.map(|chosen| self.rows[chosen].about.clone()).filter(|about| !about.is_empty());
+        let news = self.news.clone().or_else(about).map(|news| {
             div().debug_selector(|| format!("news:{news}")).flex_none().px_2().py_1().text_color(faint).child(news)
         });
         let above = title_bar::height(window) + px(8.0);

@@ -10,6 +10,7 @@
 //! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger (`debug.rs`);
+//! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
 //! - one writes all answers and news to the interface.
 
 mod debug;
@@ -24,7 +25,7 @@ mod tools;
 mod walk;
 mod watch;
 
-pub use environment::{home_of, minimum_zig_version, toolchain};
+pub use environment::{home_of, listed_toolchain, minimum_zig_version, toolchain};
 pub use tools::find_tool;
 
 use language::Language;
@@ -34,8 +35,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::thread;
 use std::time::Duration;
+use std::{mem, thread};
 
 /// How many messages may wait for a slow interface. Then the threads that send more have to wait, so memory stays small.
 const WAITING_MESSAGES: usize = 16;
@@ -118,6 +119,10 @@ struct Dispatcher {
     git: Worker,
     /// Stops the last commit when set. Each commit has its own, so that a late stop never reaches the next one.
     stop_commit: Arc<AtomicBool>,
+    environments: Worker,
+    chosen: environment::Chosen,
+    /// Stops what `environments` does for a folder that is no longer open or trusted.
+    stop_search: Arc<AtomicBool>,
     /// `None` tells the debugger that another folder is opened.
     debug: Sender<Option<(u64, PathBuf, DebugRequest)>>,
     language: Arc<Language>,
@@ -133,8 +138,9 @@ struct Dispatcher {
 impl Dispatcher {
     fn new(send: SyncSender<ToUi>, #[cfg(unix)] terminals: terminal::Terminals) -> Self {
         let (debug, debug_requests) = mpsc::channel();
-        let debug_send = send.clone();
-        thread::spawn(move || debug::run(debug_requests, debug_send));
+        let chosen = environment::Chosen::default();
+        let (debug_send, debug_chosen) = (send.clone(), Arc::clone(&chosen));
+        thread::spawn(move || debug::run(debug_requests, &debug_chosen, debug_send));
         Self {
             #[cfg(unix)]
             terminals,
@@ -144,8 +150,11 @@ impl Dispatcher {
             saves: Worker::start(send.clone()),
             git: Worker::start(send.clone()),
             stop_commit: Arc::default(),
+            environments: Worker::start(send.clone()),
+            stop_search: Arc::default(),
             debug,
-            language: Arc::new(Language::start(&send)),
+            language: Arc::new(Language::start(&send, &chosen)),
+            chosen,
             watch: None,
             walk: None,
             trusted_folder: None,
@@ -175,7 +184,10 @@ impl Dispatcher {
             }
             #[cfg(windows)]
             Request::Running { .. } => self.files.run(id, || Ok(Response::Running { programs: Vec::new() })),
-            Request::OpenFolder { path, trusted } => self.open_folder(id, path, trusted),
+            Request::OpenFolder { path, trusted, chosen } => {
+                *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
+                self.open_folder(id, path, trusted);
+            }
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
             Request::ListFiles { path } => self.walk = Some(walk::start(id, path, self.send.clone())),
@@ -192,13 +204,18 @@ impl Dispatcher {
                 self.stop_commit.store(true, Relaxed);
                 self.files.run(id, || Ok(Response::Done));
             }
-            Request::Language { .. } | Request::Git(_) | Request::Debug(_) => self.tool_request(id, body),
+            Request::Language { .. }
+            | Request::Git(_)
+            | Request::Debug(_)
+            | Request::Environment { .. }
+            | Request::ChooseEnvironment { .. } => self.tool_request(id, body),
         }
     }
 
     fn open_folder(&mut self, id: u64, path: String, trusted: bool) {
         let folder = PathBuf::from(path);
         self.trusted_folder = trusted.then(|| folder.clone());
+        mem::take(&mut self.stop_search).store(true, Relaxed);
         self.debug.send(None).expect(WORKER_CRASHED);
         self.language.open_folder(&folder, trusted);
         // The old watching ends first. Only news that is being sent at this moment can still arrive after the answer.
@@ -228,7 +245,23 @@ impl Dispatcher {
                     self.files.run(id, || Err(failure));
                 }
             }
-            _ => unreachable!("`request` passes on only these three"),
+            Request::Environment { language } => {
+                let (chosen, stop, send) = (Arc::clone(&self.chosen), Arc::clone(&self.stop_search), self.send.clone());
+                let tell = move |event| drop(send.send(ToUi::Event(event)));
+                let search = move || environment::offers(&language, &folder, &chosen, &|| stop.load(Relaxed), &tell);
+                self.environments.run(id, search);
+            }
+            Request::ChooseEnvironment { language, choice } => {
+                let mut chosen = self.chosen.lock().expect("no code panics while holding this lock");
+                match choice {
+                    Some(choice) => chosen.insert(language.clone(), choice),
+                    None => chosen.remove(&language),
+                };
+                drop(chosen);
+                self.language.chose(&language);
+                self.files.run(id, || Ok(Response::Done));
+            }
+            _ => unreachable!("`request` passes on only these"),
         }
     }
 
