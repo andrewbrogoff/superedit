@@ -467,7 +467,7 @@ impl Editor {
         }
     }
 
-    fn redo(&mut self, _: &keys::Redo, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn redo(&mut self, _: &keys::Redo, _: &mut Window, cx: &mut Context<Self>) {
         match self.document.edit(Buffer::redo) {
             Some(change) => self.changed(change, cx),
             None => self.say_if_read_only(cx),

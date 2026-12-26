@@ -1,0 +1,245 @@
+//! Compares the file of a document on disk with the text in the window, in the view of differences.
+//!
+//! This is for a file that another program has changed while the text here was not saved. The user can take single changes from the
+//! file, all of them, or save the own text.
+//!
+//! What the view shows always comes from reading the file, as in `workspace`. Whatever may have changed one of the two texts only calls
+//! [`Workspace::look_at_compared`]. The answer to that also ends the conflict once both texts are the same. Every press counts only for
+//! the text that was compared, and "Save mine" also only for the file that was.
+
+use crate::compared::{rows, too_much};
+use crate::differences::{Content, Wish};
+use crate::document::Conflict;
+use crate::editor::Editor;
+use crate::keys::{Redo, Undo};
+use crate::staging::{Difference, Source};
+use crate::workspace::{Goal, Workspace};
+use gpui::{Context, Entity, Task, Window, prelude::*};
+use protocol::{Failure, Hunk, HunkLine, LineKind, MOST_SHOWN_LINES, Response};
+use similar::{Algorithm, DiffTag, capture_diff_slices_deadline};
+use std::time::{Duration, Instant};
+use text::{Edit, Group, Point};
+
+/// How long to look for the lines that are the same in two large texts. After that, the rest counts as changed.
+const PATIENCE: Duration = Duration::from_millis(500);
+
+/// How many unchanged lines to show above and below a change, as Git does.
+const AROUND: usize = 3;
+
+const USE_THEIRS: &str = "Use all of theirs";
+const SAVE_MINE: &str = "Save mine";
+
+pub(crate) struct OnDisk {
+    /// `None` until the file was read and compared.
+    shown: Option<Shown>,
+    /// Compares the newest texts.
+    comparing: Task<()>,
+}
+
+/// What the view shows.
+struct Shown {
+    /// The [`text::Buffer::version`] of the document.
+    version: u64,
+    /// The state of the file, as a conflict names it.
+    file: Conflict,
+    /// For each change, what makes the text the same as the file there.
+    edits: Vec<Edit>,
+}
+
+impl Workspace {
+    /// Shows how the file of a document differs from its text, and gives the view the keyboard.
+    pub(crate) fn compare(&mut self, editor: &Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = editor.read(cx).document.path().map(String::from) else { return };
+        if !self.is_compared(&path) {
+            let source = Source::Disk(OnDisk { shown: None, comparing: Task::ready(()) });
+            self.replace_difference(path, source, "Reading the file…", window, cx);
+        }
+        self.activate(self.editors.len(), window, cx);
+    }
+
+    /// Whether the view is there and compares this file with its document.
+    pub(crate) fn is_compared(&self, path: &str) -> bool {
+        self.difference.as_ref().is_some_and(|open| open.path == path && matches!(open.source, Source::Disk(_)))
+    }
+
+    /// The document that is compared with its file, if that is what the window shows.
+    pub(crate) fn compared_in_front(&self, cx: &Context<Self>) -> Option<Entity<Editor>> {
+        let path = &self.difference_in_front()?.path;
+        let index = self.position(path, cx).filter(|_| self.is_compared(path))?;
+        Some(self.editors[index].clone())
+    }
+
+    /// The document to save when the user presses the key for that in the view. That must show the file that would be replaced.
+    pub(crate) fn compared_to_save(&self, cx: &Context<Self>) -> Option<Entity<Editor>> {
+        let editor = self.compared_in_front(cx)?;
+        let Source::Disk(OnDisk { shown, .. }) = &self.difference.as_ref()?.source else { return None };
+        let is_shown = shown.as_ref().is_some_and(|shown| editor.read(cx).document.has_file(&shown.file));
+        is_shown.then_some(editor)
+    }
+
+    /// Must be called whenever the view comes to the front, and when a text was edited or saved. If the file changes, it is read anyway.
+    pub(crate) fn look_at_compared(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.compared_in_front(cx) {
+            self.look(&editor, cx);
+        }
+    }
+
+    /// Compares the text of a document with its file, which was just read, and shows the result.
+    ///
+    /// If the file is there, but is no text that a document can have as a whole, the user can neither take it nor replace it. Then this
+    /// goes back to the document, where a line says why.
+    pub(crate) fn compare_with(
+        &mut self,
+        file: Result<Response, Failure>,
+        editor: &Entity<Editor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (theirs, file) = match file {
+            Ok(Response::File { text, stamp }) => (Ok(text), Conflict::Changed(stamp)),
+            Err(Failure::Failed(reason)) => (Err(reason.clone()), Conflict::Unreadable(Failure::Failed(reason))),
+            _ => return self.close_difference(window, cx),
+        };
+        let version = editor.read(cx).document.version();
+        let Some(Difference { view, path, source: Source::Disk(disk) }) = &self.difference else { return };
+        let is_same = disk.shown.as_ref().is_some_and(|shown| shown.version == version && shown.file == file);
+        let (view, path) = (view.clone(), self.path_inside(path));
+        let comparing = if is_same {
+            Task::ready(()) // Something else may have been compared in between.
+        } else {
+            let mine = editor.read(cx).document.text();
+            let compared = cx.background_spawn(async move { content(path, theirs, &mine) });
+            cx.spawn(async move |workspace, cx| {
+                let (content, edits) = compared.await;
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if let Some(Difference { source: Source::Disk(disk), .. }) = &mut workspace.difference {
+                        disk.shown = Some(Shown { version, file, edits });
+                        view.update(cx, |view, cx| view.show(content, cx));
+                    }
+                });
+            })
+        };
+        if let Some(Difference { source: Source::Disk(disk), .. }) = &mut self.difference {
+            disk.comparing = comparing;
+        }
+    }
+
+    /// Does what the user wants in the view. Edits can be undone, and nothing but "Save mine" writes the file.
+    pub(crate) fn wished_of_disk(&mut self, path: String, wish: &Wish, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.compared_in_front(cx) else { return };
+        match *wish {
+            Wish::Open(line) => {
+                return self.open_file(path, Some(Goal::Point(Point { line, utf16: 0 })), window, cx);
+            }
+            Wish::Undo => return editor.update(cx, |editor, cx| editor.undo(&Undo, window, cx)),
+            Wish::Redo => return editor.update(cx, |editor, cx| editor.redo(&Redo, window, cx)),
+            Wish::Change(_) | Wish::Whole(_) => {}
+        }
+        let Some(Difference { source: Source::Disk(OnDisk { shown: Some(shown), .. }), .. }) = &self.difference else {
+            return;
+        };
+        let document = &editor.read(cx).document;
+        if shown.version != document.version() || !document.has_file(&shown.file) {
+            return; // The view is about to show something else.
+        }
+        match *wish {
+            Wish::Change(index) => {
+                let edit = shown.edits[index].clone();
+                editor.update(cx, |editor, cx| {
+                    let change = editor.document.edit(|buffer| buffer.edit(vec![edit], Group::New).ok());
+                    editor.finish_single_edit(change, window, cx);
+                });
+            }
+            Wish::Whole(USE_THEIRS) => {
+                self.stop_closing();
+                self.use_theirs(&editor, cx);
+            }
+            Wish::Whole(SAVE_MINE) => {
+                let seen = shown.file.clone();
+                self.save_mine(&editor, &seen, window, cx);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Says in rows or in words how a file differs from the text of its document. For each change, the edit that takes it from the file
+/// comes along.
+fn content(path: String, theirs: Result<String, String>, mine: &str) -> (Content, Vec<Edit>) {
+    let title = format!("- on disk, + your text: {path}");
+    let theirs = match theirs {
+        Ok(theirs) => theirs,
+        Err(reason) => {
+            let instead = format!("There is nothing to compare, because the file cannot be read: {reason}");
+            return (Content::words(title, instead, vec![SAVE_MINE]), vec![]);
+        }
+    };
+    let (hunks, edits) = compare(&theirs, mine);
+    if edits.is_empty() {
+        return (Content::words(title, "The file on disk and your text are the same.".into(), vec![]), vec![]);
+    }
+    let content = Content {
+        title,
+        rows: rows(&hunks, &path, Some(mine)),
+        instead: too_much(),
+        change_button: Some("Take theirs"),
+        whole_buttons: vec![USE_THEIRS, SAVE_MINE],
+        sides: ["their", "your"],
+    };
+    (content, edits)
+}
+
+/// Finds the changes that lead from one text to another, and for each the edit of the new text that takes it back.
+///
+/// As with those from Git, one unchanged line is enough to make two changes. There are no hunks if more than [`MOST_SHOWN_LINES`] differ.
+fn compare(old: &str, new: &str) -> (Vec<Hunk>, Vec<Edit>) {
+    let [old_lines, new_lines] = [old, new].map(|text| text.split_inclusive('\n').collect::<Vec<_>>());
+    let deadline = Some(Instant::now() + PATIENCE);
+    let steps = capture_diff_slices_deadline(Algorithm::Myers, &old_lines, &new_lines, deadline);
+    let same = steps.iter().filter(|step| step.tag() == DiffTag::Equal);
+    let end = (old_lines.len()..old_lines.len(), new_lines.len()..new_lines.len());
+    // The lines between those that are the same.
+    let mut changes = vec![];
+    let (mut old_end, mut new_end) = (0, 0);
+    for (old, new) in same.map(|step| (step.old_range(), step.new_range())).chain([end]) {
+        if old_end < old.start || new_end < new.start {
+            changes.push((old_end..old.start, new_end..new.start));
+        }
+        (old_end, new_end) = (old.end, new.end);
+    }
+
+    let size = |lines: &[&str]| lines.iter().map(|line| line.len()).sum::<usize>();
+    let (mut hunks, mut edits) = (vec![], vec![]);
+    let is_too_much = changes.iter().map(|(old, new)| old.len() + new.len()).sum::<usize>() > MOST_SHOWN_LINES;
+    // Of the new text: how many lines were gone through, how many bytes these are, and which line is the first that was not shown.
+    let (mut line, mut place, mut unseen) = (0, 0, 0);
+    for (index, (old, new)) in changes.iter().enumerate() {
+        let (removed, added) = (&old_lines[old.clone()], &new_lines[new.clone()]);
+        let start = place + size(&new_lines[line..new.start]);
+        (line, place) = (new.end, start + size(added));
+        edits.push(Edit { range: start..place, insert: removed.concat() });
+        if is_too_much {
+            continue; // Millions of lines would take far more memory than the texts.
+        }
+
+        let next = changes.get(index + 1).map_or(new_lines.len(), |(_, new)| new.start);
+        let above = unseen.max(new.start.saturating_sub(AROUND))..new.start;
+        unseen = next.min(new.end + AROUND);
+        let parts = [
+            (LineKind::Context, &new_lines[above.clone()]),
+            (LineKind::Removed, removed),
+            (LineKind::Added, added),
+            (LineKind::Context, &new_lines[new.end..unseen]),
+        ];
+        let lines = parts.into_iter().flat_map(|(kind, lines)| lines.iter().map(move |line| hunk_line(kind, line)));
+        // A text has at most 8 Mi lines.
+        let (old_start, new_start) = ((old.start - above.len()) as u32, above.start as u32);
+        hunks.push(Hunk { old_start, new_start, lines: lines.collect() });
+    }
+    (hunks, edits)
+}
+
+fn hunk_line(kind: LineKind, line: &str) -> HunkLine {
+    let text = line.strip_suffix('\n');
+    HunkLine { kind, text: text.unwrap_or(line).into(), ends: text.is_some() }
+}

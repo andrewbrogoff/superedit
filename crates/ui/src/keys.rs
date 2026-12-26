@@ -157,6 +157,8 @@ pub fn bind_keys(cx: &mut App) {
     bind_in(DIFFERENCES, "right", ScrollRight, cx);
     bind_in(DIFFERENCES, "enter", OpenSelected, cx);
     bind_in(DIFFERENCES, "space", TakeChange, cx);
+    bind_in(DIFFERENCES, "secondary-z", Undo, cx);
+    bind_in(DIFFERENCES, "secondary-shift-z", Redo, cx);
     // F7 steps into a function while a program is paused, see `bind_step_keys`.
     bind_in(DIFFERENCES, "f7", NextChange, cx);
     bind_in(DIFFERENCES, "shift-f7", PreviousChange, cx);

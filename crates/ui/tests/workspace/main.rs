@@ -10,6 +10,7 @@ mod changed_files;
 mod changes;
 mod closing;
 mod commit;
+mod compare;
 mod completion;
 mod debugging;
 mod definition;

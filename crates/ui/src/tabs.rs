@@ -48,6 +48,7 @@ impl Workspace {
         self.focus_document(window, cx);
         self.tabs_scroll.scroll_to_item(index);
         self.git_changed(cx);
+        self.look_at_compared(cx);
         cx.notify();
     }
 
