@@ -114,6 +114,7 @@ impl Buffer {
     pub fn line_count(&self) -> usize;
     pub fn line(&self, index: usize) -> Option<String>;          // without its ending
     pub fn text(&self) -> String;
+    pub fn text_later(&self) -> impl FnOnce() -> String + Send;  // copies it on another thread
     pub fn slice(&self, range: Range<usize>) -> Option<String>;
     pub fn point(&self, offset: usize) -> Option<Point>;
     pub fn offset(&self, point: Point) -> Option<usize>;         // clamps past line end; None inside a surrogate pair
@@ -132,6 +133,14 @@ impl Buffer {
     pub fn cancel(&mut self) -> Option<Change>;      // undo that cannot be redone, for a cancelled composition
     pub fn mark_saved(&mut self, state: u64);        // the state of an older text than the current one leaves the buffer dirty
     pub fn is_dirty(&self) -> bool;                  // by history position, so undoing to the saved state is clean
+}
+
+pub struct Query { pub text: String, pub case: bool, pub words: bool, pub regex: bool }
+impl Pattern {                                       // looks at each line by itself, and is too slow for the interface to wait for
+    pub fn new(query: &Query) -> Result<Self, String>;           // the reason is for the user
+    pub fn find(&self, text: &str) -> impl Iterator<Item = Range<usize>>;
+    /// The edits that replace all matches or only one, and their number. None if the text would get larger than `most`.
+    pub fn replacements(&self, text: &str, only: Option<&Range<usize>>, with: &str, most: usize) -> Option<(Vec<Edit>, usize)>;
 }
 ```
 
@@ -439,6 +448,7 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Interface | `gpui` and `gpui_platform` =0.3.0, `futures` (already in GPUI's tree) |
 | Text | `ropey` 1.6.1 without default features, plus `cr_lines` and `simd`, so its lines are exactly LSP's |
 | Cursor movement | `unicode-segmentation` 1 |
+| Finding text | `regex` 1 (already in GPUI's tree). Its time grows only with the text, whatever the expression is |
 | Which characters a name can have | `unicode-ident` 1 (already in GPUI's tree) |
 | Highlighting | `tree-sitter` 0.27 and the published grammars for Python, JavaScript, HTML, CSS, Rust, C, C++ and Zig |
 | Messages | `serde` 1, `serde_json` 1 |
