@@ -15,15 +15,15 @@ use std::sync::{Arc, Weak};
 use std::thread;
 
 /// Nobody finds anything among more, and the interface keeps the whole list in memory.
-const MOST_FILES: usize = 100_000;
-const MOST_BYTES: usize = 32 << 20;
+pub(crate) const MOST_FILES: usize = 100_000;
+pub(crate) const MOST_BYTES: usize = 32 << 20;
 
 /// How many bytes of paths go into one message, which has at most 256 KiB. Other answers, such as that of a save, get their turn
 /// between two of them.
 const PART: usize = 255 << 10;
 
 /// The longest file with rules that is read, 256 KiB. The `ignore` crate needs about a thousand times as much memory for short ones.
-const MOST_RULES: u64 = 262_144;
+pub(crate) const MOST_RULES: u64 = 262_144;
 
 /// Keeps the walk going. Dropping it ends the walk, which then answers `Stale`.
 pub type Handle = Arc<()>;

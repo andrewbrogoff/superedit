@@ -69,8 +69,8 @@ impl Language {
     }
 
     /// Another folder is open now, or the same one again. The servers of the old one are stopped.
-    pub fn open_folder(&self, path: &Path, trusted: bool) {
-        self.tell_all(|news| news.folder = Some((path.to_owned(), trusted)));
+    pub fn open_folder(&self, path: &Path, trusted: bool, agent: bool) {
+        self.tell_all(|news| news.folder = Some((path.to_owned(), trusted, agent)));
     }
 
     /// The user chose other tools for a language, so its server starts again.
@@ -151,7 +151,7 @@ impl Language {
 #[derive(Default, PartialEq)]
 struct News {
     /// The folder that was opened, and whether the user trusts it.
-    folder: Option<(PathBuf, bool)>,
+    folder: Option<(PathBuf, bool, bool)>,
     /// Whether the user chose other tools for the language.
     chose: bool,
     /// Documents that were closed. If one is in `texts` too, it was opened again after that.

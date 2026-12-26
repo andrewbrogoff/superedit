@@ -28,7 +28,12 @@ pub fn read_dir(path: &str) -> Result<Response, Failure> {
 
 /// Reads a text file, or the start of a large one.
 pub fn read_file(path: &str) -> Result<Response, Failure> {
-    let mut bytes = read_start(Path::new(path)).map_err(|error| failed(path, error))?;
+    let input = open_regular(Path::new(path), OpenOptions::new().read(true)).map_err(|error| failed(path, error))?;
+    read_text(path, input)
+}
+
+pub fn read_text(path: &str, input: File) -> Result<Response, Failure> {
+    let mut bytes = first_bytes(input).map_err(|error| failed(path, error))?;
     let stamp = Stamp::of(&bytes);
     let is_whole = bytes.len() <= MAX_BYTES;
     if !is_whole {
@@ -61,8 +66,11 @@ pub fn to_unicode(bytes: Vec<u8>) -> Result<String, Failure> {
 ///
 /// That byte shows that the file is too large, and no huge file fills the memory.
 pub fn read_start(path: &Path) -> io::Result<Vec<u8>> {
+    first_bytes(open_regular(path, OpenOptions::new().read(true))?)
+}
+
+fn first_bytes(file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    let file = open_regular(path, OpenOptions::new().read(true))?;
     file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }

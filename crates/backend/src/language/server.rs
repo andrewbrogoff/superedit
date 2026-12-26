@@ -31,6 +31,7 @@ pub struct Server {
     chosen: Chosen,
     /// The open folder, if the user trusts it.
     folder: Option<PathBuf>,
+    agent: bool,
     /// The newest text of each open document, for a server that is started later.
     documents: BTreeMap<String, Snapshot>,
     /// Listed when a server is first started in this folder. A rename that is under way keeps the list as it was.
@@ -77,6 +78,7 @@ impl Server {
             send,
             chosen,
             folder: None,
+            agent: false,
             documents: BTreeMap::new(),
             files: None,
             running: None,
@@ -97,7 +99,8 @@ impl Server {
 
     fn handle(&mut self, news: News) {
         let was_opened = news.folder.is_some();
-        if let Some((folder, trusted)) = news.folder {
+        if let Some((folder, trusted, agent)) = news.folder {
+            self.agent = agent;
             self.stop();
             self.show_environment_warning(None);
             self.folder = trusted.then_some(folder);
@@ -218,7 +221,7 @@ impl Server {
             if self.failures < MOST_FAILURES && !running.health.has_answered.load(Relaxed) {
                 self.failures += 1;
             }
-            if self.failures == MOST_FAILURES {
+            if self.failures == MOST_FAILURES && !self.agent {
                 return;
             }
             self.stop();
@@ -246,7 +249,7 @@ impl Server {
             let mut news = self.inbox.news.lock().expect(NEVER_POISONED);
             if news.folder.is_none() && !news.chose { std::mem::take(&mut news.questions) } else { Vec::new() }
         };
-        if self.missing.as_ref() != Some(&failure) {
+        if self.agent || self.missing.as_ref() != Some(&failure) {
             self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));
             self.missing = Some(failure);
         }
@@ -270,19 +273,22 @@ impl Server {
         let (mut environment, warning) = result?;
         self.show_environment_warning(warning);
         // Before the server reads them, or a file that goes away in between would never be missed.
-        self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
+        if self.files.is_none() {
+            self.files = Some(Arc::new(KnownFiles::list(folder, self.agent)?));
+        }
         // Only now, because a large folder takes a while.
         if self.inbox.wants_another_start() {
             return Err(Failure::Stale);
         }
         let (send, messages) = sync_channel(WAITING_MESSAGES);
         let options = environment.options.take();
-        let client = Client::start(self.tool.name, &command, folder, &environment.variables, options, send)?;
+        let client =
+            Client::start(self.tool.name, &command, folder, &environment.variables, options, send, self.agent)?;
         let health = Arc::new(Health::default());
         let messages = thread::spawn({
             let (send, health) = (self.send.clone(), Arc::clone(&health));
-            let (shown, folder) = (Arc::clone(&self.shown_notes), folder.to_owned());
-            move || pass_on(messages, &send, &health, &shown, &folder)
+            let (shown, folder) = ((!self.agent).then(|| Arc::clone(&self.shown_notes)), folder.to_owned());
+            move || pass_on(messages, &send, &health, shown.as_ref(), &folder)
         });
         Ok(Running { client, environment, health, messages })
     }
@@ -305,7 +311,13 @@ impl Server {
 }
 
 /// Passes on what a server says until it was stopped, and notes how it is doing.
-fn pass_on(messages: Receiver<ToUi>, send: &SyncSender<ToUi>, health: &Health, shown: &ShownNotes, folder: &Path) {
+fn pass_on(
+    messages: Receiver<ToUi>,
+    send: &SyncSender<ToUi>,
+    health: &Health,
+    shown: Option<&ShownNotes>,
+    folder: &Path,
+) {
     for mut message in messages {
         if let ToUi::Response { result: Ok(_), .. } | ToUi::Event(Event::Diagnostics { version: Some(_), .. }) =
             &message
@@ -328,7 +340,9 @@ fn pass_on(messages: Receiver<ToUi>, send: &SyncSender<ToUi>, health: &Health, s
                 health.has_ended.store(true, Relaxed);
             }
             ToUi::Response { result: Ok(Response::Rename { warning, .. }), .. } => {
-                *warning = warning.take().and_then(|warning| without_repeated_note(warning, shown, folder));
+                if let Some(shown) = shown {
+                    *warning = warning.take().and_then(|warning| without_repeated_note(warning, shown, folder));
+                }
             }
             _ => {}
         }

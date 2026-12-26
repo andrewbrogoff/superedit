@@ -113,17 +113,26 @@ includes itself. On Windows the system does this when it closes the job of the d
 
 ## Answering an agent
 
-A program that runs an AI agent, such as T3 Code, can start `superedit mcp` in the folder that the agent works in. This opens no window and starts
-no backend. So far it has one tool, `folder`, which names that folder. It shows whether superedit was started in the right place.
+A host such as T3 Code starts `superedit mcp` in the agent's working folder, or passes that folder as the next argument.
+On Linux, if the window uses a custom `XDG_STATE_HOME`, set it in the host's environment for this command too.
+Some hosts drop it. Without the same state folder the agent cannot see the same trust decisions and tool choices.
+Diagnostics can quote source text, including secrets, and the host may send them on.
 
-1. `main` calls [`serve_agent`](../crates/app/src/mcp.rs). `real_folder` in [`trust`](../crates/ui/src/trust.rs) follows links to the real folder,
-   as the window does. From then on no message can choose another one.
-2. `read_messages` takes one line after the other from the standard input, with [`read_line`](../crates/protocol/src/line.rs). `receive` answers at once what needs no tool, and puts the calls of a tool into
-   a queue, `Calls`. If that is full, the call is refused.
-3. `answer_calls`, on the main thread, takes the calls in their order. For each one it asks `is_trusted`, which reads the answers that the user gave in the
-   window. Without trust, the agent hears only what the user can do about it.
-4. If the agent cancels a call, `receive` takes it out of the queue, and it gets no answer.
-5. When the input ends, the calls that still wait are answered, and the program ends. It also ends as soon as an answer cannot be written.
+1. [`serve_agent`](../crates/app/src/mcp.rs) opens no window. It keeps a handle to the original folder.
+   `read_messages` takes one line at a time from standard input, answers simple requests and queues tool calls in order.
+   Cancellation removes a call, including one already waiting for a server. Only protocol messages go to standard output.
+2. [`Agent`](../crates/app/src/agent.rs) checks [trust](../crates/ui/src/trust.rs) and the folder's identity before each call,
+   every two seconds while running tools and before returning results. Without trust every tool gives the same advice.
+   `folder` names the folder. Only `problems` needs one of four file locks shared by all this user's agent processes.
+3. `connect_for` starts a private backend with the window's environment choices and no local history.
+   [`ReadSource`](../crates/backend/src/agent.rs) checks the relative path, the working copy and Git's ignore rules.
+   It accepts whole UTF-8 sources up to 8 MiB. The agent sends that saved text as a `Sync` and waits for each language server.
+   A report without a known version cannot give a clean bill of health. A separate build report is left out.
+4. The backend reads the file again. A different stamp gets one retry. Large answers continue with a cursor,
+   which starts over if the file changed. After 30 seconds a slow check stays open for the next call.
+   The backend closes the document when done or switching files.
+5. After ten minutes without a tool call, loss of trust, replacement of the folder or the end of input,
+   `finish_cleanup` stops the backend and its tools before the lock is released.
 
 ## Pressing a shortcut
 

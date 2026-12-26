@@ -64,6 +64,7 @@ pub(crate) enum Input {
 /// Everything the session knows. Files are named by their address, in our own spelling.
 pub(crate) struct Session {
     server: Server,
+    agent: bool,
     /// The open folder, with links resolved.
     root: PathBuf,
     send: SyncSender<ToUi>,
@@ -176,9 +177,11 @@ impl Session {
         process: Process,
         send: SyncSender<ToUi>,
         inputs: Receiver<Input>,
+        agent: bool,
     ) -> Self {
         Self {
             server,
+            agent,
             root,
             send,
             inputs,
@@ -471,12 +474,12 @@ impl Session {
     }
 
     fn notice(&mut self, method: &str, params: Value) -> Result<(), serde_json::Error> {
-        let was_loading = self.loading.is_going_on();
+        let was_loading = self.loading();
         self.loading.hear(self.server, method, &params)?;
         if self.loading.must_start_again() {
             self.load_again();
         }
-        if self.loading.is_going_on() != was_loading {
+        if self.loading() != was_loading {
             self.show_loading();
             // What the server said before it had loaded the project was not worth much.
             if self.loading.is_going_on() {
@@ -490,6 +493,17 @@ impl Session {
             // Our own spelling of the address.
             let address = address::to_path(&published.uri, HERE).and_then(|path| address::from_path(&path, HERE));
             if let Some(address) = address {
+                if self.agent {
+                    let Some(document) = self.documents.get(&address) else { return Ok(()) };
+                    // A push beside a pull can be about a different build. Only the pull answers our question.
+                    if self.reports_when_asked {
+                        return Ok(());
+                    }
+                    if published.version.is_none() {
+                        self.unchecked(document);
+                        return Ok(());
+                    }
+                }
                 let found = answer::problems(published.diagnostics, self.server.name())?;
                 if !self.reports_when_asked
                     && let Some(document) = self.documents.get_mut(&address)
@@ -567,8 +581,14 @@ impl Session {
         self.show_loading();
     }
 
+    fn loading(&self) -> bool {
+        // rust-analyzer can answer with an empty list before its first report about loading.
+        self.loading.is_going_on()
+            || self.agent && self.server == Server::RustAnalyzer && self.loading.finished.is_none()
+    }
+
     fn show_loading(&self) {
-        self.show_state(if self.loading.is_going_on() { ToolState::Starting } else { ToolState::Ready });
+        self.show_state(if self.loading() { ToolState::Starting } else { ToolState::Ready });
     }
 }
 
@@ -843,6 +863,7 @@ impl Session {
 
     /// Takes in the answer to [`Self::ask_for_problems`]. There is none if the server could not make a report.
     fn problems_answered(&mut self, address: String, answer: Option<Value>) -> serde_json::Result<()> {
+        let loading = self.loading();
         let Some(document) = self.documents.get_mut(&address) else { return Ok(()) };
         document.asked = false;
         let ask_again = document.ask_again;
@@ -850,15 +871,23 @@ impl Session {
             let report: DiagnosticReport = serde_json::from_value(answer)?;
             let found = answer::problems(report.items, self.server.name())?;
             // Otherwise this is about an older text, or not about the whole project.
-            if !ask_again && !self.loading.is_going_on() {
+            if !ask_again && !loading {
                 document.reported = Some(document.version);
             }
             self.change_problems(&address, |problems| problems.asked = found);
+        } else if self.agent && !ask_again && !loading {
+            self.unchecked(&self.documents[&address]);
         }
         if ask_again {
             self.ask_for_problems(address);
         }
         Ok(())
+    }
+
+    fn unchecked(&self, document: &Document) {
+        let tool = self.server.name().into();
+        let (path, version) = (document.path.clone(), document.version);
+        self.tell(ToUi::Event(Event::Unchecked { tool, path, version }));
     }
 
     /// Shows what a server that is not asked has said last, if it was about a text that is the same as the newest one.
@@ -952,6 +981,7 @@ impl Session {
             Purpose::Prepare(question) => Some(question.deadline()),
             // It may have been asked before. The others have waited for the project first.
             Purpose::Answer(question) if !question.waits_for_project(self.server) => Some(question.deadline()),
+            Purpose::Initialize if self.agent => None,
             Purpose::Problems(_) => None,
             _ => Some(Instant::now() + PATIENCE),
         };

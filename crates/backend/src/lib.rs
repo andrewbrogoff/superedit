@@ -16,6 +16,7 @@
 //! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
 //! - one writes all answers and news to the interface.
 
+mod agent;
 pub mod cargo_tests;
 mod debug;
 mod environment;
@@ -33,6 +34,7 @@ mod tools;
 mod walk;
 mod watch;
 
+pub use ::git::INHERITED as GIT_OVERRIDES;
 pub use environment::{home_of, listed_toolchain, minimum_zig_version, toolchain};
 pub use tools::find_tool;
 
@@ -133,6 +135,7 @@ struct Dispatcher {
     walk: Option<walk::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
+    agent: Option<Arc<agent::Copy>>,
     /// Names in the tree are confined to this folder even without trust.
     folder: Option<PathBuf>,
     /// Ends the recording of the open folder when dropped. `None` if it is not recorded.
@@ -163,6 +166,7 @@ impl Dispatcher {
             watch: None,
             walk: None,
             trusted_folder: None,
+            agent: None,
             folder: None,
             history: None,
             send: Arc::new(send),
@@ -185,9 +189,20 @@ impl Dispatcher {
                 let worker = self.questions.get_or_insert_with(|| Worker::start(SyncSender::clone(&self.send)));
                 worker.run(id, self.terminals.running(terminals));
             }
+            Request::OpenAgentFolder { path, chosen } => {
+                self.agent = Some(Arc::default());
+                self.open_folder(id, path, true, chosen, None);
+            }
+            Request::ReadSource { path } => {
+                let copy = self.agent.clone().zip(self.trusted_folder.clone());
+                self.files.run(id, move || {
+                    let (copy, folder) = copy.ok_or(Failure::Untrusted)?;
+                    copy.read(&folder, &path)
+                });
+            }
             Request::OpenFolder { path, trusted, chosen, history } => {
-                *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
-                self.open_folder(id, path, trusted, history);
+                self.agent = None;
+                self.open_folder(id, path, trusted, chosen, history);
             }
             Request::Create { .. } | Request::Move { .. } | Request::Identity { .. } => {
                 let folder = self.folder.clone();
@@ -225,7 +240,15 @@ impl Dispatcher {
         }
     }
 
-    fn open_folder(&mut self, id: u64, path: String, trusted: bool, history: Option<String>) {
+    fn open_folder(
+        &mut self,
+        id: u64,
+        path: String,
+        trusted: bool,
+        chosen: Vec<(String, String)>,
+        history: Option<String>,
+    ) {
+        *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
         let folder = PathBuf::from(path);
         self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
@@ -234,7 +257,7 @@ impl Dispatcher {
         self.debug.send(None).expect(WORKER_CRASHED);
         // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
         drop(std::mem::take(&mut self.terminals));
-        self.language.open_folder(&folder, trusted);
+        self.language.open_folder(&folder, trusted, self.agent.is_some());
         let state = history.filter(|_| trusted).map(PathBuf::from);
         let start = |state| history::start(state, folder.clone(), Arc::downgrade(&self.send));
         self.history = state.clone().map(start);

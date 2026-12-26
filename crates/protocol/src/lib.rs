@@ -78,3 +78,16 @@ pub fn windows_name(name: &str) -> bool {
         || name.ends_with(['.', ' '])
         || name.contains(|c: char| c < ' ' || r#"<>:"/\|?*"#.contains(c)))
 }
+
+/// Reject names that can hide a device, stream, Git metadata or environment file, on every host.
+pub fn source_path(relative: &std::path::Path) -> bool {
+    relative.file_name().is_some()
+        && relative.components().all(|part| {
+            let std::path::Component::Normal(name) = part else {
+                return part == std::path::Component::CurDir;
+            };
+            let Some(name) = name.to_str() else { return false };
+            let name = name.to_ascii_lowercase();
+            windows_name(&name) && name != ".git" && name != ".env" && !name.starts_with(".env.")
+        })
+}

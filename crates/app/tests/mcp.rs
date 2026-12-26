@@ -1,5 +1,8 @@
 //! Talks to `superedit mcp` as the program of an AI agent does: with the real program, through its standard input and output.
 
+#[path = "mcp/problems.rs"]
+mod problems;
+
 #[path = "../../ui/tests/workspace/screen.rs"]
 #[allow(dead_code, reason = "the tests of `ui` need more of it")]
 mod screen;
@@ -61,7 +64,7 @@ impl Project {
 
     fn superedit(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_superedit"));
-        for variable in ["HOME", "XDG_STATE_HOME", "LOCALAPPDATA"] {
+        for variable in ["HOME", "USERPROFILE", "XDG_STATE_HOME", "LOCALAPPDATA"] {
             command.env(variable, &self.home);
         }
         command.arg("mcp").current_dir(&self.folder);
@@ -106,7 +109,6 @@ impl Agent {
         self.send(json!({ "jsonrpc": "2.0", "id": id.into(), "method": "tools/call", "params": params }));
     }
 
-    #[cfg(unix)]
     fn cancel(&mut self, id: impl Into<Value>) {
         let params = json!({ "requestId": id.into(), "reason": "not needed any more" });
         self.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params }));
@@ -176,7 +178,9 @@ fn an_agent_hears_its_folder_only_while_the_user_trusts_it() {
     agent.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
 
     let tools = agent.ask("tools/list", json!({}))["tools"].take();
-    assert_eq!(tools.as_array().unwrap().len(), 1);
+    assert_eq!(tools.as_array().unwrap().len(), 2);
+    assert_eq!(tools[1]["name"], "problems");
+    assert_eq!(tools[1]["inputSchema"]["required"], json!(["file"]));
     assert_eq!((&tools[0]["name"], &tools[0]["inputSchema"]["type"]), (&json!("folder"), &json!("object")));
 
     let folder = project.folder.to_str().unwrap();
@@ -347,6 +351,11 @@ fn what_makes_no_sense_is_refused_and_the_next_message_still_works() {
     refuses(r#"{"id":[1],"method":"ping"}"#, -32600, None);
     refuses(r#"{"id":18446744073709551616,"method":"ping"}"#, -32600, None);
     refuses(&filled(limit), -32600, None);
+    refuses(&json!({"id":"a".repeat(4097),"method":"ping"}).to_string(), -32600, None);
+    for arguments in [json!({}), json!({"file":"a.py","folder":"other"}), json!({"file":4})] {
+        let params = json!({"name":"problems","arguments":arguments});
+        refuses(&json!({"id":1,"method":"tools/call","params":params}).to_string(), -32602, Some(json!(1)));
+    }
     refuses(&filled(3 * limit), -32600, None);
     // Newer agents ask this first. The refusal tells them which version of the protocol to use.
     refuses(r#"{"id":1,"method":"server/discover"}"#, -32601, Some(json!(1)));

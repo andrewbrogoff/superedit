@@ -51,7 +51,8 @@ impl Known {
 
 impl KnownFiles {
     /// Lists everything in the open folder, except what the watcher says nothing about either. Links to folders are not followed.
-    pub fn list(open_folder: &Path) -> Self {
+    pub fn list(open_folder: &Path, agent: bool) -> Result<Self, protocol::Failure> {
+        let mut bytes = 0;
         let mut files = BTreeMap::new();
         let mut folders = vec![open_folder.to_owned()];
         while let Some(folder) = folders.pop() {
@@ -63,16 +64,20 @@ impl KnownFiles {
                 if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                     folders.push(path);
                 } else if let Some(state) = state_of(&path) {
+                    bytes += path.as_os_str().len();
+                    if agent && (files.len() == crate::walk::MOST_FILES || bytes > crate::walk::MOST_BYTES) {
+                        return Err(protocol::Failure::Failed("Too many files. Open a smaller folder.".into()));
+                    }
                     files.insert(path, Known { state, stamp: None });
                 }
             }
         }
-        Self(files)
+        Ok(Self(files))
     }
 
     /// Looks through the open folder again. Returns each file that is new, changed or gone.
     pub fn look(&mut self, open_folder: &Path) -> Vec<String> {
-        let now = Self::list(open_folder).0;
+        let now = Self::list(open_folder, false).expect("only agents have a limit").0;
         let is_other =
             |path: &&PathBuf| self.0.get(*path).map(|known| known.state) != now.get(*path).map(|file| file.state);
         let changed: BTreeSet<_> = self.0.keys().chain(now.keys()).filter(is_other).cloned().collect();
