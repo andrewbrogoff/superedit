@@ -533,6 +533,11 @@ The tests take the place of a debugged program, in the window and in the backend
    at the start nor something that the tools write themselves, the result is out of date. `look_at_edit` does the same for each edit, except in a file that was left out, and
    `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes` puts what the user has to know in order, with that reason first.
 
+For Cargo, `read_cargo` uses [`cargo_tests`](../crates/backend/src/cargo_tests.rs) on the one pipe for both streams.
+Cargo prints the diagnostics itself and gives the names of the programs in JSON. `read` matches them to the headings above their tests.
+When a target's tests agree with its summary, the reader passes them on as `Event::Tests`. A target without a reliable count gets one row of its own.
+Only when every target was counted and the exit code agrees does the backend send `TestNews::End`.
+
 ## Inside the backend
 
 1. [`run`](../crates/backend/src/lib.rs) reads one message after the other. The `Dispatcher` gives each to the thread that does that kind

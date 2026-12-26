@@ -15,6 +15,7 @@
 //! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
 //! - one writes all answers and news to the interface.
 
+pub mod cargo_tests;
 mod debug;
 mod environment;
 mod files;

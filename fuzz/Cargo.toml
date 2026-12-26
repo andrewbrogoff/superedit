@@ -115,5 +115,11 @@ path = "fuzz_targets/toolchains.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "cargo_tests"
+path = "fuzz_targets/cargo_tests.rs"
+test = false
+doc = false
+
 # Fuzzing needs special compiler settings, so it stays out of the main workspace.
 [workspace]
