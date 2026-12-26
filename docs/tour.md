@@ -710,6 +710,8 @@ failed too often or is still starting: `Inbox::wants_another_start` gives up a s
 `Environment` is answered. An older one ends as outdated, because it may not know the newest choice, and the interface asks again.
 The backend looks at the disk only when asked, so the interface asks again when a file changes that decides it, such as
 `rust-toolchain.toml`, `.venv` or the chosen program itself. If what was chosen is gone, the failure says so and how to choose again.
+The debugger's thread cannot ask a chosen Python before a start, which would hold up Stop. So `launch` in
+[`starting`](../crates/ui/src/starting.rs) asks `unusable_python` what the bar knows, starts nothing if that is a reason, and has it asked again.
 
 The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.

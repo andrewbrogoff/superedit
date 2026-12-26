@@ -4,7 +4,7 @@ use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
 use crate::state_files::wait_for_file;
 use gpui::OperatingSystem;
-use protocol::{Event, Failure, Offer, Request, Response, ToBackend};
+use protocol::{DebugRequest, Event, Failure, Offer, Request, Response, TestRunner, ToBackend};
 use std::fs;
 use std::path::Path;
 
@@ -215,6 +215,28 @@ fn environments_of_one_name_are_told_apart_and_the_chosen_one_stays() {
     assert!(screen.sees(&format!("chosen:{OTHER}:3.13.2")));
     screen.press("enter");
     assert_eq!(choices(&fake), [("Python".into(), Some(OTHER.into()))]);
+}
+
+/// The backend cannot ask a chosen Python before each start, which would hold up Stop. So what the bar knows counts: neither the tests
+/// nor a program start with one that cannot be used. Each refusal asks anew, so that a Python that was repaired, or was only slow to
+/// answer once, is not refused for ever.
+#[test]
+fn nothing_starts_with_a_chosen_python_that_cannot_be_used() {
+    let (fake, mut screen) = open(&empty_folder("environments-unusable"));
+    let reason = "/envs/other/bin/pytest gave no version when asked: pytest 9.0.2";
+    let told = format!("not started: {reason}\nIt is asked again now.");
+    screen.press("ctrl-alt-s down down enter");
+    for (key, what) in [("shift-f10", "The tests were"), ("shift-f9", "a.py was")] {
+        let (id, _) = *asked(&fake).last().unwrap();
+        fake.respond(id, Ok(Response::Environment { used: Err(reason.into()), offers: offers() }), &mut screen);
+        screen.press(key);
+        fake.work(&mut screen); // The open file is saved first.
+        assert!(screen.sees(&format!("notice:{what} {told}")), "{key}");
+        assert_eq!((fake.debugging(), asked(&fake).last().unwrap().0), (vec![], id + 1), "{key}");
+    }
+    screen.press("shift-f10");
+    fake.work(&mut screen);
+    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Pytest)], "nothing is known about it yet");
 }
 
 #[test]

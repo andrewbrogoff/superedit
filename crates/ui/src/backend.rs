@@ -33,7 +33,7 @@ pub(crate) struct Backend {
     /// Takes in what the backend says.
     listening: Task<()>,
     /// The requests that were not answered yet, by their number.
-    asked: HashMap<u64, Asked>,
+    pub(crate) asked: HashMap<u64, Asked>,
     last_id: u64,
     /// When it was started again lately.
     restarts: Vec<Instant>,

@@ -81,6 +81,18 @@ impl Workspace {
         self.environments = Environments { chosen, ..Environments::default() };
     }
 
+    /// Why the Python that the user chose cannot be used, if the newest answer about it says so. Nothing may start with it then,
+    /// and the backend cannot ask the program before each start, which would hold up Stop. It is asked again here, because a
+    /// Python that was only slow to answer once must not be refused for ever.
+    pub(crate) fn unusable_python(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        let found = self.environments.found.get("Python")?;
+        let is_newest =
+            self.environments.chosen.contains_key("Python") && !self.backend.asked.contains_key(&found.asked);
+        let reason = found.used.clone().filter(|_| is_newest)?.err()?;
+        self.ask_environment("Python", cx);
+        Some(reason)
+    }
+
     /// The language of the document in front, if its tools can be chosen.
     fn tools_language(&self, cx: &Context<Self>) -> Option<&'static str> {
         let language = Language::of(&self.front_path(cx)?)?;
