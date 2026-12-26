@@ -71,7 +71,7 @@ From top to bottom:
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
   Cargo tells less than pytest. A program of tests stands where a file would, such as "shop · lib shop", and its tests come together when it has ended. So there is no
-  number of tests to come, no time, and no way to the test in its file: Enter says that its place is not known. A program that does not report as Rust's own tests
+  number of tests to come and no time per test. Enter on a failed test goes to its panic if it names a file in the open folder. Otherwise Enter says that its place is not known. A program that does not report as Rust's own tests
   do gets a line of its own, "not counted".
   If the tests end without a word, such as when pytest is missing or a build has failed, there is only the output. For Node there is no list yet, only the output and the
   exit code, and the panel says that nothing was counted.

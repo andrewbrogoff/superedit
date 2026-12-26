@@ -545,7 +545,7 @@ The tests take the place of a debugged program, in the window and in the backend
    there were too many.
 5. For Cargo, the thread that passes on the output is `read_cargo`, and [`cargo_tests`](../crates/backend/src/cargo_tests.rs) reads the results out of it. Cargo prints
    its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
-   summary, they are sent as `Event::Tests`, with a `Found` for just these. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
+   summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
 6. [`test_results`](../crates/ui/src/test_results.rs) sorts them by file, or by program, and counts them, and [`test_panel`](../crates/ui/src/test_panel.rs) draws the lines that are in view.
    `add_test_results` keeps the chosen line where it is on the screen.

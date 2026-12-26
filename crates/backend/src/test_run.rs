@@ -63,13 +63,14 @@ impl TestRun {
 
         let stop = Arc::<AtomicBool>::default();
         let has_ended = Arc::<AtomicBool>::default();
+        let folder = folder.to_owned();
         let python = (runner == TestRunner::Pytest).then_some(program);
         let (is_stopped, is_over, send) = (Arc::clone(&stop), Arc::clone(&has_ended), send.clone());
         let thread = thread::spawn(move || {
             let (output_send, output_is_over) = (send.clone(), Arc::clone(&is_over));
             let reader = thread::spawn(move || {
                 if runner == TestRunner::Cargo {
-                    let tests = read_cargo(output, &output_send, &output_is_over);
+                    let tests = read_cargo(&folder, output, &output_send, &output_is_over);
                     (String::new(), Some(tests))
                 } else {
                     (pass_on(output, &output_send, &output_is_over), None)
@@ -87,7 +88,7 @@ impl TestRun {
                 .then(|| reader.join().ok())
                 .flatten()
                 .unwrap_or_default();
-            // After a stop, nobody knows what the others would have told.
+            // The window also ignores late news, but Stop must not report unfinished targets as uncounted.
             if let Some(tests) = tests.filter(|_| exit.is_some()) {
                 tell_the_end(tests.finish(exit), &send);
             }
@@ -189,13 +190,19 @@ fn follow(mut report: TestReport, send: &SyncSender<ToUi>, end: &Receiver<()>) {
 
 /// Passes on what Cargo prints, and what became of the tests of each program as soon as it has ended. How many there are to come is not
 /// known before.
-fn read_cargo(output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> cargo_tests::CargoTests {
+fn read_cargo(
+    folder: &Path,
+    output: impl Read,
+    send: &SyncSender<ToUi>,
+    is_over: &AtomicBool,
+) -> cargo_tests::CargoTests {
     let forward = |event| {
         if !is_over.load(SeqCst) {
             tell(send, event);
         }
     };
     cargo_tests::read(
+        Some(folder),
         BufReader::new(output),
         |line| forward(Event::Output { text: line.into() }),
         |results| {
