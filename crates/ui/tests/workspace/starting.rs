@@ -2,7 +2,7 @@
 
 use crate::fake::{FOLDER, Fake, path};
 use crate::screen::{Screen, empty_folder};
-use protocol::{DebugRequest, Event, Failure, Launch, Response};
+use protocol::{DebugRequest, Event, Failure, Launch, Response, TestRunner};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -181,6 +181,9 @@ fn a_program_that_is_older_than_its_source_starts_only_if_the_user_wants_it() {
     screen.click("button:Cancel");
     assert_eq!(fake.debugging(), []);
     assert!(screen.sees("program is:Not started"));
+    screen.press("shift-f10").click("button:Rust: cargo test");
+    assert_eq!(fake.debugging(), [DebugRequest::RunTests(TestRunner::Cargo)], "tests do not need the program");
+    fake.answer_debugging(Err(Failure::Failed("no".into())), &mut screen);
     screen.press(START);
     assert!(screen.sees(question));
     screen.click("button:Start anyway");
@@ -873,7 +876,7 @@ fn without_a_backend_nothing_starts() {
     fake.end(&mut screen);
     screen.type_text("x").press(START);
     assert!(screen.sees("notice:main.py was not started: the backend ended"));
-    assert!(screen.sees("program is:") && !screen.sees("lower panel"));
+    assert!(screen.sees("program is:Not started") && !screen.sees("lower panel"));
     fake.state().cannot_start = false;
     screen.click("button:Restart");
     fake.work(&mut screen);

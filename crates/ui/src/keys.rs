@@ -35,7 +35,7 @@ pub(crate) const QUESTION: &str = "Question";
 actions!(editor, [Enter, Tab, Undo, Redo, SelectAll, Copy, Cut, Paste, AddCaretAbove, AddCaretBelow, KeepOneCaret]);
 actions!(editor, [Duplicate, DeleteLines, MoveLinesUp, MoveLinesDown, CommentLines, StartLineBelow, Unindent]);
 actions!(editor, [AddOccurrence, DropOccurrence, ExtendSelection, ShrinkSelection]);
-actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, DebugPanel]);
+actions!(debugger, [ToggleBreakpoint, StartDebugging, StopDebugging, RunAllTests, DebugPanel]);
 actions!(debugger, [Resume, StepOver, StepInto, StepOut]);
 actions!(language, [Complete, GoToDefinition, GoBack, Rename, Reformat]);
 actions!(panel, [SelectAbove, SelectBelow, OpenSelected, LeavePanel, HidePanel]);
@@ -306,6 +306,7 @@ fn bind_workspace_keys(cx: &mut App) {
         bind_in(WORKSPACE, "f3", NextMatch, cx);
         bind_in(WORKSPACE, "shift-f3", PreviousMatch, cx);
     }
+    bind_in(WORKSPACE, "shift-f10", RunAllTests, cx);
     bind_in(WORKSPACE, "secondary-f2", StopDebugging, cx);
     if !cx.platform_info().is_mac() {
         // KDE keeps Ctrl+F2 for itself.

@@ -291,7 +291,7 @@ impl Workspace {
     pub(crate) fn ask_for_trust(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let question = "Do you trust this folder?";
         let detail = format!(
-            "If you do, language servers, Git and debuggers can run code from it. \
+            "If you do, language servers, Git, debuggers and tests can run code from it. \
             Otherwise they stay off, and you can still read, edit and save files.\n\n{}",
             self.tree.root
         );

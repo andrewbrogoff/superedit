@@ -43,6 +43,7 @@ mod speed;
 mod starting;
 mod state_files;
 mod status;
+mod test_run;
 mod themes;
 mod title_bar;
 mod tools;

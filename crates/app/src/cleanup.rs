@@ -5,8 +5,9 @@
 //! (`connection.rs`), and the backend, as its last act, if the interface did.
 //!
 //! On Linux and macOS programs form groups, and a whole group can be killed at once. A program belongs to the group of the one that
-//! started it, unless it leaves. So these groups hold everything: the backend's own, that of the debugged program, and that of Git with
-//! its hooks while it makes a commit. debugpy and lldb-dap give the debugged program a group of its own, and js-debug shares one with it.
+//! started it, unless it leaves. So these groups hold everything: the backend's own, that of the debugged program or of the tests, and
+//! that of Git with its hooks while it makes a commit. debugpy and lldb-dap give the debugged program a group of its own, and js-debug
+//! shares one with it.
 //! These can escape there:
 //!
 //! - a program in yet another group, if the tool that started it had to be killed. rust-analyzer does this with Cargo, but
@@ -16,7 +17,8 @@
 //!   stranger;
 //! - in the same way, the debugged program or the commit of a backend that someone started by hand, because that has no session of its
 //!   own;
-//! - what a debugged program or a hook has started, if the program or the commit ends by itself. That is as in a terminal;
+//! - what a debugged program or a hook has started, if the program or the commit ends by itself. That is as in a terminal. What tests
+//!   leave behind is ended with them;
 //! - a debugged program whose start the interface has not heard of when the backend dies, if its debugger had to be killed. For
 //!   JavaScript that is only the moment in which js-debug itself starts. A hook can escape in the moment in which its commit starts;
 //! - a tool that does not end when asked, if both our processes are killed within the same two seconds. If the user closes the
@@ -58,7 +60,7 @@ pub(crate) struct Groups(Arc<Mutex<Running>>);
 
 #[derive(Default)]
 struct Running {
-    /// That of the program that is being debugged. The news of its end does not name it.
+    /// That of the program that is being debugged, or of the tests. The news of its end does not name it.
     debugged: Option<u32>,
     others: HashSet<u32>,
 }

@@ -69,6 +69,11 @@ impl Tree {
         matches!(self.open.get(&self.root), Some(Some(_)))
     }
 
+    /// The names of what is directly in the open folder, as far as that is known.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.open.get(&self.root).into_iter().flatten().flatten().map(|entry| entry.name.as_str())
+    }
+
     fn arrange(&mut self) {
         self.rows.clear();
         self.add_rows(&self.root.clone(), 0);

@@ -11,6 +11,7 @@ mod fake_debugger;
 mod fake_server;
 mod git;
 mod support;
+mod test_run;
 mod together;
 
 use protocol::{DebugRequest, Event, Failure, GitRequest, LanguageAsk, Place, Request, Response, ToBackend, frame};
@@ -52,6 +53,7 @@ fn run_tests() {
         ("another_folder_or_less_trust_waits_for_no_stuck_tool", together::other_folder),
     ];
     tests.extend(git::TESTS);
+    tests.extend(test_run::TESTS);
     if cfg!(unix) {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
     }

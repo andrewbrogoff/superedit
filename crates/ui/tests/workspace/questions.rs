@@ -17,7 +17,7 @@ fn is_trusted(fake: &Fake) -> bool {
     state.received.iter().rev().find_map(trust).unwrap()
 }
 
-const NOT_TRUSTED: &str = "notice:Language servers, Git and debuggers are off until you trust this folder.";
+const NOT_TRUSTED: &str = "notice:Language servers, Git, debuggers and tests are off until you trust this folder.";
 
 #[test]
 fn a_folder_is_asked_about_once() {

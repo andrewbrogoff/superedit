@@ -1,7 +1,7 @@
 //! Knows the tools of a project: for now which Python runs its files, and what other programs must be told to use the same one.
 //!
-//! Language servers and the debugger all ask here, each time just before they start something, so they agree with each other, and a
-//! new environment counts from the next start on. No answer is kept, because finding it takes only a few looks at the disk.
+//! Language servers, the debugger and the tests all ask here, each time just before they start something, so they agree with each other,
+//! and a new environment counts from the next start on. No answer is kept, because finding it takes only a few looks at the disk.
 //! Nobody may ask before the user trusts the folder. See `Dispatcher` in `lib.rs`.
 
 use crate::files::read_start;
@@ -21,6 +21,10 @@ pub struct Environment {
     /// The real folders of its libraries, without links. ty looks for them only when it starts, and a link can lead elsewhere later.
     libraries: BTreeSet<PathBuf>,
 }
+
+/// The name of the user's own Python. On Windows, `python3` can be a program that only opens the shop. Elsewhere, `python` can be missing or
+/// very old.
+pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 /// The environment for the language server with this name.
 ///

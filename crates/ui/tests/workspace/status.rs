@@ -286,7 +286,7 @@ fn a_question_fits_into_the_smallest_window() {
         screen.cx.simulate_resize(ui::LEAST_SIZE);
         parts(&mut screen, &["words", "question:Do you trust this folder?", "button:Do not trust", "button:Trust"]);
         let detail = format!(
-            "detail:If you do, language servers, Git and debuggers can run code from it. \
+            "detail:If you do, language servers, Git, debuggers and tests can run code from it. \
             Otherwise they stay off, and you can still read, edit and save files.\n\n{folder}"
         );
         let detail = screen.cx.debug_bounds(detail.leak()).expect("the full path is there");
