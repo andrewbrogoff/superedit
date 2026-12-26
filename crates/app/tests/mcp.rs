@@ -1,5 +1,8 @@
 //! Talks to `superedit mcp` as the program of an AI agent does: with the real program, through its standard input and output.
 
+#[path = "mcp/problems.rs"]
+mod problems;
+
 #[path = "../../ui/tests/workspace/screen.rs"]
 #[allow(dead_code, reason = "the tests of `ui` need more of it")]
 mod screen;
@@ -50,18 +53,19 @@ impl Project {
         let no_backend = || Err(io::Error::other("not needed"));
         let mut screen = Screen::open(no_backend, &self.state(), self.folder.to_str().unwrap());
         screen.click("button:Trust");
-        screen.kill();
-        // The window does not wait for a slow disk for ever, but the answer is written all the same.
+        // Let the window handle the answer before closing it, even if the disk is busy.
         let start = Instant::now();
-        while !self.answers().exists() {
+        while !ui::is_trusted(&self.state(), &self.folder) {
+            screen.wait(0);
             assert!(start.elapsed() < LIMIT, "the answer was not written");
             thread::sleep(Duration::from_millis(10));
         }
+        screen.kill();
     }
 
     fn superedit(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_superedit"));
-        for variable in ["HOME", "XDG_STATE_HOME", "LOCALAPPDATA"] {
+        for variable in ["HOME", "USERPROFILE", "XDG_STATE_HOME", "LOCALAPPDATA"] {
             command.env(variable, &self.home);
         }
         command.arg("mcp").current_dir(&self.folder);
@@ -106,7 +110,6 @@ impl Agent {
         self.send(json!({ "jsonrpc": "2.0", "id": id.into(), "method": "tools/call", "params": params }));
     }
 
-    #[cfg(unix)]
     fn cancel(&mut self, id: impl Into<Value>) {
         let params = json!({ "requestId": id.into(), "reason": "not needed any more" });
         self.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params }));
@@ -176,7 +179,9 @@ fn an_agent_hears_its_folder_only_while_the_user_trusts_it() {
     agent.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
 
     let tools = agent.ask("tools/list", json!({}))["tools"].take();
-    assert_eq!(tools.as_array().unwrap().len(), 1);
+    assert_eq!(tools.as_array().unwrap().len(), 2);
+    assert_eq!(tools[1]["name"], "problems");
+    assert_eq!(tools[1]["inputSchema"]["required"], json!(["file"]));
     assert_eq!((&tools[0]["name"], &tools[0]["inputSchema"]["type"]), (&json!("folder"), &json!("object")));
 
     let folder = project.folder.to_str().unwrap();
@@ -218,6 +223,10 @@ fn the_folder_can_be_an_argument() {
     fs::write(&project.folder, "a file").unwrap();
     agent.call("file");
     assert_eq!(agent.next(), tool_answer("file", NOT_TRUSTED, true));
+    fs::remove_file(&project.folder).unwrap();
+    fs::create_dir(&project.folder).unwrap();
+    agent.call("replaced");
+    assert_eq!(agent.next(), tool_answer("replaced", NOT_TRUSTED, true));
     assert!(agent.end().is_empty());
 }
 
@@ -343,6 +352,11 @@ fn what_makes_no_sense_is_refused_and_the_next_message_still_works() {
     refuses(r#"{"id":[1],"method":"ping"}"#, -32600, None);
     refuses(r#"{"id":18446744073709551616,"method":"ping"}"#, -32600, None);
     refuses(&filled(limit), -32600, None);
+    refuses(&json!({"id":"a".repeat(4097),"method":"ping"}).to_string(), -32600, None);
+    for arguments in [json!({}), json!({"file":"a.py","folder":"other"}), json!({"file":4})] {
+        let params = json!({"name":"problems","arguments":arguments});
+        refuses(&json!({"id":1,"method":"tools/call","params":params}).to_string(), -32602, Some(json!(1)));
+    }
     refuses(&filled(3 * limit), -32600, None);
     // Newer agents ask this first. The refusal tells them which version of the protocol to use.
     refuses(r#"{"id":1,"method":"server/discover"}"#, -32601, Some(json!(1)));

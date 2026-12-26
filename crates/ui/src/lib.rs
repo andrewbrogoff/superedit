@@ -72,6 +72,7 @@ mod wrap;
 
 pub use document::{Document, Store};
 pub use editor::Editor;
+pub use environments::chosen_environments;
 pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;

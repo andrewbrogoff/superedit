@@ -66,18 +66,23 @@ fn keep(state_dir: &Path, folder: String, language: &str, choice: Option<String>
     })
 }
 
+/// The choices for this folder, shared by the window and agents.
+pub fn chosen_environments(state_dir: &Path, folder: &str) -> io::Result<BTreeMap<String, String>> {
+    Ok(state_file::read::<Kept>(state_dir, FILE)?.remove(folder).unwrap_or_default())
+}
+
 /// Knowing the tools.
 impl Workspace {
     /// Takes over what the user chose for the folder that is being opened.
     pub(crate) fn recall_environments(&mut self, cx: &mut Context<Self>) {
-        let kept = state_file::read::<Kept>(&self.state_dir, FILE);
+        let kept = chosen_environments(&self.state_dir, &self.tree.root);
         if let Err(error) = &kept {
             // The next choice writes a damaged file anew, so this is the word about that.
             let file = self.state_dir.join(FILE);
             let found = "Until you choose again, the tools of each folder are found automatically";
             self.tell(format!("{} cannot be used: {error}. {found}", file.display()), cx);
         }
-        let chosen = kept.unwrap_or_default().remove(&self.tree.root).unwrap_or_default();
+        let chosen = kept.unwrap_or_default();
         self.environments = Environments { chosen, ..Environments::default() };
     }
 

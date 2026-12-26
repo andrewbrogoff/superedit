@@ -64,6 +64,7 @@ pub(crate) enum Input {
 /// Everything the session knows. Files are named by their address, in our own spelling.
 pub(crate) struct Session {
     server: Server,
+    agent: bool,
     /// The open folder, with links resolved.
     root: PathBuf,
     send: SyncSender<ToUi>,
@@ -176,9 +177,11 @@ impl Session {
         process: Process,
         send: SyncSender<ToUi>,
         inputs: Receiver<Input>,
+        agent: bool,
     ) -> Self {
         Self {
             server,
+            agent,
             root,
             send,
             inputs,
@@ -268,6 +271,26 @@ impl Session {
 /// Calls from the backend.
 impl Session {
     fn sync(&mut self, snapshot: Snapshot) {
+        // An agent retries while a server loads. Reuse the pending check only if no files changed since.
+        if self.agent
+            && let Some(address) = address::from_path(&snapshot.path, HERE)
+            && let Some(document) = self.documents.get_mut(&address)
+        {
+            if self.edited == self.clock && document.text == snapshot.text {
+                document.version = snapshot.version;
+                if document.reported.is_some() {
+                    document.reported = Some(snapshot.version);
+                    self.change_problems(&address, |_| {});
+                } else if document.checked {
+                    // A push without a version may have arrived between calls. The server need not send it again.
+                    self.unchecked(&address);
+                } else if self.reports_when_asked && !document.asked {
+                    self.ask_for_problems(address);
+                }
+                return;
+            }
+            self.close(&snapshot.path);
+        }
         let Some(address) = self.note_change(&snapshot.path) else { return };
         self.edited = self.clock; // Also for a new document: its first text can have changes that were not saved.
         self.texts += 1;
@@ -366,7 +389,10 @@ impl Session {
                 }
                 !is_over
             });
-            if Path::new(path).exists() {
+            if self.agent {
+                // A later check of this path gets its own pushes, even when the file has not changed.
+                self.problems.remove(&address);
+            } else if Path::new(path).exists() {
                 self.change_problems(&address, |problems| problems.asked.clear());
             } else {
                 self.forget_problems(&address);
@@ -471,12 +497,12 @@ impl Session {
     }
 
     fn notice(&mut self, method: &str, params: Value) -> Result<(), serde_json::Error> {
-        let was_loading = self.loading.is_going_on();
+        let was_loading = self.loading();
         self.loading.hear(self.server, method, &params)?;
         if self.loading.must_start_again() {
             self.load_again();
         }
-        if self.loading.is_going_on() != was_loading {
+        if self.loading() != was_loading {
             self.show_loading();
             // What the server said before it had loaded the project was not worth much.
             if self.loading.is_going_on() {
@@ -490,6 +516,17 @@ impl Session {
             // Our own spelling of the address.
             let address = address::to_path(&published.uri, HERE).and_then(|path| address::from_path(&path, HERE));
             if let Some(address) = address {
+                if self.agent {
+                    let Some(document) = self.documents.get_mut(&address) else { return Ok(()) };
+                    // A build may finish long after its text has changed. Only join pushes for this exact version.
+                    if published.version != Some(document.number) {
+                        if !self.reports_when_asked && published.version.is_none() {
+                            document.checked = true;
+                            self.unchecked(&address);
+                        }
+                        return Ok(());
+                    }
+                }
                 let found = answer::problems(published.diagnostics, self.server.name())?;
                 if !self.reports_when_asked
                     && let Some(document) = self.documents.get_mut(&address)
@@ -508,7 +545,7 @@ impl Session {
                     return Ok(());
                 }
                 // A server that is asked sends only what an outside tool found in the saved text.
-                let is_about_saved_text = self.reports_when_asked && !found.is_empty();
+                let is_about_saved_text = !self.agent && self.reports_when_asked && !found.is_empty();
                 let saved_text = is_about_saved_text.then(|| saved_text(&address)).flatten();
                 self.change_problems(&address, |problems| (problems.sent, problems.saved_text) = (found, saved_text));
             }
@@ -567,8 +604,14 @@ impl Session {
         self.show_loading();
     }
 
+    fn loading(&self) -> bool {
+        // rust-analyzer can answer with an empty list before its first report about loading.
+        self.loading.is_going_on()
+            || self.agent && self.server == Server::RustAnalyzer && self.loading.finished.is_none()
+    }
+
     fn show_loading(&self) {
-        self.show_state(if self.loading.is_going_on() { ToolState::Starting } else { ToolState::Ready });
+        self.show_state(if self.loading() { ToolState::Starting } else { ToolState::Ready });
     }
 }
 
@@ -810,6 +853,9 @@ impl Session {
             self.refuse(question.id);
         }
         self.clear_problems();
+        if self.agent {
+            reason.push_str("\nAsk again.");
+        }
         self.show_state(ToolState::Stopped { last_error: reason });
     }
 
@@ -843,6 +889,7 @@ impl Session {
 
     /// Takes in the answer to [`Self::ask_for_problems`]. There is none if the server could not make a report.
     fn problems_answered(&mut self, address: String, answer: Option<Value>) -> serde_json::Result<()> {
+        let loading = self.loading();
         let Some(document) = self.documents.get_mut(&address) else { return Ok(()) };
         document.asked = false;
         let ask_again = document.ask_again;
@@ -850,15 +897,25 @@ impl Session {
             let report: DiagnosticReport = serde_json::from_value(answer)?;
             let found = answer::problems(report.items, self.server.name())?;
             // Otherwise this is about an older text, or not about the whole project.
-            if !ask_again && !self.loading.is_going_on() {
+            if !ask_again && !loading {
                 document.reported = Some(document.version);
             }
             self.change_problems(&address, |problems| problems.asked = found);
+        } else if self.agent && !ask_again && !loading {
+            self.unchecked(&address);
         }
         if ask_again {
             self.ask_for_problems(address);
         }
         Ok(())
+    }
+
+    fn unchecked(&self, address: &str) {
+        let document = &self.documents[address];
+        let tool = self.server.name().into();
+        let (path, version) = (document.path.clone(), document.version);
+        let items = self.problems.get(address).map(|problems| problems.sent.clone()).unwrap_or_default();
+        self.tell(ToUi::Event(Event::Unchecked { tool, path, version, items }));
     }
 
     /// Shows what a server that is not asked has said last, if it was about a text that is the same as the newest one.
@@ -952,6 +1009,7 @@ impl Session {
             Purpose::Prepare(question) => Some(question.deadline()),
             // It may have been asked before. The others have waited for the project first.
             Purpose::Answer(question) if !question.waits_for_project(self.server) => Some(question.deadline()),
+            Purpose::Initialize if self.agent => None,
             Purpose::Problems(_) => None,
             _ => Some(Instant::now() + PATIENCE),
         };

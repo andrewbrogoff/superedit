@@ -12,6 +12,10 @@ fuzz_target!(|bytes: &[u8]| {
         if protocol::windows_name(name) {
             assert!(!name.contains([':', '/', '\\', '\0']));
         }
+        if protocol::source_path(name.as_ref()) {
+            assert!(!name.contains([':', '\0', '\\']));
+            assert!(!name.split('/').any(|part| part == ".." || part.eq_ignore_ascii_case(".git")));
+        }
         let root = std::path::Path::new("/project");
         let path = root.join(name);
         if let Ok(relative) = protocol::tree_path(root, &path) {

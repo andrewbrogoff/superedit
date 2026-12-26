@@ -575,6 +575,7 @@ dependencies = [
  "serde_json",
  "text",
  "win32job",
+ "winapi-util",
  "winsafe",
 ]
 
@@ -5410,6 +5411,7 @@ dependencies = [
  "process-wrap",
  "protocol",
  "rustix",
+ "same-file",
  "serde",
  "serde_json",
  "text",

@@ -113,6 +113,18 @@ pub enum Request {
         /// recorded, which is for windows only: a backend that works for an AI agent must not do it.
         history: Option<String>,
     },
+    /// Open a trusted folder for an agent. No history and no guesses about which text a report belongs to.
+    OpenAgentFolder {
+        /// The real folder.
+        path: String,
+        /// The same choices as in the window.
+        chosen: Vec<(String, String)>,
+    },
+    /// Read a saved source for an agent, after checking the path and the working copy.
+    ReadSource {
+        /// The full path.
+        path: String,
+    },
     /// Create a file or folder and missing folders above it. Never replace anything.
     Create {
         /// The new path.
@@ -367,6 +379,17 @@ pub enum Event {
         /// if the file is not open.
         version: Option<u64>,
         /// The problems.
+        items: Vec<Diagnostic>,
+    },
+    /// A server could not finish checking this document for an agent.
+    Unchecked {
+        /// Which server.
+        tool: String,
+        /// The open document.
+        path: String,
+        /// Which snapshot was waiting.
+        version: u64,
+        /// Problems already published for this version before the request failed.
         items: Vec<Diagnostic>,
     },
     /// An outside tool started, stopped or could not be found. This also comes after each recording of the `local history`: `Ready` if it
