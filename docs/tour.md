@@ -227,6 +227,22 @@ Going to a definition, in [`definition`](../crates/ui/src/definition.rs), asks i
 calls `open_file`, which also opens a file without a tab. The place then waits in `wanted`, as "Opening a file" says. If there are several, the
 small window lists them. Each edit moves the places on the way back along with their text, in `keep_way_back`.
 
+## Going to a file
+
+1. When a folder is opened, and each time the box opens, `list_files` in [`go_to`](../crates/ui/src/go_to.rs) asks the backend for all files.
+   [`walk`](../crates/backend/src/walk.rs) finds them on a thread of its own, so a save never waits for it. It sends them in `Paths` events of at most 256 KiB,
+   because all of them can be too large for one message, and other answers get their turn in between. A new request ends the walk before.
+2. `files_came` collects the parts. The old list serves until `files_are_complete` puts the new one in its place.
+   If the box was opened while the first list was still coming, that asks once more, because a file made meanwhile can be missing.
+3. The box is a [`Picker`](../crates/ui/src/picker.rs): a field, a list and a line of news. It knows nothing about files, and reports what the user does as `Picked`.
+   Going to a line uses the same box without a list.
+4. With each letter, `search_files` has [`best`](../crates/ui/src/fit.rs) find the files that fit, on another thread. A newer search ends the one before.
+   Without a letter, the list has the files that were in front lately, which `note_front` collects before each drawing.
+   If a place such as `:12:5` is typed too, there can be words before the path. `typed_paths` gives `best` all the ends that can be the path.
+5. Enter calls `take_picked`, which notes the way back and calls `open_file`. If the search is still running or the first list is not there yet, the
+   `Picker` remembers the Enter, and `show` says when the file is known. A line that the user chose meanwhile stays chosen, or none is if it is gone.
+   After a click elsewhere, `close_old_picker` closes the box before the next drawing.
+
 ## Renaming something
 
 1. Shift+F6 calls `start_rename` in [`rename`](../crates/ui/src/rename.rs). The box is a second [`Editor`](../crates/ui/src/editor.rs), whose `Document` is a field:
@@ -403,7 +419,8 @@ The project's own repository is only asked which files there are.
 1. The interface sends `Launch` with the program and its breakpoints. The debugger's thread in the backend runs
    [`debug`](../crates/backend/src/debug.rs). `find_adapter` sees by the ending of the name which debug adapter is needed. That is a separate
    program that does the real debugging: debugpy for Python, js-debug for JavaScript, lldb-dap for the rest. If it is not there, the answer
-   says how to get it. A Python program has its libraries in an environment, mostly its project's `.venv`, and `find_python` finds the Python in there.
+   says how to get it. A Python program has its libraries in an environment, mostly the `.venv` of the open folder, and `python` in
+   [`environment`](../crates/backend/src/environment.rs) finds that, or says that it is broken. ty asks there too.
    If another program is being debugged, the answer is a refusal.
 2. [`Session::launch`](../crates/dap/src/session.rs) starts a thread that owns everything about this program, and returns at once. So `Stop`, or
    another folder, can end a slow start. [`Process`](../crates/dap/src/adapter.rs) starts the adapter and connects to it.
@@ -564,6 +581,7 @@ As an example, someone renames a function in a Rust file.
 
 The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
+So is ty if another Python environment belongs to the folder now. While one is being made or deleted, it is broken for a moment, so `handle` waits with that for the next change, text or question.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
 It also hears which version of the text the server has reported on, even if there is no problem.
