@@ -368,10 +368,11 @@ impl Editor {
         let known = self.highlighter.as_ref();
         let pair = known.and_then(|known| known.brackets_at(&self.document, self.lead().head));
         for bracket in pair.into_iter().flatten() {
-            if let Some((start, end)) = self.screen.place_of(bracket).zip(self.screen.place_of(bracket + 1)) {
-                let bounds = Bounds::new(start, size(end.x - start.x, self.screen.line_height));
-                window.paint_quad(outline(bounds, rgb(theme.line_number), BorderStyle::Solid));
-            }
+            let Some(row) = self.screen.rows.iter().find(|row| row.has(bracket)) else { continue };
+            let [left, right] = [bracket, bracket + 1].map(|place| row.line.x(place - row.start));
+            let origin = point(self.screen.text_left() + left, row.top);
+            let bounds = Bounds::new(origin, size(right - left, self.screen.line_height));
+            window.paint_quad(outline(bounds, rgb(theme.line_number), BorderStyle::Solid));
         }
     }
 
