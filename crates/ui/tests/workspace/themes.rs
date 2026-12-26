@@ -125,6 +125,11 @@ impl Window {
         }
     }
 
+    /// Moves the window to a screen that has this many pixels for each of ours.
+    pub fn set_scale(&mut self, factor: f32) {
+        self.studio.cx.simulate_window_scale_factor_change(self.handle, factor);
+    }
+
     /// Answers the question.
     pub fn trust(&mut self) {
         self.press("tab enter");

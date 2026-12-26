@@ -308,7 +308,7 @@ fn paint_lines([up, down, left, right]: [u16; 4], dashes: u8, cell: Bounds<Pixel
         [(Axis::Horizontal, [left, right], [up, down]), (Axis::Vertical, [up, down], [left, right])]
     {
         let [start, centre, end] = [cell.origin, middle.origin, cell.bottom_right()].map(|place| place.along(axis));
-        let mut paint = |from: Pixels, to: Pixels, edges: [f32; 2]| {
+        let paint = |from: Pixels, to: Pixels, edges: [f32; 2], window: &mut Window| {
             let [near, far] = edges.map(|edge| on_screen(middle.origin.along(axis.invert()) + thick * edge, window));
             let corner = |along, across| point(across, across).apply_along(axis, |_| along);
             window.paint_quad(fill(Bounds::from_corners(corner(from, near), corner(to, far)), rgb(colour)));
@@ -316,7 +316,7 @@ fn paint_lines([up, down, left, right]: [u16; 4], dashes: u8, cell: Bounds<Pixel
         if dashes > 1 {
             let at = |dash: u8, part: f32| start + (end - start) * ((f32::from(dash) + part) / f32::from(dashes));
             for edges in edges(sides[0]) {
-                (0..dashes).for_each(|dash| paint(at(dash, 0.2), at(dash, 0.8), *edges));
+                (0..dashes).for_each(|dash| paint(at(dash, 0.2), at(dash, 0.8), *edges, window));
             }
             continue;
         }
@@ -324,8 +324,8 @@ fn paint_lines([up, down, left, right]: [u16; 4], dashes: u8, cell: Bounds<Pixel
             for (number, edges) in edges(line).iter().enumerate() {
                 let inner = end_of(line == DOUBLE, [beside[number], beside[1 - number]], sides[1 - side] > 0);
                 match side {
-                    0 => paint(start, centre + thick * (1.0 - inner), *edges),
-                    _ => paint(centre + thick * inner, end, *edges),
+                    0 => paint(start, on_screen(centre + thick * (1.0 - inner), window), *edges, window),
+                    _ => paint(on_screen(centre + thick * inner, window), end, *edges, window),
                 }
             }
         }
