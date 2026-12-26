@@ -71,6 +71,8 @@ pub struct State {
     pub history_waits: bool,
     /// How much room the local history says it takes.
     pub history_bytes: u64,
+    /// The paths of the files that a link leads to by now.
+    pub links: BTreeSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -499,7 +501,9 @@ impl State {
         match self.disk.get(path) {
             Some(text) if is_large(text) => Ok(Response::Start { text: LARGE.into(), stamp: stamp(text) }),
             Some(text) if text == NOT_TEXT => Err(Failure::Unsupported("only text can be opened".into())),
-            Some(text) => Ok(Response::File { text: text.clone(), stamp: stamp(text), through_link: false }),
+            Some(text) => {
+                Ok(Response::File { text: text.clone(), stamp: stamp(text), through_link: self.links.contains(path) })
+            }
             None => Err(Failure::Failed(format!("{path}: no such file"))),
         }
     }

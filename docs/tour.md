@@ -459,7 +459,8 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
 3. "Put back" and "Put back all" reach `wished_of_earlier`, which makes the edits that came with the comparison. The document is edited as by typing.
    Ctrl+S in the tab saves the document. If the version is no longer kept when it is read, the tab says so, and the list is asked for again.
    When the file of the document was read again, `file_of_earlier_was_read` closes the tab if the text can only be read by now. It also
-   asks the backend whether the file still has versions to compare, and closes the tab if not: the file, or a folder above it, is a link by now.
+   closes it if the backend has read the file through a link, as `File` says: the file, or a folder between the open folder and it, is
+   a link by now, so the text is that of another file.
 
 ## Debugging a program
 

@@ -75,8 +75,8 @@ pub(crate) struct Earlier {
     text: Option<Result<Arc<str>, String>>,
     /// The version of the document that the view compares it with, and for each change the edit that puts it back.
     shown: Option<(u64, Vec<Edit>)>,
-    /// Reads it, and later asks whether its file still has versions to compare. It ends with the view.
-    asking: Task<()>,
+    /// Reads it. It ends with the view.
+    _reading: Task<()>,
     /// Compares it with the newest text.
     comparing: Task<()>,
 }
@@ -302,7 +302,7 @@ impl Workspace {
                 let answer = ask(&workspace, request, cx).await;
                 let _ = workspace.update(cx, |workspace, cx| workspace.version_was_read(answer, cx));
             });
-            let earlier = Earlier { at, text: None, shown: None, asking: reading, comparing: Task::ready(()) };
+            let earlier = Earlier { at, text: None, shown: None, _reading: reading, comparing: Task::ready(()) };
             self.replace_difference(path, Source::History(earlier), "Reading the earlier version…", window, cx);
         }
         self.activate(self.editors.len(), window, cx);
@@ -345,28 +345,19 @@ impl Workspace {
 
     /// Must be called when the file of a document was read. A view that compares its text with an earlier version goes if nothing
     /// can be put back into the text, because it can only be read, as the view that compares it with the file does. It also goes
-    /// if the file is a link by now, or is behind one: then a save would write the earlier text into another file.
+    /// if the file was read through a link: then it is another file by now, which has no earlier versions.
     pub(crate) fn file_of_earlier_was_read(
         &mut self,
         editor: &Entity<Editor>,
+        through_link: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let document = &editor.read(cx).document;
-        let Some(Difference { path, source: Source::History(earlier), .. }) = &mut self.difference else { return };
-        if document.path() != Some(path) {
-            return;
+        let Some(Difference { path, source: Source::History(_), .. }) = &self.difference else { return };
+        if document.path() == Some(path) && (through_link || document.read_only().is_some()) {
+            self.close_difference(window, cx);
         }
-        if document.read_only().is_some() {
-            return self.close_difference(window, cx);
-        }
-        // Only the backend sees a link. An empty text is enough to ask, and the answer is a list unless nothing can be compared.
-        let request = HistoryRequest::Versions { path: path.clone(), text: Some(String::new()) };
-        earlier.asking = cx.spawn_in(window, async move |workspace, cx| {
-            if let Err(Failure::Unsupported(_)) = ask(&workspace, request, cx).await {
-                let _ = workspace.update_in(cx, |workspace, window, cx| workspace.close_difference(window, cx));
-            }
-        });
     }
 
     /// Does what the user wants in the view. "Put back" edits the text, for one change or for all, and nothing writes the file.

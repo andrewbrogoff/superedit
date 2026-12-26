@@ -443,9 +443,10 @@ fn the_list_follows_the_file_in_front_and_shows_nothing_of_another() {
     sees_none(&mut screen, &[NONE_OF_B]);
 }
 
-/// With "Put back all" and a save, the earlier text would go into the file behind the link.
+/// With "Put back all" and a save, the earlier text would go into the file behind the link. The backend says that it is one when it
+/// reads the file, so nobody waits for the local history, which may be busy for long.
 #[test]
-fn the_comparison_goes_when_its_file_becomes_a_link() {
+fn the_comparison_goes_at_once_when_its_file_is_read_through_a_link() {
     let (fake, mut screen) = open(&KEPT);
     screen.press("down enter");
     fake.work(&mut screen);
@@ -456,13 +457,31 @@ fn the_comparison_goes_when_its_file_becomes_a_link() {
     // The panel need not be there.
     screen.press("alt-9 alt-9");
     sees_none(&mut screen, &["history"]);
-    let link = "This is a link to actual.rs. Open that file to see its earlier versions.";
-    fake.state().history_says.push_back(Err(Failure::Unsupported(link.into())));
+    let before = asked(&fake, &HistoryRequest::Versions { path: String::new(), text: None });
+    fake.state().history_waits = true;
+    fake.state().links.insert(path("a.rs"));
     fake.write("a.rs", Some("the text of actual.rs"));
     fake.work(&mut screen);
     sees(&mut screen, &["front:a.rs"]);
     sees_none(&mut screen, &["behind:a.rs (earlier)", "differences"]);
+    assert_eq!(questions(&fake), before, "the local history is asked nothing about it");
     screen.check_keyboard();
+}
+
+/// The question for its text is not given up for another one.
+#[test]
+fn a_version_is_read_even_if_its_file_changes_before_the_answer() {
+    let (fake, mut screen) = open(&KEPT);
+    fake.state().history_waits = true;
+    screen.press("down enter");
+    fake.work(&mut screen);
+    sees(&mut screen, &["instead:Reading the earlier version…"]);
+    fake.write("a.rs", Some("by another program"));
+    fake.work(&mut screen);
+    fake.state().history_waits = false;
+    fake.work(&mut screen);
+    sees(&mut screen, &["front:a.rs (earlier)", "keyboard:Change 1 of 1, line 1"]);
+    sees_none(&mut screen, &["instead:Reading the earlier version…"]);
 }
 
 /// Nobody asks while the panel is hidden.
