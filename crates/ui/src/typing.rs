@@ -206,13 +206,17 @@ impl Highlighter {
         if typed == 0 && in_line > 0 {
             opened.truncate(in_line);
         }
-        // What is too far away to be searched for, the tree can know.
         let needed = opened.len() + typed;
         if needed <= closing.len() {
+            if typed == 0 {
+                return Partner::There; // Whose it is does not matter for a step over it.
+            }
+            // What is too far away to be searched for, the tree can know, if there is one.
             let is_free =
                 |place: &&usize| self.pair_around(**place, pair).is_none_or(|[one, _]| one.start_byte() >= near.start);
-            let is_there =
-                has_start || near.start == 0 || closing.iter().filter(is_free).take(needed).count() == needed;
+            let is_there = has_start
+                || near.start == 0
+                || self.tree.is_some() && closing.iter().filter(is_free).take(needed).count() == needed;
             return if is_there { Partner::There } else { Partner::Unknown };
         }
         let is_closed =
