@@ -563,9 +563,17 @@ As an example, someone renames a function in a Rust file.
    If the server could not see the whole project, a warning says so. The note that other parts of the open folder may have been missed
    comes only the first time.
 
+Before starting a server, [`environment`](../crates/backend/src/environment.rs) checks the tools in the open folder.
+For [Rust](../crates/backend/src/environment/rust.rs) it asks rustup which toolchain is active there. The server and the Cargo it runs
+get that choice in `RUSTUP_TOOLCHAIN`, with automatic installation turned off. Without rustup, a project that asks for a particular
+toolchain gets an explanation. For [Zig](../crates/backend/src/environment/zig.rs) it compares the releases of Zig and ZLS and checks
+the minimum in `build.zig.zon`. An incompatible version gets a notice of its own, so ZLS can go on answering questions.
+Each check gets three seconds and stops if the folder changes or loses trust.
+
 The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
-So is ty if another Python environment belongs to the folder now. While one is being made or deleted, it is broken for a moment, so `handle` waits with that for the next change, text or question.
+A change to `rust-toolchain` or `rust-toolchain.toml` in the open folder restarts rust-analyzer, and one to `build.zig.zon` restarts ZLS.
+A change of Python environment restarts ty. While one is being made or deleted, it is broken for a moment, so `handle` waits with that for the next change, text or question.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
 It also hears which version of the text the server has reported on, even if there is no problem.

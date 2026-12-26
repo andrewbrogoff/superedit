@@ -562,9 +562,11 @@ dependencies = [
  "lsp",
  "nix",
  "notify",
+ "process-wrap",
  "proptest",
  "protocol",
  "rustix",
+ "semver",
  "serde_json",
  "text",
 ]

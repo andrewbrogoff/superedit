@@ -23,7 +23,7 @@ pub mod terminal;
 mod tools;
 mod watch;
 
-pub use environment::home_of;
+pub use environment::{home_of, minimum_zig_version, toolchain};
 pub use tools::find_tool;
 
 use language::Language;

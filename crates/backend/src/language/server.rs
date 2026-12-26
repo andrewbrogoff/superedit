@@ -41,6 +41,7 @@ pub struct Server {
     /// Why no server could be started, once the user was told.
     missing: Option<Failure>,
     shown_notes: ShownNotes,
+    zig_warning: Option<String>,
 }
 
 /// The notes about other parts that the user has seen, each with the folder that was open.
@@ -80,6 +81,7 @@ impl Server {
             failures: 0,
             missing: None,
             shown_notes: ShownNotes::default(),
+            zig_warning: None,
         }
     }
 
@@ -95,6 +97,7 @@ impl Server {
         let was_opened = news.folder.is_some();
         if let Some((folder, trusted)) = news.folder {
             self.stop();
+            self.show_zig_warning(None);
             self.folder = trusted.then_some(folder);
             self.files = None;
             self.failures = 0;
@@ -108,7 +111,9 @@ impl Server {
         // A server keeps the environment that it was started with. For another one it takes another server.
         if !news.changed.is_empty()
             && let Some(running) = &self.running
-            && self.environment().is_some_and(|now| now.as_ref() != Ok(&running.environment))
+            && let Some(folder) = &self.folder
+            && !self.inbox.has_new_folder_or_end()
+            && running.environment.changed(self.tool.name, folder, &news.changed)
         {
             self.stop();
         }
@@ -132,7 +137,9 @@ impl Server {
         // A server that was stopped above is started again. One that ended by itself waits until it is needed.
         // While somebody makes or deletes an environment, it is broken for a moment, and each step is news from the disk.
         // Whether it stays broken shows, and is told, once a text or a question needs it.
-        let may_start = || was_opened || self.running.is_none() && matches!(self.environment(), Some(Ok(_)));
+        let ready =
+            || self.tool.name != "ty" || self.folder.as_ref().is_some_and(|folder| environment::python(folder).is_ok());
+        let may_start = || was_opened || self.running.is_none() && !self.inbox.has_new_folder_or_end() && ready();
         if news.questions.is_empty() && (has_new_text || may_start()) {
             self.start_if_needed();
         }
@@ -146,11 +153,13 @@ impl Server {
         }
     }
 
-    /// The environment that a server would get now. There is none if no folder is trusted. That can have changed since the last
-    /// news, because stopping a server and listing a folder take a while.
-    fn environment(&self) -> Option<Result<Environment, Failure>> {
-        let folder = self.folder.as_ref().filter(|_| !self.inbox.has_new_folder_or_end())?;
-        Some(environment::for_server(self.tool.name, folder))
+    /// The server stays available. Its own Ready messages must not take away the note about a missing compatible version.
+    fn show_zig_warning(&mut self, warning: Option<String>) {
+        if self.zig_warning != warning {
+            self.zig_warning = warning.clone();
+            let state = warning.map_or(ToolState::Ready, |hint| ToolState::Missing { hint });
+            self.tell(ToUi::Event(Event::Tool { name: "Zig".into(), state }));
+        }
     }
 
     /// Makes sure that the server knows every file as it is on disk now. The watcher tells of a change only after a moment, and until
@@ -227,7 +236,16 @@ impl Server {
     /// The failure is `Unsupported` if installing the server would help, and `Stale` if the folder may no longer be the open one.
     fn start(&mut self, folder: &Path) -> Result<Running, Failure> {
         let command = find_tool(self.tool.name, self.tool.args)?;
-        let environment = self.environment().ok_or(Failure::Stale)??;
+        let cancelled = || self.inbox.has_new_folder_or_end();
+        if cancelled() {
+            return Err(Failure::Stale);
+        }
+        let result = environment::for_server(self.tool.name, folder, &command, &cancelled);
+        if cancelled() {
+            return Err(Failure::Stale);
+        }
+        let (environment, warning) = result?;
+        self.show_zig_warning(warning);
         // Before the server reads them, or a file that goes away in between would never be missed.
         self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
         // Only now, because a large folder takes a while.
@@ -282,7 +300,10 @@ fn pass_on(messages: Receiver<ToUi>, send: &SyncSender<ToUi>, health: &Health, s
             *result = Err(Failure::Stale);
         }
         match &mut message {
-            ToUi::Event(Event::Tool { state: ToolState::Stopped { .. }, .. }) => {
+            ToUi::Event(Event::Tool { name, state: ToolState::Stopped { last_error } }) => {
+                if name == "rust-analyzer" && last_error.to_lowercase().contains("unknown binary 'rust-analyzer'") {
+                    last_error.push_str(" Run `rustup component add rust-analyzer` in the project folder.");
+                }
                 health.has_ended.store(true, Relaxed);
             }
             ToUi::Response { result: Ok(Response::Rename { warning, .. }), .. } => {

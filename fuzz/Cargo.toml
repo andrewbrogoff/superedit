@@ -91,5 +91,11 @@ path = "fuzz_targets/pyvenv_cfg.rs"
 test = false
 doc = false
 
+[[bin]]
+name = "toolchains"
+path = "fuzz_targets/toolchains.rs"
+test = false
+doc = false
+
 # Fuzzing needs special compiler settings, so it stays out of the main workspace.
 [workspace]

@@ -73,7 +73,10 @@ impl Editor {
 
         let (address, connections) = fake_servers();
         let (backend, interface) = start_backend(Some(&programs), |command| {
-            command.env("FAKE_SERVER_PORT", address.port().to_string());
+            command
+                .env("FAKE_SERVER_PORT", address.port().to_string())
+                .env_remove("RUSTUP_TOOLCHAIN")
+                .env("RUSTUP_AUTO_INSTALL", "1");
         });
         let editor = Self { interface, backend, place, folder, programs, address, connections, started: Vec::new() };
         servers.iter().for_each(|name| editor.install(name));
@@ -223,7 +226,7 @@ pub struct Fake {
     pub args: Vec<String>,
     /// The folder it was started in.
     pub folder: PathBuf,
-    /// Its `VIRTUAL_ENV`, its `PATH` and its `CONDA_PREFIX`.
+    /// Its `VIRTUAL_ENV`, `PATH` and `CONDA_PREFIX`. For Rust the two outer ones are `RUSTUP_AUTO_INSTALL` and `RUSTUP_TOOLCHAIN`.
     pub variables: [Option<String>; 3],
     input: BufReader<TcpStream>,
     output: TcpStream,

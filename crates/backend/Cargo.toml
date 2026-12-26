@@ -16,6 +16,8 @@ dap.workspace = true
 git.workspace = true
 lsp.workspace = true
 notify = "9"
+process-wrap = { workspace = true, features = ["job-object", "process-group"] }
+semver = "1"
 protocol.workspace = true
 serde_json.workspace = true
 text.workspace = true

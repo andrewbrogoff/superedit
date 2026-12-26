@@ -1,13 +1,24 @@
-//! Knows the tools of a project: for now which Python runs its files, and what other programs must be told to use the same one.
+//! Knows the tools of a project: which Python runs its files, which Rust builds them and whether Zig and ZLS agree.
 //!
 //! Language servers and the debugger all ask here, each time just before they start something, so they agree with each other, and a
-//! new environment counts from the next start on. No answer is kept, because finding it takes only a few looks at the disk.
+//! new environment counts from the next start on.
 //! Nobody may ask before the user trusts the folder. See `Dispatcher` in `lib.rs`.
 
+mod rust;
+mod zig;
+
+pub use rust::toolchain;
+pub use zig::minimum_zig_version;
+
 use crate::files::read_start;
-use protocol::{Failure, Variables};
+use process_wrap::std::CommandWrap;
+use protocol::{Failure, ToolCommand, Variables};
 use std::collections::BTreeSet;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 use std::{env, fs};
 
 /// What the programs of a project are started with. Nothing is set if they get what superedit itself was started with.
@@ -22,14 +33,89 @@ pub struct Environment {
     libraries: BTreeSet<PathBuf>,
 }
 
-/// The environment for the language server with this name.
-///
-/// Ruff gets none. It neither runs Python nor looks for libraries, so a broken environment must not take it away.
-pub fn for_server(name: &str, folder: &Path) -> Result<Environment, Failure> {
+/// Only a start asks outside programs. The watcher can report thousands of unrelated changes during one build.
+pub fn for_server(
+    name: &str,
+    folder: &Path,
+    command: &ToolCommand,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(Environment, Option<String>), Failure> {
     match name {
-        "ty" => python(folder),
-        _ => Ok(Environment::default()),
+        "ty" => Ok((python(folder)?, None)),
+        "rust-analyzer" => Ok((rust::rust(folder, cancelled)?, None)),
+        "zls" => Ok(zig::zig(folder, command, cancelled)),
+        _ => Ok((Environment::default(), None)),
     }
+}
+
+impl Environment {
+    /// Whether a server needs to start again with different settings.
+    pub fn changed(&self, name: &str, folder: &Path, files: &BTreeSet<PathBuf>) -> bool {
+        let changed = |file: &str| files.contains(&folder.join(file));
+        match name {
+            "ty" => python(folder).as_ref() != Ok(self),
+            "rust-analyzer" => changed("rust-toolchain") || changed("rust-toolchain.toml"),
+            "zls" => changed("build.zig.zon"),
+            _ => false,
+        }
+    }
+}
+
+/// The tools need only one line. A wrapper may hang, flood a pipe or leave it open in another process.
+fn probe(tool: &ToolCommand, args: &[&str], folder: &Path, cancelled: &dyn Fn() -> bool) -> Result<String, Failure> {
+    let failed = |error: io::Error| Failure::Failed(format!("Cannot check {}: {error}", tool.program));
+    let mut command = Command::new(&tool.program);
+    command
+        .args(&tool.args)
+        .args(args)
+        .current_dir(folder)
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut command = CommandWrap::from(command);
+    #[cfg(unix)]
+    command.wrap(process_wrap::std::ProcessGroup::leader());
+    #[cfg(windows)]
+    command.wrap(process_wrap::std::JobObject);
+    if cancelled() {
+        return Err(Failure::Stale);
+    }
+    let mut child = command.spawn().map_err(failed)?;
+    let output = read_pipe(child.stdout().take().expect("stdout was piped"));
+    let errors = read_pipe(child.stderr().take().expect("stderr was piped"));
+    let start = Instant::now();
+    loop {
+        if output.is_finished()
+            && errors.is_finished()
+            && let Ok(Some(status)) = child.inner_mut().try_wait()
+        {
+            let reader = if status.success() { output } else { errors };
+            let text = reader.join().expect("reading a pipe cannot panic").map_err(failed)?;
+            let text = text.trim_end();
+            if status.success() && !text.is_empty() {
+                return Ok(text.into());
+            }
+            return Err(Failure::Failed(format!("{}: {text}", tool.program)));
+        }
+        if cancelled() || start.elapsed() >= Duration::from_secs(3) {
+            let _ = child.start_kill();
+            let _ = child.inner_mut().wait();
+            return Err(Failure::Failed(format!("{} did not answer in time.", tool.program)));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn read_pipe(pipe: impl Read + Send + 'static) -> thread::JoinHandle<io::Result<String>> {
+    thread::spawn(move || {
+        let mut text = String::new();
+        pipe.take(8192).read_to_string(&mut text)?;
+        if text.len() == 8192 {
+            return Err(io::Error::other("the answer is too long"));
+        }
+        Ok(text)
+    })
 }
 
 /// Finds the Python that has the libraries of the project: the one of the environment in which superedit was started, or else of
@@ -73,13 +159,17 @@ pub fn python(folder: &Path) -> Result<Environment, Failure> {
         ))
     })?;
 
-    let inherited = env::var_os("PATH");
     // A folder with a `:` in its name cannot be on PATH. Its Python works all the same.
-    let path = env::join_paths(programs.into_iter().chain(inherited.iter().flat_map(env::split_paths))).ok();
+    let path = path_with(programs);
     let interpreter = Some(python.to_string_lossy().into_owned());
     let libraries = libraries(&place);
     let variables = [(variable, place.into())].into_iter().chain(path.map(|path| ("PATH", path))).collect();
     Ok(Environment { interpreter, variables, settings, libraries })
+}
+
+fn path_with(programs: Vec<PathBuf>) -> Option<std::ffi::OsString> {
+    let inherited = env::var_os("PATH");
+    env::join_paths(programs.into_iter().chain(inherited.iter().flat_map(env::split_paths))).ok()
 }
 
 /// The libraries are in `Lib/site-packages` on Windows, and elsewhere in a folder like `lib/python3.14/site-packages`.
