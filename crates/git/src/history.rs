@@ -118,10 +118,11 @@ impl History {
         // Unlike `ls-files`, this also notes that a file was only touched, and does not read it again next time.
         let changed = names(&self.git(&["diff", "--name-only", "-z"], b"")?);
         let is_news = |name: &&String| !known.contains(*name) || changed.contains(*name);
-        // Git would stop at the first one that it cannot read. It does not follow a link.
+        // Git would stop at the first one that it cannot read. It does not follow a link. If another program has just put a pipe in the
+        // place of the file, opening that would wait for ever.
         let is_readable = |name: &&String| {
             let path = self.real.root.join(name);
-            path.is_symlink() || File::open(path).is_ok()
+            path.is_symlink() || path.is_file() && File::open(path).is_ok()
         };
         self.update(&["--add", "--remove"], allowed.iter().filter(is_news).filter(is_readable))?;
         self.commit()
