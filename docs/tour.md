@@ -323,9 +323,11 @@ Nothing in the window uses this yet. [`History`](../crates/git/src/history.rs) k
 The project's own repository is only asked which files there are.
 
 1. `History::open` finds the store of a folder by a stamp of the folder's real path, or makes one. Only this user can read it.
-2. `record` waits for the lock, so that two windows take turns. `allowed` asks the project's Git for all files that it does not ignore, and leaves out what is too large, behind a link or our own.
+2. `record` refuses if the folder was opened through a link that leads somewhere else by now. Then it waits for the lock, so that two windows take turns.
+   `allowed` asks the project's Git for all files that it does not ignore, and leaves out what is too large, behind a link, in a repository of its own, or ours.
    In a folder without a repository, the store's Git makes the list, by the same rules.
-3. What the store knows and is not allowed any more is taken out first, so that Git never reads the new text of a file that is ignored by now. Then `git diff` says which files have changed.
+3. What the store knows and is not allowed any more is taken out first, so that Git never reads the new text of a file that is ignored by now.
+   Only what is in a folder that Git may not look into at the moment stays. Then `git diff` says which files have changed.
    Those and the new ones go to `git update-index`, without the ones that cannot be opened: Git would stop there.
 4. `commit` makes a commit of that, unless everything is as it was.
 5. `versions` and `deleted` read their lists out of `git log`, and `read` gives back the bytes of one version.

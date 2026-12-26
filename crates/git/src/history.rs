@@ -96,7 +96,7 @@ impl History {
     /// Records the files as they are now. Does nothing if they are as they were last time.
     ///
     /// Left out are files that Git ignores, that are larger than [`MAX_BYTES`] or whose name is not valid Unicode, and repositories
-    /// inside the folder. A file that cannot be read at the moment stays as it was.
+    /// inside the folder. What cannot be read at the moment stays as it was, whether it is a file or a whole folder.
     pub fn record(&self) -> Result<(), Failure> {
         if real_path(&self.opened.root)? != self.real.root {
             return Err(failed(format!(
