@@ -69,8 +69,9 @@ If it is the backend:
 1. The system closes its pipes. Its tools see their input end, and most of them end too.
 2. `read_messages` in [`connection`](../crates/app/src/connection.rs) reaches the end, so the interface's messages end. The interface can start a new backend at once.
    If something keeps it from the end, `Guard` still notices, because it asks the system four times a second whether the backend is alive.
-3. `Guard` kills the group of the debugged program at once, if there is one, and that of a commit. Both processes learn their numbers from the news that passes
-   through them, in `Groups::note`. The same list holds whole terminal sessions, described below. The other tools get two seconds. Then `Guard` kills what is left of the backend's own group.
+3. `Guard` kills the group of the debugged program at once, if there is one, and the groups of commits and tool checks. Both processes learn their
+   numbers from the news that passes through them, in `Groups::note`. The same list holds whole terminal sessions, described below. The other tools
+   get two seconds. Then `Guard` kills what is left of the backend's own group.
 4. If the user closes the window during that time, `main` waits for it in `finish_cleanup`.
 5. On Windows, `Guard` ends the whole job at once.
 
@@ -591,9 +592,22 @@ As an example, someone renames a function in a Rust file.
    If the server could not see the whole project, a warning says so. The note that other parts of the open folder may have been missed
    comes only the first time.
 
+Before starting a server, [`environment`](../crates/backend/src/environment.rs) checks the tools in the open folder.
+For [Rust](../crates/backend/src/environment/rust.rs) it asks rustup which toolchain is active there. The server and the Cargo it runs
+get that choice in `RUSTUP_TOOLCHAIN`, with automatic installation turned off. If rust-analyzer is a link to rustup, it checks the
+component before starting the server. An explicit `rustup run` keeps the toolchain the user chose.
+A standalone server works without rustup. If a toolchain file in the open folder or above it cannot be followed, a notice names the file.
+A pin above the open folder is outside the watch, so reopen the folder after changing it.
+For [Zig](../crates/backend/src/environment/zig.rs) it compares the releases of Zig and ZLS and checks the minimum in `build.zig.zon`.
+ZLS keeps its own settings for `zig`. If the executable has another name, the first message to ZLS gives its path.
+A version warning leaves ZLS available.
+Each check gets three seconds and reports its process group for cleanup. It stops if the folder changes or loses trust.
+One failed start answers all questions that waited for it.
+
 The servers must also hear what happens on the disk. The watcher and our own saves report it to `Language::changed_on_disk`. If a whole folder went away,
 only its name is known, so [`KnownFiles`](../crates/backend/src/language/known_files.rs) says which files were in it, and how each one was. After changes that were missed, the servers are started again.
-So is ty if another Python environment belongs to the folder now. While one is being made or deleted, it is broken for a moment, so `handle` waits with that for the next change, text or question.
+A change to `rust-toolchain` or `rust-toolchain.toml` in the open folder restarts rust-analyzer, and one to `build.zig.zon` restarts ZLS.
+A change of Python environment restarts ty. While one is being made or deleted, it is broken for a moment, so `handle` waits with that for the next change, text or question.
 
 Problems in the code take a shorter way: the server sends them, or the session asks for them after each change, and the interface gets the new list.
 It also hears which version of the text the server has reported on, even if there is no problem.

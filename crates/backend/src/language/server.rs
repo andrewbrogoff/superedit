@@ -41,6 +41,7 @@ pub struct Server {
     /// Why no server could be started, once the user was told.
     missing: Option<Failure>,
     shown_notes: ShownNotes,
+    environment_warning: Option<String>,
 }
 
 /// The notes about other parts that the user has seen, each with the folder that was open.
@@ -80,6 +81,7 @@ impl Server {
             failures: 0,
             missing: None,
             shown_notes: ShownNotes::default(),
+            environment_warning: None,
         }
     }
 
@@ -95,6 +97,7 @@ impl Server {
         let was_opened = news.folder.is_some();
         if let Some((folder, trusted)) = news.folder {
             self.stop();
+            self.show_environment_warning(None);
             self.folder = trusted.then_some(folder);
             self.files = None;
             self.failures = 0;
@@ -108,7 +111,9 @@ impl Server {
         // A server keeps the environment that it was started with. For another one it takes another server.
         if !news.changed.is_empty()
             && let Some(running) = &self.running
-            && self.environment().is_some_and(|now| now.as_ref() != Ok(&running.environment))
+            && let Some(folder) = &self.folder
+            && !self.inbox.has_new_folder_or_end()
+            && running.environment.changed(self.tool.name, folder, &news.changed)
         {
             self.stop();
         }
@@ -132,25 +137,34 @@ impl Server {
         // A server that was stopped above is started again. One that ended by itself waits until it is needed.
         // While somebody makes or deletes an environment, it is broken for a moment, and each step is news from the disk.
         // Whether it stays broken shows, and is told, once a text or a question needs it.
-        let may_start = || was_opened || self.running.is_none() && matches!(self.environment(), Some(Ok(_)));
+        let ready =
+            || self.tool.name != "ty" || self.folder.as_ref().is_some_and(|folder| environment::python(folder).is_ok());
+        let may_start = || was_opened || self.running.is_none() && !self.inbox.has_new_folder_or_end() && ready();
         if news.questions.is_empty() && (has_new_text || may_start()) {
             self.start_if_needed();
         }
+        let mut failed = false;
         for (id, at, ask) in news.questions {
-            if matches!(ask, LanguageAsk::Rename { .. }) {
-                self.prepare_rename(id);
-            } else {
-                self.start_if_needed();
+            if !failed {
+                if matches!(ask, LanguageAsk::Rename { .. }) {
+                    self.prepare_rename(id);
+                } else {
+                    self.start_if_needed();
+                }
+                failed = self.running.is_none();
             }
             self.ask(id, at, ask);
         }
     }
 
-    /// The environment that a server would get now. There is none if no folder is trusted. That can have changed since the last
-    /// news, because stopping a server and listing a folder take a while.
-    fn environment(&self) -> Option<Result<Environment, Failure>> {
-        let folder = self.folder.as_ref().filter(|_| !self.inbox.has_new_folder_or_end())?;
-        Some(environment::for_server(self.tool.name, folder))
+    /// The server stays available. Its own Ready messages must not take away the note about the project's tools.
+    fn show_environment_warning(&mut self, warning: Option<String>) {
+        if self.environment_warning != warning {
+            self.environment_warning = warning.clone();
+            let state = warning.map_or(ToolState::Ready, |hint| ToolState::Missing { hint });
+            let name = if self.tool.name == "zls" { "Zig" } else { "Rust" };
+            self.tell(ToUi::Event(Event::Tool { name: name.into(), state }));
+        }
     }
 
     /// Makes sure that the server knows every file as it is on disk now. The watcher tells of a change only after a moment, and until
@@ -217,17 +231,34 @@ impl Server {
             // There is news about that, or the backend is about to end.
             Err(_) => return,
         };
-        // This happens again with each new text, and works as soon as the user has done something about it.
+        // Questions that arrived during this start get its answer too, unless they belong to another folder.
+        let waiting = {
+            let mut news = self.inbox.news.lock().expect(NEVER_POISONED);
+            if news.folder.is_none() { std::mem::take(&mut news.questions) } else { Vec::new() }
+        };
         if self.missing.as_ref() != Some(&failure) {
             self.tell(ToUi::Event(Event::Tool { name: self.tool.name.into(), state }));
             self.missing = Some(failure);
+        }
+        for (id, at, ask) in waiting {
+            self.ask(id, at, ask);
         }
     }
 
     /// The failure is `Unsupported` if installing the server would help, and `Stale` if the folder may no longer be the open one.
     fn start(&mut self, folder: &Path) -> Result<Running, Failure> {
         let command = find_tool(self.tool.name, self.tool.args)?;
-        let environment = self.environment().ok_or(Failure::Stale)??;
+        let cancelled = || self.inbox.has_new_folder_or_end();
+        if cancelled() {
+            return Err(Failure::Stale);
+        }
+        let tell = |event| self.tell(ToUi::Event(event));
+        let result = environment::for_server(self.tool.name, folder, &command, &cancelled, &tell);
+        if cancelled() {
+            return Err(Failure::Stale);
+        }
+        let (mut environment, warning) = result?;
+        self.show_environment_warning(warning);
         // Before the server reads them, or a file that goes away in between would never be missed.
         self.files.get_or_insert_with(|| Arc::new(KnownFiles::list(folder)));
         // Only now, because a large folder takes a while.
@@ -235,7 +266,8 @@ impl Server {
             return Err(Failure::Stale);
         }
         let (send, messages) = sync_channel(WAITING_MESSAGES);
-        let client = Client::start(self.tool.name, &command, folder, &environment.variables, send)?;
+        let options = environment.options.take();
+        let client = Client::start(self.tool.name, &command, folder, &environment.variables, options, send)?;
         let health = Arc::new(Health::default());
         let messages = thread::spawn({
             let (send, health) = (self.send.clone(), Arc::clone(&health));
