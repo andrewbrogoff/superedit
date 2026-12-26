@@ -18,8 +18,11 @@ exclude_re = [
     'Workspace::is_complete',
     # Then more of the text than needed is read for a key. That takes longer, but nothing goes wrong.
     'replace && with \|\| in Highlighter::read_near_carets$',
-    # That only differs when the clock shows exactly the limit.
+    # These only differ when the clock shows exactly the limit.
     'replace > with >= in wait_until$',
+    'replace < with <= in Guard::run$',
+    # Then the terminals are ended at once from here too, and not only if the backend is frozen. What happens to them is the same.
+    'replace >= with < in Guard::run$',
     # On Linux, where the breaks are tried, this is always so.
     'replace Watch::is_watched_already -> bool with false$',
     # There are two, and only the one for macOS can be broken like this. The breaks are tried on Linux.
@@ -27,6 +30,18 @@ exclude_re = [
     # Linux does not compile these either.
     'terminal/(process|session)\.rs.* ps( |$)',
     'replace == with != in Session::record$',
+    'terminal/session\.rs:\d+:51: replace == with != in inspect$',
+    'delete ! in <impl Drop for Terminal>::drop$',
+    # Then a terminal that has ended is looked at once more at the end. It is seen to be no longer ours, so nothing else happens.
+    'delete match arm Event::TerminalEnded',
+    # Then each look also opens handles that it does not need.
+    'terminal/session\.rs:\d+:42: replace \|\| with && in inspect$',
+    # This matters only if every look at the running programs fails, which a test cannot bring about on Linux.
+    'replace - with \+ in end_sessions$',
+    'now >= end with (true|false) in end_sessions$',
+    'terminal/session\.rs:\d+:31: replace >= with < in end_sessions$',
+    # Only a program of another user survives `KILL`, and a test cannot start one.
+    'match guard left\.is_empty\(\) with true in Groups::end_terminals$',
     # The test windows of GPUI cannot make the dialog for a new file fail.
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
     # Nor can they be moved or maximised.

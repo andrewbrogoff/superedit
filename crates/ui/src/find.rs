@@ -645,7 +645,8 @@ fn render_field(field: &Entity<Editor>, window: &Window, cx: &App) -> Div {
     let name = editor.name.unwrap_or_default();
     let border = if editor.focus.is_focused(window) { theme.accent } else { theme.border };
     // Not under the caret.
-    let hint = div().absolute().top_0().left_2().text_color(rgb(theme.faint_text)).child(name);
+    let hint = div().debug_selector(|| format!("hint:{name}")).absolute().top_0().left_2();
+    let hint = hint.text_color(rgb(theme.faint_text)).child(name);
     div()
         .debug_selector(|| format!("{name}:{}", editor.document.text()))
         .relative()

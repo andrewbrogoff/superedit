@@ -88,10 +88,11 @@ pub fn end_sessions(sessions: &[Session], mut pause: impl FnMut(Duration)) -> io
     let end = Instant::now() + SWEEP;
     let mut kill_at = end - Duration::from_millis(250);
     let mut first = true;
-    let mut empty = false;
+    let mut empty_looks = 0;
     loop {
         let now = Instant::now();
-        let signals: &[Signal] = if now >= kill_at {
+        let kills = now >= kill_at;
+        let signals: &[Signal] = if kills {
             &[Signal::KILL]
         } else if first {
             &[Signal::HUP, Signal::CONT]
@@ -100,18 +101,18 @@ pub fn end_sessions(sessions: &[Session], mut pause: impl FnMut(Duration)) -> io
         };
         match inspect(sessions, signals) {
             Ok(jobs) => {
+                empty_looks = if jobs.is_empty() { empty_looks + 1 } else { 0 };
                 // A parent may have forked and disappeared between reading the list and looking it up.
-                if empty && jobs.is_empty() {
+                if empty_looks == 2 {
                     return Ok(Vec::new());
                 }
-                empty = jobs.is_empty();
-                if first && !empty {
-                    // Time spent retrying a failed scan gave the editor no chance to save.
+                if empty_looks == 0 {
+                    // Time spent retrying a failed scan gave the editor no chance to save. Later looks cannot move this.
                     kill_at = kill_at.min(Instant::now() + Duration::from_secs(1));
                     first = false;
                 }
                 // Only after a look that has sent KILL. On a Mac a look can fail slowly, right up to the end.
-                if now >= kill_at && Instant::now() >= end {
+                if kills && Instant::now() >= end {
                     let mut left: Vec<_> = inspect(sessions, &[])?.into_iter().map(Program::display_name).collect();
                     left.sort_unstable();
                     left.dedup();
@@ -119,7 +120,7 @@ pub fn end_sessions(sessions: &[Session], mut pause: impl FnMut(Duration)) -> io
                 }
             }
             Err(error) if now >= end => return Err(error),
-            Err(_) => empty = false,
+            Err(_) => empty_looks = 0,
         }
         pause(Duration::from_millis(25));
     }

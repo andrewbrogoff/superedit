@@ -275,6 +275,13 @@ fn a_line_ending_that_stays_is_not_put_in_again() {
     // Here the old one is replaced, or a new one is wanted.
     assert_eq!(insert_after("a\rb", point(1, 0), "c\r"), "c\r");
     assert_eq!(insert_after("é😀\rb", point(0, 3), "c\r"), "c\r");
+    // Two edits in one line, and one in the next, which is shorter.
+    let edit = |line, start, end, new| json!({ "range": range(point(line, start), point(line, end)), "newText": new });
+    let answer = json!([edit(0, 0, 1, "x"), edit(0, 1, 4, "y\r"), edit(1, 0, 2, "z\r")]);
+    let Ok(Response::Edits(edits)) = read_with(&FORMAT, point(0, 0), answer, "abc\r\na\r\n", OPEN) else {
+        panic!("refused")
+    };
+    assert_eq!(edits.iter().map(|edit| edit.insert.as_str()).collect::<Vec<_>>(), ["x", "y", "z"]);
 }
 
 /// Going through the text from its start for each edit takes minutes, and all other questions wait meanwhile.
