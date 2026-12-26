@@ -4,13 +4,17 @@
 //! This module does no work of its own on files: the caller hands it the text of each file the answer names.
 
 use crate::address::{HERE, to_path};
-use crate::message::{self, CompletionItem, Completions, DocumentChange, Edit, Locations, TextDocument, WorkspaceEdit};
+use crate::message::{self, CompletionItem, Completions, Content, Contents, DocumentChange, Edit, Hover};
+use crate::message::{Locations, TextDocument, WorkspaceEdit};
 use protocol::{Base, Completion, Diagnostic, Failure, FileEdits, LanguageAsk, Location, Place, Response, TextEdit};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use text::Point;
 use unicode_ident::is_xid_continue;
+
+/// More bytes of a documentation are not passed on. Nobody reads that much in a small window.
+const MOST_DOCUMENTATION: usize = 64 * 1024;
 
 /// The text of a file that an answer names.
 pub struct Source {
@@ -52,6 +56,7 @@ pub fn read(
         LanguageAsk::RustTests => rust_tests(answer, &find(&at.path)?),
         LanguageAsk::Rename { .. } => rename(answer, find),
         LanguageAsk::Format { .. } => format(answer, &find(&at.path)?),
+        LanguageAsk::Hover => documentation(answer),
     }
 }
 
@@ -227,6 +232,115 @@ fn format(answer: Value, source: &Source) -> Result<Response, Refusal> {
         }
     }
     Ok(Response::Edits(edits))
+}
+
+fn documentation(answer: Value) -> Result<Response, Refusal> {
+    let contents = match parse(answer)? {
+        None => vec![],
+        Some(Hover { contents: Contents::One(content) }) => vec![content],
+        Some(Hover { contents: Contents::Many(contents) }) => contents,
+    };
+    let text = |content| match content {
+        Content::Code { value, .. } => value,
+        Content::Text { kind, value } if kind.as_deref() == Some("plaintext") => without_long_lines(&value),
+        Content::Text { value, .. } | Content::Plain(value) => without_markup(&value),
+    };
+    let texts: Vec<_> = contents.into_iter().map(text).collect();
+    // The first line can be code that is indented.
+    let mut text = texts.join("\n\n").trim_end().trim_start_matches('\n').to_owned();
+    if text.len() > MOST_DOCUMENTATION {
+        text.truncate(text.floor_char_boundary(MOST_DOCUMENTATION));
+        text.push_str("\n… cut off");
+    }
+    Ok(Response::Documentation(text))
+}
+
+/// Takes out the line of 45 dashes that ty puts below the code. A shorter one is from the user.
+fn without_long_lines(plain: &str) -> String {
+    let is_long = |line: &&str| line.len() >= 40 && line.trim_start_matches('-').is_empty();
+    plain.lines().map(|line| if is_long(&line) { "" } else { line }).collect::<Vec<_>>().join("\n")
+}
+
+/// Takes out what only a program needs that draws Markdown. The lines around code and those of `---` become empty lines, and `&lt;` and
+/// `\*` the signs that they stand for. Code stays letter for letter. Marks such as `**` stay too, because they do not disturb.
+fn without_markup(markdown: &str) -> String {
+    let mut lines = vec![];
+    let mut fence = None; // The signs that began the code.
+    for line in markdown.lines() {
+        let text = line.trim();
+        let in_list = text.trim_start_matches(|sign: char| sign.is_ascii_digit() || "-*+. ".contains(sign));
+        let sign = if in_list.starts_with('~') { '~' } else { '`' };
+        let signs = &in_list[..in_list.len() - in_list.trim_start_matches(sign).len()];
+        let is_code = line.starts_with("    ") || line.starts_with('\t'); // Markdown knows this kind too.
+        let is_empty = match fence {
+            Some(start) if text.starts_with(start) && signs == text => {
+                fence = None;
+                true
+            }
+            _ if fence.is_some() || is_code => {
+                lines.push(line.to_owned());
+                continue;
+            }
+            // Code within a line can stand between three signs too.
+            _ if signs.len() >= 3 && (sign == '~' || !in_list[signs.len()..].contains(sign)) => {
+                fence = Some(signs);
+                true
+            }
+            _ => text.is_empty() || text.len() >= 3 && text.trim_start_matches('-').is_empty(),
+        };
+        if !is_empty {
+            lines.push(without_escapes(line.trim_end()));
+        } else if lines.last().is_some_and(|last| !last.is_empty()) {
+            lines.push(String::new());
+        }
+    }
+    lines.join("\n")
+}
+
+/// Puts the signs that are meant into a line of Markdown, except in code. TypeScript also says in which file each name is, which is left out.
+fn without_escapes(mut line: &str) -> String {
+    const NAMES: [(&str, &str); 6] =
+        [("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&"), ("&nbsp;", " "), ("<code>", ""), ("</code>", "")];
+    let mut result = String::new();
+    let mut code = ""; // The signs that began it.
+    let mut name = None; // Where the last `[` is.
+    while let Some(start) = line.find(['`', '\\', '&', '<', '[', ']']) {
+        result.push_str(&line[..start]);
+        line = &line[start..];
+        let signs = &line[..line.len() - line.trim_start_matches('`').len()];
+        let named = NAMES.iter().find(|(name, _)| line.starts_with(name));
+        let (length, meant) = if !signs.is_empty() {
+            if code.is_empty() {
+                code = signs;
+            } else if code == signs {
+                code = "";
+            }
+            (signs.len(), signs)
+        } else if let Some((name, sign)) = named.filter(|_| code.is_empty()) {
+            (name.len(), *sign)
+        } else if code.is_empty()
+            && line.starts_with("](file:")
+            && let Some(name) = name.take()
+            // An address has no `[`. If the search went on behind that, its time would grow with the square of the length.
+            && let Some(end) = line.find([')', '[']).filter(|end| line[*end..].starts_with(')'))
+        {
+            result.remove(name);
+            (end + 1, "")
+        } else if code.is_empty()
+            && line[1..].starts_with(|next: char| next.is_ascii_punctuation())
+            && line.starts_with('\\')
+        {
+            (2, &line[1..2])
+        } else {
+            if code.is_empty() && line.starts_with('[') {
+                name = Some(result.len());
+            }
+            (1, &line[..1])
+        };
+        result.push_str(meant);
+        line = &line[length..];
+    }
+    result + line
 }
 
 fn failed(reason: String) -> Refusal {

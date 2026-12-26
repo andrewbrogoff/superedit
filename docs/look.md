@@ -169,6 +169,13 @@ Rules for all of it:
 - A message says in plain words what happened, and then the technical name.
 - A file that is not text in UTF-8 gets no tab, and a line says why. Of one larger than 8 MiB, the first 8 MiB are shown. A line says so as long as its tab is in
   front. Keys that change text do nothing there and say why at the caret.
+- What is known about a name is in one small window, for Ctrl+Q and for a mouse that rests on the name for half a second: first what is wrong there, then what the
+  language server says. The keyboard stays in the text. The window can be scrolled, selected and copied, and goes away on Escape, on typing and when the text is scrolled.
+  One that the mouse has opened also goes when the mouse leaves the program, or on a Mac when another program comes to the front, unless something is selected in it. The window opens where there is more room for the documentation,
+  so it stays on that side when the answer comes. After half a second without one, Ctrl+Q shows "Asking ty…".
+  Only the mouse scrolls it, because Up, Down, Page Up and Page Down stay with the text.
+  Marks such as `**` stay as the server writes them, but not the lines around code, nor signs like `&lt;` for `<`. Code and plain text stay as the user wrote them. A link is text like the rest. If there is nothing
+  to say, Ctrl+Q says so in one line, and the mouse says nothing.
 - Not planned: a settings screen with many pages, choosing a keymap, colours made by the user, bold code, panels that are still empty.
 
 ## Shortcuts
@@ -201,6 +208,7 @@ Rules for all of it:
 | Reformat the whole file, as its project wants it | Ctrl+Alt+L, Ctrl+Alt+Shift+L | Cmd+Option+L | panels |
 | Next, previous problem | F2, Shift+F2 | F2, Shift+F2 | panels |
 | What is wrong at the caret | Ctrl+F1 | Cmd+F1 | panels |
+| Documentation at the caret, and what is wrong there | Ctrl+Q | F1 | documentation |
 | Write a commit message | Ctrl+K | Cmd+K | panels |
 | Commit, in the message or in the list of changes | Ctrl+Enter | Cmd+Enter | panels |
 | Stage or unstage the chosen file, group or change | Space | Space | panels |
@@ -291,7 +299,7 @@ Rules for all of it:
   Until all of it is gone, the bar says "Stopping…", also for a program.
   When the tests end by themselves, what they have left running ends too. In both cases, what was set free on purpose on Linux or macOS, such as with `setsid`, goes on.
 - KDE uses Ctrl+F2 and Ctrl+F4 to switch desktops. So Ctrl+2, 4 and 8 do the same as Ctrl+F2, F4 and F8, everywhere, and we need not know the desktop.
-  It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so does the panel.
+  It uses Ctrl+F1 too. There, resting the mouse on a problem shows the same message, and so do Ctrl+Q and the panel.
 - "Go to a file" opens a box at the top of the window. A file fits if its path has the typed letters in that order. It comes first if they follow each
   other, start words or are in its name. A path that is typed as it is comes before all others, and then a whole name, with or without its ending.
   The list has at most 100 files.

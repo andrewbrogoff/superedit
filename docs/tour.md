@@ -305,9 +305,21 @@ larger part. `extended` in the [`Editor`](../crates/ui/src/editor.rs) keeps each
 3. [`drawing`](../crates/ui/src/drawing.rs) draws a wavy line under each mark in view. `render_problems` makes the panel, with the places of the marks.
    For a file without a tab it takes the places from the list. Hints are not in the panel. If the list is empty, `what_was_reported` in
    [`tools`](../crates/ui/src/tools.rs) says which tools report no problems in the text in front, and why others do not.
-4. When the mouse rests on a mark, one of the `hints` that lie over the text shows the message. Ctrl+F1 calls `show_problem`, which shows it at the caret.
+4. Ctrl+F1 calls `show_problem`, which shows the message at the caret. When the mouse rests on a mark, `mouse_rests` does that, as the next part says.
 5. A click on a line of the panel calls `open_problem`. It opens the file if it has no tab, and moves the caret there.
 6. When the backend ends, all problems are forgotten. The tools of the next one find them again.
+
+## Showing the documentation of a name
+
+1. Ctrl+Q calls `show_documentation` in [`documentation`](../crates/ui/src/documentation.rs). Each move of the mouse calls `mouse_moved`, which starts to wait anew. After half a
+   second without another move, a key or a click, `mouse_rests` looks up in what was drawn last which name and which problems are below it.
+2. Both call `ask_about`. It shows the problems at once and asks the language server about the name, with the question `Hover`. `Asking` holds what is still to come.
+3. [`answer::read`](../crates/lsp/src/answer.rs) makes one text of the several forms that the answer can have. Two of the servers send Markdown, which `needs_markdown` names, and
+   the others plain text. `without_markup` takes away what those two add for a program. What the user wrote stays as it is. While the server still loads the project, no answer means that it does not know yet.
+4. `show_known` takes the problems anew and puts the text into an [`Editor`](../crates/ui/src/editor.rs) that takes no letters, inside the small window. An answer for a key counts as long as `is_waiting` says so. One for the mouse
+   counts if the user has done nothing since, and the mouse is still on the name or in its own window. If there is no documentation, only a key gets a line that says why.
+5. The text below keeps the keyboard. So `copy_documentation` gets Ctrl+C first, wherever the keyboard is, and takes it if something is selected in the window.
+   `close_old_popup` closes the window after any other key. `scrolled` closes it when something else is scrolled, and drops what is still to come.
 
 ## Completing a name
 

@@ -11,7 +11,7 @@ use protocol::{
 };
 use text::Point;
 
-const KEYS: [&str; 38] = [
+const KEYS: [&str; 39] = [
     "ctrl-f",
     "ctrl-r",
     "f3",
@@ -30,6 +30,7 @@ const KEYS: [&str; 38] = [
     "ctrl-alt-left",
     "f2",
     "ctrl-f1",
+    "ctrl-q",
     "ctrl-z",
     "ctrl-s",
     "alt-1",
@@ -52,7 +53,7 @@ const KEYS: [&str; 38] = [
     "escape",
 ];
 
-const PLACES: [&str; 38] = [
+const PLACES: [&str; 39] = [
     "button:Close search",
     "button:Replace",
     "button:Replace all",
@@ -67,6 +68,7 @@ const PLACES: [&str; 38] = [
     "close:a.py",
     "text",
     "popup",
+    "documentation",
     "choice:other:",
     "choice:b.py:91:",
     "new name",
@@ -201,6 +203,7 @@ fn answer(fake: &Fake, (at, ask): &(Place, LanguageAsk), which: usize) -> Result
             let one = |label: &str| Completion { label: label.into(), detail: None, edits: vec![edit(label)] };
             Response::Completions([vec![one("xx"), one("other")], vec![one("x")], vec![]][which].clone())
         }
+        LanguageAsk::Hover => Response::Documentation([&"word ".repeat(300), "a", ""][which].into()),
         LanguageAsk::Format { .. } => Response::Edits([vec![edit("new")], vec![], vec![]][which].clone()),
         LanguageAsk::Rename { .. } => {
             let here = FileEdits { path: at.path.clone(), base: Base::Version(at.version), edits: vec![edit("new")] };

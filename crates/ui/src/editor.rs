@@ -16,7 +16,7 @@ use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
 use crate::long_line::Widths;
 use crate::mouse::Drag;
-use crate::problems::{Mark, hints};
+use crate::problems::Mark;
 use crate::theme::theme;
 use crate::workspace::Goal;
 use futures::channel::oneshot;
@@ -575,7 +575,7 @@ impl Editor {
     }
 
     /// Copies what is selected, or else the lines of the carets, and returns the places it came from.
-    fn copy_places(&mut self, cx: &mut Context<Self>) -> Vec<Range<usize>> {
+    pub(crate) fn copy_places(&mut self, cx: &mut Context<Self>) -> Vec<Range<usize>> {
         let mut places: Vec<_> = self.document.selections().iter().map(range_of).collect();
         let whole_lines = places.iter().all(Range::is_empty);
         if whole_lines {
@@ -720,6 +720,5 @@ impl Render for Editor {
             .on_scroll(cx.listener(Self::scroll))
             .relative()
             .child(drawing::text_area(cx.entity()))
-            .child(hints(cx.entity()))
     }
 }

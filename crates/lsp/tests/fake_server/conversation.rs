@@ -56,6 +56,25 @@ fn each_language_is_named_the_way_its_server_expects() {
     }
 }
 
+/// Each writes documentation in the form in which it can be read best without a program.
+#[test]
+fn each_server_is_asked_for_its_best_documentation() {
+    let folder = Folder::with(&[]);
+    let without_links = json!({ "hover": { "links": { "enable": false } } });
+    for (server, form, options) in [
+        ("ty", "plaintext", Value::Null),
+        ("clangd", "plaintext", Value::Null),
+        ("zls", "plaintext", Value::Null),
+        ("tsc", "markdown", Value::Null),
+        ("rust-analyzer", "markdown", without_links),
+    ] {
+        let mut fake = Fake::silent(server, &folder, "");
+        let hello = &fake.expect("initialize")["params"];
+        assert_eq!(hello["capabilities"]["textDocument"]["hover"]["contentFormat"], json!([form]), "{server}");
+        assert_eq!(hello["initializationOptions"], options, "{server}");
+    }
+}
+
 #[test]
 fn what_happens_before_the_server_is_ready_is_not_lost() {
     let folder = Folder::with(&[("made.py", "")]);
@@ -120,6 +139,12 @@ fn questions_name_the_place_and_get_the_answer() {
     fake.reply(&question, json!([edit(1, 0, 3), edit(0, 0, 1)]));
     let Ok(Response::Edits(edits)) = fake.answer_to(4) else { panic!("there should be edits") };
     assert_eq!(edits.iter().map(|edit| (edit.start.line, edit.end.utf16)).collect::<Vec<_>>(), [(0, 1), (1, 3)]);
+
+    fake.ask(5, &path, (1, 2), LanguageAsk::Hover);
+    let question = fake.expect("textDocument/hover");
+    assert_eq!(question["params"], place);
+    fake.reply(&question, json!({ "contents": "about it" }));
+    assert_eq!(fake.answer_to(5), Ok(Response::Documentation("about it".into())));
 }
 
 #[test]

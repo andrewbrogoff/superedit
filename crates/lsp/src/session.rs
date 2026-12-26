@@ -207,8 +207,8 @@ impl Session {
     /// Runs until [`Input::Stop`]. If the server fails, every later question is answered with the reason.
     pub fn run(mut self, folder_address: &str, options: Option<Value>) {
         self.show_state(ToolState::Starting);
-        let mut message = hello(folder_address);
-        if let Some(options) = options {
+        let mut message = hello(self.server, folder_address);
+        if let Some(options) = options.or(self.server.options()) {
             message["initializationOptions"] = options;
         }
         self.call("initialize", message, Purpose::Initialize);
@@ -709,6 +709,12 @@ impl Session {
                 question.ask_again_at = Some(Instant::now() + PAUSE);
                 self.waiting.push(question);
             }
+            Ok(Response::Documentation(text))
+                if text.is_empty()
+                    && (self.loading.is_going_on() || self.server == Server::RustAnalyzer && !was_loaded) =>
+            {
+                self.answer(question.id, Err(self.still_loading()));
+            }
             Ok(response) => self.answer(question.id, Ok(response)),
             Err(Refusal::Failed(failure)) => self.answer(question.id, Err(failure)),
             Err(Refusal::Broken(reason)) => {
@@ -832,13 +838,16 @@ impl Session {
         }
         for question in std::mem::take(&mut self.waiting) {
             if is_over(question.deadline()) {
-                let reason = format!("{} is still loading the project. Try again in a moment.", self.server.name());
-                self.answer(question.id, Err(Failure::Failed(reason)));
+                self.answer(question.id, Err(self.still_loading()));
             } else {
                 self.waiting.push(question);
             }
         }
         Ok(())
+    }
+
+    fn still_loading(&self) -> Failure {
+        Failure::Failed(format!("{} is still loading the project. Try again in a moment.", self.server.name()))
     }
 
     /// Ends a server that cannot be used any more, and answers everything it owes us.
@@ -1078,13 +1087,15 @@ impl Question {
                 params["options"] = json!({ "tabSize": tab, "insertSpaces": spaces });
                 "textDocument/formatting"
             }
+            LanguageAsk::Hover => "textDocument/hover",
         };
         (method, params)
     }
 }
 
 /// The first message. It says who we are and what we understand, which decides what the server will send us.
-fn hello(folder_address: &str) -> Value {
+fn hello(server: Server, folder_address: &str) -> Value {
+    let documentation = if server.needs_markdown() { "markdown" } else { "plaintext" };
     json!({
         "processId": std::process::id(),
         "rootUri": folder_address,
@@ -1099,7 +1110,11 @@ fn hello(folder_address: &str) -> Value {
                 "diagnostics": { "refreshSupport": true },
             },
             // ZLS sends problems only with the first of these. TypeScript never does: it must be asked, which needs the second.
-            "textDocument": { "publishDiagnostics": {}, "diagnostic": {} },
+            "textDocument": {
+                "publishDiagnostics": {},
+                "diagnostic": {},
+                "hover": { "contentFormat": [documentation] },
+            },
             // rust-analyzer reports on its loading only with this.
             "experimental": { "serverStatusNotification": true },
         },

@@ -21,6 +21,7 @@ mod debugger;
 mod definition;
 mod differences;
 mod document;
+mod documentation;
 mod drawing;
 mod editor;
 mod environments;

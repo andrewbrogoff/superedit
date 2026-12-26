@@ -306,6 +306,8 @@ pub enum Response {
     /// The edits that reformat the document, from top to bottom. There are none if the server has nothing to change, or if it cannot
     /// read the code: most do not say which.
     Edits(Vec<TextEdit>),
+    /// What a language server says about a name, without the marks that only a program needs. It is empty if the server knows nothing.
+    Documentation(String),
     /// The edits that rename something.
     Rename {
         /// The edits, file by file.
@@ -648,6 +650,8 @@ pub enum LanguageAsk {
         /// Whether it is made of spaces, and not of a tab.
         spaces: bool,
     },
+    /// What is known about this name, such as its type and its documentation? Answered with `Documentation`.
+    Hover,
 }
 
 /// Replaces the text between two points. It is [`text::Edit`] in a language server's units.
