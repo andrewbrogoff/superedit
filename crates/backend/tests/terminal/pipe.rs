@@ -147,6 +147,8 @@ impl Window {
         command
             .env("SHELL", shell)
             .env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()))
+            // The zsh of Ubuntu can ask something at its start, for example on GitHub's computers. The answer would be the first typed key.
+            .env("skip_global_compinit", "1")
             .envs(zdotdir.map(|folder| ("ZDOTDIR", home.join(folder))));
         Self::with(folder, &mut command)
     }
