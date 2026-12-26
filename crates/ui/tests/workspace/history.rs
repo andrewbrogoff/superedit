@@ -468,6 +468,19 @@ fn the_comparison_goes_at_once_when_its_file_is_read_through_a_link() {
     screen.check_keyboard();
 }
 
+/// The versions in the list are of the file that was there before the link. A click on one of them 100 ms later must find
+/// nothing, also while the local history is busy and cannot say yet that the file is a link.
+#[test]
+fn the_list_goes_at_once_when_its_file_is_read_through_a_link() {
+    let (fake, mut screen) = open(&KEPT);
+    sees(&mut screen, &["version:2 h ago", "version:3 days ago"]);
+    fake.state().history_waits = true;
+    fake.state().links.insert(path("a.rs"));
+    fake.write("a.rs", Some("the text of actual.rs"));
+    fake.work(&mut screen);
+    sees_none(&mut screen, &["version:2 h ago", "version:3 days ago"]);
+}
+
 /// The question for its text is not given up for another one.
 #[test]
 fn a_version_is_read_even_if_its_file_changes_before_the_answer() {

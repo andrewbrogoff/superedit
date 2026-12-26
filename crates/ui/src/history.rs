@@ -420,6 +420,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let document = &editor.read(cx).document;
+        let is_listed = |(asked, _): &(Option<String>, u64)| asked.as_deref() == document.path();
+        if through_link && self.history.asked.as_ref().is_some_and(is_listed) {
+            // The list is of the file that was there before the link. As if it had never been asked for, it goes at once, and
+            // the next answer says that this is a link.
+            self.history.asked = None;
+        }
         let Some(Difference { path, source: Source::History(_), .. }) = &self.difference else { return };
         if document.path() == Some(path) && (through_link || document.read_only().is_some()) {
             self.close_difference(window, cx);

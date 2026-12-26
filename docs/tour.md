@@ -498,7 +498,8 @@ The panel is [`history.rs`](../crates/ui/src/history.rs) in the interface:
    Ctrl+S in the tab saves the document. If the version is no longer kept when it is read, the tab says so, and the list is asked for again.
    When the file of the document was read again, `file_of_earlier_was_read` closes the tab if the text can only be read by now. It also
    closes it if the backend has read the file through a link, as `File` says: the file, or a folder between the open folder and it, is
-   a link by now, so the text is that of another file.
+   a link by now, so the text is that of another file. The list of that file goes with it, and until the next answer is there the old
+   rows may still be clicked: so the backend refuses `Read` for a file behind a link, which is the one way to a version.
 4. "Deleted files" at the top of the panel has `list` ask for `Deleted`. `History::deleted` lists the files that are gone from the disk, with
    the last one first. It leaves out links, and a file that only got another name: Git sees that if nothing else about the file changed
    in the same recording, and not if its text changed too. A file whose content came under a new name in the recording in which it went

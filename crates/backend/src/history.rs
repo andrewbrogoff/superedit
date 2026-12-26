@@ -144,6 +144,12 @@ impl Recorder {
             }
             HistoryRequest::Deleted => listed(history.deleted()?),
             HistoryRequest::Read { at, path } => {
+                // A window may still show the list from before the link. What it put back from there, a save would write into
+                // the file behind the link. This is the one way to a version, so nothing of the old list can be compared.
+                if history.is_behind_a_link(&path) {
+                    let reason = "a link leads to its file by now, and the file behind a link has other versions";
+                    return Err(Failure::Unsupported(reason.into()));
+                }
                 let bytes = history.read(&at, &path)?;
                 let stamp = Stamp::of(&bytes);
                 Ok(Response::File { text: files::to_unicode(bytes)?, stamp, through_link: false })

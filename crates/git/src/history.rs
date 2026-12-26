@@ -137,8 +137,7 @@ impl History {
     /// above it is: the window shows the text of the file behind the link, and that file has none of these versions.
     pub fn versions(&self, path: &str, text: Option<&str>) -> Result<Vec<Version>, Failure> {
         self.check_place()?;
-        let file = self.real.root.join(self.name(path));
-        if text.is_some() && (file.is_symlink() || self.real.link_above(&file).is_some()) {
+        if text.is_some() && self.is_behind_a_link(path) {
             return Ok(Vec::new());
         }
         let mut versions = self.log("%H", &["--no-renames", "--diff-filter=d", "--", &self.name(path)])?;
@@ -261,6 +260,13 @@ impl History {
             let _ = fs::remove_file(&target);
             refused(error)
         })
+    }
+
+    /// Whether the file is a link by now, or a folder on the way to it is one. Then a window shows the text of the file behind
+    /// the link, and no version of this one is for comparing with that.
+    pub fn is_behind_a_link(&self, path: &str) -> bool {
+        let file = self.real.root.join(self.name(path));
+        file.is_symlink() || self.real.link_above(&file).is_some()
     }
 
     /// The content of a file as it was in the recording `at`. Of a link, that is where it leads. It is `Unsupported` if the recording

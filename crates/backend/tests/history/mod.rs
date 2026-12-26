@@ -130,6 +130,17 @@ fn every_occasion() {
     fs::write(project.join(".gitignore"), "picture\n").unwrap();
     let request = HistoryRequest::Versions { path: text_of(&picture), text: None };
     assert!(!versions_of(&mut interface, request).is_empty());
+
+    // A window may still show the list from before a file became a link. Nothing of it is read any more.
+    #[cfg(unix)]
+    {
+        let listed = versions_of(&mut interface, HistoryRequest::Versions { path: text_of(&file), text: None });
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("picture", &file).unwrap();
+        let Version { at, path, .. } = listed[0].clone();
+        let answer = interface.ask(Request::History(HistoryRequest::Read { at, path }));
+        assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("a link leads")), "{answer:?}");
+    }
     end(child, interface);
 }
 
