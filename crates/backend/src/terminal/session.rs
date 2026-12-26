@@ -110,15 +110,16 @@ pub fn end_sessions(sessions: &[Session]) -> io::Result<Vec<String>> {
                     kill_at = kill_at.min(Instant::now() + Duration::from_secs(1));
                     first = false;
                 }
+                // Only after a look that has sent KILL. On a Mac a look can fail slowly, right up to the end.
+                if now >= kill_at && Instant::now() >= end {
+                    let mut left: Vec<_> = inspect(sessions, &[])?.into_iter().map(Program::display_name).collect();
+                    left.sort_unstable();
+                    left.dedup();
+                    return Ok(left);
+                }
             }
             Err(error) if now >= end => return Err(error),
             Err(_) => empty = false,
-        }
-        if now >= kill_at && Instant::now() >= end {
-            let mut left: Vec<_> = inspect(sessions, &[])?.into_iter().map(Program::display_name).collect();
-            left.sort_unstable();
-            left.dedup();
-            return Ok(left);
         }
         thread::sleep(Duration::from_millis(25));
     }
