@@ -54,16 +54,19 @@ They talk through two pipes, one for each direction. The interface does everythi
 1. In Files, [`file_commands`](../crates/ui/src/file_commands.rs) puts a field above the list so scrolling cannot take the keyboard away.
    Both processes check that the path stays in the project. On Windows they also check for reserved names. The file worker in
    [`names`](../crates/backend/src/names.rs) refuses to go through a link. It can rename the link itself.
-   A relative link must stay in its folder so that a later save does not go to another file. Neither command needs trust.
+   A relative link must stay in its folder. Before moving a folder, the worker resolves the paths of its open and opening tabs.
+   If a path leads outside that folder or cannot be checked, the move stops so a later save cannot go to another file.
+   Unopened links move with their folder. Neither command needs trust.
 2. `try_move` waits for earlier saves under the old name, even if their tabs have closed. Further saves and reads wait for the answer. On success `moved` gives
    every affected tab and its journal the new name, closes the old name for language servers and sends the text again.
    Recent files, the way back and breakpoints forget any earlier file at the destination before following the move.
 3. Before moving, the backend sends the volume and file number in `Moving`. After a disconnect, `check_move` asks the next
    backend for that pair at the new path. Only a match moves the tabs. The rename itself is never repeated.
 4. The system refuses to replace another entry. A change of case on a disk that treats both names as one is checked against the listing.
-   On Unix disks without exclusive rename, the backend reserves the new name with an empty file or folder. It renames the source
-   over that entry in one call. A crash in between can leave the empty entry beside the original. The backend checks the reservation
-   before replacing it or cleaning up after a failure. Another program can still change the destination between that check and the call.
+   On Unix disks without exclusive rename, the backend reserves the new name with an empty file or folder with no permissions.
+   If creation fails, the move stops. Otherwise one rename replaces the reservation. A crash in between can leave the empty entry beside the original.
+   The backend checks the reservation before replacing it or cleaning up after a failure. Another program can still change the destination
+   between that check and the call. A writer that can bypass the permissions and open the reservation can lose writes through that handle.
 
 ## Starting the backend
 

@@ -268,7 +268,13 @@ impl Workspace {
         if self.backend.is_saving_inside(&pending.from) {
             return;
         }
-        let request = Request::Move { from: pending.from.clone(), to: pending.to.clone() };
+        let tabs = self.editors.iter().filter_map(|editor| editor.read(cx).document.path());
+        let open = tabs
+            .chain(self.backend.opening_paths())
+            .filter(|path| *path != pending.from && Path::new(path).starts_with(&pending.from))
+            .map(str::to_owned)
+            .collect();
+        let request = Request::Move { from: pending.from.clone(), to: pending.to.clone(), open };
         let id = self.ask(request, Asked::Move, cx);
         self.tree.moving.as_mut().unwrap().request = id;
     }

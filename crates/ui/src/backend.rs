@@ -54,15 +54,20 @@ impl Backend {
         }
     }
 
-    /// Whether the answer to a request to open this file is still to come.
+    /// A pending read can open a tab before the file worker reaches a rename.
+    pub fn opening_paths(&self) -> impl Iterator<Item = &str> {
+        self.asked.values().filter_map(|asked| match asked {
+            Asked::Open { path } => Some(path.as_str()),
+            _ => None,
+        })
+    }
+
     pub fn is_opening(&self, file: &str) -> bool {
-        self.asked.values().any(|asked| matches!(asked, Asked::Open { path } if path == file))
+        self.opening_paths().any(|path| path == file)
     }
 
     pub fn is_opening_inside(&self, folder: &str) -> bool {
-        self.asked
-            .values()
-            .any(|asked| matches!(asked, Asked::Open { path } if std::path::Path::new(path).starts_with(folder)))
+        self.opening_paths().any(|path| std::path::Path::new(path).starts_with(folder))
     }
 
     /// A tab can be discarded before its last save finishes.

@@ -75,6 +75,8 @@ pub enum Request {
         from: String,
         /// The new path.
         to: String,
+        /// Files open or opening below the source, whose links must not redirect a later save.
+        open: Vec<String>,
     },
     /// Identify a file or folder after an interrupted rename.
     Identity {

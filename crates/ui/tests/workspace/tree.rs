@@ -654,3 +654,25 @@ fn a_late_naming_error_does_not_take_the_keyboard_back() {
     fake.work(&mut screen);
     assert!(screen.sees("keyboard:b"));
 }
+
+#[test]
+fn naming_a_folder_checks_even_a_tab_still_opening_under_it() {
+    let fake = Fake::with_files(&[("src/a", "a"), ("src/b", "b"), ("outside", "other")]);
+    let mut screen = fake.open(&empty_folder("move before open"));
+    for row in ["tree:outside", "tree:src", "tree:a"] {
+        screen.double_click(row);
+        fake.work(&mut screen);
+    }
+    screen.double_click("tree:b").click("tree:src").press("shift-f6 c enter");
+    fake.take_messages();
+    let state = fake.state();
+    let open = state
+        .received
+        .iter()
+        .find_map(|message| match message {
+            ToBackend::Request { body: Request::Move { open, .. }, .. } => Some(open),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(open, &[path("src/a"), path("src/b")]);
+}

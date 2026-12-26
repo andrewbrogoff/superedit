@@ -234,7 +234,7 @@ impl Fake {
                 state.change(path.clone(), Some(String::new()));
                 (path, Ok(Response::Done))
             }
-            Request::Move { from, to } if state.disk.contains_key(&from) && !state.disk.contains_key(&to) => {
+            Request::Move { from, to, .. } if state.disk.contains_key(&from) && !state.disk.contains_key(&to) => {
                 let moving = Event::Moving { id, identity: "original".into() };
                 state.running.as_mut().unwrap().from_files.push_back((from.clone(), ToUi::Event(moving)));
                 let text = state.disk[&from].clone();

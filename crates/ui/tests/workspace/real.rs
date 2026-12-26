@@ -392,3 +392,35 @@ fn naming_a_folder_moves_open_folders_recent_files_the_way_back_and_closed_break
     assert_eq!(story.screen.caret(), 4);
     story.end();
 }
+
+#[cfg(unix)]
+#[test]
+fn moving_a_folder_cannot_redirect_a_save_through_an_open_link() {
+    let folder = empty_folder("move an open link").canonicalize().unwrap();
+    fs::create_dir(folder.join("src")).unwrap();
+    fs::create_dir(folder.join("other")).unwrap();
+    for path in ["config", "other/config"] {
+        fs::write(folder.join(path), "same").unwrap();
+    }
+    std::os::unix::fs::symlink("../config", folder.join("src/link")).unwrap();
+    let mut story = Story::open(folder.clone(), empty_folder("link state"), "Do not trust");
+    story.sees("tree:src").screen.double_click("tree:src");
+    story.sees("tree:link").screen.double_click("tree:link");
+    story
+        .shows("same")
+        .screen
+        .type_text("my ")
+        .click("tree:src")
+        .press("shift-f6")
+        .type_text("other/moved")
+        .press("enter");
+    story.until("the move was answered", |screen| screen.sees("tree:moved") || screen.sees("naming:Rename src"));
+    story.screen.click("tab:link").press("ctrl-s");
+    story.until("saved", |screen| !screen.has_unsaved_text());
+    assert_eq!(story.read("other/config"), "same");
+    assert_eq!(story.read("config"), "my same");
+    story.screen.press("ctrl-f4").click("tree:src").press("shift-f6").type_text("other/moved").press("enter");
+    story.sees("tree:moved");
+    assert_eq!(story.read("other/moved/link"), "same");
+    story.end();
+}

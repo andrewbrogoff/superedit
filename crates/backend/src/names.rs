@@ -1,4 +1,4 @@
-//! Names in the file tree. Even in an untrusted project these operations run no tools and never replace a file.
+//! Names in the file tree. Even in an untrusted project these operations run no tools and ask the system for an unused name.
 
 use crate::files::failed;
 use protocol::{Failure, Request, Response};
@@ -9,10 +9,8 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
     let root = root.ok_or_else(|| Failure::Failed("Open a folder first".into()))?;
     let place = |path: &str, create| Place::new(root, Path::new(path), create).map_err(|error| failed(path, error));
     match request {
-        Request::Create { path, folder } => {
-            place(&path, true)?.create(folder).map_err(|error| failed(&path, error))?;
-        }
-        Request::Move { from, to } => {
+        Request::Create { path, folder } => place(&path, true)?.create(folder).map_err(|error| failed(&path, error))?,
+        Request::Move { from, to, open } => {
             let old = place(&from, false)?;
             if from != to && Path::new(&to).starts_with(&from) {
                 return Err(Failure::Failed(format!("{from} cannot be moved into itself")));
@@ -24,6 +22,17 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
                 return Err(Failure::Failed(format!(
                     "{from} is a relative link. Moving it to another folder could make it point to another file."
                 )));
+            }
+            if !open.is_empty() {
+                let folder = Path::new(&from).canonicalize().map_err(|error| failed(&from, error))?;
+                for path in open {
+                    let real = Path::new(&path).canonicalize().map_err(|error| failed(&path, error))?;
+                    if !real.starts_with(&folder) {
+                        return Err(Failure::Failed(format!(
+                            "{path} points outside {from}. Close its tab before moving the folder."
+                        )));
+                    }
+                }
             }
             moving(old.identity().map_err(|error| failed(&from, error))?);
             old.rename(&new).map_err(|error| failed(&to, error))?;
@@ -71,13 +80,18 @@ impl Place {
         Ok(Self { parent, name: relative.file_name().unwrap().into() })
     }
 
-    fn create(&self, folder: bool) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    fn create(&self, folder: bool) -> io::Result<()> {
+        let mode = Mode::from_raw_mode(if folder { 0o777 } else { 0o666 });
+        self.create_with_mode(folder, mode).map(drop)
+    }
+
+    fn create_with_mode(&self, folder: bool, mode: Mode) -> io::Result<Option<std::os::fd::OwnedFd>> {
         if folder {
-            fs::mkdirat(&self.parent, &self.name, Mode::from_raw_mode(0o777))?;
+            fs::mkdirat(&self.parent, &self.name, mode)?;
             return Ok(None);
         }
         let flags = OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC;
-        Ok(Some(fs::openat(&self.parent, &self.name, flags, Mode::from_raw_mode(0o666))?))
+        Ok(Some(fs::openat(&self.parent, &self.name, flags, mode)?))
     }
 
     fn is_relative_link(&self) -> io::Result<bool> {
@@ -135,7 +149,8 @@ impl Place {
     fn rename_without_exclusive(&self, new: &Self) -> io::Result<()> {
         let folder = fs::FileType::from_raw_mode(self.stat()?.st_mode).is_dir();
         // Close it before the rename. SSHFS may rename an open file even to remove it.
-        let reserved = match new.create(folder) {
+        // A writer that could open the reservation would silently lose later appends.
+        let reserved = match new.create_with_mode(folder, Mode::empty()) {
             Ok(Some(file)) => fs::fstat(file)?,
             Ok(None) => new.stat()?,
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return self.change_case(new),
