@@ -331,7 +331,11 @@ fn nothing_is_recorded_while_an_ignore_file_cannot_be_read() {
             for name in files {
                 let result = while_closed(&sandbox.root.join(name), || history.record());
                 let file = Path::new(name).file_name().unwrap().to_str().unwrap();
-                let says_why = |reason: &str| reason.contains("which files to ignore") && reason.contains(file);
+                // On Windows, Git itself stops at the user's own file and at `.git/info/exclude`, and says it cannot use them.
+                let is_about_ignoring = |reason: &str| {
+                    reason.contains("which files to ignore") || cfg!(windows) && reason.contains("as an exclude file")
+                };
+                let says_why = |reason: &str| is_about_ignoring(reason) && reason.contains(file);
                 assert!(matches!(&result, Err(Failure::Failed(reason)) if says_why(reason)), "{name}: {result:?}");
             }
             assert_eq!(sandbox.contents_in(&history, "opened/page"), [b"page\n"]);
