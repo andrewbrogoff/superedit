@@ -28,6 +28,8 @@ exclude_re = [
     # Linux does not compile these either.
     'terminal/(process|session)\.rs.* ps( |$)',
     'replace == with != in Session::record$',
+    'terminal/session\.rs:\d+:51: replace == with != in inspect$',
+    'delete ! in <impl Drop for Terminal>::drop$',
     # This matters only if every look at the running programs fails, which a test cannot bring about on Linux.
     'replace - with \+ in end_sessions$',
     # Only a program of another user survives `KILL`, and a test cannot start one.

@@ -91,7 +91,8 @@ pub fn end_sessions(sessions: &[Session], mut pause: impl FnMut(Duration)) -> io
     let mut empty_looks = 0;
     loop {
         let now = Instant::now();
-        let signals: &[Signal] = if now >= kill_at {
+        let kills = now >= kill_at;
+        let signals: &[Signal] = if kills {
             &[Signal::KILL]
         } else if first {
             &[Signal::HUP, Signal::CONT]
@@ -111,7 +112,7 @@ pub fn end_sessions(sessions: &[Session], mut pause: impl FnMut(Duration)) -> io
                     first = false;
                 }
                 // Only after a look that has sent KILL. On a Mac a look can fail slowly, right up to the end.
-                if now >= kill_at && Instant::now() >= end {
+                if kills && Instant::now() >= end {
                     let mut left: Vec<_> = inspect(sessions, &[])?.into_iter().map(Program::display_name).collect();
                     left.sort_unstable();
                     left.dedup();
