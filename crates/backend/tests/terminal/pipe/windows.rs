@@ -17,7 +17,8 @@ pub fn run() {
     busy_and_idle();
     full_in_both_directions();
     job_after_shell();
-    printing_after_shell();
+    printing_after_shell(false);
+    printing_after_shell(true);
     end_of_backend();
 }
 
@@ -293,8 +294,8 @@ fn job_after_shell() {
     window.close();
 }
 
-fn printing_after_shell() {
-    let mut window = Window::open("printing-after-shell");
+fn printing_after_shell(paused: bool) {
+    let mut window = Window::open(if paused { "paused-after-shell" } else { "printing-after-shell" });
     let id = window.start(
         "[IO.File]::WriteAllText('shell', $PID)
          Start-Process -NoNewWindow $env:TEST_TOOL -ArgumentList '--ticker'
@@ -309,6 +310,12 @@ fn printing_after_shell() {
     window.shells.get_mut(&id).unwrap().output.clear();
     window.read_until(id, "TICK");
     let running = window.interface.ask(Request::Running { terminals: vec![id] });
+    if paused {
+        // Cleanup must not need an acknowledgement from the window.
+        window.fill(id);
+        crate::windows::gone(&[ticker]);
+        window.confirm(id);
+    }
     let start = Instant::now();
     while window.shells[&id].end.is_none() {
         assert!(start.elapsed() < Duration::from_secs(5), "still printing, Running reported {running:?}");
