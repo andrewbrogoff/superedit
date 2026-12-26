@@ -546,14 +546,24 @@ The tests take the place of a debugged program, in the window and in the backend
 
 ## Starting a Unix terminal
 
-The window does not offer a terminal yet. The tests run the backend's [starter](../crates/backend/src/terminal.rs)
+The window does not offer a terminal yet, and Windows has none. The tests run the backend's [starter](../crates/backend/src/terminal.rs)
 the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child`.
+
+`StartTerminal` asks for the user's shell in the open folder. `Dispatcher::tool_request` refuses it without trust. Otherwise
+[`Terminals::start`](../crates/backend/src/terminal/control.rs) gives it a worker, a thread of its own, and the number of the request names the terminal from then on.
+`check_place` makes sure that no link to another folder has taken the place of the one that the user trusts.
+
+`for_terminal` in [`environment`](../crates/backend/src/environment.rs) says what the shell gets: the folders of the project's Python and of the user's own Zig at
+the start of `PATH`. A broken Python environment is left out here, though a language server would refuse it,
+because the user may need this very shell to repair it. The user's own settings, such as `.bashrc`, are read after this and can put another Python first.
+The Rust of the project is left to rustup, which looks at its pin at each call. A choice in `RUSTUP_TOOLCHAIN` would also count after a change of the pin.
 
 1. `start` checks that the folder is inside the project and holds it open. The child enters it, checks its name and
    file number, turns off echo and says it is ready. The worker gives the session number to `register`.
 2. [`Control::register`](../crates/backend/src/terminal/control.rs) sends `TerminalSession`. Both processes check that
    the starter is a child of this backend and leads its own session. They keep its start time and, on Linux, a handle
    to the process. The interface's reading thread sends `Registered` before handing the message to the window.
+   Stop, another folder and less trust set a flag and close the worker's socket. `start` looks at the flag last, so the shell never runs then.
 3. Only after registration may the child go on. It restores the terminal settings and checks the folder again.
    It then becomes the shell or another program, keeping its process number. The arguments stay separate.
 4. [`Terminal::wait`](../crates/backend/src/terminal/unix.rs) waits for commands, input space, output and the end of
@@ -568,6 +578,25 @@ the same way [superedit](../crates/app/src/main.rs) does, with `--terminal-child
    remains, looks again for new children and reports any survivors by name. `TerminalEnded` removes the record.
    If either process dies first, the other does this for all recorded sessions together. A program that starts a
    session of its own with `setsid` stays alive.
+
+## Typing into a terminal and reading from it
+
+`Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
+then wait for the next thing. The dispatcher only puts orders into a queue and wakes the worker through the socket.
+
+1. `Input` holds the bytes of a key or a paste. They go to the end of one queue, and the program gets them in that order. If it does not read, at most 1 MiB waits.
+   What does not fit is refused as a whole, and `InputRefused` says so. Stop goes before all input that still waits.
+2. `TerminalOutput` holds what the program printed, up to 32 KiB. The bytes cross the pipe as a list of numbers in the JSON. A second thread sends them, so the worker
+   never waits for a slow window.
+3. The window says with `Parsed` how far it has got. [`Flow`](../crates/backend/src/terminal/flow.rs) counts what it has not confirmed. At 256 KiB or 16 messages the
+   worker stops reading, and the program has to wait. Nothing is lost. Input, a new size and Stop still work.
+4. When the shell has exited, or after Stop, `Terminal::stop` ends the other jobs. The worker goes on reading meanwhile, because an editor that saves its work at
+   the end can only do so if somebody takes what it prints. After Stop that is thrown away. What still waits in the backend when it sees the end of the shell is never written.
+   On a Mac the system takes the terminal away from such jobs when the shell ends, so they still get their time but cannot print.
+5. `TerminalEnded` comes last, with the exit code of the shell. If a program with a session of its own still holds the terminal open, the output ends once it
+   has been quiet for a quarter of a second. Time in which the window was behind does not count.
+   Such a program can also print without end. After 1 MiB the rest is left out, and the reason says so. It also names a signal that has ended the shell.
+6. A size or a position that cannot be right ends its own terminal and no other.
 
 ## Saving a file
 

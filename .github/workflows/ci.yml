@@ -139,9 +139,11 @@ jobs:
       # Exit code 3 means a break made a test hang, which is a way of noticing it. That code also hides unnoticed breaks,
       # so the list of those is checked separately.
       # One failed test is enough. Stopping there is an unfinished feature of the test runner, which RUSTC_BOOTSTRAP allows.
+      # A hanging test is stopped after twice the time of the first run, not five times. That is enough, because the first run has the tests
+      # of all changed crates, and a break faces only those of its own.
       - run: |
           xvfb-run -a cargo mutants --in-diff changes.diff --in-place \
-            --shard ${{ matrix.part }}/8 --sharding round-robin \
+            --shard ${{ matrix.part }}/8 --sharding round-robin --timeout-multiplier 2 \
             -- -- -Z unstable-options --fail-fast || test $? -eq 3
           test ! -s mutants.out/missed.txt
           # A few breaks may hang. If most of them do, the time limit is too short and nothing was tested.
