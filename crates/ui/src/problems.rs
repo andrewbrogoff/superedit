@@ -417,7 +417,7 @@ impl Workspace {
         let how_bad = how_bad(*severity);
         // Ruff puts an empty line before its advice.
         let lines: Vec<_> = message.lines().filter(|line| !line.trim().is_empty()).collect();
-        let found = row.found.clone();
+        let (path, found) = (row.path.clone(), row.found.clone());
         let place = format!("{}:{}", self.path_inside(&row.path), row.place.line + 1);
         let label = format!("{how_bad}: {message}, {tool}, {place}");
         let is_chosen = index == self.problems.chosen;
@@ -454,8 +454,8 @@ impl Workspace {
                     .child(with_keycaps(format!("{tool}  {place}"))),
             )
             .on_click(cx.listener(move |workspace, _: &ClickEvent, window, cx| {
-                // The list can have changed since it was drawn.
-                let is_clicked = |row: &Row| Rc::ptr_eq(&row.found, &found);
+                // The list can have changed since it was drawn. Compared by value, because a tool often reports the same again.
+                let is_clicked = |row: &Row| row.path == path && row.found == found;
                 if let Some(index) = workspace.problem_rows(cx).iter().position(is_clicked) {
                     workspace.choose_problem(index, cx);
                     workspace.open_problem(&OpenSelected, window, cx);

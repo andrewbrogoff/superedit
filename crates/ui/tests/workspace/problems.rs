@@ -295,6 +295,23 @@ fn a_click_opens_the_problem_that_the_user_saw() {
     assert!(screen.sees("keyboard:a2"));
 }
 
+/// Language servers often send the same list again, and then the panel stays as it was drawn.
+#[test]
+fn a_click_opens_a_problem_that_was_reported_again() {
+    let (fake, mut screen) = open(&[("a", "1\n2"), ("b", "1\n2")]);
+    screen.press("alt-6");
+    for _ in 0..2 {
+        // Only the file tells the two apart.
+        for name in ["a", "b"] {
+            report(&fake, &mut screen, "ty", name, vec![error(1, (0, 1), "twice")]);
+        }
+    }
+    screen.click("problem:Error:twice:ty:b:2");
+    fake.work(&mut screen);
+    assert!(screen.sees("front:b"));
+    screen.type_text("!").shows("1\n!2");
+}
+
 /// The tool reports again while the button is down, and another problem is under the mouse.
 #[test]
 fn a_click_that_began_on_another_problem_does_nothing() {
