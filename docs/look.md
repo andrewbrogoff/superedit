@@ -41,11 +41,11 @@ From top to bottom:
   Debug opens by itself when a program starts. It has the buttons for stepping on top, then the functions, their variables and the output side by side.
   In a narrow window, a button changes between the variables and the output.
   Tests opens by itself when tests start. "Run all tests" is there and not in the bar, because the panel is where its result is. "Stop" is in both, like for a program.
-  Beside them is how many tests failed, passed or were skipped, and the time, also after Stop. While they run, it also says how many there are.
+  Beside them is how many tests failed, passed or were skipped, and the time. While they run, and after Stop, it also says how many there are.
   With pytest, a list shows each test with its state, and its time from 1 ms. Files with a failure come first, and in each file its failed tests. Beside a file is how many
   of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
-  comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end. In a window that is
+  comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
   If pytest ends without a word, such as when it is missing, there is only the output. For Cargo and Node there is no list yet, only the output and the exit code, and
   the panel says that nothing was counted.

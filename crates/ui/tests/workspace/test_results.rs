@@ -154,12 +154,12 @@ fn a_run_has_passed_only_if_everything_says_so() {
 fn a_stopped_run_keeps_what_it_has_told_and_has_not_passed() {
     let (fake, mut screen) = open();
     runs(&fake, &mut screen);
-    tell(&fake, &mut screen, vec![TestNews::Found(1), passed("test_one"), TestNews::End]);
+    tell(&fake, &mut screen, vec![TestNews::Found(2), passed("test_one"), TestNews::End]);
     assert!(!screen.sees("tick before all"), "it is not over yet");
     screen.click("button:Stop");
     tell(&fake, &mut screen, vec![failed("late", "")]);
     fake.answer_debugging(Ok(Response::Done), &mut screen);
-    assert!(screen.sees("why:Stopped: 1 passed") && screen.sees("warning before all") && !screen.sees(NOT_ALL));
+    assert!(screen.sees("why:Stopped, 1 of 2: 1 passed") && screen.sees("warning before all") && !screen.sees(NOT_ALL));
     assert!(screen.sees("chosen test:All tests") && screen.sees("test:test_a.py: 1 passed"));
 }
 
@@ -289,7 +289,7 @@ fn too_many_results_are_no_success() {
         (
             long,
             "1 passed, 2 without a result",
-            "There are too many results to show all of them. The output has the others.",
+            "There are too many results to show all of them. The output may have more.",
         ),
     ] {
         run_all(&fake, &mut screen, news, Some(0));
@@ -426,6 +426,22 @@ fn a_long_result_pushes_nothing_out_of_the_bar() {
     }
     let program = screen.cx.debug_bounds("program:Choose a program").unwrap();
     assert!(program.size.width > px(50.0) && screen.cx.debug_bounds("folder:project").unwrap().size.width > px(20.0));
+}
+
+/// The bar can cut it, so this may be the only place that has all of it.
+#[test]
+fn a_file_with_a_long_name_leaves_room_for_its_counts() {
+    let (fake, mut screen) = open();
+    let mut news = vec![TestNews::Found(4)];
+    let outcomes = [TestOutcome::Failed, TestOutcome::Passed, TestOutcome::Skipped, TestOutcome::ExpectedFailure];
+    news.extend(outcomes.map(|outcome| result("tests/test_with_a_long_name_for_a_file.py", "test", outcome, "")));
+    run_all(&fake, &mut screen, news, Some(1));
+    let counts = "state:1 failed, 1 passed, 1 skipped, 1 failed as expected";
+    let mut width_in = |width| {
+        screen.cx.simulate_resize(size(px(width), px(400.0)));
+        screen.cx.debug_bounds(counts).unwrap().size.width
+    };
+    assert_eq!(width_in(1100.0), width_in(3000.0));
 }
 
 #[test]

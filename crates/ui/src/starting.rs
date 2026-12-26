@@ -349,8 +349,7 @@ impl Workspace {
         if self.debugger.is_active() {
             let was_sent = self.debugger.was_sent();
             self.debugger.run += 1;
-            let sum = self.debugger.current_tests().map(|tests| tests.results.sum()).unwrap_or_default();
-            let how = if sum.is_empty() { "Stopped".into() } else { format!("Stopped: {sum}") };
+            let how = self.debugger.current_tests().map_or("Stopped".into(), |tests| tests.progress("Stopped"));
             self.program_is_over(&how, cx);
             if was_sent {
                 self.ask_debugger(DebugRequest::Stop, DebugAsk::Stop, cx);

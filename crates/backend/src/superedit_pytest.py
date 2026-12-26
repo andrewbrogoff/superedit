@@ -136,7 +136,9 @@ class Reporter:
                 del self.running[key]
                 if test["outcome"]:
                     message = "\n\n".join(test["messages"])
-                    self.tell_result(report.nodeid, test["outcome"], test["seconds"], message, test["location"])
+                    # Older versions of pytest let others change this. Then the file is only in the place.
+                    node = report.nodeid if "::" in report.nodeid else "%s::%s" % (report.location[0], report.nodeid)
+                    self.tell_result(node, test["outcome"], test["seconds"], message, test["location"])
 
     def add(self, report, test):
         # The first failure decides, because it can be the cause of the others. So one in the cleaning up counts only after a pass.

@@ -91,14 +91,14 @@ impl TestRun {
         self.exit == Some(0) && results.is_whole() && !results.has_failures() && results.has_passed_one()
     }
 
-    /// What they do while they run.
-    pub fn progress(&self) -> String {
+    /// How far they are. `what` is what they do, such as "Running".
+    pub fn progress(&self, what: &str) -> String {
         if !self.results.are_told() {
-            return "Running".into();
+            return what.into();
         }
         let sum = self.results.sum();
         let sum = if sum.is_empty() { sum } else { format!(": {sum}") };
-        format!("Running, {} of {}{sum}", self.results.count(), self.results.found())
+        format!("{what}, {} of {}{sum}", self.results.count(), self.results.found())
     }
 
     /// Whether there is a result, or will be, and it is out of date.
@@ -117,7 +117,7 @@ impl TestRun {
         let uncounted = "Tests are not counted. Look in the output for how many ran.";
         let uncounted = (self.exit == Some(0) && !self.results.are_told()).then(|| uncounted.into());
         let cut_off = if self.results.lack_room {
-            "There are too many results to show all of them. The output has the others."
+            "There are too many results to show all of them. The output may have more."
         } else if self.results.count() > self.results.found() {
             "There are more results than tests. The output may say why."
         } else {

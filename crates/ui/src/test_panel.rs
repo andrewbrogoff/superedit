@@ -322,11 +322,11 @@ impl Workspace {
             .px(px(9.0)) // Below the title and the notes.
             .when(sign.is_some(), |row| row.pl(px(19.0)))
             .children(sign)
-            // Names differ at their end: the method, its parameters, or the file.
-            .child(div().min_w_0().flex_1().truncate().text_ellipsis_start().child(with_keycaps(name)))
+            // Names differ at their end: the method, its parameters, or the file. They give way to the state, but not wholly.
+            .child(div().min_w(px(60.0)).flex_1().truncate().text_ellipsis_start().child(with_keycaps(name)))
             .children(has_room.then(|| {
                 let colour = rgb(if is_failure { theme.error } else { theme.faint_text });
-                let place = div().debug_selector(|| format!("state:{state}")).flex_none().max_w(relative(0.6));
+                let place = div().debug_selector(|| format!("state:{state}")).min_w_0();
                 place.truncate().text_color(colour).child(state)
             }))
             .on_mouse_down(

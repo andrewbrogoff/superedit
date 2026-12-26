@@ -282,7 +282,7 @@ fn other_plugins() {
     let conftest = "import atexit, gc, io, sys, pytest\n\
         files = set()\nsys.setprofile(lambda frame, *_: files.add(frame.f_code.co_filename))\n\
         @pytest.hookimpl(tryfirst=True)\ndef pytest_runtest_logreport(report):\n    \
-        report.location = (report.location[0], LINE, report.location[2])\n\
+        report.location, report.nodeid = (report.location[0], LINE, report.location[2]), 'other name'\n\
         @atexit.register\ndef look_back():\n    sys.setprofile(None)\n    \
         still_open = [each for each in gc.get_objects() if isinstance(each, io.FileIO) and not each.closed]\n    \
         print('seen', len(files) > 9, [name for name in files if 'superedit-tests-' in name], still_open)\n";
@@ -293,8 +293,11 @@ fn other_plugins() {
         let (output, told, exit) = everything(&mut interface);
         assert!(output.contains("1 passed") && output.contains("seen True []"), "{output}");
         assert!(!output.contains("superedit-tests-"), "{output}");
-        let lines: Vec<_> = results(&told).map(|result| result.place.as_ref().map(|(_, line)| *line)).collect();
-        assert_eq!((lines, exit), (if is_told { vec![Some(0)] } else { vec![] }, Some(0)));
+        let found: Vec<_> =
+            results(&told).map(|result| (&*result.group, &*result.name, result.place.clone())).collect();
+        let path = text_of(&project.join("test_a.py"));
+        let expected = if is_told { vec![(&*path, "other name", Some((path.clone(), 0)))] } else { vec![] };
+        assert_eq!((found, exit), (expected, Some(0)));
         assert_eq!(told.last(), Some(if is_told { &TestNews::End } else { &TestNews::Found(1) }));
     }
     end(child, interface);
@@ -307,17 +310,28 @@ fn more_than_once() {
         @pytest.mark.flaky(reruns=1)\ndef test_again(dirty):\n    runs.append(1)\n    if len(runs) > 1: pytest.skip('later')\n";
     let twice = "def test_a(): pass\ndef test_b(): assert False\ndef test_c(): pass\n";
     let (reruns, each) = ("[pytest]\n", "[pytest]\naddopts = --dist=each --tx=2*popen\n");
+    // A first attempt that takes a thousand seconds.
+    let slow = "import pytest\n@pytest.hookimpl(tryfirst=True)\ndef pytest_runtest_logreport(report):\n    \
+        report.duration += 1000 * (report.rerun == 0)\n";
+    // Both workers are in the same test at the same time: none cleans up before the first process has heard of both.
+    let together = "import pathlib, pytest, time\nplace, calls = pathlib.Path(__file__).with_name('both'), []\n\
+        def pytest_runtest_logreport(report):\n    \
+        if hasattr(report, 'node') and report.when == 'call':\n        calls.append(report)\n        \
+        if len(calls) == 2: place.touch()\n\
+        @pytest.fixture(autouse=True)\ndef wait():\n    yield\n    end = time.monotonic() + 20\n    \
+        while not place.exists() and time.monotonic() < end: time.sleep(0.01)\n    assert place.exists()\n";
     use TestOutcome::{Failed, Passed, Skipped};
-    for (module, settings, test, exit, expected) in [
-        ("pytest_rerunfailures", reruns, again, 0, vec![("test_again", Skipped)]),
-        ("xdist", each, twice, 1, [("test_a", Passed), ("test_b", Failed), ("test_c", Passed)].repeat(2)),
+    for (module, settings, conftest, test, exit, expected) in [
+        ("pytest_rerunfailures", reruns, slow, again, 0, vec![("test_again", Skipped)]),
+        ("xdist", each, together, twice, 1, [("test_a", Passed), ("test_b", Failed), ("test_c", Passed)].repeat(2)),
     ] {
         if !has(module) {
             continue;
         }
-        write(&project, &[("pytest.ini", settings), ("test_a.py", test)]);
+        write(&project, &[("pytest.ini", settings), ("conftest.py", conftest), ("test_a.py", test)]);
         start(&mut interface, TestRunner::Pytest);
         let (told, code) = report(&mut interface);
+        assert!(results(&told).all(|result| result.microseconds < 1_000_000_000), "{told:?}");
         let mut found: Vec<_> = results(&told).map(|result| (result.name.as_str(), result.outcome)).collect();
         found.sort_by_key(|(name, _)| *name);
         let mut expected = expected;
