@@ -9,8 +9,8 @@ use crate::keys::{self, HidePanel, LeavePanel, SelectAbove, SelectBelow};
 use crate::theme::theme;
 use crate::workspace::Workspace;
 use gpui::{
-    ClipboardItem, Context, Div, FocusHandle, FontWeight, Pixels, Role, ScrollHandle, Window, div, point, prelude::*,
-    px, rgb,
+    App, ClipboardItem, Context, Div, FocusHandle, FontWeight, Pixels, Role, ScrollHandle, Window, div, point,
+    prelude::*, px, rgb,
 };
 
 /// No more of the text is shown, because all of it is laid out at once. What went wrong is mostly said at the end.
@@ -42,6 +42,18 @@ impl Workspace {
         self.output = None;
         self.focus_document(window, cx);
         cx.notify();
+    }
+
+    /// Must be called before another panel takes this place. What waits behind a terminal has not been seen yet, so it stays.
+    pub(crate) fn forget_seen_output(&mut self, window: &Window, cx: &App) {
+        if !self.are_terminals_seen(window, cx) {
+            self.output = None;
+        }
+    }
+
+    /// Gives the keyboard to a panel, or to the output if that still stands in front of it.
+    pub(crate) fn focus_panel(&self, panel: &FocusHandle, window: &mut Window, cx: &mut App) {
+        window.focus(self.output.as_ref().map_or(panel, |output| &output.focus), cx);
     }
 
     fn scroll_output(&mut self, by: Pixels, cx: &mut Context<Self>) {

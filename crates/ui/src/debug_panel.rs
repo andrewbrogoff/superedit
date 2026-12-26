@@ -78,10 +78,10 @@ impl Workspace {
         if self.debug_panel.is_shown && self.debug_panel.focus.contains_focused(window, cx) {
             self.hide_debug_panel(&HidePanel, window, cx);
         } else if self.store.is_some() {
-            self.show_debug_panel(cx);
+            self.show_debug_panel(window, cx);
             let printout = self.debug_panel.printout.read(cx).editor.focus_handle(cx);
             let focus = if self.paused.shown.frames.is_empty() { &printout } else { &self.debug_panel.focus };
-            window.focus(focus, cx);
+            self.focus_panel(focus, window, cx);
         }
     }
 
@@ -92,11 +92,11 @@ impl Workspace {
     }
 
     /// There is one place below the text.
-    pub(crate) fn show_debug_panel(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn show_debug_panel(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.forget_seen_output(window, cx);
         self.debug_panel.is_shown = true;
         self.problems.is_shown = false;
         self.terminals.is_shown = false;
-        self.output = None;
         cx.notify();
     }
 
