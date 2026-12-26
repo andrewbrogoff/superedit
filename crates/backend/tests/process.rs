@@ -10,11 +10,14 @@ mod fake_debugger;
 #[path = "language/fake.rs"]
 mod fake_server;
 mod git;
+mod history;
 mod ignored;
 mod support;
 mod together;
 
-use protocol::{DebugRequest, Event, Failure, GitRequest, LanguageAsk, Place, Request, Response, ToBackend, frame};
+use protocol::{
+    DebugRequest, Event, Failure, GitRequest, HistoryRequest, LanguageAsk, Place, Request, Response, ToBackend, frame,
+};
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -53,6 +56,9 @@ fn run_tests() {
         ("another_folder_or_less_trust_waits_for_no_stuck_tool", together::other_folder),
     ];
     tests.extend(git::TESTS);
+    tests.extend(history::TESTS);
+    #[cfg(unix)]
+    tests.extend(history::WITH_A_BROKEN_GIT);
     tests.extend(ignored::TESTS);
     if cfg!(unix) {
         tests.push(("a_change_during_a_slow_save_gets_the_true_answer", changed_while_saving));
@@ -90,12 +96,13 @@ fn end(mut child: Child, mut interface: Interface) {
 }
 
 /// One request for each kind of tool that could run code from the opened folder.
-fn tool_requests() -> [Request; 3] {
+fn tool_requests() -> [Request; 4] {
     let at = Place { path: "/a.py".into(), version: 1, point: Point { line: 0, utf16: 0 } };
     [
         Request::Language { at, ask: LanguageAsk::Complete },
         Request::Git(GitRequest::Status),
         Request::Debug(DebugRequest::Stop),
+        Request::History(HistoryRequest::Deleted),
     ]
 }
 
@@ -105,7 +112,7 @@ fn tools_need_trust() {
     let stranger = home.repository("stranger");
     let (child, mut interface) = home.backend();
     let answers = |interface: &mut Interface| tool_requests().map(|request| interface.ask(request));
-    let refused = [Err(Failure::Untrusted), Err(Failure::Untrusted), Err(Failure::Untrusted)];
+    let refused = [const { Err(Failure::Untrusted) }; 4];
 
     assert_eq!(answers(&mut interface), refused, "no folder is open");
     interface.open(&stranger, false);
@@ -115,13 +122,14 @@ fn tools_need_trust() {
     assert!(matches!(interface.ask(Request::ReadFile { path }), Ok(Response::File { .. })));
 
     interface.open(&trusted, true);
-    let [language, git, debug] = answers(&mut interface);
+    let [language, git, debug, history] = answers(&mut interface);
     assert_eq!(language, Err(Failure::Stale), "the document is not open");
     assert!(
         matches!(&git, Ok(Response::Status { branch, files, .. }) if branch == "main" && files.is_empty()),
         "{git:?}"
     );
     assert_eq!(debug, Ok(Response::Done));
+    assert!(matches!(history, Err(Failure::Unsupported(_))), "nobody has asked for a history");
     // Trust belongs to one folder. It does not carry over to the next.
     interface.open(&stranger, false);
     assert_eq!(answers(&mut interface), refused);
@@ -132,7 +140,7 @@ fn tools_need_trust() {
 fn stuck_workers() {
     let home = git::Home::new("stuck", "");
     let folder = home.repository("project");
-    let mut requests = vec![Request::OpenFolder { path: text_of(&folder), trusted: true }];
+    let mut requests = vec![Request::OpenFolder { path: text_of(&folder), trusted: true, history: None }];
     for _ in 0..100 {
         requests.extend(tool_requests());
         // The answers repeat the path, so together they are more than a pipe holds.

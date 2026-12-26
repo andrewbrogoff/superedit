@@ -242,7 +242,7 @@ impl Window {
 fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     let choice = Choice { theme, mode };
     let mut window = Window::open(choice);
-    window.is_easy_to_read(&["Do you trust", "Otherwise they stay off", "Do not trust"]);
+    window.is_easy_to_read(&["Do you trust", "private copies", "Do not trust"]);
     window.press("escape");
     window.is_easy_to_read(&[
         "Choose a file on the left.",

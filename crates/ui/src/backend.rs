@@ -174,7 +174,10 @@ impl Workspace {
 
     /// Says which folder is open, and whether tools may run its code.
     pub(crate) fn tell_folder(&mut self, cx: &mut Context<Self>) {
-        let request = Request::OpenFolder { path: self.tree.root.clone(), trusted: self.trusted == Some(true) };
+        // A folder of ours whose name is not Unicode cannot be told. Then there is no local history.
+        let history = self.state_dir.to_str().map(String::from);
+        let request =
+            Request::OpenFolder { path: self.tree.root.clone(), trusted: self.trusted == Some(true), history };
         self.ask(request, Asked::OpenFolder, cx);
         self.git_changed(cx);
         cx.notify();

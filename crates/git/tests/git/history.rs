@@ -1,10 +1,10 @@
 //! Local history: what is recorded and what is not, who can read it, and that every version comes back as it was.
 
 use crate::sandbox::{Sandbox, isolated};
-use git::{History, Version};
+use git::History;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
-use protocol::Failure;
+use protocol::{Failure, Version};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, thread};
@@ -171,7 +171,7 @@ fn only_this_user_can_read_it_and_git_needs_no_name() {
                 assert!(is_private(&folder), "{folder:?}");
                 for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
                     match entry.path() {
-                        info if info.ends_with("info") => {} // It only says that no byte is changed.
+                        info if info.ends_with("info") => {} // It says nothing of the project.
                         path if path.is_dir() => folders.push(path),
                         path => assert!(is_private(&path), "{path:?}"),
                     }
@@ -440,14 +440,18 @@ fn a_link_that_leads_to_another_project_by_now_does_not_mix_the_two() {
             history.record().unwrap();
         }
         sandbox.write("back", "content\n");
+        assert_eq!(sandbox.deleted(), [sandbox.path("gone")], "the other one is back");
         fs::create_dir(sandbox.home.join("other")).unwrap();
         fs::write(sandbox.home.join("other/b"), "of the second\n").unwrap();
         fs::remove_file(&current).unwrap();
         symlink("other", &current).unwrap();
         assert!(matches!(history.record(), Err(Failure::Failed(reason)) if reason.contains("another folder")));
         assert!(!sandbox.everything().contains("second"));
-        let deleted: Vec<_> = history.deleted().unwrap().into_iter().map(|file| file.path).collect();
-        assert_eq!(deleted, [sandbox.path("gone")], "the other one is back in the first project");
+        // The paths of these answers would lead into the second project.
+        let is_refused = |failure| matches!(failure, Failure::Failed(reason) if reason.contains("another folder"));
+        assert!(is_refused(history.versions(&sandbox.path("a")).unwrap_err()));
+        assert!(is_refused(history.deleted().unwrap_err()));
+        assert!(is_refused(history.read("HEAD", &sandbox.path("a")).unwrap_err()));
         sandbox.record();
         assert_eq!((sandbox.contents("a").len(), sandbox.contents("b").len()), (0, 1));
     });
@@ -546,8 +550,15 @@ fn a_killed_git_does_not_block_the_next_recording() {
         sandbox.write("a", "b\n");
         let locks = ["index.lock", "config.lock", "HEAD.lock", "refs/heads/history.lock"];
         locks.iter().for_each(|name| fs::write(sandbox.store().join(name), "").unwrap());
+        let unfinished = sandbox.store().join("objects/tmp_objdir-bulk-fsync-abcdef");
+        fs::create_dir(&unfinished).unwrap();
+        fs::write(unfinished.join("tmp_obj_abcdef"), "half of it").unwrap();
+        let packs =
+            ["tmp_pack_abcdef", ".tmp-1-pack-abcdef.pack"].map(|name| sandbox.store().join("objects/pack").join(name));
+        packs.iter().for_each(|pack| fs::write(pack, "half of it").unwrap());
         sandbox.record();
         assert_eq!(sandbox.contents("a"), [b"b\n", b"a\n"]);
+        assert!(!unfinished.exists() && !packs.iter().any(|pack| pack.exists()));
     });
 }
 
@@ -602,6 +613,348 @@ fn two_windows_record_at_the_same_time() {
             let all: Vec<_> = (0..ROUNDS).rev().map(|round| format!("{window} {round}\n").into_bytes()).collect();
             assert_eq!(sandbox.contents(window), all);
         }
+    });
+}
+
+impl Sandbox {
+    /// Records versions of a file, a megabyte each. Then makes it look as if that was so many hours ago.
+    fn record_versions(&self, ages: &[u64]) {
+        for number in 0..ages.len() {
+            self.write("a", noise(number as u64));
+            self.record();
+        }
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        let store = self.store();
+        let write = ["--git-dir", store.to_str().unwrap(), "hash-object", "-t", "commit", "-w", "--stdin"];
+        let (mut old_parent, mut parent) = (String::new(), String::new());
+        for (name, age) in self.store_git(&["rev-list", "--reverse", "HEAD"]).lines().zip(ages) {
+            let time = self.store_git(&["log", "-1", "--format=%ct", name]);
+            let recording = self.store_git(&["cat-file", "commit", name]);
+            let earlier = format!(" {} ", now - age * 60 * 60);
+            let recording = recording.replace(&format!(" {} ", time.trim()), &earlier).replace(&old_parent, &parent);
+            let new = String::from_utf8(self.git_with_input(&write, recording.as_bytes())).unwrap();
+            (old_parent, parent) = (name.into(), new.trim().into());
+        }
+        // Git would note the change in a log, which keeps the old recordings.
+        fs::write(store.join("refs/heads/history"), format!("{parent}\n")).unwrap();
+    }
+
+    /// The next recording deletes old ones, as if there was none today.
+    fn begin_a_day(&self) {
+        set_age(&self.store().join("info/looked"), 2);
+    }
+
+    /// With `nonsense`, `gc` stops before it does anything, as if it had been killed or the disk was full. Without, it works again.
+    fn set_gc(&self, nonsense: bool) {
+        let how: &[&str] = if nonsense { &["gc.reflogExpire", "nonsense"] } else { &["--unset", "gc.reflogExpire"] };
+        self.store_git(&[&["config"], how].concat());
+    }
+
+    /// How many contents are in the store, also those that nothing leads to.
+    fn size(&self) -> usize {
+        let kinds = self.store_git(&["cat-file", "--batch-all-objects", "--batch-check=%(objecttype)"]);
+        kinds.matches("blob").count()
+    }
+
+    /// Fails to record, and returns why.
+    fn refusal(&self) -> String {
+        match self.history().record() {
+            Err(Failure::Unsupported(why)) => why,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Makes Git list so many files, although they are not there.
+    fn list_files(&self, count: usize) {
+        let names: String = (0..count).map(|number| format!("100644 {:040} 0\t{number}\n", 1)).collect();
+        self.git_with_input(&["update-index", "--index-info"], names.as_bytes());
+    }
+
+    /// Which versions of [`Self::record_versions`] can still be read, the newest first.
+    fn numbers(&self) -> Vec<u64> {
+        let contents = self.contents("a");
+        contents.iter().map(|content| (0..20).find(|number| noise(*number) == *content).unwrap()).collect()
+    }
+}
+
+/// A megabyte that Git cannot make smaller.
+fn noise(seed: u64) -> Vec<u8> {
+    let mut state = seed + 1;
+    let next = |_| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (state >> 56) as u8
+    };
+    (0..1 << 20).map(next).collect()
+}
+
+/// What goes is really gone, and everything else can be read.
+#[test]
+fn versions_that_were_replaced_more_than_thirty_days_ago_are_deleted() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("b", "from the start\n");
+        sandbox.record_versions(&[40, 32, 24, 16, 8, 0].map(|days| days * 24));
+        fs::remove_file(sandbox.root.join("b")).unwrap();
+        sandbox.record();
+        assert_eq!((sandbox.numbers().len(), sandbox.size()), (6, 7), "it was looked for old ones today");
+        sandbox.begin_a_day();
+        sandbox.record();
+        // Thirty days ago, the version that was 32 days old by now was still the current one.
+        assert_eq!(sandbox.numbers(), [5, 4, 3, 2, 1]);
+        assert_eq!(sandbox.size(), 6);
+        assert_eq!(sandbox.contents("b"), [b"from the start\n"]);
+        assert_eq!(sandbox.deleted(), [sandbox.path("b")]);
+        assert_eq!(sandbox.store_git(&["fsck"]), "");
+    });
+}
+
+#[test]
+fn what_is_kept_for_thirty_days_does_not_depend_on_the_order_of_the_dates() {
+    isolated("", &[], |sandbox| {
+        const MONTH: u64 = 30 * 24;
+        let cases: [(&[u64], &[u64]); 5] = [
+            // Nothing has changed for a long time, until today.
+            (&[2 * MONTH, 0], &[1, 0]),
+            (&[3 * MONTH, 2 * MONTH], &[1]),
+            // The clock was put back by two hours.
+            (&[2 * MONTH, MONTH + 2, MONTH - 1, MONTH + 1, 0], &[4, 3, 2, 1]),
+            // It was years behind for a while.
+            (&[20, 50 * MONTH, 50 * MONTH, 10, 0], &[4, 3, 2, 1, 0]),
+            (&[3 * MONTH, 2 * MONTH, 20, 50 * MONTH], &[3, 2, 1]),
+        ];
+        for (ages, kept) in cases {
+            sandbox.record_versions(ages);
+            sandbox.begin_a_day();
+            sandbox.record();
+            assert_eq!(sandbox.numbers(), kept, "{ages:?}");
+            fs::remove_dir_all(sandbox.state()).unwrap();
+        }
+    });
+}
+
+/// It must not keep old versions for ever, nor look like one in use.
+#[test]
+fn a_folder_that_is_refused_still_loses_what_is_too_old() {
+    isolated("", &[], |sandbox| {
+        let holes = || sandbox.write_holes(LIMIT);
+        let files = || sandbox.list_files(100_001);
+        let cases: [(&dyn Fn(), _, _); 2] = [(&holes, "1 GB", "100,000"), (&files, "100,000 files", "1 GB")];
+        for (exceed, limit, other) in cases {
+            sandbox.record_versions(&[50, 40, 20, 0].map(|days| days * 24));
+            exceed();
+            sandbox.begin_a_day();
+            let lock = set_age(&sandbox.store().with_extension("lock"), 5);
+            let time = || lock.metadata().unwrap().modified().unwrap();
+            let before = time();
+            let why = sandbox.refusal();
+            assert!(why.contains(limit) && !why.contains(other), "{why}");
+            assert_eq!(sandbox.numbers(), [3, 2, 1]);
+            assert_eq!(time(), before);
+            fs::remove_dir_all(sandbox.state()).unwrap();
+            let _ = fs::remove_dir_all(sandbox.root.join("holes"));
+        }
+    });
+}
+
+impl Sandbox {
+    /// Makes new files with this many bytes in all. They take no room on the disk, because they have nothing but holes.
+    fn write_holes(&self, bytes: u64) {
+        let _ = fs::remove_dir_all(self.root.join("holes"));
+        fs::create_dir(self.root.join("holes")).unwrap();
+        let largest = text::MAX_BYTES as u64;
+        for number in 0..bytes.div_ceil(largest) {
+            let file = fs::File::create(self.root.join(format!("holes/{number}"))).unwrap();
+            file.set_len(largest.min(bytes - number * largest)).unwrap();
+        }
+    }
+}
+
+/// So many bytes the history of one folder may take.
+const LIMIT: u64 = 1_000_000_000;
+
+#[test]
+fn the_oldest_versions_make_room_for_new_files() {
+    isolated("", &[], |sandbox| {
+        sandbox.record_versions(&[0; 8]);
+        // They would not even fit alone.
+        sandbox.write_holes(LIMIT);
+        assert!(sandbox.refusal().contains("the last and the new ones"));
+        assert_eq!(sandbox.numbers(), [7, 6, 5, 4, 3, 2, 1, 0]);
+        // There is room for them and two versions, but not for four.
+        sandbox.write_holes(LIMIT - (3 << 20));
+        sandbox.record();
+        assert_eq!(sandbox.numbers(), [7, 6]);
+        assert_eq!(sandbox.recorded().len(), 120);
+        // There is not even room beside the last one, which always stays. So no other is given up for them.
+        fs::remove_dir_all(sandbox.root.join("holes")).unwrap();
+        sandbox.record();
+        sandbox.write("a", noise(8));
+        sandbox.write_holes(LIMIT - (3 << 19));
+        sandbox.refusal();
+        assert_eq!(sandbox.numbers(), [7, 6]);
+        fs::remove_dir_all(sandbox.root.join("holes")).unwrap();
+        sandbox.record();
+        assert_eq!(sandbox.numbers(), [8, 7, 6]);
+    });
+}
+
+/// A window can be closed while Git deletes old versions. Then nothing leads to them any more, but they still take room.
+#[test]
+fn an_interrupted_git_does_not_cost_more_versions() {
+    isolated("", &[], |sandbox| {
+        sandbox.record_versions(&[0; 8]);
+        sandbox.store_git(&["gc", "--quiet", "--prune=now"]);
+        // There is room for four versions.
+        sandbox.write_holes(LIMIT - (9 << 19));
+        sandbox.set_gc(true);
+        for _ in 0..2 {
+            assert!(matches!(sandbox.history().record(), Err(Failure::Failed(_))));
+            assert_eq!(sandbox.numbers(), [7, 6, 5, 4]);
+        }
+        sandbox.set_gc(false);
+        sandbox.record();
+        assert_eq!(sandbox.numbers(), [7, 6, 5, 4]);
+        assert_eq!(sandbox.recorded().len(), 120);
+    });
+}
+
+/// To pack, Git needs as much room on the disk again. New versions may need very little.
+#[test]
+fn recording_goes_on_if_old_versions_cannot_be_deleted() {
+    isolated("", &[], |sandbox| {
+        sandbox.record_versions(&[50, 40, 20, 0].map(|days| days * 24));
+        sandbox.set_gc(true);
+        sandbox.begin_a_day();
+        for number in [4, 5] {
+            sandbox.write("a", noise(number));
+            sandbox.record();
+        }
+        assert_eq!((sandbox.numbers(), sandbox.size()), (vec![5, 4, 3, 2, 1], 6));
+        // Another day it works.
+        sandbox.set_gc(false);
+        sandbox.begin_a_day();
+        sandbox.record();
+        assert_eq!((sandbox.numbers(), sandbox.size()), (vec![5, 4, 3, 2, 1], 5));
+    });
+}
+
+/// They could fill the disk, and then there is no room for the new versions either.
+#[cfg(unix)]
+#[test]
+fn a_git_that_fails_leaves_no_unfinished_files() {
+    let broken =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("history-a_git_that_fails_leaves_no_unfinished_files/work/bin");
+    let path = format!("{}:{}", broken.display(), std::env::var("PATH").unwrap());
+    isolated("", &[("PATH", &path)], |sandbox| {
+        sandbox.write(".gitignore", "bin\n");
+        sandbox.record_versions(&[90, 60, 0].map(|days| days * 24));
+        let script = "PATH=${PATH#*:}
+            case \"$*\" in *' gc '*) touch \"$0-has-failed\" \"$GIT_DIR/objects/pack/tmp_pack_abcdef\"; exit 1 ;; esac
+            exec git \"$@\"";
+        sandbox.script("bin/git", script);
+        sandbox.begin_a_day();
+        sandbox.record();
+        assert!(sandbox.root.join("bin/git-has-failed").exists());
+        assert!(!sandbox.store().join("objects/pack/tmp_pack_abcdef").exists());
+    });
+}
+
+/// Before it is packed, each version takes as much room as if it had nothing in common with the others.
+#[test]
+fn packing_makes_room_before_any_version_is_deleted() {
+    isolated("", &[], |sandbox| {
+        for number in 0..5 {
+            sandbox.write("a", [noise(0), vec![number]].concat());
+            sandbox.record();
+        }
+        sandbox.write_holes(LIMIT - (3 << 20));
+        sandbox.record();
+        assert_eq!(sandbox.contents("a").len(), 5);
+    });
+}
+
+#[test]
+fn a_folder_with_too_many_files_is_not_recorded() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("a", "a\n");
+        sandbox.list_files(99_999);
+        sandbox.record();
+        assert_eq!(sandbox.contents("a"), [b"a\n"]);
+        sandbox.list_files(100_000);
+        sandbox.refusal();
+    });
+}
+
+#[test]
+fn a_folder_that_is_too_large_from_the_start_is_not_recorded() {
+    isolated("", &[], |sandbox| {
+        sandbox.write_holes(LIMIT);
+        let why = sandbox.refusal();
+        assert!(why.contains("its files take more than 1 GB"), "{why}");
+    });
+}
+
+/// Git needs a file for each object at first.
+#[test]
+fn many_small_files_are_packed() {
+    isolated("", &[], |sandbox| {
+        (0..10_001).for_each(|number| sandbox.write(&format!("{}/{number}", number % 100), number.to_string()));
+        let loose = || {
+            let count = sandbox.store_git(&["count-objects"]);
+            count.split(' ').next().unwrap().parse::<usize>().unwrap()
+        };
+        sandbox.record();
+        assert!(loose() > 10_000);
+        sandbox.set_gc(true);
+        sandbox.write("small", "small\n");
+        sandbox.record();
+        assert_eq!(sandbox.contents("small"), [b"small\n"]);
+        sandbox.set_gc(false);
+        sandbox.record();
+        assert_eq!(loose(), 0);
+        assert_eq!(sandbox.contents("1/9901"), [b"9901"]);
+        sandbox.write("new", "new\n");
+        sandbox.record();
+        let few = loose();
+        sandbox.write("large", vec![0; 1 << 20]);
+        sandbox.record();
+        assert!(loose() > few, "packing takes time, and is not worth it for so few");
+    });
+}
+
+/// Makes a file look as if it was written so many days ago.
+fn set_age(path: &Path, days: u64) -> fs::File {
+    let file = fs::File::options().write(true).open(path).unwrap();
+    let age = std::time::Duration::from_secs(days * 24 * 60 * 60);
+    file.set_modified(std::time::SystemTime::now() - age).unwrap();
+    file
+}
+
+/// Such as that of a folder that is gone.
+#[test]
+fn a_history_that_nobody_uses_is_deleted() {
+    isolated("", &[], |sandbox| {
+        sandbox.write("a", "a\n");
+        let history = sandbox.history();
+        history.record().unwrap();
+        let store = sandbox.store();
+        let lock = store.with_extension("lock");
+        let open_another = || drop(History::open(&sandbox.state(), &sandbox.home).unwrap());
+        set_age(&lock, 29);
+        open_another();
+        assert!(store.exists());
+        // Another window works with it at this moment.
+        let used = set_age(&lock, 31);
+        used.lock().unwrap();
+        open_another();
+        assert!(store.exists());
+        drop(used);
+        open_another();
+        assert!(!store.exists());
+        // A window that was open all the time starts again.
+        history.record().unwrap();
+        assert_eq!(sandbox.contents_in(&history, "a"), [b"a\n"]);
+        open_another();
+        assert!(store.exists(), "it was used just now");
     });
 }
 
