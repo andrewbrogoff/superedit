@@ -38,11 +38,16 @@ pub fn state_folder() -> Result<PathBuf, String> {
 pub(crate) const MEMORY_SETTING: (&str, &str) = ("GLIBC_TUNABLES", "glibc.malloc.arena_max=256");
 
 /// Starts this program again in the same process, with [`MEMORY_SETTING`]. Does nothing if there is one already, perhaps the user's own.
+/// Each area also reserves addresses, 64 MB at a time. So a user who limits either those or the areas gets no restart, because the window
+/// might not open under such a limit.
 #[cfg(target_os = "linux")]
 pub fn restart_with_memory_setting() {
+    use rustix::process::{Resource, getrlimit};
     use std::os::unix::process::CommandExt;
     let (name, value) = MEMORY_SETTING;
+    let is_limited = getrlimit(Resource::As).current.is_some() || env::var_os("MALLOC_ARENA_MAX").is_some();
     if env::var_os(name).is_none()
+        && !is_limited
         && let Ok(program) = env::current_exe()
     {
         // This only comes back if it fails. Then the window works too, but may need more memory.

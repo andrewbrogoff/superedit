@@ -139,7 +139,7 @@ fn forty_rests_leave_nothing_behind() {
     check(&real_code(), async |fake, window, cx| {
         open_file(&fake, window, cx).await;
         for _ in 0..40 {
-            if type_and_rest(40, 7, &fake, window, cx).await > MOST {
+            if type_and_rest(40, 14, &fake, window, cx).await > MOST {
                 return false;
             }
         }

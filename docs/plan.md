@@ -98,7 +98,7 @@ All of them hold before the release.
 | Processor time over 10 seconds without any input | Under 1% of one core. On Windows, no more than an empty window of GPUI, which alone takes about 4% on a fast screen |
 | Files found by name among 100,000, once the folder has been walked through | 0.1 s after the key |
 
-They run in a release build on one kind of machine, `ubuntu-26.04`, with drawing in software, and the best of three rounds counts. Memory is what belongs to the process alone, with what was swapped out.
+They run in a release build on one kind of machine, `ubuntu-26.04`, with drawing in software, and the best of three rounds counts. Memory is what a process has written for itself, with what was swapped out.
 For a disk that is stuck, the journal writes into a pipe that nobody reads. Machines in CI are shared, so there a timed test may take twice the limit.
 These are the only tests that a slow machine may fail. Such a failure is run again, and a second one blocks the merge. Windows at rest is measured by hand on a real PC before the release.
 
