@@ -38,7 +38,8 @@ pub(crate) const FADED: f32 = 0.7;
 
 const NO_PLACE: &str = "It is not known where this is in the code.";
 
-const ONLY_ALL: &str = "For Cargo and Node, superedit can only run all tests so far.";
+const DOCS: &str = "Run all tests to include Rust documentation tests.";
+const ONLY_ALL: &str = "For Node, superedit can only run all tests so far.";
 
 const NO_MESSAGE: &str = "There is no message here.\nThe first line shows the whole output.";
 
@@ -230,6 +231,25 @@ impl Workspace {
             Row::Group(group) => (&results.group(group).name, ""),
             row => results.test(row).map(|test| (&test.group, test.name.as_str()))?,
         };
+        if tests.runner == TestRunner::Cargo {
+            let group = protocol::cargo_group(path).to_owned();
+            if !group.contains(" · ") || group.contains(" · doc ") {
+                return None;
+            }
+            let names = match self.test_panel.chosen {
+                Row::Group(_)
+                    if results.is_whole() && matches!(tests.scope, TestScope::All | TestScope::CargoTarget(_)) =>
+                {
+                    return Some(TestScope::CargoTarget(group));
+                }
+                Row::Group(index) => {
+                    let target = results.group(index);
+                    target.failed.iter().chain(&target.others).map(|test| test.name.clone()).collect()
+                }
+                _ => vec![name.to_owned()],
+            };
+            return Some(TestScope::Cargo { group, names });
+        }
         let path = (tests.runner == TestRunner::Pytest).then(|| path.clone())?;
         Some(if name.is_empty() { TestScope::File(path) } else { TestScope::Named { path, name: name.into() } })
     }
@@ -238,6 +258,7 @@ impl Workspace {
         match (self.debugger.tests.as_ref().map(|tests| tests.runner), self.chosen_tests()) {
             (None, _) => self.run_all_tests(&RunAllTests, window, cx),
             (Some(runner), Some(scope)) => self.run_tests(runner, scope, window, cx),
+            (Some(TestRunner::Cargo), None) => self.tell(DOCS.into(), cx),
             (Some(_), None) => self.tell(ONLY_ALL.into(), cx),
         }
     }
@@ -286,9 +307,17 @@ impl Workspace {
                 .on_click(cx.listener(|workspace, _, window, cx| workspace.run_all_tests(&RunAllTests, window, cx)));
         // Elsewhere, the key is for the test at the caret.
         let key = self.test_panel.focus.contains_focused(window, cx).then_some(&RunTest as &dyn Action);
-        let again = self.debugger.tests.as_ref().map(|_| {
-            let what = self.chosen_tests().map(|scope| self.name_of_tests(&scope));
-            let name = what.as_ref().map_or(ONLY_ALL.into(), |what| format!("Run again: {what}"));
+        let again = self.debugger.tests.as_ref().map(|tests| {
+            let why = if tests.runner == TestRunner::Cargo { DOCS } else { ONLY_ALL };
+            let what = match (tests.runner, self.test_panel.chosen, results_of(&self.debugger)) {
+                (_, Row::All, _) => Some(tests.what.clone()),
+                (TestRunner::Cargo, Row::Group(group), Some(results)) => {
+                    let name = &results.group(group).name;
+                    (!name.contains(" · doc ")).then(|| name.clone())
+                }
+                _ => self.chosen_tests().map(|scope| self.name_of_tests(&scope)),
+            };
+            let name = what.as_ref().map_or(why.into(), |what| format!("Run again: {what}"));
             sign_button("tests again", name, key, icon(RUN, px(16.0), theme.accent), false, cx)
                 .size(LINE)
                 .rounded_md()

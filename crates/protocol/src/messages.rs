@@ -272,6 +272,8 @@ pub enum Response {
     Completions(Vec<Completion>),
     /// Where a name is defined.
     Locations(Vec<Location>),
+    /// Tests of the requested Rust file, with their names as libtest knows them.
+    RustTests(Vec<RustTest>),
     /// The edits that reformat the document, from top to bottom. There are none if the server has nothing to change, or if it cannot
     /// read the code: most do not say which.
     Edits(Vec<TextEdit>),
@@ -587,6 +589,8 @@ pub enum LanguageAsk {
     Complete,
     /// Where is this defined? Answered with `Locations`.
     Definition,
+    /// Which tests can Cargo run in this file? Answered with `RustTests`.
+    RustTests,
     /// What would have to change to rename this? Answered with `Rename`. Nothing is changed yet.
     Rename {
         /// The new name.
@@ -884,13 +888,47 @@ pub enum TestRunner {
     Node,
 }
 
-/// Which tests are to run. A part of them can only be run with pytest so far.
+/// A test that rust-analyzer can place in a file and name exactly.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RustTest {
+    /// Package and target, such as `shop · test prices` or `shop · lib`.
+    pub group: String,
+    /// The full path of the test, including its modules.
+    pub name: String,
+    /// The start of its name.
+    pub at: Point,
+}
+
+/// Cargo package IDs end in `#name@version`, or just `#version` if the folder gives the name.
+pub fn cargo_package(id: &str) -> Option<&str> {
+    let (path, version) = id.rsplit_once('#')?;
+    match version.split_once('@') {
+        Some((name, _)) => Some(name),
+        None => path.rsplit('/').next(),
+    }
+}
+
+/// Cargo prints the library name too. rust-analyzer knows only the package, which has at most one library.
+pub fn cargo_group(group: &str) -> &str {
+    group.split_once(" · lib ").map_or(group, |(package, _)| &group[..package.len() + " · lib".len()])
+}
+
+/// Which tests are to run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestScope {
     /// Those that the tool finds in the open folder by itself.
     All,
     /// Those of a file, which is its path.
     File(String),
+    /// A whole target chosen from a complete run. No list of test names has to fit on the command line.
+    CargoTarget(String),
+    /// A selection from one Cargo target.
+    Cargo {
+        /// The package and target as in [`RustTest::group`].
+        group: String,
+        /// Exact names, never a filter that matches other tests too.
+        names: Vec<String>,
+    },
     /// What has a name in a file: a class, a test with all its cases, or one of the cases.
     Named {
         /// The path of the file.
