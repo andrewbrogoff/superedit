@@ -49,6 +49,7 @@ patchelf --force-rpath --set-rpath '$ORIGIN/../lib/superedit' "$tree/bin/supered
 
 mkdir "$work/AppDir"
 cp -r "$tree" "$work/AppDir/usr"
+install -m644 -t "$work/AppDir/usr/share/licenses/superedit" "$here/appimage-runtime.txt"
 # These are for us alone. With `ARGV0`, zsh would tell every program in our terminal that it is called superedit, and `cargo` fails then.
 install /dev/stdin "$work/AppDir/AppRun" <<'END'
 #!/bin/sh
