@@ -21,8 +21,13 @@ use std::{env, str};
 use text::MAX_BYTES;
 
 /// For every call of Git on our own repository, which does not read the user's settings.
-const SETTINGS: [&str; 11] = [
+const SETTINGS: [&str; 15] = [
     LITERAL,
+    // A second `init` changes a repository to the formats that this Git prefers, and then its recordings are lost. Git 3 prefers others.
+    "-c",
+    "init.defaultRefFormat=files",
+    "-c",
+    "init.defaultObjectFormat=sha1",
     // Only this user may read it, whatever rights new files usually get.
     "-c",
     "core.sharedRepository=0600",
@@ -42,7 +47,8 @@ const SETTINGS: [&str; 11] = [
 /// Git keeps every byte as it is. These win over the attributes that the project sets.
 const ATTRIBUTES: &str = "* -text -ident -filter -working-tree-encoding\n";
 
-/// What a Git that was killed leaves behind. Every later one would take it for another Git at work, and refuse.
+/// What a Git that was killed leaves behind, in the format that `SETTINGS` names. Every later one would take it for another Git at
+/// work, and refuse.
 const LEFT_BEHIND: [&str; 4] = ["index.lock", "config.lock", "HEAD.lock", "refs/heads/history.lock"];
 
 /// The history of one opened folder.
@@ -86,7 +92,7 @@ impl History {
             store: all.join(name),
         };
         let _lock = history.lock()?;
-        // Each time, because the first time may have been interrupted. Git keeps what is there.
+        // Each time, because the first time may have been interrupted. With `SETTINGS`, it changes nothing that is complete.
         history.git(&["init", "--quiet", "--template=", "--initial-branch=history"], b"")?;
         fs::create_dir_all(history.store.join("info")).map_err(failed)?;
         fs::write(history.store.join("info/attributes"), ATTRIBUTES).map_err(failed)?;
@@ -134,11 +140,15 @@ impl History {
         let mut files = self.log("%P", "--diff-filter=D", &[])?;
         let mut seen = HashSet::new();
         files.retain(|file| {
+            // One look at the disk for each file is enough, however often it was deleted.
+            if !seen.insert(file.path.clone()) {
+                return false;
+            }
             // It may only be ignored by now. If a folder has its name, the file is gone all the same.
             let path = self.real.root.join(self.name(&file.path));
             let is_folder = fs::symlink_metadata(&path).is_ok_and(|found| found.is_dir());
             let is_nowhere = matches!(self.real.is_there(&path), Ok(false));
-            (is_folder || is_nowhere) && seen.insert(file.path.clone())
+            is_folder || is_nowhere
         });
         Ok(files)
     }
@@ -178,6 +188,7 @@ impl History {
             let path = root.join(name);
             let is_file = match fs::symlink_metadata(&path) {
                 Ok(file) => file.is_symlink() || file.is_file() && file.len() <= MAX_BYTES as u64,
+                // Nobody may look at it at the moment. So it counts as there, and keeps its last version.
                 Err(error) => !is_gone(&error),
             };
             // Asked once for each folder, because there can be very many files.
@@ -255,8 +266,6 @@ impl History {
         }
         self.lead(&mut command)
             .envs([("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")])
-            // `LEFT_BEHIND` names the files of this format.
-            .env("GIT_DEFAULT_REF_FORMAT", "files")
             // Without a name and an address, Git makes no commit.
             .envs([("GIT_AUTHOR_NAME", "superedit"), ("GIT_AUTHOR_EMAIL", "superedit@localhost")])
             .envs([("GIT_COMMITTER_NAME", "superedit"), ("GIT_COMMITTER_EMAIL", "superedit@localhost")])

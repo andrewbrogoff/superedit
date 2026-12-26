@@ -457,6 +457,26 @@ fn a_killed_git_does_not_block_the_next_recording() {
     });
 }
 
+/// Git 3 makes repositories in other formats, and also changes one that is there if it is told to make it again.
+#[cfg(unix)]
+#[test]
+fn a_newer_git_still_finds_the_earlier_versions() {
+    let newer =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join("history-a_newer_git_still_finds_the_earlier_versions/work/bin");
+    let path = format!("{}:{}", newer.display(), std::env::var("PATH").unwrap());
+    isolated("", &[("PATH", &path)], |sandbox| {
+        sandbox.write(".gitignore", "bin\n");
+        sandbox.write("a", "a\n");
+        sandbox.record();
+        // Only now it is there, and is found before the other one.
+        let prefers = "-c init.defaultRefFormat=reftable -c init.defaultObjectFormat=sha256";
+        sandbox.script("bin/git", &format!("PATH=${{PATH#*:}}\nexec git {prefers} \"$@\""));
+        sandbox.write("a", "b\n");
+        sandbox.record();
+        assert_eq!(sandbox.contents("a"), [b"b\n", b"a\n"]);
+    });
+}
+
 /// To start all over would hide every earlier version.
 #[test]
 fn a_damaged_history_is_a_failure_and_not_a_new_one() {
