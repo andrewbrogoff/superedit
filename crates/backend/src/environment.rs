@@ -1,8 +1,8 @@
 //! Knows the tools of a project: which Python runs its files, which Rust builds them and whether Zig and ZLS agree.
 //!
-//! Language servers and the debugger all ask here, each time just before they start something, so they agree with each other, and a
-//! new environment counts from the next start on. What the user chose for a language comes before what is found, and [`offers`] says
-//! what there is to choose.
+//! Language servers, the debugger, the tests and the terminal all ask here, each time just before they start something, so they agree with
+//! each other, and a new environment counts from the next start on. What the user chose for a language comes before what is found, and
+//! [`offers`] says what there is to choose.
 //! Nobody may ask before the user trusts the folder. See `Dispatcher` in `lib.rs`.
 
 mod rust;
@@ -39,9 +39,6 @@ pub fn server_of(language: &str) -> Option<&'static str> {
         .map(|pair| pair.1)
 }
 
-/// On Windows, `python3` can be a program that only opens the shop. Elsewhere, `python` can be missing or very old.
-pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
-
 /// What the programs of a project are started with. Nothing is set if they get what superedit itself was started with.
 #[derive(Default, PartialEq)]
 pub struct Environment {
@@ -55,6 +52,10 @@ pub struct Environment {
     /// The real folders of its libraries, without links. ty looks for them only when it starts, and a link can lead elsewhere later.
     libraries: BTreeSet<PathBuf>,
 }
+
+/// The name of the user's own Python. On Windows, `python3` can be a program that only opens the shop. Elsewhere, `python` can be missing or
+/// very old.
+pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 /// Only a start asks outside programs. The watcher can report thousands of unrelated changes during one build.
 pub fn for_server(
@@ -132,6 +133,24 @@ fn chosen_path(choice: &str, folder: &Path) -> PathBuf {
 
 fn name_of(path: &Path) -> String {
     path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+}
+
+/// What the user's shell gets in this folder, with the Python and the Zig that they chose for it. Nothing here can refuse a terminal,
+/// because the user may need this very one to repair what is broken. The Rust of the project is left to rustup, which looks at its pin
+/// each time. A toolchain named here, also the one that the user chose for this folder, would count more, also after a change of the pin
+/// and in the next project the user goes to.
+#[cfg_attr(windows, allow(dead_code, reason = "there is no terminal on Windows yet"))]
+pub fn for_terminal(folder: &Path, chosen: &Chosen) -> Variables {
+    let mut variables = python(folder, chosen).unwrap_or_default().variables;
+    if let Some(zig) = zig::for_terminal(choice(chosen, "Zig").as_deref(), folder) {
+        // Behind the project's Python, which can be in the folder of this Zig too, and before the rest.
+        let inherited = env::var_os("PATH").unwrap_or_default();
+        let python = variables.iter().position(|(name, _)| *name == "PATH").map(|at| variables.remove(at).1);
+        let mut folders: Vec<_> = env::split_paths(python.as_ref().unwrap_or(&inherited)).collect();
+        folders.insert(folders.len() - env::split_paths(&inherited).count(), zig);
+        variables.extend(env::join_paths(folders).ok().or(python).map(|path| ("PATH", path)));
+    }
+    variables
 }
 
 impl Environment {

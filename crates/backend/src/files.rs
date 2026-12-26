@@ -40,6 +40,12 @@ pub fn read_file(path: &str) -> Result<Response, Failure> {
             bytes.truncate(error.valid_up_to());
         }
     }
+    let text = to_unicode(bytes)?;
+    Ok(if is_whole { Response::File { text, stamp } } else { Response::Start { text, stamp } })
+}
+
+/// Gives the text in these bytes, or says why there is none.
+pub fn to_unicode(bytes: Vec<u8>) -> Result<String, Failure> {
     // Zeros are valid in UTF-8, but no text has them. Windows often writes text in UTF-16, which is full of them and starts with a mark.
     let is_utf_16 = bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff");
     if bytes.contains(&0) && !is_utf_16 {
@@ -47,10 +53,8 @@ pub fn read_file(path: &str) -> Result<Response, Failure> {
             "it looks like data, such as a picture or a program, and not like text".into(),
         ));
     }
-    let text = String::from_utf8(bytes).map_err(|_| {
-        Failure::Unsupported("it is not text in UTF-8, the only encoding that superedit can read".into())
-    })?;
-    Ok(if is_whole { Response::File { text, stamp } } else { Response::Start { text, stamp } })
+    String::from_utf8(bytes)
+        .map_err(|_| Failure::Unsupported("it is not text in UTF-8, the only encoding that superedit can read".into()))
 }
 
 /// Reads a file, but at most one byte more than a document may have.

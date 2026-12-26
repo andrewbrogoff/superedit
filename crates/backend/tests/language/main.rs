@@ -617,7 +617,8 @@ fn a_rename_tells_the_server_first_what_changed_on_disk_a_moment_ago() {
     for (round, waits) in [("first", true), ("second", false)] {
         editor.write("changed.py", "text");
         editor.write("gone.py", "text");
-        let opened = Request::OpenFolder { path: text_of(&editor.folder), trusted: true, chosen: Vec::new() };
+        let opened =
+            Request::OpenFolder { path: text_of(&editor.folder), trusted: true, chosen: Vec::new(), history: None };
         let opened = editor.interface.request(opened);
         if waits {
             editor.interface.answer(opened).unwrap();
@@ -817,7 +818,8 @@ fn a_server_can_be_started_through_another_program() {
 fn how_to_install_a_server_is_only_said_if_that_would_help() {
     let mut editor = Editor::start("useless", &["ty"]);
     editor.folder = editor.place.join("missing");
-    let opened = Request::OpenFolder { path: text_of(&editor.folder), trusted: true, chosen: Vec::new() };
+    let opened =
+        Request::OpenFolder { path: text_of(&editor.folder), trusted: true, chosen: Vec::new(), history: None };
     assert!(editor.interface.ask(opened).is_err());
     editor.sync("a.py", 1, "text");
     let reason = failure_text(editor.ask("a.py", LanguageAsk::Complete));
@@ -833,7 +835,12 @@ fn a_rename_that_comes_with_the_first_text_starts_one_server() {
     first.expect("textDocument/didOpen");
     editor.close("a.c");
     first.expect("textDocument/didClose");
-    editor.interface.request(Request::OpenFolder { path: text_of(&editor.folder), trusted: true, chosen: Vec::new() });
+    editor.interface.request(Request::OpenFolder {
+        path: text_of(&editor.folder),
+        trusted: true,
+        chosen: Vec::new(),
+        history: None,
+    });
     // While it is being stopped, nobody takes the next two out of the inbox.
     first.expect("shutdown");
     editor.sync("a.c", 1, "text");
@@ -983,7 +990,12 @@ fn a_broken_environment_is_told_when_the_folder_is_opened() {
     editor.sync("a.py", 1, "text");
     editor.make_environment("3.14");
     fs::remove_file(editor.folder.join(".venv/pyvenv.cfg")).unwrap();
-    editor.interface.request(Request::OpenFolder { path: text_of(&editor.folder), trusted: true, chosen: Vec::new() });
+    editor.interface.request(Request::OpenFolder {
+        path: text_of(&editor.folder),
+        trusted: true,
+        chosen: Vec::new(),
+        history: None,
+    });
     editor.wait_for_end_of("ty");
     assert!(editor.end().is_empty());
 }

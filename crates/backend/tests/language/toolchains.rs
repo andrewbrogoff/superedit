@@ -133,8 +133,8 @@ fn rustup_run_uses_the_requested_server_even_if_the_project_toolchain_lacks_it()
 }
 
 #[test]
-fn rustup_explains_an_unset_default_and_an_oversized_answer() {
-    for (channel, explanation) in [("none", "rustup default"), ("flood", "too long")] {
+fn rustup_explains_an_unset_default_an_oversized_answer_and_a_helper_that_stays() {
+    for (channel, explanation) in [("none", "rustup default"), ("flood", "too long"), ("helper", "in time")] {
         let mut editor = Editor::start(channel, &["rustup", "rust-analyzer"]);
         editor.write("rust-toolchain", channel);
         editor.interface.open(&editor.folder.clone(), true);

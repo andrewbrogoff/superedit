@@ -40,7 +40,7 @@ pub(crate) struct Files {
     /// Why the last request failed.
     problem: Option<String>,
     /// The whole paths of the files that were in front, the last one first.
-    recent: Vec<String>,
+    pub recent: Vec<String>,
 }
 
 /// What a box is for.
@@ -219,7 +219,7 @@ impl Workspace {
         let (path, place) = split_place(text);
         let path = path.trim().trim_end_matches(':');
         let starts = path.match_indices(|sign: char| sign.is_whitespace() || "([\"'`".contains(sign));
-        let starts = starts.filter(|_| place.is_some() && path.len() < LONGEST_LINE);
+        let starts = starts.filter(|_| place.is_some() && path.len() <= LONGEST_LINE);
         let ends = starts.map(|(start, sign)| path[start + sign.len()..].trim_start());
         iter::once(path).chain(ends).map(|end| self.path_inside(end).trim_start_matches("./").into()).collect()
     }

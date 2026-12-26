@@ -287,6 +287,28 @@ mod unix {
     }
 
     #[test]
+    fn renaming_reports_the_systems_refusal_and_leaves_no_empty_file() {
+        let root = empty_folder("rename disk/permissions");
+        let protected = root.join("protected");
+        fs::create_dir(&protected).unwrap();
+        let (mut backend, end) = Interface::with_backend();
+        backend.open(&root, false);
+        for (from, to) in [("a", "protected/b"), ("protected/a", "b")] {
+            let from = root.join(from);
+            let to = root.join(to);
+            fs::write(&from, "original").unwrap();
+            set_mode(&protected, 0o555);
+            let reason = fs::rename(&from, &to).unwrap_err().to_string();
+            let answer = backend.ask(Request::Move { from: text_of(&from), to: text_of(&to), open: vec![] });
+            set_mode(&protected, 0o755);
+            assert!(is_failure_about(&answer, &reason), "{answer:?}");
+            assert!(!to.exists());
+            assert_eq!(fs::read_to_string(from).unwrap(), "original");
+        }
+        backend.end(end);
+    }
+
+    #[test]
     fn saving_through_links_changes_the_file_and_keeps_the_links() {
         let folder = empty_folder("links");
         fs::create_dir(folder.join("real")).unwrap();
@@ -511,7 +533,7 @@ fn a_save_does_not_wait_until_large_folders_were_read() {
     }
     let file = empty_folder("beside-large").join("file.txt");
     let (mut interface, _end) = Interface::with_backend();
-    let is_first = ["30", "300"].into_iter().any(|count| {
+    let is_first = ["30", "300", "3000"].into_iter().any(|count| {
         let lists = (0..count.parse().unwrap()).map(|_| interface.request(Request::ReadDir { path: text_of(&folder) }));
         let last = lists.last().unwrap();
         let _ = fs::remove_file(&file);
@@ -545,4 +567,195 @@ fn a_save_waits_for_a_program_that_has_the_file_open_for_a_moment() {
     // 1 and 2 let others read and write. Leaving out 4 means that nobody may delete or replace the file.
     let block = || fs::OpenOptions::new().read(true).share_mode(1 | 2).open(&file).unwrap();
     assert_eq!(save_while_blocked(&file, block, drop), saved("b"));
+}
+
+#[test]
+fn names_are_exclusive_even_for_empty_folders_and_hard_links() {
+    let root = empty_folder("names");
+    let (mut backend, _end) = Interface::with_backend();
+    let path = |name: &str| text_of(&root.join(name));
+    let create = |name: &str, folder| Request::Create { path: path(name), folder };
+    let rename = |from: &str, to: &str| Request::Move { from: path(from), to: path(to), open: vec![] };
+    assert!(backend.ask(create("a", false)).is_err());
+    backend.open(&root, false);
+    for (name, folder) in [("src/a", false), ("b", false), ("empty", true)] {
+        assert_eq!(backend.ask(create(name, folder)), Ok(Response::Done));
+        assert!(is_failure_about(&backend.ask(create(name, folder)), name.split('/').next_back().unwrap()));
+    }
+    fs::write(path("src/a"), "mine").unwrap();
+    fs::hard_link(path("src/a"), path("link")).unwrap();
+    for (from, to) in [("src/a", "link"), ("src/a", "b"), ("src", "empty")] {
+        let answer = backend.ask(rename(from, to));
+        assert!(answer.is_err(), "{from} to {to}: {answer:?}");
+        #[cfg(windows)]
+        assert!(is_failure_about(&answer, &winsafe::co::ERROR::ALREADY_EXISTS.to_string()), "{answer:?}");
+    }
+    assert_eq!(fs::read(path("b")).unwrap(), b"");
+    assert_eq!(fs::read(path("link")).unwrap(), b"mine");
+    if !root.join("src/A").exists() {
+        fs::hard_link(path("src/a"), path("src/A")).unwrap();
+        assert!(backend.ask(rename("src/a", "src/A")).is_err());
+        fs::remove_file(path("src/A")).unwrap();
+    }
+    backend.news.clear();
+    let id = backend.request(rename("src/a", "src/A"));
+    assert_eq!(backend.answer(id), Ok(Response::Done));
+    assert_eq!(names_in(&root.join("src")), ["A"]);
+    let identity = backend.ask(Request::Identity { path: path("src/A") }).unwrap();
+    assert!(backend.news.iter().any(|event| matches!(event, protocol::Event::Moving { id: of, identity: old }
+        if *of == id && identity == Response::Identity(old.clone()))));
+    assert_ne!(backend.ask(Request::Identity { path: path("b") }).unwrap(), identity);
+    assert!(is_failure_about(&backend.ask(rename("src", "src/inside")), "into itself"));
+    for name in ["", "../outside", "a/../../outside", "a\0b"] {
+        assert!(backend.ask(create(name, false)).is_err(), "{name:?}");
+        assert!(backend.ask(rename("src/A", name)).is_err(), "{name:?}");
+    }
+    assert!(is_failure_about(&backend.ask(rename("src/A", "src/missing/A")), "there is no folder missing"));
+    assert_eq!(fs::read(path("src/A")).unwrap(), b"mine");
+}
+
+#[cfg(unix)]
+#[test]
+fn names_cannot_escape_through_links() {
+    let root = empty_folder("tree links");
+    let outside = empty_folder("outside");
+    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    assert_eq!(backend.ask(Request::Create { path: text_of(&root.join("here")), folder: false }), Ok(Response::Done));
+    for folder in [true, false] {
+        assert!(backend.ask(Request::Create { path: text_of(&root.join("link/a/b")), folder }).is_err());
+    }
+    fs::write(outside.join("file"), "outside").unwrap();
+    fs::write(root.join("file"), "inside").unwrap();
+    for (from, to) in [("link/file", "moved"), ("file", "link/moved")] {
+        assert!(
+            backend
+                .ask(Request::Move { from: text_of(&root.join(from)), to: text_of(&root.join(to)), open: vec![] })
+                .is_err()
+        );
+    }
+    assert_eq!(names_in(&outside), ["file"]);
+    let through = Request::Create { path: text_of(&root.join("link/child")), folder: false };
+    assert!(is_failure_about(&backend.ask(through), "is a link"));
+}
+
+#[cfg(unix)]
+#[test]
+fn naming_a_link_moves_only_the_link_even_if_broken() {
+    let root = empty_folder("move links");
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    for target in [empty_folder("destination"), root.join("missing")] {
+        std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
+        let new = root.join("renamed");
+        let request = Request::Move { from: text_of(&root.join("link")), to: text_of(&new), open: vec![] };
+        assert_eq!(backend.ask(request), Ok(Response::Done));
+        assert_eq!(fs::read_link(&new).unwrap(), target);
+        fs::remove_file(new).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn naming_on_unix_allows_its_own_names() {
+    let root = empty_folder("native");
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    let from = text_of(&root.join("10:00/aux.c"));
+    let to = text_of(&root.join("10:00/what?.txt"));
+    assert_eq!(backend.ask(Request::Create { path: from.clone(), folder: false }), Ok(Response::Done));
+    assert_eq!(backend.ask(Request::Move { from, to, open: vec![] }), Ok(Response::Done));
+}
+
+/// Also run with the parent of this project on SSHFS with hard links disabled.
+#[test]
+fn renaming_does_not_need_hard_links_or_replace_an_existing_name() {
+    let root = empty_folder("rename disk/project");
+    let (mut backend, end) = Interface::with_backend();
+    backend.open(&root, false);
+    let name = |name: &str| text_of(&root.join(name));
+    let rename = |from: &str, to: &str| Request::Move { from: name(from), to: name(to), open: vec![] };
+    fs::create_dir(name("source")).unwrap();
+    fs::create_dir(name("taken")).unwrap();
+    fs::write(name("source/file"), "text").unwrap();
+    fs::write(name("file"), "other").unwrap();
+    assert!(backend.ask(rename("source", "taken")).is_err());
+    assert!(backend.ask(rename("source/file", "file")).is_err());
+    assert_eq!(backend.ask(rename("source", "folder")), Ok(Response::Done));
+    assert_eq!(backend.ask(rename("folder/file", "moved")), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(name("moved")).unwrap(), "text");
+    assert_eq!(fs::read_to_string(name("file")).unwrap(), "other");
+    assert_eq!(names_in(&root), ["file", "folder", "moved", "taken"]);
+    assert!(names_in(&root.join("folder")).is_empty());
+    backend.end(end);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_link_can_change_its_name_but_not_its_folder() {
+    let root = empty_folder("relative link");
+    let (mut backend, _end) = Interface::with_backend();
+    backend.open(&root, false);
+    let name = |name: &str| text_of(&root.join(name));
+    let rename = |from: &str, to: &str| Request::Move { from: name(from), to: name(to), open: vec![] };
+    fs::create_dir(name("sub")).unwrap();
+    fs::write(name("target"), "one").unwrap();
+    fs::write(name("sub/target"), "two").unwrap();
+    std::os::unix::fs::symlink("target", name("link")).unwrap();
+    assert_eq!(backend.ask(rename("link", "same")), Ok(Response::Done));
+    assert!(is_failure_about(&backend.ask(rename("same", "sub/link")), "relative link"));
+    assert_eq!(fs::read_to_string(name("same")).unwrap(), "one");
+    assert!(!Path::new(&name("sub/link")).exists());
+    std::os::unix::fs::symlink(name("target"), name("absolute")).unwrap();
+    assert_eq!(backend.ask(rename("absolute", "sub/absolute")), Ok(Response::Done));
+    assert_eq!(fs::read_to_string(name("sub/absolute")).unwrap(), "one");
+
+    let move_folder = |file| Request::Move { from: name("sub"), to: name("moved"), open: vec![name(file)] };
+    std::os::unix::fs::symlink(".", name("sub/back")).unwrap();
+    for file in ["sub/back/target", "sub/absolute"] {
+        assert!(is_failure_about(&backend.ask(move_folder(file)), "reached through a link"), "{file}");
+    }
+    assert!(is_failure_about(&backend.ask(move_folder("sub/gone")), "cannot be checked"));
+    assert_eq!(backend.ask(move_folder("sub/target")), Ok(Response::Done));
+}
+
+/// Also run on SSHFS, where the new name has to be reserved before the rename.
+#[cfg(unix)]
+#[test]
+fn an_append_at_the_new_name_only_reaches_the_moved_file() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let root = empty_folder("rename disk/append");
+    let (mut backend, end) = Interface::with_backend();
+    backend.open(&root, false);
+    let from = root.join("old");
+    for number in 0..20 {
+        fs::write(&from, "text").unwrap();
+        fs::set_permissions(&from, fs::Permissions::from_mode(0o640)).unwrap();
+        let to = root.join(number.to_string());
+        let id = backend.request(Request::Move { from: text_of(&from), to: text_of(&to), open: vec![] });
+        let start = Instant::now();
+        let opened = loop {
+            let opened = fs::OpenOptions::new().append(true).open(&to);
+            if !matches!(&opened, Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+                break opened;
+            }
+            assert!(start.elapsed() < support::PATIENCE);
+        };
+        assert_eq!(backend.answer(id), Ok(Response::Done));
+        assert_eq!(fs::metadata(&to).unwrap().permissions().mode() & 0o777, 0o640);
+        match opened {
+            Ok(mut file) => {
+                file.write_all(b"!").unwrap();
+                drop(file);
+                assert_eq!(fs::read_to_string(to).unwrap(), "text!");
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+                assert_eq!(fs::read_to_string(to).unwrap(), "text");
+            }
+        }
+    }
+    backend.end(end);
 }

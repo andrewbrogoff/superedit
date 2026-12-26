@@ -9,18 +9,24 @@
 //! - one reads files and folders (`files.rs`);
 //! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
-//! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger (`debug.rs`);
+//! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
+//!   (`debug.rs`);
 //! - one looks for the tools that the user can choose (`environment.rs`), because each of them is asked for its version;
+//! - one records the local history of the open folder (`history.rs`);
+//! - two serve each terminal (`terminal.rs`): one works with the system, and one waits for the interface when that is slow;
 //! - one writes all answers and news to the interface.
 
 mod debug;
 mod environment;
 mod files;
 mod git;
+mod history;
 mod language;
+mod names;
 mod save;
 #[cfg(unix)]
 pub mod terminal;
+mod test_run;
 mod tools;
 mod walk;
 mod watch;
@@ -28,6 +34,7 @@ mod watch;
 pub use environment::{home_of, listed_toolchain, minimum_zig_version, toolchain};
 pub use tools::find_tool;
 
+use history::Work;
 use language::Language;
 use protocol::{DebugRequest, Failure, GitRequest, Request, Response, ToBackend, ToUi, frame};
 use std::io::{self, ErrorKind, Read};
@@ -86,7 +93,8 @@ pub fn run_with_terminals(
     };
     dispatcher.stop();
 
-    // Every other thread holds a sender for the writer, so the writer ends after all of them. Waiting for it is enough.
+    // Every other thread but the recorder of the local history holds a sender for the writer, so the writer ends after them.
+    // Waiting for it is enough.
     let _ = writer_ended.recv_timeout(STOP_LIMIT);
     result
 }
@@ -132,7 +140,12 @@ struct Dispatcher {
     walk: Option<walk::Handle>,
     /// The open folder, if the user trusts it.
     trusted_folder: Option<PathBuf>,
-    send: SyncSender<ToUi>,
+    /// Names in the tree are confined to this folder even without trust.
+    folder: Option<PathBuf>,
+    /// Ends the recording of the open folder when dropped. `None` if it is not recorded.
+    history: Option<history::Handle>,
+    /// The recorder does not own a sender, so that the writer can end without it.
+    send: Arc<SyncSender<ToUi>>,
 }
 
 impl Dispatcher {
@@ -158,7 +171,9 @@ impl Dispatcher {
             watch: None,
             walk: None,
             trusted_folder: None,
-            send,
+            folder: None,
+            history: None,
+            send: Arc::new(send),
         }
     }
 
@@ -179,23 +194,33 @@ impl Dispatcher {
         match body {
             #[cfg(unix)]
             Request::Running { terminals } => {
-                let worker = self.questions.get_or_insert_with(|| Worker::start(self.send.clone()));
+                let worker = self.questions.get_or_insert_with(|| Worker::start(SyncSender::clone(&self.send)));
                 worker.run(id, self.terminals.running(terminals));
             }
             #[cfg(windows)]
             Request::Running { .. } => self.files.run(id, || Ok(Response::Running { programs: Vec::new() })),
-            Request::OpenFolder { path, trusted, chosen } => {
+            Request::OpenFolder { path, trusted, chosen, history } => {
                 *self.chosen.lock().expect("no code panics while holding this lock") = chosen.into_iter().collect();
-                self.open_folder(id, path, trusted);
+                self.open_folder(id, path, trusted, history);
+            }
+            Request::Create { .. } | Request::Move { .. } | Request::Identity { .. } => {
+                let folder = self.folder.clone();
+                let send = SyncSender::clone(&self.send);
+                self.files.run(id, move || {
+                    names::change(folder.as_deref(), body, |identity| {
+                        let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));
+                    })
+                });
             }
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
-            Request::ListFiles { path } => self.walk = Some(walk::start(id, path, self.send.clone())),
+            Request::ListFiles { path } => self.walk = Some(walk::start(id, path, SyncSender::clone(&self.send))),
             Request::Save { snapshot, expected } => {
-                let language = Arc::clone(&self.language);
+                let (language, history) = (Arc::clone(&self.language), self.history_listener());
                 self.saves.run(id, move || {
                     let saved = save::save(&snapshot, expected)?;
                     language.saved(&snapshot.path);
+                    history::tell(&history, Work::Record);
                     Ok(saved)
                 });
             }
@@ -204,23 +229,37 @@ impl Dispatcher {
                 self.stop_commit.store(true, Relaxed);
                 self.files.run(id, || Ok(Response::Done));
             }
-            Request::Language { .. }
+            Request::StartTerminal { .. }
+            | Request::Language { .. }
             | Request::Git(_)
             | Request::Debug(_)
+            | Request::History(_)
             | Request::Environment { .. }
             | Request::ChooseEnvironment { .. } => self.tool_request(id, body),
         }
     }
 
-    fn open_folder(&mut self, id: u64, path: String, trusted: bool) {
+    fn open_folder(&mut self, id: u64, path: String, trusted: bool, history: Option<String>) {
         let folder = PathBuf::from(path);
+        self.folder = Some(folder.clone());
         self.trusted_folder = trusted.then(|| folder.clone());
         mem::take(&mut self.stop_search).store(true, Relaxed);
         self.debug.send(None).expect(WORKER_CRASHED);
+        // Every worker hears that nobody holds its other end any more. One that is still starting gives up before the shell runs.
+        #[cfg(unix)]
+        drop(std::mem::take(&mut self.terminals));
         self.language.open_folder(&folder, trusted);
+        let state = history.filter(|_| trusted).map(PathBuf::from);
+        let start = |state| history::start(state, folder.clone(), Arc::downgrade(&self.send));
+        self.history = state.clone().map(start);
         // The old watching ends first. Only news that is being sent at this moment can still arrive after the answer.
         self.watch = None;
-        self.watch = Some(watch::start(id, folder, trusted, self.send.clone(), Arc::clone(&self.language)));
+        let (send, language) = (SyncSender::clone(&self.send), Arc::clone(&self.language));
+        self.watch = Some(watch::start(id, folder, trusted, send, language, self.history_listener(), state));
+    }
+
+    fn history_listener(&self) -> history::Listener {
+        self.history.as_ref().map(Arc::downgrade).unwrap_or_default()
     }
 
     /// Passes on a request that can make a tool run code from the folder, but only if the user trusts the folder.
@@ -234,10 +273,21 @@ impl Dispatcher {
                 if matches!(request, GitRequest::Commit { .. }) {
                     self.stop_commit = Arc::default();
                 }
-                let (stop, send) = (Arc::clone(&self.stop_commit), self.send.clone());
+                let (stop, send) = (Arc::clone(&self.stop_commit), SyncSender::clone(&self.send));
                 // Sending fails only while the backend ends.
                 let tell = move |event| drop(send.send(ToUi::Event(event)));
                 self.git.run(id, move || git::run(&folder, request, &stop, &tell));
+            }
+            #[cfg_attr(windows, expect(unused_variables, reason = "there is no terminal yet"))]
+            Request::StartTerminal { size } => {
+                #[cfg(unix)]
+                let started =
+                    self.terminals.start(id, folder, size, Arc::clone(&self.chosen), SyncSender::clone(&self.send));
+                #[cfg(windows)]
+                let started: Result<(), _> = Err(Failure::Unsupported("There is no terminal on Windows yet.".into()));
+                if let Err(failure) = started {
+                    self.files.run(id, || Err(failure));
+                }
             }
             Request::Debug(request) => self.debug.send(Some((id, folder, request))).expect(WORKER_CRASHED),
             Request::Language { at, ask } => {
@@ -263,6 +313,13 @@ impl Dispatcher {
                 self.language.chose(&language);
                 self.files.run(id, || Ok(Response::Done));
             }
+            Request::History(request) => match &self.history {
+                Some(history) => history.send(Work::Answer(id, request)).expect(WORKER_CRASHED),
+                None => {
+                    let reason = "no local history is recorded here".into();
+                    self.files.run(id, || Err(Failure::Unsupported(reason)));
+                }
+            },
             _ => unreachable!("`request` passes on only these"),
         }
     }

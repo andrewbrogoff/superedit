@@ -2,11 +2,11 @@
 
 use super::{Check, Environment, chosen_path, name_of, path_with, with_way_out};
 use crate::files::read_start;
-use crate::tools::find_tool;
+use crate::tools::{find_on_path, find_tool};
 use protocol::{Failure, Offer, ToolCommand};
 use semver::Version;
 use std::env::consts::EXE_SUFFIX;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) fn zig(
     server: &ToolCommand,
@@ -69,9 +69,20 @@ pub(super) fn offers(check: &Check<'_>, choice: Option<&str>) -> (&'static str, 
     };
     let found = automatic.iter().map(offer).collect();
     // The one that is found anyway was asked already.
-    let other = choice.filter(|choice| automatic.is_ok_and(|compiler| compiler.program != *choice));
+    let other = choice.filter(|choice| !automatic.is_ok_and(|compiler| compiler.program == *choice));
     let used = other.map_or(of_automatic, |choice| chosen(choice, check.folder).and_then(version));
     (rule, used, found)
+}
+
+/// The folder of the user's own Zig, if a shell would find another one or none. If its file has another name, a folder does not help.
+pub(super) fn for_terminal(choice: Option<&str>, folder: &Path) -> Option<PathBuf> {
+    let zig = choice.map_or_else(|| find_tool("zig", &[]), |choice| chosen(choice, folder)).ok()?.program;
+    if find_on_path("zig").as_ref() == Ok(&zig) {
+        return None;
+    }
+    let zig = PathBuf::from(zig);
+    zig.file_name().filter(|name| *name == format!("zig{EXE_SUFFIX}").as_str())?;
+    zig.parent().map(Path::to_owned)
 }
 
 fn versions(compiler: &ToolCommand, server: &ToolCommand, check: &Check<'_>) -> Result<Option<String>, Failure> {

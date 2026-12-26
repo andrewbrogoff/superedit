@@ -209,7 +209,12 @@ impl Editor {
     fn open_again(&mut self) {
         self.interface.has_news();
         self.interface.news.clear();
-        self.interface.request(Request::OpenFolder { path: text_of(&self.folder), trusted: true, chosen: Vec::new() });
+        self.interface.request(Request::OpenFolder {
+            path: text_of(&self.folder),
+            trusted: true,
+            chosen: Vec::new(),
+            history: None,
+        });
         self.interface
             .wait_for(|event| matches!(event, Event::Tool { name, state: ToolState::Ready } if name == self.server));
     }

@@ -42,7 +42,7 @@ impl Workspace {
             editor.update(cx, Editor::say_if_read_only);
         }
         let Some(spot) = self.spot(cx).filter(|spot| self.is_at(*spot, window, cx) && self.can_ask(cx)) else { return };
-        if self.renaming.is_some() {
+        if self.renaming.is_some() || self.tree.moving.is_some() {
             return self.note(spot, "The last rename is still going on.".into(), cx);
         }
         let Some(editor) = self.editor() else { return };

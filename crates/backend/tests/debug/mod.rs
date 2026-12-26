@@ -4,11 +4,12 @@
 
 use crate::git::Home;
 use crate::support::{Interface, PATIENCE, empty_folder, text_of};
+use crate::test_run::run_tests;
 use crate::{end, start};
 use proptest::prelude::*;
 use proptest::sample::select;
-use proptest::test_runner::{Config, TestRunner};
-use protocol::{DebugRequest, Event, Failure, Launch, Request, Response, Step};
+use proptest::test_runner::{self, Config};
+use protocol::{DebugRequest, Event, Failure, Launch, Request, Response, Step, TestRunner};
 use serde_json::json;
 use std::io::Read;
 use std::net::{TcpListener, TcpStream};
@@ -19,7 +20,7 @@ use std::time::{Duration, Instant};
 use std::{env, fs, thread};
 
 /// Starts a backend whose user has these settings, and opens a trusted folder. Each tool in `path` is on `PATH`.
-fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> (Child, Interface, PathBuf) {
+pub fn start_backend(name: &str, tools: &serde_json::Value, path: Option<&Path>) -> (Child, Interface, PathBuf) {
     let home = Home::new(name, "");
     home.set_tools(tools);
     let project = home.0.join("project");
@@ -47,7 +48,7 @@ pub fn launch(program: &str) -> Request {
     Request::Debug(DebugRequest::Launch(Launch { program: program.into(), args: vec![], cwd, breakpoints: vec![] }))
 }
 
-fn stop() -> Request {
+pub fn stop() -> Request {
     Request::Debug(DebugRequest::Stop)
 }
 
@@ -129,15 +130,16 @@ pub fn any_order() {
         PYTHON: fake(&["configurationDone:die"]),
     });
     let (child, interface, project) = start_backend("any-order", &tools, None);
+    fs::write(project.join("pytest.py"), "").unwrap();
     let interface = std::cell::RefCell::new(interface);
-    let open = Request::OpenFolder { path: text_of(&project), trusted: true, chosen: Vec::new() };
+    let open = Request::OpenFolder { path: text_of(&project), trusted: true, chosen: Vec::new(), history: None };
     let step = Request::Debug(DebugRequest::Step { thread: 7, step: Step::Continue });
-    let requests =
-        [launch("program"), launch("program"), launch("a.js"), launch("a.py"), stop(), stack(), step, open.clone()];
+    let programs = ["program", "program", "a.js", "a.py"].map(launch);
+    let requests = [&programs[..], &[run_tests(TestRunner::Pytest), stop(), stack(), step, open.clone()]].concat();
     let strategy = prop::collection::vec((select(requests.to_vec()), any::<bool>()), 0..12);
     // All cases share a backend, so after a failure a shorter example would say nothing.
     let config = Config { cases: 60, max_shrink_iters: 0, failure_persistence: None, ..Config::default() };
-    let mut runner = TestRunner::new(config);
+    let mut runner = test_runner::TestRunner::new(config);
     let result = runner.run(&strategy, |requests| {
         let mut interface = interface.borrow_mut();
         let mut waiting = Vec::new();
@@ -244,7 +246,7 @@ fn real_js_debug() -> serde_json::Value {
     json!({ "js-debug": ["node", js_debug] })
 }
 
-const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+pub const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
 /// Says which environment it runs in, and so does another Python that it starts by name.
 const WHERE: &str = r#"

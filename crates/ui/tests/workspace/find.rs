@@ -379,6 +379,8 @@ fn nothing_happens_any_more_if_the_user_has_gone_on() {
     says(&mut screen, "2 matches. Nothing was replaced, because the text or the selection has changed");
     screen.press("ctrl-home").press_and_click(on_this_system("f3").leak(), "text");
     assert_eq!(selected(&screen), 8..8);
+    screen.press_and_click(on_this_system("f3").leak(), "text");
+    says(&mut screen, "2 matches"); // And not that the search went on from the start.
     screen.shows("cat cat\n");
     // Another text with the same caret, and the same text with another one.
     screen.press("ctrl-home");

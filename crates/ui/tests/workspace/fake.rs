@@ -39,6 +39,7 @@ pub struct Fake(Rc<RefCell<State>>);
 pub struct State {
     /// The text of each file, by its path.
     pub disk: BTreeMap<String, String>,
+    pub moved: Option<String>,
     /// The running backend.
     running: Option<Running>,
     /// How often the interface started a backend.
@@ -231,6 +232,24 @@ impl Fake {
             return false;
         };
         let (path, result) = match request {
+            Request::Create { path, .. } if !state.disk.contains_key(&path) => {
+                state.change(path.clone(), Some(String::new()));
+                (path, Ok(Response::Done))
+            }
+            Request::Move { from, to, .. } if state.disk.contains_key(&from) && !state.disk.contains_key(&to) => {
+                let moving = Event::Moving { id, identity: "original".into() };
+                state.running.as_mut().unwrap().from_files.push_back((from.clone(), ToUi::Event(moving)));
+                let text = state.disk[&from].clone();
+                state.change(from, None);
+                state.change(to.clone(), Some(text));
+                state.moved = Some(to.clone());
+                (to, Ok(Response::Done))
+            }
+            Request::Identity { path } => {
+                let identity = if Some(&path) == state.moved.as_ref() { "original" } else { "other" };
+                (path, Ok(Response::Identity(identity.into())))
+            }
+            Request::Create { path, .. } | Request::Move { to: path, .. } => (path, Err(Failure::Conflict)),
             Request::ReadDir { path } => (path.clone(), list(&state.disk, &path)),
             Request::ReadFile { path } => (path.clone(), state.read(&path)),
             Request::Save { snapshot, expected } => (snapshot.path.clone(), state.save(snapshot, expected)),

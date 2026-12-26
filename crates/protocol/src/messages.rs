@@ -1,7 +1,7 @@
 //! Every message between the interface and the backend.
 //!
 //! Start at [`ToBackend`] and [`ToUi`]; everything else is a part of one of them.
-//! The types are grouped by feature: files, language servers, Git, then the debugger.
+//! The types are grouped by feature: files, language servers, Git, the debugger, then the local history.
 
 use crate::Stamp;
 use serde::{Deserialize, Serialize};
@@ -33,13 +33,40 @@ pub enum ToBackend {
     },
 }
 
-/// A command that needs no answer of its own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A command that needs no answer of its own. One that makes no sense, such as a size of zero, ends its terminal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TerminalAction {
-    /// The interface can now clean up if the backend dies.
+    /// The interface can now clean up if the backend dies. Until then only `Stop` counts.
     Registered,
-    /// Cancel a start or end the whole session.
+    /// One key, one paste or one answer to a question of the program. The program gets all input in the order in which it was sent.
+    /// Nobody takes any before `TerminalStarted` or after the end of the shell.
+    /// At most [`MOST_TERMINAL_INPUT`] bytes, or it may not even fit into a message.
+    Input(Vec<u8>),
+    /// The window shows this many cells now.
+    Resize(TerminalSize),
+    /// The interface has worked through its output up to here. Without this, the output soon pauses, and with it the program.
+    Parsed {
+        /// How many bytes of output that is, counted from the start of the terminal.
+        through: u64,
+    },
+    /// Cancel a start or end the whole session. What its programs still print is thrown away.
     Stop,
+}
+
+/// How much input may wait for a program that does not read, in bytes. More is refused, and never cut.
+pub const MOST_TERMINAL_INPUT: usize = 1 << 20;
+
+/// How large a terminal is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalSize {
+    /// Cells in a row.
+    pub columns: u16,
+    /// Rows on the screen.
+    pub rows: u16,
+    /// The width of a cell in pixels, for programs that draw pictures.
+    pub cell_width: u16,
+    /// The height of a cell in pixels.
+    pub cell_height: u16,
 }
 
 /// A message from the backend to the interface.
@@ -79,6 +106,30 @@ pub enum Request {
         trusted: bool,
         /// The tools that the user chose for it, each with its language, as in [`Request::ChooseEnvironment`].
         chosen: Vec<(String, String)>,
+        /// superedit's state folder, to record the local history in there if the user trusts the folder. `None` if nothing is to be
+        /// recorded, which is for windows only: a backend that works for an AI agent must not do it.
+        history: Option<String>,
+    },
+    /// Create a file or folder and missing folders above it. Never replace anything.
+    Create {
+        /// The new path.
+        path: String,
+        /// Make a folder instead of an empty file.
+        folder: bool,
+    },
+    /// Rename a file or folder. Never replace anything or repeat after a disconnect.
+    Move {
+        /// The old path.
+        from: String,
+        /// The new path.
+        to: String,
+        /// Files open or opening below the source, whose links must not redirect a later save.
+        open: Vec<String>,
+    },
+    /// Identify a file or folder after an interrupted rename.
+    Identity {
+        /// The proposed new path.
+        path: String,
     },
     /// List one folder. Answered with `Entries`.
     ReadDir {
@@ -116,6 +167,12 @@ pub enum Request {
     /// Stop the last [`GitRequest::Commit`], which can wait for a hook that hangs. Answered with `Done`, also if it is over already. The
     /// commit gets its own answer after a few seconds at most. A program that a hook has set free, such as with `setsid`, goes on.
     StopCommit,
+    /// Start the user's shell in the open folder. Answered with `TerminalStarted`. The number of this request names the terminal from
+    /// now on. Another `OpenFolder` ends it, also while it starts.
+    StartTerminal {
+        /// How large it is at first.
+        size: TerminalSize,
+    },
     /// Which programs would closing these terminals end?
     Running {
         /// The start request numbers.
@@ -136,6 +193,8 @@ pub enum Request {
         /// An [`Offer::choice`], or what the user typed. `None` lets superedit find the tools again.
         choice: Option<String>,
     },
+    /// Look into the local history of the open folder. `Unsupported` if none is recorded.
+    History(HistoryRequest),
 }
 
 /// The successful answer to a [`Request`].
@@ -143,6 +202,8 @@ pub enum Request {
 pub enum Response {
     /// It worked, and there is nothing to report.
     Done,
+    /// The volume and file number, independent of the name and contents.
+    Identity(String),
     /// What a folder contains.
     Entries(Vec<Entry>),
     /// All paths were sent.
@@ -219,6 +280,11 @@ pub enum Response {
         /// The changes, from top to bottom.
         changes: Vec<LineChange>,
     },
+    /// The shell takes input. Its output comes after this.
+    TerminalStarted {
+        /// The path of the shell.
+        shell: String,
+    },
     /// Programs besides the shell and its prompt helpers.
     Running {
         /// Terminal number and program name, without arguments.
@@ -235,11 +301,25 @@ pub enum Response {
     Frames(Vec<Frame>),
     /// Variables, or the groups of variables ("scopes") of a frame.
     Variables(Vec<Variable>),
+    /// Files as they were recorded in the local history.
+    Versions(Vec<Version>),
+    /// The tests are running.
+    TestsStarted {
+        /// The whole command, for the user to read.
+        command: String,
+    },
 }
 
 /// Something that happened in the backend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
+    /// The backend is about to rename this file or folder.
+    Moving {
+        /// The number of the move request.
+        id: u64,
+        /// What an identity request should find afterwards.
+        identity: String,
+    },
     /// A file inside the folder changed on disk.
     FileChanged {
         /// The file's path.
@@ -284,19 +364,20 @@ pub enum Event {
         /// The problems.
         items: Vec<Diagnostic>,
     },
-    /// An outside tool started, stopped or could not be found.
+    /// An outside tool started, stopped or could not be found. This also comes after each recording of the `local history`: `Ready` if it
+    /// worked, and otherwise why not.
     Tool {
         /// The tool's name, such as `rust-analyzer`.
         name: String,
         /// What it is doing now.
         state: ToolState,
     },
-    /// The debugged program is running, or js-debug is, which starts it next. Starts and ends always take turns.
+    /// The debugged program or the tests are running, or js-debug is, which starts the program next. Starts and ends always take turns.
     ///
     /// `Breakpoints` of the new program can come before this.
     DebugStarted {
-        /// The number of its process group, needed to end it if the backend dies. For JavaScript this is js-debug's. `None` when the
-        /// debugger does not say.
+        /// The number of its process group, needed to end it if the backend dies. For a JavaScript program this is js-debug's. `None`
+        /// when the debugger does not say.
         pid: Option<u32>,
     },
     /// Programs were started in a process group of their own, such as Git with the hooks of a commit. If the backend dies, that must be
@@ -317,10 +398,26 @@ pub enum Event {
         /// The starter's process number, also that of its session.
         leader: u32,
     },
-    /// Cleanup of one terminal has finished.
+    /// What the programs in a terminal have printed. Nothing is left out between two of these.
+    TerminalOutput {
+        /// The start request number.
+        id: u64,
+        /// Not always whole characters.
+        bytes: Vec<u8>,
+    },
+    /// An [`TerminalAction::Input`] did not fit beside what the program has not read yet. The program got nothing of it.
+    InputRefused {
+        /// The start request number.
+        id: u64,
+    },
+    /// Cleanup of one terminal has finished. It comes once, after the last output, and always if there was a `TerminalSession`.
+    /// A start that fails is over with its answer: this comes after that, or not at all if the backend refused at once.
     TerminalEnded {
         /// The start request number.
         id: u64,
+        /// The exit code of the shell. `None` if it was stopped, never ran or was ended by a signal. Only after Stop, another
+        /// `OpenFolder` or a loss of trust can `reason` be empty then.
+        code: Option<i32>,
         /// Empty on success. Otherwise the error or the names of programs left running.
         reason: String,
     },
@@ -339,17 +436,17 @@ pub enum Event {
         /// as `KeyError: 'a'`.
         reason: String,
     },
-    /// The debugged program printed something.
+    /// The debugged program or the tests printed something.
     Output {
         /// What it printed.
         text: String,
     },
-    /// The debugged program ended.
+    /// The debugged program or the tests ended.
     ///
     /// This and other news of an old program can still come after the answer to `OpenFolder` or `Stop`, but all of it comes before
     /// the next `DebugStarted`. A program is the window's own from the `Done` to its `Launch` until the next `DebugEnded`.
     DebugEnded {
-        /// Its exit code, if the debugger said.
+        /// Its exit code, if that is known. Tests that were stopped have none.
         exit: Option<i32>,
     },
 }
@@ -679,12 +776,14 @@ pub enum LineKind {
 
 // Debugger
 
-/// Something to do with the debugger.
+/// Something to do with the debugger, or with the tests. Only one of the two runs at a time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DebugRequest {
     /// Start a program under the debugger. Answered with `Done` once it runs. Refused while another one runs, so to start it again,
     /// send `Stop` first. Nobody has to wait for the answer to that.
     Launch(Launch),
+    /// Run all tests of the open folder, without a debugger. Answered with `TestsStarted` once they run. Refused as `Launch` is.
+    RunTests(TestRunner),
     /// Replace all breakpoints of one file. Answered with `Done`; an [`Event::Breakpoints`] says where they landed.
     Breakpoints {
         /// The file's path.
@@ -714,8 +813,19 @@ pub enum DebugRequest {
         /// The [`Variable::reference`].
         reference: i64,
     },
-    /// End the program and the debugger. Answered with `Done`.
+    /// End the program and the debugger, or the tests. Answered with `Done`.
     Stop,
+}
+
+/// What finds and runs the tests of a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestRunner {
+    /// `cargo test`, for Rust.
+    Cargo,
+    /// `python -m pytest`, in the Python environment of the folder.
+    Pytest,
+    /// `node --test`, for JavaScript.
+    Node,
 }
 
 /// The program to debug.
@@ -764,4 +874,36 @@ pub struct Variable {
     pub value: String,
     /// What to ask for to see inside it, or 0 if there is nothing inside.
     pub reference: i64,
+}
+
+// Local history
+
+/// A question about the local history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HistoryRequest {
+    /// Which versions of a file are there? Answered with `Versions`, the newest first. After a save, that one is among them.
+    Versions {
+        /// The file's path.
+        path: String,
+    },
+    /// Which files are gone? Answered with `Versions`: the last one of each file, and first the file that was deleted last.
+    Deleted,
+    /// What was in this version? Answered with `File`. It is `Unsupported` if that is no text.
+    Read {
+        /// The [`Version::at`].
+        at: String,
+        /// The [`Version::path`].
+        path: String,
+    },
+}
+
+/// A file as it was recorded once.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    /// The recording that has it.
+    pub at: String,
+    /// When it was recorded, or for a deleted file, when it was found to be gone. In seconds since 1970.
+    pub time: u64,
+    /// Its full path.
+    pub path: String,
 }

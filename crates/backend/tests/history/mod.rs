@@ -1,0 +1,340 @@
+//! When the local history is recorded, and that nobody waits for it. What is in a recording is tried in the crate `git`.
+//!
+//! The backend runs in a process of its own, where Git sees only the settings of the test.
+
+use crate::git::Home;
+use crate::support::{Interface, PATIENCE, saved, stamp, text_of};
+use crate::{end, start};
+use protocol::{Event, Failure, HistoryRequest, Request, Response, ToolState, Version};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const TESTS: [(&str, fn()); 5] = [
+    ("a_trusted_folder_is_recorded_when_it_is_opened_saved_or_changed", every_occasion),
+    ("changes_without_a_pause_are_recorded_once_a_minute", no_pause),
+    ("nothing_is_recorded_without_trust_or_without_a_place", nothing_recorded),
+    ("a_recording_that_fails_is_told_until_one_has_worked", failure),
+    ("a_recording_does_not_cause_another_one", state_folder_in_the_project),
+];
+
+#[cfg(unix)]
+pub const WITH_A_BROKEN_GIT: [(&str, fn()); 5] = [
+    ("a_recording_is_not_tried_again_without_trust", trust_taken_back),
+    ("a_question_right_after_a_save_waits_for_its_recording", question_after_a_save),
+    ("a_recording_is_tried_twice", tried_twice),
+    ("another_folder_waits_for_no_recording_and_hears_nothing_of_it", other_folder),
+    ("the_end_of_the_backend_waits_for_no_recording", end_of_the_backend),
+];
+
+/// Where the history of a test is.
+fn state(home: &Home) -> PathBuf {
+    let state = home.0.join("state");
+    fs::create_dir_all(&state).unwrap();
+    state
+}
+
+fn open(interface: &mut Interface, folder: &Path, trusted: bool, state: &Path) {
+    let request =
+        Request::OpenFolder { path: text_of(folder), trusted, chosen: Vec::new(), history: Some(text_of(state)) };
+    assert_eq!(interface.ask(request), Ok(Response::Done));
+}
+
+fn is_about_history(event: &Event) -> bool {
+    matches!(event, Event::Tool { name, .. } if name == "local history")
+}
+
+/// Waits for the end of a recording, and returns how it went.
+fn next_state(interface: &mut Interface) -> ToolState {
+    match interface.wait_for(is_about_history) {
+        Event::Tool { state, .. } => state,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn versions_of(interface: &mut Interface, request: HistoryRequest) -> Vec<Version> {
+    match interface.ask(Request::History(request)) {
+        Ok(Response::Versions(versions)) => versions,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The texts of a file over time, the newest first.
+fn texts(interface: &mut Interface, file: &Path) -> Vec<String> {
+    let versions = versions_of(interface, HistoryRequest::Versions { path: text_of(file) });
+    let read = |Version { at, path, .. }| match interface.ask(Request::History(HistoryRequest::Read { at, path })) {
+        Ok(Response::File { text, stamp: its_stamp }) => {
+            assert_eq!(its_stamp, stamp(&text));
+            text
+        }
+        other => panic!("{other:?}"),
+    };
+    versions.into_iter().map(read).collect()
+}
+
+fn every_occasion() {
+    let home = Home::new("history-occasions", "");
+    let project = home.repository("project");
+    let (file, picture) = (project.join("file"), project.join("picture"));
+    fs::write(&picture, "\0").unwrap();
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state(&home));
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    assert_eq!(texts(&mut interface, &file), ["a\nb\nc\n"]);
+
+    // Another program could write over it at any moment.
+    assert_eq!(interface.save(&file, "saved", Some(stamp("a\nb\nc\n"))), saved("saved"));
+    assert_eq!(texts(&mut interface, &file), ["saved", "a\nb\nc\n"]);
+
+    fs::write(&file, "by another program").unwrap();
+    while texts(&mut interface, &file).len() < 3 {
+        assert_eq!(next_state(&mut interface), ToolState::Ready);
+    }
+    assert_eq!(texts(&mut interface, &file), ["by another program", "saved", "a\nb\nc\n"]);
+
+    fs::remove_file(&picture).unwrap();
+    let mut deleted = Vec::new();
+    while deleted.is_empty() {
+        assert_eq!(next_state(&mut interface), ToolState::Ready);
+        deleted = versions_of(&mut interface, HistoryRequest::Deleted);
+    }
+    let [Version { at, path, .. }] = &deleted[..] else { panic!("{deleted:?}") };
+    assert_eq!(*path, text_of(&picture));
+    let request = HistoryRequest::Read { at: at.clone(), path: path.clone() };
+    let answer = interface.ask(Request::History(request));
+    assert!(matches!(&answer, Err(Failure::Unsupported(why)) if why.contains("picture")), "{answer:?}");
+    end(child, interface);
+}
+
+/// An agent can write for hours.
+fn no_pause() {
+    let home = Home::new("history-no-pause", "");
+    let project = home.repository("project");
+    let file = project.join("file");
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state(&home));
+    next_state(&mut interface);
+    // If the machine is busy, the test itself makes a pause, and must begin again.
+    let has_waited = (0..20).any(|_| {
+        let start = Instant::now();
+        let (mut last, mut longest_pause) = (start, Duration::ZERO);
+        while !interface.news.iter().any(is_about_history) {
+            fs::write(&file, format!("{:?}", start.elapsed())).unwrap();
+            longest_pause = longest_pause.max(last.elapsed());
+            last = Instant::now();
+            thread::sleep(Duration::from_millis(100));
+            interface.has_news();
+            assert!(start.elapsed() < Duration::from_secs(60) + PATIENCE, "nothing was recorded");
+        }
+        interface.news.clear();
+        // The news takes a moment to arrive, so the one that is under way can be from before the start.
+        longest_pause < Duration::from_secs(2) && start.elapsed() > Duration::from_secs(50)
+    });
+    assert!(has_waited);
+    end(child, interface);
+}
+
+fn nothing_recorded() {
+    let home = Home::new("history-untrusted", "");
+    let project = home.repository("project");
+    let (child, mut interface) = home.backend();
+    let state = state(&home);
+    let deleted = || Request::History(HistoryRequest::Deleted);
+    let mut old = "a\nb\nc\n";
+    for new in ["not trusted", "not wanted"] {
+        if new == "not trusted" {
+            open(&mut interface, &project, false, &state);
+            assert_eq!(interface.ask(deleted()), Err(Failure::Untrusted));
+        } else {
+            interface.open(&project, true);
+            assert!(matches!(interface.ask(deleted()), Err(Failure::Unsupported(_))));
+        }
+        let file = project.join("file");
+        assert_eq!(interface.save(&file, new, Some(stamp(old))), saved(new));
+        let told = Event::FileChanged { path: text_of(&file), stamp: Some(stamp(new)) };
+        interface.wait_for(|event| *event == told);
+        old = new;
+    }
+    end(child, interface);
+    assert!(!state.join("history").exists());
+}
+
+fn failure() {
+    let home = Home::new("history-failure", "");
+    let project = home.repository("project");
+    let state = state(&home);
+    fs::write(state.join("history"), "in the way").unwrap();
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state);
+    let first = next_state(&mut interface);
+    assert!(matches!(&first, ToolState::Stopped { last_error } if !last_error.is_empty()), "{first:?}");
+    let answer = interface.ask(Request::History(HistoryRequest::Deleted));
+    assert!(matches!(answer, Err(Failure::Failed(_))), "{answer:?}");
+
+    fs::remove_file(state.join("history")).unwrap();
+    fs::write(project.join("file"), "changed").unwrap();
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    assert_eq!(texts(&mut interface, &project.join("file")), ["changed"]);
+    end(child, interface);
+
+    let (child, mut interface) = start(home.command().env("PATH", "/nowhere"));
+    open(&mut interface, &project, true, &state);
+    let without_git = next_state(&mut interface);
+    assert!(matches!(&without_git, ToolState::Missing { hint } if hint.contains("git-scm.com")), "{without_git:?}");
+    end(child, interface);
+}
+
+/// Someone may open their home folder. Each recording writes files in there.
+fn state_folder_in_the_project() {
+    let home = Home::new("history-inside", "");
+    let project = home.repository("project");
+    let mut state = project.join("state");
+    fs::create_dir(&state).unwrap();
+    // The two paths need not look alike.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&project, home.0.join("link")).unwrap();
+        state = home.0.join("link/state");
+    }
+    state = PathBuf::from(text_of(&state));
+    let (child, mut interface) = home.backend();
+    open(&mut interface, &project, true, &state);
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    // Longer than the pause before a recording.
+    thread::sleep(Duration::from_secs(6));
+    interface.has_news();
+    assert!(!interface.news.iter().any(is_about_history));
+    fs::write(project.join("file"), "changed").unwrap();
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    end(child, interface);
+}
+
+/// A backend for which `script` stands before each call of Git. In it, `$*` are the arguments.
+#[cfg(unix)]
+fn backend_with(home: &Home, script: &str) -> (std::process::Child, Interface) {
+    let programs = home.0.join("programs");
+    fs::create_dir_all(&programs).unwrap();
+    let git = programs.join("git");
+    let folder = home.0.display();
+    fs::write(&git, format!("#!/bin/sh\nPATH=${{PATH#*:}}\ncd '{folder}'\n{script}\nexec git \"$@\"\n")).unwrap();
+    fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", programs.display(), std::env::var("PATH").unwrap());
+    start(home.command().env("PATH", path))
+}
+
+/// Each recording stops in the middle, until there is a file `go`. But not for ever, so that a failed test leaves nothing running.
+#[cfg(unix)]
+const STUCK: &str = "case \"$*\" in *project*write-tree*)
+    touch started
+    for i in $(seq 600); do [ -e go ] && break; sleep 0.1; done
+esac";
+
+#[cfg(unix)]
+fn wait_until_stuck(home: &Home) {
+    let start = Instant::now();
+    while !home.0.join("started").exists() {
+        assert!(start.elapsed() < PATIENCE, "nothing was recorded");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// If a window is killed, its Git can still be at work when the next one records.
+#[cfg(unix)]
+fn tried_twice() {
+    let home = Home::new("history-twice", "");
+    let project = home.repository("project");
+    let script = "case \"$*\" in *write-tree*) [ -e failed ] || { touch failed; exit 1; } ;; esac";
+    let (child, mut interface) = backend_with(&home, script);
+    open(&mut interface, &project, true, &state(&home));
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    assert!(home.0.join("failed").exists());
+    end(child, interface);
+}
+
+#[cfg(unix)]
+fn trust_taken_back() {
+    let home = Home::new("history-trust", "");
+    let project = home.repository("project");
+    let state = state(&home);
+    let script = STUCK.replace("esac", "[ -e failed ] || { touch failed; exit 1; } ;; esac");
+    let (child, mut interface) = backend_with(&home, &script);
+    open(&mut interface, &project, true, &state);
+    wait_until_stuck(&home);
+    let file = project.join("file");
+    // This is answered after the last try.
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file) }));
+    open(&mut interface, &project, false, &state);
+    fs::write(home.0.join("go"), "").unwrap();
+    assert_eq!(interface.answer(question), Ok(Response::Versions(vec![])));
+    assert!(home.0.join("failed").exists());
+    end(child, interface);
+}
+
+#[cfg(unix)]
+fn question_after_a_save() {
+    let home = Home::new("history-question", "");
+    let project = home.repository("project");
+    let (child, mut interface) = backend_with(&home, STUCK);
+    open(&mut interface, &project, true, &state(&home));
+    wait_until_stuck(&home);
+    // The save and the question both come before the first recording ends.
+    let file = project.join("file");
+    assert_eq!(interface.save(&file, "saved", Some(stamp("a\nb\nc\n"))), saved("saved"));
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file) }));
+    fs::write(home.0.join("go"), "").unwrap();
+    let answer = interface.answer(question);
+    assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.len() == 2), "{answer:?}");
+    end(child, interface);
+}
+
+#[cfg(unix)]
+fn other_folder() {
+    let home = Home::new("history-other-folder", "");
+    let [project, other] = ["project", "other"].map(|name| home.repository(name));
+    let state = state(&home);
+    let (child, mut interface) = backend_with(&home, STUCK);
+    open(&mut interface, &project, true, &state);
+    wait_until_stuck(&home);
+    // Both come after the recording that is stuck.
+    let file = project.join("file");
+    assert_eq!(
+        interface.save(&file, "after the first recording", Some(stamp("a\nb\nc\n"))),
+        saved("after the first recording")
+    );
+    let question = interface.request(Request::History(HistoryRequest::Versions { path: text_of(&file) }));
+
+    open(&mut interface, &other, true, &state);
+    assert_eq!(next_state(&mut interface), ToolState::Ready);
+    assert_eq!(texts(&mut interface, &other.join("file")), ["a\nb\nc\n"]);
+    assert!(!interface.is_answered(question));
+
+    // What was under way is finished. But the user may have taken back their trust in that folder, so it is not recorded again.
+    open(&mut interface, &other, false, &state);
+    interface.news.clear();
+    fs::write(home.0.join("go"), "").unwrap();
+    let answer = interface.answer(question);
+    assert!(matches!(&answer, Ok(Response::Versions(versions)) if versions.len() == 1), "{answer:?}");
+    assert!(!interface.news.iter().any(is_about_history), "nobody wants to hear of that folder now");
+    end(child, interface);
+}
+
+#[cfg(unix)]
+fn end_of_the_backend() {
+    // On a very slow machine, even this can take longer. That cannot happen every time.
+    let was_quick = (0..10).any(|_| {
+        let home = Home::new("history-end", "");
+        let project = home.repository("project");
+        let (child, mut interface) = backend_with(&home, STUCK);
+        open(&mut interface, &project, true, &state(&home));
+        wait_until_stuck(&home);
+        interface.request(Request::History(HistoryRequest::Deleted));
+        let start = Instant::now();
+        end(child, interface);
+        let time = start.elapsed();
+        // `app` ends what Git has left running. Here nobody does.
+        fs::write(home.0.join("go"), "").unwrap();
+        time < Duration::from_secs(2)
+    });
+    assert!(was_quick);
+}

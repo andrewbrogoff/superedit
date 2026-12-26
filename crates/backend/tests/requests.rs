@@ -14,7 +14,12 @@ fn opening_something_that_is_not_a_folder_fails() {
     let (mut interface, _end) = Interface::with_backend();
     for name in ["missing", "file.txt"] {
         let path = text_of(&folder.join(name));
-        let answer = interface.ask(Request::OpenFolder { path: path.clone(), trusted: false, chosen: Vec::new() });
+        let answer = interface.ask(Request::OpenFolder {
+            path: path.clone(),
+            trusted: false,
+            chosen: Vec::new(),
+            history: None,
+        });
         assert!(matches!(&answer, Err(Failure::Failed(reason)) if reason.contains(&path)), "{answer:?}");
     }
 }

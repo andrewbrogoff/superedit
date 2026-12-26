@@ -1,0 +1,157 @@
+//! Runs all tests of the project, with the tool that its language has for that. What the tests print is passed on as it comes.
+//!
+//! The exit code is all that is learned from it here. Each of the three tools has a case in which no test ran and the code is 0, so nobody
+//! may take that for success.
+
+use crate::environment::{self, Chosen, Environment, PYTHON};
+use crate::tools::{find_on_path, find_or_explain};
+use git::{Group, LAST_WORDS, LOOK_AGAIN, wait_until};
+use protocol::{Event, Failure, TestRunner, ToUi, ToolCommand, Variables};
+use std::io::Read;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::slice;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::mpsc::SyncSender;
+use std::thread::{self, JoinHandle};
+
+/// The tests and all that they have started. Dropping it ends that, and waits until it is told.
+pub struct TestRun {
+    stop: Arc<AtomicBool>,
+    has_ended: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl TestRun {
+    /// Starts the tests, and returns the command too, for the user to read. Tells that they have started, what they print, and their end.
+    pub fn start(
+        folder: &Path,
+        runner: TestRunner,
+        chosen: &Chosen,
+        send: &SyncSender<ToUi>,
+    ) -> Result<(Self, String), Failure> {
+        let (ToolCommand { program, args }, variables) = find_runner(folder, runner, chosen)?;
+        let shown = [slice::from_ref(&program), &args].concat().join(" ");
+        let mut command = Command::new(&program);
+        command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
+        let (group, output) = Group::start(command)
+            .map_err(|error| Failure::Failed(format!("{program} could not be started: {error}")))?;
+        tell(send, Event::DebugStarted { pid: Some(group.id()) });
+
+        let stop = Arc::<AtomicBool>::default();
+        let has_ended = Arc::<AtomicBool>::default();
+        let python = (runner == TestRunner::Pytest).then_some(program);
+        let (is_stopped, is_over, send) = (Arc::clone(&stop), Arc::clone(&has_ended), send.clone());
+        let thread = thread::spawn(move || {
+            let (output_send, output_is_over) = (send.clone(), Arc::clone(&is_over));
+            let reader = thread::spawn(move || pass_on(output, &output_send, &output_is_over));
+            let exit = wait_for_end(group, &is_stopped);
+            // A program that has left the group can hold the output open for ever.
+            let start = wait_until(LAST_WORDS, || reader.is_finished()).then(|| reader.join());
+            if let (Some(python), Some(Ok(start))) = (python, start)
+                && lacks_pytest(&start)
+            {
+                let text = format!(
+                    "\npytest is missing in the Python that was used, {python}.\n\
+                     Install pytest there, or in a Python environment\n\
+                     with the name .venv in the open folder.\n"
+                );
+                tell(&send, Event::Output { text });
+            }
+            is_over.store(true, SeqCst);
+            tell(&send, Event::DebugEnded { exit });
+        });
+        Ok((Self { stop, has_ended, thread: Some(thread) }, shown))
+    }
+
+    /// Whether they have ended. This is true at the latest when the interface is told.
+    pub fn has_ended(&self) -> bool {
+        self.has_ended.load(SeqCst)
+    }
+}
+
+impl Drop for TestRun {
+    fn drop(&mut self) {
+        self.stop.store(true, SeqCst);
+        // It fails only if the thread has panicked, and then there is nothing left to stop.
+        let _ = self.thread.take().map(JoinHandle::join);
+    }
+}
+
+/// The whole command, and what it gets besides the variables of superedit itself.
+fn find_runner(folder: &Path, runner: TestRunner, chosen: &Chosen) -> Result<(ToolCommand, Variables), Failure> {
+    let (mut tool, args, variables): (_, &[&str], _) = match runner {
+        TestRunner::Cargo => {
+            let hint = "It comes with Rust, see https://rustup.rs";
+            let cargo = find_or_explain("cargo", &[], hint)?;
+            // Cargo would look for one further up, and run the tests of a project that is not open.
+            if !folder.join("Cargo.toml").is_file() {
+                let reason = "the open folder has no Cargo.toml. Open the folder of the Rust project, which has one";
+                return Err(Failure::Failed(reason.into()));
+            }
+            (cargo, &["test", "--workspace", "--no-fail-fast"], Variables::default())
+        }
+        TestRunner::Node => {
+            let hint = "It is part of Node.js, see https://nodejs.org";
+            (find_or_explain("node", &[], hint)?, &["--test"], Variables::default())
+        }
+        TestRunner::Pytest => {
+            let Environment { interpreter, variables, .. } = environment::python(folder, chosen)?;
+            // The user's setting for Python is about the debugger, and names a whole command for that.
+            let program = interpreter.map_or_else(|| find_on_path(PYTHON), Ok)?;
+            (ToolCommand { program, args: Vec::new() }, &["-m", "pytest"], variables)
+        }
+    };
+    tool.args.extend(args.iter().map(|arg| String::from(*arg)));
+    Ok((tool, variables))
+}
+
+fn tell(send: &SyncSender<ToUi>, event: Event) {
+    // It fails only while the backend ends.
+    let _ = send.send(ToUi::Event(event));
+}
+
+/// Waits until the tests have ended or are to be stopped, and ends what is left of them. Returns their exit code. If they were stopped,
+/// there is none.
+fn wait_for_end(mut group: Group, is_stopped: &AtomicBool) -> Option<i32> {
+    while !is_stopped.load(SeqCst) {
+        if let Some(status) = group.first_has_ended().transpose() {
+            // What the tests have left running would be in the way of the next run, and nobody could stop it any more.
+            group.kill();
+            return status.ok()?.code();
+        }
+        thread::sleep(LOOK_AGAIN);
+    }
+    group.end();
+    None
+}
+
+/// Sends what is printed until the end of it, and nothing after the end was told. Returns the first piece.
+fn pass_on(mut output: impl Read, send: &SyncSender<ToUi>, is_over: &AtomicBool) -> String {
+    let mut start = String::new();
+    let mut part = vec![0; 1 << 16];
+    let mut kept = 0;
+    // It goes on after the end, or a program that was set free would wait at a full pipe.
+    while let Ok(count @ 1..) = output.read(&mut part[kept..]) {
+        let length = kept + count;
+        let read = &part[..length];
+        // The last character can be there only in part.
+        let is_part = |rest: &&[u8]| str::from_utf8(rest).is_err_and(|error| error.error_len().is_none());
+        kept = read.utf8_chunks().last().map(|chunk| chunk.invalid()).filter(is_part).map_or(0, <[u8]>::len);
+        let text = String::from_utf8_lossy(&read[..length - kept]).into_owned();
+        part.copy_within(length - kept..length, 0);
+        if start.is_empty() {
+            start.clone_from(&text);
+        }
+        if !is_over.load(SeqCst) {
+            tell(send, Event::Output { text });
+        }
+    }
+    start
+}
+
+/// Whether this is what a Python without pytest says, a single line: `/usr/bin/python3: No module named pytest`.
+fn lacks_pytest(said: &str) -> bool {
+    said.lines().count() == 1 && said.trim_end().ends_with(": No module named pytest")
+}

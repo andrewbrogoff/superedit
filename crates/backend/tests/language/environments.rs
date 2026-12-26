@@ -66,7 +66,7 @@ fn a_chosen_python_environment_counts_at_once_and_nothing_takes_its_place_when_i
 
     // A backend that is started again hears the choice with the folder.
     let chosen = vec![("Python".to_owned(), other.clone())];
-    let open = Request::OpenFolder { path: text_of(&editor.folder), trusted: true, chosen };
+    let open = Request::OpenFolder { path: text_of(&editor.folder), trusted: true, chosen, history: None };
     assert_eq!(editor.interface.ask(open), Ok(Response::Done));
     editor.sync("a.py", 1, "text");
     let mut ty = started(&mut editor, "ty");
@@ -213,9 +213,9 @@ fn a_toolchain_chosen_by_name_needs_rustup_and_gives_way_to_one_named_in_tools_j
 fn a_chosen_zig_is_the_one_that_zls_is_told() {
     let mut editor = Editor::start("chosen zig", &["zig", "zls"]);
     editor.write("version", "0.17.1");
-    let (usual, custom) = (text_of(&editor.program("zig")), text_of(&Fake::install(&editor.place, "zig-custom")));
+    let (usual, custom) = (text_of(&editor.program("zig")), text_of(&Fake::install(&editor.place, "zig.custom")));
     let chosen = vec![("Zig".to_owned(), custom.clone())];
-    let open = Request::OpenFolder { path: text_of(&editor.folder), trusted: true, chosen };
+    let open = Request::OpenFolder { path: text_of(&editor.folder), trusted: true, chosen, history: None };
     assert_eq!(editor.interface.ask(open), Ok(Response::Done));
     editor.sync("a.zig", 1, "text");
     let mut zls = editor.silent_server();
@@ -261,7 +261,16 @@ fn a_chosen_zig_is_the_one_that_zls_is_told() {
         assert_eq!(offers(&mut editor, "Zig").0, Err(told.trim_end_matches(WAY_OUT).into()));
         let _ = fs::remove_file(&custom);
     }
-    assert_eq!(editor.end(), ["zls"; 4]);
+
+    // What was chosen is also used where no other Zig is found.
+    fs::remove_file(&usual).unwrap();
+    Fake::install(&editor.place, "zig.custom");
+    choose(&mut editor, "Zig", Some(&custom));
+    zls = editor.silent_server();
+    assert_eq!(zls.expect("initialize")["params"]["initializationOptions"]["zig_exe_path"], custom.as_str());
+    let (used, rows) = offers(&mut editor, "Zig");
+    assert_eq!((used, &rows[1..]), (Ok("0.17.1".into()), &[chosen_row(&custom)][..]));
+    assert_eq!(editor.end(), ["zls"; 5]);
 }
 
 #[test]

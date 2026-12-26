@@ -24,10 +24,7 @@ use protocol::{Failure, GitRequest, Request, Response, Side};
 use std::{
     collections::BTreeMap,
     path::Path,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use text::{Edit, Group};
@@ -56,8 +53,8 @@ pub(crate) struct Commit {
     /// The message as this window has left it in the state folder. Another window may have put its own there since.
     /// The thread that writes it notes this.
     kept: Arc<Mutex<String>>,
-    /// How often the message changed. While the disk is slow, only the newest one of those that wait is written.
-    changes: Arc<AtomicU64>,
+    /// The newest message, until the disk has time for it. The older ones are not kept, because a user can write much while it is stuck.
+    waiting: Arc<Mutex<Option<String>>>,
     /// When the commit that is under way was started.
     pub started: Option<Instant>,
     /// Whether the user has stopped it. Its hook gets a moment to end.
@@ -85,8 +82,8 @@ impl Commit {
             workspace.keep_message(cx);
         })
         .detach();
-        let (changes, clock) = (Arc::default(), Task::ready(()));
-        Self { message, kept, changes, started: None, is_stopping: false, made: None, clock }
+        let (waiting, clock) = (Arc::default(), Task::ready(()));
+        Self { message, kept, waiting, started: None, is_stopping: false, made: None, clock }
     }
 
     /// What the status bar says.
@@ -139,12 +136,10 @@ impl Workspace {
 
     fn keep_message(&mut self, cx: &mut Context<Self>) {
         let (folder, message) = (self.tree.root.clone(), self.commit.message.read(cx).document.text());
-        let (kept, changes) = (self.commit.kept.clone(), self.commit.changes.clone());
-        let change = changes.fetch_add(1, Ordering::Relaxed) + 1;
+        let (kept, waiting) = (self.commit.kept.clone(), self.commit.waiting.clone());
+        *waiting.lock().unwrap() = Some(message);
         let write = move |state_dir: &Path| {
-            if changes.load(Ordering::Relaxed) != change {
-                return Ok(());
-            }
+            let Some(message) = waiting.lock().unwrap().take() else { return Ok(()) };
             let mut kept = kept.lock().unwrap();
             state_file::change(state_dir, FILE, |messages: &mut BTreeMap<String, String>| {
                 if !message.is_empty() {

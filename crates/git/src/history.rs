@@ -8,16 +8,21 @@
 //!
 //! ```text
 //! history/5d1f09c2ab734e60        the repository. The name stands for the path of the opened folder, which is in its `config`
-//! history/5d1f09c2ab734e60.lock   locked by the window that changes it. Outside, so that the repository can be moved or deleted
+//! history/5d1f09c2ab734e60.lock   locked by the window that changes it. Outside, so that the repository can be deleted. Its time
+//!                                 says when a recording last worked
 //! ```
+//!
+//! It has limits, see [`History::delete_old`], [`History::make_room`] and [`forget_unused`].
 
 use crate::{LITERAL, Repo, entries, failed, first_line, git, is_gone, output, output_and_warnings};
-use protocol::{Failure, Stamp};
+use protocol::{Failure, Stamp, Version};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, DirBuilder, File};
+use std::io::Write;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::process::Command;
-use std::{env, str};
+use std::time::{Duration, SystemTime};
+use std::{env, io, str};
 use text::MAX_BYTES;
 
 /// For every call of Git on our own repository, which does not read the user's settings.
@@ -47,9 +52,18 @@ const SETTINGS: [&str; 15] = [
 /// Git keeps every byte as it is. These win over the attributes that the project sets.
 const ATTRIBUTES: &str = "* -text -ident -filter -working-tree-encoding\n";
 
-/// What a Git that was killed leaves behind, in the format that `SETTINGS` names. Every later one would take it for another Git at
-/// work, and refuse.
-const LEFT_BEHIND: [&str; 4] = ["index.lock", "config.lock", "HEAD.lock", "refs/heads/history.lock"];
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How long an earlier version is kept after a newer one has replaced it, and a history to which nothing is recorded.
+const LONGEST: Duration = Duration::from_secs(30 * DAY.as_secs());
+
+/// How much room the history of one folder may take. The files count with their whole size until Git has packed them.
+const MOST_BYTES: u64 = 1_000_000_000;
+
+const MOST_FILES: usize = 100_000;
+
+/// Git gets slow with this many files of its own. Then it packs them.
+const MOST_LOOSE: u64 = 10_000;
 
 /// The history of one opened folder.
 #[derive(Debug)]
@@ -64,17 +78,6 @@ pub struct History {
     store: PathBuf,
 }
 
-/// A file as it was recorded once.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Version {
-    /// The recording that has it, for [`History::read`].
-    pub at: String,
-    /// When it was recorded, or for a deleted file, when it was found to be gone. In seconds since 1970.
-    pub time: u64,
-    /// Its full path.
-    pub path: String,
-}
-
 impl History {
     /// Finds the history of `folder`, or starts one. `state` is the absolute path of superedit's own folder.
     pub fn open(state: &Path, folder: &Path) -> Result<Self, Failure> {
@@ -83,6 +86,7 @@ impl History {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.recursive(true).create(&all).map_err(failed)?;
+        forget_unused(&all);
         let real_root = real_path(folder)?;
         let name = format!("{:016x}", Stamp::of(real_root.as_os_str().as_encoded_bytes()));
         let history = Self {
@@ -91,11 +95,7 @@ impl History {
             real_state: real_path(state)?,
             store: all.join(name),
         };
-        let _lock = history.lock()?;
-        // Each time, because the first time may have been interrupted. With `SETTINGS`, it changes nothing that is complete.
-        history.git(&["init", "--quiet", "--template=", "--initial-branch=history"], b"")?;
-        fs::create_dir_all(history.store.join("info")).map_err(failed)?;
-        fs::write(history.store.join("info/attributes"), ATTRIBUTES).map_err(failed)?;
+        history.lock()?;
         Ok(history)
     }
 
@@ -103,15 +103,12 @@ impl History {
     ///
     /// Left out are files that Git ignores, that are larger than [`MAX_BYTES`] or whose name is not valid Unicode, and repositories
     /// inside the folder. What cannot be read at the moment stays as it was, whether it is a file or a whole folder. But if that is a
-    /// file which says what Git ignores, nothing is recorded.
+    /// file which says what Git ignores, nothing is recorded. Nor is it if the files are too many or too large.
     pub fn record(&self) -> Result<(), Failure> {
-        if real_path(&self.opened.root)? != self.real.root {
-            return Err(failed(format!(
-                "{} leads to another folder by now. Open it again",
-                self.opened.root.display()
-            )));
-        }
-        let _lock = self.lock()?;
+        self.check_place()?;
+        let lock = self.lock()?;
+        // First, because it must happen even if nothing can be recorded.
+        self.delete_old()?;
         let allowed = self.allowed()?;
         let known = names(&self.git(&["ls-files", "-z"], b"")?);
         // Before Git reads any file: what is ignored by now may hold a secret.
@@ -125,12 +122,17 @@ impl History {
             let path = self.real.root.join(name);
             path.is_symlink() || path.is_file() && File::open(path).is_ok()
         };
-        self.update(&["--add", "--remove"], allowed.iter().filter(is_news).filter(is_readable))?;
-        self.commit()
+        let news: Vec<_> = allowed.iter().filter(is_news).filter(is_readable).collect();
+        self.make_room(&news)?;
+        self.update(&["--add", "--remove"], news.into_iter())?;
+        self.commit()?;
+        // Not earlier. If nothing is recorded any more, the history gets old like one that nobody uses.
+        lock.set_modified(SystemTime::now()).map_err(failed)
     }
 
     /// The versions of a file, the newest first.
     pub fn versions(&self, path: &str) -> Result<Vec<Version>, Failure> {
+        self.check_place()?;
         let mut versions = self.log("%H", "--diff-filter=d", &["--", &self.name(path)])?;
         // If this was a folder once, Git also lists what was in it.
         versions.retain(|version| version.path == path);
@@ -139,6 +141,7 @@ impl History {
 
     /// The last version of each file that is gone, with the one that was deleted last at the top.
     pub fn deleted(&self) -> Result<Vec<Version>, Failure> {
+        self.check_place()?;
         let mut files = self.log("%P", "--diff-filter=D", &[])?;
         let mut seen = HashSet::new();
         files.retain(|file| {
@@ -157,18 +160,46 @@ impl History {
 
     /// The content of a file as it was in the recording `at`. Of a link, that is where it leads.
     pub fn read(&self, at: &str, path: &str) -> Result<Vec<u8>, Failure> {
+        self.check_place()?;
         self.git(&["cat-file", "blob", &format!("{at}:{}", self.name(path))], b"")
     }
 
-    /// Waits until no other window changes the store, and keeps them out until the result is dropped.
-    fn lock(&self) -> Result<File, Failure> {
-        let lock = File::create(self.store.with_extension("lock")).map_err(failed)?;
-        lock.lock().map_err(failed)?;
-        for name in LEFT_BEHIND {
-            // If it is there and cannot be removed, Git says so.
-            let _ = fs::remove_file(self.store.join(name));
+    /// Fails if the opened folder is another one by now. The paths of the interface would lead into that one.
+    fn check_place(&self) -> Result<(), Failure> {
+        let opened = &self.opened.root;
+        if real_path(opened)? != self.real.root {
+            return Err(failed(format!("{} leads to another folder by now. Open it again", opened.display())));
         }
+        Ok(())
+    }
+
+    /// Waits until no other window changes the store, and keeps them out until the result is dropped. Then makes sure that there is one.
+    fn lock(&self) -> Result<File, Failure> {
+        // To empty it would change its time.
+        let mut options = File::options();
+        let lock = options.create(true).truncate(false).write(true).open(self.store.with_extension("lock"));
+        let lock = lock.map_err(failed)?;
+        lock.lock().map_err(failed)?;
+        self.clean_up_after_killed_git();
+        // Each time, because the first time may have been interrupted, or another window has deleted a history that was not used for so
+        // long. With `SETTINGS`, it changes nothing that is complete.
+        self.git(&["init", "--quiet", "--template=", "--initial-branch=history"], b"")?;
+        fs::create_dir_all(self.store.join("info")).map_err(failed)?;
+        fs::write(self.store.join("info/attributes"), ATTRIBUTES).map_err(failed)?;
         Ok(lock)
+    }
+
+    /// Every later Git would take a lock for another Git at work, and refuse. The new objects that were not finished only take room.
+    fn clean_up_after_killed_git(&self) {
+        for folder in ["", "refs/heads", "objects", "objects/pack"] {
+            for entry in fs::read_dir(self.store.join(folder)).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".lock") || name.starts_with("tmp_") || name.starts_with(".tmp-") {
+                    // If one cannot be removed and matters, Git says so.
+                    let _ = fs::remove_file(entry.path()).or_else(|_| fs::remove_dir_all(entry.path()));
+                }
+            }
+        }
     }
 
     /// The names of the files that Git does not ignore.
@@ -202,6 +233,9 @@ impl History {
     fn allowed(&self) -> Result<HashSet<String>, Failure> {
         let root = &self.real.root;
         let mut allowed = self.listed()?;
+        if allowed.len() > MOST_FILES {
+            return Err(self.refusal("it has more than 100,000 files"));
+        }
         // Git can still list what is behind a link by now, or in a repository of its own. It does not know what that one ignores.
         let is_foreign = |folder: &Path| folder.is_symlink() || fs::symlink_metadata(folder.join(".git")).is_ok();
         let mut is_elsewhere = HashMap::new();
@@ -228,6 +262,123 @@ impl History {
         let mut folders = path.ancestors().skip(1).take_while(|folder| folder.starts_with(&self.real.root));
         self.real.link_above(&path).is_none()
             && folders.any(|folder| fs::read_dir(folder).is_err_and(|error| !is_gone(&error)))
+    }
+
+    /// Once a day, deletes recordings that are too old, and what an interrupted Git has left.
+    fn delete_old(&self) -> Result<(), Failure> {
+        // Its time says when old recordings were last looked for.
+        let looked = self.store.join("info/looked");
+        if age(&looked).is_none_or(|age| age >= DAY) {
+            let start = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().saturating_sub(LONGEST).as_secs();
+            let recordings = self.recordings()?;
+            // One more than those since the start, because that one was still the current one then. What it holds may have been changed
+            // or deleted only yesterday. The clock may have been wrong once, so the dates need not be in order.
+            let count = recordings.iter().rposition(|(time, _)| *time >= start).map_or(1, |last| last + 2);
+            if recordings.get(count).is_some() || self.unfinished().exists() {
+                // If it fails, such as because the disk is nearly full, it is tried again tomorrow. New versions can still be recorded.
+                let _ = self.pack(recordings.get(count - 1));
+            }
+            fs::write(looked, "once a day").map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the older half of all recordings, and the older half of the others, and so on, until there is room for these new files.
+    fn make_room(&self, news: &[&String]) -> Result<(), Failure> {
+        let size = |name: &&String| fs::symlink_metadata(self.real.root.join(name)).map_or(0, |file| file.len());
+        let needed: u64 = news.iter().map(size).sum();
+        let is_too_much = |used| used + needed >= MOST_BYTES;
+        let (loose, mut used) = self.weight()?;
+        if !is_too_much(used) {
+            if loose >= MOST_LOOSE && !self.unfinished().exists() {
+                // It only makes Git faster, so if it fails, that is no reason to record nothing. It is tried again on the next day.
+                let _ = self.pack(None);
+            }
+            return Ok(());
+        }
+        // If nothing is loose or unfinished, that was done already, and still there was no room. Here a failure must end the recording:
+        // the store looks larger than it is, and each further try would delete another half.
+        if loose != 0 || self.unfinished().exists() {
+            self.pack(None)?;
+            used = self.weight()?.1;
+        }
+        // The last recording always stays. If there is no room beside that one, the others would be deleted for nothing.
+        let last = self.git(&["rev-list", "--objects", "--disk-usage", "--max-count=1", "--branches"], b"")?;
+        let last = first_line(&last)?.parse().map_err(failed)?;
+        if is_too_much(last) {
+            return Err(self.refusal(match last {
+                0 => "its files take more than 1 GB",
+                _ => "the last and the new ones take more than 1 GB together",
+            }));
+        }
+        let mut recordings = self.recordings()?;
+        // Alone, the last one can take more than Git has said, because it may have been stored as a difference to another one. Then the
+        // new files are recorded all the same, and the next recording knows better.
+        while is_too_much(used)
+            && let [_, _, ..] = recordings[..]
+        {
+            recordings.truncate(recordings.len() / 2);
+            self.pack(recordings.last())?;
+            used = self.weight()?.1;
+        }
+        Ok(())
+    }
+
+    fn refusal(&self, reason: &str) -> Failure {
+        let folder = self.opened.root.display();
+        Failure::Unsupported(format!(
+            "no new versions of {folder} are kept, because {reason}. What Git ignores does not count"
+        ))
+    }
+
+    /// The time and the name of each recording, the newest first.
+    fn recordings(&self) -> Result<Vec<(u64, String)>, Failure> {
+        let listing = self.git(&["rev-list", "--timestamp", "--branches"], b"")?;
+        let listing = String::from_utf8_lossy(&listing);
+        let recordings = listing.lines().filter_map(|line| line.split_once(' '));
+        Ok(recordings.map(|(time, name)| (time.parse().unwrap_or_default(), name.into())).collect())
+    }
+
+    /// This file is there while Git packs. If it is still there later, Git was interrupted or has failed, and the store can hold what
+    /// belongs to no recording. That matters once there is no room for new files, and to the daily deletion.
+    fn unfinished(&self) -> PathBuf {
+        self.store.join("info/unfinished")
+    }
+
+    /// Has Git pack everything, and delete what belongs to no recording. If one is given, the history begins with that one from now on.
+    fn pack(&self, oldest: Option<&(u64, String)>) -> Result<(), Failure> {
+        File::create(self.unfinished()).map_err(failed)?;
+        if let Some((_, oldest)) = oldest {
+            // For Git, the history begins with the recordings that `shallow` names. It is replaced in one step, because Git refuses to
+            // work with half of it.
+            let new = self.store.join("shallow.new");
+            let write = || -> io::Result<()> {
+                let mut file = File::create(&new)?;
+                file.write_all(format!("{oldest}\n").as_bytes())?;
+                file.sync_all()?;
+                fs::rename(&new, self.store.join("shallow"))
+            };
+            write().map_err(failed)?;
+        }
+        // The graph would name recordings that are deleted later, and with it Git fails to read those that are left.
+        let packed = self.git(&["-c", "gc.writeCommitGraph=false", "gc", "--quiet", "--force", "--prune=now"], b"");
+        // If the disk is full, half a pack is left, and takes the room that a small recording needs.
+        self.clean_up_after_killed_git();
+        packed?;
+        fs::remove_file(self.unfinished()).map_err(failed)
+    }
+
+    /// How many objects are not packed, and how many bytes the store takes.
+    fn weight(&self) -> Result<(u64, u64), Failure> {
+        // `size-pack: 1761`, one in each line. The sizes are in KiB.
+        let listing = self.git(&["count-objects", "-v"], b"")?;
+        let listing = String::from_utf8_lossy(&listing);
+        let number = |name| {
+            let field = listing.lines().filter_map(|line| line.split_once(": ")).find(|(field, _)| *field == name);
+            field.and_then(|(_, number)| number.parse().ok()).unwrap_or(0)
+        };
+        let size: u64 = ["size", "size-pack"].map(number).iter().sum();
+        Ok((number("count"), size * 1024))
     }
 
     /// Changes what the next recording holds.
@@ -299,6 +450,26 @@ impl History {
     fn lead<'command>(&self, command: &'command mut Command) -> &'command mut Command {
         command.env("GIT_DIR", &self.store).env("GIT_WORK_TREE", ".")
     }
+}
+
+/// Deletes each history to which nothing was recorded for so long, because its folder may be gone. What cannot be deleted now is tried
+/// again when the next folder is opened.
+fn forget_unused(all: &Path) {
+    for path in fs::read_dir(all).into_iter().flatten().flatten().map(|entry| entry.path()) {
+        // The lock itself stays, because another window can be waiting for it.
+        if path.extension().is_some_and(|ending| ending == "lock")
+            && let Ok(lock) = File::open(&path)
+            && lock.try_lock().is_ok()
+            && age(&path).is_some_and(|age| age >= LONGEST)
+        {
+            let _ = fs::remove_dir_all(path.with_extension(""));
+        }
+    }
+}
+
+/// How long ago a file was written. `None` if there is none, or if its time is still to come.
+fn age(path: &Path) -> Option<Duration> {
+    fs::metadata(path).ok()?.modified().ok()?.elapsed().ok()
 }
 
 /// The path of something without links.

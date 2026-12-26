@@ -113,10 +113,6 @@ impl Find {
             replacing: None,
         }
     }
-
-    pub fn is_shown_in_printout(&self) -> bool {
-        self.is_shown && self.in_printout
-    }
 }
 
 /// Makes a field in which everything is selected.
@@ -164,9 +160,9 @@ fn search(
     }
     let news = news.filter(|_| goal.is_some());
     let goal = goal.map(|goal| {
-        let start = text[..goal.start].rfind(['\n', '\r']).map_or(0, |place| place + 1);
+        let before = text[..goal.start].rsplit(['\n', '\r']).next().unwrap_or_default();
         let end = text[goal.end..].find(['\n', '\r']).map_or(text.len(), |place| goal.end + place);
-        (goal, start..end)
+        (goal.clone(), goal.start - before.len()..end)
     });
     Ok(Found { marks, has_more, goal, news })
 }
@@ -302,7 +298,7 @@ impl Workspace {
         let wanted = Arc::new(());
         let is_wanted = Arc::downgrade(&wanted);
         let found =
-            cx.background_spawn(async move { search(&text(), &query, &steps, from, || is_wanted.strong_count() > 0) });
+            cx.background_spawn(async move { search(&text(), &query, &steps, from, || is_wanted.upgrade().is_some()) });
         let task = cx.spawn(async move |workspace, cx| {
             let found = found.await;
             let _ = workspace.update(cx, |workspace, cx| workspace.search_has_ended(&editor, found, cx));
@@ -515,16 +511,16 @@ impl Editor {
 
     /// Moves the marks of matches along with a change.
     pub(crate) fn found_follow(&mut self, change: &Change) {
-        if change.edits.len() > MOST_FOLLOWED {
+        if change.edits.len() <= MOST_FOLLOWED {
+            self.found.retain_mut(|found| follow(found, &change.edits));
+        } else {
             self.found.clear();
         }
-        self.found.retain_mut(|found| follow(found, &change.edits));
-        let is_little = |since: &Vec<_>| since.len() + change.edits.len() <= MOST_FOLLOWED;
-        self.found_since = self.found_since.take().filter(is_little);
         if let Some(since) = &mut self.found_since {
             // From the last to the first, because none of them moves those before it.
             since.extend(change.edits.iter().rev().map(|edit| (edit.range.clone(), edit.insert.len())));
         }
+        self.found_since = self.found_since.take().filter(|since| since.len() <= MOST_FOLLOWED);
     }
 
     /// Everything in the text that must stay with the words around it.
