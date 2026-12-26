@@ -6,10 +6,11 @@
 //! One thread reads the messages, so that a call can be cancelled while others wait. Another one answers the calls in their order.
 //! If it cannot write any more, the program ends, whatever the other thread waits for.
 
+use protocol::line::{Line, read_line};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -19,7 +20,7 @@ use ui::{is_trusted, real_folder};
 const VERSION: &str = "2025-11-25";
 
 /// The longest line that we accept. No tool needs nearly as much.
-const MAX_MESSAGE_BYTES: u64 = 256 << 10;
+const MAX_MESSAGE_BYTES: usize = 256 << 10;
 
 /// How many calls can wait. Together with the longest line, this limits what the waiting ones take to 32 MiB.
 const MAX_WAITING: usize = 128;
@@ -103,18 +104,11 @@ pub fn serve_agent(folder: &Path, state_dir: &Path) -> io::Result<()> {
 
 fn read_messages(calls: &Calls) -> io::Result<()> {
     let mut input = io::stdin().lock();
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let length = input.by_ref().take(MAX_MESSAGE_BYTES).read_until(b'\n', &mut line)?;
-        if length == 0 {
-            return Ok(());
-        }
-        if length as u64 == MAX_MESSAGE_BYTES && !line.ends_with(b"\n") {
-            input.skip_until(b'\n')?;
+    while let Some(line) = read_line(&mut input, MAX_MESSAGE_BYTES)? {
+        let Line::Whole(line) = line else {
             refuse(None, INVALID_REQUEST, "This message is too long")?;
             continue;
-        }
+        };
         match serde_json::from_slice(&line) {
             Ok(message) => receive(message, calls)?,
             Err(error) => {
@@ -122,6 +116,7 @@ fn read_messages(calls: &Calls) -> io::Result<()> {
             }
         }
     }
+    Ok(())
 }
 
 fn receive(message: Message, calls: &Calls) -> io::Result<()> {
