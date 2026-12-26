@@ -173,7 +173,7 @@ pub enum ToBackend {
     Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request },
     Terminal { id: u64, action: TerminalAction },                // id: the number of the StartTerminal
 }
-pub enum TerminalAction { Registered, Input(Vec<u8>), Resize(TerminalSize), Parsed { through: u64 }, Stop }
+pub enum TerminalAction { Registered, Input(Vec<u8>), Answer(Vec<u8>), Resize(TerminalSize), Parsed { through: u64 }, Stop }
 pub struct TerminalSize { pub columns: u16, pub rows: u16, pub cell_width: u16, pub cell_height: u16 }
 pub const MOST_TERMINAL_INPUT: usize = 1 << 20;      // more is refused whole
 pub enum Request {
@@ -440,7 +440,7 @@ impl Repo {
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
 One file each for language, Git and debug requests.
 Each language server has a thread of its own. One that ended is started again for the next text or question, but not after three in a row that answered and reported nothing.
-Each terminal has a thread that never waits for the window, and one that sends its output. At most 256 KiB or 16 messages of that may be unconfirmed. Then the program waits.
+Each terminal has a thread here that never waits for the window, and one that sends its output. At most 256 KiB or 16 messages of that may be unconfirmed. Then the program waits.
 Its bytes are a list of numbers in the JSON. Base64 would be shorter, but it is another dependency, and has text that is wrong. `seq 1 2000000`, 17 MB, takes 0.8 s, and the backend grows by less than 1 MB.
 One program is debugged at a time. A second start is refused, because the user may be looking at the first; `Stop` and then `Launch` start it again.
 Another folder, or the end of the backend, ends the program, also while it is still being started.
@@ -478,6 +478,10 @@ pub fn run(connect: impl Fn() -> io::Result<Link> + 'static, options: Options); 
 `ui`: editor element (rendering, input, mouse), highlighting, tabs and tree, problems and completion, Git panel, debug panel
 and document. Views hold no logic that can live in `text`. `app`: arguments, and `connect`, which starts a backend and its two pipe threads.
 
+**A terminal** also has a thread in the window's process. It keeps the rows and makes a picture of them to draw, so the window never waits for it.
+A program can fill only so much memory. A million cells of plain text take 25 MB, and about 160 MB if each has eight accents.
+100 MB of output take about 2 s, and a picture of 200 × 60 cells takes 0.25 ms (2026-12-26).
+
 **Highlighting** is one `ui` module using tree-sitter and each grammar's own query (C++ also uses C's). Every `Change` moves the old
 syntax tree at once, so colours follow the text. One reparse per document runs in the background. If the text changed meanwhile, the result
 is dropped and a new parse starts. A result for a closed tab has nowhere to go. Only visible lines are queried. A crash in a C grammar
@@ -510,6 +514,8 @@ output, and `receive` could not end before they do. What can escape on Linux and
 | Watching | `notify` 9. Version 8 does not notice when Windows loses events, because it ignores the empty report that says so |
 | Session or Windows job for the backend | `process-wrap` 11. The standard library has no jobs, and its `setsid` is unfinished |
 | Killing groups of programs, and noticing a dead one without freeing its number | `rustix` 1, on Linux and macOS. The standard library can do neither |
+| Starting a shell in a terminal, and the rows that its programs print | `alacritty_terminal` =0.26.0 without default features (Apache 2.0) |
+| How many cells a character fills | `unicode-width` 0.2, which `alacritty_terminal` uses too, so both agree |
 | Asking for the session of a program | `nix` 0.32, which `process-wrap` uses too. In a container the answer can be 0, and `rustix` cannot return that |
 | Tests only | `proptest` 1 |
 

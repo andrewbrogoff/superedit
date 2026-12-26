@@ -49,6 +49,7 @@ mod starting;
 mod state_file;
 mod status;
 mod tabs;
+pub mod terminal;
 mod theme;
 mod title_bar;
 mod tools;
@@ -65,7 +66,7 @@ pub use editor::Editor;
 pub use font::{code_font, load_fonts};
 pub use highlight::{Language, Syntax};
 pub use keys::bind_keys;
-pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance};
+pub use theme::{CellColour, Choice, Mode, ThemeName, cell_colours, choose, set_appearance, terminal_colours};
 pub use trust::{is_trusted, real_folder};
 pub use workspace::Workspace;
 

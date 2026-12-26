@@ -5956,6 +5956,7 @@ dependencies = [
 name = "ui"
 version = "0.1.0"
 dependencies = [
+ "alacritty_terminal",
  "backend",
  "futures",
  "gpui",
@@ -5978,6 +5979,7 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-zig",
  "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

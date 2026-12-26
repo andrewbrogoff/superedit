@@ -504,7 +504,7 @@ The Rust of the project is left to rustup, which looks at its pin at each call. 
    Once every program has closed the terminal, that is the end: what one of them prints after opening it again is lost.
    The system keeps the process number reserved until the worker lets go of the terminal. `Running` compares the
    leader's name with the shell that was requested and with other shells, so it notices another program there even
-   before the first key. The first key records the numbers and start times of the prompt's helpers. Later helpers and
+   before the first key. The user's first key records the numbers and start times of the prompt's helpers. Later helpers and
    direct launches count as work.
 5. On Stop or shell exit, [`end_sessions`](../crates/backend/src/terminal/session.rs) finds all jobs in the session,
    even those in other groups. It sends HUP and CONT so a suspended editor can save. After a second it kills what
@@ -517,8 +517,8 @@ The Rust of the project is left to rustup, which looks at its pin at each call. 
 `Control::serve` in [`control`](../crates/backend/src/terminal/control.rs) is the whole life of the worker, and `step` is one round of it: do what the window asked for,
 then wait for the next thing. The dispatcher only puts orders into a queue and wakes the worker through the socket.
 
-1. `Input` holds the bytes of a key or a paste. They go to the end of one queue, and the program gets them in that order. If it does not read, at most 1 MiB waits.
-   What does not fit is refused as a whole, and `InputRefused` says so. Stop goes before all input that still waits.
+1. `Input` holds the bytes of a key or a paste, and `Answer` what the terminal itself tells a program that asks. They go to the end of one queue, and the program gets them in that order. If it does not read, at most 1 MiB waits.
+   What does not fit is refused as a whole, and for `Input`, `InputRefused` says so. Stop goes before all input that still waits.
 2. `TerminalOutput` holds what the program printed, up to 32 KiB. The bytes cross the pipe as a list of numbers in the JSON. A second thread sends them, so the worker
    never waits for a slow window.
 3. The window says with `Parsed` how far it has got. [`Flow`](../crates/backend/src/terminal/flow.rs) counts what it has not confirmed. At 256 KiB or 16 messages the
@@ -530,6 +530,23 @@ then wait for the next thing. The dispatcher only puts orders into a queue and w
    has been quiet for a quarter of a second. Time in which the window was behind does not count.
    Such a program can also print without end. After 1 MiB the rest is left out, and the reason says so. It also names a signal that has ended the shell.
 6. A size or a position that cannot be right ends its own terminal and no other.
+
+## From the output of a program to a picture of it
+
+This part is in the window's process. No panel shows it yet, so only tests use it.
+
+1. Each [`Terminal`](../crates/ui/src/terminal.rs) has a thread. `Terminal::print` hands it the bytes of a `TerminalOutput` and returns at once, so the window
+   never waits, however much is printed. The thread confirms each piece with `Parsed` when it is done with it, also if nobody looks at the terminal.
+2. [`Screen`](../crates/ui/src/terminal/screen.rs) turns the bytes into rows. `decode` keeps the start of an unfinished character for the next piece, and puts a sign
+   in place of each invalid part. `without_long_strings` leaves out titles and the like above 4 KiB. The rest goes to alacritty_terminal, which knows the control sequences.
+3. `Limited` stands between its parser and its rows. A character gets at most eight signs such as accents, and links and the clipboard are left out. Both screens and
+   the history have at most a million cells together. How many rows of history that leaves is worked out again for each size.
+4. If a program asks something, such as where the cursor is or which colour the background has, the thread sends an `Answer` before it confirms the output.
+5. After each piece, `Worker::show` makes a `Picture` of the visible rows, but only if something has changed and the window has taken the last one with
+   `Terminal::picture`. So there is at most one for each time that the window draws, and none while the terminal is hidden. After that, the window first gets
+   an old picture, and a signal once the new one is there. If a program says that it is in the middle of an update, the rows stay as they were, for at most 150 ms.
+6. `Terminal::resize` only notes the size. The thread takes the newest one before it goes on, changes the rows and sends it to the backend.
+7. `Terminal::finish` notes whether the shell has exited or the backend is gone. The last picture stays, and it still follows the size and the theme.
 
 ## Saving a file
 

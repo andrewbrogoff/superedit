@@ -128,7 +128,8 @@ impl Terminals {
             action => {
                 if let Some(worker) = self.0.get_mut(&id)
                     && worker.registered
-                    && (worker.shared.takes_input.load(Relaxed) || !matches!(action, TerminalAction::Input(_)))
+                    && (worker.shared.takes_input.load(Relaxed)
+                        || !matches!(action, TerminalAction::Input(_) | TerminalAction::Answer(_)))
                     && worker.actions.send(action).is_ok()
                 {
                     worker.wake();
@@ -290,7 +291,12 @@ impl Control {
                 TerminalAction::Input(bytes) if self.input.len() + bytes.len() > MOST_TERMINAL_INPUT => {
                     let _ = self.send.send(ToUi::Event(Event::InputRefused { id: self.id }));
                 }
-                TerminalAction::Input(bytes) => self.input.extend(bytes),
+                TerminalAction::Input(bytes) => {
+                    terminal.before_a_key();
+                    self.input.extend(bytes);
+                }
+                TerminalAction::Answer(bytes) if self.input.len() + bytes.len() > MOST_TERMINAL_INPUT => {}
+                TerminalAction::Answer(bytes) => self.input.extend(bytes),
                 TerminalAction::Resize(size) => terminal.resize(cells(size))?,
                 TerminalAction::Parsed { through } if !self.flow.confirm(through) => {
                     return Err(Error::other("the window confirmed output that it did not get"));
