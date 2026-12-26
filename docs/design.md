@@ -169,13 +169,20 @@ Paths are absolute UTF-8 strings. A frame is a little-endian `u32` length then J
 pub struct Stamp(u64);                               // FNV-1a of the content; detects change, not attackers
 impl Stamp { pub fn of(bytes: &[u8]) -> Self; }
 pub struct Snapshot { pub path: String, pub version: u64, pub text: String }
-pub enum ToBackend { Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request } }
+pub enum ToBackend {
+    Sync(Snapshot), Close { path: String }, Request { id: u64, body: Request },
+    Terminal { id: u64, action: TerminalAction },                // id: the number of the StartTerminal
+}
+pub enum TerminalAction { Registered, Input(Vec<u8>), Resize(TerminalSize), Parsed { through: u64 }, Stop }
+pub struct TerminalSize { pub columns: u16, pub rows: u16, pub cell_width: u16, pub cell_height: u16 }
+pub const MOST_TERMINAL_INPUT: usize = 1 << 20;      // more is refused whole
 pub enum Request {
     OpenFolder { path: String, trusted: bool },
     ReadDir { path: String }, ReadFile { path: String },
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest),
+    StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
     StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
@@ -205,6 +212,7 @@ pub enum Response {
     LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
+    TerminalStarted { shell: String }, Running { programs: Vec<(u64, String)> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
 }
 pub enum Event {
@@ -217,6 +225,9 @@ pub enum Event {
     Tool { name: String, state: ToolState },
     DebugStarted { pid: Option<u32> },                           // ends all of it if the backend dies; None when the debugger does not say
     GroupStarted { group: u32 }, GroupEnded { group: u32 },      // a process group beside the backend's own, such as that of a commit
+    TerminalSession { id: u64, leader: u32 },                    // waits for Registered, so that both processes can clean up
+    TerminalOutput { id: u64, bytes: Vec<u8> }, InputRefused { id: u64 },
+    TerminalEnded { id: u64, code: Option<i32>, reason: String }, // once, after the last output
     Breakpoints { path: String, lines: Vec<Option<u32>> }, // where each landed, None if nowhere yet
     Stopped { thread: i64, reason: String }, Output { text: String }, DebugEnded { exit: Option<i32> },
 }
@@ -429,6 +440,8 @@ impl Repo {
 One dispatcher thread, one worker for Git, one per tool. At end of input it stops its tools and returns within five seconds, even if a worker is stuck.
 One file each for language, Git and debug requests.
 Each language server has a thread of its own. One that ended is started again for the next text or question, but not after three in a row that answered and reported nothing.
+Each terminal has a thread that never waits for the window, and one that sends its output. At most 256 KiB or 16 messages of that may be unconfirmed. Then the program waits.
+Its bytes are a list of numbers in the JSON. Base64 would be shorter, but it is another dependency, and has text that is wrong. `seq 1 2000000`, 17 MB, takes 0.8 s, and the backend grows by less than 1 MB.
 One program is debugged at a time. A second start is refused, because the user may be looking at the first; `Stop` and then `Launch` start it again.
 Another folder, or the end of the backend, ends the program, also while it is still being started.
 The backend watches the open folder except what tools write for themselves: `.git`, `.cache`, `.zig-cache`, and any `target` holding the `CACHEDIR.TAG`

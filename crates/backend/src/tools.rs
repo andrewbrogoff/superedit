@@ -45,7 +45,7 @@ fn users_command(name: &str) -> Result<Option<Vec<String>>, String> {
     }
 }
 
-fn find_on_path(program: &str) -> Option<String> {
+pub fn find_on_path(program: &str) -> Option<String> {
     let path = env::var_os("PATH")?;
     // On Windows, tools can also be `.cmd` files, as npm makes them, or `.bat` files. The user's setting may name the ending.
     let endings: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat", ""] } else { &[""] };

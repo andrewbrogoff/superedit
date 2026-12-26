@@ -1,20 +1,29 @@
 //! Wait for terminal traffic, worker commands and program exit together. Exit and end of output can come
 //! in either order. Keep the leader unreaped until the owner has finished with the session number.
 
-use super::{READY, WindowSize, wait_until_ready};
+use super::{READY, Session, WindowSize, end_sessions, wait_until_ready};
 use alacritty_terminal::tty::{self, ToWinsize};
-use rustix::event::{PollFd, PollFlags, poll};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::{Errno, retry_on_intr};
 use rustix::process::{Pid, WaitId, WaitIdOptions, WaitIdStatus, waitid};
 use rustix::termios::tcsetwinsize;
+use std::collections::HashMap;
 use std::io::{self, Error, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::thread;
+use std::time::Duration;
+
+/// The settings of a shell can start another one in its place, for example bash can start fish. That is still a shell without work.
+const SHELLS: [&str; 14] =
+    ["ash", "bash", "csh", "dash", "elvish", "fish", "ksh", "mksh", "nu", "pwsh", "sh", "tcsh", "xonsh", "zsh"];
 
 /// A nonblocking pseudo terminal. Drop after both exit and end of output, or to abandon the session.
 pub struct Terminal {
     device: Option<tty::Pty>,
+    session: Option<Session>,
+    shell: Option<String>,
+    prompt: Option<HashMap<i32, String>>,
     exit: Option<OwnedFd>,
     remaining: PollFlags,
 }
@@ -33,11 +42,18 @@ pub struct Activity {
 }
 
 impl Terminal {
-    pub(super) fn open(options: &tty::Options, size: WindowSize) -> io::Result<Self> {
+    pub(super) fn open(options: &tty::Options, size: WindowSize, shell: Option<String>) -> io::Result<Self> {
         check_size(size)?;
         let device = tty::new(options, size, 0)?;
         let leader = Pid::from_child(device.child());
-        let mut terminal = Self { device: Some(device), exit: None, remaining: PollFlags::IN.union(PollFlags::OUT) };
+        let mut terminal = Self {
+            device: Some(device),
+            session: None,
+            prompt: shell.is_none().then(HashMap::new),
+            shell,
+            exit: None,
+            remaining: PollFlags::IN.union(PollFlags::OUT),
+        };
         terminal.exit = Some(watch(leader)?);
         Ok(terminal)
     }
@@ -46,8 +62,46 @@ impl Terminal {
         self.device.as_ref().expect("only taken on drop")
     }
 
-    pub(super) fn ready(&self) -> io::Result<()> {
-        wait_until_ready(self.device().file())
+    pub(super) fn ready(&mut self) -> io::Result<()> {
+        wait_until_ready(self.device().file())?;
+        self.session = Some(Session::record(self.leader(), std::process::id())?);
+        Ok(())
+    }
+
+    /// Programs to name before closing. A shell replaced by exec keeps its process number and start time.
+    pub fn programs(&self) -> io::Result<Vec<String>> {
+        let Some(session) = &self.session else { return Ok(Vec::new()) };
+        let mut names = Vec::new();
+        for member in session.members()? {
+            if member.number as u32 == self.leader() {
+                let is_shell = |shell: &String| *shell == member.name || SHELLS.contains(&&*member.name);
+                if self.shell.as_ref().is_some_and(is_shell) {
+                    continue;
+                }
+            } else if self.prompt.as_ref().is_none_or(|prompt| prompt.get(&member.number) == Some(&member.start)) {
+                continue;
+            }
+            names.push(member.display_name());
+        }
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
+    }
+
+    /// End all jobs before reporting that the terminal ended. Keep the device for any last output.
+    /// A job can only save something and go if its output is read meanwhile. So `pause` gets the terminal and the time to spend on that.
+    pub fn stop(&mut self, mut pause: impl FnMut(&mut Self, Duration)) -> io::Result<Vec<String>> {
+        let session = self.session.take();
+        let left = end_sessions(session.as_slice(), |time| pause(self, time));
+        if left.is_err() {
+            self.session = session;
+        }
+        left
+    }
+
+    /// Whether the end of the output was read. Then there will be no more.
+    pub fn is_drained(&self) -> bool {
+        self.remaining.is_empty()
     }
 
     pub(super) fn go(&self) -> io::Result<()> {
@@ -64,13 +118,21 @@ impl Terminal {
     /// Change the size and have the kernel tell the foreground program.
     pub fn resize(&self, size: WindowSize) -> io::Result<()> {
         check_size(size)?;
-        // Alacritty's on_resize exits the entire backend if the ioctl fails.
-        Ok(tcsetwinsize(self.device().file(), size.to_winsize())?)
+        // Alacritty's on_resize exits the entire backend if the ioctl fails. It can fail once the program has gone, and then nobody
+        // needs the size.
+        let _ = tcsetwinsize(self.device().file(), size.to_winsize());
+        Ok(())
     }
 
-    /// Wait for work. An empty output buffer pauses reads without blocking input or control.
-    /// Stop calling after both a zero read and an exit. A hangup alone does not mean the buffer is empty.
-    pub fn wait(&mut self, control: &UnixStream, output: &mut [u8], input: &[u8]) -> io::Result<Activity> {
+    /// Wait for work, but no longer than `limit`. A command comes before all input and output, because it can be Stop. An empty output buffer pauses reads without blocking input or control.
+    /// Without a limit, stop calling after both a zero read and an exit. A hangup alone does not mean the buffer is empty.
+    pub fn wait(
+        &mut self,
+        control: Option<&UnixStream>,
+        output: &mut [u8],
+        input: &[u8],
+        limit: Option<Duration>,
+    ) -> io::Result<Activity> {
         let mut interest = self.remaining;
         if output.is_empty() {
             interest.remove(PollFlags::IN);
@@ -78,11 +140,17 @@ impl Terminal {
         if input.is_empty() {
             interest.remove(PollFlags::OUT);
         }
-        let (control, exited, mut events) = self.poll(control, interest)?;
+        let (control, exited, mut events) = self.poll(control, interest, limit)?;
         let mut activity = Activity { control, ..Activity::default() };
         if exited {
             self.exit = None;
+            // What it has not read was not meant for the jobs it leaves behind.
+            self.remaining.remove(PollFlags::OUT);
+            events.remove(PollFlags::OUT);
             activity.exit = status(Pid::from_child(self.device().child()))?;
+        }
+        if control {
+            return Ok(activity);
         }
         if events.intersects(PollFlags::HUP.union(PollFlags::ERR)) {
             // Nobody takes input any more, and only a read tells whether output is left.
@@ -103,6 +171,13 @@ impl Terminal {
             }
         }
         if events.contains(PollFlags::OUT) {
+            if self.prompt.is_none()
+                && let Some(session) = &self.session
+            {
+                // Without a list, a helper is named too. A later list would take the user's own programs for helpers.
+                let members = session.members().unwrap_or_default();
+                self.prompt = Some(members.into_iter().map(|p| (p.number, p.start)).collect());
+            }
             match rustix::io::write(self.device().file(), input) {
                 Ok(count) => activity.written = count,
                 Err(Errno::AGAIN | Errno::INTR) => (),
@@ -113,20 +188,29 @@ impl Terminal {
         Ok(activity)
     }
 
-    fn poll(&self, control: &UnixStream, interest: PollFlags) -> io::Result<(bool, bool, PollFlags)> {
+    fn poll(
+        &self,
+        control: Option<&UnixStream>,
+        interest: PollFlags,
+        limit: Option<Duration>,
+    ) -> io::Result<(bool, bool, PollFlags)> {
+        let limit = limit.map(Timespec::try_from).transpose().map_err(Error::other)?;
         // Even with no interest, a hung-up descriptor would wake us on every call.
         let mut descriptors = Vec::with_capacity(3);
-        descriptors.push(PollFd::new(control, PollFlags::IN));
+        if let Some(control) = control {
+            descriptors.push(PollFd::new(control, PollFlags::IN));
+        }
         if let Some(exit) = &self.exit {
             descriptors.push(PollFd::new(exit, PollFlags::IN));
         }
         if !interest.is_empty() {
             descriptors.push(PollFd::new(self.device().file(), interest));
         }
-        retry_on_intr(|| poll(&mut descriptors, None))?;
-        let events = if interest.is_empty() { PollFlags::empty() } else { descriptors.pop().unwrap().revents() };
-        let exited = descriptors.get(1).is_some_and(|exit| !exit.revents().is_empty());
-        Ok((!descriptors[0].revents().is_empty(), exited, events))
+        retry_on_intr(|| poll(&mut descriptors, limit.as_ref()))?;
+        let mut last =
+            |is_there: bool| if is_there { descriptors.pop().unwrap().revents() } else { PollFlags::empty() };
+        let (events, exit, control) = (last(!interest.is_empty()), last(self.exit.is_some()), last(control.is_some()));
+        Ok((!control.is_empty(), !exit.is_empty(), events))
     }
 }
 
@@ -134,7 +218,21 @@ impl Drop for Terminal {
     fn drop(&mut self) {
         // The library sends HUP and waits for the child, which may still be running.
         let device = self.device.take();
-        thread::spawn(move || drop(device));
+        let session = self.session.take();
+        thread::spawn(move || {
+            let _ = end_sessions(session.as_slice(), thread::sleep);
+            #[cfg(target_os = "macos")]
+            if let Some(device) = &device {
+                // macOS may hold the last close of the slave until the master takes the pending output.
+                // A detached job might keep writing, so only take what fits in the terminal's queue.
+                for _ in 0..128 {
+                    if !matches!(rustix::io::read(device.file(), &mut [0; 8192]), Ok(1..)) {
+                        break;
+                    }
+                }
+            }
+            drop(device);
+        });
     }
 }
 
@@ -163,7 +261,10 @@ fn watch(leader: Pid) -> io::Result<OwnedFd> {
     // macOS has no pidfd. Closing the other end wakes poll even if the shell has left jobs on the terminal.
     let (reader, writer) = UnixStream::pair()?;
     thread::spawn(move || {
-        let _ = status(leader);
+        // macOS also reports a program that was only stopped, again and again, though we ask for its end.
+        while status(leader).is_ok_and(|status| status.is_some_and(|status| status.stopped())) {
+            thread::sleep(Duration::from_millis(100));
+        }
         drop(writer);
     });
     Ok(reader.into())
