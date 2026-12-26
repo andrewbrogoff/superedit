@@ -22,7 +22,9 @@ terminal, searching the contents of a project, colour themes made by the user, c
 line-level staging, push and pull, code signing, pausing or attaching a debugger, expression evaluation.
 
 Limits, each with a clear message: UTF-8 files only, Unicode paths only, at most 8 MiB per document, including after an edit.
-Lines are drawn up to 10,000 characters, then marked as cut off; their text is still complete and editable.
+Of a long line, only the part in view is laid out. Where that part is, the widths of all letters and words before it tell, each measured once: with the
+places of 8 million letters from the text system, one key would take seconds. In the commit message, whose lines are wrapped, and in a diff, a line is drawn
+up to 10,000 characters and then marked as cut off.
 
 ## 2. Measured facts
 

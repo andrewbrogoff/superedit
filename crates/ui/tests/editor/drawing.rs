@@ -1,18 +1,19 @@
 //! What is painted: lines, their numbers, carets and selections.
 
-use crate::painted::{Painted, paint, rows};
+use crate::painted::{Painted, paint, paint_after, paint_wrapped, rows};
 use crate::picture::contrast;
-use crate::screen::{LINE, Screen};
-use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px, size};
-use ui::Language;
+use crate::screen::{COLUMN, LINE, Screen};
+use gpui::{Modifiers, OperatingSystem, ScrollDelta, ScrollEvent, point, px, size};
+use proptest::prelude::*;
+use text::{Buffer, Selection};
+use ui::{Choice, Language};
+use unicode_segmentation::UnicodeSegmentation;
 #[cfg(target_os = "linux")]
 use {
     crate::picture::{Glyph, REAL_FONTS, Studio},
     crate::screen::{CARET, document},
     gpui::{App, Focusable, HeadlessAppContext, InputEvent, MouseButton, MouseDownEvent, Window, prelude::*},
-    proptest::prelude::*,
     std::sync::Arc,
-    text::{Buffer, Selection},
     ui::Editor,
 };
 
@@ -48,13 +49,13 @@ fn a_tab_reaches_to_the_next_tab_stop() {
 }
 
 #[test]
-fn a_very_long_line_is_marked_as_cut_off() {
+fn a_very_long_line_in_several_rows_is_marked_as_cut_off() {
     let mark = |text: &str| {
-        let characters = paint(text, None, 200_000.0);
+        let characters = paint_wrapped("", text, None, 200_000.0);
         let first = characters.iter().filter(|painted| painted.line == 0);
         first.filter(|painted| painted.character == 'é').count()
     };
-    let end = |text: &str| rows(&paint(text, None, 200_000.0))[0].chars().rev().take(4).collect::<String>();
+    let end = |text: &str| rows(&paint_wrapped("", text, None, 200_000.0))[0].chars().rev().take(4).collect::<String>();
     let line = "é".repeat(10_000);
     assert_eq!((mark(&line), end(&line).as_str()), (10_000, "éééé"));
     let line = "é".repeat(10_001);
@@ -65,8 +66,71 @@ fn a_very_long_line_is_marked_as_cut_off() {
 fn a_cut_never_goes_through_a_character() {
     // Some of these have a cut in the middle of an emoji, wherever the drawing stops copying.
     for start in ["", "a", "aa", "aaa"] {
-        let characters = paint(&format!("{start}{}", "😀".repeat(20_000)), None, 400_000.0);
+        let characters = paint_wrapped("", &format!("{start}{}", "😀".repeat(20_000)), None, 400_000.0);
         assert_eq!(characters.iter().filter(|painted| painted.colour.is_none()).count(), 10_000 - start.len());
+    }
+}
+
+/// Pieces of code that take as many columns as they have characters, or not: tabs, wide ones, and some made of several.
+fn pieces() -> impl Strategy<Value = String> {
+    const PIECES: &[&str] = &["let a = 1; ", "é", "\t", "😀", "e\u{301}", "漢字", "नमस्ते ", "=> != "];
+    prop::collection::vec((prop::sample::select(PIECES), 1..3000_usize), 1..8)
+        .prop_map(|pieces| pieces.into_iter().map(|(piece, times)| piece.repeat(times)).collect())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(40))]
+
+    /// Only a part of a long line is drawn, and that changes with each move.
+    #[test]
+    fn a_caret_anywhere_in_a_long_line_is_where_a_click_puts_it(line in pieces(), at in any::<prop::sample::Index>()) {
+        let mut buffer = Buffer::new(&line).unwrap();
+        let ends: Vec<_> = line.grapheme_indices(true).map(|(start, whole)| start + whole.len()).collect();
+        let at = *at.get(&ends);
+        buffer.set_selections(vec![Selection { anchor: at, head: at }]).unwrap();
+        let mut screen = Screen::show(OperatingSystem::Linux, buffer, None, size(px(100.0 * COLUMN), px(10.0 * LINE)));
+        let marked = screen.marked();
+        screen.press("left right").shows(&marked);
+        let column = screen.carets()[0].1;
+        prop_assert!((0..96).contains(&column), "the caret is in view: {}", column);
+        let place = |column| screen.place(0, column as f32);
+        let (here, elsewhere) = (place(column), place(if column < 50 { column + 40 } else { column - 40 }));
+        screen.click(elsewhere, Modifiers::none()).click(here, Modifiers::none()).shows(&marked);
+        prop_assert_eq!(screen.carets(), [(0, column)]);
+    }
+}
+
+#[test]
+fn the_end_of_a_very_long_line_is_drawn_like_that_of_a_short_one() {
+    let end = |start: &str, count: usize| {
+        let text = format!("{start}{}\t😀 \"é\" 1", "a = 1; ".repeat(count));
+        let painted = paint_after("end", Choice::default(), &text, Some(Language::Rust), WIDTH);
+        let end = painted.into_iter().filter(|painted| painted.line == 0 && painted.column > 90);
+        end.map(|painted| (painted.column, painted.character, painted.colour)).collect::<Vec<_>>()
+    };
+    // An é takes two bytes, but one column. So the last piece begins at another place between two tab stops each time.
+    for start in ["", "é", "éé", "ééé"] {
+        assert_eq!(end(start, 100_000), end(start, 100), "both end as far behind a tab stop");
+    }
+}
+
+#[test]
+fn a_selection_at_the_end_of_a_very_long_line_is_shown() {
+    let mut screen = Screen::open(&format!("{}[abc|\nb", "x".repeat(1_000_000)));
+    screen.press("shift-left");
+    // 800 pixels are 102.6 columns. Four are for the line numbers, and one stays free beside the caret.
+    assert_eq!(screen.selections(), [(0, 96, 2)]);
+}
+
+#[test]
+fn nobody_scrolls_sideways_past_the_end_of_the_longest_line() {
+    let mut screen = Screen::open(&format!("{}|{}\nb", "x".repeat(20_000), "x".repeat(20)));
+    let [(line, column)] = screen.press("end").press(&"left ".repeat(20)).carets()[..] else { panic!("one caret") };
+    let position = screen.place(0, 1.0);
+    for (scrolled, moved) in [(10.0, 10), (-1000.0, 0)] {
+        let delta = ScrollDelta::Pixels(point(px(COLUMN * scrolled), px(0.0)));
+        screen.send(ScrollEvent { position, delta, ..Default::default() });
+        assert_eq!(screen.carets(), [(line, column + moved)]);
     }
 }
 
@@ -79,17 +143,6 @@ fn many_long_lines_have_their_colours() {
     assert_eq!((names.len(), strings.len()), (27_000, 9));
     assert!(names.iter().all(|name| name.colour == names[0].colour));
     assert!(strings.iter().all(|string| string.colour == strings[0].colour && string.colour != names[0].colour));
-}
-
-#[test]
-fn text_behind_the_cut_can_still_be_edited() {
-    let line = "x".repeat(20_000);
-    let mut screen = Screen::open(&format!("{line}|\nb"));
-    screen.type_text("a").shows(&format!("{line}a|\nb"));
-    let place = screen.carets();
-    assert_eq!(place.len(), 1, "the caret is shown at the cut");
-    screen.type_text("b").shows(&format!("{line}ab|\nb"));
-    assert_eq!(screen.carets(), place);
 }
 
 #[test]
@@ -225,10 +278,15 @@ proptest! {
 /// Shows a text with carets at some places, and returns how far to the right they are, from left to right.
 #[cfg(target_os = "linux")]
 fn real_places_of(text: &str, carets: &[usize]) -> Vec<f32> {
+    real_places_in(1000.0, text, carets)
+}
+
+#[cfg(target_os = "linux")]
+fn real_places_in(width: f32, text: &str, carets: &[usize]) -> Vec<f32> {
     let mut buffer = Buffer::new(text).unwrap();
     buffer.set_selections(carets.iter().map(|&place| Selection { anchor: place, head: place }).collect()).unwrap();
     let mut cx = with_real_fonts();
-    let window = cx.open_window(size(px(1000.0), px(2.0 * LINE)), |window, cx| {
+    let window = cx.open_window(size(px(width), px(2.0 * LINE)), |window, cx| {
         let editor = cx.new(|cx| Editor::new(document(buffer), None, cx));
         window.focus(&editor.focus_handle(cx), cx);
         editor
@@ -251,6 +309,22 @@ fn a_tab_has_a_width_and_ends_at_a_tab_stop_with_real_fonts() {
         let column = (tab - start) / length as f32;
         let expected = (length / 4 + 1) * 4;
         assert!(((end - start) / column - expected as f32).abs() < 0.25, "a tab after {length} letters: {end}");
+    }
+}
+
+/// Its pieces are laid out one by one, and each begins where the added widths of all letters and words before it lead to.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_pieces_of_a_long_line_fit_together_with_real_fonts() {
+    for words in ["a => b != é漢字 ", "é\t漢 ", "नमस्ते दुनिया ", "a السلام ", "👩\u{200d}💻👍🏽🇩🇪 "]
+    {
+        // Not from the first word on, which is not as far from a tab stop as the others.
+        let starts: Vec<_> = (1..12).map(|index| index * 100 * words.len()).collect();
+        let places = real_places_in(400_000.0, &words.repeat(1200), &starts);
+        let width = (places[10] - places[0]) / 10.0;
+        // Carets are painted at whole pixels.
+        let is_even = |(index, place): (usize, &f32)| (place - places[0] - width * index as f32).abs() < 1.5;
+        assert!(width > 0.0 && places.iter().enumerate().all(is_even), "{places:?}");
     }
 }
 
@@ -301,6 +375,14 @@ fn signs_and_emoji_are_drawn_with_real_fonts() {
     }
 }
 
+/// A long line is laid out in pieces.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_piece_ends_inside_an_emoji() {
+    let (glyphs, ours) = real_glyphs(&"👩\u{200d}💻".repeat(400));
+    assert_eq!(glyphs.iter().filter(|glyph| glyph.character == ours).count(), 400);
+}
+
 /// The font for signs has no shape for letters.
 #[cfg(target_os = "linux")]
 #[test]
@@ -314,7 +396,7 @@ fn letters_beside_a_keycap_are_drawn() {
 fn real_glyphs(text: &str) -> (Vec<Glyph>, char) {
     let mut studio = Studio::with_real_fonts();
     let open = |_: &mut Window, cx: &mut App| cx.new(|cx| Editor::new(document(Buffer::new(text).unwrap()), None, cx));
-    let window = studio.cx.open_window(size(px(200.0), px(LINE)), open).unwrap();
+    let window = studio.cx.open_window(size(px(10_000.0), px(LINE)), open).unwrap();
     (studio.take_picture(window.into()).glyphs, studio.sign(text, window.into()))
 }
 

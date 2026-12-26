@@ -20,6 +20,8 @@ exclude_re = [
     'replace Watch::is_watched_already -> bool with false$',
     # Most breaks of it only find the same colours more slowly, which shows in the timed tests. They do not run here.
     'in searched$',
+    # Then the width of a plain character is looked up like that of any other, which is only slower too.
+    "delete match arm ' '.* in Widths::end_of$",
     # The test windows of GPUI cannot make the dialog for a new file fail.
     'delete match arm Ok\(Err\(error\)\) in Workspace::ask_for_path$',
     # Nor can they be moved or maximised.

@@ -14,12 +14,13 @@ use crate::drawing::{self, Screen};
 use crate::font::code_font;
 use crate::highlight::{Highlighter, Language, Syntax};
 use crate::keys::{self, Delete, Move};
+use crate::long_line::Widths;
 use crate::mouse::Drag;
 use crate::problems::{Mark, hints};
 use crate::theme::theme;
 use gpui::{
     App, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Global, KeyContext,
-    ModifiersChangedEvent, MouseButton, Pixels, PromptLevel, Render, Subscription, Task, WeakFocusHandle, Window, div,
+    ModifiersChangedEvent, MouseButton, PromptLevel, Render, Subscription, Task, WeakFocusHandle, Window, div,
     prelude::*, px, rgb,
 };
 use protocol::{Failure, Response};
@@ -64,10 +65,11 @@ pub struct Editor {
     pub(crate) composing: Vec<Range<usize>>,
     /// The first line in view. Between two whole numbers, that line is partly hidden.
     ///
-    /// This is not in pixels, because with millions of lines their number is too large for the precision of [`Pixels`].
+    /// This is not in pixels, because with millions of lines their number is too large for the precision of [`Pixels`](gpui::Pixels).
     pub(crate) top: f64,
-    /// How far the text is scrolled sideways.
-    pub(crate) left: Pixels,
+    /// How far the text is scrolled sideways, in pixels. In a very long line, that is more than [`Pixels`](gpui::Pixels) are precise for.
+    pub(crate) left: f64,
+    pub(crate) widths: Widths,
     /// Whether a line that is too long for the window is shown in several rows.
     pub wraps: bool,
     /// Whether the next drawing must scroll to the lead caret.
@@ -144,7 +146,8 @@ impl Editor {
             burst: None,
             composing: Vec::new(),
             top: 0.0,
-            left: px(0.0),
+            left: 0.0,
+            widths: Widths::default(),
             wraps: false,
             reveal: false,
             screen: Screen::default(),
@@ -333,8 +336,9 @@ impl Editor {
     /// Puts the caret at a place that is far from where the user was.
     pub(crate) fn go_to(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.select(vec![caret(offset)]);
-        if self.screen.place_of(offset).is_none() {
-            self.top = f64::from(self.line_of(offset)) - LINES_ABOVE;
+        let line = self.line_of(offset);
+        if self.screen.rows.iter().all(|row| row.number != line) {
+            self.top = f64::from(line) - LINES_ABOVE;
         }
         self.moved(cx);
     }
