@@ -60,6 +60,14 @@ impl Printout {
         cx.notify();
     }
 
+    /// Shows this text from its start, and nothing else.
+    pub fn show_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.clear(cx);
+        self.printed.add(text);
+        self.show(cx);
+        self.editor.update(cx, |editor, _| editor.top = 0.0);
+    }
+
     fn show(&mut self, cx: &mut Context<Self>) {
         let edits = self.printed.take_edits();
         self.editor.update(cx, |editor, cx| editor.follow_output(edits, cx));

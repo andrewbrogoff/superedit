@@ -168,11 +168,9 @@ impl Workspace {
     }
 
     fn show_terminal(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget_seen_output(window, cx);
+        self.clear_place_below(window, cx);
         self.terminals.active = index;
         self.terminals.is_shown = true;
-        self.problems.is_shown = false;
-        self.debug_panel.is_shown = false;
         // Nobody took its pictures while it was hidden, so the one that waits is old. Once it is taken, a new one is made, and is there when the window is drawn.
         self.terminals.tabs[index].terminal.picture();
         window.focus(&self.terminals.focus, cx);
@@ -261,7 +259,7 @@ impl Workspace {
         let folder = &self.tree.root;
         let Some(tab) = self.terminals.find(id) else { return };
         match result {
-            Ok(Response::TerminalStarted { shell }) => {
+            Ok(Response::TerminalStarted { shell, left_out }) => {
                 tab.state = State::Started;
                 if tab.name == UNNAMED {
                     let shell = Path::new(&shell).file_stem().unwrap_or_default().to_string_lossy();
@@ -269,6 +267,9 @@ impl Workspace {
                     let mut free =
                         Some(shell.to_string()).into_iter().chain(numbered).filter(|name| !names.contains(name));
                     tab.name = free.next().expect("there are more numbers than tabs");
+                }
+                if let Some(reason) = left_out {
+                    self.tell(format!("The terminal does not use the project's Python. {reason}"), cx);
                 }
             }
             Ok(_) => {}

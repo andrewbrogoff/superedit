@@ -17,6 +17,7 @@ use crate::debug_panel::DebugPanel;
 use crate::debugger::Debugger;
 use crate::document::{Conflict, Document, Store, explain, name_of};
 use crate::editor::{Edited, Editor, Refused, Typed};
+use crate::environments::Environments;
 use crate::find::Find;
 use crate::git::Git;
 use crate::go_to::{Files, Picking};
@@ -24,8 +25,8 @@ use crate::highlight::Language;
 use crate::keys::{CloseTab, NewFile, NewTerminal, Save};
 use crate::notice::show_questions;
 use crate::output::Output;
-use crate::panel::FIRST_HEIGHT;
 use crate::paused::Paused;
+use crate::place::Place;
 use crate::popup::Popup;
 use crate::problems::Problems;
 use crate::rename::LastRename;
@@ -33,6 +34,7 @@ use crate::staging::Difference;
 use crate::state_file::StateWriter;
 use crate::tabs::TabsInView;
 use crate::terminal_panel::{Ending, TerminalPanel};
+use crate::test_panel::TestPanel;
 use crate::theme::{self, choose, set_appearance};
 use crate::tools::Tools;
 use crate::tree::Tree;
@@ -49,7 +51,7 @@ use text::{Buffer, Point};
 /// The backend gets a new text once nothing was typed for this long.
 const SYNC_DELAY: Duration = Duration::from_millis(50);
 
-/// How often to look whether a journal has failed. Then it is started again, which writes the whole text.
+/// How often to look whether a journal has failed, and what has changed that the next start should bring back.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// After this time, the user is told that a save takes long.
@@ -65,7 +67,8 @@ pub struct Workspace {
     /// Has the keyboard while there is neither a document nor a panel, so that all shortcuts of the window still work.
     pub(crate) focus: FocusHandle,
     pub(crate) state_dir: PathBuf,
-    state_writer: StateWriter,
+    pub(crate) state_writer: StateWriter,
+    pub(crate) place: Place,
     /// `None` until a folder is open. Without one there are no documents.
     pub(crate) store: Option<Rc<Store>>,
     /// Whether the user trusts the open folder, or `None` if they have not said it.
@@ -82,6 +85,7 @@ pub struct Workspace {
     pub(crate) debugger: Debugger,
     pub(crate) paused: Paused,
     pub(crate) debug_panel: DebugPanel,
+    pub(crate) test_panel: TestPanel,
     pub(crate) terminals: TerminalPanel,
     /// How high the user wants the place for panels below the text. In a small window it is lower.
     pub(crate) lower_height: Pixels,
@@ -114,8 +118,9 @@ pub struct Workspace {
     /// How often Shift or a key like it was pressed since the mouse was last used, see [`Workspace::shift_twice`].
     pub(crate) presses: u8,
     pub(crate) files: Files,
-    /// The box for going to a file or a line.
+    /// The box for going to a file or a line, or for choosing tools.
     pub(crate) picking: Option<Picking>,
+    pub(crate) environments: Environments,
     /// What went wrong and was not dismissed yet.
     pub(crate) messages: Vec<String>,
     pub(crate) tools: Tools,
@@ -166,7 +171,7 @@ impl Workspace {
             let _ = workspace.update(cx, |workspace, _| workspace.user_acted());
         })
         .detach();
-        choose(state_file::read(&state_dir, theme::FILE), cx);
+        choose(state_file::read(&state_dir, theme::FILE).unwrap_or_default(), cx);
         set_appearance(window.appearance(), cx);
         // GPUI also calls this when the system starts or stops drawing the title bar, but does not draw the window again by itself.
         cx.observe_window_appearance(window, |_, window, cx| set_appearance(window.appearance(), cx)).detach();
@@ -177,6 +182,8 @@ impl Workspace {
             }
         })
         .detach();
+        let place = Place::new(&state_dir, window);
+        let (panel_width, lower_height) = place.panel_sizes();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("superedit"); // Until a folder is open.
@@ -190,9 +197,10 @@ impl Workspace {
             focus,
             state_writer: StateWriter::new(state_dir.clone()),
             state_dir,
+            place,
             store: None,
             trusted: None,
-            tree: Tree::new(cx),
+            tree: Tree::new(panel_width, cx),
             problems: Problems::new(cx),
             git: Git::default(),
             changes: Changes::new(cx),
@@ -202,8 +210,9 @@ impl Workspace {
             debugger: Debugger::new(),
             paused: Paused::new(),
             debug_panel: DebugPanel::new(cx),
+            test_panel: TestPanel::new(cx),
             terminals: TerminalPanel::new(cx),
-            lower_height: FIRST_HEIGHT,
+            lower_height,
             editors: Vec::new(),
             active: 0,
             difference: None,
@@ -222,6 +231,7 @@ impl Workspace {
             presses: 0,
             files: Files::default(),
             picking: None,
+            environments: Environments::default(),
             messages: Vec::new(),
             tools: Tools::default(),
             sync: Task::ready(()),
@@ -249,15 +259,19 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens a folder, given by its absolute path, together with the unsaved text that an earlier window left there.
+    /// Opens a folder, given by its absolute path, as an earlier window left it, also with the text that was not saved there.
     pub fn open_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
         self.show_folder(folder, window, cx);
-        if self.store.is_some() && self.trusted.is_none() {
+        if self.store.is_none() {
+            return;
+        }
+        self.bring_back(window, cx);
+        if self.trusted.is_none() {
             self.ask_for_trust(window, cx);
         }
     }
 
-    /// Opens a folder without asking whether the user trusts it.
+    /// Opens a folder with nothing but unsaved text, and without asking whether the user trusts it.
     pub(crate) fn show_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
         // Journals and trust are found by this name too.
         let Some(folder) = self.in_unicode(real_folder(folder), cx) else { return };
@@ -270,9 +284,10 @@ impl Workspace {
         window.set_window_title(&self.window_title());
         self.show_tree(window, cx);
         self.recover(store, window, cx);
-        self.watch_journals(cx);
+        self.keep_looking(window, cx);
 
         self.trusted = trust::remembered(&self.state_dir, &folder);
+        self.recall_environments(cx);
         self.start_backend(window, cx);
     }
 
@@ -350,6 +365,7 @@ impl Workspace {
         if self.reserved(&path) || self.is_moving(&path) && self.position(&path, cx).is_none() {
             return self.tell("Wait for the rename to finish.".into(), cx);
         }
+        self.place.stop_waiting_for(&path);
         self.wanted = Some((path.clone(), place));
         let Some(index) = self.position(&path, cx) else {
             return self.read_for_tab(path, cx);
@@ -577,10 +593,14 @@ impl Workspace {
     }
 
     /// Looks at the journals from now on, until the window is closed. A thread of its own writes them, so this is how the user hears
-    /// of what went wrong.
-    fn watch_journals(&self, cx: &mut Context<Self>) {
-        cx.spawn(async move |workspace, cx| {
-            while workspace.update(cx, |workspace, cx| workspace.look_at_journals(cx)).is_ok() {
+    /// of what went wrong. What the next start should bring back is kept at the same times.
+    fn keep_looking(&self, window: &Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |workspace, cx| {
+            let look = |workspace: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                workspace.look_at_journals(cx);
+                workspace.keep_place(window, cx);
+            };
+            while workspace.update_in(cx, look).is_ok() {
                 cx.background_executor().timer(LOOK_INTERVAL).await;
             }
         })
@@ -594,6 +614,7 @@ impl Workspace {
         if let Some(outbox) = self.backend.outbox.take() {
             outbox.close();
         }
+        drop(self.hand_over_place(true, cx)); // There is no window left to tell the user of an error.
         let end = Instant::now() + LAST_WRITES;
         let patience = || end.saturating_duration_since(Instant::now());
         if let Some(store) = &self.store {
@@ -770,6 +791,7 @@ impl Workspace {
                     }
                     Some(path) => {
                         workspace.forget_place(&editor, window, cx);
+                        workspace.place.stop_waiting_for(&path);
                         editor.update(cx, |editor, cx| editor.set_path(path, cx));
                         workspace.save(&editor, window, cx);
                     }
@@ -855,6 +877,7 @@ impl Workspace {
     /// Something happened to a file, or to the folder that holds it.
     pub(crate) fn file_changed(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
         self.git_changed(cx);
+        self.environment_file_changed(path, cx);
         self.folder_changed(path.into(), cx); // It may be another folder now, and nobody says so if that is empty.
         self.look_at_closed(path, cx);
         for editor in self.editors.clone() {
@@ -989,6 +1012,7 @@ impl Workspace {
 
     /// Says whether the window may close now. If not, the user is asked, and it closes later.
     pub(crate) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.note_window(window, cx);
         if self.commit.started.is_none() {
             return self.may_end(Ending::Window, window, cx) && self.may_lose_texts(window, cx);
         }

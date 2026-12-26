@@ -107,6 +107,8 @@ pub enum Request {
         path: String,
         /// Whether the user trusts it. Until they do, no tool that could run the folder's code is started.
         trusted: bool,
+        /// The tools that the user chose for it, each with its language, as in [`Request::ChooseEnvironment`].
+        chosen: Vec<(String, String)>,
         /// superedit's state folder, to record the local history in there if the user trusts the folder. `None` if nothing is to be
         /// recorded, which is for windows only: a backend that works for an AI agent must not do it.
         history: Option<String>,
@@ -181,6 +183,19 @@ pub enum Request {
     },
     /// Do something with the debugger.
     Debug(DebugRequest),
+    /// Which tools does a language use in the open folder, and which others are there? Answered with `Environment`.
+    Environment {
+        /// `Python`, `Rust` or `Zig`.
+        language: String,
+    },
+    /// Use other tools for a language from now on. Its language server starts again with them, and so does the next program that is
+    /// debugged. Answered with `Done`. Whether they can be used shows in the next answer to [`Request::Environment`].
+    ChooseEnvironment {
+        /// The language.
+        language: String,
+        /// An [`Offer::choice`], or what the user typed. `None` lets superedit find the tools again.
+        choice: Option<String>,
+    },
     /// Look into the local history of the open folder. `Unsupported` if none is recorded.
     History(HistoryRequest),
 }
@@ -272,11 +287,20 @@ pub enum Response {
     TerminalStarted {
         /// The path of the shell.
         shell: String,
+        /// Why the project's Python environment is not used in this terminal, if it is broken.
+        left_out: Option<String>,
     },
     /// Programs besides the shell and its prompt helpers.
     Running {
         /// Terminal number and program name, without arguments.
         programs: Vec<(u64, String)>,
+    },
+    /// The tools of one language.
+    Environment {
+        /// What is used now, in a word for the bar, such as `.venv` or `1.95.0`. If nothing can be used, the reason, for the user.
+        used: Result<String, String>,
+        /// What can be chosen. Finding the tools automatically comes first.
+        offers: Vec<Offer>,
     },
     /// The functions being run, innermost first.
     Frames(Vec<Frame>),
@@ -479,6 +503,19 @@ pub enum ToolState {
         /// The last thing it said was wrong.
         last_error: String,
     },
+}
+
+/// Tools of a language that the user can choose for the open folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    /// What to send to choose it. `None` means that superedit finds the tools.
+    pub choice: Option<String>,
+    /// Its name, such as `.venv`.
+    pub name: String,
+    /// Its version, and whether it is the choice that counts now.
+    pub detail: String,
+    /// Its whole path and why it would be found, or why it cannot be used.
+    pub about: String,
 }
 
 // Language servers
@@ -801,10 +838,12 @@ pub enum TestRunner {
 /// What a tool tells about the tests that it runs. If it tells nothing, nobody knows how many ran.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestNews {
-    /// So many tests will run. If this comes several times, the numbers add up.
+    /// So many tests will run. If this comes several times, the numbers add up. With Cargo, each comes only together with its results.
     Found(u32),
     /// One of them is over.
     Result(TestResult),
+    /// There are too many results. Others can be in the output, and nothing comes after this.
+    NoRoom,
     /// The tool has told everything. Without this, the report was cut off, and the run is no success.
     End,
 }

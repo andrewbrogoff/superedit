@@ -1,8 +1,8 @@
 //! The stripe at the left edge of the window, with an icon for each panel, the panel beside it, and the place for panels below the text.
 
 use crate::button::sign_button;
-use crate::icon::{DEBUG, FOLDER, Icon, PLUS, PLUS_MINUS, TERMINAL, WARNING, icon};
-use crate::keys::{ChangesPanel, DebugPanel, FilesPanel, NewFile, ProblemsPanel, TerminalPanel};
+use crate::icon::{DEBUG, FOLDER, Icon, PLUS, PLUS_MINUS, RESULTS, TERMINAL, WARNING, icon};
+use crate::keys::{ChangesPanel, DebugPanel, FilesPanel, NewFile, ProblemsPanel, TerminalPanel, TestPanel};
 use crate::terminal_panel::NoTerminals;
 use crate::theme::theme;
 use crate::workspace::Workspace;
@@ -77,10 +77,13 @@ impl Workspace {
         let is_debugger_shown = self.debug_panel.is_shown && self.output.is_none();
         let debug = stripe_button("debug panel", "Debug panel", &DebugPanel, DEBUG, is_debugger_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.debug_panel(&DebugPanel, window, cx)));
+        let are_tests_shown = self.test_panel.is_shown && self.output.is_none();
+        let tests = stripe_button("tests panel", "Tests", &TestPanel, RESULTS, are_tests_shown, cx)
+            .on_click(cx.listener(|workspace, _, window, cx| workspace.test_panel(&TestPanel, window, cx)));
         let is_terminal_shown = self.are_terminals_seen(window, cx);
         let terminal = stripe_button("terminal panel", "Terminal", &TerminalPanel, TERMINAL, is_terminal_shown, cx)
             .on_click(cx.listener(|workspace, _, window, cx| workspace.terminal_panel(&TerminalPanel, window, cx)));
-        let below = div().flex().flex_col().gap_1().child(debug).child(problems);
+        let below = div().flex().flex_col().gap_1().child(tests).child(debug).child(problems);
         let below = below.when(!cx.has_global::<NoTerminals>(), |below| below.child(terminal));
         let stripe = div().w(STRIPE).flex_none().flex().flex_col().justify_between().items_center().py(px(6.0));
         stripe
@@ -140,6 +143,15 @@ impl Workspace {
             .children(commit)
             .child(edge);
         Some(panel)
+    }
+
+    /// Hides whatever is in the place below the text, because there is only one.
+    pub(crate) fn clear_place_below(&mut self, window: &Window, cx: &App) {
+        self.forget_seen_output(window, cx);
+        self.debug_panel.is_shown = false;
+        self.problems.is_shown = false;
+        self.test_panel.is_shown = false;
+        self.terminals.is_shown = false;
     }
 
     /// Puts a panel in the place below the text, with an edge to drag.

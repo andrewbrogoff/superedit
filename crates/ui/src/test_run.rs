@@ -1,12 +1,14 @@
 //! Running all tests of the project. `starting` saves, starts and stops them like a program, and they take the place of one in
-//! `debugger` and in its panel. Here is what differs: which tool runs them, and what their result says.
+//! `debugger`. Here is what differs: which tool runs them, and what their result says. `test_panel` shows it.
 //!
-//! The backend tells only the exit code. Each of the tools has a case in which no test ran and the code is 0. So a run never counts as
-//! passed here. And it says nothing any more about a project that has changed since.
+//! Each of the tools has a case in which no test ran and the exit code is 0. So a run has passed only if the tool has told what became of
+//! each test. And the result says nothing any more about a project that has changed since.
 
+use crate::debugger::Started;
 use crate::document::name_of;
 use crate::editor::Editor;
 use crate::keys::RunAllTests;
+use crate::test_results::TestResults;
 use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Window};
@@ -45,6 +47,13 @@ pub(crate) struct TestRun {
     /// The command. `None` until the tests run.
     pub command: Option<String>,
     exit: Option<i32>,
+    pub results: TestResults,
+    /// How they ended, in words. It is empty until then.
+    pub how: String,
+    /// Whether they ended by themselves and the tool has not told everything.
+    is_cut_off: bool,
+    /// The files at the start.
+    pub files: Started,
     /// Why the result says nothing about the project as it is now.
     outdated: Option<String>,
     /// What was directly in the open folder at the start.
@@ -55,8 +64,45 @@ impl TestRun {
     /// Must be called when they have ended by themselves. Returns how.
     pub fn end(&mut self, exit: Option<i32>, now: Instant) -> String {
         self.exit = exit;
-        let time = in_words(now.duration_since(self.started));
-        exit.map_or(format!("No exit code after {time}"), |code| format!("Exit code {code} after {time}"))
+        let results = &self.results;
+        self.is_cut_off = results.are_told() && !results.is_whole();
+        let mut parts = Vec::new();
+        if results.count() > 0 {
+            parts.push(results.sum());
+        } else if results.is_whole() {
+            parts.push("no tests found".into());
+        }
+        if results.missing() > 0 {
+            parts.push(format!("{} without a result", results.missing()));
+        }
+        // A failed test explains the code, and nothing needs to be explained if all is well.
+        if !self.has_passed() && !results.has_failures() {
+            let code = exit.map_or("no exit code".into(), |code| format!("exit code {code}"));
+            parts.push(code);
+        }
+        let how = parts.join(", ");
+        let how = how[..1].to_uppercase() + &how[1..];
+        format!("{how} after {}", in_words(now.duration_since(self.started)))
+    }
+
+    /// Whether all is well: the tool has told everything and says so too, and at least one test has passed.
+    pub fn has_passed(&self) -> bool {
+        let results = &self.results;
+        self.exit == Some(0) && results.is_whole() && !results.has_failures() && results.has_passed_one()
+    }
+
+    /// How far they are. `what` is what they do, such as "Running".
+    pub fn progress(&self, what: &str) -> String {
+        if !self.results.are_told() {
+            return what.into();
+        }
+        let sum = self.results.sum();
+        let sum = if sum.is_empty() { sum } else { format!(": {sum}") };
+        // Cargo tells how many tests a program has only after they have run.
+        if self.runner == TestRunner::Cargo {
+            return format!("{what}{sum}");
+        }
+        format!("{what}, {} of {}{sum}", self.results.count(), self.results.found())
     }
 
     /// Whether there is a result, or will be, and it is out of date.
@@ -66,13 +112,23 @@ impl TestRun {
 
     /// What the user has to know about the result. There is little room, so the most important one comes first.
     pub fn notes(&self) -> Vec<String> {
-        let Some(command) = &self.command else { return Vec::new() };
+        if self.command.is_none() {
+            return Vec::new();
+        }
         let outdated = self.outdated.as_ref().map(|why| format!("Out of date: {why}"));
         let left_out = (!self.left_out.is_empty())
             .then(|| format!("Tested without what is not saved in {}.", self.left_out.join(", ")));
         let uncounted = "Tests are not counted. Look in the output for how many ran.";
-        let uncounted = (self.exit == Some(0)).then(|| uncounted.into());
-        [outdated, Some(command.clone()), left_out, uncounted].into_iter().flatten().collect()
+        let uncounted = (self.exit == Some(0) && !self.results.are_told()).then(|| uncounted.into());
+        let cut_off = if self.results.lack_room {
+            "There are too many results to show all of them. The output may have more."
+        } else if self.results.count() > self.results.found() {
+            "There are more results than tests. The output may say why."
+        } else {
+            "These are not all results. The output may say why."
+        };
+        let cut_off = self.is_cut_off.then(|| cut_off.into());
+        [outdated, cut_off, left_out, uncounted].into_iter().flatten().collect()
     }
 
     /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended. It remembers that Cargo has made
@@ -101,6 +157,11 @@ fn in_words(time: Duration) -> String {
         seconds @ 60.. => format!("{} min {} s", seconds / 60, seconds % 60),
         _ => format!("{:.1} s", time.as_secs_f32()),
     }
+}
+
+/// The time of a single test, which is mostly short, such as "12 ms".
+pub(crate) fn time_in_words(time: Duration) -> String {
+    if time.as_secs() == 0 { format!("{} ms", time.as_millis()) } else { in_words(time) }
 }
 
 /// Whether the tool is the right one for a project with this file at its top.
@@ -171,15 +232,28 @@ impl Workspace {
         let started = cx.background_executor().now();
         let choose = move |workspace: &mut Self| {
             let names = workspace.tree.names().map(String::from).collect();
-            let (command, exit, outdated) = (None, None, None);
-            workspace.debugger.tests = Some(TestRun { runner, started, left_out, command, exit, outdated, names });
+            workspace.debugger.is_testing = true;
+            workspace.debugger.tests = Some(TestRun {
+                runner,
+                started,
+                left_out,
+                command: None,
+                exit: None,
+                results: TestResults::default(),
+                how: String::new(),
+                is_cut_off: false,
+                files: Started::nothing(),
+                outdated: None,
+                names,
+            });
+            workspace.forget_chosen_test();
         };
         self.start_chosen(choose, window, cx);
     }
 
     /// Must be called when the backend was asked to start something. The result of tests can be out of date from the start.
     pub(crate) fn look_at_new_tests(&mut self, cx: &mut Context<Self>) {
-        if self.debugger.tests.is_none() {
+        if !self.debugger.is_testing {
             return;
         }
         if self.tools.has_stopped(FILE_WATCHER) {
@@ -208,11 +282,10 @@ impl Workspace {
     /// Must be called for each file that has changed on disk.
     pub(crate) fn look_at_tests(&mut self, path: &str, stamp: Option<Stamp>, cx: &mut Context<Self>) {
         let inside = self.path_inside(path);
-        // News of what was saved for the tests comes only after their start.
-        let is_known = self.debugger.started.is_same(path, stamp) == Some(true);
-        let is_over = !self.debugger.is_active();
+        let is_over = !self.debugger.is_testing || !self.debugger.is_active();
         if let Some(tests) = &mut self.debugger.tests
-            && !is_known
+            // News of what was saved for the tests comes only after their start.
+            && tests.files.is_same(path, stamp) != Some(true)
             && !tests.may_ignore(Path::new(&inside), stamp, is_over)
         {
             self.tests_are_outdated(&format!("{inside} has changed since the start."), cx);

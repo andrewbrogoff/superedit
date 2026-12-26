@@ -331,10 +331,8 @@ impl Workspace {
         if self.problems.focus.is_focused(window) {
             self.hide_problems(&HidePanel, window, cx);
         } else if self.store.is_some() {
-            self.forget_seen_output(window, cx);
+            self.clear_place_below(window, cx);
             self.problems.is_shown = true;
-            self.debug_panel.is_shown = false;
-            self.terminals.is_shown = false;
             self.focus_panel(&self.problems.focus, window, cx);
             cx.notify();
         }

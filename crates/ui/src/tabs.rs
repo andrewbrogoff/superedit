@@ -1,6 +1,7 @@
 //! The tabs above the document, and how the parts of the window are put together.
 
 use crate::button::{button, choosable, sign_button};
+use crate::debug_panel::end_selecting;
 use crate::document::{Conflict, Document, name_of};
 use crate::editor::Editor;
 use crate::font::{window_font, with_keycaps};
@@ -91,10 +92,10 @@ impl Render for Workspace {
         self.tree.input.take_if(|input| !input.field.read(cx).focus.is_focused(window));
         self.close_old_picker(window, cx);
         self.note_front(cx);
+        self.note_environment(cx);
         self.keep_searching(window, cx);
-        if !self.debug_panel.is_shown || self.output.is_some() {
-            self.end_selecting(cx);
-        }
+        let drawn = self.drawn_printout();
+        self.printouts().into_iter().filter(|one| Some(*one) != drawn).for_each(|one| end_selecting(one, cx));
         let has_content = self.editor().is_some() || self.difference_in_front().is_some();
         let theme = theme(cx);
         let mut context = KeyContext::default();
@@ -159,6 +160,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_to_file))
             .on_action(cx.listener(Self::go_to_line))
             .on_action(cx.listener(Self::shift_twice))
+            .on_action(cx.listener(Self::choose_tools))
             .on_action(cx.listener(Self::start_rename))
             .on_action(cx.listener(Self::reformat))
             .on_action(cx.listener(Self::find_text))
@@ -170,6 +172,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::stop_debugging))
             .on_action(cx.listener(Self::run_all_tests))
             .on_action(cx.listener(Self::debug_panel))
+            .on_action(cx.listener(Self::test_panel))
             .on_action(cx.listener(|workspace, _: &Resume, _, cx| workspace.step(Step::Continue, cx)))
             .on_action(cx.listener(|workspace, _: &StepOver, _, cx| workspace.step(Step::Over, cx)))
             .on_action(cx.listener(|workspace, _: &StepInto, _, cx| workspace.step(Step::Into, cx)))
@@ -212,6 +215,9 @@ impl Render for Workspace {
                             })
                             .when(self.debug_panel.is_shown && self.output.is_none(), |column| {
                                 column.child(self.render_debug_panel(window, cx))
+                            })
+                            .when(self.test_panel.is_shown && self.output.is_none(), |column| {
+                                column.child(self.render_test_panel(window, cx))
                             }),
                     ),
             )
@@ -278,6 +284,7 @@ impl Workspace {
         }
         let is_open = self.store.is_some();
         let hint = match (is_open, self.tree.is_shown) {
+            (false, _) if let Some(folder) = &self.place.looking_for => format!("Opening {folder}…"),
             (false, _) => "Open a folder to see its files.".into(),
             (true, true) => "Choose a file on the left.".into(),
             (true, false) => format!("Press {} to see the files.", keys::shortcut(&FilesPanel, cx)),

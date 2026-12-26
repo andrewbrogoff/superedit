@@ -658,7 +658,10 @@ fn a_stop_does_not_interrupt_an_input_method_in_a_terminal() {
     for is_chosen in [false, true] {
         let mut story = Story::new();
         story.screen.press("alt-7");
-        story.fake.respond(story.fake.terminals()[0], Ok(Response::TerminalStarted { shell: "/bin/bash".into() }));
+        story.fake.respond(
+            story.fake.terminals()[0],
+            Ok(Response::TerminalStarted { shell: "/bin/bash".into(), left_out: None }),
+        );
         story.stop("breakpoint");
         story.answer(Response::Frames(vec![frame(1, "main", Some(("b.py", 4)))]));
         story.fake.take_messages();
@@ -933,7 +936,10 @@ fn the_panel_has_an_icon_and_a_shortcut_and_shares_its_place() {
 fn the_keys_that_step_work_in_a_terminal_too() {
     let mut story = Story::stopped();
     story.screen.press("alt-7");
-    story.fake.respond(story.fake.terminals()[0], Ok(Response::TerminalStarted { shell: "/bin/bash".into() }));
+    story.fake.respond(
+        story.fake.terminals()[0],
+        Ok(Response::TerminalStarted { shell: "/bin/bash".into(), left_out: None }),
+    );
     story.screen.cx.run_until_parked();
     story.screen.press_exactly("f3 f8");
     assert_eq!(story.asked(), [step(Step::Over)]);

@@ -10,7 +10,8 @@ use gpui::{
     WindowAppearance, point, px, rgb, size,
 };
 use protocol::{
-    ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Frame, Response, Severity, Side, TextEdit, Variable,
+    ChangeKind, Completion, Diagnostic, Event, Failure, FileStatus, Frame, Response, Severity, Side, TestNews,
+    TestOutcome, TestResult, TextEdit, Variable,
 };
 use std::fs;
 use std::path::Path;
@@ -238,6 +239,24 @@ impl Window {
         self.studio.take_picture(self.handle)
     }
 
+    /// Two tests have ended, and the keyboard is on the line of the bad one.
+    fn show_tests(&mut self) {
+        self.press("shift-f10");
+        self.fake.send(Event::DebugStarted { pid: None });
+        self.debugger_says(Response::TestsStarted { command: "python -m pytest".into() });
+        let test = |name: &str, outcome| {
+            let (group, name, message) = ("a.py".into(), name.into(), "assert 1 == 2".into());
+            TestNews::Result(TestResult { group, name, outcome, microseconds: 2_000, message, place: None })
+        };
+        let (good, bad) = (
+            test(&("test_good_".repeat(20) + "[last]"), TestOutcome::Passed),
+            test("test_bad", TestOutcome::SetupFailed),
+        );
+        self.fake.send(Event::Tests(vec![TestNews::Found(2), good, bad]));
+        self.press("alt-4 down down");
+        self.settle();
+    }
+
     /// Fails if anything on the screen is hard to read, wherever the mouse is.
     #[track_caller]
     fn is_easy_to_read(&mut self, words: &[&str]) {
@@ -327,6 +346,19 @@ fn everything_in_the_window_is_easy_to_read(theme: ThemeName, mode: Mode) {
     window.is_easy_to_read(&["Stopped because of an error", "ValueError: it is wrong", "launcher", "a.py:2", "same"]);
     window.press("alt-5 tab down enter");
     window.is_easy_to_read(&["Locals"]);
+
+    window.press("ctrl-f2");
+    window.debugger_says(Response::Done);
+    window.show_tests();
+    window.is_easy_to_read(&[
+        "2 of 2",
+        "All tests",
+        "1 failed in setup, 1 passed",
+        "failed in setup, 2 ms",
+        "passed, 2 ms",
+        "[last]",
+        "assert 1",
+    ]);
 }
 
 /// Three dots stand for the folders that have no room.
@@ -389,6 +421,20 @@ fn the_ring_around_the_button_with_the_keyboard_is_easy_to_see_in_every_theme() 
             assert!(contrast(*ring, other) >= 3.0, "{ring:?} beside {other:?}");
         }
     }
+}
+
+#[test]
+fn only_the_chosen_test_has_a_ring_while_the_keyboard_is_there() {
+    let mut window = Window::open(Choice { theme: ThemeName::Slate, mode: Mode::Dark });
+    window.trust();
+    window.fake.write("a.py", Some(""));
+    window.settle();
+    window.show_tests();
+    let with_keyboard = window.picture().boxes;
+    window.press("escape");
+    let without = window.picture().boxes;
+    let ring: Vec<_> = with_keyboard.iter().filter(|colour| !without.contains(colour)).collect();
+    assert_eq!(ring.len(), 4, "one for each side: {ring:?}");
 }
 
 /// Every single colour of a theme differs between dark and light, so this fails if anything on the screen keeps an old one.
@@ -798,13 +844,13 @@ fn icons_are_painted_on_their_buttons() {
     let buttons = [
         "button:Files",
         "button:Changes",
+        "button:Tests",
         "button:Debug panel",
         "button:Problems",
         "button:Terminal",
         "arrow:src",
         "button:New file",
         "button:Debug",
-        "button:Run all tests",
         "button:Stop",
     ];
     assert_eq!(icons.len(), buttons.len());
@@ -870,13 +916,14 @@ fn nothing_of_the_text_is_painted_over_the_tabs() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sign_is_drawn_wherever_a_name_or_a_message_has_one() {
-    let mut window = Window::show(Fake::with_files(&[("🎉.rs", "🎉\n")]), Studio::with_real_fonts());
+    // Not a file whose language the bar names: a glyph is known here by its number alone, and the R of "Rust" has this sign's.
+    let mut window = Window::show(Fake::with_files(&[("🎉.txt", "🎉\n")]), Studio::with_real_fonts());
     // No usual font for text has this one.
     let mut places = places_of("🎉", &mut window);
     window.press("escape down enter");
     let [_, _, in_text, _] = places(&mut window)[..] else { panic!("the tree, the tab, the text and the status bar") };
 
-    window.find_a_problem_in("🎉.rs", "no 🎉");
+    window.find_a_problem_in("🎉.txt", "no 🎉");
     assert_eq!(places(&mut window).len(), 6, "and in the list, the message and its place");
 
     window.point_at(in_text + point(px(2.0), px(2.0)));

@@ -420,9 +420,8 @@ pub fn accept(listener: &TcpListener) -> TcpStream {
 
 /// Waits until the program at the other end is gone. Windows reports a killed program as an error instead of the end.
 pub fn expect_end(mut program: TcpStream) {
-    let gone = match program.read(&mut [0]) {
-        Ok(bytes) => bytes == 0,
-        Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
-    };
-    assert!(gone, "the program is still running");
+    use std::io::ErrorKind::{ConnectionReset, UnexpectedEof};
+    // Unlike `read`, this goes on after an interruption.
+    let end = program.read_exact(&mut [0]).map_err(|error| error.kind());
+    assert!(matches!(end, Err(UnexpectedEof | ConnectionReset)), "the program is still running: {end:?}");
 }

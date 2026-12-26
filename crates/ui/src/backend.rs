@@ -34,7 +34,7 @@ pub(crate) struct Backend {
     /// Takes in what the backend says.
     listening: Task<()>,
     /// The requests that were not answered yet, by their number.
-    asked: HashMap<u64, Asked>,
+    pub(crate) asked: HashMap<u64, Asked>,
     last_id: u64,
     /// When it was started again lately.
     restarts: Vec<Instant>,
@@ -89,6 +89,10 @@ pub(crate) enum Asked {
     Open {
         path: String,
     },
+    /// The file of a tab that was open the last time.
+    Tab {
+        path: String,
+    },
     /// The file of an open document, because it may have changed.
     Look {
         id: EntityId,
@@ -98,6 +102,8 @@ pub(crate) enum Asked {
     },
     /// All files of the open folder.
     Files,
+    /// The tools of a language.
+    Environment,
     Save {
         id: EntityId,
         path: String,
@@ -124,11 +130,12 @@ impl Asked {
     /// Only reads that can supply the text of a new tab. Creating a file asks for such a read afterwards.
     fn opening_path(&self) -> Option<&str> {
         match self {
-            Self::Open { path } | Self::Debug(DebugAsk::Source { path, .. }) => Some(path),
+            Self::Open { path } | Self::Tab { path } | Self::Debug(DebugAsk::Source { path, .. }) => Some(path),
             Self::OpenFolder
             | Self::List { .. }
             | Self::Look { .. }
             | Self::Files
+            | Self::Environment
             | Self::Save { .. }
             | Self::Create { .. }
             | Self::Move
@@ -155,6 +162,8 @@ impl Workspace {
         match opening {
             // Even if the program runs on, the user still gets the tab.
             Some(Asked::Debug(DebugAsk::Source { also_open, .. })) => *also_open = true,
+            // The user wants it in front now, and wants to hear if it cannot be opened.
+            Some(tab @ Asked::Tab { .. }) => *tab = Asked::Open { path },
             Some(_) => (),
             None => {
                 self.ask(Request::ReadFile { path: path.clone() }, Asked::Open { path }, cx);
@@ -235,15 +244,17 @@ impl Workspace {
         // Before it answers `OpenFolder`, it goes through the whole project. That can take seconds, and the tree must not wait.
         self.list_folders(cx);
         self.list_files(cx);
+        self.read_tabs(cx);
         cx.notify();
     }
 
     /// Says which folder is open, and whether tools may run its code.
     pub(crate) fn tell_folder(&mut self, cx: &mut Context<Self>) {
+        self.environments.found.clear();
         // A folder of ours whose name is not Unicode cannot be told. Then there is no local history.
         let history = self.state_dir.to_str().map(String::from);
-        let request =
-            Request::OpenFolder { path: self.tree.root.clone(), trusted: self.trusted == Some(true), history };
+        let (path, chosen) = (self.tree.root.clone(), self.environments.chosen.clone().into_iter().collect());
+        let request = Request::OpenFolder { path, trusted: self.trusted == Some(true), chosen, history };
         self.ask(request, Asked::OpenFolder, cx);
         self.git_changed(cx);
         cx.notify();
@@ -297,10 +308,12 @@ impl Workspace {
                 self.launch_was_answered(run, Err(Failure::Failed("the backend ended".into())), cx);
             }
             Asked::Debug(_)
+            | Asked::Environment
             | Asked::OpenFolder
             | Asked::List { .. }
             | Asked::Save { .. }
             | Asked::Closed { .. }
+            | Asked::Tab { .. }
             | Asked::Terminal
             | Asked::Once(_) => {}
         }
@@ -374,6 +387,7 @@ impl Workspace {
             }
             Asked::List { path } => self.folder_was_listed(path, result, window, cx),
             Asked::Open { path } => self.show_file(path, result, window, cx),
+            Asked::Tab { path } => self.tab_came(&path, result, window, cx),
             Asked::Look { id, path, saves } => {
                 let Some(editor) = self.find(id) else { return };
                 if editor.read(cx).document.path() != Some(&path) {
@@ -408,6 +422,7 @@ impl Workspace {
                 self.go_on_starting(window, cx);
             }
             Asked::Files => self.files_are_complete(id, result, window, cx),
+            Asked::Environment => self.environment_came(id, result, window, cx),
             Asked::Save { id, .. } => {
                 if let Some(editor) = self.find(id) {
                     self.save_was_answered(&editor, result, window, cx);

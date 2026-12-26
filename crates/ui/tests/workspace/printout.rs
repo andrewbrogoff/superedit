@@ -15,6 +15,7 @@ const PAUSE: u64 = 100;
 fn running() -> (Fake, Screen) {
     let fake = Fake::with_files(&[("a.py", "print()\n")]);
     let mut screen = fake.open(&empty_folder("printout"));
+    fake.bring_back(&mut screen); // Or its end could come while a test moves the clock inside of an update.
     screen.double_click("tree:a.py");
     fake.work(&mut screen);
     start(&fake, &mut screen);

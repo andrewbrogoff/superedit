@@ -7,11 +7,11 @@ use gpui::{ScrollDelta, ScrollEvent, point, px};
 use proptest::prelude::*;
 use protocol::{
     Base, ChangeKind, Completion, DebugRequest, Diagnostic, Event, Failure, FileEdits, FileStatus, Frame, LanguageAsk,
-    Location, Place, Response, Severity, Side, TextEdit, Variable,
+    Location, Place, Response, Severity, Side, TestNews, TestOutcome, TestResult, TextEdit, Variable,
 };
 use text::Point;
 
-const KEYS: [&str; 37] = [
+const KEYS: [&str; 38] = [
     "ctrl-f",
     "ctrl-r",
     "f3",
@@ -35,6 +35,7 @@ const KEYS: [&str; 37] = [
     "alt-1",
     "alt-6",
     "alt-5",
+    "alt-4",
     "alt-7",
     "alt-7",
     "f8",
@@ -51,7 +52,7 @@ const KEYS: [&str; 37] = [
     "escape",
 ];
 
-const PLACES: [&str; 35] = [
+const PLACES: [&str; 38] = [
     "button:Close search",
     "button:Replace",
     "button:Replace all",
@@ -72,6 +73,9 @@ const PLACES: [&str; 35] = [
     "button:Files",
     "button:Problems",
     "button:Debug panel",
+    "button:Tests",
+    "button:Run all tests",
+    "test:test_a: failed",
     "button:New terminal",
     "button:Close bash",
     "button:Start again",
@@ -100,6 +104,8 @@ enum Step {
     Answer(usize),
     /// The debugged program starts if it can, and then this happens to it.
     Debug(Event),
+    /// The same with tests.
+    Test(Event),
     /// The debugger answers the next question.
     Tell,
     /// A tool finds a problem in this file, or takes it back.
@@ -123,6 +129,22 @@ fn debug_events() -> Vec<Event> {
         Event::Stopped { thread: 1, reason: "breakpoint".into() },
         Event::Stopped { thread: 2, reason: "it is wrong".into() },
         Event::Output { text: "a line\n".repeat(20) },
+        Event::DebugEnded { exit: Some(1) },
+    ]
+}
+
+fn test_events() -> Vec<Event> {
+    let failed = TestResult {
+        group: path("a.py"),
+        name: "test_a".into(),
+        outcome: TestOutcome::Failed,
+        microseconds: 0,
+        message: "wrong".into(),
+        place: Some((path("a.py"), 90)),
+    };
+    vec![
+        Event::DebugStarted { pid: None },
+        Event::Tests(vec![TestNews::Found(1), TestNews::Result(failed)]),
         Event::DebugEnded { exit: Some(1) },
     ]
 }
@@ -153,6 +175,7 @@ fn step() -> impl Strategy<Value = Step> {
         4 => prop::sample::select(&[true, true, false][..]).prop_map(Step::Shells),
         2 => Just(Step::ShellEnds),
         4 => prop::sample::select(debug_events()).prop_map(Step::Debug),
+        2 => prop::sample::select(test_events()).prop_map(Step::Test),
         10 => Just(Step::Tell),
         1 => file().prop_map(Step::Write),
         2 => any::<bool>().prop_map(Step::Git),
@@ -223,6 +246,10 @@ proptest! {
                     screen.press("shift-f9").press("escape");
                     fake.say(event, &mut screen);
                 }
+                Step::Test(event) => {
+                    screen.press("shift-f10").press("escape");
+                    fake.say(event, &mut screen);
+                }
                 Step::Tell => {
                     if let Some(request) = fake.debugging().first() {
                         fake.answer_debugging(Ok(tell(request)), &mut screen);
@@ -239,7 +266,7 @@ proptest! {
                     for id in fake.terminals() {
                         // An answer that was given already is not heard.
                         let failure = Err(Failure::Failed("no shell".into()));
-                        fake.respond(id, if can_start { Ok(Response::TerminalStarted { shell: "bash".into() }) } else { failure });
+                        fake.respond(id, if can_start { Ok(Response::TerminalStarted { shell: "bash".into(), left_out: None }) } else { failure });
                     }
                     screen.cx.run_until_parked();
                 }

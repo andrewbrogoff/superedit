@@ -17,7 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{MAIN_SEPARATOR_STR, Path};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::{io, mem};
+use std::time::{Duration, Instant};
+use std::{io, mem, thread};
 use ui::Link;
 
 pub const FOLDER: &str = if cfg!(windows) { "C:\\project" } else { "/project" };
@@ -131,14 +132,28 @@ impl Fake {
         self.0.borrow_mut()
     }
 
-    /// Opens a window that uses this backend, and says that the folder is trusted.
+    /// Opens a window that uses this backend, and says that the folder is trusted. All tabs of the last time are there again.
     pub fn open(&self, state_dir: &Path) -> Screen {
         let mut screen = Screen::open(self.connect(), state_dir, FOLDER);
         if screen.sees("button:Trust") {
             screen.click("button:Trust");
         }
         self.work(&mut screen);
+        if state_dir.join("folders.json").exists() {
+            self.bring_back(&mut screen);
+        }
         screen
+    }
+
+    /// Does everything there is to do, until all tabs of the last time are there again. Before that, a thread writes to the real disk.
+    pub fn bring_back(&self, screen: &mut Screen) {
+        let start = Instant::now();
+        self.work(screen);
+        while !screen.cx.read(|cx| screen.workspace.read(cx).is_back(cx)) {
+            assert!(start.elapsed().as_secs() < 60, "the tabs never came back");
+            thread::sleep(Duration::from_millis(1));
+            self.work(screen);
+        }
     }
 
     pub fn connect(&self) -> impl Fn() -> io::Result<Link> + 'static {
@@ -214,7 +229,10 @@ impl Fake {
                     running.debugging.push_back((*id, request.clone()));
                 } else if let Request::Git(request) = body {
                     running.git_work.push_back((*id, request.clone()));
-                } else if matches!(body, Request::StartTerminal { .. }) {
+                } else if matches!(
+                    body,
+                    Request::Environment { .. } | Request::ChooseEnvironment { .. } | Request::StartTerminal { .. }
+                ) {
                     // The test answers, see `respond`.
                 } else if let Request::Running { terminals } = body {
                     let programs = programs.iter().filter(|(terminal, _)| terminals.contains(terminal)).cloned();

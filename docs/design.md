@@ -70,7 +70,8 @@ The backend saves on a thread of its own, one file after the other, so a save ne
 If a save was sent while the file was being read, what was read counts for nothing, and the file is read again.
 After a second without an answer, a line says that saving takes long. A save that failed gives the reason and offers "Retry" and "Save as".
 
-**State folder.** The answers about trust, the theme and the commit messages are small files that all windows share. A thread of its own writes
+**State folder.** The answers about trust, the theme, the commit messages, the folders with their tabs, and the place of the window
+are small files that all windows share. A thread of its own writes
 them, each as a new file that then takes the old one's name. Windows take turns with a lock on a separate file, because the lock on a file that
 is replaced would go away with it. If a disk is slow, only the newest of the commit messages that wait is written.
 
@@ -177,13 +178,16 @@ pub enum TerminalAction { Registered, Input(Vec<u8>), Answer(Vec<u8>), Resize(Te
 pub struct TerminalSize { pub columns: u16, pub rows: u16, pub cell_width: u16, pub cell_height: u16 }
 pub const MOST_TERMINAL_INPUT: usize = 1 << 20;      // more is refused whole
 pub enum Request {
-    OpenFolder { path: String, trusted: bool, history: Option<String> }, // history: the state folder, if local history is to be recorded there
+    OpenFolder { path: String, trusted: bool, chosen: Vec<(String, String)>, history: Option<String> },
+    // chosen: the tools of a language, as in ChooseEnvironment. history: the state folder, if local history is to be recorded there
     ReadDir { path: String }, ReadFile { path: String },
     ListFiles { path: String },                      // all files in a folder and below, except what Git ignores; ends an earlier one
     Save { snapshot: Snapshot, expected: Option<Stamp> },        // None: the file must not exist
     Language { at: Place, ask: LanguageAsk }, Git(GitRequest), Debug(DebugRequest), History(HistoryRequest),
     StartTerminal { size: TerminalSize }, Running { terminals: Vec<u64> }, // Running: which programs would closing them end?
     StopCommit,                                                  // goes past the worker for Git, which is busy with the commit
+    Environment { language: String },                            // Python, Rust or Zig: which tools does it use here, and which others are there?
+    ChooseEnvironment { language: String, choice: Option<String> }, // an Offer::choice or what the user typed. None: find them again
 }
 pub struct Place { pub path: String, pub version: u64, pub point: Point }
 pub enum LanguageAsk { Complete, Definition, Rename { name: String }, Format { tab: u32, spaces: bool } }
@@ -214,8 +218,10 @@ pub enum Response {
     LeftOut(Vec<(String, String)>),                              // the files that are still where they were, each with the reason
     ChangedLines { stamp: Option<Stamp>, changes: Vec<LineChange> }, // stamp: of the text that was compared
     Diff { stamp: Stamp, hunks: Vec<Hunk> },
-    TerminalStarted { shell: String }, Running { programs: Vec<(u64, String)> },
+    TerminalStarted { shell: String, left_out: Option<String> }, // left_out: why a broken Python environment is not used
+    Running { programs: Vec<(u64, String)> },
     Frames(Vec<Frame>), Variables(Vec<Variable>),                // Scopes also answers with Variables
+    Environment { used: Result<String, String>, offers: Vec<Offer> }, // used: a word for the bar, or why nothing can be used
     Versions(Vec<Version>),                                      // the newest first
 }
 pub enum Event {
@@ -237,6 +243,7 @@ pub enum Event {
 pub enum Failure { Untrusted, Stale, Conflict, TooLarge, Unsupported(String), Failed(String) }
 
 pub struct Entry { pub name: String, pub is_dir: bool }
+pub struct Offer { pub choice: Option<String>, pub name: String, pub detail: String, pub about: String } // None: found automatically
 pub struct TextEdit { pub start: Point, pub end: Point, pub insert: String }
 pub struct Completion { pub label: String, pub detail: Option<String>, pub edits: Vec<TextEdit> } // includes added imports
 pub struct Location { pub path: String, pub start: Point, pub end: Point }
@@ -475,6 +482,11 @@ A folder with a `:` in its name cannot be on `PATH`, so there a Python that the 
 An environment that conda made has no `pyvenv.cfg`, and ty refuses a `VIRTUAL_ENV` without one, so for that one the variable is `CONDA_PREFIX`.
 ty is started again if `.venv` comes or goes, or if its `pyvenv.cfg` or the real folder of its libraries is another one, also behind a link. ty looks for that folder only when it starts, and superedit compares when something in the open folder has changed.
 If the same environment is made again so fast that nobody saw it gone, ty hears of the new files, and that is enough. A program that runs keeps what it has.
+What the user chose in the bar comes first, for Python, Rust and Zig: a Python environment by its folder or its `python`, a Rust toolchain by the name that rustup
+knows, a Zig by its path. A path that is not whole counts from the open folder, and `~` is the user's own folder. A chosen `python` is used exactly as named once it says that it is a Python, and
+a Zig that cannot be asked for its version is not handed to ZLS. No program is run to name a Python environment: without one, the server and the debugger each
+find a Python of their own, so the bar says "no environment". The interface keeps the choice by folder and language in `environments.json` of its state folder
+and sends it with the open folder. A choice that cannot be used is never replaced: the server and the program do not start, and the reason says how to choose again.
 
 ### ui (3,000) and app (300)
 

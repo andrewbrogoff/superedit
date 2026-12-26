@@ -22,7 +22,7 @@ const TEXT: &str = "text";
 const PATIENCE: Duration = Duration::from_secs(60);
 
 pub fn started() -> Result<Response, Failure> {
-    Ok(Response::TerminalStarted { shell: "/usr/bin/bash".into() })
+    Ok(Response::TerminalStarted { shell: "/usr/bin/bash".into(), left_out: None })
 }
 
 /// A window in a trusted folder with an open document.
@@ -52,10 +52,12 @@ impl Story {
 
     /// Somebody types `ls` in a terminal, and meanwhile a hook has stopped their commit.
     fn with_waiting_message() -> (Self, u64) {
-        let staged = FileStatus { path: path("a"), staged: Some(ChangeKind::Modified), unstaged: None };
-        let fake = Fake::with_files(&[("a", TEXT)]);
+        let staged = FileStatus { path: path("main.py"), staged: Some(ChangeKind::Modified), unstaged: None };
+        let fake = Fake::with_files(&[("main.py", TEXT)]);
         fake.state().repo = Some(Repo { files: vec![staged], ..Repo::default() });
         let mut screen = fake.open(&empty_folder("terminals"));
+        screen.double_click("tree:main.py");
+        fake.work(&mut screen);
         screen.press("alt-7");
         let mut story = Self { fake, screen, printed: HashMap::new() };
         let id = story.answer(started());
@@ -580,10 +582,22 @@ fn a_commit_that_fails_does_not_take_the_terminal_away_from_somebody_who_types()
     assert!(!story.sees("output") && story.sees("terminal"));
 }
 
+/// The user may want this very terminal to repair it, so it starts all the same.
+#[test]
+fn a_python_environment_that_the_terminal_does_not_use_is_named() {
+    let (mut story, _) = Story::with_shell();
+    story.screen.press("ctrl-shift-t");
+    let left_out = Some("The environment .venv is broken.".into());
+    let id = story.answer(Ok(Response::TerminalStarted { shell: "/usr/bin/bash".into(), left_out }));
+    assert!(story.sees("notice:The terminal does not use the project's Python. The environment .venv is broken."));
+    story.screen.type_text("ls");
+    assert_eq!(story.typed(id), "ls");
+}
+
 /// Another panel takes the place of the terminal. The message comes first there, with the keyboard, and the next press shows the panel.
 #[test]
 fn a_waiting_message_is_seen_before_another_panel() {
-    for (key, panel) in [("alt-6", "problems:0"), ("alt-5", "printout")] {
+    for (key, panel) in [("alt-6", "problems:0"), ("alt-5", "printout"), ("alt-4", "printout")] {
         let (mut story, _) = Story::with_waiting_message();
         story.screen.press(key);
         assert!(story.sees("output says:a hook says no") && !story.sees("terminal") && !story.sees(panel), "{key}");
@@ -597,6 +611,18 @@ fn a_waiting_message_is_seen_before_another_panel() {
         assert!(!story.sees("output") && story.sees(panel), "the message had the keyboard: {key}");
         assert_eq!(story.typed(id), "ls");
     }
+}
+
+/// The panel opens by itself then, but behind the message.
+#[test]
+fn a_program_that_starts_does_not_hide_a_waiting_message() {
+    let (mut story, id) = Story::with_waiting_message();
+    story.screen.click("button:Debug").type_text("x");
+    assert_eq!(story.fake.debugging().len(), 1, "it has started");
+    assert!(story.sees("output says:a hook says no") && !story.sees("terminal") && !story.sees("printout"));
+    story.screen.press("alt-5");
+    assert!(!story.sees("output") && story.sees("printout"));
+    assert_eq!(story.typed(id), "ls");
 }
 
 /// The text of a composition is not for the program until the user has chosen.
@@ -738,7 +764,7 @@ impl Drawn {
         window.trust();
         window.press("alt-7");
         let id = window.fake.terminals()[0];
-        window.fake.respond(id, Ok(Response::TerminalStarted { shell: shell.into() }));
+        window.fake.respond(id, Ok(Response::TerminalStarted { shell: shell.into(), left_out: None }));
         window.settle();
         Self { window, id }
     }
