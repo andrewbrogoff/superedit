@@ -31,8 +31,9 @@ pub(crate) const NOT_READ: &str = "This file is still being read. Try again.";
 
 pub(crate) const REPLACED: &str = "A later one with the same name replaces this test, so Python never runs it.";
 
-/// What tests and other tools write for themselves in a project of Python. pytest-cov writes the last five.
-const NOT_OURS: [&str; 10] = [
+/// What tests and other tools write for themselves. The first is in each folder of that kind, and pytest-cov writes the last five.
+const NOT_OURS: [&str; 11] = [
+    "CACHEDIR.TAG",
     "__pycache__",
     ".pytest_cache",
     ".hypothesis",
@@ -184,8 +185,9 @@ impl TestRun {
     /// its lock file, because that is ignored only once.
     fn may_ignore(&mut self, path: &Path, stamp: Option<Stamp>, is_over: bool) -> bool {
         let name = path.to_string_lossy();
-        // Cargo and pytest give a new folder another name first, so that is gone when we hear of it.
-        let was_never_there = stamp.is_none() && path.components().count() == 1 && !self.names.contains(&*name);
+        // Cargo and pytest give a new folder another name first. It is mostly gone when we hear of it, or of a file in it.
+        let is_known = path.iter().next().and_then(OsStr::to_str).is_some_and(|top| self.names.contains(top));
+        let was_never_there = stamp.is_none() && !is_known;
         // Cargo makes this one if there is none. Whoever changes it after that is somebody else.
         let is_from_cargo = !is_over
             && self.runner == TestRunner::Cargo
@@ -194,7 +196,9 @@ impl TestRun {
         // A save of ours makes one of these for a moment.
         let is_temporary = name.contains(".superedit-");
         // Tests in several processes write `.coverage.` and a number.
-        let is_written_by_tools = |name| NOT_OURS.contains(&name) || name.starts_with(".coverage.");
+        let is_written_by_tools = |name: &str| {
+            NOT_OURS.contains(&name) || name.starts_with(".coverage.") || name.starts_with("pytest-cache-files-")
+        };
         let is_not_ours = path.iter().filter_map(OsStr::to_str).any(is_written_by_tools);
         // The tests may have read what was made while the files were being saved.
         if stamp.is_some() {
