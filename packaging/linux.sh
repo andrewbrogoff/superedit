@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Puts a finished program into an AppImage and a Flatpak. The release workflow runs it.
 # Usage: packaging/linux.sh PROGRAM LICENCES.txt FOLDER
-# It needs flatpak and desktop-file-utils, and downloads what makes an AppImage.
+# It needs desktop-file-utils, and flatpak with org.freedesktop.Platform//26.08. It downloads what makes an AppImage.
 set -euo pipefail
 program=$1 licences=$2 folder=$3
 id=io.github.andrewbrogoff.superedit
@@ -43,7 +43,8 @@ ln -s "usr/share/applications/$id.desktop" "usr/share/icons/hicolor/scalable/app
 ARCH=$architecture APPIMAGE_EXTRACT_AND_RUN=1 "$work/tool" --no-appstream --runtime-file "$work/runtime" \
   "$work/AppDir" "$folder/superedit-$architecture.AppImage"
 
-flatpak build-init "$work/flatpak" "$id" org.freedesktop.Sdk org.freedesktop.Platform 26.08
+# The program is built already, so the large Sdk is not needed. Flatpak wants a name in its place.
+flatpak build-init "$work/flatpak" "$id" org.freedesktop.Platform org.freedesktop.Platform 26.08
 cp -r "$tree/." "$work/flatpak/files"
 install "$here/flatpak-start" "$work/flatpak/files/bin/superedit-start"
 desktop-file-edit --set-key=Exec --set-value="superedit-start %f" "$work/flatpak/files/share/applications/$id.desktop"

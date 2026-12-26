@@ -63,6 +63,9 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: licences
+      - run: |
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive flathub org.freedesktop.Platform//26.08
       - run: packaging/linux.sh target/release/superedit LICENCES.txt packages
       # Each package has to start and show code in colour.
       - name: Try the AppImage
@@ -73,7 +76,6 @@ jobs:
       - name: Try the Flatpak
         timeout-minutes: 15
         run: |
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user --noninteractive packages/*.flatpak
           xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- \
             python3 ci/picture.py ~/.local/share/flatpak/exports/bin/io.github.andrewbrogoff.superedit flatpak.png
