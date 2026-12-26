@@ -57,11 +57,13 @@ pub struct CargoTests {
     current: Option<Target>,
     bytes: usize,
     cut: bool,
+    filtered: bool,
 }
 
 struct Target {
     group: String,
     documentation: bool,
+    filtered: bool,
     failed: bool,
     in_failure: bool,
     text: String,
@@ -73,11 +75,22 @@ struct Target {
 /// Each target stands on its own. Only [`CargoTests::finish`] can confirm the whole run.
 pub fn read(
     folder: Option<&Path>,
+    input: impl BufRead,
+    show: impl FnMut(&str),
+    completed: impl FnMut(&[TestResult]),
+) -> CargoTests {
+    read_with_filter(folder, false, input, show, completed)
+}
+
+/// Only a selection is allowed to leave some tests out of a target.
+pub fn read_with_filter(
+    folder: Option<&Path>,
+    filtered: bool,
     mut input: impl BufRead,
     mut show: impl FnMut(&str),
     mut completed: impl FnMut(&[TestResult]),
 ) -> CargoTests {
-    let mut tests = CargoTests { folder: folder.map(Path::to_owned), ..Default::default() };
+    let mut tests = CargoTests { filtered, folder: folder.map(Path::to_owned), ..Default::default() };
     while tests.built.is_none() {
         let bytes = match read_line(&mut input, MAX_LINE) {
             Ok(Some(Line::Whole(bytes))) => bytes,
@@ -257,6 +270,7 @@ impl CargoTests {
             self.current = Some(Target {
                 group,
                 documentation: doc.is_some(),
+                filtered: self.filtered,
                 failed: false,
                 in_failure: false,
                 text: String::new(),
@@ -293,6 +307,22 @@ impl CargoTests {
             self.report.results.truncate(start);
             self.report.unchecked.push(target.group);
         }
+    }
+
+    /// A target filter excludes doc tests. Check the exit against the whole workspace before counting the selection.
+    pub(super) fn selected(mut self, exit: Option<i32>, group: &str, names: &[String]) -> Report {
+        self.expected_docs.clear();
+        let mut report = self.finish(exit);
+        let mut wanted: HashSet<_> = names.iter().map(String::as_str).collect();
+        report.results.retain(|result| {
+            if protocol::cargo_group(&result.group) != group {
+                return false;
+            }
+            let requested = wanted.remove(result.name.as_str());
+            report.complete &= requested;
+            requested
+        });
+        report
     }
 
     /// Even if another target aborted, keep each target that gave a complete report.
@@ -405,10 +435,14 @@ impl Target {
             failure_messages(lines, results, failures)?;
             "FAILED"
         };
-        let summary = format!(
-            "test result: {status}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; 0 filtered out; finished in "
-        );
-        let duration = lines.find(|line| !line.is_empty())?.strip_prefix(&summary)?.strip_suffix('s')?;
+        let summary =
+            format!("test result: {status}. {passed} passed; {failed} failed; {ignored} ignored; 0 measured; ");
+        let rest = lines.find(|line| !line.is_empty())?.strip_prefix(&summary)?;
+        let (left_out, time) = rest.split_once(" filtered out; finished in ")?;
+        if !self.filtered && left_out != "0" || !left_out.bytes().all(|b| b.is_ascii_digit()) || left_out.is_empty() {
+            return None;
+        }
+        let duration = time.strip_suffix('s')?;
         let (seconds, fraction) = duration.split_once('.')?;
         seconds.parse::<u64>().ok()?;
         fraction.parse::<u32>().ok()?;

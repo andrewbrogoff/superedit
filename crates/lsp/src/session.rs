@@ -987,7 +987,9 @@ impl Question {
     /// Whether the answer would be wrong as long as the server loads the project. Until then, rust-analyzer does not know the edition of
     /// the code, and rustfmt refuses what is new in it.
     fn waits_for_project(&self, server: Server) -> bool {
-        self.is_rename() || (server == Server::RustAnalyzer && matches!(self.ask, LanguageAsk::Format { .. }))
+        self.is_rename()
+            || (server == Server::RustAnalyzer
+                && matches!(self.ask, LanguageAsk::Format { .. } | LanguageAsk::RustTests))
     }
 
     /// The address of a file that does not exist, in the same folder. See [`Session::prepare`].
@@ -1006,6 +1008,10 @@ impl Question {
         let method = match &self.ask {
             LanguageAsk::Complete => "textDocument/completion",
             LanguageAsk::Definition => "textDocument/definition",
+            LanguageAsk::RustTests => {
+                params["position"] = Value::Null;
+                "experimental/runnables"
+            }
             LanguageAsk::Rename { name } => {
                 params["newName"] = name.as_str().into();
                 "textDocument/rename"

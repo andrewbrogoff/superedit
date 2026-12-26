@@ -13,7 +13,7 @@ use crate::tools::FILE_WATCHER;
 use crate::workspace::Workspace;
 use gpui::{Context, Entity, Window};
 use protocol::{Stamp, TestOutcome, TestRunner, TestScope};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -50,6 +50,7 @@ pub(crate) struct TestRun {
     pub runner: TestRunner,
     /// What was asked for, and its name for the user.
     pub scope: TestScope,
+    pub rust: HashMap<String, Vec<protocol::RustTest>>,
     pub what: String,
     pub started: Instant,
     /// The unsaved files that the user did not want to save for this run.
@@ -82,7 +83,14 @@ impl TestRun {
         if results.count() > 0 {
             parts.push(results.sum());
         } else if results.is_whole() {
-            parts.push("no tests found".into());
+            parts.push(
+                if self.runner == TestRunner::Cargo && self.scope != TestScope::All {
+                    "no tests ran"
+                } else {
+                    "no tests found"
+                }
+                .into(),
+            );
         }
         if results.missing() > 0 {
             parts.push(format!("{} without a result", results.missing()));
@@ -114,6 +122,7 @@ impl TestRun {
         let TestScope::Named { path, name } = test else { return None };
         let had_all_to_run = match &self.scope {
             TestScope::All | TestScope::File(_) => true,
+            TestScope::Cargo { .. } => false,
             TestScope::Named { name: asked, .. } => {
                 name.strip_prefix(asked.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
             }
@@ -142,8 +151,15 @@ impl TestRun {
 
     /// What the user has to know about the result. There is little room, so the most important one comes first.
     pub fn notes(&self) -> Vec<String> {
+        let cargo = (self.runner == TestRunner::Cargo && self.scope != TestScope::All).then(|| {
+            if self.exit == Some(101) && self.results.is_whole() && !self.results.has_failures() {
+                "A test in another package failed. See the output of all the tests.".into()
+            } else {
+                "Tests with the same names in other packages run too. Only the chosen target counts.".into()
+            }
+        });
         if self.command.is_none() {
-            return Vec::new();
+            return cargo.into_iter().collect();
         }
         let outdated = self.outdated.as_ref().map(|why| format!("Out of date: {why}"));
         let left_out = (!self.left_out.is_empty())
@@ -159,7 +175,7 @@ impl TestRun {
             "These are not all results. The output may say why."
         };
         let cut_off = self.is_cut_off.then(|| cut_off.into());
-        [outdated, cut_off, left_out, uncounted].into_iter().flatten().collect()
+        [outdated, cut_off, left_out, uncounted, cargo].into_iter().flatten().collect()
     }
 
     /// Whether a changed file says nothing about the project. `is_over` says whether the tests have ended. It remembers that Cargo has made
@@ -294,6 +310,7 @@ impl Workspace {
             workspace.debugger.tests = Some(TestRun {
                 runner,
                 scope,
+                rust: HashMap::new(),
                 what,
                 started,
                 left_out,
@@ -317,6 +334,13 @@ impl Workspace {
             TestScope::All => "All tests".into(),
             TestScope::File(path) => self.path_inside(path),
             TestScope::Named { name, .. } => name.clone(),
+            TestScope::Cargo { group, names } => {
+                if names.len() == 1 {
+                    names[0].clone()
+                } else {
+                    group.clone()
+                }
+            }
         }
     }
 
@@ -324,6 +348,9 @@ impl Workspace {
     pub(crate) fn look_at_new_tests(&mut self, cx: &mut Context<Self>) {
         if !self.debugger.is_testing {
             return;
+        }
+        if self.debugger.current_tests().is_some_and(|run| run.runner == TestRunner::Cargo && run.rust.is_empty()) {
+            self.match_rust_tests(cx);
         }
         if self.tools.has_stopped(FILE_WATCHER) {
             self.watcher_has_stopped(cx);

@@ -540,6 +540,9 @@ The tests take the place of a debugged program, in the window and in the backend
    tool needs. `ask_about_unsaved` asks what to do with unsaved files, and `start_chosen` in `starting` goes on as with a program: it saves, waits, and sends
    `DebugRequest::RunTests`. If the user leaves some files out, it saves nothing, but still waits for saves that are under way.
    A part of the tests begins at `run_tests`, with the scope from `tests_around` for a sign or the caret, from the menu in Files, or from `chosen_tests` in the panel.
+   For Rust, [`check_rust_tests`](../crates/ui/src/test_signs/rust.rs) asks rust-analyzer for `experimental/runnables` after the save.
+   The language server's [`answer`](../crates/lsp/src/answer.rs) keeps only exact tests in this file. The window selects the ones inside the syntax
+   node and sends their names and target. Stop drops the waiting task. For a whole workspace rust-analyzer is needed only to match signs to results.
 2. The debugger's thread in the backend calls `TestRun::start` in its own [`test_run`](../crates/backend/src/test_run.rs). `find_runner` looks for Cargo or Node in
    the user's `tools.json` and then on `PATH`, and asks `environment` for the Python. The answer is the command, or what is missing.
    `selection` turns the scope into one argument for pytest, such as `./tests/test_prices.py::test_total`, and refuses a path outside the open folder or one that pytest would misread.
@@ -557,6 +560,8 @@ The tests take the place of a debugged program, in the window and in the backend
    its own messages as text and names the programs in JSON. `read` matches these names to the headings above the tests. When the tests of a program agree with its
    summary, they are sent as `Event::Tests`, with a `Found` for just these. `panic_place` uses the package manifest to find the file in the open folder, before shortening the message. `tell_the_end` gives each program that could not be counted a line of its own. `End` comes
    only if every program was counted and the exit code agrees, and `NoRoom` as for pytest.
+   For a selection, `cargo_selection` builds the target and exact filters. Only then may libtest report filtered tests. `selected` checks the whole
+   exit status before keeping the chosen target's results and `test_run` tells how many of the requested names went missing.
 6. Node shares the private folder, results file, limits and reader of pytest. `node_reporter` in [`environment`](../crates/backend/src/environment.rs)
    checks the configured command's version until Stop or a change of folder. If supported, `TestReport` adds
    [`node_tests.cjs`](../crates/backend/src/node_tests.cjs) beside the usual reporter. It follows starts and results in declaration order to put
@@ -570,7 +575,7 @@ The tests take the place of a debugged program, in the window and in the backend
    changed file, during the run and later. If it is neither as it was at the start nor something that the tools write themselves, the result is out of date.
    `look_at_edit` does the same for each edit, except in a file that was left out, and `watcher_has_stopped` if changes are not noticed any more. `TestRun::notes`
    puts what the user has to know in order, with that reason first.
-8. [`test_signs`](../crates/ui/src/test_signs.rs) draws the signs beside the text. In each frame, `likely_tests` finds the tests in view in the tree that colours the text, and
+9. [`test_signs`](../crates/ui/src/test_signs.rs) draws the signs beside the text. In each frame, `likely_tests` finds the tests in view in the tree that colours the text, and
    `TestRun::became` looks each up by its file and name. So no place is stored that an edit could make wrong. `became` knows nothing about a file in `changed`, and calls
    something good only if all of it was asked for and pytest came to its end. `can_be` compares the line that pytest tells, because a file can have several tests of one name.
 

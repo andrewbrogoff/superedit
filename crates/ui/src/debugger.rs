@@ -157,6 +157,7 @@ impl Debugger {
     pub fn tests_doing(&self) -> String {
         let Some(tests) = &self.tests else { return String::new() };
         match &self.state {
+            State::Checking(_) if self.is_testing => "Waiting for rust-analyzer…".into(),
             State::Running if self.is_testing => tests.progress("Running"),
             _ if self.is_testing => self.doing_now().into(),
             _ => tests.how.clone(),

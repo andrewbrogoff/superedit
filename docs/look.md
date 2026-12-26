@@ -69,7 +69,7 @@ From top to bottom:
   A list shows each test with its state, and with pytest and Node its time from 1 ms. Files with a failure come first, and in each
   file its failed tests. Beside a file is how many of its tests ended in which way. The first line, "All tests", shows the command and the whole output beside the list, and each other line only what that test says.
   "Run again" beside "Run all tests" runs what is chosen in the list: a test, a file, or on the first line the same as last time. A test that has got cases since then runs with all of them. After a run of only a part, the first line has the name of that part,
-  which also stands behind the result, here and in the bar. The list then holds only what this run told. For Cargo and Node, only the first line can be run again so far.
+  which also stands behind the result, here and in the bar. The list then holds only what this run told. For Node, only the first line can be run again so far. A Cargo target runs the exact names listed under it.
   Enter or two clicks go to the test in its file. The list fills while the tests run. The chosen line stays the chosen one and keeps its place in view, also if a failure
   comes above it. If the user has scrolled away from it, the list does not go back. Long names lose their start, because they differ at the end, and give way to the counts. In a window that is
   narrower than 700 px, the list shows only names and signs.
@@ -124,8 +124,8 @@ Rules for all of it:
 - A list or a notice can change while a mouse button is down. A click then does nothing, unless what was under the mouse is still in the same place.
 - We draw our icons as lines on a canvas, in the code. There are no image files. A bar with a triangle means "resume" everywhere, so we use it only for that. Starting the debugger is a triangle with a dot, like a breakpoint. Running all tests is a triangle in front of a list, and running a part of them is a triangle alone.
 - Beside the text, each mark has a place of its own: a breakpoint on the line number, where a click sets or removes it, changes since the last commit as a thin bar at the edge of the text, and problems under the code.
-  Between the line number and that bar comes one narrow column. In a Python file with a name that pytest looks for, each test and each class
-  of tests has a triangle there, and a click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
+  Between the line number and that bar comes one narrow column. In Rust, tests and their inline modules have triangles there. In a Python file that pytest looks for, each test and each class
+  of tests has one too. A click runs it. After a run it is a tick, a cross or a line instead, and a click runs it again. The tooltip has the words. For a test with several
   cases, or a class, it is a cross as soon as one has failed, and it is a tick only when all have run that the project's own settings choose, for example with `addopts = -m "not slow"`.
   If a file has several tests of one name, such as in the branches of an `if`, only the one that ran has a result. A click on one that a later one replaces runs nothing and says so. Out of date, it gets fainter. If the file itself has changed, the triangles are back.
   In phase 3, marks that say how well code was checked join them. A file without either has no such column.
@@ -204,7 +204,11 @@ Rules for all of it:
 - What is directly in the open folder says which tool runs the tests: `Cargo.toml` means Cargo, `package.json` means `node --test`, and a Python file, `pyproject.toml`, `pytest.ini`,
   `setup.cfg` or `tox.ini` means pytest. If several of them fit, or none, the user picks one. With unsaved files, the user can save them all, run what is saved, or cancel.
   What is not saved then stays named beside the result. Cargo needs its `Cargo.toml` directly in the open folder, or it would run the tests of a project around it.
-  Only pytest can run a part of the tests so far. The key takes the smallest test around the caret, or else the class, or else the file, and a right click on a file with tests in Files runs that file.
+  With pytest and Cargo the key takes the smallest test around the caret, or else the class or module, or else the file. A right click in Files offers "Run its tests".
+  For Rust, the file itself must be saved. The signs use test attributes such as `#[test]` and `#[tokio::test]`. rust-analyzer supplies the exact names in that file.
+  For a module in another file, open that file. Tests made by a macro can have no sign. Run all tests to include documentation tests.
+  The command keeps `--workspace` so the same features are built. Tests with the same names in other packages can run too. Only the chosen target counts,
+  but failures elsewhere still affect the exit code. A missing test never makes a run pass.
   Until pytest has run, names decide what a test is, as in pytest without settings: files such as `test_prices.py`, `prices_test.py` and `tests.py`, functions that begin with `test`,
   and classes that begin with `Test` or are a `TestCase`. Known limits: settings such as `python_functions` are not read, so pytest may find no test where there is a sign. What a
   project names in `addopts` runs too, also another file. A case whose name has more than 1000 characters cannot be run alone. And pytest misreads a `[` in a path: some versions run the

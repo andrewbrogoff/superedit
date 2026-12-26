@@ -1,4 +1,4 @@
-//! Runs the tests of the project, with the tool that its language has for that: all of them, or with pytest also a part. What the tests
+//! Runs the tests of the project, with the tool that its language has for that: all of them, or a part. What the tests
 //! print is passed on as it comes.
 //!
 //! Pytest and Node give their results to `test_report`. For Cargo `cargo_tests` reads them from the output.
@@ -55,7 +55,7 @@ impl TestRun {
             None
         };
         let ToolCommand { program, args } = tool;
-        let shown = [slice::from_ref(&program), &args].concat().join(" ");
+        let mut shown = [slice::from_ref(&program), &args].concat().join(" ");
         let mut command = Command::new(&program);
         command.args(args).envs(variables).current_dir(folder).stdin(Stdio::null());
         let report = (runner == TestRunner::Pytest || reporter.is_some())
@@ -77,6 +77,11 @@ impl TestRun {
                 .env("CARGO_TERM_VERBOSE", "false")
                 .env("CARGO_TERM_QUIET", "false");
         }
+        if let TestScope::Cargo { group, names } = scope {
+            let selection = cargo_selection(group, names)?;
+            shown += &format!(" {}", selection.join(" "));
+            command.args(selection);
+        }
         if cancelled() {
             return Err(Failure::Stale);
         }
@@ -87,13 +92,15 @@ impl TestRun {
         let stop = Arc::<AtomicBool>::default();
         let has_ended = Arc::<AtomicBool>::default();
         let folder = folder.to_owned();
+        let scope = scope.clone();
         let python = (runner == TestRunner::Pytest).then_some(program);
         let (is_stopped, is_over, send) = (Arc::clone(&stop), Arc::clone(&has_ended), send.clone());
         let thread = thread::spawn(move || {
             let (output_send, output_is_over) = (send.clone(), Arc::clone(&is_over));
+            let all = scope == TestScope::All;
             let reader = thread::spawn(move || {
                 if runner == TestRunner::Cargo {
-                    let tests = read_cargo(&folder, output, &output_send, &output_is_over);
+                    let tests = read_cargo(&folder, output, &output_send, &output_is_over, all);
                     (String::new(), Some(tests))
                 } else {
                     (pass_on(output, &output_send, &output_is_over), None)
@@ -113,7 +120,16 @@ impl TestRun {
                 .unwrap_or_default();
             // The window also ignores late news, but Stop must not report unfinished targets as uncounted.
             if let Some(tests) = tests.filter(|_| exit.is_some()) {
-                tell_the_end(tests.finish(exit), &send);
+                if let TestScope::Cargo { group, names } = scope {
+                    let report = tests.selected(exit, &group, &names);
+                    send_results(&report.results, |event| tell(&send, event));
+                    if report.complete && !report.results.is_empty() && names.len() > report.results.len() {
+                        tell(&send, Event::Tests(vec![TestNews::Found((names.len() - report.results.len()) as u32)]));
+                    }
+                    tell_the_end(report, &send);
+                } else {
+                    tell_the_end(tests.finish(exit), &send);
+                }
             }
             if let Some(python) = python
                 && lacks_pytest(&start)
@@ -152,8 +168,13 @@ fn find_runner(
     scope: &TestScope,
     chosen: &Chosen,
 ) -> Result<(ToolCommand, Variables), Failure> {
-    if runner != TestRunner::Pytest && *scope != TestScope::All {
-        return Err(Failure::Failed("only pytest can run a part of the tests so far".into()));
+    if !matches!(
+        (runner, scope),
+        (_, TestScope::All)
+            | (TestRunner::Pytest, TestScope::Named { .. } | TestScope::File(_))
+            | (TestRunner::Cargo, TestScope::Cargo { .. })
+    ) {
+        return Err(Failure::Failed("the selection does not belong to this test runner".into()));
     }
     let (mut tool, args, variables): (_, &[&str], _) = match runner {
         TestRunner::Cargo => {
@@ -182,11 +203,39 @@ fn find_runner(
     Ok((tool, variables))
 }
 
+/// Cargo accepts globs for targets, and libtest reads options even after a name. Accept only literal names.
+fn cargo_selection(group: &str, names: &[String]) -> Result<Vec<String>, Failure> {
+    let invalid = || Failure::Failed("Cargo needs a target and exact test names. Run all tests instead.".into());
+    let (_, target) = group.split_once(" · ").ok_or_else(invalid)?;
+    let mut args = match target.split_once(' ') {
+        None if target == "lib" => vec!["--lib".into()],
+        Some((kind @ ("test" | "bin" | "example"), name))
+            if !name.is_empty()
+                && !name.starts_with('-')
+                && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-')) =>
+        {
+            vec![format!("--{kind}"), name.into()]
+        }
+        _ => return Err(invalid()),
+    };
+    if names.is_empty()
+        || names
+            .iter()
+            .any(|name| name.is_empty() || name.starts_with(['-', '@']) || name.chars().any(char::is_control))
+    {
+        return Err(invalid());
+    }
+    args.extend(["--".into(), "--exact".into()]);
+    args.extend_from_slice(names);
+    Ok(args)
+}
+
 /// How pytest is told to run only a part of the tests, such as `./tests/test_prices.py::test_total`. `None` stands for all of them.
 fn selection(folder: &Path, scope: &TestScope) -> Result<Option<String>, Failure> {
     let (path, name) = match scope {
         TestScope::All => return is_read_well(folder).map(|()| None),
         TestScope::File(path) => (path, None),
+        TestScope::Cargo { .. } => unreachable!("checked by find_runner"),
         TestScope::Named { path, name } => (path, Some(name)),
     };
     let is_below = |inside: &&Path| inside.components().all(|part| matches!(part, Component::Normal(_)));
@@ -261,24 +310,32 @@ fn read_cargo(
     output: impl Read,
     send: &SyncSender<ToUi>,
     is_over: &AtomicBool,
+    all: bool,
 ) -> cargo_tests::CargoTests {
     let forward = |event| {
         if !is_over.load(SeqCst) {
             tell(send, event);
         }
     };
-    cargo_tests::read(
+    cargo_tests::read_with_filter(
         Some(folder),
+        !all,
         BufReader::new(output),
         |line| forward(Event::Output { text: line.into() }),
         |results| {
-            for cases in results.chunks(cargo_tests::BATCH) {
-                let mut news = vec![TestNews::Found(cases.len() as u32)];
-                news.extend(cases.iter().cloned().map(TestNews::Result));
-                forward(Event::Tests(news));
+            if all {
+                send_results(results, forward);
             }
         },
     )
+}
+
+fn send_results(results: &[TestResult], forward: impl Fn(Event)) {
+    for cases in results.chunks(cargo_tests::BATCH) {
+        let mut news = vec![TestNews::Found(cases.len() as u32)];
+        news.extend(cases.iter().cloned().map(TestNews::Result));
+        forward(Event::Tests(news));
+    }
 }
 
 /// Tells what is only known when Cargo has ended.

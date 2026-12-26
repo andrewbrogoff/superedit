@@ -49,6 +49,7 @@ pub fn read(
     match ask {
         LanguageAsk::Complete => completions(answer, at.point, &find(&at.path)?),
         LanguageAsk::Definition => locations(answer, find),
+        LanguageAsk::RustTests => rust_tests(answer, &find(&at.path)?),
         LanguageAsk::Rename { .. } => rename(answer, find),
         LanguageAsk::Format { .. } => format(answer, &find(&at.path)?),
     }
@@ -135,6 +136,41 @@ fn locations(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> R
         found.push(Location { path: source.path, start, end });
     }
     Ok(Response::Locations(found))
+}
+
+/// Only exact tests belong here. A module, a doc test and a build have no exact libtest name.
+fn rust_tests(answer: Value, source: &Source) -> Result<Response, Refusal> {
+    let mut tests = Vec::new();
+    for item in parse::<Vec<Value>>(answer)?.unwrap_or_default() {
+        let args = &item["args"];
+        let location = &item["location"];
+        if item["kind"] != "cargo"
+            || args["cargoArgs"][0] != "test"
+            || args["cargoArgs"][1] != "--package"
+            || args["executableArgs"][1] != "--exact"
+            || location["targetUri"].as_str().and_then(|uri| to_path(uri, HERE)).as_deref() != Some(&source.path)
+        {
+            continue;
+        }
+        let cargo = &args["cargoArgs"];
+        let string = |value: &Value| {
+            value.as_str().map(str::to_owned).ok_or_else(|| failed("rust-analyzer gave no test name.".into()))
+        };
+        let package = string(&cargo[2])?;
+        let target = match cargo[3].as_str() {
+            Some("--lib") => "lib".into(),
+            Some(kind @ ("--bin" | "--test" | "--example")) => format!("{} {}", &kind[2..], string(&cargo[4])?),
+            _ => continue,
+        };
+        let Some(range) = parse::<message::Range>(location["targetSelectionRange"].clone())? else { continue };
+        let at = range.start.into();
+        let name = string(&args["executableArgs"][0])?;
+        tests.push(protocol::RustTest { group: format!("{package} · {target}"), name, at });
+    }
+    check_points(&source.text, tests.iter().map(|test| test.at))?;
+    tests.sort_by_key(|test| test.at);
+    tests.dedup();
+    Ok(Response::RustTests(tests))
 }
 
 fn rename(answer: Value, find: &dyn Fn(&str) -> Result<Source, Failure>) -> Result<Response, Refusal> {

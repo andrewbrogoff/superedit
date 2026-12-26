@@ -1,8 +1,9 @@
-//! The signs beside the tests of a Python file: a click runs one, and after a run the sign shows by its shape what became of it.
+//! The signs beside the tests of a Rust or Python file: a click runs one, and after a run the sign shows by its shape what became of it.
 //!
-//! Which functions are tests is only known once pytest has looked at them. Until then the names decide, by the rules that pytest has without
-//! any settings. They are looked up in the tree that gives the text its colours, only for the lines in view, and anew for each frame. So a
-//! sign is always at the line of its own test, and there is nothing to move along with an edit. `test_run` knows what became of each.
+//! The syntax tree already used to colour the text gives Python names and Rust attributes. Only pytest or rust-analyzer
+//! can confirm them. `test_run` knows what became of each.
+
+mod rust;
 
 use crate::button::{line_id, sign_button};
 use crate::document::name_of;
@@ -26,7 +27,8 @@ use text::Buffer;
 pub(crate) const SIGN_COLUMNS: usize = 2;
 
 /// What looks like a test or a class of tests.
-struct LikelyTest {
+#[derive(Clone)]
+pub(crate) struct LikelyTest {
     /// As pytest calls it, such as `TestPrices::test_total`.
     name: String,
     /// All of it, with its decorators.
@@ -37,9 +39,12 @@ struct LikelyTest {
     parent: Option<usize>,
 }
 
-/// Whether pytest looks for tests in a file with this name. `tests.py` and names that end in `_tests` are for Django, whose projects have
+/// Rust tests can be in any source file. Python goes by name. `tests.py` and names that end in `_tests` are for Django, whose projects have
 /// them in their settings.
 pub(crate) fn may_have_tests(path: &str) -> bool {
+    if path.ends_with(".rs") {
+        return true;
+    }
     let stem = name_of(Some(path)).strip_suffix(".py");
     stem.is_some_and(|stem| {
         stem.starts_with("test_") || stem == "tests" || stem.ends_with("_test") || stem.ends_with("_tests")
@@ -58,6 +63,15 @@ struct Signed {
 impl Highlighter {
     /// The tests that reach into a part of the text, from top to bottom. A class comes before what is in it.
     fn likely_tests(&self, text: &Buffer, part: Range<usize>) -> Vec<LikelyTest> {
+        if self.language == Language::Rust {
+            let tests = self.rust_tests(text);
+            return tests
+                .iter()
+                .take_while(|test| test.place.start < part.end)
+                .filter(|test| test.place.end > part.start)
+                .cloned()
+                .collect();
+        }
         let mut found: Vec<LikelyTest> = Vec::new();
         let Some(tree) = self.tree.as_ref().filter(|_| self.language == Language::Python) else { return found };
         // The classes around the current place, by their number in `found`.
@@ -145,7 +159,10 @@ impl Editor {
             let end = point(test_signs.end, row.top + *line_height);
             let place = Bounds::from_corners(point(test_signs.start, row.top), end);
             let scope = TestScope::Named { path: path.into(), name: test.name.clone() };
-            let became = run.and_then(|run| run.became(&scope, |line| self.can_be(&test, line)));
+            let became = run.and_then(|run| match run.runner {
+                TestRunner::Cargo => self.rust_result(&test, run),
+                _ => run.became(&scope, |line| self.can_be(&test, line)),
+            });
             Some(Signed { line, test: scope, became, place })
         });
         in_view.collect()
@@ -163,7 +180,23 @@ impl Editor {
             later.iter().any(|other| other.parent == test.parent && other.name == test.name)
         };
         let mut around = self.likely_tests(self.whole_line(line));
-        if around.iter().any(is_replaced) {
+        if path.ends_with(".rs") {
+            let text = start_of(&self.document, self.whole_line(line));
+            if around.len() > 1
+                && let Some(index) = around.iter().rposition(|test| test.place.contains(&self.lead().head))
+            {
+                // Several declarations can share one line. Indentation still belongs to the item on its right.
+                if around[index].place.end <= self.whole_line(line).end {
+                    around.truncate(index + 1);
+                }
+            }
+            if text.trim().starts_with("mod ") && text.trim().ends_with(';') {
+                return Err("Open the Rust module’s file to run its tests.");
+            }
+            if text.trim_start().starts_with("///") || text.trim_start().starts_with("//!") {
+                return Err("Run all tests to include Rust documentation tests.");
+            }
+        } else if around.iter().any(is_replaced) {
             return Err(REPLACED);
         }
         Ok(match around.pop() {
@@ -204,7 +237,10 @@ impl Workspace {
 
     fn run_tests_around(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
         match self.editor().map_or(Err(NO_TEST), |editor| editor.read(cx).tests_around(line)) {
-            Ok(scope) => self.run_tests(TestRunner::Pytest, scope, window, cx),
+            Ok(scope) => {
+                let rust = self.front_path(cx).is_some_and(|path| path.ends_with(".rs"));
+                self.run_tests(if rust { TestRunner::Cargo } else { TestRunner::Pytest }, scope, window, cx);
+            }
             Err(why) => self.tell(why.into(), cx),
         }
     }
@@ -233,7 +269,11 @@ impl Workspace {
             .rounded_sm()
             .when(is_faded, |sign| sign.opacity(FADED))
             .on_click(cx.listener(move |workspace, _, window, cx| {
-                workspace.run_tests_around(line, window, cx);
+                if matches!(&test, TestScope::Named{path,..} if path.ends_with(".rs")) {
+                    workspace.run_tests(TestRunner::Cargo, test.clone(), window, cx);
+                } else {
+                    workspace.run_tests_around(line, window, cx);
+                }
             }))
     }
 }

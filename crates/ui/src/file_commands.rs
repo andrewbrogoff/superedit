@@ -59,7 +59,8 @@ impl Workspace {
                         "New folder" => workspace.ask_name(None, true, window, cx),
                         "Rename" => workspace.rename_entry(window, cx),
                         "Run its tests" => {
-                            workspace.run_tests(TestRunner::Pytest, TestScope::File(target.clone()), window, cx);
+                            let runner = if target.ends_with(".rs") { TestRunner::Cargo } else { TestRunner::Pytest };
+                            workspace.run_tests(runner, TestScope::File(target.clone()), window, cx);
                         }
                         _ => workspace.copy_path(label == "Copy relative path", window, cx),
                     }

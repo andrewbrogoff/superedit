@@ -139,6 +139,10 @@ impl TestResults {
                 let next = self.groups.len();
                 let index = *self.places.entry(result.group.clone()).or_insert(next);
                 if index == next {
+                    let group = protocol::cargo_group(&result.group);
+                    if group != result.group {
+                        self.places.insert(group.into(), index);
+                    }
                     self.groups.push(Group { name: result.group.clone(), ..Group::default() });
                 }
                 self.counts[result.outcome as usize] += 1;

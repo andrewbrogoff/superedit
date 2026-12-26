@@ -481,8 +481,8 @@ fn the_panel_runs_again_what_is_chosen() {
     screen.click(&format!("button:Run again: {}", "test_total[a b]"));
     assert_eq!(asked(&fake, &mut screen), named("test_total[a b]"));
 
-    // The names of Cargo are none that it could be asked for.
-    let fake = Fake::with_files(&[("Cargo.toml", "")]);
+    // Node cannot narrow a run yet.
+    let fake = Fake::with_files(&[("package.json", "")]);
     let mut screen = fake.open(&empty_folder("test-signs"));
     let start = |screen: &mut Screen| {
         fake.say(Event::DebugStarted { pid: Some(7) }, screen);
@@ -494,10 +494,7 @@ fn the_panel_runs_again_what_is_chosen() {
     screen.click("button:Run again: All tests");
     start(&mut screen);
     screen.click("test:right: passed, 12 ms").press(HERE);
-    assert!(
-        fake.debugging().is_empty()
-            && screen.sees("notice:For Cargo and Node, superedit can only run all tests so far.")
-    );
+    assert!(fake.debugging().is_empty() && screen.sees("notice:For Node, superedit can only run all tests so far."));
 }
 
 #[test]
@@ -641,4 +638,139 @@ proptest! {
         let (_, mut screen) = open("test_a.py", &text);
         prop_assert_eq!(signs(&mut screen), expected, "{}", text);
     }
+}
+
+const RUST: &str = "fn helper() {}\nmod tests {\n    #[test]\n    fn one() {}\n    #[tokio::test]\n    async fn two() {}\n}\n#[test]\nfn third() {}\n";
+
+fn rust_cases() -> Response {
+    let case = |name: &str, line, utf16| protocol::RustTest {
+        group: "shop · lib".into(),
+        name: format!("tax::{name}"),
+        at: text::Point { line, utf16 },
+    };
+    Response::RustTests(vec![case("tests::one", 3, 7), case("tests::two", 5, 13), case("third", 8, 3)])
+}
+
+#[test]
+fn rust_uses_exact_names_only_after_saving_and_asking_the_server() {
+    for (key, count) in [("ctrl-home", 3), ("ctrl-home down", 2), ("ctrl-home down down", 1), ("", 1)] {
+        let (fake, mut screen) = open("tax.rs", RUST);
+        assert!(screen.sees("button:Run tests") && screen.sees("button:Run tests::two"));
+        if key.is_empty() {
+            screen.click("button:Run tests::one");
+        } else {
+            screen.press(key).press(HERE);
+        }
+        fake.work(&mut screen);
+        assert!(fake.debugging().is_empty());
+        assert!(screen.sees("why:Waiting for rust-analyzer… · tests::one") || count != 1);
+        assert!(
+            screen.sees("note:Tests with the same names in other packages run too. Only the chosen target counts.")
+        );
+        assert!(matches!(fake.questions().as_slice(), [(_, protocol::LanguageAsk::RustTests)]));
+        fake.answer(Ok(rust_cases()), &mut screen);
+        let names: Vec<String> =
+            ["tax::tests::one", "tax::tests::two", "tax::third"][..count].iter().map(|s| s.to_string()).collect();
+        let run =
+            |names| DebugRequest::RunTests(TestRunner::Cargo, TestScope::Cargo { group: "shop · lib".into(), names });
+        assert_eq!(fake.debugging(), [run(names.clone())]);
+        fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+        fake.answer_debugging(
+            Ok(Response::TestsStarted { command: "cargo test --workspace --lib".into() }),
+            &mut screen,
+        );
+        let results = names
+            .iter()
+            .map(|name| {
+                TestNews::Result(TestResult {
+                    group: "shop · lib prices".into(),
+                    name: name.clone(),
+                    outcome: TestOutcome::Passed,
+                    microseconds: 0,
+                    message: String::new(),
+                    place: None,
+                })
+            })
+            .collect();
+        ends(&fake, &mut screen, results);
+        assert!(screen.sees("tick before tests::one"));
+        assert_eq!(screen.sees("tick before tests"), count >= 2);
+        assert_eq!(screen.sees("tick before third"), count == 3);
+        screen.click("test:tax::tests::one: passed").press(HERE);
+        assert_eq!(fake.debugging(), [run(vec![names[0].clone()])]);
+    }
+}
+
+#[test]
+fn rust_does_not_widen_the_selection_when_a_test_is_missing_or_the_check_stopped() {
+    for stop in [false, true] {
+        let (fake, mut screen) = open("tax.rs", RUST);
+        screen.click("button:Run tests::one");
+        fake.work(&mut screen);
+        if stop {
+            screen.press("ctrl-f2");
+        }
+        fake.answer(Ok(if stop { rust_cases() } else { Response::RustTests(Vec::new()) }), &mut screen);
+        assert!(fake.debugging().is_empty());
+    }
+}
+
+#[test]
+fn the_file_menu_can_ask_for_exact_tests_before_the_tab_is_open() {
+    let fake = Fake::with_files(&[("tax.rs", RUST)]);
+    let mut screen = fake.open(&empty_folder("test-signs"));
+    let place = screen.place("tree:tax.rs").unwrap();
+    screen.cx.simulate_mouse_down(place, MouseButton::Right, Modifiers::none());
+    screen.cx.simulate_mouse_up(place, MouseButton::Right, Modifiers::none());
+    screen.click("command:Run its tests");
+    fake.work(&mut screen);
+    fake.answer(Ok(rust_cases()), &mut screen);
+    assert!(
+        matches!(fake.debugging().as_slice(),[DebugRequest::RunTests(TestRunner::Cargo,TestScope::Cargo{names,..})] if names.len()==3)
+    );
+}
+
+#[test]
+fn rust_does_not_use_unsaved_or_stale_locations() {
+    for save in [false, true] {
+        let (fake, mut screen) = open("tax.rs", RUST);
+        screen.type_text(" ").press(HERE);
+        screen.click(if save { "button:Save all and run" } else { "button:Run saved files" });
+        fake.work(&mut screen);
+        if save {
+            screen.type_text(" ");
+            fake.answer(Ok(rust_cases()), &mut screen);
+        }
+        assert!(fake.debugging().is_empty());
+    }
+}
+
+#[test]
+fn a_rust_test_does_not_take_the_result_of_another_package() {
+    let fake = Fake::with_files(&[("Cargo.toml", ""), ("tax.rs", RUST), ("other.rs", RUST)]);
+    let mut screen = fake.open(&empty_folder("test-signs"));
+    screen.double_click("tree:tax.rs");
+    fake.work(&mut screen);
+    screen.press("shift-f10");
+    fake.work(&mut screen);
+    fake.answer(Ok(rust_cases()), &mut screen);
+    fake.say(Event::DebugStarted { pid: Some(7) }, &mut screen);
+    fake.answer_debugging(Ok(Response::TestsStarted { command: "cargo test".into() }), &mut screen);
+    let other = TestNews::Result(TestResult {
+        group: "other · lib other".into(),
+        name: "tax::tests::one".into(),
+        outcome: TestOutcome::Passed,
+        microseconds: 0,
+        message: String::new(),
+        place: None,
+    });
+    ends(&fake, &mut screen, vec![other]);
+    assert!(screen.sees("button:Run tests::one"));
+    assert!(!screen.sees("tick before tests::one"));
+    screen.double_click("tree:other.rs");
+    fake.work(&mut screen);
+    let Response::RustTests(mut cases) = rust_cases() else { unreachable!() };
+    cases[0].group = "other · lib".into();
+    fake.answer(Ok(Response::RustTests(cases)), &mut screen);
+    assert!(screen.sees("tick before tests::one"));
 }

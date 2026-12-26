@@ -400,6 +400,15 @@ impl Workspace {
         if self.position(&path, cx).is_none() {
             self.add_file(path.clone(), &text, stamp, is_whole, window, cx);
             self.sync_now(cx);
+            if path.ends_with(".rs")
+                && self
+                    .debugger
+                    .tests
+                    .as_ref()
+                    .is_some_and(|run| run.command.is_some() && run.runner == protocol::TestRunner::Cargo)
+            {
+                self.match_rust_tests(cx);
+            }
         }
         if let Some((_, place)) = self.wanted.take_if(|(wanted, _)| *wanted == path) {
             self.open_file(path, place, window, cx);
