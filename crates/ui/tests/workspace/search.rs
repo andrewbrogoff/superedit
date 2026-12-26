@@ -650,6 +650,10 @@ fn the_bar_that_finds_text_searches_the_same_in_all_files() {
     screen.press("escape ctrl-f ctrl-a backspace").wait(250).press("ctrl-shift-f");
     assert!(screen.sees("Find:") && screen.sees("Search:n") && screen.sees("found:a.rs:1:one:fn one() {}"));
     assert_eq!((asked(&fake, &mut screen).len(), ended(&fake, &mut screen)), (count, ends));
+    // Its button does the same as the key.
+    screen.press("escape ctrl-f").click("button:In all files");
+    assert!(screen.sees("Find:") && screen.sees("Search:n") && screen.sees("found:a.rs:1:one:fn one() {}"));
+    assert_eq!((asked(&fake, &mut screen).len(), ended(&fake, &mut screen)), (count, ends));
 }
 
 /// The backend takes a path with `/` at its start letter for letter, if it is there. Its tests say what is found.

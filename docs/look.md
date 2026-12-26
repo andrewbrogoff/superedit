@@ -343,13 +343,13 @@ Rules for all of it:
 - Ctrl+Shift+F opens the **Search** panel below the text, with the selection or the word at the caret in its field, and searches all files of the folder.
   With the keyboard on a folder in the tree, it searches only in that folder: "Only in" gets its path with `/` at both ends, such as `/app/[id]/`.
   The button "In all files" of the bar does the same with the text and the switches of the bar, because some input methods keep the key,
-  and so does the key while the keyboard is in the bar, if something is typed there. Alt+3 and the icon show the panel as it was, and take the word at the caret only into an empty field.
+  and so does the key while the keyboard is in the bar. An empty bar brings nothing along, by the button or by the key. Alt+3 and the icon show the panel as it was, and take the word at the caret only into an empty field.
 - It searches a quarter of a second after the last letter, and at once on Enter or when a switch is turned. The switches and their keys are those of the bar.
   The second field, "Only in", takes names and paths with commas between them: `*.rs` is every file with that ending, `crates/ui` that folder from the open one on,
   `ui` every folder or file of that name, and `!target` leaves a folder out wherever it is typed. `*.{ts,tsx}` is both endings, `./src` is `src` in the open folder,
   and a `\` counts as `/`. What starts with `/` and is there is meant letter for letter, so `/app/[id]/` is that folder and no pattern.
   A path with a comma in a name can only stand alone. As with `rg -g`, a `*` in the last part names files only: `*.rs` does not search a folder `lit.rs`,
-  and `*.rs/` means such folders alone. What is wrong with a field is said under it, also that it names a link to a folder, behind which nothing is searched.
+  and `*.rs/` means such folders alone. That is for what is searched: `!build-*` leaves out such folders with all that is in them. What is wrong with a field is said under it, also that it names a link to a folder, behind which nothing is searched.
 - The list has a row for each file and below it one for each line, with the number of the line and the first match marked. Files come in the order of their names,
   folder by folder, so new rows only come at the end and the chosen row stays where it is. A line shows at most 250 characters around the match,
   and in a narrow window it starts shortly before the match. Down goes from a field to the first line of the list and Up at its top goes back. Enter or a click opens the file
@@ -364,6 +364,8 @@ Rules for all of it:
   with a button "Search again". In a narrow window the words of the head are cut short, and the button stays in sight.
   Known limits: there is no replacing in all files, and no key that goes from the text to the next found line. "Only in" still walks the whole folder.
   A document whose file is gone or ignored is not searched, and a change by another program to a file of the list is not noticed in a folder that cannot be watched.
+  A pattern without `/` at its start, such as `link/lib.rs`, finds nothing behind a link to a folder and does not say why. And with `src/*.rs`,
+  a folder beside `src` that cannot be read is counted too.
 - A panel key shows the panel and moves the focus there. If the focus is there already, it hides the panel and goes back to the editor.
   Escape goes back without hiding it. If there is no document and no panel, the workspace itself has the focus.
 - Ctrl twice: the second press is held, and then each Up or Down adds a caret. It ends when Ctrl is let go or the editor loses the focus.

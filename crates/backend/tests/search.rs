@@ -137,6 +137,9 @@ fn only_in_names_the_files_and_folders_to_search() {
         ("*.rs", &[names[0], names[2], names[6], names[7]]),
         ("*.rs/", &[names[5]]),
         ("lit.*", &[]),
+        // What is left out goes with all that is in it.
+        ("!lit.*", &[names[0], names[1], names[2], names[3], names[4], names[6], names[7]]),
+        ("!crates/*", &names[3..]),
         ("crates/ui", &[names[1], names[2]]),
         // As it is typed on Windows, and as a shell completes it.
         (r"crates\ui", &[names[1], names[2]]),
@@ -332,6 +335,9 @@ fn a_folder_that_is_not_read_counts_only_where_files_are_wanted() {
         ("/long/deep/", 1),
         ("/src2", 0),
         ("!other", 2),
+        ("!src/*", 2),
+        // Only what is in the folder fits this pattern, and that is all there could be.
+        ("!shut/", 1),
         ("!other, !src/shut, !long", 0),
         ("/src/, !/src/shut", 0),
         // Such a file can be anywhere.

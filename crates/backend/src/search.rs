@@ -217,7 +217,8 @@ impl Only {
     /// Whether files below this folder would be searched. A pattern such as `*.rs` can fit a file anywhere.
     fn may_take_below(&self, folder: &Path) -> bool {
         let is_near = |place: &String| folder.starts_with(place) || Path::new(place).starts_with(folder);
-        let is_left_out = self.patterns.matched(folder, true).is_ignore();
+        // Every pattern with `!` leaves out what is in a folder too, and `!target/` only that. So a name in the folder is asked.
+        let is_left_out = self.patterns.matched(folder.join("_"), true).is_ignore();
         !is_left_out && self.places.as_ref().is_none_or(|places| places.iter().any(is_near))
     }
 }
@@ -225,7 +226,8 @@ impl Only {
 /// Reads "Only in" as the `ignore` crate reads the patterns of a command line: those with `!` leave paths out, and if there are
 /// others, only what fits one of them is searched. A typed `\` is a `/`, and a name also stands for all that is in a folder of that
 /// name: `src` and `src/` are folders. But as with `rg -g '*.rs'`, a `*` in the last part names files and no folder `lit.rs`, unless
-/// a `/` ends the pattern, which then names folders only.
+/// a `/` ends the pattern, which then names folders only. That is so for what is searched: `!build-*` leaves out such folders with
+/// all that is in them.
 ///
 /// What starts with `/` and is there below the folder is meant letter for letter. The tree gives such a path, and a folder can be
 /// named `[id]`, `{x}`, `!top` or `a, b`.
@@ -250,7 +252,7 @@ fn only_in(folder: &str, only: &str) -> Result<Only, Failure> {
         let typed = typed.strip_prefix("./").map_or(typed.into(), |rest| format!("/{rest}"));
         let is_literal = is_there(&typed);
         let typed = typed.replace(if is_literal { MAIN_SEPARATOR } else { '\\' }, "/");
-        let names_files = !is_literal && typed.rsplit('/').next().is_some_and(|last| last.contains('*'));
+        let names_files = !is_literal && !leaves_out && typed.rsplit('/').next().is_some_and(|last| last.contains('*'));
         let path = typed.trim_end_matches('/');
         if path.is_empty() {
             continue;

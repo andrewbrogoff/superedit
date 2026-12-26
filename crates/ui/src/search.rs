@@ -184,6 +184,8 @@ impl Workspace {
         }
         self.clear_place_below(window, cx);
         self.search_panel.is_shown = true;
+        // An empty find bar brings nothing along, by its button or by the key.
+        let query = query.filter(|query| !query.text.is_empty());
         let is_new = query.as_ref().is_some_and(|query| *query != self.search_panel.query) || only.is_some();
         if let Some(query) = query {
             self.search_panel.query = query;
