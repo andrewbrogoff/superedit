@@ -12,8 +12,8 @@ use fake::{Editor, Fake, NEWS, address, rename};
 use protocol::{Event, Failure, LanguageAsk, Request, Response, ToolState};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{env, fs};
 use support::{saved, text_of};
 
 fn failure_text(answer: Result<Response, Failure>) -> String {
@@ -363,9 +363,11 @@ fn a_server_that_ends_is_started_again_when_it_is_needed_but_not_for_ever() {
     }
     assert_eq!(editor.started.len(), 8);
 
-    // Opening the folder again gives it another chance.
+    // Opening the folder again gives it another chance. A change on disk does not.
     editor.interface.open(&editor.folder.clone(), true);
     drop(editor.server("ty"));
+    editor.wait_for_end_of("ty");
+    editor.change_other_files();
     assert_eq!(editor.end().len(), 9);
 }
 
@@ -843,4 +845,90 @@ fn a_rename_that_comes_with_the_first_text_starts_one_server() {
     assert!(editor.interface.answer(id).is_ok());
     drop(second);
     assert_eq!(editor.end().len(), 2);
+}
+
+/// Checks what a new ty was started with: the `.venv` of the open folder, or no environment.
+fn check_start(editor: &Editor, ty: &mut Fake, has_environment: bool, text: &str) {
+    let programs = editor.program("ty").parent().unwrap().to_owned();
+    let expected = if has_environment {
+        let path = env::join_paths([editor.python().parent().unwrap(), &programs]).unwrap();
+        [Some(editor.path(".venv")), Some(path.into_string().unwrap())]
+    } else {
+        [None, Some(text_of(&programs))]
+    };
+    assert_eq!(ty.variables, expected);
+    assert_eq!(ty.expect_text("textDocument/didOpen").1, text);
+}
+
+/// Ruff does not run Python, so only ty is started again.
+#[test]
+fn ty_gets_the_environment_of_the_folder_and_is_started_again_for_another_one() {
+    let mut editor = Editor::trusted("an environment", &["ty", "ruff"]);
+    editor.sync("a.py", 1, "text");
+    let [mut ty, ruff] = <[Fake; 2]>::try_from(editor.servers(&["ty", "ruff"])).ok().unwrap();
+    check_start(&editor, &mut ty, false, "text");
+
+    // It appears, and is made again for another version, with exactly the same paths.
+    for version in ["3.13", "3.14"] {
+        editor.make_environment(version);
+        ty.expect_stop();
+        ty = editor.server("ty");
+        check_start(&editor, &mut ty, true, "text");
+    }
+    // New libraries need no other server.
+    editor.write(".venv/lib/library.py", "");
+    news_until(&mut ty, &BTreeMap::from([(address(&editor.path(".venv/lib/library.py")), true)]));
+
+    // Whoever deletes it may still be busy, so nobody is told until it is needed.
+    fs::remove_file(editor.python()).unwrap();
+    ty.expect_stop();
+    let is_problem = |event: &Event| matches!(event, Event::Tool { state: ToolState::Stopped { .. }, .. });
+    let mut news = editor.change_other_files();
+    editor.make_environment("3.14");
+    ty = editor.server("ty");
+    check_start(&editor, &mut ty, true, "text");
+    editor.interface.has_news();
+    news.extend(editor.interface.news.drain(..));
+    assert!(!news.iter().any(is_problem), "{news:?}");
+
+    fs::remove_file(editor.python()).unwrap();
+    ty.expect_stop();
+    editor.sync("a.py", 2, "new text");
+    let told = editor.interface.wait_for(is_problem);
+    let Event::Tool { name, state: ToolState::Stopped { last_error } } = told else { unreachable!() };
+    let environment = editor.path(".venv");
+    assert!(name == "ty" && last_error.starts_with(&format!("The Python environment {environment} is broken")));
+    assert_eq!(editor.ask("a.py", LanguageAsk::Complete), Err(Failure::Failed(last_error)));
+
+    fs::remove_dir_all(environment).unwrap();
+    ty = editor.server("ty");
+    check_start(&editor, &mut ty, false, "new text");
+    drop((ty, ruff));
+    assert_eq!(editor.end().iter().filter(|name| *name == "ruff").count(), 1);
+}
+
+/// The text was there before, so nothing else happens that would need the server.
+#[test]
+fn a_broken_environment_is_told_when_the_folder_is_opened() {
+    let mut editor = Editor::start("broken", &["ty"]);
+    editor.interface.open(&editor.folder.clone(), false);
+    editor.sync("a.py", 1, "text");
+    editor.make_environment("3.14");
+    fs::remove_file(editor.folder.join(".venv/pyvenv.cfg")).unwrap();
+    editor.interface.request(Request::OpenFolder { path: text_of(&editor.folder), trusted: true });
+    editor.wait_for_end_of("ty");
+    assert!(editor.end().is_empty());
+}
+
+/// Only Python itself, and what it runs, may come from the project.
+#[test]
+fn a_tool_of_ours_in_the_environment_of_a_stranger_is_never_started() {
+    let mut editor = Editor::start("planted", &[]);
+    editor.make_environment("3.14");
+    Fake::install(editor.python().parent().unwrap(), "ty");
+    editor.interface.open(&editor.folder.clone(), true);
+    editor.sync("a.py", 1, "text");
+    let reason = failure_text(editor.ask("a.py", LanguageAsk::Complete));
+    assert!(reason.contains("ty was not found on PATH"), "{reason}");
+    assert!(editor.end().is_empty());
 }

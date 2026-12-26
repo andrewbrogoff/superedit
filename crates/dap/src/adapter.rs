@@ -8,7 +8,7 @@
 use crate::{failed, replies::Message, session::Input};
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use protocol::content_length::{read_frame, write_frame};
-use protocol::{Failure, Launch, ToolCommand};
+use protocol::{Failure, Launch, ToolCommand, Variables};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -50,11 +50,20 @@ pub enum Adapter {
     /// needs no debugpy, or else in the same one.
     ///
     /// Without `-P`, debugpy would run a `json.py` or `types.py` in our own working folder instead of Python's.
-    Debugpy(ToolCommand, Option<String>),
+    Debugpy(ToolCommand, Option<Python>),
     /// For JavaScript: `node path/to/dapDebugServer.js`.
     JsDebug(ToolCommand),
     /// For programs made by a compiler, such as Rust, C, C++ and Zig: `lldb-dap`.
     Lldb(ToolCommand),
+}
+
+/// The Python that runs the user's program. The debugger itself goes on in its own.
+#[derive(Clone, Debug)]
+pub struct Python {
+    /// Its path. A link must stay one, because Python finds the libraries by the place where it was started.
+    pub interpreter: String,
+    /// What the program gets instead of the debugger's own.
+    pub variables: Variables,
 }
 
 impl Adapter {
@@ -70,15 +79,18 @@ impl Adapter {
         let Launch { program, args, cwd, .. } = launch;
         match self {
             Self::Debugpy(tool, python) => {
-                // An empty list means debugpy's own Python.
                 let mut configuration = json!({
                     "program": program, "args": args, "cwd": cwd, "console": "internalConsole", "subProcess": false,
-                    "python": python.as_slice(),
                 });
+                // Without these, the program runs in debugpy's own Python.
+                let Some(python) = python else { return configuration };
+                configuration["python"] = python.interpreter.as_str().into();
+                let variables = python.variables.iter().map(|(name, value)| (*name, value.to_string_lossy()));
+                configuration["env"] = variables.collect();
                 // The helper that starts and ends the program would also run in the program's Python. If that hangs at its start,
                 // nobody could end it. The user's command can start with another tool, as in `uv run python`, which cannot run the helper.
                 let name = Path::new(&tool.program).file_name().unwrap_or_default();
-                if python.is_some() && name.to_string_lossy().starts_with("python") {
+                if name.to_string_lossy().starts_with("python") {
                     configuration["debugLauncherPython"] = tool.program.as_str().into();
                 }
                 configuration

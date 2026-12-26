@@ -13,6 +13,7 @@
 //! - one writes all answers and news to the interface.
 
 mod debug;
+mod environment;
 mod files;
 mod git;
 mod language;

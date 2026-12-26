@@ -376,7 +376,7 @@ fn what_cannot_be_started_says_why() {
     let folder = Folder::with(&[]);
     let start = |name: &str, root: &str| {
         let command = ToolCommand { program: folder.path("missing-program"), args: vec![] };
-        Client::start(name, &command, root.as_ref(), sync_channel(1).0).err()
+        Client::start(name, &command, root.as_ref(), &vec![], sync_channel(1).0).err()
     };
     let root = folder.root().to_str().unwrap();
     let unknown = start("emacs", root);

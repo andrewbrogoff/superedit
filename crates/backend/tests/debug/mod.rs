@@ -246,23 +246,27 @@ fn real_js_debug() -> serde_json::Value {
 
 const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
 
-/// Python itself says which environment it runs in. None of these has debugpy.
+/// Says which environment it runs in, and so does another Python that it starts by name.
+const WHERE: &str = r#"
+import os, subprocess, sys
+print(sys.prefix, flush=True)
+if len(sys.argv) == 1:
+    print(os.environ.get("VIRTUAL_ENV"), flush=True)
+    subprocess.run(f'python "{__file__}" again', shell=True)
+"#;
+
+/// None of these environments has debugpy.
 pub fn python_environments() {
-    let (child, mut interface, project) = start_backend("environments", &json!({}), None);
+    let (child, mut interface, project) = start_backend("python environments", &json!({}), None);
     let make = |folder: &Path| {
         fs::create_dir_all(folder).unwrap();
-        fs::write(folder.join("where.py"), "import sys\nprint(sys.prefix)\n").unwrap();
+        fs::write(folder.join("where.py"), WHERE).unwrap();
         let mut python = Command::new(PYTHON);
         let status = python.args(["-m", "venv", "--without-pip", ".venv"]).current_dir(folder).status().unwrap();
         assert!(status.success());
     };
-    let deep = project.join("package/deep");
-    let own = project.join("tool");
-    make(&project);
-    make(&own);
-    fs::create_dir_all(&deep).unwrap();
-    fs::copy(project.join("where.py"), deep.join("where.py")).unwrap();
-    let nearest = |interface: &mut Interface, folder: &Path| {
+    // Returns the environment of the program, the one it was told, and the one of the Python that it starts.
+    let run = |interface: &mut Interface, folder: &Path| {
         assert_eq!(interface.ask(launch(&text_of(&folder.join("where.py")))), Ok(Response::Done));
         let mut output = String::new();
         interface.wait_for(|event| {
@@ -271,30 +275,35 @@ pub fn python_environments() {
             }
             is_end(event)
         });
-        fs::canonicalize(output.trim_end()).unwrap()
+        output.lines().map(|line| fs::canonicalize(line).unwrap_or_default()).collect::<Vec<_>>()
     };
-    let environment = |folder: &Path| fs::canonicalize(folder.join(".venv")).unwrap();
-    assert_eq!(nearest(&mut interface, &project), environment(&project));
-    assert_eq!(nearest(&mut interface, &deep), environment(&project));
-    assert_eq!(nearest(&mut interface, &own), environment(&own));
-    // Nothing above the open folder counts.
-    interface.open(&deep, true);
-    assert_ne!(nearest(&mut interface, &deep), environment(&project));
+    let environment = |folder: &Path| vec![fs::canonicalize(folder.join(".venv")).unwrap(); 3];
+
+    let part = project.join("part");
+    let elsewhere = project.with_file_name("elsewhere");
+    make(&part);
+    make(&elsewhere);
+    // The program runs in the debugger's own Python, because only the open folder counts.
+    assert_eq!(run(&mut interface, &part)[1], Path::new(""));
+    make(&project);
+    assert_eq!(run(&mut interface, &project), environment(&project));
+    assert_eq!(run(&mut interface, &part), environment(&project));
 
     // As after an update that took the old Python away. The first is what remains on Windows.
-    interface.open(&project, true);
-    let broken = own.join(".venv");
+    let broken = project.join(".venv");
     let python = broken.join(if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" });
     let refuses = |interface: &mut Interface| {
-        let answer = interface.ask(launch(&text_of(&own.join("where.py"))));
+        let answer = interface.ask(launch(&text_of(&project.join("where.py"))));
         let Err(Failure::Failed(reason)) = &answer else { panic!("{answer:?}") };
-        assert!(reason.starts_with(&format!("The environment {} has lost its Python", text_of(&broken))), "{reason}");
+        assert!(reason.starts_with(&format!("The Python environment {} is broken", text_of(&broken))), "{reason}");
     };
     let settings = fs::read_to_string(broken.join("pyvenv.cfg")).unwrap();
-    fs::write(broken.join("pyvenv.cfg"), format!("home = {}\n", text_of(&project.join("gone")))).unwrap();
-    refuses(&mut interface);
+    for wrong in [&*format!("home = {}\n", text_of(&project.join("gone"))), "version = 3.14\n"] {
+        fs::write(broken.join("pyvenv.cfg"), wrong).unwrap();
+        refuses(&mut interface);
+    }
     fs::write(broken.join("pyvenv.cfg"), settings).unwrap();
-    assert_eq!(nearest(&mut interface, &own), environment(&own));
+    assert_eq!(run(&mut interface, &project), environment(&project));
     fs::remove_file(&python).unwrap();
     refuses(&mut interface);
     #[cfg(unix)]
@@ -305,7 +314,7 @@ pub fn python_environments() {
         fs::set_permissions(&python, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let hangs = python.with_added_extension("hangs");
         fs::write(&hangs, "").unwrap();
-        let id = interface.request(launch(&text_of(&own.join("where.py"))));
+        let id = interface.request(launch(&text_of(&project.join("where.py"))));
         let wait_until = |is_so: &dyn Fn() -> bool| {
             let end = Instant::now() + PATIENCE;
             while !is_so() {
@@ -327,20 +336,27 @@ pub fn python_environments() {
         fs::remove_file(&broken).unwrap();
         // This is not an environment.
         fs::write(&broken, "").unwrap();
-        assert_eq!(nearest(&mut interface, &own), environment(&project));
+        assert_eq!(run(&mut interface, &project)[1], Path::new(""));
+        fs::remove_file(&broken).unwrap();
+        // The name of this folder would be two on PATH.
+        let two = project.with_file_name("one:two");
+        fs::create_dir(&two).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join(".venv"), two.join(".venv")).unwrap();
+        interface.open(&two, true);
+        let answer = interface.ask(launch("a.py"));
+        assert!(matches!(&answer, Err(Failure::Failed(reason)) if reason.contains("cannot be on PATH")), "{answer:?}");
     }
     end(child, interface);
 
-    // The environment in which the user started superedit comes first.
+    // The environment in which the user started superedit comes first, also if the folder has a good one.
+    make(&project);
     let home = Home(project.parent().unwrap().into());
     // This user starts debugpy through another program.
     #[cfg(unix)]
     home.set_tools(&json!({ PYTHON: ["env", "-u", "NOTHING", PYTHON, "-P", "-m", "debugpy.adapter"] }));
-    let (child, mut interface) = start(home.command().env("VIRTUAL_ENV", project.join(".venv")));
-    interface.open(&deep, true);
-    assert_eq!(nearest(&mut interface, &deep), environment(&project));
-    make(&deep);
-    assert_eq!(nearest(&mut interface, &deep), environment(&project));
+    let (child, mut interface) = start(home.command().env("VIRTUAL_ENV", elsewhere.join(".venv")));
+    interface.open(&project, true);
+    assert_eq!(run(&mut interface, &project), environment(&elsewhere));
     end(child, interface);
 }
 
