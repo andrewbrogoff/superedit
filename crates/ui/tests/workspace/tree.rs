@@ -821,7 +821,10 @@ fn new_rules_are_read_for_the_folders_below_them() {
         fake.say(protocol::Event::FileChanged { path: path(file), stamp: None }, &mut screen);
         fake.take_messages();
         let asked = |message: &ToBackend| match message {
-            ToBackend::Request { body: Request::Ignored { path }, .. } => Some(PathBuf::from(path)),
+            ToBackend::Request { body: Request::Ignored { root, path }, .. } => {
+                assert_eq!(root, crate::fake::path("").trim_end_matches('/'));
+                Some(PathBuf::from(path))
+            }
             _ => None,
         };
         let asked: Vec<_> = fake.state().received.iter().filter_map(asked).collect();

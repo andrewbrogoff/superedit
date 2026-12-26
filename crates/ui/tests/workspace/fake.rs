@@ -55,6 +55,8 @@ pub struct State {
     pub ignored: BTreeSet<String>,
     /// Refuses to move anything to the trash for this reason.
     pub trash_failure: Option<Failure>,
+    /// Refuses to say what is at a path.
+    pub identity_failure: Option<Failure>,
     /// What each file held when the interface was last told its text.
     pub told: BTreeMap<String, String>,
     /// The path and the text of each file that a save replaced.
@@ -281,16 +283,14 @@ impl Fake {
                 state.moved = Some(to.clone());
                 (to, Ok(Response::Done))
             }
-            Request::Trash { path } => {
-                let result = state.trash(&path);
+            Request::Trash { path, identity } => {
+                let is_same = state.identity(&path) == Ok(Response::Identity(Some(identity)));
+                let result = if is_same { state.trash(&path) } else { Err(Failure::Failed("it was replaced".into())) };
                 (path, result)
             }
-            Request::Identity { path } if state.inside(&path).is_empty() => {
-                (path, Err(Failure::Failed("no such file".into())))
-            }
             Request::Identity { path } => {
-                let identity = if Some(&path) == state.moved.as_ref() { "original" } else { "other" };
-                (path, Ok(Response::Identity(identity.into())))
+                let identity = state.identity(&path);
+                (path, identity)
             }
             Request::Create { path, .. } | Request::Move { to: path, .. } => (path, Err(Failure::Conflict)),
             Request::ReadDir { path } => (path.clone(), list(&state.disk, &path)),
@@ -586,6 +586,19 @@ impl State {
     /// The files at this path and below it.
     fn inside(&self, path: &str) -> Vec<String> {
         self.disk.keys().filter(|file| Path::new(file).starts_with(path)).cloned().collect()
+    }
+
+    /// Enough to tell a file from a folder that took its place.
+    fn identity(&self, path: &str) -> Result<Response, Failure> {
+        if let Some(failure) = &self.identity_failure {
+            return Err(failure.clone());
+        }
+        let identity = match self.disk.contains_key(path) {
+            _ if self.moved.as_deref() == Some(path) => Some("original"),
+            true => Some("file"),
+            false => (!self.inside(path).is_empty()).then_some("folder"),
+        };
+        Ok(Response::Identity(identity.map(String::from)))
     }
 
     fn trash(&mut self, path: &str) -> Result<Response, Failure> {

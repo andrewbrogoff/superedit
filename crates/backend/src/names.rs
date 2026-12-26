@@ -1,7 +1,7 @@
-//! Names in the file tree, and the way to the trash. Even in an untrusted project these operations run no tools and ask the system for an
-//! unused name.
+//! Names in the file tree. Even in an untrusted project these operations run no tools and ask the system for an unused name.
 
-use crate::files::failed;
+use crate::files::{exact, failed};
+use crate::trash::move_to_trash;
 use protocol::{Failure, Request, Response};
 use std::ffi::OsStr;
 use std::io;
@@ -9,7 +9,7 @@ use std::path::Path;
 
 pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)) -> Result<Response, Failure> {
     let root = root.ok_or_else(|| Failure::Failed("Open a folder first".into()))?;
-    let place = |path: &str, create| Place::new(root, Path::new(path), create).map_err(|error| failed(path, error));
+    let place = |path: &str, create| Place::new(root, exact(path)?, create).map_err(|error| failed(path, error));
     match request {
         Request::Create { path, folder } => place(&path, true)?.create(folder).map_err(|error| failed(&path, error))?,
         Request::Move { from, to, open } => {
@@ -45,31 +45,19 @@ pub fn change(root: Option<&Path>, request: Request, moving: impl FnOnce(String)
             moving(old.identity().map_err(|error| failed(&from, error))?);
             old.rename(&new).map_err(|error| failed(&to, error))?;
         }
-        Request::Trash { path } => {
-            place(&path, false)?;
-            move_to_trash(&path)?;
+        Request::Trash { path, identity } => {
+            move_to_trash(&place(&path, false)?, Path::new(&path), &identity).map_err(|error| failed(&path, error))?;
         }
         Request::Identity { path } => {
-            return place(&path, false)?.identity().map(Response::Identity).map_err(|error| failed(&path, error));
+            return match place(&path, false)?.identity() {
+                Ok(identity) => Ok(Response::Identity(Some(identity))),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Response::Identity(None)),
+                Err(error) => Err(failed(&path, error)),
+            };
         }
         _ => unreachable!(),
     }
     Ok(Response::Done)
-}
-
-/// If there is no trash for this disk, it stays where it is.
-fn move_to_trash(path: &str) -> Result<(), Failure> {
-    #[allow(unused_mut, reason = "only a Mac has a choice")]
-    let mut trash = trash::TrashContext::new();
-    // The other way asks the Finder, which needs a permission of the user.
-    #[cfg(target_os = "macos")]
-    trash::macos::TrashContextExtMacos::set_delete_method(&mut trash, trash::macos::DeleteMethod::NsFileManager);
-    trash.delete(path).map_err(|error| match error {
-        #[cfg(not(any(windows, target_os = "macos")))]
-        trash::Error::FileSystem { path, source } => failed(&path.to_string_lossy(), source),
-        trash::Error::Os { description, .. } | trash::Error::Unknown { description } => Failure::Failed(description),
-        error => Failure::Failed(error.to_string()),
-    })
 }
 
 /// The system would only say that something was not found.
@@ -82,9 +70,9 @@ use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 
 /// Keep the folder open. A link put in its place cannot redirect the final call.
 #[cfg(unix)]
-struct Place {
-    parent: std::os::fd::OwnedFd,
-    name: std::ffi::OsString,
+pub struct Place {
+    pub parent: std::os::fd::OwnedFd,
+    pub name: std::ffi::OsString,
 }
 
 #[cfg(unix)]
@@ -136,12 +124,18 @@ impl Place {
         fs::statat(&self.parent, &self.name, AtFlags::SYMLINK_NOFOLLOW)
     }
 
-    fn identity(&self) -> io::Result<String> {
+    /// Some disks give the number of a deleted file to the next one, so the time it was made counts too.
+    pub fn identity(&self) -> io::Result<String> {
         let info = self.stat()?;
-        Ok(format!("{}:{}", info.st_dev, info.st_ino))
+        #[cfg(target_os = "macos")]
+        let made = (info.st_birthtime, info.st_birthtime_nsec);
+        #[cfg(not(target_os = "macos"))]
+        let made = fs::statx(&self.parent, &self.name, AtFlags::SYMLINK_NOFOLLOW, fs::StatxFlags::BTIME)
+            .map(|info| (info.stx_btime.tv_sec, info.stx_btime.tv_nsec))?;
+        Ok(format!("{}:{}:{made:?}", info.st_dev, info.st_ino))
     }
 
-    fn rename(&self, new: &Self) -> io::Result<()> {
+    pub fn rename(&self, new: &Self) -> io::Result<()> {
         use rustix::io::Errno;
         match fs::renameat_with(&self.parent, &self.name, &new.parent, &new.name, RenameFlags::NOREPLACE) {
             Ok(()) => Ok(()),
@@ -221,7 +215,7 @@ impl Place {
 use winsafe::{HFILE, co, guard::CloseHandleGuard};
 
 #[cfg(windows)]
-struct Place {
+pub struct Place {
     path: String,
     // Without sharing deletion, another program cannot swap in a junction after the check.
     _parents: Vec<CloseHandleGuard<HFILE>>,
@@ -281,7 +275,8 @@ impl Place {
         Ok(path.symlink_metadata()?.is_symlink() && path.read_link()?.is_relative())
     }
 
-    fn identity(&self) -> io::Result<String> {
+    pub fn identity(&self) -> io::Result<String> {
+        Path::new(&self.path).symlink_metadata()?; // Its error says whether there is nothing. The one below does not.
         let info = Self::open(&self.path)?.GetFileInformationByHandle().map_err(io::Error::other)?;
         Ok(format!("{}:{}", info.dwVolumeSerialNumber, info.nFileIndex()))
     }

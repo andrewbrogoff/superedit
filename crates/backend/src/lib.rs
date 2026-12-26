@@ -7,8 +7,8 @@
 //! other threads, and each is free to be slow:
 //!
 //! - one reads files and folders (`files.rs`);
-//! - one saves files, so that a save waits for nothing but earlier saves (`save.rs`);
-//! - one moves something to the trash and then ends (`names.rs`), because a trash on another disk gets a copy;
+//! - one saves files (`save.rs`) and moves things to the trash (`trash.rs`), each after the ones before it. To the trash, a file that
+//!   was just saved is another one. Neither takes long: a save waits for nothing else, and nothing is copied to a trash;
 //! - one watches the open folder (`watch.rs`), and one finds all files in it (`walk.rs`);
 //! - one reads the rules of Git for the colours of the tree, also in `walk.rs`;
 //! - one serves each language server (`language.rs`), one Git (`git.rs`) and one the debugger and the tests
@@ -32,6 +32,7 @@ pub mod terminal;
 mod test_report;
 mod test_run;
 mod tools;
+mod trash;
 mod walk;
 mod watch;
 
@@ -193,15 +194,16 @@ impl Dispatcher {
             Request::Create { .. } | Request::Move { .. } | Request::Trash { .. } | Request::Identity { .. } => {
                 let folder = self.folder.clone();
                 let send = SyncSender::clone(&self.send);
-                let own = matches!(body, Request::Trash { .. }).then(|| Worker::start(send.clone()));
-                own.as_ref().unwrap_or(&self.files).run(id, move || {
+                let in_line = matches!(body, Request::Trash { .. } | Request::Identity { .. });
+                let worker = if in_line { &self.saves } else { &self.files };
+                worker.run(id, move || {
                     names::change(folder.as_deref(), body, |identity| {
                         let _ = send.send(ToUi::Event(protocol::Event::Moving { id, identity }));
                     })
                 });
             }
             Request::ReadDir { path } => self.files.run(id, move || files::read_dir(&path)),
-            Request::Ignored { path } => self.rules.run(id, move || walk::ignored(&path)),
+            Request::Ignored { root, path } => self.rules.run(id, move || walk::ignored(&root, &path)),
             Request::ReadFile { path } => self.files.run(id, move || files::read_file(&path)),
             Request::ListFiles { path } => self.walk = Some(walk::start(id, path, SyncSender::clone(&self.send))),
             Request::Save { snapshot, expected } => {

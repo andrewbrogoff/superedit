@@ -31,6 +31,7 @@ pub(crate) struct Moving {
     acts: u64,
     since: Instant,
     request: Option<u64>,
+    /// What is moved. For the trash, it is known before the request, and for a rename only after it.
     identity: Option<String>,
 }
 
@@ -259,13 +260,32 @@ impl Workspace {
         }
         let question = format!("Move {} to the trash?", name_of(Some(&path)));
         let detail = path.clone();
-        self.ask_user(&question, &detail, &["Move to trash", "Cancel"], window, cx, |workspace, answer, _, cx| {
+        // Something else can be there by the time the user answers.
+        let identity = self.request(Request::Identity { path: path.clone() }, cx);
+        self.ask_user(&question, &detail, &["Move to trash", "Cancel"], window, cx, |workspace, answer, window, cx| {
             if answer == 0 {
                 workspace.tree.choose_beside(&path);
                 workspace.start_move(path, None, cx);
+                cx.spawn_in(window, async move |workspace, cx| {
+                    let identity = identity.await;
+                    let _ = workspace.update_in(cx, |workspace, window, cx| workspace.trash(identity, window, cx));
+                })
+                .detach();
                 cx.notify();
             }
         });
+    }
+
+    /// Goes on with the move to the trash, now that it is known what the user was asked about.
+    fn trash(&mut self, identity: Result<Response, Failure>, window: &mut Window, cx: &mut Context<Self>) {
+        match identity {
+            Ok(Response::Identity(Some(identity))) => {
+                self.tree.moving.as_mut().unwrap().identity = Some(identity);
+                self.try_move(cx);
+            }
+            Ok(_) => self.moved(Err(Failure::Failed("it is not there any more".into())), false, window, cx),
+            failed => self.moved(failed, false, window, cx),
+        }
     }
 
     /// The name of what has been on its way to the trash for long.
@@ -275,7 +295,7 @@ impl Workspace {
         is_slow.then(|| name_of(Some(&pending.from)))
     }
 
-    /// The backend has answered. If the last one ended before that, `checking` is set, and this one says whether the path is still there.
+    /// The backend has answered. If the last one ended before that, `checking` is set, and this one says what is at the path now.
     fn trashed(
         &mut self,
         pending: Moving,
@@ -286,23 +306,25 @@ impl Workspace {
     ) {
         let Moving { from, acts, .. } = pending;
         let is_inside = |path: &str| Path::new(path).starts_with(&from);
-        let is_gone = result.is_ok() != checking;
-        if is_gone {
-            self.files.recent.retain(|path| !is_inside(path));
-            self.way_back.retain(|(path, _)| !is_inside(path));
-        } else {
+        let name = name_of(Some(&from));
+        let still_there = match result {
+            Ok(Response::Done | Response::Identity(None)) => None,
+            Ok(_) => Some(format!("Moving {from} to the trash did not finish. Look there and in the trash.")),
+            Err(failure) if checking => {
+                Some(format!("It is not known whether {name} is in the trash. Look there. {}", explain(failure)))
+            }
+            Err(failure) => Some(format!("{name} was not moved to the trash: {}", explain(failure))),
+        };
+        // Only then do tabs close.
+        let is_gone = still_there.is_none();
+        if let Some(notice) = still_there {
             if self.acts == acts {
                 self.tree.chosen = Some(from.clone());
             }
-            self.tell(
-                match result {
-                    Err(failure) => {
-                        format!("{} was not moved to the trash: {}", name_of(Some(&from)), explain(failure))
-                    }
-                    Ok(_) => format!("Moving {from} to the trash did not finish. Look there and in the trash."),
-                },
-                cx,
-            );
+            self.tell(notice, cx);
+        } else {
+            self.files.recent.retain(|path| !is_inside(path));
+            self.way_back.retain(|(path, _)| !is_inside(path));
         }
         self.list_folders(cx);
         self.git_changed(cx);
@@ -332,7 +354,9 @@ impl Workspace {
     /// What to tell the user who wants something that has to wait.
     pub(crate) fn wait_for_move(&self) -> String {
         match &self.tree.moving {
-            Some(Moving { from, to: None, .. }) => format!("Wait until {from} is in the trash."),
+            Some(Moving { from, to: None, .. }) => {
+                format!("Wait until {} is in the trash.", name_of(Some(from)))
+            }
             _ => "Wait for the last rename to finish.".into(),
         }
     }
@@ -386,7 +410,9 @@ impl Workspace {
                 .collect();
             Request::Move { from, to: to.clone(), open }
         } else {
-            Request::Trash { path: from }
+            // Until it is known what the user was asked about, `trash` still has to come.
+            let Some(identity) = pending.identity.clone() else { return };
+            Request::Trash { path: from, identity }
         };
         let id = self.ask(request, Asked::Move, cx);
         self.tree.moving.as_mut().unwrap().request = id;
@@ -424,7 +450,7 @@ impl Workspace {
         let Some((to, input)) = pending.to.take() else { return self.trashed(pending, result, checking, window, cx) };
         let destination = |path: &str| destination(path, &pending.from, &to);
         let worked = if checking {
-            matches!(result, Ok(Response::Identity(ref identity)) if pending.identity.as_ref() == Some(identity))
+            result == Ok(Response::Identity(pending.identity.clone()))
         } else {
             result == Ok(Response::Done)
         };

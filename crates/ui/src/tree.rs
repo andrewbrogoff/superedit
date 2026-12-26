@@ -97,6 +97,7 @@ impl Tree {
     }
 
     fn arrange(&mut self) {
+        self.ignored.retain(|folder, _| self.open.contains_key(folder)); // They can be many.
         self.rows.clear();
         self.add_rows(&self.root.clone(), 0, false);
     }
@@ -158,8 +159,13 @@ impl Workspace {
     pub(crate) fn folder_changed(&mut self, path: String, cx: &mut Context<Self>) {
         if self.tree.open.contains_key(&path) {
             self.ask(Request::ReadDir { path: path.clone() }, Asked::List { path: path.clone() }, cx);
-            self.ask(Request::Ignored { path: path.clone() }, Asked::Ignored { path }, cx);
+            self.look_for_ignored(path, cx);
         }
+    }
+
+    fn look_for_ignored(&mut self, path: String, cx: &mut Context<Self>) {
+        let root = self.tree.root.clone();
+        self.ask(Request::Ignored { root, path: path.clone() }, Asked::Ignored { path }, cx);
     }
 
     /// A `.gitignore` counts for all folders below it.
@@ -167,7 +173,7 @@ impl Workspace {
         let Some(around) = path.strip_suffix(".gitignore").map(Path::new) else { return };
         let below = self.tree.open.keys().filter(|folder| Path::new(folder).starts_with(around));
         for path in below.cloned().collect::<Vec<_>>() {
-            self.ask(Request::Ignored { path: path.clone() }, Asked::Ignored { path }, cx);
+            self.look_for_ignored(path, cx);
         }
     }
 

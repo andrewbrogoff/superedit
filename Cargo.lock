@@ -561,6 +561,7 @@ dependencies = [
  "flume",
  "git",
  "ignore",
+ "jiff 0.2.46",
  "lsp",
  "nix",
  "notify",

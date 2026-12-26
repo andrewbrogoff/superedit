@@ -134,10 +134,12 @@ pub enum Request {
     Trash {
         /// The path of what goes. Of a link, it is only the link.
         path: String,
+        /// What was there when the user was asked. If it is something else by now, it stays.
+        identity: String,
     },
-    /// Identify a file or folder after an interrupted rename or move to the trash.
+    /// Ask what is at a path: before a question about it, and after an interrupted rename or move to the trash. Earlier saves come first.
     Identity {
-        /// Where it should be now, or should not be any more.
+        /// The path of a file or folder. Of a link, it is the link itself.
         path: String,
     },
     /// List one folder. Answered with `Entries`.
@@ -145,9 +147,11 @@ pub enum Request {
         /// The folder's path.
         path: String,
     },
-    /// Ask which names in one folder Git ignores. Answered with `Ignored`, which can take longer than the list.
+    /// Ask which names in one folder `ListFiles` leaves out. Answered with `Ignored`, which can take longer than the list.
     Ignored {
-        /// The folder's path.
+        /// The path of the open folder, where `ListFiles` begins.
+        root: String,
+        /// The path of that folder or of one below it.
         path: String,
     },
     /// Find all files in a folder and the folders below it, except those that Git ignores. They come in some [`Event::Paths`], and then
@@ -216,11 +220,12 @@ pub enum Request {
 pub enum Response {
     /// It worked, and there is nothing to report.
     Done,
-    /// The volume and file number, independent of the name and contents.
-    Identity(String),
+    /// The volume, the file number and the time it was made, independent of the name and contents. `None` if its folder is there and has
+    /// nothing of this name.
+    Identity(Option<String>),
     /// What a folder contains.
     Entries(Vec<Entry>),
-    /// The names that Git ignores there, and `.git`. It does not say whether the folder itself is ignored.
+    /// The names that Git ignores there, and what tools keep for themselves, such as `.git`. It does not say whether the folder itself is ignored.
     Ignored(BTreeSet<String>),
     /// All paths were sent.
     Paths {

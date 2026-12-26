@@ -1,4 +1,4 @@
-//! Finds all files of a folder for "go to file", and leaves out what Git would. The tree asks what that is in one folder.
+//! Finds all files of a folder for "go to file", and leaves out what Git would. The tree asks what is left out of one folder.
 //!
 //! The `ignore` crate reads the rules, not Git itself. So this also works without Git, and in a folder that the user does not trust. It
 //! can take seconds, so each walk has a thread of its own and never holds up a save.
@@ -10,7 +10,7 @@ use protocol::{Event, Failure, Response, ToUi};
 use std::collections::HashSet;
 use std::fs::{self, Metadata};
 use std::mem;
-use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -59,7 +59,7 @@ impl Walk {
         fs::read_dir(folder).map_err(|error| failed(folder, error))?;
         let mut more = false;
         // What cannot be read, such as a folder of another user, is left out.
-        for entry in walker(folder.into()).flatten() {
+        for entry in walker(Path::new(folder), |_| true).build().flatten() {
             if self.wanted.strong_count() == 0 {
                 return Err(Failure::Stale);
             }
@@ -97,29 +97,26 @@ impl Walk {
     }
 }
 
-/// The names in a folder that Git ignores.
-pub fn ignored(folder: &str) -> Result<Response, Failure> {
+/// The names in a folder that the walk from `root` leaves out.
+pub fn ignored(root: &str, path: &str) -> Result<Response, Failure> {
+    let folder = Path::new(path);
     // They are listed first. Otherwise a file that is made meanwhile would look like one that was left out.
-    let names: Vec<_> = fs::read_dir(folder).map_err(|error| failed(folder, error))?.flatten().collect();
-    let walk = with_rules(Path::new(folder)).max_depth(Some(1)).build();
-    let kept: HashSet<_> = walk.flatten().map(|entry| entry.file_name().to_owned()).collect();
-    let names = names.iter().map(fs::DirEntry::file_name).filter(|name| name == ".git" || !kept.contains(name));
+    let names: Vec<_> = fs::read_dir(folder).map_err(|error| failed(path, error))?.flatten().collect();
+    // The walk ends at a link, so only the rules behind it count there.
+    let above = || folder.ancestors().take_while(|above| *above != Path::new(root));
+    let start = above().find(|above| above.is_symlink()).unwrap_or(Path::new(root));
+    let depth = above().take_while(|above| *above != start).count() + 1;
+    let goal = folder.to_owned();
+    let is_on_the_way = move |path: &Path| goal.starts_with(path) || path.starts_with(&goal);
+    let walk = walker(start, is_on_the_way).max_depth(Some(depth)).build();
+    let kept = walk.flatten().filter(|entry| entry.depth() == depth);
+    let kept: HashSet<_> = kept.map(|entry| entry.file_name().to_owned()).collect();
+    let names = names.iter().map(fs::DirEntry::file_name).filter(|name| !kept.contains(name));
     Ok(Response::Ignored(names.map(|name| name.to_string_lossy().into_owned()).collect()))
 }
 
-/// Goes through everything that is not left out.
-fn walker(folder: PathBuf) -> ignore::Walk {
-    let mut builder = with_rules(&folder);
-    builder.filter_entry(move |entry| {
-        let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
-        !is_ignored(&folder, entry.path())
-            && !(is_folder && (is_another_copy(entry.path()) || has_too_many_rules(entry.path())))
-    });
-    builder.build()
-}
-
-/// Leaves out what the rules of Git say.
-fn with_rules(folder: &Path) -> WalkBuilder {
+/// Goes through everything `wanted` that is not left out.
+fn walker(folder: &Path, wanted: impl Fn(&Path) -> bool + Send + Sync + 'static) -> WalkBuilder {
     let mut builder = WalkBuilder::new(folder);
     // Outside a repository, the `.gitignore` files in the folder still say what is not worth finding. But one above it, such as in the
     // home folder, was meant for something else.
@@ -129,6 +126,13 @@ fn with_rules(folder: &Path) -> WalkBuilder {
     builder.hidden(false).ignore(false);
     let has_rules = !folder.ancestors().any(has_too_many_rules);
     builder.git_ignore(has_rules).git_exclude(has_rules);
+    let folder = folder.to_owned();
+    builder.filter_entry(move |entry| {
+        let is_folder = entry.file_type().is_some_and(|kind| kind.is_dir());
+        wanted(entry.path())
+            && !is_ignored(&folder, entry.path())
+            && !(is_folder && (is_another_copy(entry.path()) || has_too_many_rules(entry.path())))
+    });
     builder
 }
 

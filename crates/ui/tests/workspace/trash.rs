@@ -20,11 +20,18 @@ fn window(files: &[(&str, &str)], rows: &[&str]) -> (Fake, Screen) {
     (fake, screen)
 }
 
+/// Lets the backend say what is at the chosen row, which it is asked with the question.
+fn identify(fake: &Fake, screen: &mut Screen) {
+    fake.take_messages();
+    assert!(fake.do_file_work() && fake.tell(true));
+    screen.cx.run_until_parked();
+}
+
 /// What the backend was asked to move to the trash.
 fn sent(fake: &Fake) -> Vec<String> {
     fake.take_messages();
     let path = |message: &ToBackend| match message {
-        ToBackend::Request { body: Request::Trash { path }, .. } => Some(path.clone()),
+        ToBackend::Request { body: Request::Trash { path, .. }, .. } => Some(path.clone()),
         _ => None,
     };
     fake.state().received.iter().filter_map(path).collect()
@@ -127,9 +134,10 @@ fn it_waits_for_earlier_saves_and_later_ones_wait_for_it() {
         let (fake, mut screen) = window(&[("a", "a")], &["a"]);
         fake.state().trash_failure = (!works).then(|| Failure::Failed("no".into()));
         screen.press("1 ctrl-s 2 alt-1").press(TRASH).press_button();
-        assert!(sent(&fake).is_empty());
-        assert!(fake.do_file_work() && fake.tell(true));
+        assert!(sent(&fake).is_empty() && fake.do_file_work() && fake.tell(true));
         screen.cx.run_until_parked();
+        assert!(sent(&fake).is_empty());
+        identify(&fake, &mut screen);
         assert_eq!(sent(&fake), [path("a")]);
 
         screen.press("escape ctrl-s");
@@ -150,7 +158,7 @@ fn what_takes_long_is_in_the_status_bar_and_nothing_else_moves_meanwhile() {
     assert!(screen.sees("work:Moving a to the trash…"));
     for keys in [TRASH, "shift-f6 c enter"] {
         screen.click("tree:b").press(keys);
-        assert!(screen.sees(&format!("notice:Wait until {} is in the trash.", path("a"))), "{keys}");
+        assert!(screen.sees("notice:Wait until a is in the trash."), "{keys}");
         screen.press("escape");
     }
     fake.work(&mut screen);
@@ -162,20 +170,66 @@ fn what_takes_long_is_in_the_status_bar_and_nothing_else_moves_meanwhile() {
 }
 
 #[test]
+fn only_what_the_question_was_about_goes() {
+    let (fake, mut screen) = window(&[("a", "a"), ("b", "b")], &[]);
+    screen.click("tree:a").press(TRASH);
+    identify(&fake, &mut screen);
+    fake.write("a", None);
+    fake.write("a/theirs", Some("not mine"));
+    screen.press_button();
+    fake.work(&mut screen);
+    assert!(screen.sees("notice:a was not moved to the trash: it was replaced"));
+    assert_eq!(fake.read("a/theirs").as_deref(), Some("not mine"));
+}
+
+#[test]
+fn the_answer_can_come_before_it_is_known_what_is_there() {
+    let (fake, mut screen) = window(&[("a", "a"), ("b", "b")], &["a"]);
+    screen.click("tree:a").press(TRASH).press_button();
+    assert!(sent(&fake).is_empty());
+    identify(&fake, &mut screen);
+    assert_eq!(sent(&fake), [path("a")]);
+    fake.work(&mut screen);
+    assert!(screen.texts().is_empty());
+
+    screen.click("tree:b").press(TRASH).press_button();
+    fake.write("b", None);
+    fake.work(&mut screen);
+    assert!(screen.sees("notice:b was not moved to the trash: it is not there any more"));
+
+    fake.write("c", Some("c"));
+    fake.work(&mut screen);
+    screen.click("tree:c").press(TRASH).press_button();
+    fake.end(&mut screen);
+    fake.work(&mut screen);
+    assert!(screen.sees("notice:c was not moved to the trash: the backend ended"));
+    assert_eq!(sent(&fake), [path("a")]);
+    screen.click("tree:c").press(TRASH).press_button();
+    fake.work(&mut screen);
+    assert_eq!(sent(&fake), [path("a"), path("c")], "nothing waits any more");
+}
+
+#[test]
 fn after_the_backend_ended_it_looks_and_never_asks_again() {
-    for is_gone in [true, false] {
+    let there = format!("notice:Moving {} to the trash did not finish. Look there and in the trash.", path("a"));
+    let unknown = "notice:It is not known whether a is in the trash. Look there. permission denied";
+    for (is_gone, is_known, notice) in [(true, true, None), (false, true, Some(&*there)), (true, false, Some(unknown))]
+    {
         let (fake, mut screen) = window(&[("a", "a"), ("b", "b")], &["a"]);
         screen.click("tree:a").press(TRASH).press_button();
+        identify(&fake, &mut screen);
         assert_eq!(sent(&fake), [path("a")]);
         if is_gone {
             fake.write("a", None);
         }
+        fake.state().identity_failure = (!is_known).then(|| Failure::Failed("permission denied".into()));
         fake.end(&mut screen);
         fake.work(&mut screen);
         assert_eq!(sent(&fake), [path("a")]);
-        assert_eq!(screen.texts().is_empty(), is_gone);
-        let notice = format!("notice:Moving {} to the trash did not finish. Look there and in the trash.", path("a"));
-        assert_eq!(screen.sees(&notice), !is_gone);
-        assert!(screen.sees(if is_gone { "keyboard:b" } else { "keyboard:a" }));
+        assert_eq!(screen.texts().is_empty(), notice.is_none());
+        for possible in [&*there, unknown] {
+            assert_eq!(screen.sees(possible), notice == Some(possible), "{possible}");
+        }
+        assert!(screen.sees(if notice.is_none() { "keyboard:b" } else { "keyboard:a" }) || !is_known);
     }
 }
