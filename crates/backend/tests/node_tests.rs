@@ -533,7 +533,12 @@ fn a_path_with_signs_of_a_pattern_is_that_file_or_refused() {
             assert_eq!(run_part(&mut interface, named(&file, path), 0), expected);
         }
     }
-    let long = "🎉".repeat(501);
+    // The longest name that is sent whole runs, and here it finds nothing.
+    let mut long = "🎉".repeat(500);
+    if supported() {
+        assert_eq!(run_part(&mut interface, named(&folder.join("i.test.cjs"), &long), 0), [(String::new(), NoTests)]);
+    }
+    long += "!";
     for (scope, reason) in [
         (TestScope::File(text_of(&folder.join("{a,b}.test.cjs"))), "cannot read the {"),
         (TestScope::File(text_of(&folder.with_file_name("b.test.cjs"))), "is not in the open folder"),

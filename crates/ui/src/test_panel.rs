@@ -226,15 +226,14 @@ impl Workspace {
     /// The tests that the chosen line stands for. `None` if their tool cannot run them without others.
     fn chosen_tests(&self) -> Option<TestScope> {
         let tests = self.debugger.tests.as_ref()?;
-        let results = results_of(&self.debugger).filter(|_| self.test_panel.chosen != Row::All);
-        let Some(results) = results else { return Some(tests.scope.clone()) };
+        let Some(results) = results_of(&self.debugger) else { return Some(tests.scope.clone()) };
         let (path, name) = match self.test_panel.chosen {
             Row::Group(group) => (&results.group(group).name, ""),
-            Row::Failed(group, _) | Row::Other(group, _) if tests.runner == TestRunner::Node => (
-                &results.group(group).name,
-                results.group(group).outermost(&results.test(self.test_panel.chosen)?.name),
-            ),
-            row => results.test(row).map(|test| (&test.group, test.name.as_str()))?,
+            Row::Failed(group, _) | Row::Other(group, _) => {
+                let group = results.group(group);
+                (&group.name, group.outermost(&results.test(self.test_panel.chosen)?.name))
+            }
+            Row::All => return Some(tests.scope.clone()),
         };
         let path = (tests.runner != TestRunner::Cargo).then(|| path.clone())?;
         Some(if name.is_empty() { TestScope::File(path) } else { TestScope::Named { path, name: name.into() } })
